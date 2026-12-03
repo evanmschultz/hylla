@@ -10,7 +10,7 @@
 //! plus their last short wait.
 
 use hylla_model::{NodeId, Scope, Snapshot};
-use rusqlite::{OptionalExtension, TransactionBehavior};
+use rusqlite::OptionalExtension;
 
 use crate::board_embed_generation::require_generation;
 use crate::board_embed_state::{BoardEmbedClock, BoardEmbedFence, BoardEmbedResult, ScopeKey};
@@ -130,6 +130,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// A file with no queue; storage failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn board_embed_retry_failed_keys(
         &self,
         scope: &Scope,
@@ -140,9 +142,10 @@ impl SqliteStorage {
         }
         let key = ScopeKey::of(scope);
         let keys = keys.to_vec();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 let mut put_back = 0;
                 {
                     let mut statement = tx.prepare_cached(RETRY_KEY_SQL)?;
@@ -174,6 +177,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// A file with no queue; storage failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn board_embed_retry_stale(
         &self,
         scope: &Scope,

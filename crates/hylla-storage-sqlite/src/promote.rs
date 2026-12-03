@@ -50,7 +50,6 @@
 
 use hylla_model::{ChangeSetError, NodeError, NodeId, Snapshot};
 use hylla_storage::{PromoteReport, PromoteWorking};
-use rusqlite::TransactionBehavior;
 
 use crate::edge_rows;
 use crate::node_rows;
@@ -92,6 +91,8 @@ impl SqliteStorage {
     /// - [`SqliteError::Snapshot`] on `committed(N+1)` band overflow.
     /// - [`SqliteError::Backend`] on a SQLite driver failure — the transaction
     ///   drops uncommitted.
+    /// - [`SqliteError::SchemaTooNew`] for a file stamp this build does not
+    ///   know, read again under the write lock; nothing is written.
     pub async fn promote_working(&self, req: PromoteWorking) -> Result<PromoteReport, SqliteError> {
         // F1 (close-the-class): a durable ArtifactRef-keyed write that NEVER
         // crosses `ChangeSet::validate`. An empty-field `req.artifact` (pub-field /
@@ -130,12 +131,13 @@ impl SqliteStorage {
             .ok_or(hylla_model::ModelError::SnapshotBandOverflow { band: req.band })?;
         let next_scale = committed_snapshot.value();
 
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
                 let scope = hylla_model::Scope::Artifact(req.artifact.clone());
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
 
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 reject_applied_checkpoint(&tx, &req.artifact, "promote_working")?;
 
                 // FORWARD GUARD: the resulting committed(N+1) MUST be

@@ -56,7 +56,7 @@ use hylla_storage::{
     CasDriftCause, WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingOpen,
     WorkingSetOp,
 };
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::Connection;
 
 use crate::apply::is_gdd_working_band;
 use crate::edge_rows;
@@ -1287,6 +1287,8 @@ impl SqliteStorage {
     /// - [`SqliteError::Validation`] on any advance's/open's invalid node or
     ///   edge fields; [`SqliteError::Snapshot`] on seq exhaustion;
     ///   [`SqliteError::Backend`]/[`SqliteError::Json`] on a backend failure.
+    /// - [`SqliteError::SchemaTooNew`] for a file stamp this build does not
+    ///   know, read again under the write lock; nothing is written.
     pub async fn advance_working_set(
         &self,
         ops: Vec<WorkingSetOp>,
@@ -1426,9 +1428,10 @@ impl SqliteStorage {
                 Scope::Corpus => None,
             })
             .collect();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 for artifact in &artifacts {
                     reject_applied_checkpoint(&tx, artifact, "advance_working_set")?;
                 }

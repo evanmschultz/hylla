@@ -893,16 +893,25 @@ impl SqliteStorage {
 
 impl SqliteStorage {
     pub async fn ensure_work_receipt_schema(&self) -> Result<(), SqliteError> {
+        let role = self.role;
         if self.is_compact() {
             // The projection flag stays unset: every board read takes its
             // projection-free path, and the embedding queue refuses.
-            self.conn.with_conn(ensure_compact_work_schema).await?;
+            self.conn
+                .with_conn(move |conn| {
+                    // Before any DDL, as the schema open reads it: a stamp a
+                    // newer build wrote since then is refused untouched.
+                    read_board_format(conn, role)?;
+                    ensure_compact_work_schema(conn)
+                })
+                .await?;
             self.work_board_read_indexes
                 .store(true, std::sync::atomic::Ordering::Release);
             return Ok(());
         }
         self.conn
-            .with_conn(|conn| {
+            .with_conn(move |conn| {
+                read_board_format(conn, role)?;
                 ensure_work_receipt_projection(conn)?;
                 crate::work_embedding_jobs::ensure_schema(conn)?;
                 crate::board_embed_queue::ensure_board_embed_queue(conn)
@@ -1235,7 +1244,15 @@ pub(crate) fn ensure_search_schema_for(
     }
 }
 
-/// Keep the format check and the writes it permits under the same write lock.
+/// Opens an immediate transaction and reads the file's stamp inside it, so
+/// the format check and the writes it permits share one write lock. Every
+/// write after the open starts here: a stamp a newer build wrote since the
+/// open is refused before the first statement.
+///
+/// # Errors
+/// [`SqliteError::SchemaTooNew`] for a stamp this build does not know in
+/// `role`, with the transaction rolled back; [`SqliteError::Backend`] when
+/// the lock or the read fails.
 pub(crate) fn begin_checked_write(
     conn: &mut Connection,
     role: StoreRole,
@@ -1250,7 +1267,9 @@ pub(crate) fn begin_checked_write(
 ///
 /// At or below [`CORPUS_SCHEMA_VERSION`]: Legacy, in either role. Exactly
 /// [`WORK_FORMAT_COMPACT`] in the work role: Compact. Anything else, and
-/// Compact in the corpus role, is [`SqliteError::SchemaTooNew`].
+/// Compact in the corpus role, is [`SqliteError::SchemaTooNew`], naming the
+/// newest stamp the role reads: [`WORK_FORMAT_COMPACT`] in the work role,
+/// [`CORPUS_SCHEMA_VERSION`] in the corpus role.
 pub(crate) fn read_board_format(
     conn: &Connection,
     role: StoreRole,
@@ -1265,11 +1284,11 @@ fn format_of_stamp(found: i64, role: StoreRole) -> Result<BoardFormat, SqliteErr
     }
     match role {
         StoreRole::Work if found == WORK_FORMAT_COMPACT => Ok(BoardFormat::Compact),
-        StoreRole::Work if found > WORK_FORMAT_COMPACT => Err(SqliteError::SchemaTooNew {
+        StoreRole::Work => Err(SqliteError::SchemaTooNew {
             found,
             supported: WORK_FORMAT_COMPACT,
         }),
-        StoreRole::Work | StoreRole::Corpus => Err(SqliteError::SchemaTooNew {
+        StoreRole::Corpus => Err(SqliteError::SchemaTooNew {
             found,
             supported: CORPUS_SCHEMA_VERSION,
         }),

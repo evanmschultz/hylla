@@ -5,7 +5,10 @@
 //! model, the phase of a model change, and the provider's pause. The row is
 //! made by the first claim; a scope with no row has no model and no valid
 //! vectors. Claim and fenced writes judge expiry under the write lock, using
-//! the caller's clock. Release checks owner and epoch regardless of expiry.
+//! the caller's clock. A fenced release checks owner and epoch regardless of
+//! expiry; an owner release frees the scope at any epoch. Every write reads
+//! the file's stamp again under the write lock and refuses one this build does
+//! not know.
 
 use std::sync::Arc;
 
@@ -398,6 +401,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// An epoch that would pass its range; storage failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn board_embed_claim(
         &self,
         scope: &Scope,
@@ -448,6 +453,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn board_embed_renew(
         &self,
         scope: &Scope,
@@ -476,6 +483,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn board_embed_release(
         &self,
         scope: &Scope,
@@ -506,6 +515,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn board_embed_release_owner(
         &self,
         scope: &Scope,
@@ -513,15 +524,19 @@ impl SqliteStorage {
     ) -> Result<bool, SqliteError> {
         let key = ScopeKey::of(scope);
         let owner = owner.to_owned();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                Ok(conn.execute(
+                let (tx, _) = begin_checked_write(conn, role)?;
+                let released = tx.execute(
                     &format!(
                         "UPDATE board_embed_state SET owner = NULL, lease_until_ms = NULL
                          WHERE {KEY_WHERE} AND owner = ?4"
                     ),
                     (key.kind, &key.artifact, &key.branch, &owner),
-                )? == 1)
+                )? == 1;
+                tx.commit()?;
+                Ok(released)
             })
             .await
     }
@@ -550,6 +565,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn board_embed_provider_failed(
         &self,
         scope: &Scope,
@@ -588,6 +605,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn board_embed_provider_recovered(
         &self,
         scope: &Scope,

@@ -6,7 +6,7 @@
 //! Every method refuses on any file not known to be Compact, so a Legacy file,
 //! which keeps its notices as graph nodes, is never given a row.
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::Connection;
 
 use crate::{SqliteError, SqliteStorage};
 
@@ -101,12 +101,15 @@ impl SqliteStorage {
     /// [`SqliteError::WorkNoticeExists`] for a key a row already holds, which
     /// is left as it was; [`SqliteError::WorkNoticesNeedCompact`] on any file
     /// not known to be Compact; storage failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn work_notice_insert(&self, row: &WorkNoticeRow) -> Result<(), SqliteError> {
         self.refuse_notices_unless_compact()?;
         let row = row.clone();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 let kept = tx.execute(
                     &format!(
                         "INSERT INTO work_notices ({COLUMNS})
@@ -169,6 +172,8 @@ impl SqliteStorage {
     /// # Errors
     /// [`SqliteError::WorkNoticesNeedCompact`] on any file not known to be
     /// Compact; storage failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn work_notices_mark_read(
         &self,
         marks: &[([u8; 16], String)],
@@ -178,9 +183,10 @@ impl SqliteStorage {
             return Ok(0);
         }
         let marks = marks.to_vec();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 let mut marked = 0;
                 {
                     let mut mark = tx.prepare(
@@ -202,15 +208,18 @@ impl SqliteStorage {
     /// # Errors
     /// [`SqliteError::WorkNoticesNeedCompact`] on any file not known to be
     /// Compact; storage failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn work_notices_delete(&self, keys: &[[u8; 16]]) -> Result<usize, SqliteError> {
         self.refuse_notices_unless_compact()?;
         if keys.is_empty() {
             return Ok(0);
         }
         let keys = keys.to_vec();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 let mut deleted = 0;
                 {
                     let mut delete = tx.prepare("DELETE FROM work_notices WHERE key = ?1")?;

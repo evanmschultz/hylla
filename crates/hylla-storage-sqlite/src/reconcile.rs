@@ -54,7 +54,6 @@
 
 use hylla_model::{ArtifactRef, ChangeSetError, NodeError, Scope, Snapshot};
 use hylla_storage::{AbandonReport, ReconcileReport};
-use rusqlite::TransactionBehavior;
 
 use crate::edge_rows::{DELETE_WORKING_EDGES_SQL, REOPEN_EDGE_GUARDED_SQL};
 use crate::node_rows::{DELETE_WORKING_NODES_SQL, REOPEN_GUARDED_SQL};
@@ -190,6 +189,8 @@ impl SqliteStorage {
     /// outside any `ChangeSet::validate` path rejects a phantom key BEFORE the
     /// transaction opens (zero writes), or [`SqliteError::Backend`] on a SQLite
     /// driver failure — the transaction drops uncommitted (zero writes).
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn reconcile_working_band(
         &self,
         r: &ArtifactRef,
@@ -199,6 +200,7 @@ impl SqliteStorage {
             SqliteError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
         })?;
         let r = r.clone();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
                 let r = &r;
@@ -206,7 +208,7 @@ impl SqliteStorage {
                 let scope = Scope::Artifact(r.clone());
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
 
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 reject_applied_checkpoint(&tx, r, "reconcile_working_band")?;
 
                 // BAND-AHEAD BASELINE (unified source):
@@ -424,6 +426,8 @@ impl SqliteStorage {
     /// outside any `ChangeSet::validate` path rejects a phantom key BEFORE the
     /// transaction opens (zero writes), or [`SqliteError::Backend`] on a SQLite
     /// driver failure — the transaction drops uncommitted (zero writes).
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn abandon_working_band(
         &self,
         r: &ArtifactRef,
@@ -432,6 +436,7 @@ impl SqliteStorage {
             SqliteError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
         })?;
         let r = r.clone();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
                 let r = &r;
@@ -439,7 +444,7 @@ impl SqliteStorage {
                 let scope = Scope::Artifact(r.clone());
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
 
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 reject_applied_checkpoint(&tx, r, "abandon_working_band")?;
 
                 // Restore committed HEAD: re-open the first-edit-closed originals (same
