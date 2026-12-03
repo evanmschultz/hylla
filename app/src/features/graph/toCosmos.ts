@@ -547,6 +547,9 @@ export function toCosmos(
   const linkNeutral = [mr, mg, mb, LINK_ALPHA[colors.mode]];
   const linkOffChain = [mr, mg, mb, OFF_CHAIN_LINK_ALPHA];
   const linkLit = [pr, pg, pb, LIT_LINK_ALPHA];
+  // With no chain, each emitted link's edge number is kept, so a hover can
+  // relight the links without walking the graph's edges again.
+  const linkEdgeValues: number[] | null = chain === null ? [] : null;
   let edgeIndex = -1;
   graph.forEachEdge((_edge, _edgeAttrs, source, target) => {
     edgeIndex += 1;
@@ -554,6 +557,7 @@ export function toCosmos(
     const t = idToIndex.get(target);
     if (s === undefined || t === undefined) return; // unreachable: endpoints are graph nodes
     if (hiddenMask[s] === 1 || hiddenMask[t] === 1) return;
+    linkEdgeValues?.push(edgeIndex);
     const onChain =
       chain !== null &&
       chainIndex !== null &&
@@ -644,7 +648,7 @@ export function toCosmos(
   const linkColors = Float32Array.from(linkColorValues);
   const linkWidths = Float32Array.from(linkWidthValues);
 
-  return {
+  const input: CosmosInput = {
     pointPositions,
     pointColors,
     pointSizes,
@@ -671,6 +675,73 @@ export function toCosmos(
     pointLabels,
     pointDegrees,
   };
+  if (linkEdgeValues !== null)
+    hoverTables.set(input, {
+      graph,
+      order: graph.order,
+      size: graph.size,
+      linkEdge: Int32Array.from(linkEdgeValues),
+    });
+  return input;
+}
+
+/** Per input, the graph its links came from and each link's edge number. */
+interface HoverTable {
+  readonly graph: HyllaGraph;
+  readonly order: number;
+  readonly size: number;
+  /** Link number → edge number in `graph`'s edge order; null where the
+   * graph's drawn edges are not exactly the input's links. */
+  readonly linkEdge: Int32Array | null;
+}
+
+/** Kept per input while the input lives, so a hover is one pass over typed
+ * arrays and a new input gets a new table. */
+const hoverTables = new WeakMap<CosmosInput, HoverTable>();
+
+/**
+ * Each of `input`'s links as an edge number of `graph`: the graph's edges in
+ * order, less each one with an end that is not drawn. Null where those edges
+ * are not exactly the input's links. Built once per input and graph; a graph
+ * whose node or edge count changed since is read again.
+ */
+function hoverLinkEdges(
+  graph: HyllaGraph,
+  input: CosmosInput,
+): Int32Array | null {
+  const kept = hoverTables.get(input);
+  if (
+    kept !== undefined &&
+    kept.graph === graph &&
+    kept.order === graph.order &&
+    kept.size === graph.size
+  )
+    return kept.linkEdge;
+  const linkEdge = new Int32Array(input.linkCount);
+  let link = 0;
+  let edgeIndex = -1;
+  let fits = true;
+  graph.forEachEdge((_edge, _attrs, source, target) => {
+    edgeIndex += 1;
+    const s = input.idToIndex.get(source);
+    const t = input.idToIndex.get(target);
+    if (s === undefined || t === undefined) return;
+    if (!(input.pointSizes[s] > 0) || !(input.pointSizes[t] > 0)) return;
+    if (link >= input.linkCount) {
+      fits = false;
+      return;
+    }
+    linkEdge[link] = edgeIndex;
+    link += 1;
+  });
+  const table = fits && link === input.linkCount ? linkEdge : null;
+  hoverTables.set(input, {
+    graph,
+    order: graph.order,
+    size: graph.size,
+    linkEdge: table,
+  });
+  return table;
 }
 
 /**
@@ -689,41 +760,31 @@ export function hoverLinks(
   if (input.lit !== null || input.pinned) return null;
   const at = visiblePointIndex(input, id);
   if (at === undefined) return null;
-  const chainIndex = chainIndexOf(graph);
-  const chain = walkChain(chainIndex, at);
-  const [mr, mg, mb] = colors.muted;
-  const [pr, pg, pb] = colors.primary;
-  const linkColors = new Float32Array(input.linkCount * 4);
-  const linkWidths = new Float32Array(input.linkCount);
   // Without a selection or a pin, the links are the graph's edges in order,
   // less each one with an end that is not drawn.
-  let link = 0;
-  let edgeIndex = -1;
-  let fits = true;
-  graph.forEachEdge((_edge, _attrs, source, target) => {
-    edgeIndex += 1;
-    const s = input.idToIndex.get(source);
-    const t = input.idToIndex.get(target);
-    if (s === undefined || t === undefined) return;
-    if (!(input.pointSizes[s] > 0) || !(input.pointSizes[t] > 0)) return;
-    if (link >= input.linkCount) {
-      fits = false;
-      return;
-    }
-    const onChain = edgeLit(
-      chain,
-      chainIndex.edgeUpper[edgeIndex],
-      chainIndex.edgeLower[edgeIndex],
-    );
+  const linkEdge = hoverLinkEdges(graph, input);
+  if (linkEdge === null) return null;
+  const chainIndex = chainIndexOf(graph);
+  const chain = walkChain(chainIndex, at);
+  const { edgeUpper, edgeLower } = chainIndex;
+  const [mr, mg, mb] = colors.muted;
+  const [pr, pg, pb] = colors.primary;
+  const count = linkEdge.length;
+  // Fresh arrays each time: cosmos keeps the array it is handed and reads it
+  // on a later render, so one it holds is never written again.
+  const linkColors = new Float32Array(count * 4);
+  const linkWidths = new Float32Array(count);
+  for (let link = 0; link < count; link += 1) {
+    const edgeIndex = linkEdge[link];
+    const onChain = edgeLit(chain, edgeUpper[edgeIndex], edgeLower[edgeIndex]);
     const o = link * 4;
     linkColors[o] = onChain ? pr : mr;
     linkColors[o + 1] = onChain ? pg : mg;
     linkColors[o + 2] = onChain ? pb : mb;
     linkColors[o + 3] = onChain ? LIT_LINK_ALPHA : OFF_CHAIN_LINK_ALPHA;
     linkWidths[link] = onChain ? LIT_LINK_WIDTH : LINK_WIDTH;
-    link += 1;
-  });
-  return fits && link === input.linkCount ? { linkColors, linkWidths } : null;
+  }
+  return { linkColors, linkWidths };
 }
 
 /**
