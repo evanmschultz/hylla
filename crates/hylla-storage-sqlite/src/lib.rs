@@ -657,18 +657,18 @@ pub enum SqliteError {
         snapshot: i64,
     },
 
-    /// The file's schema version is newer than this build's: a newer build
-    /// wrote it, and reading it through older column assumptions could
+    /// The file's schema version is one this build does not know: a newer
+    /// build wrote it, and reading it through older column assumptions could
     /// misread or damage it. Nothing was read or written. Mirrors
     /// [`hylla_storage::StorageError::SchemaTooNew`].
     #[error(
-        "the graph database is at schema version {found}, newer than the {supported} this build \
-         reads; nothing was read or written — open it with a newer Hylla"
+        "the graph database is at schema version {found}, which this build does not read (the \
+         newest it reads is {supported}); nothing was read or written — open it with a newer Hylla"
     )]
     SchemaTooNew {
         /// The version stamped on the file.
         found: i64,
-        /// The newest version this build reads.
+        /// The newest version this build reads in the store's role.
         supported: i64,
     },
 

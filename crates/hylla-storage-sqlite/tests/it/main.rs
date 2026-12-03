@@ -40,3 +40,4 @@ mod work_embedding_job_admission;
 mod work_embedding_publication;
 mod work_embedding_recovery;
 mod working_edge_lifecycle;
+mod write_format_guard;

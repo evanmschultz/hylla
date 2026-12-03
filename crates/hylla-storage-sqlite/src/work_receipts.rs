@@ -3,7 +3,7 @@ use hylla_storage::{
     BoardFormat, WorkReceiptProjectionState, WorkReceiptRoute, WorkReceiptStage, WorkReceiptStamp,
     WorkReceiptStamped,
 };
-use rusqlite::{OptionalExtension, TransactionBehavior};
+use rusqlite::OptionalExtension;
 
 use crate::window::window_open;
 use crate::{SqliteError, SqliteStorage, scope_columns};
@@ -87,6 +87,8 @@ impl SqliteStorage {
     /// [`SqliteError::WorkReceiptsNeedArtifactScope`] before any statement;
     /// [`SqliteError::WorkReceiptStampInvalid`] for an empty recipient or time;
     /// [`SqliteError::Backend`] on a SQLite failure, the batch rolled back.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn stamp_work_receipts(
         &self,
         scope: &Scope,
@@ -115,9 +117,10 @@ impl SqliteStorage {
         let artifact = artifact.clone();
         let scope = scope.clone();
         let stamps = stamps.to_vec();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 let (kind, artifact_id, branch) = scope_columns(&scope);
                 let high = crate::reads::scope_high_water(
                     &tx,
@@ -187,6 +190,9 @@ impl SqliteStorage {
             .await
     }
 
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn publish_work_addressed_routes(
         &self,
         scope: &Scope,
@@ -196,8 +202,9 @@ impl SqliteStorage {
         self.refuse_projection_on_compact()?;
         let scope = scope.clone();
         let routes = routes.to_vec();
+        let role = self.role;
         self.conn.with_conn(move |conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
             let (kind, artifact, branch) = scope_columns(&scope);
             if addressed_state(&tx, kind, artifact, branch)?.generation != generation { return Ok(false); }
             for table in ["work_addressed_routes", "work_addressed_versions"] {
@@ -210,6 +217,9 @@ impl SqliteStorage {
         }).await
     }
 
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn publish_work_receipt_routes(
         &self,
         scope: &Scope,
@@ -219,8 +229,9 @@ impl SqliteStorage {
         self.refuse_projection_on_compact()?;
         let scope = scope.clone();
         let routes = routes.to_vec();
+        let role = self.role;
         self.conn.with_conn(move |conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
             let (kind, artifact, branch) = scope_columns(&scope);
             if projection_state(&tx, kind, artifact, branch)?.generation != generation {
                 return Ok(false);

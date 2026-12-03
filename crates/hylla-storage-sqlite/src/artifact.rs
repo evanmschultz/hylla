@@ -9,7 +9,6 @@
 
 use hylla_model::{ArtifactRef, ChangeSetError, NodeError, Snapshot};
 use hylla_storage::ArtifactMeta;
-use rusqlite::TransactionBehavior;
 
 use crate::{
     SqliteError, SqliteStorage,
@@ -30,6 +29,8 @@ impl SqliteStorage {
     /// outside any `ChangeSet::validate` path must reject a phantom key BEFORE any
     /// statement runs (ZERO effect), or [`SqliteError::Backend`] on a SQLite driver
     /// failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn upsert_artifact(
         &self,
         r: &ArtifactRef,
@@ -43,9 +44,10 @@ impl SqliteStorage {
             SqliteError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
         })?;
         let (r, m) = (r.clone(), m.clone());
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 reject_applied_checkpoint(&tx, &r, "upsert_artifact")?;
                 tx.execute(
                     "INSERT INTO artifacts
@@ -109,6 +111,8 @@ impl SqliteStorage {
     /// indeterminate. [`SqliteError::CorruptRow`] reports the impossible case where
     /// the single-row `RETURNING` statement yields zero or any count other than one
     /// after its cursor is fully drained.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn advance_artifact_latest_version(
         &self,
         r: &ArtifactRef,
@@ -127,10 +131,11 @@ impl SqliteStorage {
             });
         }
         let r = r.clone();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
                 let r = &r;
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 reject_applied_checkpoint(&tx, r, "advance_artifact_latest_version")?;
                 let mut stmt = tx.prepare(
                     "INSERT INTO artifacts (artifact_id, branch, display_name, latest_version)
@@ -229,15 +234,18 @@ impl SqliteStorage {
     /// outside any `ChangeSet::validate` path must reject a phantom key BEFORE any
     /// statement runs (ZERO effect), or [`SqliteError::Backend`] on a SQLite driver
     /// failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), SqliteError> {
         r.validate().map_err(|e| {
             SqliteError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
         })?;
         let r = r.clone();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
                 let r = &r;
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 reject_applied_checkpoint(&tx, r, "delete_artifact")?;
                 tx.execute(
                     "DELETE FROM artifacts WHERE artifact_id = ?1 AND branch = ?2",

@@ -142,6 +142,52 @@ async fn now(s: &Stores, card: &WorkNode) -> WorkNode {
     s.work.node(&card.id).await.expect("read")
 }
 
+#[tokio::test]
+async fn retained_writer_checks_live_format_before_move_and_pin() {
+    use hylla_storage::{StorageError, WORK_FORMAT_COMPACT};
+
+    let newer = WORK_FORMAT_COMPACT + 1;
+    for upgrade in [false, true] {
+        let s = stores().await;
+        let board = Board::new(&s.work, &s.settings);
+        let moved = card(&s, "move-me", "backlog").await;
+        let pinned = card(&s, "pin-me", "backlog").await;
+        let before = s.work.high_water().await.expect("initial board head");
+        if upgrade {
+            // Another build advances the file after this writer has opened it.
+            rusqlite::Connection::open(s._dir.path().join("work.db"))
+                .expect("fixture connection")
+                .pragma_update(None, "user_version", newer)
+                .expect("stamp newer format");
+        }
+
+        let place = board.place(&moved, &developer(), "ready", None).await;
+        let pin = board.pin(&pinned, &developer(), true).await;
+        if upgrade {
+            for error in [
+                place.expect_err("move refused"),
+                pin.expect_err("pin refused"),
+            ] {
+                assert!(
+                    matches!(&error, BoardControlError::Work(work)
+                    if matches!(work.as_ref(), WorkError::Storage(StorageError::SchemaTooNew { found, supported })
+                        if *found == newer && *supported == WORK_FORMAT_COMPACT)),
+                    "{error}"
+                );
+            }
+            assert_eq!(s.work.high_water().await.expect("board head"), before);
+            assert_eq!(order_of(&s, "backlog").await, [pinned.id.clone(), moved.id]);
+            assert!(order_of(&s, "ready").await.is_empty());
+            assert!(!now(&s, &pinned).await.pinned);
+        } else {
+            place.expect("move on supported format");
+            pin.expect("pin on supported format");
+            assert_eq!(order_of(&s, "ready").await, [moved.id]);
+            assert!(now(&s, &pinned).await.pinned);
+        }
+    }
+}
+
 /// New cards arrive on top; a card put in a place keeps it; a card that
 /// arrives after the person ordered the column goes above the ordered ones; a
 /// pinned card stays on top in every case.

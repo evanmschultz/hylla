@@ -308,6 +308,8 @@ impl SqliteStorage {
     /// # Errors
     /// Every error of the store's vector write, for the writes still current;
     /// storage failure. Any error rolls the whole publish back.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn board_embed_publish(
         &self,
         scope: &Scope,
@@ -374,6 +376,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn board_embed_piece_failed(
         &self,
         scope: &Scope,
@@ -432,6 +436,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn board_embed_set_aside(
         &self,
         scope: &Scope,
@@ -474,6 +480,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     #[allow(clippy::too_many_arguments)]
     pub async fn board_embed_defer(
         &self,
@@ -504,6 +512,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// A file with no queue; storage failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn board_embed_unpark(
         &self,
         scope: &Scope,

@@ -194,7 +194,8 @@ async fn a_work_open_refuses_every_other_stamp_above_the_corpus_version() {
         let store = open(&path, StoreRole::Work).await;
         let refused = Storage::ensure_schema(&store).await;
         assert!(
-            matches!(refused, Err(StorageError::SchemaTooNew { found: f, .. }) if f == found),
+            matches!(refused, Err(StorageError::SchemaTooNew { found: f, supported })
+                if f == found && supported == WORK_FORMAT_COMPACT),
             "{found}: {refused:?}"
         );
         drop(store);
