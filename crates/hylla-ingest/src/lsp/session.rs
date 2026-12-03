@@ -1735,7 +1735,10 @@ mod tests {
             panic!("expected initialize refusal: {error}");
         };
         assert_eq!(servers.len(), 1);
-        assert_eq!(servers[0].command, "python3");
+        assert_eq!(
+            servers[0].command,
+            crate::testing::scripted_server_program()
+        );
         assert!(
             servers[0].cause.contains("initialize"),
             "{}",

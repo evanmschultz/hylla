@@ -28,8 +28,6 @@ use crate::LanguageServers;
 use crate::embedding::{ContentEmbeddingRuntime, EmbeddingUnits};
 #[cfg(test)]
 use std::collections::BTreeMap;
-#[cfg(test)]
-use tempfile::TempDir;
 
 /// Real git repositories built object by object, for tests that read files
 /// at a commit.
@@ -402,188 +400,45 @@ pub fn pdfium_loader_or_skip(test: &str) -> Option<&'static hylla_doc::PdfiumDoc
     }))
 }
 
-/// A server whose load takes a declared time and which, like
-/// rust-analyzer, resolves a declaration to itself and answers every call
-/// hierarchy EMPTY until that load ends. It reports the end as a status
-/// notification only when asked to. A script, because how long a real
-/// server loads depends on the machine and this one's load is an argument.
+/// The scripted language server, `src/bin/scripted_server.rs`, which these
+/// tests start as a child process: a server whose load takes a declared time
+/// and which, like rust-analyzer, resolves a declaration to itself and
+/// answers every call hierarchy EMPTY until that load ends. Its load is an
+/// argument, because how long a real server loads depends on the machine.
+///
+/// Cargo builds the program beside the package's test programs, one folder
+/// above them, whenever it builds the package's integration tests.
+///
+/// # Panics
+/// When the program is not built, naming it and the build that makes it.
 #[cfg(test)]
-pub(crate) const LOADING_SERVER: &str = r#"
-import json, re, sys, threading, time
+pub(crate) fn scripted_server_program() -> String {
+    let name = format!(
+        "hylla-ingest-scripted-server{}",
+        std::env::consts::EXE_SUFFIX
+    );
+    let test = std::env::current_exe().expect("this test program's own path");
+    let program = test
+        .parent()
+        .and_then(std::path::Path::parent)
+        .map(|dir| dir.join(&name))
+        .filter(|program| program.is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "the scripted language server {name} is not built beside {}: a run of this \
+                 crate's lib tests alone (`--lib`) does not build it; build it with \
+                 `cargo build --locked -p hylla-ingest --features test-doubles --bin \
+                 hylla-ingest-scripted-server`, or run the tests without `--lib`",
+                test.display()
+            )
+        });
+    program
+        .into_os_string()
+        .into_string()
+        .expect("a UTF-8 build folder")
+}
 
-argv = sys.argv[1:]
-
-
-def option(name, default):
-    if name not in argv:
-        return default
-    at = argv.index(name)
-    value = argv[at + 1]
-    del argv[at:at + 2]
-    return value
-
-
-# The notifications, each `{"method", "params"}`, sent in order once the load
-# ends, as gopls says more after its own load message.
-after_load = json.loads(option("--after-load", "[]"))
-# The message whose first arrival starts the load, so a test can order the
-# load after something the client does.
-load_on = option("--load-on", "initialized")
-load_seconds = int(argv[0]) / 1000
-mute = argv[1] if len(argv) > 1 else None
-# rust-analyzer reloading its workspace mid-pass: the first call-hierarchy
-# question starts a reload of this long, announced as not quiescent, and is
-# answered empty, as is every one until the reload ends.
-reload_seconds = int(argv[2]) / 1000 if len(argv) > 2 else 0
-# Which question starts the reload: its method, and text its asked line must
-# hold, so one pass's question starts it and no earlier pass's does.
-reload_on = argv[3] if len(argv) > 3 else "textDocument/prepareCallHierarchy"
-reload_at = argv[4] if len(argv) > 4 else ""
-out = threading.Lock()
-docs = {}
-loaded = threading.Event()
-reloading = threading.Event()
-loading = threading.Event()
-reports_status = False
-
-
-def read():
-    length = 0
-    while True:
-        line = sys.stdin.buffer.readline()
-        if not line:
-            return None
-        line = line.strip()
-        if not line:
-            break
-        if line.lower().startswith(b"content-length:"):
-            length = int(line.split(b":")[1])
-    return json.loads(sys.stdin.buffer.read(length))
-
-
-def write(msg):
-    body = json.dumps(msg).encode()
-    with out:
-        sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
-        sys.stdout.buffer.flush()
-
-
-def status(quiescent):
-    if reports_status:
-        write({"jsonrpc": "2.0", "method": "experimental/serverStatus",
-               "params": {"health": "ok", "quiescent": quiescent}})
-
-
-def load():
-    status(False)
-    time.sleep(load_seconds)
-    loaded.set()
-    status(True)
-    for note in after_load:
-        write({"jsonrpc": "2.0", "method": note["method"], "params": note["params"]})
-
-
-def reload():
-    time.sleep(reload_seconds)
-    loaded.set()
-    status(True)
-
-
-def span(line, start, end):
-    return {"start": {"line": line, "character": start},
-            "end": {"line": line, "character": end}}
-
-
-def declaration(uri, name):
-    for number, line in enumerate(docs[uri].split("\n")):
-        at = line.find("fn " + name + "(")
-        if at >= 0:
-            here = span(number, at + 3, at + 3 + len(name))
-            return {"name": name, "kind": 12, "uri": uri,
-                    "range": here, "selectionRange": here}
-    return None
-
-
-def name_at(uri, position):
-    line = docs[uri].split("\n")[position["line"]]
-    for found in re.finditer(r"\w+", line):
-        if found.start() <= position["character"] <= found.end():
-            return found.group()
-    return None
-
-
-def outgoing(item):
-    if not loaded.is_set() or item["name"] != "caller":
-        return []
-    uri = item["uri"]
-    for number, line in enumerate(docs[uri].split("\n")):
-        at = line.find("callee()")
-        if at >= 0 and "fn " not in line:
-            return [{"to": declaration(uri, "callee"),
-                     "fromRanges": [span(number, at, at + 6)]}]
-    return []
-
-
-def starts_reload(method, params):
-    if method != reload_on:
-        return False
-    if not reload_at:
-        return True
-    at = params.get("position") or {}
-    lines = docs.get(params["textDocument"]["uri"], "").split("\n")
-    line = at.get("line", len(lines))
-    return line < len(lines) and reload_at in lines[line]
-
-
-def answer(method, params):
-    if method == "initialize":
-        return {"capabilities": {"definitionProvider": True,
-                                 "callHierarchyProvider": True,
-                                 "implementationProvider": True,
-                                 "typeHierarchyProvider": True,
-                                 "hoverProvider": True}}
-    if reload_seconds and not reloading.is_set() and starts_reload(method, params):
-        reloading.set()
-        loaded.clear()
-        status(False)
-        threading.Thread(target=reload, daemon=True).start()
-    if method == "textDocument/definition":
-        at = params["position"]
-        return [{"uri": params["textDocument"]["uri"],
-                 "range": span(at["line"], at["character"], at["character"])}]
-    if method == "textDocument/prepareCallHierarchy":
-        if reload_seconds and not loaded.is_set():
-            return []
-        uri = params["textDocument"]["uri"]
-        found = declaration(uri, name_at(uri, params["position"]) or "")
-        return [found] if found else []
-    if method == "callHierarchy/outgoingCalls":
-        return outgoing(params["item"])
-    return None
-
-
-while True:
-    msg = read()
-    if msg is None:
-        break
-    method = msg.get("method")
-    params = msg.get("params") or {}
-    if method == "exit":
-        break
-    if method == "initialize":
-        experimental = (params.get("capabilities") or {}).get("experimental") or {}
-        reports_status = bool(experimental.get("serverStatusNotification"))
-    if method == load_on and not loading.is_set():
-        loading.set()
-        threading.Thread(target=load, daemon=True).start()
-    if method == "textDocument/didOpen":
-        doc = params["textDocument"]
-        docs[doc["uri"]] = doc["text"]
-    if "id" in msg and method != mute:
-        write({"jsonrpc": "2.0", "id": msg["id"], "result": answer(method, params)})
-"#;
-
-/// The source text [`LOADING_SERVER`] ingests in the loading-server tests: one caller and the callee it names.
+/// The source text the scripted server ingests in the loading-server tests: one caller and the callee it names.
 #[cfg(test)]
 pub(crate) const LOADING_LIB: &str =
     "pub fn caller() -> i32 {\n    callee()\n}\n\npub fn callee() -> i32 {\n    1\n}\n";
@@ -595,19 +450,14 @@ pub(crate) fn shipped_requirements() -> BTreeMap<String, bool> {
     hylla_settings::shipped_language_requirements().expect("shipped seed parses")
 }
 
-/// [`LOADING_SERVER`] run with `args` as a bare candidate. The script goes
-/// inline, so no file has to outlive the process, and tests that start
-/// several at once never share one.
+/// The [scripted server](scripted_server_program) run with `args` as a bare
+/// candidate.
 #[cfg(test)]
 pub(crate) fn loading_server_candidate(args: &[String]) -> crate::lsp::detect::ServerCandidate {
-    let argv = ["-B".to_owned(), "-c".to_owned(), LOADING_SERVER.to_owned()]
-        .into_iter()
-        .chain(args.iter().cloned())
-        .collect();
-    crate::lsp::detect::ServerCandidate::new("python3", argv)
+    crate::lsp::detect::ServerCandidate::new(scripted_server_program(), args.to_vec())
 }
 
-/// The arguments that make [`LOADING_SERVER`] send `notes`, each a method
+/// The arguments that make the scripted server send `notes`, each a method
 /// and its params, in this order once its load ends.
 #[cfg(test)]
 pub(crate) fn after_load(notes: &[(&str, serde_json::Value)]) -> [String; 2] {
@@ -621,31 +471,38 @@ pub(crate) fn after_load(notes: &[(&str, serde_json::Value)]) -> [String; 2] {
     ]
 }
 
-/// The arguments that make [`LOADING_SERVER`] start its load when the first
+/// The arguments that make the scripted server start its load when the first
 /// `method` message arrives rather than at `initialized`.
 #[cfg(test)]
 pub(crate) fn load_on(method: &str) -> [String; 2] {
     ["--load-on".to_owned(), method.to_owned()]
 }
 
-/// [`LOADING_SERVER`] run with `args`, declared as the rust server.
+/// The arguments that make the scripted server answer each `method` request
+/// asked on a line holding `at` (any line when `at` is empty) with the error
+/// `message`, code -32603.
+#[cfg(test)]
+pub(crate) fn refuse(method: &str, at: &str, message: &str) -> [String; 6] {
+    [
+        "--refuse-on".to_owned(),
+        method.to_owned(),
+        "--refuse-at".to_owned(),
+        at.to_owned(),
+        "--refuse-with".to_owned(),
+        message.to_owned(),
+    ]
+}
+
+/// The [scripted server](scripted_server_program) run with `args`, declared
+/// as the rust server.
 #[cfg(test)]
 pub(crate) fn scripted_server(
-    dir: &TempDir,
     args: &[String],
     declare: impl FnOnce(crate::lsp::detect::ServerCandidate) -> crate::lsp::detect::ServerCandidate,
 ) -> LanguageServers {
-    let script = dir.path().join("loading_server.py");
-    std::fs::write(&script, LOADING_SERVER).expect("write server script");
-    let argv = ["-B".to_owned(), script.to_string_lossy().into_owned()]
-        .into_iter()
-        .chain(args.iter().cloned())
-        .collect();
     LanguageServers::new([(
         "rust".to_owned(),
-        vec![declare(crate::lsp::detect::ServerCandidate::new(
-            "python3", argv,
-        ))],
+        vec![declare(loading_server_candidate(args))],
     )])
     .with_language_requirements(shipped_requirements())
 }
