@@ -1,6 +1,7 @@
 //! Git, run as `git -C <absolute path> <fixed argv>`, never through a shell.
 
 use std::process::{Command, Output};
+use std::time::Duration;
 
 use camino::{Utf8Path, Utf8PathBuf};
 
@@ -18,6 +19,11 @@ pub const REDIRECTS: [&str; 7] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_NAMESPACE",
 ];
+
+/// Tries of a fetch that lost a ref lock to another fetch of the same repository, and the pause
+/// before each new try: two lane commands, or another session's git, fetch `origin` at once.
+pub const FETCH_TRIES: u32 = 4;
+pub const FETCH_PAUSE: Duration = Duration::from_secs(2);
 
 /// Git in one worktree.
 #[derive(Debug, Clone)]
@@ -67,6 +73,18 @@ impl Git {
             what: format!("git {}", args.join(" ")),
             detail: "output is not UTF-8".into(),
         })
+    }
+
+    /// Fetches `remote` quietly. A fetch that another fetch of the same repository beat to a ref
+    /// lock is run again, as [`retry_fetch`] says, with a pause of [`FETCH_PAUSE`] on the real
+    /// clock, or of the step [`crate::machine::TEST_POLL_VAR`] names.
+    pub fn fetch(&self, remote: &str) -> Result<()> {
+        let pause = crate::machine::test_step().unwrap_or(FETCH_PAUSE);
+        retry_fetch(
+            || self.run(&["fetch", "--quiet", remote]).map(drop),
+            || std::thread::sleep(pause),
+            |line| println!("{line}"),
+        )
     }
 
     /// Runs `args`; exit 0 is true and exit 1 is false. Any other exit is an error.
@@ -173,6 +191,67 @@ impl Git {
     }
 }
 
+/// Runs `once`, a fetch, again while git says another fetch held a ref lock, at most
+/// [`FETCH_TRIES`] times, with a `pause` before each new try and one line through `say` for
+/// each. The fetch is always run again, never judged done by the ref it wanted: the next fetch is
+/// the cheap and honest check. Any other failure stands at once. After the last try the failure
+/// keeps git's words and adds `after <FETCH_TRIES> tries`.
+pub fn retry_fetch(
+    mut once: impl FnMut() -> Result<()>,
+    mut pause: impl FnMut(),
+    mut say: impl FnMut(&str),
+) -> Result<()> {
+    let mut tried = 1;
+    loop {
+        let e = match once() {
+            Ok(()) => return Ok(()),
+            Err(e) => e,
+        };
+        let Error::Command {
+            program,
+            args,
+            code,
+            detail,
+        } = e
+        else {
+            return Err(e);
+        };
+        if !lost_ref_lock(&detail) {
+            return Err(Error::Command {
+                program,
+                args,
+                code,
+                detail,
+            });
+        }
+        if tried == FETCH_TRIES {
+            return Err(Error::Command {
+                program,
+                args,
+                code,
+                detail: format!("{detail}; after {FETCH_TRIES} tries"),
+            });
+        }
+        say(&format!(
+            "{program} {args}: another fetch held a ref lock (try {tried} of {FETCH_TRIES}: {detail}); fetching again in {} s",
+            FETCH_PAUSE.as_secs()
+        ));
+        tried += 1;
+        pause();
+    }
+}
+
+/// True when git's words say a fetch lost a lock to another git process: `cannot lock ref
+/// '<ref>': is at <a> but expected <b>`, or `Unable to create '<path>.lock': File exists.`.
+/// Git's `unable to update local ref` counts only beside one of these, since alone it also
+/// names a full disk or a broken ref.
+fn lost_ref_lock(detail: &str) -> bool {
+    detail.contains("cannot lock ref")
+        || (detail.contains("Unable to create")
+            && detail.contains(".lock")
+            && detail.contains("File exists"))
+}
+
 /// Removes the variables that point git elsewhere. Worktrunk and lsof get this too: worktrunk
 /// runs git itself.
 pub fn drop_redirects(cmd: &mut Command) {
@@ -199,5 +278,121 @@ pub fn failure(program: &str, dir: &Utf8Path, args: &[&str], out: &Output) -> Er
             .code()
             .map_or_else(|| "signal".into(), |c| c.to_string()),
         detail: tail.into_iter().rev().collect::<Vec<_>>().join(" | "),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use super::*;
+
+    const LOST: &str =
+        "error: cannot lock ref 'refs/remotes/origin/main': is at 2966302 but expected 91f972e";
+
+    fn failed(detail: &str) -> Error {
+        Error::Command {
+            program: "git".into(),
+            args: "-C /m fetch --quiet origin".into(),
+            code: "1".into(),
+            detail: detail.into(),
+        }
+    }
+
+    #[test]
+    fn a_fetch_that_lost_a_ref_lock_is_run_again_and_any_other_failure_stands() {
+        let net = "fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com";
+        let held = "error: Unable to create '/r/refs/remotes/origin/main.lock': File exists.";
+        let update = "error: unable to update local ref 'refs/remotes/origin/main'";
+        // (case, each try's failure until one passes, the end of the error or None when it passes,
+        // tries, pauses)
+        let cases = [
+            ("passes at once", vec![], None, 1, 0),
+            ("one lost ref lock", vec![LOST], None, 2, 1),
+            ("a lock file that exists", vec![held], None, 2, 1),
+            (
+                "three lost, the fourth passes",
+                vec![LOST, LOST, held],
+                None,
+                4,
+                3,
+            ),
+            (
+                "lost on every try",
+                vec![LOST, LOST, LOST, LOST],
+                Some("is at 2966302 but expected 91f972e; after 4 tries"),
+                4,
+                3,
+            ),
+            (
+                "a network error",
+                vec![net],
+                Some("Could not resolve host: github.com"),
+                1,
+                0,
+            ),
+            (
+                "a ref not updated, with no lock named",
+                vec![update],
+                Some("unable to update local ref 'refs/remotes/origin/main'"),
+                1,
+                0,
+            ),
+        ];
+        for (case, failures, want, tries, pauses) in cases {
+            let tried = Cell::new(0);
+            let paused = Cell::new(0);
+            let said = RefCell::new(Vec::new());
+            let got = retry_fetch(
+                || {
+                    let k = tried.get();
+                    tried.set(k + 1);
+                    match failures.get(k as usize) {
+                        Some(detail) => Err(failed(detail)),
+                        None => Ok(()),
+                    }
+                },
+                || paused.set(paused.get() + 1),
+                |line| said.borrow_mut().push(line.to_owned()),
+            );
+            match (got, want) {
+                (Ok(()), None) => {}
+                (Err(e), Some(end)) => {
+                    let text = e.to_string();
+                    assert!(
+                        text.starts_with("git -C /m fetch --quiet origin failed (exit 1): "),
+                        "{case}: {text}"
+                    );
+                    assert!(text.ends_with(end), "{case}: {text}");
+                }
+                (got, want) => panic!("{case}: got {got:?}, want {want:?}"),
+            }
+            assert_eq!(tried.get(), tries, "{case}");
+            assert_eq!(paused.get(), pauses, "{case}");
+            let said = said.into_inner();
+            assert_eq!(said.len() as u32, pauses, "{case}: {said:?}");
+            if let Some(first) = said.first() {
+                assert!(
+                    first.starts_with("git -C /m fetch --quiet origin: another fetch held a ref lock (try 1 of 4: error: ")
+                        && first.ends_with("; fetching again in 2 s"),
+                    "{case}: {first}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_failure_that_is_no_git_exit_is_not_run_again() {
+        let tried = Cell::new(0);
+        let got = retry_fetch(
+            || {
+                tried.set(tried.get() + 1);
+                Err(Error::Failed(LOST.into()))
+            },
+            || panic!("no pause"),
+            |_| panic!("no line"),
+        );
+        assert!(matches!(got, Err(Error::Failed(_))));
+        assert_eq!(tried.get(), 1);
     }
 }

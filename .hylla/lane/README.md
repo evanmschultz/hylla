@@ -26,6 +26,17 @@ Nobody commits on `main` or in the main checkout.
 
 ## Commands
 
+Every fetch of `origin` (`cut`, `sync`, `land` and `free`) is run again when git says another
+fetch of the same repository held a lock it needed: `cannot lock ref '<ref>': is at <a> but
+expected <b>`, or `Unable to create '<path>.lock': File exists.` (git's `unable to update local
+ref` counts only beside one of these). Two lane commands, or another session's git, fetched at
+once; the other fetch won, so nothing is wrong. Each new try comes 2 s later and prints
+`git -C <main checkout> fetch --quiet origin: another fetch held a ref lock (try <k> of 4:
+<git's words>); fetching again in 2 s`, at most 4 tries in all. The fetch is always run again,
+never judged done by the ref it wanted. After the 4th try the command fails with git's words and
+`; after 4 tries`. Any other fetch failure, such as a network or sign-in error, fails at once,
+with no new try. Under `LANE_TEST_POLL_MS` the pause is that step, as for a hosted wait.
+
 - `lane status`: one line per worktree: path, branch, owner, clean or dirty, and `main` or
   `gate`. It also names owner records whose branch has no worktree. Reads git only; it writes its
   log line.

@@ -37,7 +37,10 @@
 //! cargo's config against exactly those. The check admits only that working directory and that
 //! environment, and [`Admitted::command`] starts the run with them and nothing else, so what was
 //! checked and what runs cannot differ. The config's `run_env` decides what that environment is.
-//! One key is added for a listed ci-job and for a cargo run on a Tauri crate: [`TARGET_DIR_ENV`].
+//! Every admitted run gets [`SCRATCH_ROOT_ENV`], set to the build volume its lane's own build
+//! folder lies on, so its test apps land on that volume and never in the boot disk's temporary
+//! folder. One more key is added for a listed ci-job and for a cargo run on a Tauri crate:
+//! [`TARGET_DIR_ENV`].
 //! A ci-job gets the lane's own build folder, the folder the build folder check has already proven.
 //! A Tauri crate's run (`--manifest-path` naming one of [`TAURI_MANIFESTS`], exactly as tracked)
 //! gets that crate's folder beside it, the one a ci-job's Tauri steps use, once the reader found
@@ -95,6 +98,13 @@ pub const EXTRA_ENV: [&str; 4] = ["RUST_BACKTRACE", "RUST_LOG", "CARGO_TERM_COLO
 /// cargo run on a Tauri crate, to that crate's folder beside it ([`sibling_target_dir`]). A
 /// request never sets it.
 pub const TARGET_DIR_ENV: &str = "CARGO_TARGET_DIR";
+
+/// The environment key the service sets for every admitted run, to the build volume of
+/// [`Config::build_volumes`] its lane's own build folder lies on ([`Admitted::build_volume`]):
+/// the declared scratch root the test harnesses keep their shared test-app folder under. The
+/// value comes from the service's config alone; a request never sets it, and the reader's
+/// environment never holds it.
+pub const SCRATCH_ROOT_ENV: &str = "CASCADE_SCRATCH_ROOT";
 
 /// The folder of the checkout a `playwright` or `knip` run starts in, and one of the two a
 /// `vitest` run may start in ([`run_cwd`]).
@@ -419,8 +429,8 @@ pub struct Admitted {
     pub args: Vec<String>,
     /// The working directory the reader checked cargo's config from.
     pub cwd: PathBuf,
-    /// The child's whole environment: the reader's [`JobEnv::env`], the allowed extras, and for a
-    /// ci-job or a Tauri crate's run [`TARGET_DIR_ENV`].
+    /// The child's whole environment: the reader's [`JobEnv::env`], the allowed extras,
+    /// [`SCRATCH_ROOT_ENV`], and for a ci-job or a Tauri crate's run [`TARGET_DIR_ENV`].
     pub env: BTreeMap<String, String>,
     /// The run's owned folders, which the service makes at admission and removes with its claim.
     pub home: RunHome,
@@ -597,6 +607,9 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
     // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the operator's own home, Cargo home and network; nothing is sealed.
     let job = check_job(config, request, facts, &cwd)?;
     let mut env = child_env(&request.env, job)?;
+    // A request never sets this key (child_env refuses it), and the reader's environment never
+    // holds it (check_job refuses it). The volume the build folder check proved, from config.
+    env.insert(SCRATCH_ROOT_ENV.into(), build_volume.display().to_string());
     // A request never sets this key (child_env refuses it), and the reader's environment never
     // holds it (check_job refuses it).
     if ci_job {
@@ -2220,6 +2233,10 @@ mod tests {
             env.remove(TARGET_DIR_ENV).map(PathBuf::from),
             facts.build_folder.clone()
         );
+        assert_eq!(
+            env.remove(SCRATCH_ROOT_ENV).as_deref(),
+            Some("/Volumes/HyllaBuild")
+        );
         // Nothing else is added to the environment the reader checked.
         assert_eq!(env, facts.job.unwrap().env);
     }
@@ -2330,6 +2347,10 @@ mod tests {
             assert!(!admitted.tauri);
             let mut env = admitted.env;
             assert_eq!(env.remove(PLAYWRIGHT_WORKERS_ENV).as_deref(), Some("4"));
+            assert_eq!(
+                env.remove(SCRATCH_ROOT_ENV).as_deref(),
+                Some("/Volumes/HyllaBuild")
+            );
             // Nothing else is added to the environment the reader checked.
             assert_eq!(env, facts.job.unwrap().env, "{:?}", config.run_env);
         }
@@ -2473,6 +2494,10 @@ mod tests {
                 assert!(!admitted.tauri);
                 let mut env = admitted.env;
                 assert_eq!(env.remove(VITEST_WORKERS_ENV).as_deref(), Some("4"));
+                assert_eq!(
+                    env.remove(SCRATCH_ROOT_ENV).as_deref(),
+                    Some("/Volumes/HyllaBuild")
+                );
                 // Nothing else is added to the environment the reader checked.
                 assert_eq!(env, facts.job.unwrap().env, "{dir} {:?}", config.run_env);
             }
@@ -2824,6 +2849,7 @@ mod tests {
             [
                 "CARGO_HOME",
                 "CARGO_NET_OFFLINE",
+                "CASCADE_SCRATCH_ROOT",
                 "HOME",
                 "LANG",
                 "LOGNAME",
@@ -2843,6 +2869,7 @@ mod tests {
             "the service's TMPDIR never reaches the run: {env:?}"
         );
         assert_eq!(env["CARGO_NET_OFFLINE"], "true");
+        assert_eq!(env[SCRATCH_ROOT_ENV], "/Volumes/HyllaBuild");
         assert_eq!(env["PATH"], config().path);
         assert!(
             !env.values().any(|v| v.contains("/Users/u")),
@@ -4209,6 +4236,46 @@ mod tests {
         }
     }
 
+    /// The scratch root comes from the service's config alone: a value in the service's own
+    /// environment never reaches the run, and one in the request or the reader's environment is
+    /// refused, the volume's own path among them.
+    #[test]
+    fn a_runs_scratch_root_is_the_services_build_volume_and_no_sender_value_wins() {
+        for (config, reader_service_env) in [
+            (config(), facts().service_env),
+            (operator_config(), operator_service_env()),
+        ] {
+            let mut service_env = reader_service_env;
+            service_env.push((SCRATCH_ROOT_ENV.into(), "/tmp/sender".into()));
+            let job = JobEnv::new(&config, &request(CARGO_OK), ADA.into(), &service_env);
+            assert!(!job.env.contains_key(SCRATCH_ROOT_ENV), "{:?}", job.env);
+            let facts = Facts {
+                service_env,
+                job: Ok(job),
+                ..facts()
+            };
+            let admitted = check(&config, &request(CARGO_OK), &facts).unwrap();
+            assert_eq!(admitted.env[SCRATCH_ROOT_ENV], "/Volumes/HyllaBuild");
+
+            for value in ["/tmp/sender", "/Volumes/HyllaBuild"] {
+                let mut req = request(CARGO_OK);
+                req.env.insert(SCRATCH_ROOT_ENV.into(), value.into());
+                let why = denied(&config, &req, &facts);
+                assert!(why.contains("is not allowed; only"), "{value}: {why}");
+
+                let mut read = facts.clone();
+                if let Ok(job) = read.job.as_mut() {
+                    job.env.insert(SCRATCH_ROOT_ENV.into(), value.into());
+                }
+                let why = denied(&config, &request(CARGO_OK), &read);
+                assert!(
+                    why.starts_with("the run's environment is not"),
+                    "{value}: {why}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn disallowed_env_keys_are_denied() {
         for key in [
@@ -4298,6 +4365,7 @@ mod tests {
             keys,
             [
                 "CARGO_HOME",
+                "CASCADE_SCRATCH_ROOT",
                 "HOME",
                 "LANG",
                 "LOGNAME",
@@ -4549,6 +4617,11 @@ mod tests {
                         Some(format!("/Volumes/HyllaBuild/hylla-build-wt-ada{suffix}")),
                         "{argv:?}"
                     );
+                    assert_eq!(
+                        env.remove(SCRATCH_ROOT_ENV).as_deref(),
+                        Some("/Volumes/HyllaBuild"),
+                        "{argv:?}"
+                    );
                     // Nothing else is added to the environment the reader checked.
                     assert_eq!(env, job().env, "{argv:?}");
                 }
@@ -4592,6 +4665,12 @@ mod tests {
             match (check(&config, &request(CARGO_OK), &facts), volume) {
                 (Ok(admitted), Some(volume)) => {
                     assert_eq!(admitted.build_volume, PathBuf::from(volume), "{folder}");
+                    // The run's scratch root is the volume its own build folder lies on.
+                    assert_eq!(
+                        admitted.env.get(SCRATCH_ROOT_ENV).map(String::as_str),
+                        Some(volume),
+                        "{folder}"
+                    );
                 }
                 (Err(denied), None) => {
                     // The requester hears fixed words; only the operator's detail names paths.
