@@ -1612,6 +1612,22 @@ export function GraphCanvas({
     cosmos.render(undefined, 0);
   }, [hoverId]);
 
+  // The chain index is built once per graph and a hover or a click reads it.
+  // Built once the map is drawn and the browser is idle, so neither the first
+  // paint nor the first hover waits on it; one that comes sooner builds it.
+  useEffect(() => {
+    if (readyGeneration === 0) return;
+    const build = (): void => {
+      chainIndexOf(graph);
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      const idle = window.requestIdleCallback(build);
+      return () => window.cancelIdleCallback(idle);
+    }
+    const timer = window.setTimeout(build, 0);
+    return () => window.clearTimeout(timer);
+  }, [graph, readyGeneration]);
+
   // Esc ends the hover box while the keys are on the canvas or on nothing,
   // before the canvas's own keys step back; it is listened for only while a
   // box shows. An open bar box takes Esc first, and a field, a dialog or

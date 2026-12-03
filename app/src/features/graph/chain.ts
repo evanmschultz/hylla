@@ -175,9 +175,19 @@ export interface Chain {
   readonly down: Uint8Array;
 }
 
-function walk(focus: number, start: Int32Array, to: Int32Array): Uint8Array {
-  const seen = new Uint8Array(start.length - 1);
-  const queue = new Int32Array(start.length - 1);
+/**
+ * Marks in `seen` each node reachable from `focus` over `start`/`to`. `seen`
+ * and `queue` hold one slot per node; `seen` is cleared first, so a caller may
+ * hand the same arrays to every walk.
+ */
+function walk(
+  focus: number,
+  start: Int32Array,
+  to: Int32Array,
+  seen: Uint8Array = new Uint8Array(start.length - 1),
+  queue: Int32Array = new Int32Array(start.length - 1),
+): Uint8Array {
+  seen.fill(0);
   let head = 0;
   let tail = 0;
   queue[tail++] = focus;
@@ -203,6 +213,37 @@ export function walkChain(index: ChainIndex, focus: number): Chain {
     focus,
     up: walk(focus, index.upStart, index.upTo),
     down: walk(focus, index.downStart, index.downTo),
+  };
+}
+
+/** The arrays {@link walkChainReused} writes over, one set per index. */
+const scratch = new WeakMap<
+  ChainIndex,
+  { up: Uint8Array; down: Uint8Array; queue: Int32Array }
+>();
+
+/**
+ * {@link walkChain} into arrays kept with `index` and written over by the next
+ * call on the same index: read the chain before walking again, and never keep
+ * it. A hover walks on every pointer rest, and fresh arrays per walk feed the
+ * garbage collector the pauses a frame cannot hide. The walk calls nothing
+ * outside this module, so no other walk starts while one runs.
+ */
+export function walkChainReused(index: ChainIndex, focus: number): Chain {
+  const n = index.upStart.length - 1;
+  let kept = scratch.get(index);
+  if (kept === undefined) {
+    kept = {
+      up: new Uint8Array(n),
+      down: new Uint8Array(n),
+      queue: new Int32Array(n),
+    };
+    scratch.set(index, kept);
+  }
+  return {
+    focus,
+    up: walk(focus, index.upStart, index.upTo, kept.up, kept.queue),
+    down: walk(focus, index.downStart, index.downTo, kept.down, kept.queue),
   };
 }
 
