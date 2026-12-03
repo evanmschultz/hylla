@@ -543,8 +543,9 @@ and runs only what it selects.
   device words, storage names, fonts, the phone terminal font size, zoom, the settings index,
   hard px, rem font sizes, safe area, type sizes, pills, class strings, licences, hover titles and
   window focus). `cargo xtask check-mine` runs those walker files by name, not their folders.
-  Lint's `front-end scans` fail when a test that lists a folder is not named, and xtask's tests
-  when a rule that can match a walked file does not name its walker.
+  Lint's `front-end scans` fail when a test that lists a folder is not named, or a `WALKS`
+  walker is gone or not run by a file it walks, and xtask's tests when a rule that can match a
+  walked file does not name its walker.
 - **Coverage never runs on a push:** it reruns every Rust test instrumented, so the
   push gate would run them twice. It runs in `cargo xtask ci`, the before-a-release run.
   Any plan reason saying "weekly on GitHub" is stale; scheduled coverage remains owed.
@@ -575,8 +576,8 @@ and runs only what it selects.
 - **Held to the source:** `every_read_out_of_a_package_is_routed_to_its_reader` scans every
   package for reads out of its own directory, of a file or a whole folder, and fails when a change
   to one would not reach the reader. A read the map leaves unrouted is named there, with why, in
-  `UNROUTED_READS`. `the_recipe_asks_the_map_about_exactly_its_tiers` holds this recipe to the
-  map's tiers.
+  `UNROUTED_READS`, and the test fails when the map routes a row's read.
+  `the_recipe_asks_the_map_about_exactly_its_tiers` holds this recipe to the map's tiers.
 - **What it cannot see:** a read built from a path the scan cannot resolve, and a front-end test's
   `fs` read, which `vitest related` does not follow. The rules route the ones in the tree today.
 `cargo xtask ci-job changed` runs the local jobs the same map selects.

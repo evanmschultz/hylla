@@ -10872,16 +10872,17 @@ pub(crate) mod tests {
     }
 
     /// Whether `gap`, the source between two literals, carries the path on: closing brackets
-    /// and one `.join(`. Anything else ends the path, so a literal after it (a message, a path a
-    /// later statement builds) is never joined on.
-    fn joins(gap: &str) -> bool {
+    /// and one `.join(`, or a `concat!` argument's comma while `in_concat`. Anything else ends the
+    /// path, so a literal after it (a message, a path a later statement builds) is never joined on.
+    fn joins(gap: &str, in_concat: bool) -> bool {
         let gap: String = gap.chars().filter(|c| !c.is_whitespace()).collect();
-        gap.trim_start_matches(')') == ".join("
+        let rest = gap.trim_start_matches(')');
+        rest == ".join(" || (in_concat && rest == ",")
     }
 
     /// Reads that leave their crate: `include_str!`/`include_bytes!`/`include!` literals resolved
     /// against the file, `env!("CARGO_MANIFEST_DIR")` joined with the literals of its `.join(`
-    /// chain, and any other `../` literal resolved against the crate (a test's cwd).
+    /// chain or its `concat!`, and any other `../` literal resolved against the crate (a test's cwd).
     pub(crate) fn out_of_tree_reads(
         root: &Path,
         crate_dirs: &BTreeSet<String>,
@@ -10912,8 +10913,17 @@ pub(crate) mod tests {
                         consumed.insert(k);
                         let mut joined = crate_rel.to_path_buf();
                         let mut end = pos + lit.len() + 2;
+                        // Open while the gaps are the `concat!`'s own commas: one closing
+                        // bracket (`env!`'s) before the first, none after.
+                        let mut in_concat = t
+                            .strip_suffix("env!(")
+                            .is_some_and(|b| b.trim_end().ends_with("concat!("));
+                        let mut closes = 1;
                         for (m, (p2, seg)) in lits.iter().enumerate().skip(k + 1) {
-                            if !joins(&src[end..*p2]) {
+                            let gap = &src[end..*p2];
+                            in_concat &= gap.matches(')').count() == closes;
+                            closes = 0;
+                            if !joins(gap, in_concat) {
                                 break;
                             }
                             consumed.insert(m);
@@ -11000,6 +11010,16 @@ pub(crate) mod tests {
                 "a message after the path",
                 "read(Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../b/x.json\")).expect(\"the x\");",
                 &["crates/b/x.json"],
+            ),
+            (
+                "a concat! of the crate's folder, then a join",
+                "let p = Path::new(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../b\")).join(\"x.json\");",
+                &["crates/b/x.json"],
+            ),
+            (
+                "an argument after a concat! path",
+                "open(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../b\"), \"../changed\");",
+                &["crates/b", "crates/changed"],
             ),
             (
                 "an argument after the crate's own folder",

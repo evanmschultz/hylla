@@ -2633,6 +2633,7 @@ fn force(why: String, everything: &mut Option<String>) {
 }
 
 type Reads = [(&'static str, &'static str)];
+
 /// The workspace package named `name`, for a name the root lock or manifest reached.
 fn workspace_package(pkgs: &Packages, name: &str) -> Option<usize> {
     pkgs.0
@@ -6397,6 +6398,26 @@ GATE_FLAKES=/owned/flakes
         }
     }
 
+    /// The control on the stale-row check: a `READS` row that routes an `UNROUTED_READS` read
+    /// makes that row stale.
+    #[test]
+    fn an_unrouted_reads_row_the_map_routes_is_named_stale() {
+        let pkgs = real();
+        let mut table = READS.to_vec();
+        table.push((
+            "crates/hylla-work/",
+            "crates/hylla-fe-api/src/bin/devserver.rs",
+        ));
+        let (_, problems) = unrouted(&pkgs, &table);
+        assert!(
+            problems.iter().any(|p| {
+                p.contains("reads crates/hylla-fe-api/src/bin/devserver.rs,")
+                    && p.ends_with("is routed now: drop the row")
+            }),
+            "{problems:#?}"
+        );
+    }
+
     /// A file compiled into a crate's shipped code changes every binary built from that crate.
     /// `READS` routes a file to the reader's tests alone and says nothing to the prebuilt-backend
     /// question, so such a file must be routed by a `RULES` entry: with `READS` emptied, a change
@@ -6491,12 +6512,9 @@ GATE_FLAKES=/owned/flakes
             let i = r.reader;
             let p = &pkgs.0[i];
             let file = r.at.rsplit_once(':').unwrap().0;
-            if UNROUTED_READS
+            let declared = UNROUTED_READS
                 .iter()
-                .any(|(f, t, _)| *f == file && *t == r.target)
-            {
-                continue;
-            }
+                .any(|(f, t, _)| *f == file && *t == r.target);
             if p.dir == "xtask/" {
                 // The gate-tests tier runs xtask's suite for every change that is neither prose
                 // nor front end, which run no cargo test, and `ci-job changed`'s test job
@@ -6526,7 +6544,17 @@ GATE_FLAKES=/owned/flakes
                             .is_subset(&plan.reached)
                     }
             };
-            if let Some(file) = r.files.iter().find(|f| !routed(f)) {
+            let unrouted_file = r.files.iter().find(|f| !routed(f));
+            if declared {
+                // A row the map now routes would go on excusing the read.
+                if unrouted_file.is_none() {
+                    problems.push(format!(
+                        "{} reads {}, and every change to it selects {}: its UNROUTED_READS row \
+                         (xtask/src/gate_map.rs) is routed now: drop the row",
+                        r.at, r.target, p.name
+                    ));
+                }
+            } else if let Some(file) = unrouted_file {
                 problems.push(format!(
                     "{} ({}) reads {}, and a change to {} does not select {}",
                     r.at,
@@ -6639,7 +6667,7 @@ GATE_FLAKES=/owned/flakes
     }
 
     /// Literals the scan finds that name a tracked file or folder the source never reads from the
-    /// tree.
+    /// tree, or reads only where another rule routes that read; such a row's why names the rule.
     const NOT_READS: &[(&str, &str, &str)] = &[
         (
             "crates/hylla-ingest/src/surfaces/lockfile.rs",
@@ -6765,11 +6793,14 @@ GATE_FLAKES=/owned/flakes
             .into_iter()
             .map(|r| (r.at.rsplit_once(':').unwrap().0.to_owned(), r.target))
             .collect();
-        for (file, target, _) in NOT_READS.iter().chain(UNROUTED_READS) {
-            assert!(
-                seen.contains(&((*file).to_owned(), (*target).to_owned())),
-                "({file}, {target}) is no literal the scan sees: drop the row"
-            );
+        for (table, rows) in [("NOT_READS", NOT_READS), ("UNROUTED_READS", UNROUTED_READS)] {
+            for (file, target, _) in rows {
+                assert!(
+                    seen.contains(&((*file).to_owned(), (*target).to_owned())),
+                    "({file}, {target}) is no literal the scan sees: drop its {table} row \
+                     (xtask/src/gate_map.rs)"
+                );
+            }
         }
     }
 
