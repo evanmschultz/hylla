@@ -31,8 +31,8 @@ export const PROTOCOL_NAMESPACE = "pw:protocol";
  * The declared setting: `1` keeps a failed test's protocol capture, `0` or
  * unset keeps none. Off by default because recording every message costs a
  * few percent of wall time on every run, passing ones included; the runs that
- * exist to explain a failure (the gate's flake re-runs, the nightly full set)
- * declare it on.
+ * exist to explain a failure (the flake re-runs of the gate and of the hosted
+ * nightly) declare it on.
  *
  * Outside the `HYLLA_` prefix: the product reads every `HYLLA_` variable as its
  * own configuration, and the gate's tooling sets this one for a run it starts.
