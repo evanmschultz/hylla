@@ -322,8 +322,9 @@ where
 /// that opened and is still the one opened, is [`NameLock::Free`], since a
 /// serve never removes its file; no lock file under any name there is
 /// [`NameLock::NoLockFile`], since a serve pinned to a card takes none. A
-/// folder that is not there or cannot be verified, a lock that cannot be
-/// read, a platform with no answer, or no folder given reads
+/// folder that is not there reads as no lock file too: no session has claimed
+/// a name. A folder that is there and cannot be opened or verified, a lock
+/// that cannot be read, a platform with no answer, or no folder given reads
 /// [`NameLock::Unread`].
 pub fn send_locks(dir: Option<&Path>) -> impl Fn(&[String]) -> NameLock {
     move |names: &[String]| match dir {
@@ -773,8 +774,9 @@ mod tests {
     }
 
     /// The real read: no lock file is [`NameLock::NoLockFile`], a claim
-    /// dropped leaves a free lock file, and no folder is unread. Fails when a
-    /// name that never ran reads free, or a free lock file reads as none.
+    /// dropped leaves a free lock file, a folder that is not there is no lock file
+    /// too, and no folder given is unread. Fails when a name that never ran reads
+    /// free, or a free lock file reads as none.
     #[test]
     fn a_send_reads_no_lock_file_a_free_lock_and_no_folder_apart() {
         let dir = tempfile::tempdir().expect("sessions");
@@ -793,10 +795,15 @@ mod tests {
         }
         let absent = dir.path().join("absent");
         let seen = send_locks(Some(&absent))(&list(&["planner"]));
-        assert!(
-            matches!(seen, NameLock::Unread(_)),
-            "a sessions folder that is not there refuses nothing: {seen:?}"
-        );
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                seen,
+                NameLock::NoLockFile,
+                "a sessions folder that is not there means nobody holds a name"
+            );
+        } else {
+            assert!(matches!(seen, NameLock::Unread(_)), "{seen:?}");
+        }
         assert_eq!(
             send_locks(None)(&list(&["planner"])),
             NameLock::Unread(HolderUnknown::Missing)

@@ -136,11 +136,12 @@ pub enum NameLock {
     /// A lock file was observed and none of the checked spellings was observed held. It
     /// says nothing of who made the file.
     Free,
-    /// No spelling has a lock file, in a folder verified to be the one opened: nothing
-    /// proves a serve ever took the name here.
+    /// No spelling has a lock file, in a folder verified to be the one opened, or the folder
+    /// does not exist because no serve has ever claimed a name here: nothing proves a serve
+    /// ever took the name.
     NoLockFile,
-    /// Not answered: the folder is absent or cannot be verified, a lock cannot be read, or
-    /// the platform gives no answer.
+    /// Not answered: the folder cannot be opened or verified, a lock cannot be read, or the
+    /// platform gives no answer.
     Unread(HolderUnknown),
 }
 
@@ -149,7 +150,10 @@ pub enum NameLock {
 ///
 /// It reads as [`admission_read`] does, through one opened folder checked again after the
 /// reads, so a folder swapped in meanwhile is never read; it also tells a free lock file from
-/// none. A spelling that is no board name is skipped.
+/// none. A spelling that is no board name is skipped. A folder that is not there reads as
+/// [`NameLock::NoLockFile`]: the first claim makes it, so its absence means nobody holds any
+/// name. Every other failure to open it, a symlink or a file in its place included, reads as
+/// [`NameLock::Unread`].
 pub fn name_lock_read(dir: &Path, names: &[String]) -> NameLock {
     #[cfg(target_os = "macos")]
     {
@@ -184,6 +188,11 @@ fn admission_checked(dir: &Path, names: &[String], before_check: impl FnOnce()) 
     match spellings_checked(dir, names, before_check) {
         Checked::Held(name) => Admission::Held { name: name.clone() },
         Checked::Clear { .. } => Admission::Admitted,
+        // A new holder is admitted only through a folder proven to be the one opened.
+        Checked::NoFolder => Admission::NotAdmitted {
+            name: None,
+            why: HolderUnknown::Missing,
+        },
         Checked::Unread(name, why) => Admission::NotAdmitted {
             name: name.cloned(),
             why,
@@ -197,7 +206,7 @@ fn name_lock_checked(dir: &Path, names: &[String], before_check: impl FnOnce()) 
     match spellings_checked(dir, names, before_check) {
         Checked::Held(_) => NameLock::Held,
         Checked::Clear { lock_file: true } => NameLock::Free,
-        Checked::Clear { lock_file: false } => NameLock::NoLockFile,
+        Checked::Clear { lock_file: false } | Checked::NoFolder => NameLock::NoLockFile,
         Checked::Unread(_, why) => NameLock::Unread(why),
     }
 }
@@ -210,6 +219,8 @@ enum Checked<'a> {
     /// No lock held, in a folder checked again after the reads; `lock_file` says whether any
     /// spelling had a lock file.
     Clear { lock_file: bool },
+    /// The folder, or a folder above it, does not exist: no lock was ever taken there.
+    NoFolder,
     /// The spelling whose lock could not be read, `None` for the folder, and why.
     Unread(Option<&'a String>, HolderUnknown),
 }
@@ -223,6 +234,7 @@ fn spellings_checked<'a>(
     use lock_read::{Folder, Leaf};
     let folder = match Folder::open(dir) {
         Ok(folder) => folder,
+        Err(HolderUnknown::Missing) => return Checked::NoFolder,
         Err(why) => return Checked::Unread(None, why),
     };
     let mut unreadable = None;
@@ -886,22 +898,153 @@ mod tests {
             );
         }
 
-        /// An absent folder, a symlink in its place, an unreadable lock, and a folder swapped
-        /// after the reads are unread, never no lock file. Fails when an absent folder or a
-        /// swapped one reads as a name that never ran.
+        /// What a send reads of a sessions folder in each state, as a case table. A folder that
+        /// is not there, or empty, means nobody holds any name: no lock file, for one name, for
+        /// several, and for none. A folder that exists and cannot be opened, a file or a symlink
+        /// in its place, stays unread. Fails when a missing folder brings back the note, or when
+        /// a folder that cannot be read is taken for an empty one.
         #[test]
-        fn a_send_reads_an_absent_unverifiable_or_swapped_folder_as_unread() {
+        fn a_send_reads_a_missing_or_empty_folder_as_no_lock_file_and_any_other_fault_as_unread() {
+            enum Want {
+                Exactly(NameLock),
+                Unread,
+            }
+            type Make = fn(&Path) -> std::path::PathBuf;
+            let open_failed = |code| {
+                Want::Exactly(NameLock::Unread(HolderUnknown::Io {
+                    operation: "open directory",
+                    code: Some(code),
+                }))
+            };
+            let none = || Want::Exactly(NameLock::NoLockFile);
+            let missing: Make = |root| root.join("board-sessions");
+            let missing_parent: Make = |root| root.join("no-data-root").join("board-sessions");
+            let empty: Make = |root| {
+                let dir = root.join("board-sessions");
+                std::fs::create_dir(&dir).expect("folder");
+                dir
+            };
+            let a_file: Make = |root| {
+                let dir = root.join("board-sessions");
+                std::fs::write(&dir, b"").expect("a file in the folder's place");
+                dir
+            };
+            let dangling: Make = |root| {
+                let dir = root.join("board-sessions");
+                std::os::unix::fs::symlink(root.join("nowhere"), &dir).expect("dangling symlink");
+                dir
+            };
+            let linked: Make = |root| {
+                let real = root.join("real");
+                std::fs::create_dir(&real).expect("real folder");
+                let dir = root.join("board-sessions");
+                std::os::unix::fs::symlink(&real, &dir).expect("symlink");
+                dir
+            };
+            let cases: [(&str, Make, &[&str], Want); 11] = [
+                ("missing, one name", missing, &["orch"], none()),
+                (
+                    "missing, several names",
+                    missing,
+                    &["b-new", "b-old"],
+                    none(),
+                ),
+                ("missing, no recipient", missing, &[], none()),
+                (
+                    "missing with its data root",
+                    missing_parent,
+                    &["orch"],
+                    none(),
+                ),
+                ("empty, one name", empty, &["orch"], none()),
+                ("empty, several names", empty, &["b-new", "b-old"], none()),
+                ("empty, no recipient", empty, &[], none()),
+                (
+                    "a file in its place",
+                    a_file,
+                    &["orch"],
+                    open_failed(libc::ENOTDIR),
+                ),
+                (
+                    "a file in its place, no recipient",
+                    a_file,
+                    &[],
+                    open_failed(libc::ENOTDIR),
+                ),
+                (
+                    "a dangling symlink in its place",
+                    dangling,
+                    &["orch"],
+                    open_failed(libc::ENOTDIR),
+                ),
+                (
+                    "a symlink to a folder in its place",
+                    linked,
+                    &["orch"],
+                    Want::Unread,
+                ),
+            ];
+            for (case, make, names, want) in cases {
+                let root = tempfile::tempdir().expect("owned root");
+                let dir = make(root.path());
+                let before = entries(root.path());
+                let seen = name_lock_read(&dir, &spellings(names));
+                match want {
+                    Want::Exactly(want) => assert_eq!(seen, want, "{case}"),
+                    Want::Unread => {
+                        assert!(matches!(seen, NameLock::Unread(_)), "{case}: {seen:?}");
+                    }
+                }
+                assert_eq!(entries(root.path()), before, "{case}: the read made a file");
+            }
+        }
+
+        /// A sessions folder that exists and may not be read stays unread: only a folder that
+        /// is not there means nobody holds a name. Fails when a denied folder reads as empty.
+        #[test]
+        fn a_send_reads_a_folder_it_may_not_open_as_unread() {
+            use std::os::unix::fs::PermissionsExt;
+            // SAFETY: geteuid takes no argument and cannot fail.
+            if unsafe { libc::geteuid() } == 0 {
+                eprintln!(
+                    "SKIPPED a_send_reads_a_folder_it_may_not_open_as_unread: root opens a \
+                     folder with mode 000, so the denial cannot be made"
+                );
+                return;
+            }
+            let root = tempfile::tempdir().expect("owned root");
+            let dir = root.path().join("board-sessions");
+            std::fs::create_dir(&dir).expect("folder");
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000))
+                .expect("deny the folder");
+            let seen = name_lock_read(&dir, &spellings(&["orch"]));
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                .expect("let the temp folder be removed");
+            assert_eq!(
+                seen,
+                NameLock::Unread(HolderUnknown::Io {
+                    operation: "open directory",
+                    code: Some(libc::EACCES),
+                })
+            );
+        }
+
+        /// A damaged lock and a folder swapped after the reads stay unread; a missing folder
+        /// still refuses a new holder, which admits only through a folder proven to be the one
+        /// opened. Fails when a damaged lock or a swapped folder reads as a name that never ran.
+        #[test]
+        fn a_send_reads_a_damaged_lock_or_a_swapped_folder_as_unread() {
             let root = tempfile::tempdir().expect("owned root");
             let names = spellings(&["orch"]);
             let dir = root.path().join("sessions");
             assert_eq!(
-                name_lock_read(&dir, &names),
-                NameLock::Unread(HolderUnknown::Missing)
+                admission_read(&dir, &names),
+                Admission::NotAdmitted {
+                    name: None,
+                    why: HolderUnknown::Missing
+                }
             );
             std::fs::create_dir(&dir).expect("folder");
-            let link = root.path().join("link");
-            std::os::unix::fs::symlink(&dir, &link).expect("symlink");
-            assert!(matches!(name_lock_read(&link, &names), NameLock::Unread(_)));
             let swapped = name_lock_checked(&dir, &names, || {
                 std::fs::rename(&dir, root.path().join("moved")).expect("move away");
                 std::fs::create_dir(&dir).expect("another in its place");
