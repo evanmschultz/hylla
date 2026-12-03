@@ -139,9 +139,11 @@ pnpm exec playwright show-trace test-results/run-<timestamp>/<test-dir>/trace.zi
 
 Playwright empties `outputDir` before each run, so the per-run directory is what lets an
 intermittent failure still be read after the next run has started. When a run starts it
-keeps the five newest runs, plus the five newest older runs that hold a failed test's
-`trace.zip` or `pw-protocol.log`, and deletes the rest. One `pnpm test:e2e` makes a run per
-config, so a count of runs alone would delete a failure within a few runs. A lane's
+keeps the five newest runs, plus the five newest older runs that did not pass cleanly (a
+failed test, a `trace.zip` or `pw-protocol.log`, or no finished result), and deletes the
+rest, with the pinned binaries and open folders of the runs it deletes. A run whose runner
+still lives is never deleted. One `pnpm test:e2e` makes a run per config, so a count of runs
+alone would delete a failure within a few runs. A lane's
 `test-results` goes with its worktree when the lane is reaped: copy a failure you still
 need to a `hylla-evidence-*` folder first. Tracing is not retry-gated, so nothing
 retries to produce it and no intermittent red is turned green. Screenshots are off — the
@@ -277,10 +279,9 @@ names dependencies no network can fetch — the server never loads a project and
 out its deadline instead. The same rule binds every spec that provisions its own artifact: a
 synthesised tmp tree needs a standalone manifest written into it.
 
-It is deliberately NOT `fixtures/foundation`. That tree is ruled a moving target (DL-348 item
-10), so a browser tier pinned to it would go red on work meant to move it.
+It is deliberately NOT `fixtures/foundation`. That tree is ruled a moving target, so a browser tier pinned to it would go red on work meant to move it.
 
-`search.spec.ts` and `graph-scale.spec.ts` pin `hylla@main` — the DL-104 fixture
+`search.spec.ts` and `graph-scale.spec.ts` pin `hylla@main` — the fixture
 (`docs/fixtures/FE3B_E4C0_FIXTURE.json`), 283 MB, gitignored, not reproducible by the harness.
 `corpus-scope.ts` asks `GET /artifacts` and SKIPS those specs naming the absent scope, so the
 tier stays runnable on a clean machine and a default green run is not read as evidence for
