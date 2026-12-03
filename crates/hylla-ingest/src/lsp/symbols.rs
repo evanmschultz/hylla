@@ -415,8 +415,130 @@ pub(crate) fn ask_in_chunks<T>(
     progress: &mut QueryProgress<'_>,
     mut send: impl FnMut(&[Ask<'_>]) -> Vec<Result<Vec<T>, LspError>>,
 ) -> Answers<T> {
+    let len = chunk_len(asks.len(), in_flight);
+    ask_in_batches(pass, asks, len, on_refusal, progress, &mut send)
+}
+
+/// Sends `asks` as [`ask_in_chunks`] does, under one more rule: of the asks
+/// that share a group in `groups` (one per ask; an ask past its end is in no
+/// group), only the first goes out until it has been answered.
+///
+/// A group is the asks inside one macro call. A server answers the first of
+/// them only once it has expanded the call, which for a large macro takes
+/// minutes, and every other ask of the call waits on that same expansion:
+/// sent together they would fill every slot with one wait. So each chunk
+/// leads with the first ask of up to half as many groups as there are slots,
+/// and fills the rest with asks that wait on no expansion; the rest of a
+/// group goes out in a later chunk, to a server that has expanded its call.
+/// A slow first ask holds one slot and its chunk's end, and no chunk is longer
+/// than [`chunk_len`], so a silent server fails the pass as soon as it does
+/// with no groups, and progress is reported as often. Answers come back in the
+/// order of `asks`; a failure stops the pass at the first failed ask in the
+/// order sent. With no group of two asks or more, this is [`ask_in_chunks`].
+pub(crate) fn ask_grouped<T>(
+    pass: &'static str,
+    asks: &[Ask<'_>],
+    groups: &[Option<usize>],
+    in_flight: std::num::NonZeroUsize,
+    on_refusal: OnRefusal,
+    progress: &mut QueryProgress<'_>,
+    mut send: impl FnMut(&[Ask<'_>]) -> Vec<Result<Vec<T>, LspError>>,
+) -> Answers<T> {
+    let len = chunk_len(asks.len(), in_flight);
+    let Some(chunks) = grouped_chunks(asks.len(), groups, len, in_flight) else {
+        return ask_in_chunks(pass, asks, in_flight, on_refusal, progress, send);
+    };
+    let mut answers: Vec<Option<Vec<T>>> = asks.iter().map(|_| None).collect();
+    for chunk in chunks {
+        let picked: Vec<Ask<'_>> = chunk.iter().map(|&at| asks[at]).collect();
+        let got = ask_in_batches(pass, &picked, picked.len(), on_refusal, progress, &mut send)?;
+        for (at, answer) in chunk.into_iter().zip(got) {
+            answers[at] = Some(answer);
+        }
+    }
+    Ok(answers
+        .into_iter()
+        .map(|answer| answer.expect("every ask is in one chunk"))
+        .collect())
+}
+
+/// The chunks [`ask_grouped`] sends, as indices into its `asks` asks: each
+/// ask once, no chunk longer than `len`. `None` when no group holds two asks.
+///
+/// A chunk takes, in this order: the first ask of up to half of `in_flight`
+/// groups not yet asked; the rest of each group whose first went out in an
+/// earlier chunk; every ask of no group, or of a group of one; and last, when
+/// nothing else is left to send, more first asks.
+fn grouped_chunks(
+    asks: usize,
+    groups: &[Option<usize>],
+    len: usize,
+    in_flight: std::num::NonZeroUsize,
+) -> Option<Vec<Vec<usize>>> {
+    use std::collections::VecDeque;
+    use std::collections::hash_map::Entry;
+
+    let group = |at: usize| groups.get(at).copied().flatten();
+    let mut size: HashMap<usize, usize> = HashMap::new();
+    for at in 0..asks {
+        if let Some(group) = group(at) {
+            *size.entry(group).or_default() += 1;
+        }
+    }
+    if size.values().all(|&n| n < 2) {
+        return None;
+    }
+    let (mut leads, mut plain) = (VecDeque::new(), VecDeque::new());
+    let mut held: HashMap<usize, Vec<usize>> = HashMap::new();
+    for at in 0..asks {
+        match group(at).filter(|group| size[group] > 1) {
+            None => plain.push_back(at),
+            Some(group) => match held.entry(group) {
+                Entry::Vacant(entry) => {
+                    entry.insert(Vec::new());
+                    leads.push_back(at);
+                }
+                Entry::Occupied(mut entry) => entry.get_mut().push(at),
+            },
+        }
+    }
+    let len = len.max(1);
+    let cold = (in_flight.get() / 2).clamp(1, len);
+    let fill = |from: &mut VecDeque<usize>, chunk: &mut Vec<usize>, upto: usize| {
+        while chunk.len() < upto {
+            let Some(at) = from.pop_front() else { break };
+            chunk.push(at);
+        }
+    };
+    let mut ready = VecDeque::new();
+    let mut chunks = Vec::new();
+    while !(leads.is_empty() && ready.is_empty() && plain.is_empty()) {
+        let mut chunk = Vec::with_capacity(len);
+        fill(&mut leads, &mut chunk, cold);
+        fill(&mut ready, &mut chunk, len);
+        fill(&mut plain, &mut chunk, len);
+        fill(&mut leads, &mut chunk, len);
+        for &at in &chunk {
+            if let Some(rest) = group(at).and_then(|group| held.remove(&group)) {
+                ready.extend(rest);
+            }
+        }
+        chunks.push(chunk);
+    }
+    Some(chunks)
+}
+
+/// Sends `asks` `len` at a time through `send`, as [`ask_in_chunks`] says.
+fn ask_in_batches<T>(
+    pass: &'static str,
+    asks: &[Ask<'_>],
+    len: usize,
+    on_refusal: OnRefusal,
+    progress: &mut QueryProgress<'_>,
+    send: &mut impl FnMut(&[Ask<'_>]) -> Vec<Result<Vec<T>, LspError>>,
+) -> Answers<T> {
     let mut answers = Vec::with_capacity(asks.len());
-    for chunk in asks.chunks(chunk_len(asks.len(), in_flight)) {
+    for chunk in asks.chunks(len.max(1)) {
         let sent = send(chunk);
         if sent.len() != chunk.len() {
             return Err(PassFailure::Server(LspError::Io(std::io::Error::new(
@@ -1053,6 +1175,67 @@ class K {
     }
 
     const FOUR: std::num::NonZeroUsize = std::num::NonZeroUsize::new(4).unwrap();
+
+    /// Each case's chunks hold every ask once, none longer than its chunk; a
+    /// group's later asks go out after the chunk of its first; and a chunk
+    /// leads with at most half of four groups while other asks wait. A
+    /// `groups` list shorter than the asks reads the asks past its end as in
+    /// no group.
+    #[test]
+    fn grouped_chunks_lead_each_group_and_bound_every_chunk() {
+        struct Case {
+            name: &'static str,
+            asks: usize,
+            groups: Vec<Option<usize>>,
+            len: usize,
+            want: Option<Vec<Vec<usize>>>,
+        }
+        let cases = [
+            Case {
+                name: "no group",
+                asks: 3,
+                groups: vec![None; 3],
+                len: 4,
+                want: None,
+            },
+            Case {
+                name: "groups of one",
+                asks: 2,
+                groups: vec![Some(1), Some(2)],
+                len: 4,
+                want: None,
+            },
+            Case {
+                name: "one call, then plain asks",
+                asks: 6,
+                groups: vec![Some(1), Some(1), Some(1), None, None, None],
+                len: 4,
+                want: Some(vec![vec![0, 3, 4, 5], vec![1, 2]]),
+            },
+            Case {
+                name: "three calls lead two at a time",
+                asks: 6,
+                groups: vec![Some(1), Some(1), Some(2), Some(2), Some(3), Some(3)],
+                len: 4,
+                want: Some(vec![vec![0, 2, 4], vec![1, 3, 5]]),
+            },
+            Case {
+                name: "groups shorter than the asks",
+                asks: 4,
+                groups: vec![Some(1), Some(1)],
+                len: 4,
+                want: Some(vec![vec![0, 2, 3], vec![1]]),
+            },
+        ];
+        for case in cases {
+            assert_eq!(
+                grouped_chunks(case.asks, &case.groups, case.len, FOUR),
+                case.want,
+                "{}",
+                case.name
+            );
+        }
+    }
 
     #[test]
     fn every_answer_comes_back_in_the_order_asked() {

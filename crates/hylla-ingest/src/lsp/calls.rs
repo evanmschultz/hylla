@@ -404,7 +404,9 @@ pub(crate) struct CallsPlan {
 }
 
 /// Plans the pass: every declared callable of a `served` language, at its
-/// own name.
+/// own name, and each function expression bound to a name
+/// (`const f = () => …`) at that name, where its server places a call item
+/// there.
 ///
 /// # Errors
 /// [`CallEdgeError::Symbols`] when the units cannot be gathered;
