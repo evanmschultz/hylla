@@ -118,8 +118,12 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
     /// # Errors
     /// The store could not release it; the lease then ends on its own.
     pub async fn stop(&mut self) -> Result<(), PortError> {
-        if let Some(fence) = self.fence.take() {
-            return self.store.release(&fence).await;
+        // The fence goes only once the store has answered: a stop dropped
+        // before then leaves it for the next stop to give up.
+        if let Some(fence) = self.fence.clone() {
+            let released = self.store.release(&fence).await;
+            self.fence = None;
+            return released;
         }
         if self.claim_unanswered {
             self.store.release_owner(&self.owner).await?;
