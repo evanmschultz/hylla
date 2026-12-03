@@ -1657,6 +1657,38 @@ fn a_hold_file_replaced_between_two_reads_of_one_tick_is_audited_in_its_own_word
 }
 
 #[test]
+fn a_lock_line_not_the_holder_line_is_audited_unmarked_past_a_replaced_hold_file() {
+    let mut h = ticking();
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    // A line with no token is not heavy-run's holder line.
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.groups.clear();
+        procs.starts.insert(PID, START + 1);
+        procs.holds = HoldProbe::Fails(HOLD_REPLACED.to_string());
+    }
+    h.restart_after_crash();
+    assert!(meta(&h, a).interrupted.is_some());
+    for _ in 0..3 {
+        tick(&h);
+    }
+    let failed = events(&h, "leftover-check-failed");
+    assert!(!failed.is_empty(), "{failed:?}");
+    for line in &failed {
+        let error = line["error"].as_str().unwrap_or_default();
+        assert!(error.contains("not this run's holder line"), "{failed:?}");
+        assert!(!error.contains(HOLD_REPLACED), "{failed:?}");
+    }
+    let shared = &h.service.as_ref().unwrap().shared;
+    assert_eq!(shared.lock().leftover_erred.get(&a), Some(&false));
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert!(releases(&h).is_empty());
+    assert!(events(&h, "leftover-freed").is_empty());
+}
+
+#[test]
 fn a_run_kept_for_its_group_whose_output_a_process_holds_is_not_freed_though_its_hold_reads_free() {
     let h = ticking();
     // The hold file reads free; a process outside the run's group holds its output.
