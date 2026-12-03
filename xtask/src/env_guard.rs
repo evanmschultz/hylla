@@ -1,6 +1,9 @@
-//! Gate: `std::env::var`/`var_os`/`vars`/`vars_os` reads are banned outside
-//! `hylla-config`, the SOLE env/config reader (`docs/constitution/crates.md`; INV-010's
-//! falsifier is "a `std::env` read outside `hylla-config`").
+//! Gate, two checks over the source tree:
+//! - `std::env::var`/`var_os`/`vars`/`vars_os` reads are banned outside
+//!   `hylla-config`, the SOLE env/config reader (`docs/constitution/crates.md`).
+//! - Every environment-variable NAME the tree declares still parses under
+//!   `hylla_config::EnvVarName::parse`; see [`check_declared_names`]. It lives here, not in
+//!   `hylla-config`'s tests, because a change in any crate can break it.
 //!
 //! A textual scan, not a `syn`-based AST walk (no new deps; agents may not
 //! `cargo add` — orchestrator-only) — good enough for a merge-gate lint:
@@ -26,7 +29,7 @@
 //!    HISTFILE/APPDIR/etc. to EMULATE a terminal — a terminal's own env
 //!    conventions, not hylla config. The HYLLA integration edge
 //!    (`app/src-tauri/src/hylla.rs`, `lib.rs`) stays GUARDED: it must
-//!    still route env through `hylla-config` (INV-010).
+//!    still route env through `hylla-config`.
 //!
 //! `xtask` itself is exempt by construction: [`scan_roots`] only walks
 //! `crates/*/src` and the Tauri shells' `src`, never `xtask/`.
@@ -50,9 +53,17 @@ pub struct Violation {
 /// + bare `env::var(...)` call-site style used across the workspace.
 const BANNED_SUBSTRINGS: &[&str] = &["env::var(", "env::var_os(", "env::vars(", "env::vars_os("];
 
-/// Runs the gate: scans the workspace, prints every violation, and returns
-/// `Err` (failing the `ci` step) if any were found.
+/// Runs the gate: both checks, each printing what it found, and `Err` (failing the `ci` step)
+/// if either found something.
 pub fn check(workspace_root: &Path) -> Result<()> {
+    let reads = check_reads(workspace_root);
+    let names = check_declared_names(workspace_root);
+    reads.and(names)
+}
+
+/// The read ban: scans the workspace, prints every violation, and returns `Err` if any were
+/// found.
+fn check_reads(workspace_root: &Path) -> Result<()> {
     let violations = scan(workspace_root)?;
     if violations.is_empty() {
         println!("env-guard: no std::env::var/vars reads outside hylla-config");
@@ -66,7 +77,7 @@ pub fn check(workspace_root: &Path) -> Result<()> {
         eprintln!("  {}:{}: {}", v.file.display(), v.line, v.text.trim());
     }
     anyhow::bail!(
-        "std::env is read outside hylla-config (INV-010): route these through \
+        "std::env is read outside hylla-config: route these through \
          hylla_config::Cascade instead, or move the call into a #[cfg(test)]/tests/ block"
     );
 }
@@ -913,6 +924,154 @@ fn tokens(code: &str) -> Vec<&str> {
     out
 }
 
+/// Call shapes that declare an environment-variable NAME, each a literal prefix of the quoted
+/// NAME it declares.
+const DECLARATION_MARKERS: [&str; 5] = [
+    ".env(",
+    ".env_remove(",
+    "env::var(",
+    "env::var_os(",
+    "key_env_var",
+];
+
+/// Source roots that declare NAMEs. `app/src-tauri` is outside the Cargo workspace yet declares
+/// the git and shell variables the desktop shell spawns with.
+const DECLARATION_ROOTS: [&str; 3] = ["crates", "xtask", "app/src-tauri/src"];
+
+/// The fewest canonical NAMEs a real tree declares. A walk that finds fewer has gone blind, and a
+/// blind walk reports green.
+const MIN_CANONICAL_NAMES: usize = 25;
+
+/// The declaration label every scanned NAME is parsed under.
+const DECLARED_BY: &str = "claude_code";
+
+/// The name check. `EnvVarName::parse` may only say no to pasted credentials, so a NAME this
+/// tree declares must still parse: a refusal would be an outage. It ranges over the declaration
+/// sites, not a hand-kept list that drifts from them.
+///
+/// Scope: a syntax recogniser over [`DECLARATION_MARKERS`] in `.rs` files under
+/// [`DECLARATION_ROOTS`], test code included. A NAME built by `format!`, held in a constant,
+/// reached through a helper or declared into settings.db at run time is invisible to it. Listed
+/// [`hylla_config::RESERVED_ENV_NAMES`] and NAMEs outside `[A-Z_][A-Z0-9_]*` (Windows'
+/// `ProgramFiles` among them) are not graded: the parser refuses both by design.
+pub fn check_declared_names(workspace_root: &Path) -> Result<()> {
+    let mut declared = std::collections::BTreeMap::new();
+    let mut files = 0;
+    for relative in DECLARATION_ROOTS {
+        let mut per_root = std::collections::BTreeMap::new();
+        let mut per_root_files = 0;
+        let dir = workspace_root.join(relative);
+        if dir.is_dir() {
+            scan_declarations(&dir, &mut per_root, &mut per_root_files)?;
+        }
+        if per_root_files == 0 || per_root.is_empty() {
+            anyhow::bail!(
+                "env-guard: {relative} yielded {} names over {per_root_files} files; \
+                 a scan that finds nothing reports a false green",
+                per_root.len()
+            );
+        }
+        for (name, at) in per_root {
+            declared.entry(name).or_insert(at);
+        }
+        files += per_root_files;
+    }
+
+    let canonical: Vec<(&String, &String)> = declared
+        .iter()
+        .filter(|(name, _)| is_graded(name))
+        .collect();
+    if canonical.len() < MIN_CANONICAL_NAMES {
+        anyhow::bail!(
+            "env-guard: {} canonical names over {files} files is below the {MIN_CANONICAL_NAMES} \
+             this tree is known to declare",
+            canonical.len()
+        );
+    }
+
+    let refused: Vec<_> = canonical
+        .into_iter()
+        .filter(|(name, _)| hylla_config::EnvVarName::parse(DECLARED_BY, (*name).clone()).is_err())
+        .collect();
+    if refused.is_empty() {
+        println!(
+            "env-guard: every declared env name parses ({} names over {files} files)",
+            declared.len()
+        );
+        return Ok(());
+    }
+    let list: String = refused
+        .iter()
+        .map(|(name, at)| format!("\n  {at}: {name}"))
+        .collect();
+    anyhow::bail!(
+        "env-guard: {} declared env name(s) refused by hylla_config::EnvVarName::parse; rename \
+         each, or change the rule in hylla-config if the name is right:{list}",
+        refused.len()
+    );
+}
+
+/// A NAME the parser is meant to accept: not a listed reserved name, and in `[A-Z_][A-Z0-9_]*`.
+fn is_graded(name: &str) -> bool {
+    !hylla_config::RESERVED_ENV_NAMES
+        .iter()
+        .any(|(n, _)| *n == name)
+        && name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Every `.rs` file under `dir`, `target` folders skipped: each quoted NAME at a declaration
+/// site, with the first `path:line` that declares it.
+fn scan_declarations(
+    dir: &Path,
+    found: &mut std::collections::BTreeMap<String, String>,
+    files: &mut usize,
+) -> Result<()> {
+    for entry in std::fs::read_dir(dir).with_context(|| format!("read_dir {}", dir.display()))? {
+        let path = entry?.path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|n| n == "target") {
+                continue;
+            }
+            scan_declarations(&path, found, files)?;
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            *files += 1;
+            let src = std::fs::read_to_string(&path)
+                .with_context(|| format!("read {}", path.display()))?;
+            for (name, line) in declared_names(&src) {
+                found
+                    .entry(name)
+                    .or_insert_with(|| format!("{}:{line}", path.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The quoted NAMEs in `src` at a declaration site, each with its 1-based line. A marker counts
+/// when, past spaces, tabs, `(`, `:` and `=`, a `"` opens on the same line; the NAME runs to
+/// the next `"` or line end.
+fn declared_names(src: &str) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    for marker in DECLARATION_MARKERS {
+        for (at, _) in src.match_indices(marker) {
+            let mut rest = src[at + marker.len()..].chars();
+            let opened = rest
+                .by_ref()
+                .find(|c| !matches!(c, ' ' | '(' | ':' | '=' | '\t'))
+                .is_some_and(|c| c == '"');
+            if !opened {
+                continue;
+            }
+            let name: String = rest.take_while(|c| *c != '"' && *c != '\n').collect();
+            out.push((name, src[..at].matches('\n').count() + 1));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -1044,7 +1203,7 @@ mod tests {
     #[test]
     fn check_is_ok_on_a_tree_with_nothing_to_scan() {
         let dir = tempfile::tempdir().unwrap();
-        check(dir.path()).unwrap();
+        check_reads(dir.path()).unwrap();
     }
 
     /// `check()` returns `Err` when a violation is present — the load-
@@ -1136,7 +1295,7 @@ mod tests {
     /// Exemption (5), both directions: a read under the vendored shell's
     /// `app/src-tauri/src/modules/**` is exempt, but the HYLLA integration
     /// edge (`app/src-tauri/src/hylla.rs`) is NOT — it must still route env
-    /// through hylla-config (INV-010) — and `crates/*/src` stays guarded.
+    /// through hylla-config — and `crates/*/src` stays guarded.
     #[test]
     fn vendored_modules_exempt_but_hylla_edge_and_crates_still_guarded() {
         let dir = tempfile::tempdir().unwrap();
@@ -1748,6 +1907,117 @@ mod tests {
                 gated = false;
             }
             out
+        }
+    }
+
+    /// The declaration recogniser, one case per call shape. Fixtures escape their quotes so this
+    /// file's own scan never reads them as declarations.
+    #[test]
+    fn declared_names_reads_each_declaration_shape() {
+        type Found = &'static [(&'static str, usize)];
+        let cases: &[(&str, &str, Found)] = &[
+            ("a command env", "c.env(\"APP_A\", v);\n", &[("APP_A", 1)]),
+            (
+                "env_remove with spaces",
+                "c.env_remove(  \"B_B\");\n",
+                &[("B_B", 1)],
+            ),
+            (
+                "a var_os read on line two",
+                "\nstd::env::var_os(\"C\")\n",
+                &[("C", 2)],
+            ),
+            (
+                "a key_env_var setting",
+                "key_env_var = \"D_KEY\"\n",
+                &[("D_KEY", 1)],
+            ),
+            (
+                "a key_env_var field holding no literal",
+                "key_env_var: Some(x)\n",
+                &[],
+            ),
+            ("a NAME held in a variable", "c.env(name, v);\n", &[]),
+            (
+                "a quote left open at line end",
+                "c.env(\"E\n\");\n",
+                &[("E", 1)],
+            ),
+        ];
+        for (what, src, want) in cases {
+            let got = declared_names(src);
+            let want: Vec<(String, usize)> =
+                want.iter().map(|(n, l)| ((*n).to_owned(), *l)).collect();
+            assert_eq!(got, want, "{what}");
+        }
+    }
+
+    /// The name check over whole trees: a refused NAME, a blind walk and a short count each fail;
+    /// `target`, reserved and non-canonical NAMEs are not graded.
+    #[test]
+    fn check_declared_names_over_trees() {
+        let decl = |name: &str| format!("c.env(\"{name}\", v);\n");
+        let enough: String = (0..MIN_CANONICAL_NAMES)
+            .map(|i| decl(&format!("NAME_{i}")))
+            .collect();
+        let long_run = "A".repeat(hylla_config::EnvVarName::MAX_SEGMENT_LEN + 1);
+        let reserved = hylla_config::RESERVED_ENV_NAMES[0].0;
+        type Files = Vec<(&'static str, String)>;
+        let cases: Vec<(&str, Files, Option<&str>)> = vec![
+            ("every root declares NAMEs that parse", vec![], None),
+            (
+                "a run past the segment bound is refused, named with its place",
+                vec![("crates/b/src/lib.rs", decl(&long_run))],
+                Some("crates/b/src/lib.rs:1"),
+            ),
+            (
+                "a NAME under target is not read",
+                vec![("crates/b/target/x.rs", decl(&long_run))],
+                None,
+            ),
+            (
+                "reserved and non-canonical NAMEs are not graded",
+                vec![(
+                    "crates/b/src/lib.rs",
+                    decl(reserved) + &decl("ProgramFiles"),
+                )],
+                None,
+            ),
+            (
+                "a root with no declarations is a blind walk",
+                vec![("app/src-tauri/src/lib.rs", String::new())],
+                Some("app/src-tauri/src yielded 0 names"),
+            ),
+            (
+                "too few canonical NAMEs",
+                vec![("crates/a/src/lib.rs", decl("ONLY"))],
+                Some("below the"),
+            ),
+        ];
+        for (what, overrides, want_err) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let mut files = vec![
+                ("crates/a/src/lib.rs", enough.clone()),
+                ("xtask/src/main.rs", decl("XTASK_NAME")),
+                ("app/src-tauri/src/lib.rs", decl("SHELL")),
+            ];
+            for (path, body) in overrides {
+                files.retain(|(p, _)| *p != path);
+                files.push((path, body));
+            }
+            for (path, body) in &files {
+                let path = dir.path().join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                write_file(&path, body);
+            }
+            let got = check_declared_names(dir.path());
+            match want_err {
+                None => got.unwrap_or_else(|e| panic!("{what}: {e:#}")),
+                Some(want) => {
+                    let err = format!("{:#}", got.expect_err(what));
+                    assert!(err.contains(want), "{what}: {err}");
+                }
+            }
         }
     }
 
