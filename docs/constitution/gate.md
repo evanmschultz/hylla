@@ -1124,7 +1124,13 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   process under the old two locks as `cargo xtask heavy-run --holder check-mine --wait` takes them,
   because the service's sealed environment does not carry `RUSTDOCFLAGS`: it needs
   `.hylla/heavy-run.toml` (a FAIL that says so when it is missing), builds in the lane's own build
-  folder as a plain cargo does, and its result line says "route 2". The
+  folder as a plain cargo does, and its result line says "route 2". It holds the lane's lock
+  (`lane.lock` in the lane's git folder, the lock a lane command takes) from before its plan to
+  its end, so a sync after a landing waits for it and then skips the lane; when another command
+  holds the lock, it waits 60 s as the lane tool does and then ends with `FAIL lane-lock`,
+  naming the holder, before any check runs (`--list` takes no lock). It reads HEAD, a merge in
+  progress and the tracked files' state at the start and at the end, and when they differ its
+  last check line is `FAIL head-unmoved`, since the result then describes no single commit. The
   last line counts passed, failed, skipped and left. A check skipped because its tool is missing
   here (no `app/node_modules` or `mobile/node_modules`, no cargo-shear) makes the run exit
   non-zero and says how to get the tool. `--list` runs nothing. What it does not run it prints as `LEFT` lines, "left to GitHub",

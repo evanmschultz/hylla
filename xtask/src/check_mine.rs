@@ -33,6 +33,8 @@ use crate::gate_map::{self, Graph, Packages, Plan, Tier, Vitest};
 use crate::{dep_hygiene, doc_counts, doc_foundation, licences, no_fonts};
 use xtask::heavy_run;
 
+use lane_hold::Guard;
+
 /// The run service client, written out as the rules for heavy runs ask.
 pub const HEAVY_CLIENT: &str = "/Volumes/HyllaBuild/heavy-bin/heavy";
 /// Where the service keeps each run's output, for a client that names no output line.
@@ -1206,9 +1208,63 @@ fn how_to_get(c: &Cmd) -> String {
 
 /// Runs `checks` one at a time, writing a line as each ends, then the LEFT lines and the total.
 /// The exit code: 0 only when nothing failed or was refused, and no check skipped for a tool
-/// missing here: a run that checked nothing is not green.
+/// missing here: a run that checked nothing is not green. Only the tests run it unguarded.
+#[cfg(test)]
 pub fn execute(
     edge: &mut dyn Edge,
+    root: &Path,
+    derived: &Derived,
+    salt: &str,
+    fail_fast: bool,
+    out: &mut dyn Write,
+) -> Result<i32> {
+    execute_guarded(
+        edge,
+        &mut lane_hold::Unguarded,
+        root,
+        derived,
+        salt,
+        fail_fast,
+        out,
+    )
+}
+
+/// The total line; other tools and people read its shape, so it never changes.
+fn total(passed: usize, failed: usize, skipped: usize, left: usize) -> String {
+    format!(
+        "check-mine: {passed} passed, {failed} failed, {skipped} skipped (not checked here), \
+         {left} left to GitHub"
+    )
+}
+
+/// A guard's line, as an ordinary PASS or FAIL line counted in the total; `true` for a PASS.
+fn guard_line(
+    out: &mut dyn Write,
+    line: &lane_hold::GuardLine,
+    passed: &mut usize,
+    failed: &mut usize,
+) -> Result<bool> {
+    let lane_hold::GuardLine { name, secs, result } = line;
+    match result {
+        Ok(info) => {
+            *passed += 1;
+            writeln!(out, "PASS {name}  {secs}s  {info}")?;
+        }
+        Err(info) => {
+            *failed += 1;
+            writeln!(out, "FAIL {name}  {secs}s  {info}")?;
+        }
+    }
+    out.flush()?;
+    Ok(result.is_ok())
+}
+
+/// [`execute`] under `guard`: its first line comes before the first check, and a FAIL there ends
+/// the run with the total; its last line comes after the last check, before the LEFT lines.
+#[allow(clippy::too_many_arguments)]
+pub fn execute_guarded(
+    edge: &mut dyn Edge,
+    guard: &mut dyn Guard,
     root: &Path,
     derived: &Derived,
     salt: &str,
@@ -1226,6 +1282,12 @@ pub fn execute(
     let (mut passed, mut failed, mut skipped) = (0, 0, 0);
     let mut missing: Vec<(String, String)> = Vec::new();
     let mut online: Option<bool> = None;
+    if let Some(line) = guard.begin()
+        && !guard_line(out, &line, &mut passed, &mut failed)?
+    {
+        writeln!(out, "{}", total(passed, failed, skipped, 0))?;
+        return Ok(1);
+    }
     for check in &derived.checks {
         let key = key_for(&check.name, salt);
         let start = Instant::now();
@@ -1263,6 +1325,9 @@ pub fn execute(
             break;
         }
     }
+    if let Some(line) = guard.end() {
+        guard_line(out, &line, &mut passed, &mut failed)?;
+    }
     for (job, why) in &derived.left {
         writeln!(out, "LEFT {job}  0s  left to GitHub: {job}: {why}")?;
     }
@@ -1274,9 +1339,8 @@ pub fn execute(
     }
     writeln!(
         out,
-        "check-mine: {passed} passed, {failed} failed, {skipped} skipped (not checked here), {} \
-         left to GitHub",
-        derived.left.len()
+        "{}",
+        total(passed, failed, skipped, derived.left.len())
     )?;
     Ok(if failed == 0 && missing.is_empty() {
         0
@@ -1377,6 +1441,13 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
         fail_fast,
         only,
     } = parse(args)?;
+    // The lock comes before the plan, so the plan and every check read one head; --list runs
+    // nothing and takes none.
+    let mut guard: Box<dyn Guard> = if list {
+        Box::new(lane_hold::Unguarded)
+    } else {
+        Box::new(lane_hold::take(root))
+    };
     let mb = ci_job::git(root, &["merge-base", "HEAD", &base])?.with_context(|| {
         format!(
             "check-mine: no merge-base between HEAD and {base}: fetch it (git fetch origin) or \
@@ -1437,7 +1508,718 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
     }
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
-    execute(&mut Real, root, &derived, &salt, fail_fast, &mut out)
+    execute_guarded(
+        &mut Real,
+        guard.as_mut(),
+        root,
+        &derived,
+        &salt,
+        fail_fast,
+        &mut out,
+    )
+}
+
+mod lane_hold {
+    //! The lane's lock and its head, held still while `check-mine` runs.
+    //!
+    //! A lane command that changes a lane (a sync's merge after a landing, a commit) takes an exclusive
+    //! advisory lock, as `File::try_lock` takes one, on [`LOCK_FILE`] in the lane's own git folder; a
+    //! second command waits a bounded time, then gives up and names the holder from the file's one line,
+    //! `<command> pid <pid> since <UTC time>`. `check-mine` takes the same lock for its whole run, so no
+    //! merge moves the lane's head between two of its checks: the sync waits, then skips this lane. The
+    //! lane tool is its own workspace (`.hylla/lane`, `src/lane_lock.rs`) and xtask does not depend on
+    //! it, so the file name, the line's form and the wait are held here too and must match it.
+    //!
+    //! The lock ends with the process, on a panic too. Std opens every file close-on-exec, so no child
+    //! (the run service client, a route 2 run, git) inherits the descriptor and keeps the lock alive
+    //! after `check-mine` is gone.
+    //!
+    //! The head check is the second line of defence: HEAD, a merge in progress and the tracked files'
+    //! state, read at the start and at the end, must agree, or the result describes no single commit.
+    //!
+    //! It lives in this file so that the gate map's rule for `check-mine` reaches it.
+
+    use std::fs::{File, OpenOptions, TryLockError};
+    use std::io::{Seek as _, SeekFrom, Write as _};
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    use anyhow::{Context as _, Result};
+
+    use crate::ci_job;
+
+    /// The lock file, in the lane's git folder (`git rev-parse --absolute-git-dir`).
+    pub const LOCK_FILE: &str = "lane.lock";
+    /// How long `check-mine` waits for a lane command, as long as a lane command waits for another.
+    pub const WAIT_LIMIT: Duration = Duration::from_secs(60);
+    /// The pause between two tries.
+    pub const WAIT_PAUSE: Duration = Duration::from_secs(2);
+    /// Tries in all: one at once, then one after each pause until the limit.
+    pub const WAIT_TRIES: u32 = (WAIT_LIMIT.as_secs() / WAIT_PAUSE.as_secs()) as u32 + 1;
+    /// The check line for the lock.
+    pub const LOCK_CHECK: &str = "lane-lock";
+    /// The check line for the head.
+    pub const HEAD_CHECK: &str = "head-unmoved";
+    /// The command this process names in the lock file.
+    const ME: &str = "check-mine";
+
+    /// The lock edge: one try at the lane's lock, and what its file says.
+    pub trait Lock {
+        /// The held lock; it is released when this drops.
+        type Hold;
+        /// One try: the hold, with `line` written into the file, or `None` while another holds it.
+        fn try_hold(&mut self, line: &str) -> std::io::Result<Option<Self::Hold>>;
+        /// What the lock file says now.
+        fn read(&self) -> String;
+    }
+
+    /// The real lock: an flock on the file at this path.
+    pub struct FileLock(pub PathBuf);
+
+    impl Lock for FileLock {
+        type Hold = File;
+
+        fn try_hold(&mut self, line: &str) -> std::io::Result<Option<File>> {
+            // Never truncated before the lock is held: a waiter must not wipe the holder's line.
+            let mut file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&self.0)?;
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(e)) => return Err(e),
+            }
+            file.set_len(0)?;
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(line.as_bytes())?;
+            Ok(Some(file))
+        }
+
+        fn read(&self) -> String {
+            std::fs::read_to_string(&self.0).unwrap_or_default()
+        }
+    }
+
+    /// The line this process writes into the lock file: `check-mine pid <pid> since <UTC time>`, so a
+    /// waiting lane command names it.
+    pub fn holder_line(pid: u32, secs: u64) -> String {
+        let (y, m, d) = crate::gate_stamp::civil(secs);
+        let rem = secs % 86_400;
+        format!(
+            "{ME} pid {pid} since {y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z\n",
+            rem / 3600,
+            rem % 3600 / 60,
+            rem % 60
+        )
+    }
+
+    /// The holder a waiting line and a FAIL line name, from the lock file's `text`.
+    pub fn describe(text: &str) -> String {
+        match text.lines().next().map(str::trim).filter(|l| !l.is_empty()) {
+            Some(line) if line.contains(" pid ") && line.contains(" since ") => line.to_owned(),
+            Some(line) => {
+                let shown: String = line.chars().take(80).collect();
+                format!("its lock file reads {shown:?}")
+            }
+            None => "its holder has not written its name yet".to_owned(),
+        }
+    }
+
+    /// Takes `lock`, writing `line`. While another holds it: one line through `say`, then a
+    /// `pause` before each new try, at most `tries` tries. `Ok(Err(holder))` when it is still held.
+    pub fn hold<L: Lock>(
+        lock: &mut L,
+        line: &str,
+        tries: u32,
+        mut pause: impl FnMut(),
+        mut say: impl FnMut(&str),
+    ) -> std::io::Result<std::result::Result<L::Hold, String>> {
+        let mut tried = 1;
+        let mut said = false;
+        loop {
+            if let Some(held) = lock.try_hold(line)? {
+                return Ok(Ok(held));
+            }
+            let holder = describe(&lock.read());
+            if !said {
+                say(&format!(
+                    "check-mine: another command holds this lane's lock ({holder}); waiting up to {} s",
+                    WAIT_LIMIT.as_secs()
+                ));
+                said = true;
+            }
+            if tried >= tries {
+                return Ok(Err(holder));
+            }
+            tried += 1;
+            pause();
+        }
+    }
+
+    /// What the lane's checkout is at one moment.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TreeState {
+        pub head: String,
+        /// Whether a merge is in progress (`MERGE_HEAD` exists).
+        pub merging: bool,
+        /// `git status`'s lines for tracked files.
+        pub dirty: Vec<String>,
+    }
+
+    /// The head edge: the checkout's state now.
+    pub trait Tree {
+        fn state(&mut self) -> Result<TreeState>;
+    }
+
+    /// The real checkout, read by git.
+    pub struct GitTree(pub PathBuf);
+
+    impl Tree for GitTree {
+        fn state(&mut self) -> Result<TreeState> {
+            let root = self.0.as_path();
+            let head =
+                ci_job::git(root, &["rev-parse", "HEAD"])?.context("git rev-parse HEAD failed")?;
+            let merging =
+                ci_job::git(root, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])?.is_some();
+            // No optional locks: this read must not take the index lock a lane command may want.
+            let status = ci_job::git(
+                root,
+                &[
+                    "--no-optional-locks",
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=no",
+                ],
+            )?
+            .context("git status failed")?;
+            Ok(TreeState {
+                head,
+                merging,
+                dirty: status.lines().map(str::to_owned).collect(),
+            })
+        }
+    }
+
+    /// The PASS or FAIL line of the head check, from the state at the start and at the end.
+    pub fn compare(start: &TreeState, end: &TreeState) -> std::result::Result<String, String> {
+        const AGAIN: &str = "the result describes no single commit; run it again";
+        if start.head != end.head {
+            return Err(format!(
+                "the lane's head moved during the check: {} to {}: {AGAIN}",
+                start.head, end.head
+            ));
+        }
+        let head = &start.head;
+        if start.merging != end.merging {
+            let what = if end.merging { "began" } else { "ended" };
+            return Err(format!(
+                "a merge {what} in the lane during the check at {head}: {AGAIN}"
+            ));
+        }
+        if start.dirty != end.dirty {
+            return Err(format!(
+                "the lane's tracked files changed during the check at {head} ({} uncommitted at the \
+                 start, {} at the end): {AGAIN}",
+                start.dirty.len(),
+                end.dirty.len()
+            ));
+        }
+        Ok(match start.dirty.len() {
+            0 => format!("{head} at the start and the end, tracked files clean"),
+            n => format!(
+                "{head} at the start and the end, {n} tracked file(s) uncommitted, checked as they stand"
+            ),
+        })
+    }
+
+    /// One line a guard adds to the run: an ordinary PASS (`Ok`) or FAIL (`Err`) line.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct GuardLine {
+        pub name: &'static str,
+        pub secs: u64,
+        pub result: std::result::Result<String, String>,
+    }
+
+    /// What holds a run still: a line before the first check, where a FAIL ends the run, and a line
+    /// after the last.
+    pub trait Guard {
+        fn begin(&mut self) -> Option<GuardLine>;
+        fn end(&mut self) -> Option<GuardLine>;
+    }
+
+    /// No guard: a run that adds no line.
+    pub struct Unguarded;
+
+    impl Guard for Unguarded {
+        fn begin(&mut self) -> Option<GuardLine> {
+            None
+        }
+        fn end(&mut self) -> Option<GuardLine> {
+            None
+        }
+    }
+
+    /// The lane's lock, held from [`LaneGuard::take`] until [`Guard::end`] or a drop, and the
+    /// state the head check compares against.
+    pub struct LaneGuard<H, T> {
+        begun: GuardLine,
+        start: Option<TreeState>,
+        tree: T,
+        held: Option<H>,
+    }
+
+    impl<H, T: Tree> LaneGuard<H, T> {
+        /// A guard whose lock line is the FAIL `info`: nothing runs.
+        pub fn failed(tree: T, secs: u64, info: String) -> Self {
+            Self {
+                begun: GuardLine {
+                    name: LOCK_CHECK,
+                    secs,
+                    result: Err(info),
+                },
+                start: None,
+                tree,
+                held: None,
+            }
+        }
+
+        /// Takes `lock` as [`hold`] does, then reads the tree's state at the start.
+        pub fn take<L: Lock<Hold = H>>(
+            lock: &mut L,
+            mut tree: T,
+            line: &str,
+            tries: u32,
+            pause: impl FnMut(),
+            say: impl FnMut(&str),
+        ) -> Self {
+            let started = Instant::now();
+            let got = hold(lock, line, tries, pause, say);
+            let secs = started.elapsed().as_secs();
+            let held = match got {
+                Err(e) => return Self::failed(tree, secs, format!("cannot lock the lane: {e}")),
+                Ok(Err(holder)) => {
+                    return Self::failed(
+                        tree,
+                        secs,
+                        format!(
+                            "another command holds this lane's lock ({holder}); still held after {} \
+                             s: no check ran; run it again when that command ends",
+                            WAIT_LIMIT.as_secs()
+                        ),
+                    );
+                }
+                Ok(Ok(held)) => held,
+            };
+            match tree.state() {
+                Err(e) => Self::failed(
+                    tree,
+                    secs,
+                    format!("cannot read the lane's head: {e:#}: no check ran"),
+                ),
+                Ok(start) => Self {
+                    begun: GuardLine {
+                        name: LOCK_CHECK,
+                        secs,
+                        result: Ok(format!(
+                            "held until check-mine ends; a lane command waits for it (head {})",
+                            start.head
+                        )),
+                    },
+                    start: Some(start),
+                    tree,
+                    held: Some(held),
+                },
+            }
+        }
+    }
+
+    impl<H, T: Tree> Guard for LaneGuard<H, T> {
+        fn begin(&mut self) -> Option<GuardLine> {
+            Some(self.begun.clone())
+        }
+
+        fn end(&mut self) -> Option<GuardLine> {
+            let start = self.start.take()?;
+            let started = Instant::now();
+            let result = match self.tree.state() {
+                Ok(end) => compare(&start, &end),
+                Err(e) => Err(format!("cannot read the lane's head at the end: {e:#}")),
+            };
+            self.held = None;
+            Some(GuardLine {
+                name: HEAD_CHECK,
+                secs: started.elapsed().as_secs(),
+                result,
+            })
+        }
+    }
+
+    /// The real guard for the checkout at `root`: its lane's lock, waited for on the real clock. A
+    /// checkout with no git folder is a FAIL line.
+    pub fn take(root: &Path) -> LaneGuard<File, GitTree> {
+        let tree = GitTree(root.to_path_buf());
+        let dir = match ci_job::git(root, &["rev-parse", "--absolute-git-dir"]) {
+            Ok(Some(dir)) if !dir.is_empty() => PathBuf::from(dir),
+            Ok(_) => {
+                return LaneGuard::failed(
+                    tree,
+                    0,
+                    format!(
+                        "{} has no git folder (git rev-parse --absolute-git-dir failed): no check ran",
+                        root.display()
+                    ),
+                );
+            }
+            Err(e) => {
+                return LaneGuard::failed(tree, 0, format!("{e:#}: no check ran"));
+            }
+        };
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        LaneGuard::take(
+            &mut FileLock(dir.join(LOCK_FILE)),
+            tree,
+            &holder_line(std::process::id(), secs),
+            WAIT_TRIES,
+            || std::thread::sleep(WAIT_PAUSE),
+            |line| println!("{line}"),
+        )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        use super::*;
+
+        const OTHER: &str = "sync pid 4242 since 2026-12-02T07:09:25Z\n";
+        const ME_LINE: &str = "check-mine pid 7 since 2001-09-09T01:46:40Z\n";
+
+        /// A lock another holds for its first `busy` tries; it records what is written and whether the
+        /// hold was released.
+        struct FakeLock {
+            busy: u32,
+            tries: u32,
+            text: String,
+            written: Vec<String>,
+            released: Rc<Cell<bool>>,
+        }
+
+        impl FakeLock {
+            fn busy(busy: u32) -> Self {
+                Self {
+                    busy,
+                    tries: 0,
+                    text: OTHER.to_owned(),
+                    written: Vec::new(),
+                    released: Rc::new(Cell::new(false)),
+                }
+            }
+        }
+
+        struct FakeHold(Rc<Cell<bool>>);
+
+        impl Drop for FakeHold {
+            fn drop(&mut self) {
+                self.0.set(true);
+            }
+        }
+
+        impl Lock for FakeLock {
+            type Hold = FakeHold;
+            fn try_hold(&mut self, line: &str) -> std::io::Result<Option<FakeHold>> {
+                self.tries += 1;
+                if self.tries <= self.busy {
+                    return Ok(None);
+                }
+                self.written.push(line.to_owned());
+                Ok(Some(FakeHold(Rc::clone(&self.released))))
+            }
+            fn read(&self) -> String {
+                self.text.clone()
+            }
+        }
+
+        /// A checkout that answers its states in order.
+        struct FakeTree(Rc<RefCell<Vec<TreeState>>>);
+
+        impl Tree for FakeTree {
+            fn state(&mut self) -> Result<TreeState> {
+                Ok(self.0.borrow_mut().remove(0))
+            }
+        }
+
+        fn state(head: &str, merging: bool, dirty: &[&str]) -> TreeState {
+            TreeState {
+                head: head.to_owned(),
+                merging,
+                dirty: dirty.iter().map(|d| (*d).to_owned()).collect(),
+            }
+        }
+
+        fn tree(states: Vec<TreeState>) -> (FakeTree, Rc<RefCell<Vec<TreeState>>>) {
+            let shared = Rc::new(RefCell::new(states));
+            (FakeTree(Rc::clone(&shared)), shared)
+        }
+
+        #[test]
+        fn the_holder_line_has_the_lane_tools_form_and_a_holder_is_named_from_its_line() {
+            assert_eq!(holder_line(7, 1_000_000_000), ME_LINE);
+            assert_eq!(
+                holder_line(1, 0),
+                "check-mine pid 1 since 1970-01-01T00:00:00Z\n"
+            );
+            assert_eq!(
+                WAIT_TRIES, 31,
+                "one try at once, then one after each 2 s pause for 60 s, as the lane tool waits"
+            );
+            // (case, text, named)
+            let cases = [
+                (
+                    "a lane command",
+                    OTHER,
+                    "sync pid 4242 since 2026-12-02T07:09:25Z",
+                ),
+                ("another check-mine", ME_LINE, ME_LINE.trim_end()),
+                ("empty", " \n", "its holder has not written its name yet"),
+                ("junk", "junk\n", "its lock file reads \"junk\""),
+            ];
+            for (case, text, named) in cases {
+                assert_eq!(describe(text), named, "{case}");
+            }
+        }
+
+        #[test]
+        fn a_lock_held_by_another_waits_its_bounded_tries_then_fails_naming_the_holder() {
+            let mut lock = FakeLock::busy(u32::MAX);
+            let (t, states) = tree(vec![state("a1", false, &[])]);
+            let paused = Cell::new(0);
+            let mut said = Vec::new();
+            let mut guard = LaneGuard::take(
+                &mut lock,
+                t,
+                ME_LINE,
+                WAIT_TRIES,
+                || paused.set(paused.get() + 1),
+                |line| said.push(line.to_owned()),
+            );
+            assert_eq!(lock.tries, WAIT_TRIES);
+            assert_eq!(paused.get(), WAIT_TRIES - 1, "a pause before each new try");
+            assert_eq!(
+                said,
+                [
+                    "check-mine: another command holds this lane's lock (sync pid 4242 since \
+                     2026-12-02T07:09:25Z); waiting up to 60 s"
+                ],
+                "one line, however long the wait"
+            );
+            assert!(lock.written.is_empty(), "a waiter never writes");
+            assert_eq!(
+                guard.begin(),
+                Some(GuardLine {
+                    name: LOCK_CHECK,
+                    secs: 0,
+                    result: Err(
+                        "another command holds this lane's lock (sync pid 4242 since \
+                                 2026-12-02T07:09:25Z); still held after 60 s: no check ran; run it \
+                                 again when that command ends"
+                            .to_owned()
+                    ),
+                })
+            );
+            assert_eq!(
+                guard.end(),
+                None,
+                "no head check after a run that never began"
+            );
+            assert_eq!(states.borrow().len(), 1, "the head is never read");
+        }
+
+        #[test]
+        fn a_free_lock_is_taken_written_held_through_the_run_and_released_at_its_end() {
+            // (case, busy tries before it frees, pauses)
+            for (case, busy, pauses) in [("free at once", 0, 0), ("freed during the wait", 2, 2)] {
+                let mut lock = FakeLock::busy(busy);
+                let released = Rc::clone(&lock.released);
+                let (t, _) = tree(vec![state("a1", false, &[]), state("a1", false, &[])]);
+                let paused = Cell::new(0);
+                let mut guard = LaneGuard::take(
+                    &mut lock,
+                    t,
+                    ME_LINE,
+                    WAIT_TRIES,
+                    || paused.set(paused.get() + 1),
+                    |_| {},
+                );
+                assert_eq!(paused.get(), pauses, "{case}");
+                assert_eq!(lock.written, [ME_LINE], "{case}: its own line");
+                let begun = guard.begin().expect("a lock line");
+                assert_eq!(begun.name, LOCK_CHECK, "{case}");
+                assert_eq!(
+                    begun.result,
+                    Ok(
+                        "held until check-mine ends; a lane command waits for it (head a1)"
+                            .to_owned()
+                    ),
+                    "{case}"
+                );
+                assert!(!released.get(), "{case}: held while the checks run");
+                let ended = guard.end().expect("a head line");
+                assert_eq!(ended.name, HEAD_CHECK, "{case}");
+                assert!(ended.result.is_ok(), "{case}: {:?}", ended.result);
+                assert!(released.get(), "{case}: released at the end");
+            }
+        }
+
+        #[test]
+        fn a_dropped_guard_releases_the_lock_as_a_panic_or_an_error_drops_it() {
+            let mut lock = FakeLock::busy(0);
+            let released = Rc::clone(&lock.released);
+            let (t, _) = tree(vec![state("a1", false, &[])]);
+            let guard = LaneGuard::take(&mut lock, t, ME_LINE, 1, || {}, |_| {});
+            assert!(!released.get());
+            drop(guard);
+            assert!(released.get());
+        }
+
+        #[test]
+        fn the_head_check_passes_only_when_head_merge_and_tracked_files_are_as_they_were() {
+            let a = "1111111111111111111111111111111111111111";
+            let b = "2222222222222222222222222222222222222222";
+            // (case, start, end, the line)
+            let cases = [
+                (
+                    "same head, clean",
+                    state(a, false, &[]),
+                    state(a, false, &[]),
+                    Ok(format!("{a} at the start and the end, tracked files clean")),
+                ),
+                (
+                    "same head, the same uncommitted work",
+                    state(a, false, &["M xtask/src/check_mine.rs"]),
+                    state(a, false, &["M xtask/src/check_mine.rs"]),
+                    Ok(format!(
+                        "{a} at the start and the end, 1 tracked file(s) uncommitted, checked as \
+                         they stand"
+                    )),
+                ),
+                (
+                    "the head moved",
+                    state(a, false, &[]),
+                    state(b, false, &[]),
+                    Err(format!(
+                        "the lane's head moved during the check: {a} to {b}: the result describes \
+                         no single commit; run it again"
+                    )),
+                ),
+                (
+                    "a merge began",
+                    state(a, false, &[]),
+                    state(a, true, &["UU app/x.ts"]),
+                    Err(format!(
+                        "a merge began in the lane during the check at {a}: the result describes no \
+                         single commit; run it again"
+                    )),
+                ),
+                (
+                    "the tree became dirty",
+                    state(a, false, &[]),
+                    state(a, false, &["M crates/a/src/lib.rs"]),
+                    Err(format!(
+                        "the lane's tracked files changed during the check at {a} (0 uncommitted at \
+                         the start, 1 at the end): the result describes no single commit; run it again"
+                    )),
+                ),
+            ];
+            for (case, start, end, want) in cases {
+                assert_eq!(compare(&start, &end), want, "{case}");
+            }
+        }
+
+        #[test]
+        fn a_moved_head_is_the_guards_last_line() {
+            let mut lock = FakeLock::busy(0);
+            let (t, _) = tree(vec![state("a1", false, &[]), state("b2", false, &[])]);
+            let mut guard = LaneGuard::take(&mut lock, t, ME_LINE, 1, || {}, |_| {});
+            assert!(guard.begin().expect("begun").result.is_ok());
+            assert_eq!(
+                guard.end().expect("ended").result,
+                Err(
+                    "the lane's head moved during the check: a1 to b2: the result describes no \
+                     single commit; run it again"
+                        .to_owned()
+                )
+            );
+        }
+
+        /// The real flock: a second holder is refused while the first holds, and takes it after.
+        #[test]
+        fn the_real_lock_refuses_a_second_holder_until_the_first_drops() {
+            let tmp = tempfile::tempdir().expect("tmp");
+            let path = tmp.path().join(LOCK_FILE);
+            let mut first = FileLock(path.clone());
+            let mut second = FileLock(path.clone());
+            let held = first.try_hold(ME_LINE).expect("io").expect("free");
+            assert!(
+                second.try_hold(OTHER).expect("io").is_none(),
+                "held by the first"
+            );
+            assert_eq!(
+                second.read(),
+                ME_LINE,
+                "the waiter reads the holder's line, unchanged"
+            );
+            drop(held);
+            let again = second.try_hold(OTHER).expect("io");
+            assert!(again.is_some(), "free after the first dropped");
+            assert_eq!(second.read(), OTHER);
+        }
+
+        /// A child this process starts inherits no descriptor of the held lock, so the lock cannot
+        /// outlive this process in a child. The child's own stdin is the control: an inherited
+        /// descriptor shows in `/dev/fd`.
+        #[cfg(unix)]
+        #[test]
+        fn a_child_does_not_inherit_the_held_lock() {
+            use std::os::fd::AsRawFd as _;
+            let tmp = tempfile::tempdir().expect("tmp");
+            let held = FileLock(tmp.path().join(LOCK_FILE))
+                .try_hold(ME_LINE)
+                .expect("io")
+                .expect("free");
+            let fd = held.as_raw_fd();
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!(
+                    "test -e /dev/fd/0 || exit 2; test -e /dev/fd/{fd} && exit 3; exit 0"
+                ))
+                .stdin(std::process::Stdio::piped())
+                .status()
+                .expect("sh runs");
+            assert_eq!(
+                out.code(),
+                Some(0),
+                "2: the probe sees no stdin; 3: fd {fd} was inherited"
+            );
+        }
+
+        /// The real head read: this checkout's HEAD, as git names it.
+        #[test]
+        fn the_real_tree_reads_this_checkouts_head() {
+            let root = crate::workspace_root().expect("the test binary runs inside the workspace");
+            let head = ci_job::git(&root, &["rev-parse", "HEAD"])
+                .expect("git")
+                .expect("a HEAD");
+            let got = GitTree(root).state().expect("state");
+            assert_eq!(got.head, head);
+            assert_eq!(got.head.len(), 40);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2381,6 +3163,117 @@ mod tests {
         let mut out = Vec::new();
         let code = execute(fake, Path::new("/lane"), d, "s1", fail_fast, &mut out).expect("ran");
         (code, String::from_utf8(out).expect("utf-8"))
+    }
+
+    /// A guard that gives the lines it is handed.
+    struct FakeGuard(Option<lane_hold::GuardLine>, Option<lane_hold::GuardLine>);
+
+    impl Guard for FakeGuard {
+        fn begin(&mut self) -> Option<lane_hold::GuardLine> {
+            self.0.take()
+        }
+        fn end(&mut self) -> Option<lane_hold::GuardLine> {
+            self.1.take()
+        }
+    }
+
+    fn guard_line(name: &'static str, result: Result<&str, &str>) -> lane_hold::GuardLine {
+        lane_hold::GuardLine {
+            name,
+            secs: 0,
+            result: result.map(str::to_owned).map_err(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_held_lane_ends_the_run_before_any_check_with_one_fail_line_and_the_total() {
+        let mut fake = Fake {
+            ready: true,
+            ..Fake::default()
+        };
+        let mut guard = FakeGuard(
+            Some(guard_line(
+                lane_hold::LOCK_CHECK,
+                Err("another command holds this lane's lock (sync pid 1 since x); still held"),
+            )),
+            Some(guard_line(lane_hold::HEAD_CHECK, Ok("never asked"))),
+        );
+        let mut out = Vec::new();
+        let code = execute_guarded(
+            &mut fake,
+            &mut guard,
+            Path::new("/lane"),
+            &two_runs(),
+            "s1",
+            false,
+            &mut out,
+        )
+        .expect("ran");
+        assert_eq!(code, 1);
+        assert_eq!(
+            String::from_utf8(out).expect("utf-8"),
+            "FAIL lane-lock  0s  another command holds this lane's lock (sync pid 1 since x); \
+             still held\ncheck-mine: 0 passed, 1 failed, 0 skipped (not checked here), 0 left to \
+             GitHub\n"
+        );
+        assert!(fake.calls.is_empty(), "no check ran");
+    }
+
+    #[test]
+    fn the_guards_lines_open_and_close_the_run_and_count_in_the_total() {
+        // (case, the head line, exit, the head line's text, passed, failed)
+        let cases = [
+            (
+                "head same",
+                Ok("a1 at the start and the end"),
+                0,
+                "PASS head-unmoved  0s  a1 at the start and the end",
+                4,
+                0,
+            ),
+            (
+                "head moved",
+                Err(
+                    "the lane's head moved during the check: a1 to b2: the result describes no single commit; run it again",
+                ),
+                1,
+                "FAIL head-unmoved  0s  the lane's head moved during the check: a1 to b2: the result describes no single commit; run it again",
+                3,
+                1,
+            ),
+        ];
+        for (case, head, exit, head_text, passed, failed) in cases {
+            let mut fake = Fake {
+                ready: true,
+                answers: vec![
+                    (Some(0), strings(&["heavy: r1 ok exit 0"])),
+                    (Some(0), strings(&["heavy: r2 ok exit 0"])),
+                ],
+                ..Fake::default()
+            };
+            let mut guard = FakeGuard(
+                Some(guard_line(lane_hold::LOCK_CHECK, Ok("held"))),
+                Some(guard_line(lane_hold::HEAD_CHECK, head)),
+            );
+            let mut out = Vec::new();
+            let code = execute_guarded(
+                &mut fake,
+                &mut guard,
+                Path::new("/lane"),
+                &two_runs(),
+                "s1",
+                false,
+                &mut out,
+            )
+            .expect("ran");
+            assert_eq!(code, exit, "{case}");
+            let want = format!(
+                "PASS lane-lock  0s  held\nPASS clippy  0s  r1\nPASS tests  0s  r2\n{head_text}\nLEFT \
+                 e2e  0s  left to GitHub: e2e: no hosted job\ncheck-mine: {passed} passed, {failed} \
+                 failed, 0 skipped (not checked here), 1 left to GitHub\n"
+            );
+            assert_eq!(String::from_utf8(out).expect("utf-8"), want, "{case}");
+        }
     }
 
     fn failed_then_ok() -> Vec<(Option<i32>, Vec<String>)> {
