@@ -3429,6 +3429,7 @@ mod tests {
             prompt_from_file: None,
             program: PreviewProgram::Found(PathBuf::from(PROGRAM)),
             given_name: None,
+            takes_back: None,
         }
     }
 
