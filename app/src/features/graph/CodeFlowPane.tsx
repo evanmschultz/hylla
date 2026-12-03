@@ -19,6 +19,11 @@
  * the mode it was read in, so its words name its own edges while a read in
  * another mode runs.
  *
+ * The page names the room it gives the info box beside the pane by `room`,
+ * so a box selected under the room as it opens is brought into view. While
+ * a new focus is still to be read, its drawing comes at its own home, so
+ * the room moves nothing until then.
+ *
  * The flow reads again when the graph's head moves. With no scope yet, or
  * no node picked, one line says so and nothing is read.
  */
@@ -137,6 +142,7 @@ export function CodeFlowPane({
   client,
   store,
   touch = false,
+  room = null,
 }: {
   /** Injected client (tests); defaults to auto-detect. */
   readonly client?: HyllaClient;
@@ -145,6 +151,8 @@ export function CodeFlowPane({
   readonly store?: AppStore | null;
   /** Choices a finger presses: 44 px at least. */
   readonly touch?: boolean;
+  /** The info box's room beside the pane, or null when it has none. */
+  readonly room?: "side" | "bottom" | null;
 }): ReactElement {
   const scope = useGraphStore((s) => s.scope);
   const selection = useGraphStore((s) => s.selection);
@@ -236,6 +244,24 @@ export function CodeFlowPane({
     [select],
   );
 
+  // A new focus is drawn at its own home once its read is in, so the room
+  // asks no move of the drawing it replaces: the pane is told of the room
+  // only when no pick from outside waits to move the focus and no read for
+  // the focus is still out. A failed read keeps the last drawing, so the
+  // room counts for it again.
+  const outsidePick =
+    nodePick !== seenPick.current &&
+    nodePick !== null &&
+    nodePick.id !== null &&
+    nodePick.id !== own.current &&
+    nodePick.id !== focus;
+  const focusOut =
+    flow.state === "ready" &&
+    flow.error === null &&
+    flow.input.focus !== null &&
+    flow.input.focus !== focus;
+  const paneRoom = outsidePick || focusOut ? null : room;
+
   const line = scope === null ? NO_SCOPE : focus === null ? PICK_A_NODE : null;
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="graph-code-flow">
@@ -254,6 +280,7 @@ export function CodeFlowPane({
           onOpen={onOpen}
           onSelect={onSelect}
           selected={selection}
+          room={paneRoom}
           choices={
             <CodeFlowModeChoice value={mode} onChange={setMode} touch={touch} />
           }
