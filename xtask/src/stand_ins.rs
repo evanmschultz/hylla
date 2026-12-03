@@ -28,7 +28,7 @@ use anyhow::{Context, Result, bail, ensure};
 use xtask::tauri_crates::sibling_target_dir;
 
 /// The package that holds the stand-ins.
-const MANIFEST: &str = "crates/hylla-test-support/Cargo.toml";
+const MANIFEST: &str = "crates/hylla-stand-ins/Cargo.toml";
 
 /// `hylla_test_support::STAND_INS`; a test holds the two equal.
 const NAMES: [&str; 4] = [
@@ -147,7 +147,7 @@ mod tests {
     fn the_stand_ins_and_their_build_are_the_ones_a_test_asks_for() {
         assert_eq!(NAMES, hylla_test_support::STAND_INS);
         assert_eq!(STAND_INS_DIR, hylla_test_support::STAND_INS_DIR);
-        let manifest = Path::new("/w/crates/hylla-test-support/Cargo.toml");
+        let manifest = Path::new("/w/crates/hylla-stand-ins/Cargo.toml");
         let target = Path::new("/t");
         for name in NAMES {
             assert_eq!(
