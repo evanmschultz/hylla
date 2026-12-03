@@ -285,7 +285,7 @@ pub struct ServeArgs {
     /// the run. Omitted serves no prompt at all — never a guessed profile.
     #[arg(long)]
     pub prompt_profile: Option<String>,
-    /// Watch this author's questions and push answers to the Claude Code session.
+    /// Push the board items addressed to this session name into the Claude Code session.
     #[arg(long)]
     pub board_channel: Option<String>,
 }

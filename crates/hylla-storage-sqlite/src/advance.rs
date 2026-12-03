@@ -133,7 +133,7 @@ fn require_artifact_scope(scope: &hylla_model::Scope, id: &NodeId) -> Result<(),
             cause: CasDriftCause::WorkingBandAuthority,
             detail: "working-band mint requires an artifact-keyed scope, got Scope::Corpus \
                      (corpus-scope metadata rides the corpus-sentinel ArtifactRef at the MCP \
-                     layer — DL-70 ruling 5)"
+                     layer)"
                 .to_string(),
         });
     }
