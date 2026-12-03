@@ -11,8 +11,6 @@
 //! which sets `cfg(coverage)`, both tests are declared skips. Elsewhere no row was measured, so
 //! none is asserted.
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
-// `coverage` is cargo-llvm-cov's cfg, which the workspace declares to no check-cfg.
-#![allow(unexpected_cfgs)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -45,7 +43,9 @@ use crate::ScopeBinding;
 /// - `comment_link`: a comment with a link.
 /// - `ask_link`: a question with a link.
 /// - `create_link`: a new card with a link.
-const STACK_CASES: [StackCase; 7] = [
+/// - `settings_ask`: the orchestrator asks the person to approve a settings change, which runs
+///   the settings tool against a copy of `settings.db` and puts the question on the board.
+const STACK_CASES: [StackCase; 8] = [
     // case,          need, tripwire
     ("move_running", 192, 384),
     ("move_done", 192, 384),
@@ -54,6 +54,8 @@ const STACK_CASES: [StackCase; 7] = [
     ("comment_link", 128, 256),
     ("ask_link", 128, 256),
     ("create_link", 128, 256),
+    // Not measured: its tripwire is the largest row's until a measurement replaces it.
+    ("settings_ask", 192, 384),
 ];
 
 /// A case's name, its measured need and its tripwire, in KiB.
@@ -75,7 +77,8 @@ const LANDED: &str = "mcp stack case landed:";
 /// The line a stand-in prints, with its case, once its board is seeded, so a failed seed is told
 /// apart from a failed write.
 const SEEDED: &str = "mcp stack case seeded:";
-/// The line a stand-in prints, with its case, when the tool answered with an error.
+/// The line a stand-in prints, with its case, when the tool answered with an error it was not
+/// meant to.
 const REFUSED: &str = "mcp stack case refused:";
 /// What Rust's stack guard writes to stderr before it aborts on an overflow.
 const OVERFLOWED: &str = "has overflowed its stack";
@@ -304,7 +307,10 @@ fn stack_case_stand_in() {
         let _ = running.cancel().await;
         reply
     });
-    if reply.get("error").is_some() || reply["result"]["isError"] == json!(true) {
+    // A settings ask answers as an error that says it waits for the person's yes; any other
+    // error, or a settings ask that did not wait, is a refusal.
+    let is_error = reply["result"]["isError"] == json!(true);
+    if reply.get("error").is_some() || is_error != call.waits {
         println!("{REFUSED} {case}");
         panic!("{case}: {reply}");
     }
@@ -312,9 +318,8 @@ fn stack_case_stand_in() {
         .as_str()
         .expect("a text result");
     let out: Value = serde_json::from_str(text).expect("a JSON result");
-    if let Some((field, want)) = &call.expect {
-        assert_eq!(&out[field], want, "{case}: {out}");
-    }
+    let (field, want) = &call.expect;
+    assert_eq!(&out[field], want, "{case}: {out}");
     println!("{LANDED} {case}");
 }
 
@@ -333,8 +338,10 @@ struct Call {
     speaker: Option<&'static str>,
     tool: &'static str,
     arguments: Value,
-    /// A field of the tool's answer and its value.
-    expect: Option<(&'static str, Value)>,
+    /// A field of the tool's answer that only a successful handler sets, and its value.
+    expect: (&'static str, Value),
+    /// Whether the answer is the error that says the call waits for the person's yes.
+    waits: bool,
     /// The card whose waiting duty the write frees.
     freed: Option<NodeId>,
 }
@@ -495,11 +502,12 @@ async fn seed(case: &str, root: &Path) -> Call {
         .expect("the delivery row");
     let work = work(root).await;
     card(&work, "other", "ready", None).await;
-    let orch = |tool, arguments| Call {
+    let orch = |tool, arguments, field, want| Call {
         speaker: None,
         tool,
         arguments,
-        expect: None,
+        expect: (field, want),
+        waits: false,
         freed: None,
     };
     match case {
@@ -507,13 +515,12 @@ async fn seed(case: &str, root: &Path) -> Call {
             let ticket = card(&work, "ticket", "backlog", None).await;
             let under = card(&work, "under", "backlog", Some(&ticket)).await;
             duty(&work, &under, "b-an1", Vec::new(), false).await;
-            Call {
-                expect: Some(("entered", json!([under.id.to_string()]))),
-                ..orch(
-                    "hylla_card_move",
-                    json!({"card_key": "ticket", "author": "orch", "column": "running"}),
-                )
-            }
+            orch(
+                "hylla_card_move",
+                json!({"card_key": "ticket", "author": "orch", "column": "running"}),
+                "entered",
+                json!([under.id.to_string()]),
+            )
         }
         "move_done" => {
             let parent = card(&work, "parent", "ready", None).await;
@@ -527,7 +534,8 @@ async fn seed(case: &str, root: &Path) -> Call {
                 speaker: Some("b-an1"),
                 tool: "hylla_card_move",
                 arguments: json!({"card_key": "a", "author": "b-an1", "column": "done"}),
-                expect: Some(("finished", json!([r1.id.to_string()]))),
+                expect: ("finished", json!([r1.id.to_string()])),
+                waits: false,
                 freed: Some(b.id),
             }
         }
@@ -539,6 +547,8 @@ async fn seed(case: &str, root: &Path) -> Call {
                     "card_key": "own", "author": "orch", "title": "own, edited",
                     "body": "Edited, with [a link](./ref/o).", "links": link_to_other(),
                 }),
+                "card_id",
+                json!("own"),
             )
         }
         "answer" => {
@@ -560,6 +570,8 @@ async fn seed(case: &str, root: &Path) -> Call {
                     "question_id": asked.node_id, "author": "orch",
                     "body": "This one: [a link](./ref/o).", "links": link_to_other(),
                 }),
+                "kind",
+                json!("work.answer"),
             )
         }
         "comment_link" => orch(
@@ -568,6 +580,8 @@ async fn seed(case: &str, root: &Path) -> Call {
                 "card_key": "other", "author": "orch",
                 "body": "A note on [itself](./ref/o).", "links": link_to_other(),
             }),
+            "kind",
+            json!("work.comment"),
         ),
         "ask_link" => orch(
             "hylla_question_ask",
@@ -575,6 +589,8 @@ async fn seed(case: &str, root: &Path) -> Call {
                 "card_id": "other", "author": "orch", "title": "This?",
                 "body": "See [it](./ref/o).", "links": link_to_other(),
             }),
+            "kind",
+            json!("work.question"),
         ),
         "create_link" => orch(
             "hylla_card_create",
@@ -582,7 +598,24 @@ async fn seed(case: &str, root: &Path) -> Call {
                 "card_id": "made", "author": "orch", "column": "ready", "title": "Made",
                 "body": "Beside [other](./ref/o).", "links": link_to_other(),
             }),
+            "kind",
+            json!("work.card"),
         ),
+        "settings_ask" => Call {
+            waits: true,
+            ..orch(
+                "hylla_settings_request",
+                json!({
+                    "calls": [{
+                        "tool": "hylla_settings_board_sessions_set",
+                        "arguments": {"shown_days": 17},
+                    }],
+                    "reason": "A longer picker.",
+                }),
+                "status",
+                json!("waiting_for_approval"),
+            )
+        },
         other => panic!("no stack case {other}"),
     }
 }
