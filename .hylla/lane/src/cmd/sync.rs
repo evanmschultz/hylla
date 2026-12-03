@@ -6,7 +6,11 @@
 //! lane is as it was, unless the caller asked to keep it for one lane. A lane with uncommitted
 //! changes to tracked files is test-merged first and merged only when the test is clean, so no
 //! abort ever runs over its changes. A lane whose index lock another git process holds is tried
-//! again a few times, and named as skipped when the lock stays held.
+//! again a few times, and named as skipped when the lock stays held. Each lane's checks and merge
+//! run under its lane lock ([`crate::lane_lock`]), so two syncs never merge into one lane at once,
+//! and a merge in progress that this call did not start is never aborted: it is named as busy. A
+//! merge that went through is checked last: every path main brought must match the new head in
+//! the index and the files, or the lane is named loudly and left for an orch.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -18,6 +22,7 @@ use crate::cmd::cut::{build_folder, target_dir_in};
 use crate::cmd::few;
 use crate::free::held_cargo_lock;
 use crate::git::Git;
+use crate::lane_lock::hold_lane;
 use crate::lanes::{GateHold, Here, Lane, Repo, hold_gate};
 use crate::machine::{BUILD_SIBLINGS, TAURI_FILE};
 use crate::name::SessionName;
@@ -44,6 +49,8 @@ pub enum Outcome {
     /// Another git process held the lane's index lock through every try, so git refused before
     /// a merge began and the lane is as it was.
     Locked,
+    /// Merged, but the index or the files at these paths main brought do not match the new head.
+    Mismatch(Vec<String>),
 }
 
 /// The slow edge a sync reads besides git: whether a build runs in a lane.
@@ -119,6 +126,17 @@ pub fn run(cwd: &Utf8Path, name: &str, target: &Target<'_>, keep_conflict: bool)
         Target::All => repo.lanes.iter().collect(),
     };
     let outcomes = sync_lanes(&repo, &lanes, keep_conflict)?;
+    let wrong: Vec<String> = outcomes
+        .iter()
+        .filter(|(_, o)| matches!(o, Outcome::Mismatch(_)))
+        .map(|(p, _)| p.to_string())
+        .collect();
+    if !wrong.is_empty() {
+        return Err(crate::Error::Failed(format!(
+            "the index or files of {} do not match the new head after the merge; an orch must look before any commit there",
+            wrong.join(", ")
+        )));
+    }
     Ok(done_of(&outcomes))
 }
 
@@ -143,11 +161,19 @@ pub fn sync_lanes(
     let mut outcomes = Vec::new();
     for lane in lanes {
         let git = lane.git();
-        let outcome = retry_while_locked(
-            || sync_one(lane, &base, &hold_gate, &CargoLocks, keep_conflict),
-            || git.is_ancestor(&base, "HEAD"),
-            || std::thread::sleep(pause),
-        );
+        let outcome = match hold_lane(&git, &lane.path, "sync") {
+            Ok(Ok(hold)) => {
+                let outcome = retry_while_locked(
+                    || sync_one(lane, &base, &hold_gate, &CargoLocks, keep_conflict),
+                    || git.is_ancestor(&base, "HEAD"),
+                    || std::thread::sleep(pause),
+                );
+                drop(hold);
+                outcome
+            }
+            Ok(Err(held)) => Outcome::Skipped(held.to_string()),
+            Err(e) => Outcome::Aborted(format!("error: {e}")),
+        };
         println!("{} {}", lane.path, describe(&lane.path, &outcome));
         outcomes.push((lane.path.clone(), outcome));
     }
@@ -202,7 +228,74 @@ fn describe(lane: &Utf8Path, outcome: &Outcome) -> String {
         Outcome::Locked => format!(
             "skipped: another git process holds its lock; run lane sync --as orch --lane {lane} again"
         ),
+        Outcome::Mismatch(paths) => format!(
+            "merged, but its index or files do not match its new head at {}; an orch must look before any commit there; nothing was repaired",
+            up_to_twenty(paths)
+        ),
     }
+}
+
+/// Up to 20 paths, then how many in all.
+fn up_to_twenty(paths: &[String]) -> String {
+    let shown: Vec<&str> = paths.iter().take(20).map(String::as_str).collect();
+    let mut text = shown.join(", ");
+    if paths.len() > 20 {
+        text.push_str(&format!(" and {} more", paths.len() - 20));
+    }
+    format!(
+        "{} path{} ({text})",
+        paths.len(),
+        if paths.len() == 1 { "" } else { "s" }
+    )
+}
+
+/// True when git refused a merge because a merge was already in progress.
+fn not_concluded(text: &str) -> bool {
+    text.contains("You have not concluded your merge") || text.contains("MERGE_HEAD exists")
+}
+
+/// The paths main brought (`incoming`) whose staged or working copy differs from HEAD after a
+/// merge. Only those paths are read: a lane's own uncommitted changes elsewhere stay through a
+/// merge, while no local change sat at an incoming path, since the sync skips such a lane.
+fn unmatched(git: &Git, incoming: &[String]) -> Result<Vec<String>> {
+    let mut found = std::collections::BTreeSet::new();
+    for chunk in incoming.chunks(500) {
+        for head in [
+            &[
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--no-ext-diff",
+                "HEAD",
+                "--",
+            ][..],
+            &[
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--no-ext-diff",
+                "--",
+            ][..],
+        ] {
+            let mut args = head.to_vec();
+            args.extend(chunk.iter().map(String::as_str));
+            found.extend(git.run_z(&args)?);
+        }
+    }
+    Ok(found.into_iter().collect())
+}
+
+/// `Merged`, or `Mismatch` naming each incoming path that does not match the new head.
+fn checked(git: &Git, incoming: &[String]) -> Result<Outcome> {
+    let wrong = unmatched(git, incoming)?;
+    Ok(if wrong.is_empty() {
+        Outcome::Merged
+    } else {
+        Outcome::Mismatch(wrong)
+    })
 }
 
 /// `hold_gate` is asked only when the lane is the gate's checkout, at the moment it is reached;
@@ -269,7 +362,7 @@ fn sync_one(
         let out = git.output(&["merge", "--quiet", "--ff-only", "--no-autostash", base])?;
         let why = first_line(&out);
         return Ok(if out.status.success() {
-            Outcome::Merged
+            checked(&git, &incoming)?
         } else if held_lock(&why) {
             Outcome::Locked
         } else {
@@ -293,6 +386,12 @@ fn sync_one(
             )));
         }
     }
+    // Seen again just before the merge: only a merge state that appears after this one is ours.
+    if let Some(op) = git.operation()? {
+        return Ok(Outcome::Skipped(format!(
+            "busy: a {op} another process started is in progress; it was left as it is"
+        )));
+    }
     let out = git.output(&[
         "-c",
         "commit.gpgsign=false",
@@ -303,7 +402,7 @@ fn sync_one(
         base,
     ])?;
     if out.status.success() {
-        return Ok(Outcome::Merged);
+        return checked(&git, &incoming);
     }
     let why = first_line(&out);
     // Git refused before the merge began, so there is nothing to abort; a merge in progress seen
@@ -311,10 +410,25 @@ fn sync_one(
     if held_lock(&why) {
         return Ok(Outcome::Locked);
     }
-    if keep_conflict && git.operation()? == Some("merge") {
+    // Git refused because a merge was already in progress: that merge is another process's, so it
+    // is never aborted or kept, even when it is gone by now.
+    if not_concluded(&why) {
+        return Ok(Outcome::Skipped(format!(
+            "busy: a merge another process started was in progress; it was left as it is ({why})"
+        )));
+    }
+    let after = git.operation()?;
+    if let Some(op) = after
+        && op != "merge"
+    {
+        return Ok(Outcome::Skipped(format!(
+            "busy: a {op} another process started is in progress; it was left as it is ({why})"
+        )));
+    }
+    if keep_conflict && after == Some("merge") {
         return Ok(Outcome::Kept(unmerged(&git)?));
     }
-    if git.operation()?.is_some() {
+    if after.is_some() {
         let abort = git.output(&["merge", "--abort"])?;
         if !abort.status.success() {
             return Ok(Outcome::Aborted(format!(

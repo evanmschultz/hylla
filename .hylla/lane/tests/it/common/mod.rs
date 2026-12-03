@@ -32,12 +32,19 @@ exec /opt/homebrew/bin/wt "$@"
 
 /// The stub `git`, which `stub_git` puts on PATH: it counts each `git -C <dir> fetch` the tool
 /// runs, and the n-th fails with the text of `fetch-fails.<n>` in `$STUB_DIR` when that file
-/// exists, as a fetch that lost to another one does. Every call goes on to the real git.
+/// exists, as a fetch that lost to another one does. When `merge-head` is in `$STUB_DIR`, the
+/// tool's merge commit call (`git -C <dir> -c commit.gpgsign=false merge`) first copies it to
+/// MERGE_HEAD in that lane's git folder, as another process's merge in flight leaves it. Every
+/// call goes on to the real git.
 const STUB_GIT: &str = r#"#!/bin/sh
 if [ "$1" = -C ] && [ "$3" = fetch ]; then
   n=$(( $(cat "$STUB_DIR/fetch.count" 2>/dev/null || echo 0) + 1 ))
   echo "$n" > "$STUB_DIR/fetch.count"
   [ -f "$STUB_DIR/fetch-fails.$n" ] && { cat "$STUB_DIR/fetch-fails.$n" >&2; exit 1; }
+fi
+if [ "$1" = -C ] && [ "$3 $4 $5" = "-c commit.gpgsign=false merge" ] && [ -f "$STUB_DIR/merge-head" ]; then
+  gd=$(/opt/homebrew/bin/git -C "$2" rev-parse --absolute-git-dir) || exit 1
+  cp "$STUB_DIR/merge-head" "$gd/MERGE_HEAD" || exit 1
 fi
 exec /opt/homebrew/bin/git "$@"
 "#;
@@ -351,6 +358,34 @@ impl Fixture {
             format!("{text}\n"),
         )
         .expect("fetch knob");
+    }
+
+    /// Makes the tool's merge commit call under the stub `git` find MERGE_HEAD naming `commit`
+    /// already in the lane, written just after the tool's own checks.
+    pub fn merge_head_appears(&self, commit: &str) {
+        fs::write(self.stub.join("merge-head"), format!("{commit}\n")).expect("merge-head knob");
+    }
+
+    /// The lane's own git folder.
+    pub fn git_dir(&self, lane: &Utf8Path) -> Utf8PathBuf {
+        Utf8PathBuf::from(
+            self.git_text(lane, &["rev-parse", "--absolute-git-dir"])
+                .trim(),
+        )
+    }
+
+    /// Holds the lane lock of `lane` as another lane command does, with `line` in its file,
+    /// until the returned file drops.
+    pub fn hold_lane_lock(&self, lane: &Utf8Path, line: &str) -> fs::File {
+        let path = self.git_dir(lane).join("lane.lock");
+        fs::write(&path, line).expect("lane lock");
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("open lane lock");
+        file.try_lock().expect("take lane lock");
+        file
     }
 
     /// How many fetches the tool ran under the stub `git`.

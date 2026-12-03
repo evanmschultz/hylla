@@ -37,6 +37,21 @@ never judged done by the ref it wanted. After the 4th try the command fails with
 `; after 4 tries`. Any other fetch failure, such as a network or sign-in error, fails at once,
 with no new try. Under `LANE_TEST_POLL_MS` the pause is that step, as for a hosted wait.
 
+Every command that changes a lane's index or files (`sync` for each lane, also inside `land`;
+`commit`, `--conclude-merge` too; `cut --slot`; `release`; `free`) holds the lane lock: an
+exclusive flock on `lane.lock` in the lane's own git folder (`git rev-parse --absolute-git-dir`),
+whose one line names the holder (`<command> pid <pid> since <UTC time>`). A second command in the
+same lane prints `<lane>: another lane command holds this lane (lane <command>, pid <pid>, since
+<time>); waiting` and tries again every 2 s for 60 s. Then `sync` skips the lane with
+`another lane command holds this lane (...); still held after 60 s` (exit 3), and the other
+commands fail with the same words (exit 1). A lock file nobody holds is simply taken. The lock ends
+with its process, so a merge `--keep-conflict` leaves open is guarded by the next rule: a sync
+aborts only a merge its own `git merge` started; a merge or other operation another process
+started, or git's `You have not concluded your merge`, is named as busy and left as it is. After
+each merge, every path main brought must match the new head in the index and the files; else the
+line is `<lane> merged, but its index or files do not match its new head at <n> paths (<up to
+20>); an orch must look before any commit there; nothing was repaired`, and `sync` exits 1.
+
 - `lane status`: one line per worktree: path, branch, owner, clean or dirty, and `main` or
   `gate`. It also names owner records whose branch has no worktree. Reads git only; it writes its
   log line.
