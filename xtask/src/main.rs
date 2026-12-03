@@ -31,7 +31,7 @@
 //!              unless ignored with a reason in that manifest's cargo-shear metadata
 //!   duplicate-deps
 //!              cargo-deny bans per graph: two versions of one crate fail unless listed with a reason
-//!   env-guard  deny std::env::var/vars reads outside hylla-config
+//!   env-guard  deny std::env::var/vars reads outside hylla-config; every declared env name parses
 //!   board-open-sites
 //!              every production open of a graph file is in its inventory (board_open_sites.rs)
 //!   test-doubles-guard

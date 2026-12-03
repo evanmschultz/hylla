@@ -101,8 +101,10 @@ shares `settings.db`.
   that takes the name, and the writer is told. An asker with no lock file is sent
   the answer with no note. Any other name the answer picks is checked as above.
 - A change of who a card goes to checks only the names it adds.
-- When the locks cannot be read (no sessions folder, one that cannot be verified,
-  a lock that cannot be read, a platform with no answer), nothing is refused: the
+- A sessions folder that is not there reads as no lock file: nobody holds any name, and
+  the item is stored with no note.
+- When the locks cannot be read (no sessions folder given, one that is there and cannot
+  be opened or verified, a lock that cannot be read, a platform with no answer), nothing is refused: the
   item is stored, and the writer is told it could not be checked. A message sent in the instant an agent
   ends is stored for its name.
 - A queue row may still name a session that is not running.

@@ -2396,9 +2396,10 @@ fn real_app_refused(_: &Path) -> Result<()> {
 /// The real-app tier, whole: [`gate_map::REAL_APP_FILTER`] whatever changed, no plan narrows it.
 /// The screenshot folder first; then the front end, which the app binary embeds (`tsc` and
 /// `vite build`, what `pnpm build` runs, from `app/node_modules/.bin`); then the WebDriver build's
-/// suites through `gate-flakes real-app`, which re-runs only a test that timed out; then the app
-/// host's board-gate proof; then the leak check. The Tauri crate builds in the build folder's
-/// `-tauri` sibling. The suites and the proof are independent, so a red one hides no other
+/// suites through `gate-flakes real-app`, which re-runs only a test that timed out; then the
+/// Tauri lib's unit tests under the same features, from the same build; then the app host's
+/// board-gate proof; then the leak check. The Tauri crate builds in the build folder's `-tauri`
+/// sibling. The suites, the unit tests and the proof are independent, so a red one hides no other
 /// verdict. With no ledger of a gate round's, the job writes its own and prints its note.
 fn real_app_steps(root: &Path, places: &RealAppPlaces) -> Vec<Step> {
     let (Some(target), Some(scratch)) = (&places.target, &places.scratch) else {
@@ -2451,6 +2452,24 @@ fn real_app_steps(root: &Path, places: &RealAppPlaces) -> Vec<Step> {
     );
     suites = with_env(suites, REALAPP_SHOT_DIR, shots.clone());
     suites = with_env(suites, REALAPP_BIN, app_bin.clone());
+    // The lib's own unit tests under the same features: no pull request's job builds them, and
+    // the suites' run has already built their program in the same folder.
+    let mut units = cmd(
+        root,
+        "cargo",
+        &nextest_run(
+            root,
+            &[
+                "--locked",
+                "--manifest-path",
+                "app/src-tauri/Cargo.toml",
+                "--features",
+                "wdio,tauri/custom-protocol",
+                "--lib",
+                "--no-fail-fast",
+            ],
+        ),
+    );
     let mut policy = with_env(
         cmd(
             root,
@@ -2474,7 +2493,11 @@ fn real_app_steps(root: &Path, places: &RealAppPlaces) -> Vec<Step> {
         POLICY_APP_BIN,
         app_bin,
     );
-    for (step, dir) in [(&mut suites, tauri), (&mut policy, target.clone())] {
+    for (step, dir) in [
+        (&mut suites, tauri.clone()),
+        (&mut units, tauri),
+        (&mut policy, target.clone()),
+    ] {
         if let Action::Cmd { target_dir, .. } = &mut step.action {
             *target_dir = Some(dir);
         }
@@ -2484,6 +2507,7 @@ fn real_app_steps(root: &Path, places: &RealAppPlaces) -> Vec<Step> {
         in_dir(cmd(root, bin.join("tsc"), &[]), app.clone()),
         in_dir(cmd(root, bin.join("vite"), &["build"]), app),
         independent(suites),
+        independent(units),
         independent(policy),
     ];
     if own_ledger {
@@ -6812,8 +6836,8 @@ pub(crate) mod tests {
         for gate in [true, false] {
             let checkout = gate_checkout::tests::checkout(gate);
             let (mut runs, mut covered) = (0, 0);
-            // The real-app job's steps follow the caller's places; its proof is checked below on
-            // places of the test's own.
+            // The real-app job's steps follow the caller's places; its unit tests and its proof
+            // are checked below on places of the test's own.
             for job in JOBS.iter().filter(|j| j.name != REAL_APP) {
                 for step in steps(job, checkout.path()) {
                     match nextest_call(&step) {
@@ -6858,7 +6882,17 @@ pub(crate) mod tests {
             } else {
                 Vec::new()
             };
-            assert_eq!(proof, [NextestCall::Run { profile: want }], "gate {gate}");
+            // The lib's unit tests and the app host's proof; the suites take `gate-flakes`'s own.
+            assert_eq!(
+                proof,
+                [
+                    NextestCall::Run {
+                        profile: want.clone()
+                    },
+                    NextestCall::Run { profile: want }
+                ],
+                "gate {gate}"
+            );
             assert_eq!(covered, 1, "gate {gate}");
         }
     }
@@ -8677,9 +8711,16 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>()
                 .join(" ");
             // Every command of the real-app job fails; the timing job's pass.
-            let real_app = ["mkdir", "tsc", "vite", "gate-flakes", "policy_mint_board"]
-                .iter()
-                .any(|word| line.contains(word));
+            let real_app = [
+                "mkdir",
+                "tsc",
+                "vite",
+                "gate-flakes",
+                "wdio",
+                "policy_mint_board",
+            ]
+            .iter()
+            .any(|word| line.contains(word));
             ran.push((real_app, line));
             Ok(std::process::ExitStatus::from_raw(if real_app {
                 256
@@ -9070,8 +9111,9 @@ pub(crate) mod tests {
 
     /// The real-app job runs the whole real-app filter through `gate-flakes`, whatever changed: its
     /// steps take no plan. The front end is built first from `app/node_modules/.bin`, the Tauri
-    /// crate builds in the build folder's `-tauri` sibling, the app host's proof runs beside the
-    /// suites, and the leak check is last.
+    /// crate builds in the build folder's `-tauri` sibling, the lib's unit tests run after the
+    /// suites under the same features and in the same folder, the app host's proof runs beside
+    /// them, and the leak check is last.
     #[test]
     fn the_real_app_job_runs_the_whole_filter_whatever_changed() {
         let checkout = tempfile::tempdir().unwrap();
@@ -9156,6 +9198,28 @@ pub(crate) mod tests {
         assert_eq!(target_dir.as_deref(), Some(target.as_path()));
         assert!(env.contains(&(POLICY_APP_BIN, app_bin)), "{env:?}");
         assert!(suite.independent && policy[0].independent);
+        let units: Vec<(usize, &Step)> = s
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.label.contains(" --lib "))
+            .collect();
+        assert_eq!(units.len(), 1, "{labels:?}");
+        let (at, unit) = units[0];
+        assert!(
+            unit.label.contains(
+                "--manifest-path app/src-tauri/Cargo.toml --features wdio,tauri/custom-protocol \
+                 --lib --no-fail-fast"
+            ),
+            "{}",
+            unit.label
+        );
+        assert!(!unit.label.contains("--run-ignored"), "{}", unit.label);
+        assert!(unit.independent);
+        assert!(at > labels.iter().position(|l| *l == suite.label).unwrap());
+        let Action::Cmd { target_dir, .. } = &unit.action else {
+            panic!("the unit tests run a command");
+        };
+        assert_eq!(target_dir.as_deref(), Some(tauri.as_path()));
         assert!(
             labels
                 .iter()
