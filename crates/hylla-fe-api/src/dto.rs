@@ -30,8 +30,8 @@ use thiserror::Error;
 
 pub use hylla_search::analytics::{
     DECL_LEVEL_EXCLUDED_KINDS, FlowCappedHub, FlowEdge, FlowMode, FlowNode, FlowRequest, FlowSide,
-    FlowTruncation, FlowView, GraphExclusions, GraphNode, GraphView, GraphViewEdge,
-    passes_decl_level_filter,
+    FlowTruncation, FlowView, GraphExclusions, GraphNode, GraphView, GraphViewEdge, NoSourceReason,
+    NodeSource, passes_decl_level_filter,
 };
 
 /// Every way an [`crate::api::FeApi`] call can fail.
@@ -460,6 +460,17 @@ pub struct FlowViewQuery {
     pub scope: Scope,
     /// The focus, the mode and the limits, as the core takes them.
     pub request: FlowRequest,
+}
+
+/// A [`crate::api::FeApi::node_source`] request: one node, by its scope and
+/// id. An unknown key is refused naming it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeSourceQuery {
+    /// The scope the node is read in.
+    pub scope: Scope,
+    /// The node.
+    pub id: NodeId,
 }
 
 /// How many neighbours a declared vector search retrieves.

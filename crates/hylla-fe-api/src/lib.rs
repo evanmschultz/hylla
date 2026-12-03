@@ -98,7 +98,9 @@ pub use hylla_work::{WorkError, WorkGraph};
 
 #[cfg(feature = "work-board")]
 pub use api::SettingsPromptGate;
-pub use api::{FeApi, IngestDeclared, LanguageServerSource, LiveFeApi, PromptProfileGate};
+pub use api::{
+    ArtifactRootSource, FeApi, IngestDeclared, LanguageServerSource, LiveFeApi, PromptProfileGate,
+};
 pub use dto::{
     ArchivedLaneRequest, ArtifactSummary, ArtifactTypeChoice, BoardColumnRequest,
     BoardSessionRemoveRequest, BoardSyncDecl, BoardTagRequest, CardAnswerOutcome,
@@ -116,10 +118,11 @@ pub use dto::{
     KanbanEntry, KanbanFreeCard, KanbanGraphCard, KanbanHolderEnded, KanbanLink, KanbanLinkTarget,
     KanbanQuestion, KanbanReceipt, KanbanRun, KanbanSettingChange, KanbanSettingWords,
     KanbanSettingsDecision, KanbanSettingsRequest, KanbanTag, KanbanWaitsOnFocus, LinkLines,
-    LinkProbeRequest, LinkRequest, LinkRequestTarget, MarkupCopy, MarkupOriginal, NodeDetail,
-    PromptSetChoice, SearchRequest, ServerWithoutReadySignal, SubCardsRequest, UnservedLanguage,
-    VectorMode, VectorRefusal, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome,
-    WorkflowStartRequest, parse_node_id, passes_decl_level_filter,
+    LinkProbeRequest, LinkRequest, LinkRequestTarget, MarkupCopy, MarkupOriginal, NoSourceReason,
+    NodeDetail, NodeSource, NodeSourceQuery, PromptSetChoice, SearchRequest,
+    ServerWithoutReadySignal, SubCardsRequest, UnservedLanguage, VectorMode, VectorRefusal,
+    WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest, parse_node_id,
+    passes_decl_level_filter,
 };
 /// The ONE path by which `app/src-tauri` reaches the shared content-embedding
 /// resolver.

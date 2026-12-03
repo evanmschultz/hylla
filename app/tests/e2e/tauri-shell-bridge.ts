@@ -112,6 +112,7 @@ export const GRAPH_ROUTES: Record<string, string> = {
   hylla_list_artifacts: "GET /artifacts",
   hylla_graph_view: "POST /graph_view query",
   hylla_flow_view: "POST /flow_view query",
+  hylla_node_source: "POST /node_source query",
   hylla_graph_head: "GET /graph_head scope",
   hylla_graph_stats: "GET /graph_stats scope",
   hylla_enrichment_coverage: "GET /enrichment_coverage artifact",
