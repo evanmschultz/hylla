@@ -1984,6 +1984,7 @@ pub const MAC_PACKAGES: &[&str] = &[
     "hylla-runtime",
     "hylla-sessions",
     "hylla-settings",
+    "hylla-storage-sqlite",
     "hylla-test-support",
     "hylla-work",
     "xtask",

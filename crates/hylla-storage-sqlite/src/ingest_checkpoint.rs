@@ -18,6 +18,7 @@ use rusqlite::{Connection, Row};
 use crate::apply::{HeldScopeWrite, prevalidate_apply_batch_at, write_prevalidated_batch};
 use crate::conn::returned_rows;
 use crate::window::window_open;
+use crate::writer_cache::with_writer_cache;
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{
@@ -130,123 +131,132 @@ impl SqliteStorage {
         })?;
         let this = self.clone();
         let role = self.role;
+        let apply_kib = self.conn.apply_cache_kib();
         self.conn
             .with_conn(move |conn| {
-                let structural_validation = prevalidate_candidate_request(&request);
-                let vector_validation =
-                    this.prevalidate_embedding_outcomes(conn, &request.embeddings);
+                // The apply alone takes the larger writer cache; see
+                // [`crate::writer_cache`].
+                with_writer_cache(conn, apply_kib, |conn| {
+                    let structural_validation = prevalidate_candidate_request(&request);
+                    let vector_validation =
+                        this.prevalidate_embedding_outcomes(conn, &request.embeddings);
 
-                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
+                    let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
 
-                if let Some(existing) = checkpoint_in_transaction(&tx, &request.artifact)? {
-                    require_readable_payload_version(
-                        &request.artifact,
-                        existing.candidate_snapshot.value(),
-                        existing.payload_version,
-                    )?;
-                    if existing.candidate_snapshot == request.candidate {
-                        if existing.request_digest != request.request_digest {
-                            return Err(SqliteError::IngestDigestConflict {
-                                artifact: request.artifact.clone(),
-                                candidate: request.candidate.value(),
-                                expected_digest: existing.request_digest,
-                                actual_digest: request.request_digest.clone(),
+                    if let Some(existing) = checkpoint_in_transaction(&tx, &request.artifact)? {
+                        require_readable_payload_version(
+                            &request.artifact,
+                            existing.candidate_snapshot.value(),
+                            existing.payload_version,
+                        )?;
+                        if existing.candidate_snapshot == request.candidate {
+                            if existing.request_digest != request.request_digest {
+                                return Err(SqliteError::IngestDigestConflict {
+                                    artifact: request.artifact.clone(),
+                                    candidate: request.candidate.value(),
+                                    expected_digest: existing.request_digest,
+                                    actual_digest: request.request_digest.clone(),
+                                });
+                            }
+                            if existing.publication_mapping != request.publication_mapping {
+                                return Err(publication_intent_conflict(
+                                    &request.artifact,
+                                    request.candidate,
+                                    existing.request_digest,
+                                    request.request_digest.clone(),
+                                ));
+                            }
+                            tx.commit()?;
+                            return Ok(IngestCandidateOutcome {
+                                checkpoint: existing,
+                                newly_applied: false,
                             });
                         }
-                        if existing.publication_mapping != request.publication_mapping {
-                            return Err(publication_intent_conflict(
-                                &request.artifact,
-                                request.candidate,
-                                existing.request_digest,
-                                request.request_digest.clone(),
-                            ));
+                        if existing.state == IngestCheckpointState::Applied {
+                            return Err(SqliteError::IngestInProgress {
+                                artifact: request.artifact.clone(),
+                                active_candidate: existing.candidate_snapshot.value(),
+                                requested_candidate: request.candidate.value(),
+                            });
                         }
-                        tx.commit()?;
-                        return Ok(IngestCandidateOutcome {
-                            checkpoint: existing,
-                            newly_applied: false,
-                        });
+                        // A terminal older row is replaceable only after the exact-head
+                        // check below proves `expected_base` names current published truth.
                     }
-                    if existing.state == IngestCheckpointState::Applied {
-                        return Err(SqliteError::IngestInProgress {
+
+                    // Ahead of the epoch check: an edit that landed after the caller read
+                    // the epoch also moved it, and the caller must hear about the open edit
+                    // session, which it can act on, not an epoch number.
+                    if let Some(state) = Self::working_band_state_on(&tx, &request.artifact)? {
+                        return Err(SqliteError::IngestWorkingStateDrift {
                             artifact: request.artifact.clone(),
-                            active_candidate: existing.candidate_snapshot.value(),
-                            requested_candidate: request.candidate.value(),
+                            rows: state.row_count,
+                            band: state.band,
                         });
                     }
-                    // A terminal older row is replaceable only after the exact-head
-                    // check below proves `expected_base` names current published truth.
-                }
-
-                // Ahead of the epoch check: an edit that landed after the caller read
-                // the epoch also moved it, and the caller must hear about the open edit
-                // session, which it can act on, not an epoch number.
-                if let Some(state) = Self::working_band_state_on(&tx, &request.artifact)? {
-                    return Err(SqliteError::IngestWorkingStateDrift {
-                        artifact: request.artifact.clone(),
-                        rows: state.row_count,
-                        band: state.band,
-                    });
-                }
-                require_mutation_epoch(&tx, &request.artifact, request.expected_mutation_epoch)?;
-                let actual_head = head_in_transaction(&tx, &request.artifact)?;
-                let expected_head = request.expected_base.map(Snapshot::value);
-                if actual_head != expected_head {
-                    return Err(SqliteError::IngestHeadDrift {
-                        artifact: request.artifact.clone(),
-                        expected: expected_head,
-                        actual: actual_head,
-                    });
-                }
-                reject_unpublished_committed_state(&tx, &request.artifact, expected_head)?;
-
-                // Finalize would refuse this hash after the candidate rows had landed;
-                // refusing here rolls the whole candidate back instead.
-                if let Some(mapping) = request.publication_mapping.as_ref()
-                    && let Some(hash) = mapping.git_hash.as_deref()
-                    && let Some(existing_snapshot) = duplicate_git_hash_snapshot(
+                    require_mutation_epoch(
                         &tx,
                         &request.artifact,
-                        hash,
-                        request.candidate,
-                    )?
-                {
-                    return Err(SqliteError::DuplicateGitHash {
-                        artifact: request.artifact.clone(),
-                        git_hash: hash.to_owned(),
-                        existing_snapshot,
-                    });
-                }
+                        request.expected_mutation_epoch,
+                    )?;
+                    let actual_head = head_in_transaction(&tx, &request.artifact)?;
+                    let expected_head = request.expected_base.map(Snapshot::value);
+                    if actual_head != expected_head {
+                        return Err(SqliteError::IngestHeadDrift {
+                            artifact: request.artifact.clone(),
+                            expected: expected_head,
+                            actual: actual_head,
+                        });
+                    }
+                    reject_unpublished_committed_state(&tx, &request.artifact, expected_head)?;
 
-                let batch_version = structural_validation?;
-                vector_validation?;
-                let apply_report = write_prevalidated_batch(
-                    &tx,
-                    &request.changes,
-                    batch_version,
-                    HeldScopeWrite::Batched,
-                )?;
-                record_retained_summary_replacements(&tx, &request)?;
-                let embedding_report = this.write_prevalidated_embedding_outcomes(
-                    &tx,
-                    &request.changes.scope,
-                    &request.embeddings,
-                )?;
-
-                store_applied_checkpoint(&tx, &request, apply_report, embedding_report)?;
-                bump_mutation_epoch(&tx, &request.artifact)?;
-                let checkpoint =
-                    checkpoint_in_transaction(&tx, &request.artifact)?.ok_or_else(|| {
-                        corrupt(
+                    // Finalize would refuse this hash after the candidate rows had landed;
+                    // refusing here rolls the whole candidate back instead.
+                    if let Some(mapping) = request.publication_mapping.as_ref()
+                        && let Some(hash) = mapping.git_hash.as_deref()
+                        && let Some(existing_snapshot) = duplicate_git_hash_snapshot(
+                            &tx,
                             &request.artifact,
-                            "applied checkpoint disappeared before commit",
-                        )
-                    })?;
-                tx.commit()?;
+                            hash,
+                            request.candidate,
+                        )?
+                    {
+                        return Err(SqliteError::DuplicateGitHash {
+                            artifact: request.artifact.clone(),
+                            git_hash: hash.to_owned(),
+                            existing_snapshot,
+                        });
+                    }
 
-                Ok(IngestCandidateOutcome {
-                    checkpoint,
-                    newly_applied: true,
+                    let batch_version = structural_validation?;
+                    vector_validation?;
+                    let apply_report = write_prevalidated_batch(
+                        &tx,
+                        &request.changes,
+                        batch_version,
+                        HeldScopeWrite::Batched,
+                    )?;
+                    record_retained_summary_replacements(&tx, &request)?;
+                    let embedding_report = this.write_prevalidated_embedding_outcomes(
+                        &tx,
+                        &request.changes.scope,
+                        &request.embeddings,
+                    )?;
+
+                    store_applied_checkpoint(&tx, &request, apply_report, embedding_report)?;
+                    bump_mutation_epoch(&tx, &request.artifact)?;
+                    let checkpoint = checkpoint_in_transaction(&tx, &request.artifact)?
+                        .ok_or_else(|| {
+                            corrupt(
+                                &request.artifact,
+                                "applied checkpoint disappeared before commit",
+                            )
+                        })?;
+                    tx.commit()?;
+
+                    Ok(IngestCandidateOutcome {
+                        checkpoint,
+                        newly_applied: true,
+                    })
                 })
             })
             .await
@@ -1407,6 +1417,7 @@ fn corrupt(artifact: &ArtifactRef, detail: impl Into<String>) -> SqliteError {
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;
+    use std::sync::{Arc, Mutex};
 
     use hylla_model::{ConfidenceTier, Edge, EdgeFamily, Node, SnapshotWindow};
     use hylla_storage::{
@@ -4489,5 +4500,162 @@ mod tests {
                 .expect("checkpoint read")
                 .is_none()
         );
+    }
+
+    /// Spilled changed pages on the writer since it opened.
+    fn cache_spills(conn: &Connection) -> i64 {
+        let (mut current, mut highwater) = (0, 0);
+        // SAFETY: the handle lives as long as the borrow of `conn`, and the
+        // call only writes the two counters into these locals.
+        let code = unsafe {
+            rusqlite::ffi::sqlite3_db_status(
+                conn.handle(),
+                rusqlite::ffi::SQLITE_DBSTATUS_CACHE_SPILL,
+                &mut current,
+                &mut highwater,
+                0,
+            )
+        };
+        assert_eq!(code, rusqlite::ffi::SQLITE_OK);
+        i64::from(current)
+    }
+
+    /// Records the writer's `cache_size` each time the apply stores its
+    /// checkpoint, the apply's last write before it commits: a TEMP trigger
+    /// on the checkpoint table calls a probe function on the writer.
+    fn probe_the_apply_cache(
+        conn: &Connection,
+        seen: Arc<Mutex<Vec<i64>>>,
+    ) -> rusqlite::Result<()> {
+        conn.create_scalar_function(
+            "probe_apply_cache",
+            0,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            move |ctx| {
+                // SAFETY: the connection is the writer that runs the trigger,
+                // on this thread, and the probe keeps it only for one read.
+                let conn = unsafe { ctx.get_connection() }?;
+                let size: i64 = conn.pragma_query_value(None, "cache_size", |row| row.get(0))?;
+                seen.lock().unwrap().push(size);
+                Ok(size)
+            },
+        )?;
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER IF NOT EXISTS probe_apply_cache
+             AFTER INSERT ON ingest_checkpoints
+             BEGIN SELECT probe_apply_cache(); END",
+        )
+    }
+
+    /// The apply alone takes the raised writer cache, at the size asked: with
+    /// it the apply's changed pages stay in memory; without it, or with no
+    /// size known, they spill. Either way, and after a refused apply too, the
+    /// writer's size comes back and the reader never changes.
+    #[tokio::test]
+    async fn only_the_apply_raises_the_writer_cache_and_it_comes_back() {
+        const BASE_KIB: i64 = 64;
+        const RAISED_KIB: i64 = 64 * 1024;
+        // An eighth of a 16 GiB machine: 2 GiB.
+        const SIXTEEN_GIB_KIB: i64 = 2 << 20;
+        fn size(conn: &mut Connection) -> Result<i64, SqliteError> {
+            Ok(conn.pragma_query_value(None, "cache_size", |row| row.get(0))?)
+        }
+        let cases = [
+            ("raised", Some(RAISED_KIB), false, -RAISED_KIB),
+            (
+                "a 16 GiB machine",
+                crate::writer_cache::apply_cache_kib(Some(16 << 30)),
+                false,
+                -SIXTEEN_GIB_KIB,
+            ),
+            ("not raised", Some(BASE_KIB), true, -BASE_KIB),
+            ("memory unknown", None, true, -BASE_KIB),
+        ];
+        for (name, apply_kib, spills, inside) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let mut storage = SqliteStorage::open_local(dir.path().join("cache.db"))
+                .await
+                .unwrap();
+            storage.use_write_ahead_log().await.unwrap();
+            storage
+                .configure_write_contention(
+                    crate::WriteContention::from_millis(0, 3, 0, 0).unwrap(),
+                )
+                .await
+                .unwrap();
+            storage.ensure_schema().await.unwrap();
+            storage.conn.set_apply_cache_kib(apply_kib);
+            storage
+                .conn
+                .with_conn(|conn| Ok(conn.pragma_update(None, "cache_size", -BASE_KIB)?))
+                .await
+                .unwrap();
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let probe = Arc::clone(&seen);
+            storage
+                .conn
+                .with_conn(move |conn| Ok(probe_the_apply_cache(conn, Arc::clone(&probe))?))
+                .await
+                .unwrap();
+            let reader_before = storage.conn.with_read(size).await.unwrap();
+            let spills_before = storage
+                .conn
+                .with_conn(|conn| Ok(cache_spills(conn)))
+                .await
+                .unwrap();
+
+            let candidate = Snapshot::committed(1).unwrap();
+            let nodes = (0..400)
+                .map(|n| eligible_node(&format!("node{n}"), candidate))
+                .collect();
+            let request =
+                candidate_request(None, candidate, nodes, Vec::new(), digest('a'), digest('b'));
+            storage.apply_ingest_candidate(request).await.unwrap();
+            let spilled = storage
+                .conn
+                .with_conn(|conn| Ok(cache_spills(conn)))
+                .await
+                .unwrap()
+                - spills_before;
+            assert_eq!(spilled > 0, spills, "{name}: {spilled} spills");
+            assert_eq!(
+                *seen.lock().unwrap(),
+                [inside],
+                "{name}: writer inside the apply"
+            );
+            assert_eq!(
+                storage.conn.with_conn(size).await.unwrap(),
+                -BASE_KIB,
+                "{name}: writer after the apply"
+            );
+
+            let drifted = candidate_request(
+                Some(candidate),
+                Snapshot::committed(2).unwrap(),
+                Vec::new(),
+                Vec::new(),
+                digest('c'),
+                digest('d'),
+            );
+            assert!(
+                storage.apply_ingest_candidate(drifted).await.is_err(),
+                "{name}"
+            );
+            assert_eq!(
+                seen.lock().unwrap().len(),
+                1,
+                "{name}: a refused apply stores nothing"
+            );
+            assert_eq!(
+                storage.conn.with_conn(size).await.unwrap(),
+                -BASE_KIB,
+                "{name}: writer after a refused apply"
+            );
+            assert_eq!(
+                storage.conn.with_read(size).await.unwrap(),
+                reader_before,
+                "{name}: reader"
+            );
+        }
     }
 }
