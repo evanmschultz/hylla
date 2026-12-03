@@ -234,7 +234,7 @@ test.describe("kanban board (live devserver)", () => {
     await expectStripMatchesWorkGraph(page);
 
     await page.screenshot({
-      path: `.playwright-mcp/kanban-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("kanban.png"),
       fullPage: true,
     });
 

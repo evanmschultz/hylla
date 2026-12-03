@@ -122,7 +122,7 @@ test.describe("graph data wiring (live devserver)", () => {
     await expect(summary).toContainText(SETTLED_SUMMARY, { timeout: 30_000 });
 
     await page.screenshot({
-      path: `.playwright-mcp/fe1b-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe1b.png"),
       fullPage: true,
     });
 
@@ -444,7 +444,7 @@ test.describe("graph data wiring (live devserver)", () => {
     await expect(alert.first()).toBeVisible({ timeout: 15_000 });
     await expect(alert).not.toHaveCount(0);
     await page.screenshot({
-      path: `.playwright-mcp/fe1b-error-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("fe1b-error.png"),
       fullPage: true,
     });
   });

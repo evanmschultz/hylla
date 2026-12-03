@@ -129,7 +129,7 @@ test.describe("an ingest waits the declared time", () => {
     await expect(page.getByRole("alert")).toHaveCount(0);
     await axeClean(page, FORM, '[data-testid="ingest-progress"]');
     await page.screenshot({
-      path: `.playwright-mcp/ingest-waiting-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("ingest-waiting.png"),
       fullPage: true,
     });
 
@@ -204,7 +204,7 @@ test.describe("an ingest waits the declared time", () => {
     );
     await axeClean(page, FORM, '[data-testid="ingest-no-ready-signal"]');
     await page.screenshot({
-      path: `.playwright-mcp/ingest-no-ready-signal-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("ingest-no-ready-signal.png"),
       fullPage: true,
     });
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
@@ -260,7 +260,7 @@ test.describe("an ingest waits the declared time", () => {
     );
     await axeClean(page, FORM, '[data-testid="ingest-timeout"]');
     await page.screenshot({
-      path: `.playwright-mcp/ingest-wait-ran-out-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("ingest-wait-ran-out.png"),
       fullPage: true,
     });
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);

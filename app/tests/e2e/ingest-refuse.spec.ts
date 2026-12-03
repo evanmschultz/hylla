@@ -115,7 +115,7 @@ test.describe("ingest refuses what it cannot parse", () => {
     await expect(page.getByTestId("ingest-submit")).toBeDisabled();
     await axeClean(page, FORM);
     await page.screenshot({
-      path: `.playwright-mcp/ingest-form-empty-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("ingest-form-empty.png"),
       fullPage: true,
     });
   });
@@ -144,7 +144,7 @@ test.describe("ingest refuses what it cannot parse", () => {
     await expect(page.getByTestId("ingest-submit")).toBeEnabled();
     await axeClean(page, FORM);
     await page.screenshot({
-      path: `.playwright-mcp/ingest-form-saved-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("ingest-form-saved.png"),
       fullPage: true,
     });
   });
@@ -201,7 +201,7 @@ test.describe("ingest refuses what it cannot parse", () => {
     // Opened by the typed refusal.
     await expect(page.getByTestId("ingest-ignore")).toBeVisible();
     await page.screenshot({
-      path: `.playwright-mcp/ingest-refusal-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("ingest-refusal.png"),
       fullPage: true,
     });
     await axeClean(page, FORM, '[data-testid="ingest-error"]');
@@ -235,7 +235,7 @@ test.describe("ingest refuses what it cannot parse", () => {
     await expect(readElsewhere).toContainText("As dependency data: Cargo.lock");
     await axeClean(page, FORM, '[data-testid="ingest-status"]');
     await page.screenshot({
-      path: `.playwright-mcp/ingest-ignored-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("ingest-ignored.png"),
       fullPage: true,
     });
     expect(unexpected(), unexpected().join("\n")).toHaveLength(0);

@@ -155,7 +155,7 @@ test.describe("Settings > Trusted folders (live devserver, 3 viewports)", () => 
       );
     }
     await page.screenshot({
-      path: `.playwright-mcp/settings-general-tabs-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("settings-general-tabs.png"),
     });
     await page.getByRole("tab", { name: "Trusted folders" }).click();
     await expect(page.getByTestId("trusted-folders")).toBeVisible();
@@ -196,7 +196,7 @@ test.describe("Settings > Trusted folders (live devserver, 3 viewports)", () => 
         .or(files.getByTestId("trusted-files-empty")),
     ).toBeVisible();
     await page.screenshot({
-      path: `.playwright-mcp/trusted-folders-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("trusted-folders.png"),
       fullPage: true,
     });
 
@@ -209,7 +209,7 @@ test.describe("Settings > Trusted folders (live devserver, 3 viewports)", () => 
     });
     expect(await check.json()).toEqual({ decision: "unknown" });
     await page.screenshot({
-      path: `.playwright-mcp/trusted-folders-removed-${testInfo.project.name}.png`,
+      path: testInfo.outputPath("trusted-folders-removed.png"),
       fullPage: true,
     });
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
