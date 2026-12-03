@@ -425,11 +425,20 @@ impl RequestTraceSink for RequestMetadata {
 
 static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// Gives the next server a session start spawns one environment variable of
+/// its own, to mark it: the variable's name and a value made for that server
+/// alone. `None` starts it without one. The server sees one more variable
+/// beside the environment it inherits.
+pub(crate) type MarkNext<'a> = &'a (dyn Fn() -> Option<(&'static str, String)> + Send + Sync);
+
 struct Session {
     scope: SessionScope,
     server: ServerCandidate,
     client: Client,
     trace_label: String,
+    /// The value of the one variable this server was started with to mark it,
+    /// when its starter asked for one.
+    mark: Option<String>,
 }
 
 /// The open sessions of one ingest — one per detected language, or one per
@@ -494,6 +503,7 @@ impl LspSessions {
         bounds: &SessionBounds,
         projects: &ProjectDirs,
         trace: Option<Arc<dyn RequestTraceSink>>,
+        mark: Option<MarkNext<'_>>,
     ) -> Result<Self, LanguageServerSessionError> {
         Self::start_with_hooks(
             source,
@@ -503,6 +513,7 @@ impl LspSessions {
             bounds,
             projects,
             trace,
+            mark,
             |_| {},
         )
         .await
@@ -525,6 +536,7 @@ impl LspSessions {
             bounds,
             projects,
             None,
+            None,
             observe_spawn,
         )
         .await
@@ -539,6 +551,7 @@ impl LspSessions {
         bounds: &SessionBounds,
         projects: &ProjectDirs,
         trace: Option<Arc<dyn RequestTraceSink>>,
+        mark: Option<MarkNext<'_>>,
         mut observe_spawn: impl FnMut(u32) + Send,
     ) -> Result<Self, LanguageServerSessionError> {
         let mut linked: Vec<String> = detected
@@ -629,14 +642,22 @@ impl LspSessions {
             // the ingested commit's own pin. Started anywhere else, the server
             // runs whatever toolchain the caller's directory names, and a
             // server that cannot build the project answers with edges missing.
-            let spawned = if server.private_home {
-                Client::new_stdio_in_with_env(
-                    &argv,
-                    started.root.as_std_path(),
-                    private_home_env(&home),
-                )
-            } else {
+            let mark = mark.and_then(|next| next());
+            let mut env: Vec<(String, std::ffi::OsString)> = Vec::new();
+            if server.private_home {
+                env.extend(
+                    private_home_env(&home)
+                        .into_iter()
+                        .map(|(name, value)| (name.to_owned(), value.into_os_string())),
+                );
+            }
+            if let Some((name, value)) = &mark {
+                env.push(((*name).to_owned(), value.into()));
+            }
+            let spawned = if env.is_empty() {
                 Client::new_stdio_in(&argv, started.root.as_std_path())
+            } else {
+                Client::new_stdio_in_with_env(&argv, started.root.as_std_path(), env)
             };
             match spawned {
                 Ok(mut client) => {
@@ -654,6 +675,7 @@ impl LspSessions {
                         server: server.clone(),
                         client,
                         trace_label,
+                        mark: mark.map(|(_, value)| value),
                     });
                     if let Err(cause) = configured {
                         let error = match cause {
@@ -808,6 +830,15 @@ impl LspSessions {
         self.sessions
             .iter()
             .filter_map(|s| s.client.server_pid())
+            .collect()
+    }
+
+    /// Each server started with a mark: its OS process id and the value of its
+    /// mark, in the order the servers started.
+    pub(crate) fn marked_servers(&self) -> Vec<(u32, String)> {
+        self.sessions
+            .iter()
+            .filter_map(|s| Some((s.client.server_pid()?, s.mark.clone()?)))
             .collect()
     }
 
@@ -1976,6 +2007,7 @@ mod tests {
             &short_bounds(Duration::from_secs(10)),
             &ProjectDirs::new(),
             Some(sender.sink("lsp.start")),
+            None,
         )
         .await
         .expect("the scripted server spawns");

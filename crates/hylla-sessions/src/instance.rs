@@ -140,27 +140,39 @@ pub fn signal(token: &Token, sig: libc::c_int) -> std::io::Result<bool> {
     }
 }
 
-/// The whole argument list the process `pid` names now was started with, as
-/// the kernel keeps it: `argv`, in order. `None` when the system will not
-/// say, or an argument is not UTF-8. Read it between two reads of
-/// [`token_of`] to know it belongs to one instance.
+/// The environment the process `pid` names now was started with, as the
+/// kernel keeps it: each `NAME=value` entry, in order, as bytes. `None` when
+/// the system will not say. Read it between two reads of [`token_of`] to know
+/// it belongs to one instance.
+///
+/// The entries are set when a program starts; no other process can add one to
+/// a process that already runs. A process can only write over its own. The
+/// kernel can withhold them, as it does for the system's own programs; then
+/// the list is empty.
 #[must_use]
-pub fn arguments(pid: u32) -> Option<Vec<String>> {
-    let buf = procargs(pid)?;
-    // argc, the executable's path, padding NULs, then argc arguments.
+pub fn environment(pid: u32) -> Option<Vec<Vec<u8>>> {
+    environment_in(&procargs(pid)?)
+}
+
+/// The environment entries of one `KERN_PROCARGS2` block: argc, the
+/// executable's path, padding NULs, argc arguments, then the entries up to the
+/// first empty one.
+fn environment_in(buf: &[u8]) -> Option<Vec<Vec<u8>>> {
     let (argc, rest) = buf.split_at_checked(std::mem::size_of::<libc::c_int>())?;
     let argc = usize::try_from(libc::c_int::from_ne_bytes(argc.try_into().ok()?)).ok()?;
     let path_end = rest.iter().position(|&b| b == 0)?;
     let rest = &rest[path_end..];
     let start = rest.iter().position(|&b| b != 0)?;
     let mut parts = rest[start..].split(|&b| b == 0);
-    (0..argc)
-        .map(|_| {
-            parts
-                .next()
-                .and_then(|part| String::from_utf8(part.to_vec()).ok())
-        })
-        .collect()
+    for _ in 0..argc {
+        parts.next()?;
+    }
+    Some(
+        parts
+            .take_while(|part| !part.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect(),
+    )
 }
 
 /// When this boot began, in microseconds since the Unix epoch, as the kernel's
@@ -351,6 +363,55 @@ mod tests {
             .expect("a clock after the epoch")
             .as_micros();
         assert!(u128::from(boot) < now, "{boot} is not before {now}");
+    }
+
+    /// A child started with one more variable shows it in the environment the
+    /// kernel keeps, after its arguments, and a block whose arguments hold the
+    /// same words is not read as one. The child is this test program, run again:
+    /// the kernel withholds the environment of the system's own programs.
+    /// Catches: arguments read as the environment, or an entry cut short.
+    #[test]
+    fn the_environment_a_child_was_started_with_reads_after_its_arguments() {
+        use std::process::Stdio;
+        const MARK: &str = "HYLLA_TEST_INSTANCE_MARK";
+        if std::env::var_os(MARK).is_some() {
+            // The child: it waits on its input, which the parent holds until the drop ends it.
+            let _ = std::io::Read::read(&mut std::io::stdin(), &mut [0u8; 1]);
+            return;
+        }
+        let mut kids = Owned(Vec::new());
+        kids.0.push(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "instance::tests::the_environment_a_child_was_started_with_reads_after_its_arguments",
+                    "HYLLA_TEST_INSTANCE_MARK=in-an-argument",
+                ])
+                .env(MARK, "in-the-environment")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let entries = environment(kids.0[0].id()).expect("an owned child's environment");
+        let marks: Vec<&[u8]> = entries
+            .iter()
+            .map(Vec::as_slice)
+            .filter(|entry| entry.starts_with(b"HYLLA_TEST_INSTANCE_MARK="))
+            .collect();
+        assert_eq!(
+            marks,
+            vec![&b"HYLLA_TEST_INSTANCE_MARK=in-the-environment"[..]]
+        );
+
+        let mut block = 2i32.to_ne_bytes().to_vec();
+        block.extend_from_slice(b"/bin/x\0\0\0/bin/x\0A=1\0B=2\0\0apple=1\0");
+        assert_eq!(
+            environment_in(&block),
+            Some(vec![b"B=2".to_vec()]),
+            "the second argument was read as an entry, or the apple strings were"
+        );
     }
 
     /// A pid with no process has no token. Catches: a token made up from a

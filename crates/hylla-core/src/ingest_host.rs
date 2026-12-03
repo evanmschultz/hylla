@@ -9,10 +9,11 @@
 //! The drop closes every kept server within [`CLOSE_BOUND`], then shuts the runtime down, which
 //! cancels an ingest in flight and ends the servers its lease held.
 //!
-//! A daemon that a signal ends drops nothing. So each server the pool starts is recorded in the
-//! data root's records folder ([`crate::server_record`]), and at its start this host ends the
-//! recorded servers of a daemon that is gone. The drop stops that pass, so it sends no signal
-//! once the host is gone.
+//! A daemon that a signal ends drops nothing. So the pool starts each server with a mark of its
+//! own, one environment variable that names this daemon and a random nonce, and each server is
+//! recorded in the data root's records folder with that nonce ([`crate::server_record`]). At its
+//! start this host ends the recorded servers of a daemon that is gone, and only those that still
+//! carry their mark. The drop stops that pass, so it sends no signal once the host is gone.
 
 use std::io;
 use std::path::Path;
@@ -20,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use hylla_ingest::LspSessionPool;
+use hylla_ingest::{LspSessionPool, ServerWatch};
 use tokio::runtime::{Builder, Handle, Runtime};
 
 use crate::server_record::{self, Clock, Owner, Processes, ReapBounds, Reaped, Records};
@@ -66,6 +67,41 @@ pub struct Recording {
 /// What a start's pass over the records is given to: the daemon logs it.
 pub type ReapedFn = Box<dyn FnOnce(Reaped) + Send>;
 
+/// How the host's pool marks each server it starts and records each set once it runs.
+struct HostWatch {
+    recording: Arc<Recording>,
+    say: fn(&str),
+}
+
+impl ServerWatch for HostWatch {
+    fn mark(&self) -> Option<(&'static str, String)> {
+        let Some(nonce) = server_record::fresh_nonce() else {
+            (self.say)(&line(
+                "a language server starts unmarked and unrecorded: the system gave no random bytes",
+            ));
+            return None;
+        };
+        Some((
+            server_record::LANGUAGE_SERVER_MARK_VAR,
+            server_record::mark_value(&self.recording.owner, &nonce),
+        ))
+    }
+
+    fn started(&self, servers: &[(u32, String)]) {
+        let recording = &self.recording;
+        // The records of servers that ended while this daemon ran go here, so they do not pile up
+        // until the drop.
+        server_record::prune(&recording.records, recording.processes.as_ref());
+        server_record::record_started(
+            &recording.records,
+            recording.processes.as_ref(),
+            recording.owner,
+            servers,
+            &|said| (self.say)(&line(said)),
+        );
+    }
+}
+
 /// The ingest host the daemon keeps while it serves. Dropping it closes its servers; see the
 /// module's words.
 pub struct IngestHost {
@@ -97,21 +133,10 @@ impl IngestHost {
             .build()?;
         let recording = recording.map(Arc::new);
         let pool = match &recording {
-            Some(recording) => {
-                let watch = Arc::clone(recording);
-                LspSessionPool::watched(Box::new(move |pids| {
-                    // The records of servers that ended while this daemon ran go here, so they
-                    // do not pile up until the drop.
-                    server_record::prune(&watch.records, watch.processes.as_ref());
-                    server_record::record_started(
-                        &watch.records,
-                        watch.processes.as_ref(),
-                        watch.owner,
-                        pids,
-                        &|said| say(&line(said)),
-                    );
-                }))
-            }
+            Some(recording) => LspSessionPool::watched(Arc::new(HostWatch {
+                recording: Arc::clone(recording),
+                say,
+            })),
             None => LspSessionPool::new(),
         };
         let stop = Arc::new(AtomicBool::new(false));

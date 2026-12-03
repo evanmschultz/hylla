@@ -292,9 +292,10 @@ impl DataDirs {
 
     /// Where the core daemon records each language server it starts
     /// (`lsp-servers/` beneath [`DataDirs::root`]): one file per server, naming
-    /// its pid, its exact command and its process instance, with the daemon that
+    /// its pid, the nonce of the mark it was started with, and the daemon that
     /// started it. A daemon that died without closing its servers leaves them
-    /// running; the next daemon on this root ends only those its records name.
+    /// running; the next daemon on this root ends only those its records name
+    /// that still carry their mark.
     ///
     /// Per root, as the daemon is: one daemon serves one root's socket, so it
     /// never reads another root's records.

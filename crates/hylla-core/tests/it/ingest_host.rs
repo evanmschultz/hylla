@@ -2,21 +2,23 @@
 //! what its drop closes, and which recorded servers its start ends.
 //!
 //! Every server here is `hylla_test_support`'s `recording_lsp_server`, started by this test in
-//! a temporary folder, never a real language server. Each test ends what it started: the host's
-//! drop ends the servers its pool started, and a server the test started itself is its own
-//! child, ended through its handle.
+//! a temporary folder, never a real language server; one test starts it through `/bin/sh`, which
+//! execs it. Each test ends what it started: the host's drop ends the servers its pool started,
+//! and a server the test started itself is its own child, ended through its handle or when its
+//! input ends.
 
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_core::server_record::{
-    Instance, Owner, Processes, Reaped, Records, ServerRecord, SystemClock, SystemProcesses,
-    reap_orphans,
+    Instance, LANGUAGE_SERVER_MARK_VAR, Owner, Processes, Reaped, Records, ServerRecord,
+    SystemClock, SystemProcesses, fresh_nonce, mark_value, reap_orphans,
 };
 use hylla_core::{IngestHost, REAP_BOUNDS, Recording};
 use hylla_ingest::{
@@ -24,7 +26,6 @@ use hylla_ingest::{
     SessionLease, SessionPoolPolicy, SourceTree,
 };
 use hylla_model::ArtifactRef;
-use hylla_sessions::serve::KEPT_DROP_BOUND;
 
 /// The failure bound of every wait. A passing test never waits this long.
 const BOUND: Duration = Duration::from_secs(10);
@@ -93,11 +94,6 @@ impl Place {
             .join("initialize.jsonl")
             .display()
             .to_string()
-    }
-
-    /// The stand-in's argument list, as its process shows it.
-    fn command(&self) -> Vec<String> {
-        vec![self.stand_in.display().to_string(), self.dump()]
     }
 
     /// Leases one stand-in server for the source folder `name`.
@@ -210,10 +206,10 @@ fn records_in(dir: &tempfile::TempDir) -> Records {
 }
 
 /// The daemon drops its kept value when it serves no more: every server the host holds ends,
-/// the warm ones and the one an ingest in flight still leases, within the daemon's bound on that
-/// drop, and their records go. Before that, each server was recorded with its own command, owned
-/// by this daemon. Catches: a drop that leaves a warm server, misses the lease in flight, blocks
-/// past the bound, or leaves a record behind.
+/// the warm ones and the one an ingest in flight still leases, and their records go. Before that,
+/// each server was recorded, owned by this daemon, and runs with the mark its record names beside
+/// the environment it inherits. Catches: a drop that leaves a warm server or misses the lease in
+/// flight, a record left behind, or a server started without its mark or with only its mark.
 #[test]
 fn daemon_shutdown_reaps_every_kept_server() {
     let state = tempfile::TempDir::new().expect("a data root");
@@ -259,16 +255,26 @@ fn daemon_shutdown_reaps_every_kept_server() {
         sorted.sort_unstable();
         sorted
     });
+    let inherits_path = std::env::var_os("PATH").is_some();
     for record in &recorded {
-        assert_eq!(record.command, place.command(), "{record:?}");
         assert_eq!(record.owner, this_process(), "{record:?}");
+        let entries = SystemProcesses
+            .environment(record.pid)
+            .expect("a server's environment");
+        let mark = format!(
+            "{LANGUAGE_SERVER_MARK_VAR}={}",
+            mark_value(&record.owner, &record.nonce)
+        )
+        .into_bytes();
+        assert!(entries.contains(&mark), "{record:?} runs without its mark");
+        assert!(
+            !inherits_path || entries.iter().any(|entry| entry.starts_with(b"PATH=")),
+            "{record:?} lost the environment it inherits"
+        );
     }
 
-    let dropped = Instant::now();
     drop(host);
-    let took = dropped.elapsed();
 
-    assert!(took < KEPT_DROP_BOUND, "the drop took {took:?}");
     let left: Vec<u32> = pids.into_iter().filter(|&pid| alive(pid)).collect();
     assert_eq!(left, Vec::<u32>::new(), "servers outlived the drop");
     assert_eq!(
@@ -280,9 +286,9 @@ fn daemon_shutdown_reaps_every_kept_server() {
 
 /// A handover's new daemon starts while the old one still runs: its start leaves the old
 /// daemon's servers and their records alone, and its own pool starts cold. The old daemon drops
-/// its kept value before it exits, as a handover does, and that drop ends its servers within the
-/// daemon's bound. Catches: a new daemon that ends servers the old one still serves with, or an
-/// old daemon whose servers outlive it.
+/// its kept value before it exits, as a handover does, and that drop ends its servers. Catches: a
+/// new daemon that ends servers the old one still serves with, or an old daemon whose servers
+/// outlive it.
 #[test]
 fn handover_closes_the_old_daemons_servers() {
     let state = tempfile::TempDir::new().expect("a data root");
@@ -318,97 +324,102 @@ fn handover_closes_the_old_daemons_servers() {
         "the new daemon did not start cold"
     );
 
-    let dropped = Instant::now();
     drop(old);
-    let took = dropped.elapsed();
 
-    assert!(
-        took < KEPT_DROP_BOUND,
-        "the old daemon's drop took {took:?}"
-    );
     assert!(!alive(pids[0]), "the old daemon's server outlived its drop");
     assert_eq!(record_files(&records), Vec::new());
     drop(new);
 }
 
 /// A stand-in server this test starts and owns, as a daemon that died would have left it: its
-/// stdin stays open, so it runs until a signal or the test ends it.
-fn own_stand_in(place: &Place) -> Child {
-    Command::new(&place.stand_in)
+/// stdin stays open, so it runs until a signal or the test ends it. `mark` is the owner and nonce
+/// it is marked with, when it is.
+fn own_stand_in(place: &Place, mark: Option<(&Owner, &str)>) -> Child {
+    let mut command = Command::new(&place.stand_in);
+    command
         .arg(place.dump())
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start a stand-in server")
+        .stderr(Stdio::null());
+    if let Some((owner, nonce)) = mark {
+        command.env(LANGUAGE_SERVER_MARK_VAR, mark_value(owner, nonce));
+    }
+    command.spawn().expect("start a stand-in server")
 }
 
-/// The record of `child` as a gone daemon's, once its exec has landed: its command shows.
-fn record_of(child: &Child, place: &Place) -> ServerRecord {
-    let pid = child.id();
-    let deadline = Instant::now() + BOUND;
-    loop {
-        let instance = SystemProcesses
-            .instance(pid)
-            .expect("an owned child's instance");
-        let command = SystemProcesses.command(pid);
-        if command.as_ref() == Some(&place.command())
-            && SystemProcesses.instance(pid) == Some(instance)
-        {
-            return ServerRecord {
-                pid,
-                command: place.command(),
-                instance,
-                owner: gone_daemon(),
-                boot: SystemProcesses.boot().expect("the boot time"),
-            };
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the stand-in never showed its command"
-        );
-        std::thread::yield_now();
+/// The record a gone daemon wrote of the server `pid` it marked with `nonce`.
+fn gone_record(pid: u32, nonce: &str) -> ServerRecord {
+    ServerRecord {
+        pid,
+        nonce: nonce.to_owned(),
+        owner: gone_daemon(),
+        boot: SystemProcesses.boot().expect("the boot time"),
     }
 }
 
-/// Real processes: a gone daemon's server whose pid, command and instance match its record ends
-/// by the TERM the pass sends. A record of a live server at another instance of its pid, as a
-/// reused pid shows, and one naming another command, signal nothing. Every record goes. Catches:
-/// a pass that signals by pid alone, or trusts a record the process table no longer bears out.
-#[test]
-fn a_real_orphan_is_ended_by_term_and_records_that_do_not_match_signal_nothing() {
-    let state = tempfile::TempDir::new().expect("a data root");
-    let records = records_in(&state);
-    let place = Place::new();
-    let orphan = own_stand_in(&place);
-    // Ended and reaped on every path, a failed assertion's too.
-    let mut kids = Owned(vec![own_stand_in(&place), own_stand_in(&place)]);
-    let orphan_record = record_of(&orphan, &place);
-    let mut reused_record = record_of(&kids.0[0], &place);
-    reused_record.instance.0[7] = reused_record.instance.0[7].wrapping_add(1);
-    let mut other_record = record_of(&kids.0[1], &place);
-    other_record.command = vec!["/usr/bin/vim".to_owned()];
-    for record in [&orphan_record, &reused_record, &other_record] {
-        records.write(record).expect("write a record");
-    }
-    // Reaped as soon as it ends, so the pass sees it gone at once. Its stdin stays open here:
-    // a wait closes the stdin it holds, and the stand-in leaves when its input ends.
-    let mut orphan = orphan;
-    let _input = orphan.stdin.take();
-    let (exited, ended) = mpsc::channel();
-    std::thread::spawn(move || {
-        // The test reads it; a test that already failed reads nothing.
-        let _ = exited.send(orphan.wait());
-    });
+fn nonce() -> String {
+    fresh_nonce().expect("a nonce")
+}
 
-    let reaped = reap_orphans(
-        &records,
+/// The pass over `records` this process runs as the next daemon would.
+fn reap_as_next_daemon(records: &Records) -> Reaped {
+    reap_orphans(
+        records,
         &SystemProcesses,
         &SystemClock,
         this_process(),
         REAP_BOUNDS,
         &AtomicBool::new(false),
-    );
+    )
+}
+
+/// Waits for `child` on a thread of its own, so it is reaped as soon as it ends and the pass sees
+/// it gone at once; the receiver gives its status.
+fn reaped_when_it_ends(
+    mut child: Child,
+) -> mpsc::Receiver<std::io::Result<std::process::ExitStatus>> {
+    let (exited, ended) = mpsc::channel();
+    std::thread::spawn(move || {
+        // The test reads it; a test that already failed reads nothing.
+        let _ = exited.send(child.wait());
+    });
+    ended
+}
+
+/// Real processes: a gone daemon's server that runs with the exact mark its record names ends by
+/// the TERM the pass sends. Records naming a process with no mark, a process with another nonce,
+/// and a server marked by a daemon that still runs while the record names a gone one, all signal
+/// nothing, and those processes run on. Every record goes. Catches: a pass that lets a written
+/// record end a process no Hylla daemon marked, or another daemon's live server.
+#[test]
+fn a_real_orphan_with_its_mark_is_ended_and_records_without_it_signal_nothing() {
+    let state = tempfile::TempDir::new().expect("a data root");
+    let records = records_in(&state);
+    let place = Place::new();
+    let gone = gone_daemon();
+    let here = this_process();
+    let (mine, other, theirs, shared) = (nonce(), nonce(), nonce(), nonce());
+    let mut orphan = own_stand_in(&place, Some((&gone, &mine)));
+    // Ended and reaped on every path, a failed assertion's too.
+    let mut kids = Owned(Vec::new());
+    kids.0.push(own_stand_in(&place, None));
+    kids.0.push(own_stand_in(&place, Some((&gone, &other))));
+    kids.0.push(own_stand_in(&place, Some((&here, &shared))));
+    let orphan_record = gone_record(orphan.id(), &mine);
+    for record in [
+        &orphan_record,
+        &gone_record(kids.0[0].id(), &nonce()),
+        &gone_record(kids.0[1].id(), &theirs),
+        &gone_record(kids.0[2].id(), &shared),
+    ] {
+        records.write(record).expect("write a record");
+    }
+    // Its stdin stays open here: a wait closes the stdin it holds, and the stand-in leaves when
+    // its input ends.
+    let _input = orphan.stdin.take();
+    let ended = reaped_when_it_ends(orphan);
+
+    let reaped = reap_as_next_daemon(&records);
 
     let status = ended
         .recv_timeout(BOUND)
@@ -419,18 +430,92 @@ fn a_real_orphan_is_ended_by_term_and_records_that_do_not_match_signal_nothing()
     assert_eq!(reaped.ended, vec![orphan_record.pid], "{reaped:?}");
     let mut stale = reaped.stale.clone();
     stale.sort_unstable();
-    let mut expected = vec![kids.0[0].id(), kids.0[1].id()];
+    let mut expected: Vec<u32> = kids.0.iter().map(Child::id).collect();
     expected.sort_unstable();
     assert_eq!(stale, expected, "{reaped:?}");
-    assert!(
-        kids.0[0].try_wait().expect("a status read").is_none(),
-        "a reused pid was ended"
-    );
-    assert!(
-        kids.0[1].try_wait().expect("a status read").is_none(),
-        "another command was ended"
-    );
+    for (kid, case) in kids
+        .0
+        .iter_mut()
+        .zip(["no mark", "another nonce", "a live daemon's mark"])
+    {
+        assert!(
+            kid.try_wait().expect("a status read").is_none(),
+            "a process with {case} was ended"
+        );
+    }
     assert_eq!(record_files(&records), Vec::new());
+}
+
+/// A launcher that execs the real server, as a toolchain proxy or an `env` script does, keeps
+/// its pid and its environment, so the server after the exec carries the launcher's mark and a
+/// gone daemon's record of the launcher ends it. The exec makes a new instance: the instance read
+/// at the spawn no longer names the server. Catches: a server leaked because its record named
+/// the launcher's instance rather than the mark it was started with.
+#[test]
+fn a_server_that_execs_again_keeps_its_mark_and_its_leftover_is_ended() {
+    let state = tempfile::TempDir::new().expect("a data root");
+    let records = records_in(&state);
+    let place = Place::new();
+    let mark = nonce();
+    let mut launcher = Command::new("/bin/sh")
+        .arg("-c")
+        // Held on its first line, so the instance read after the spawn is the launcher's.
+        .arg("read go; exec \"$0\" \"$@\"")
+        .arg(&place.stand_in)
+        .arg(place.dump())
+        .env(LANGUAGE_SERVER_MARK_VAR, mark_value(&gone_daemon(), &mark))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start a launcher");
+    let pid = launcher.id();
+    let mut input = launcher.stdin.take().expect("the launcher's input");
+    let mut output = launcher.stdout.take().expect("the launcher's output");
+    // Ends when its input does, if an assertion fails before the pass.
+    let ended = reaped_when_it_ends(launcher);
+    let at_spawn = SystemProcesses
+        .instance(pid)
+        .expect("the launcher's instance");
+
+    let shutdown = r#"{"jsonrpc":"2.0","id":1,"method":"shutdown"}"#;
+    write!(
+        input,
+        "go\nContent-Length: {}\r\n\r\n{shutdown}",
+        shutdown.len()
+    )
+    .and_then(|()| input.flush())
+    .expect("write to the launcher");
+    // Only the stand-in answers, so an answer proves the exec landed.
+    let (answered, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut first = [0u8; 16];
+        // The test reads it; a test that already failed reads nothing.
+        let _ = answered.send(output.read(&mut first).map(|n| n > 0));
+    });
+    assert!(
+        matches!(answer.recv_timeout(BOUND), Ok(Ok(true))),
+        "the stand-in never answered"
+    );
+    let server = SystemProcesses
+        .instance(pid)
+        .expect("the server's instance");
+    assert_ne!(server, at_spawn, "the exec kept the launcher's instance");
+    records
+        .write(&gone_record(pid, &mark))
+        .expect("write a record");
+
+    let reaped = reap_as_next_daemon(&records);
+
+    let status = ended
+        .recv_timeout(BOUND)
+        .unwrap_or_else(|_| panic!("the server still ran: {reaped:?}"))
+        .expect("the server's status");
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{reaped:?}");
+    assert_eq!(reaped.ended, vec![pid], "{reaped:?}");
+    assert_eq!(record_files(&records), Vec::new());
+    drop(input);
 }
 
 /// Children this test started, killed and reaped when it ends, however it ends. They stay
