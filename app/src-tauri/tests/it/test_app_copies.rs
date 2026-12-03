@@ -198,30 +198,46 @@ fn own_daemons_are_those_its_copy_runs_with_the_app_gone() {
         Some((_, exe)) if exe.starts_with(&copy) => Ok(Some(pid)),
         Some((_, exe)) => Err(format!("pid {pid} runs {}", exe.display())),
     };
-    // (case, the pids the launch's log, socket and hand-over name, the ones
-    // ended, the ones refused)
-    let cases: [(&str, Vec<u32>, Vec<u32>, Vec<u32>); 4] = [
-        (
-            "app gone, its daemon runs from the copy: ended",
-            vec![10, 20],
-            vec![20],
-            vec![],
-        ),
-        (
-            "named by its log and its socket: ended once",
-            vec![20, 10, 20],
-            vec![20],
-            vec![],
-        ),
-        (
-            "a named pid another program holds now: refused",
-            vec![30, 20],
-            vec![20],
-            vec![30],
-        ),
-        ("every named pid gone: nothing", vec![10], vec![], vec![]),
+    struct Case {
+        name: &'static str,
+        /// The pids the launch's log, socket and hand-over name.
+        evidence: Vec<u32>,
+        ended: Vec<u32>,
+        refused: Vec<u32>,
+    }
+    let cases = [
+        Case {
+            name: "app gone, its daemon runs from the copy: ended",
+            evidence: vec![10, 20],
+            ended: vec![20],
+            refused: vec![],
+        },
+        Case {
+            name: "named by its log and its socket: ended once",
+            evidence: vec![20, 10, 20],
+            ended: vec![20],
+            refused: vec![],
+        },
+        Case {
+            name: "a named pid another program holds now: refused",
+            evidence: vec![30, 20],
+            ended: vec![20],
+            refused: vec![30],
+        },
+        Case {
+            name: "every named pid gone: nothing",
+            evidence: vec![10],
+            ended: vec![],
+            refused: vec![],
+        },
     ];
-    for (case, evidence, ended, refused) in cases {
+    for Case {
+        name: case,
+        evidence,
+        ended,
+        refused,
+    } in cases
+    {
         let (ours, foreign) = background::own_daemons(evidence, &mut capture);
         assert_eq!(ours, ended, "{case}: ended");
         let foreign: Vec<u32> = foreign.iter().map(|(pid, _)| *pid).collect();
