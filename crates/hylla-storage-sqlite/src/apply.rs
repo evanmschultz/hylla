@@ -974,7 +974,7 @@ impl SqliteStorage {
                 });
             }
         }
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (tx, format) = crate::schema::begin_checked_write(conn, self.role)?;
         let addressed_projection_ready = addressed_routes.is_some()
             && crate::work_receipts::addressed_state(&tx, scope_kind, artifact_id, branch)?.ready;
         let receipt_projection_ready = receipt_routes.is_some()
@@ -997,14 +997,7 @@ impl SqliteStorage {
         // the drift it is; before the batch, so the mark is what every other
         // writer committed and nothing of ours.
         if landing == Landing::AboveHighWater {
-            reject_stale_landing(
-                &tx,
-                scope_kind,
-                artifact_id,
-                branch,
-                self.high_water_format(),
-                cs,
-            )?;
+            reject_stale_landing(&tx, scope_kind, artifact_id, branch, format, cs)?;
         }
 
         // W11-5c ruling 1 (session-band arm): a Structural working-band NODE

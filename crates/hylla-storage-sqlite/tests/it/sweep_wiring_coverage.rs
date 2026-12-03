@@ -187,8 +187,9 @@
 //! as a reopen and excuses nothing.
 //!
 //! THREE MORE ARE OWNER SPELLINGS THE PREDICATE CANNOT SEE. An owner is found
-//! by the literal `transaction_with_behavior` plus `.commit()` in one body, so
-//! all three are invisible: a writer opening its transaction with the driver's
+//! by the literal `transaction_with_behavior` or `begin_checked_write` (the
+//! crate's format-checked opener, which wraps it) plus `.commit()` in one body,
+//! so all three are invisible: a writer opening its transaction with the driver's
 //! other constructor, `Connection::transaction()`; a writer issuing `BEGIN` and
 //! `COMMIT` as raw SQL; and a SPLIT owner, one function taking the transaction
 //! by value and committing it while another opened it. Each has zero instances
@@ -759,7 +760,8 @@ fn parse_source(path: &Path, src: &str) -> (Vec<Fun>, Vec<StrConst>) {
             literals,
             names,
             calls,
-            opens_tx: find_at(code, b"transaction_with_behavior", k, end).is_some(),
+            opens_tx: find_at(code, b"transaction_with_behavior", k, end).is_some()
+                || find_at(code, b"begin_checked_write", k, end).is_some(),
             commit_at: find_at(code, b".commit()", k, end),
             sweep_at: find_at(code, b"sweep_orphan_embedding_windows", k, end),
         });

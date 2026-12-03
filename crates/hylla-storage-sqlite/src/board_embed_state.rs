@@ -4,19 +4,20 @@
 //! checks), which model the vectors belong to, whether they are all of that
 //! model, the phase of a model change, and the provider's pause. The row is
 //! made by the first claim; a scope with no row has no model and no valid
-//! vectors. Every write takes the caller's clock and reads it once, after
-//! SQLite grants the write lock; SQL never reads the clock.
+//! vectors. Claim and fenced writes judge expiry under the write lock, using
+//! the caller's clock. Release checks owner and epoch regardless of expiry.
 
 use std::sync::Arc;
 
 use hylla_model::Scope;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::board_embed_generation::require_generation;
-use crate::{SqliteError, SqliteStorage, scope_columns};
+use crate::schema::begin_checked_write;
+use crate::{SqliteError, SqliteStorage, StoreRole, scope_columns};
 
-/// The worker's clock, in milliseconds. A write reads it once, after it holds
-/// the write lock, so a lease that ends while the call waits counts as ended.
+/// The worker's clock, in milliseconds. A lease that ends while a writer
+/// waits for the lock counts as expired when the writer checks it.
 pub type BoardEmbedClock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 pub(crate) const TABLE_SQL: &str = concat!(
@@ -236,6 +237,7 @@ fn lease_live(row: &LeaseRow, now_ms: i64) -> bool {
 /// transaction decides every claim that goes on.
 fn claim(
     conn: &mut Connection,
+    role: StoreRole,
     key: &ScopeKey,
     owner: &str,
     clock: &BoardEmbedClock,
@@ -244,7 +246,7 @@ fn claim(
     if read_lease(conn, key)?.is_some_and(|row| lease_live(&row, clock())) {
         return Ok(None);
     }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (tx, _) = begin_checked_write(conn, role)?;
     let now_ms = clock();
     let until = now_ms.saturating_add(lease_ms);
     let epoch = match read_lease(&tx, key)? {
@@ -369,9 +371,10 @@ impl SqliteStorage {
         let key = ScopeKey::of(scope);
         let fence = fence.clone();
         let clock = Arc::clone(clock);
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = begin_checked_write(conn, role)?;
                 // Read only now that the write lock is held: a lease that
                 // ended during the wait is judged ended.
                 let now_ms = clock();
@@ -405,8 +408,9 @@ impl SqliteStorage {
         let key = ScopeKey::of(scope);
         let owner = owner.to_owned();
         let clock = Arc::clone(clock);
+        let role = self.role;
         self.conn
-            .with_conn(move |conn| claim(conn, &key, &owner, &clock, lease_ms))
+            .with_conn(move |conn| claim(conn, role, &key, &owner, &clock, lease_ms))
             .await
     }
 
@@ -479,15 +483,19 @@ impl SqliteStorage {
     ) -> Result<bool, SqliteError> {
         let key = ScopeKey::of(scope);
         let (owner, epoch) = (fence.owner.clone(), to_sql_epoch(fence.epoch)?);
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                Ok(conn.execute(
+                let (tx, _) = begin_checked_write(conn, role)?;
+                let released = tx.execute(
                     &format!(
                         "UPDATE board_embed_state SET owner = NULL, lease_until_ms = NULL
                          WHERE {KEY_WHERE} AND owner = ?4 AND epoch = ?5"
                     ),
                     (key.kind, &key.artifact, &key.branch, &owner, epoch),
-                )? == 1)
+                )? == 1;
+                tx.commit()?;
+                Ok(released)
             })
             .await
     }

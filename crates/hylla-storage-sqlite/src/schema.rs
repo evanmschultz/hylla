@@ -1232,6 +1232,16 @@ pub(crate) fn ensure_search_schema_for(
     }
 }
 
+/// Keep the format check and the writes it permits under the same write lock.
+pub(crate) fn begin_checked_write(
+    conn: &mut Connection,
+    role: StoreRole,
+) -> Result<(rusqlite::Transaction<'_>, BoardFormat), SqliteError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let format = read_board_format(&tx, role)?;
+    Ok((tx, format))
+}
+
 /// Reads `PRAGMA user_version` and decides the file's format, refusing a
 /// stamp this build cannot read before any DDL.
 ///
