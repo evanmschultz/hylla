@@ -1353,6 +1353,56 @@ fn a_landing_that_changes_the_rules_installs_them_in_main_and_each_synced_lane()
 }
 
 #[test]
+fn a_lane_whose_files_do_not_match_its_new_head_after_the_sync_gets_no_sync_advice() {
+    let mut l = Land::new();
+    let wrong = l.fx.make_lane("mismatch-l");
+    l.fx.commit_in(&wrong, "own.txt", "mine\n");
+    // The hook rewrites the file the landing brings once that lane's merge is made, as an abort
+    // of the merge's files under it would leave them; other checkouts are left alone.
+    let hooks = l.fx.root.join("hooks");
+    fs::create_dir_all(&hooks).expect("hooks");
+    let hook = hooks.join("post-merge");
+    fs::write(
+        &hook,
+        "#!/bin/sh\ncase \"$(pwd)\" in */wt-mismatch-l) printf 'rewritten\\n' > c.txt;; esac\n",
+    )
+    .expect("hook");
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod");
+    l.fx.write(&l.lane, ".hylla/constitutions.json", "{}\n");
+    l.fx.git(&l.lane, &["add", ".hylla/constitutions.json"]);
+    l.fx.git(&l.lane, &["commit", "-q", "-m", "docs: rules"]);
+    l.head = l.fx.head(&l.lane);
+    l.proof(
+        &format!("gate-proof: landable {} receipt /r base /b", l.head),
+        0,
+    );
+    let out = l.land(&["--as", "orch"]);
+    assert_eq!(code(&out), 3, "{}\n{}", stdout(&out), stderr(&out));
+    assert!(l.in_origin_main(&l.head));
+    let main = l.fx.main.as_str();
+    let text = stdout(&out);
+    assert!(
+        text.contains(&format!(
+            "{wrong} merged, but its index or files do not match its new head at 1 path (c.txt); an orch must look before any commit there; nothing was repaired\n"
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "{wrong} rules not installed: it merged, but its index or files do not match its new head; an orch must look before any commit there, and once the lane matches its head, run: cd {main} && "
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("after lane sync"), "{text}");
+    assert_eq!(
+        fs::read_to_string(wrong.join("c.txt")).expect("c"),
+        "rewritten\n",
+        "nothing was repaired"
+    );
+}
+
+#[test]
 fn an_install_that_names_a_generated_file_a_person_changed_is_answered_no_and_left_to_orch() {
     let mut l = Land::new();
     l.fx.write(&l.lane, ".hylla/constitutions.json", "{}\n");

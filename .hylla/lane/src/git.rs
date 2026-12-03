@@ -43,11 +43,14 @@ impl Git {
     }
 
     /// The command for `args`. Pathspecs are literal, so a caller's `:/`, `*` or `:(exclude)`
-    /// names a file, not a pattern.
+    /// names a file, not a pattern. Git speaks English under the C locale, since the tool reads
+    /// some of git's words (a held index lock, a merge not concluded) on any machine.
     fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(GIT);
         drop_redirects(&mut cmd);
-        cmd.env("GIT_LITERAL_PATHSPECS", "1")
+        cmd.env_remove("LANGUAGE")
+            .env("LC_ALL", "C")
+            .env("GIT_LITERAL_PATHSPECS", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
             .arg("-C")
             .arg(self.dir.as_str())
@@ -378,6 +381,35 @@ mod tests {
                     "{case}: {first}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn every_git_call_runs_in_the_c_locale_with_literal_pathspecs() {
+        let cmd = Git::at(Utf8Path::new("/l")).command(&["status"]);
+        let envs: Vec<(String, Option<String>)> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        // (variable, the value the command gives it; None when it is removed)
+        let cases = [
+            ("LC_ALL", Some("C")),
+            ("LANGUAGE", None),
+            ("GIT_LITERAL_PATHSPECS", Some("1")),
+            ("GIT_TERMINAL_PROMPT", Some("0")),
+        ];
+        for (var, want) in cases {
+            let got = envs.iter().find(|(k, _)| k == var);
+            assert_eq!(
+                got.map(|(_, v)| v.as_deref()),
+                Some(want),
+                "{var}: {envs:?}"
+            );
         }
     }
 

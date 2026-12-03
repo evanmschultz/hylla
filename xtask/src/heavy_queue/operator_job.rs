@@ -1298,6 +1298,21 @@ pub struct JobControl {
     state: Mutex<ControlState>,
 }
 
+/// Where a job's one SIGKILL stands. Arming needs it untried, and the job's thread takes the
+/// arm when it tries it ([`JobControl::kill_if_due`]), so an armed SIGKILL is never also tried.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KillState {
+    /// No operator's stop armed it.
+    Unarmed,
+    /// Armed; the job's thread tries it after the grace.
+    Armed,
+    /// The job's thread tried it and withheld it; it is not tried again.
+    Withheld,
+    /// The job's thread sent it.
+    Sent,
+}
+
 #[cfg(target_os = "macos")]
 struct ControlState {
     /// The system calls the stops make: the real kernel's, or a test's stand-in.
@@ -1374,8 +1389,24 @@ impl JobControl {
     }
 
     /// Whether an operator's stop armed the SIGKILL and the job's thread has not tried it yet.
+    #[cfg(test)]
     pub fn kill_armed(&self) -> bool {
         self.lock().kill_at.is_some()
+    }
+
+    /// Where the job's one SIGKILL stands, read under one take of this control's lock, so a
+    /// SIGKILL the job's thread sends meanwhile never shows as both armed and sent.
+    pub fn kill_state(&self) -> KillState {
+        let state = self.lock();
+        if state.kill_at.is_some() {
+            KillState::Armed
+        } else if state.killed {
+            KillState::Sent
+        } else if state.kill_tried {
+            KillState::Withheld
+        } else {
+            KillState::Unarmed
+        }
     }
 
     /// Whether the job's thread sent the SIGKILL an operator's stop armed.
@@ -2881,6 +2912,26 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
                     ended_by: None,
                 }),
             }
+        }
+
+        #[test]
+        fn the_kill_state_is_one_read_of_the_arm_the_try_and_the_send() {
+            // (name, reaped, exit_pending, the state once the job's thread has tried it)
+            use KillState::{Sent, Withheld};
+            let cases = [
+                ("sent", false, false, Sent),
+                ("withheld after the reap", true, false, Withheld),
+                ("withheld for a pending exit", false, true, Withheld),
+            ];
+            for (name, reaped, exit_pending, tried) in cases {
+                let control = armed(reaped, exit_pending);
+                assert_eq!(control.kill_state(), KillState::Armed, "{name}");
+                assert!(control.kill_if_due(Instant::now()).is_some(), "{name}");
+                assert_eq!(control.kill_state(), tried, "{name}");
+            }
+            let control = armed(false, false);
+            control.lock().kill_at = None;
+            assert_eq!(control.kill_state(), KillState::Unarmed, "never armed");
         }
 
         #[test]

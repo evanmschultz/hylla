@@ -1,12 +1,14 @@
 # Nightly: the checks no gate round runs, on GitHub's free standard runners.
 #
 # The local gate (`cargo xtask ci-job changed --base origin/main`) is what a merge waits for. This
-# workflow holds no merge: a red night is a card. Each job but `docs` and `mac-crates` calls the
-# repository's own entry point (`cargo xtask ci-job <job>`), so a hosted night and a local run do
-# the same thing. `mac-crates` runs the steps of hosted-gate.yml's job of that name, which has no
-# entry point of its own.
-# The `docs` job calls `cargo doc` directly until `ci-job docs` is in main, and the local
-# `cargo xtask ci-job nightly` has no docs job yet; it runs the other three by hand.
+# workflow holds no merge: a red night is a card. Each job but `docs`, `mac-crates` and
+# `browser-build` calls the repository's own entry point (`cargo xtask ci-job <job>`), so a hosted
+# night and a local run do the same thing. `mac-crates` runs the steps of hosted-gate.yml's job of
+# that name, which has no entry point of its own. `browser-build` builds the programs the browser
+# suite starts, once for its six `browser` shards, each of which runs `ci-job e2e-full`: the
+# whole browser matrix, a red case of which goes onto its test's card from the shard's summary.
+# The `docs` job calls `cargo doc` directly; the local `cargo xtask ci-job nightly` runs
+# `ci-job docs`, which adds each Tauri crate's rustdoc check, beside its other four jobs.
 #
 # IT RUNS ONLY ON A SCHEDULE AND BY HAND. Never on push or pull_request: a hosted build on every
 # pull request is what the paid minutes went to.
@@ -20,7 +22,9 @@
 # Never name a larger runner here: larger runners are billed, also for a public repository.
 # ubuntu-24.04 (4 cores, 16 GB) and macos-26 (3 Apple M1 cores, 7 GB) are standard runners.
 #
-# Build cache: `mac-crates` and `mac-tauri` keep one each. Each restores and saves the cache of
+# Build cache: `browser` restores hosted-gate.yml's xtask cache and saves no Rust cache; its
+# setup-node keeps the pnpm store under a key of the lock files. `mac-crates` and
+# `mac-tauri` keep one each. Each restores and saves the cache of
 # hosted-gate.yml's job of its name, under that job's key, when its build step passed, whatever its
 # tests then say. `mac-crates` is that cache's only saver: the hosted job tests only the packages
 # a change reaches, so a commit it recorded would give old times to another package's newer
@@ -38,7 +42,8 @@
 # rust-toolchain.toml's, installed by name; each installed tool carries its version.
 #   actions/checkout v7.0.1 · dtolnay/rust-toolchain master (2026-09-12) ·
 #   taiki-e/install-action v2.87.18 · actions/setup-python v7.0.0 · actions/setup-node v7.0.0 ·
-#   pnpm/action-setup v6.1.0 · actions/cache v6.1.0 · cargo-nextest 0.9.146 · Python 3.14.10
+#   pnpm/action-setup v6.1.0 · actions/cache v6.1.0 · actions/upload-artifact v7.0.2 ·
+#   actions/download-artifact v8.0.2 · cargo-nextest 0.9.146 · Python 3.14.10
 #   (`PYTHON_PIN` in xtask/src/ci_job.rs) · Node 26.8.2 · TypeScript 7.0.2 · pyright 1.1.414 ·
 #   gopls 0.24.0 on Go 1.27.4 · pdfium chromium/7934.
 #
@@ -73,9 +78,9 @@ env:
     CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
-    # The workspace's API docs, warnings denied. Its own `ci-job` entry point is not in main yet;
-    # this is the command that entry point runs on GitHub, with the developer's own machine tools
-    # left out (`gate_map::MAC_LEFT_OUT`), as the hosted lint leaves them out.
+    # The workspace's API docs, warnings denied: the command `ci-job docs` runs, less its Tauri
+    # crates' check and the developer's own machine tools (`gate_map::MAC_LEFT_OUT`), as the hosted
+    # lint leaves them out.
     docs:
         name: docs
         # Off while the repository is private: then every runner minute is billed.
@@ -753,3 +758,275 @@ jobs:
                       app/src-tauri/target/
                       mobile/src-tauri/target/
                   key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    # The three programs the browser suite starts (`PINNED_BINARIES` in app/tests/e2e-bins.ts),
+    # built once for every shard of `browser`, with the arguments the Playwright config builds them
+    # with (`E2E_BINARY_BUILDS` in xtask/src/ci_job.rs, which a test holds to this step). Each shard
+    # pins them from this job's artifact (`HYLLA_E2E_PREBUILT_DIR`), so no shard builds Rust but
+    # xtask.
+    browser-build:
+        name: browser build
+        # Off while the repository is private: then every runner minute is billed.
+        if: github.event.repository.private == false && github.event.repository.visibility == 'public'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+        permissions:
+            contents: read
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Free runner disk
+              run: |
+                  sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+                  df -h /
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.99.0
+
+            # Each in a cargo call of its own, as the config builds them: one call would unify
+            # features across the three packages and build other programs.
+            - name: Build the binaries
+              run: |
+                  set -euo pipefail
+                  cargo build -p hylla-fe-api --features devserver --bin devserver --locked
+                  cargo build -p hylla-workflow --example kanban_demo --locked
+                  cargo build -p hylla-cli --bin hylla --locked
+
+            # Under the names the config pins them by.
+            - name: Gather the binaries
+              run: |
+                  set -euo pipefail
+                  mkdir -p "$RUNNER_TEMP/e2e-bins"
+                  cp target/debug/devserver target/debug/examples/kanban_demo target/debug/hylla "$RUNNER_TEMP/e2e-bins/"
+                  ls -l "$RUNNER_TEMP/e2e-bins"
+
+            # Built programs of a public repository's own code; they live one day, only for the
+            # shards of this run.
+            - name: Upload the binaries
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: browser-bins
+                  path: ${{ runner.temp }}/e2e-bins/
+                  retention-days: 1
+                  if-no-files-found: error
+
+    # The whole browser suite (app/tests/e2e): every project of app/playwright.config.ts, three
+    # Chromium and three WebKit sizes, then the quiet, stale and warm-entry configs, as
+    # `cargo xtask ci-job e2e-full` runs them, split into six Playwright shards side by side
+    # (`E2E_FULL_SHARDS` in xtask/src/ci_job.rs). Each browser config runs its shard's part; the
+    # warm-entry probes run whole in each. Playwright's own retry is off. A test that timed out
+    # is run again alone twice and counts only when both pass; any other failure is never run
+    # again (`gate-flakes e2e`, xtask/src/gate_flakes.rs). A web-first assertion that kept a wrong
+    # value until its own deadline carries a `Timeout:` line, so it counts as timed out and is
+    # run again too (docs/constitution/gate.md). It holds no merge: a red case is a card
+    # on its test. Each shard's summary lists its red cases and the artifact that holds their
+    # evidence.
+    browser:
+        name: browser ${{ matrix.shard }}/6
+        needs: browser-build
+        # Off while the repository is private: then every runner minute is billed.
+        if: github.event.repository.private == false && github.event.repository.visibility == 'public'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 90
+        permissions:
+            contents: read
+        strategy:
+            # A red shard stops no other: each holds other tests.
+            fail-fast: false
+            matrix:
+                shard: [1, 2, 3, 4, 5, 6]
+        env:
+            EVIDENCE: browser-evidence-${{ matrix.shard }}-of-6
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            # rust-analyzer: the devserver seeds its board through the real ingest, which reads
+            # the Rust fixture through it.
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.99.0
+                  components: rust-analyzer, rust-src
+
+            # hosted-gate.yml's xtask cache, read only, so xtask builds from main's newest build.
+            - name: Restore the build cache
+              id: cache
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                  key: rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  restore-keys: |
+                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+
+            # "Source times" in hosted-gate.yml's header: every tracked file gets one old time, and
+            # only the files that differ from the cached build's commit get the current one.
+            - name: Source times
+              run: |
+                  set -euo pipefail
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
+                  base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
+                  if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
+                      && git cat-file -e "$base^{commit}"; then
+                      git diff -z --name-only --no-renames --diff-filter=d "$base" HEAD \
+                          | xargs -0 -r touch -h -m --
+                      echo "files marked changed since the cached build's commit $base: $(git diff --name-only --no-renames --diff-filter=d "$base" HEAD | wc -l)"
+                  else
+                      git ls-files -z | xargs -0 touch -h -m --
+                      echo "no usable cached build: every file marked changed"
+                  fi
+
+            # No `version:` input: the hash-pinned `packageManager` field is the pin. pnpm comes first:
+            # setup-node's pnpm cache asks pnpm where its store is.
+            # Its failure does not end the job: the next step finishes the switch or fails.
+            - name: Install pnpm
+              id: pnpm
+              continue-on-error: true
+              uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+              with:
+                  package_json_file: app/package.json
+
+            # The action switches its own pnpm to the pin with `pnpm self-update`, which reads npm's
+            # registry to check the release's signature. This step checks the switch and finishes it when it failed.
+            # A registry that could not be read (ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE) is tried
+            # again; a release that does not match its signature or checksum, and every other failure,
+            # stops the job at once. It runs in the action's folder: in the checkout, self-update would
+            # rewrite the pin.
+            - name: Switch pnpm to its pin
+              run: |
+                  want=$(sed -n 's/.*"packageManager": *"pnpm@\([^+"]*\).*/\1/p' app/package.json)
+                  test -n "$want"
+                  cd ~/setup-pnpm
+                  for try in 1 2 3 4 5; do
+                      hash -r
+                      if [ "$(pnpm --version)" = "$want" ]; then
+                          exit 0
+                      fi
+                      if out=$(pnpm self-update "$want" 2>&1); then
+                          echo "$out"
+                          continue
+                      fi
+                      echo "$out"
+                      case "$out" in
+                          *ERR_PNPM_PNPM_ENGINE_IDENTITY_MISMATCH* | *ERR_PNPM_TARBALL_INTEGRITY*)
+                              echo "::error::pnpm $want does not match its signed npm release: the job stops without trying again"
+                              exit 1
+                              ;;
+                          *ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE*) ;;
+                          *)
+                              echo "::error::pnpm $want could not be installed, and not because the registry could not be read: see the lines above"
+                              exit 1
+                              ;;
+                      esac
+                      if [ "$try" = 5 ]; then
+                          echo "::error::pnpm $want could not be installed after 5 tries: the runner could not read npm's registry"
+                          exit 1
+                      fi
+                      sleep $((try * 10))
+                  done
+                  hash -r
+                  test "$(pnpm --version)" = "$want"
+
+            - name: Install Node, with the pnpm store cache
+              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+              with:
+                  node-version: 26.8.2
+                  cache: pnpm
+                  cache-dependency-path: |
+                      app/pnpm-lock.yaml
+                      mobile/pnpm-lock.yaml
+
+            - name: Install app dependencies
+              working-directory: app
+              run: pnpm install --frozen-lockfile
+
+            # The two engines the configs' projects name, at the pinned Playwright's own builds,
+            # with the system libraries they need.
+            - name: Install the browsers
+              run: pnpm -C app exec playwright install --with-deps chromium webkit
+
+            - name: Download the binaries
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  name: browser-bins
+                  path: ${{ runner.temp }}/e2e-bins
+
+            # An artifact keeps no file modes, and the config pins only an executable file.
+            - name: Make the binaries executable
+              run: chmod +x "$RUNNER_TEMP/e2e-bins/devserver" "$RUNNER_TEMP/e2e-bins/kanban_demo" "$RUNNER_TEMP/e2e-bins/hylla"
+
+            # gate-flakes keeps a timed-out test's evidence in the declared scratch root, whose
+            # marker must name its real path, and writes its ledger and list of red cases in
+            # GATE_FLAKES.
+            - name: Scratch root and flake ledger
+              run: |
+                  set -euo pipefail
+                  mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/flakes"
+                  scratch="$(cd "$RUNNER_TEMP/scratch" && pwd -P)"
+                  printf '%s\n' "$scratch" > "$scratch/.hylla-scratch-root"
+                  echo "CASCADE_SCRATCH_ROOT=$scratch" >> "$GITHUB_ENV"
+                  echo "GATE_FLAKES=$(cd "$RUNNER_TEMP/flakes" && pwd -P)" >> "$GITHUB_ENV"
+
+            # Its own limit sits below the job's: a job that hits its limit reads as cancelled and
+            # skips the two steps below, so a hung suite would leave no summary and no evidence.
+            - name: Browser suite
+              id: browser
+              timeout-minutes: 70
+              env:
+                  XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/6
+                  HYLLA_E2E_PREBUILT_DIR: ${{ runner.temp }}/e2e-bins
+              run: cargo xtask ci-job e2e-full
+
+            # What orch copies onto each test's card: every red case of this shard, and each
+            # timeout that passed alone twice (owed a card too), from gate-flakes' list
+            # (`gate_flakes::REDS`, its fields already escaped for a table).
+            - name: Red cases
+              id: reds
+              if: ${{ !cancelled() }}
+              env:
+                  SHARD: ${{ matrix.shard }}
+                  OUTCOME: ${{ steps.browser.outcome }}
+              run: |
+                  set -euo pipefail
+                  list="${GATE_FLAKES:+$GATE_FLAKES/e2e/reds.tsv}"
+                  {
+                      echo "### Browser shard $SHARD of 6"
+                      if [ -s "$list" ]; then
+                          echo "listed=true" >> "$GITHUB_OUTPUT"
+                          echo
+                          echo "| Test (file › titles › project) | Class | Re-runs alone | First line | Evidence |"
+                          echo "|---|---|---|---|---|"
+                          awk -F '\t' -v art="$EVIDENCE" '{ printf "| %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, art }' "$list"
+                      elif [ "$OUTCOME" = failure ]; then
+                          echo "Red, and no test is named: the run failed outside any test. Read the Browser suite step's log; evidence: \`$EVIDENCE\`."
+                      else
+                          echo "No red case."
+                      fi
+                  } >> "$GITHUB_STEP_SUMMARY"
+
+            # The reports gate-flakes judged, the evidence it kept for each timeout, and
+            # Playwright's traces of each failed test, less the pinned programs.
+            - name: Upload the evidence
+              if: ${{ !cancelled() && (steps.browser.outcome == 'failure' || steps.reds.outputs.listed == 'true') }}
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: ${{ env.EVIDENCE }}
+                  path: |
+                      ${{ runner.temp }}/flakes/
+                      ${{ runner.temp }}/scratch/
+                      app/test-results/
+                      !app/test-results/pinned-bins/
+                  retention-days: 1
+                  if-no-files-found: warn
