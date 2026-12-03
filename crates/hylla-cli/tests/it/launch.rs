@@ -461,32 +461,7 @@ async fn a_type_and_a_name_start_a_new_agent_under_that_name() {
 async fn a_name_held_by_a_record_of_an_earlier_boot_is_taken_over_and_said() {
     let root = Root::new().await;
     root.recording_stand_in();
-    let settings = root.settings();
-    let old = ShortId::parse("aaaaaa").expect("a short id");
-    settings
-        .agent_record_save(&NewAgentRecord {
-            short_id: old.clone(),
-            name: "ana".to_owned(),
-            type_id: Root::builder(&settings).await.id,
-            terminal: None,
-            start_folder: root.start().to_str().expect("utf8").into(),
-            hylla_made_start_folder: false,
-            working_folder: None,
-            started_at: std::time::SystemTime::now().into(),
-            // A host of a boot no boot of this machine reads, with no folder under the agent
-            // hosts folder, so its lock is not held.
-            host: Some(AgentHostMark {
-                id: "1-2-3".to_owned(),
-                lock: HostLockIdentity { dev: 1, ino: 2 },
-                boot: Some("00000000-0000-4000-8000-000000000000".to_owned()),
-            }),
-        })
-        .await
-        .expect("the record of an earlier boot");
-    settings
-        .agent_record_mark_living(&old)
-        .await
-        .expect("living");
+    let old = root.living_record_of_an_earlier_boot("ana").await;
     let launched = root.run(&["launch", "builder", "--name=ana"]);
     let stderr = stderr_of(&launched);
     assert_eq!(launched.status.code(), Some(0), "{stderr}");
@@ -505,6 +480,115 @@ async fn a_name_held_by_a_record_of_an_earlier_boot_is_taken_over_and_said() {
     }
     assert!(kept.iter().any(|record| record.agent.short_id == old));
     assert_eq!(root.written("name"), "ana");
+}
+
+#[cfg(target_os = "macos")]
+impl Root {
+    /// Saves a living record `aaaaaa` of the shipped `builder` type that holds `name` and
+    /// starts in the start folder, as a host of an earlier boot saved it, and its short id.
+    async fn living_record_of_an_earlier_boot(&self, name: &str) -> ShortId {
+        let settings = self.settings();
+        let old = ShortId::parse("aaaaaa").expect("a short id");
+        settings
+            .agent_record_save(&NewAgentRecord {
+                short_id: old.clone(),
+                name: name.to_owned(),
+                type_id: Root::builder(&settings).await.id,
+                terminal: None,
+                start_folder: self.start().to_str().expect("utf8").into(),
+                hylla_made_start_folder: false,
+                working_folder: None,
+                started_at: std::time::SystemTime::now().into(),
+                // A host of a boot no boot of this machine reads, with no folder under the agent
+                // hosts folder, so its lock is not held.
+                host: Some(AgentHostMark {
+                    id: "1-2-3".to_owned(),
+                    lock: HostLockIdentity { dev: 1, ino: 2 },
+                    boot: Some("00000000-0000-4000-8000-000000000000".to_owned()),
+                }),
+            })
+            .await
+            .expect("the record of an earlier boot");
+        settings
+            .agent_record_mark_living(&old)
+            .await
+            .expect("living");
+        old
+    }
+}
+
+/// `--saved` takes the name over from a living record of an earlier boot of this Mac: the
+/// command prints the core's line that the old conversation was lost, the old record is ended
+/// and kept under its short id, and a new record of the same type under a new short id ran in
+/// the same start folder and ended.
+///
+/// Red: in `saved_found` in `crates/hylla-runtime/src/launch.rs`, change
+/// `if earlier.as_ref() == Some(&record.agent.short_id) {` to `if false {`: the launch is
+/// refused as not starting.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_start_of_a_record_of_an_earlier_boot_takes_it_over_and_says_so() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    let old = root.living_record_of_an_earlier_boot("ana").await;
+    let launched = root.run(&["launch", "--saved=ana"]);
+    let stderr = stderr_of(&launched);
+    assert_eq!(launched.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains(
+            "hylla launch: took over the name ana from agent record aaaaaa, of an earlier boot \
+             of this Mac: that record is ended, and its conversation was lost."
+        ),
+        "{stderr}"
+    );
+    let (given, kept) = root.records().await;
+    assert_eq!((given, kept.len()), (2, 2), "{kept:?}");
+    for record in &kept {
+        assert_eq!(record.state, AgentState::Ended, "{record:?}");
+        assert_eq!(record.agent.name, "ana", "{record:?}");
+    }
+    assert!(kept.iter().any(|record| record.agent.short_id == old));
+    assert_eq!(root.written("name"), "ana");
+    assert_eq!(root.written("type"), "builder");
+    assert_eq!(
+        root.written("folder").trim_end(),
+        root.start().to_str().expect("utf8")
+    );
+}
+
+/// A launch that took the name over and then stopped prints, with the stop, the core's line
+/// that the record of the earlier boot stays ended and the name is free: here the prompt file
+/// is refused, after the save.
+///
+/// Red: in `stopped` in `crates/hylla-cli/src/cmd/launch.rs`, change
+/// `took_over: err.took_over_line(),` to `took_over: None,`.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_that_took_a_name_over_and_stopped_says_the_name_is_free() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    let old = root.living_record_of_an_earlier_boot("ana").await;
+    let prompt = root.base.join("prompt");
+    std::fs::write(&prompt, "hello").expect("the prompt file");
+    std::fs::set_permissions(&prompt, std::fs::Permissions::from_mode(0o644))
+        .expect("a prompt file others may read");
+    let prompt_file = format!("--prompt-file={}", prompt.display());
+    let launched = root.run(&["launch", "builder", "--name=ana", &prompt_file]);
+    let stderr = stderr_of(&launched);
+    assert_eq!(launched.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("record: removed"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "hylla launch: this launch took over the name ana from agent record aaaaaa, of an \
+             earlier boot of this Mac, before it stopped: that record is ended and stays ended, \
+             and its conversation was lost. The name ana is free now."
+        ),
+        "{stderr}"
+    );
+    let (given, kept) = root.records().await;
+    assert_eq!((given, kept.len()), (2, 1), "{kept:?}");
+    assert_eq!(kept[0].agent.short_id, old);
+    assert_eq!(kept[0].state, AgentState::Ended);
 }
 
 /// The refusal of `--name` with no type, as the command prints it.
