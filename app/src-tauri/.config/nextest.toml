@@ -77,11 +77,11 @@ test-group = "timing"
 threads-required = 2
 
 [[profile.default.overrides]]
-filter = 'package(=hylla-app) & binary(=it) & test(/^real_app_(board_specs|board|board_control|card_drop|card_drop_entropy|card_text|every_quit_asks|exit_failure_visual|files|ipc|parked_frames|settings_request|terminal_drop|terminal_paste|terminals|type_look|update_keeps_shells)::/)'
+filter = 'package(=hylla-app) & binary(=it) & test(/^real_app_(board_specs|board|board_control|card_drop|card_drop_entropy|card_text|every_quit_asks|exit_failure_visual|files|ipc|parked_frames|saved_board_refresh|settings_request|terminal_drop|terminal_paste|terminals|type_look|update_keeps_shells)::/)'
 test-group = "real-app-window"
 
 [[profile.ci.overrides]]
-filter = 'package(=hylla-app) & binary(=it) & test(/^real_app_(board_specs|board|board_control|card_drop|card_drop_entropy|card_text|every_quit_asks|exit_failure_visual|files|ipc|parked_frames|settings_request|terminal_drop|terminal_paste|terminals|type_look|update_keeps_shells)::/)'
+filter = 'package(=hylla-app) & binary(=it) & test(/^real_app_(board_specs|board|board_control|card_drop|card_drop_entropy|card_text|every_quit_asks|exit_failure_visual|files|ipc|parked_frames|saved_board_refresh|settings_request|terminal_drop|terminal_paste|terminals|type_look|update_keeps_shells)::/)'
 test-group = "real-app-window"
 
 # The gate's real-app step (`cargo xtask gate-flakes real-app`) reads which

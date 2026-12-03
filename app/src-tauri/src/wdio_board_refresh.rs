@@ -11,8 +11,10 @@ use std::sync::{Mutex, OnceLock};
 
 use tauri::{AppHandle, Emitter, Listener};
 
-/// The variable the launcher sets to the fixture card's id.
-const CARD_ENV: &str = "HYLLA_WDIO_BOARD_REFRESH_CARD";
+/// The dotted key `hylla_config::Layer::from_env` makes of the variable
+/// `HYLLA_WDIO_BOARD_REFRESH_CARD`, which the launcher sets to the fixture
+/// card's id.
+const CARD_KEY: &str = "wdio_board_refresh_card";
 
 struct Fixture {
     card: String,
@@ -65,9 +67,15 @@ impl Fixture {
 static FIXTURE: OnceLock<Fixture> = OnceLock::new();
 
 pub(super) fn install(app: &AppHandle) {
-    let Ok(card) = std::env::var(CARD_ENV) else {
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(hylla_config::Layer::from_env());
+    let Some(card) = cascade
+        .resolve_optional::<String>(CARD_KEY)
+        .expect("board refresh fixture card id must be a string")
+    else {
         return;
     };
+    let card = card.value;
     assert!(
         !card.trim().is_empty(),
         "board refresh fixture needs a card id"
