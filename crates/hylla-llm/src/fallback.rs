@@ -113,7 +113,7 @@ pub enum FallbackMatrixError {
     /// summary to regenerate, so this is a config/phase mismatch surfaced loud,
     /// never silently downgraded to split/reject.
     #[error(
-        "fallback policy `resummarize` is invalid for the content-embedding phase (§6.3.2.3): \
+        "fallback policy `resummarize` is invalid for the content-embedding phase: \
          content over-cap must `split` or `reject` (no summary to regenerate)"
     )]
     ResummarizeInvalidForContent,
