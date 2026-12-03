@@ -645,6 +645,82 @@ async fn request_card(
         .map(|e| e.to))
 }
 
+/// The settings requests open at one pin, each with the cards its `on` edges
+/// name: which decision can touch which card, known before any decision is
+/// read. Two reads in all, ids and edges with no body, however many are open.
+#[derive(Debug, Default)]
+pub(crate) struct OpenRequests {
+    /// Each open request, by id, with the cards it is on.
+    on: BTreeMap<NodeId, BTreeSet<NodeId>>,
+}
+
+impl OpenRequests {
+    /// The requests open at `at` and the cards they are on.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub(crate) async fn read(
+        work: &WorkGraph,
+        at: hylla_model::Snapshot,
+    ) -> Result<Self, WorkError> {
+        use futures::TryStreamExt;
+
+        let ids: Vec<NodeId> = work
+            .storage
+            .work_pending_request_ids(work.scope.clone(), at)
+            .try_collect()
+            .await?;
+        let mut on: BTreeMap<NodeId, BTreeSet<NodeId>> =
+            ids.iter().map(|id| (id.clone(), BTreeSet::new())).collect();
+        if ids.is_empty() {
+            return Ok(Self { on });
+        }
+        let edges: Vec<hylla_model::Edge> = work
+            .storage
+            .edges_by_ids_at(
+                &work.scope,
+                &ids,
+                false,
+                &[WorkEdgeKind::On.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        for edge in edges {
+            if edge.relation_kind.as_deref() == Some(WorkEdgeKind::On.as_str())
+                && let Some(cards) = on.get_mut(&edge.from)
+            {
+                cards.insert(edge.to);
+            }
+        }
+        Ok(Self { on })
+    }
+
+    /// Takes out the requests on one of `cards`, in id order.
+    pub(crate) fn take_on(&mut self, cards: &BTreeSet<NodeId>) -> Vec<NodeId> {
+        let taken: Vec<NodeId> = self
+            .on
+            .iter()
+            .filter(|(_, on)| !on.is_disjoint(cards))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &taken {
+            self.on.remove(id);
+        }
+        taken
+    }
+
+    /// Takes out every request left, in id order.
+    pub(crate) fn take_rest(&mut self) -> Vec<NodeId> {
+        std::mem::take(&mut self.on).into_keys().collect()
+    }
+
+    /// No request is left.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.on.is_empty()
+    }
+}
+
 /// Every [`DecidedAhead`] on one view of the board.
 #[derive(Debug, Clone, Default)]
 pub struct DecisionsAhead {
@@ -710,52 +786,83 @@ impl DecisionsAhead {
             {
                 continue;
             }
-            let Some(decision) = settings
-                .settings_request_decision(id.as_str())
-                .await
-                .map_err(|e| WorkError::SettingsDecision(Box::new(e)))?
-            else {
-                continue;
-            };
-            let row = work
-                .storage
-                .get_node_at(&work.scope, &id, head.at())
-                .await?;
-            let question = crate::decode(&row)?;
-            let Some(SettingsApproval::Request { shown, .. }) = &question.settings_approval else {
-                continue;
-            };
-            if !head.sources_into(&id, WorkEdgeKind::Answers).is_empty() {
-                continue;
-            }
-            let Some(card) = request_card(work, head, &id).await? else {
-                continue;
-            };
-            if ahead.column.is_none() {
-                ahead.column = Some(decided_column(settings).await?);
-            }
-            ahead.by_question.insert(
-                id.clone(),
-                DecidedAhead {
-                    // The name is the store's, so `id_for` refusing it is damage
-                    // on this row and not a mistake a caller can fix.
-                    answer_id: work
-                        .id_for(WorkNodeKind::Answer, row.core.name.as_str())
-                        .map_err(|error| WorkError::Corrupt {
-                            id: id.clone(),
-                            reason: format!("the stored name makes no answer id: {error}"),
-                        })?,
-                    answer: decision_words(&decision, shown),
-                    outcome: outcome_words(&decision, shown),
-                    to: answer_to_at(work, head, settings, &decision, &question, &card).await?,
-                    asker: question.author.as_str().to_owned(),
-                    question: id,
-                    card,
-                    decision,
-                },
-            );
+            ahead.add_request(work, head, settings, id).await?;
         }
         Ok(ahead)
+    }
+
+    /// Adds the decisions `settings.db` holds on the open settings requests
+    /// `ids`, each read as [`Self::read`] reads it.
+    ///
+    /// # Errors
+    /// As [`Self::read`].
+    pub(crate) async fn add_requests(
+        &mut self,
+        work: &WorkGraph,
+        head: &WorkHead,
+        settings: &SettingsDb,
+        ids: Vec<NodeId>,
+    ) -> Result<(), WorkError> {
+        for id in ids {
+            self.add_request(work, head, settings, id).await?;
+        }
+        Ok(())
+    }
+
+    /// Adds the decision `settings.db` holds on the open settings request `id`,
+    /// when it holds one and `head` holds no answer to it.
+    async fn add_request(
+        &mut self,
+        work: &WorkGraph,
+        head: &WorkHead,
+        settings: &SettingsDb,
+        id: NodeId,
+    ) -> Result<(), WorkError> {
+        let Some(decision) = settings
+            .settings_request_decision(id.as_str())
+            .await
+            .map_err(|e| WorkError::SettingsDecision(Box::new(e)))?
+        else {
+            return Ok(());
+        };
+        let row = work
+            .storage
+            .get_node_at(&work.scope, &id, head.at())
+            .await?;
+        let question = crate::decode(&row)?;
+        let Some(SettingsApproval::Request { shown, .. }) = &question.settings_approval else {
+            return Ok(());
+        };
+        if !head.sources_into(&id, WorkEdgeKind::Answers).is_empty() {
+            return Ok(());
+        }
+        let Some(card) = request_card(work, head, &id).await? else {
+            return Ok(());
+        };
+        if self.column.is_none() {
+            self.column = Some(decided_column(settings).await?);
+        }
+        self.by_question.insert(
+            id.clone(),
+            DecidedAhead {
+                // The name is the store's, so `id_for` refusing it is damage
+                // on this row and not a mistake a caller can fix.
+                answer_id: work
+                    .id_for(WorkNodeKind::Answer, row.core.name.as_str())
+                    .map_err(|error| WorkError::Corrupt {
+                        id: id.clone(),
+                        reason: format!("the stored name makes no answer id: {error}"),
+                    })?,
+                answer: decision_words(&decision, shown),
+                outcome: outcome_words(&decision, shown),
+                to: answer_to_at(work, head, settings, &decision, &question, &card).await?,
+                asker: question.author.as_str().to_owned(),
+                question: id,
+                card,
+                decision,
+            },
+        );
+        Ok(())
     }
 
     /// Nothing is ahead of the board.

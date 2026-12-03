@@ -2,7 +2,8 @@
 //! board. What it reads from `work.db` grows with the card's own column, one
 //! small order row per card there, and, when a pending decision moves this
 //! card, with the column the decision sends it to; it does not grow with the
-//! rest of the board. What it answers is what the board read shows.
+//! rest of the board, nor with pending decisions that cannot change what the
+//! card shows. What it answers is what the board read shows.
 
 use std::sync::Arc;
 
@@ -255,37 +256,136 @@ const fn cost(calls: usize, rows: u64, order_rows: usize) -> Taken {
 }
 
 /// What opening one card costs on each board of
-/// [`one_card_read_grows_with_its_column_alone`]. Calls and payload rows are
-/// the same on every board: a decision pending adds its request's reads (4
-/// calls) and its question and card (2 rows). The order rows are each card of
-/// the opened card's column (3, or 1,000). The decision on another card sends
-/// it to `done`, which never holds the opened card, so no row of `done` is
-/// read, however many cards sit there.
+/// [`one_card_read_grows_with_its_column_alone`]. The order rows are each card
+/// of the opened card's column (3, or 1,000). With settings, the open requests
+/// cost one call, and the edges that name their cards one more once any is
+/// open. On the first two boards the decided card sits in `done`, the column
+/// its decision sends it to, which never holds the opened card: the decision
+/// cannot move the opened card, so only that edge read is added, and no row of
+/// the decision or of `done` is read, however many cards sit there. On the
+/// third the decided card shares the opened card's column, so the decision is
+/// read in full: the edge read, then its request's reads (4 calls) and 2
+/// payload rows. A decided card whose order row is read costs no read of its
+/// facts.
 const EXPECTED_COST: [(&str, Opened); 3] = [
     (
         "ten cards",
         Opened {
-            card: cost(21, 4, 3),
-            now: cost(25, 4, 3),
-            decided: cost(29, 6, 3),
+            card: cost(20, 4, 3),
+            now: cost(24, 4, 3),
+            decided: cost(25, 4, 3),
         },
     ),
     (
         "a thousand cards in other columns",
         Opened {
-            card: cost(21, 4, 3),
-            now: cost(25, 4, 3),
-            decided: cost(29, 6, 3),
+            card: cost(20, 4, 3),
+            now: cost(24, 4, 3),
+            decided: cost(25, 4, 3),
         },
     ),
     (
         "a thousand cards in its own column",
         Opened {
-            card: cost(21, 4, 1_000),
-            now: cost(25, 4, 1_000),
+            card: cost(20, 4, 1_000),
+            now: cost(24, 4, 1_000),
             decided: cost(29, 6, 1_000),
         },
     ),
+];
+
+/// What opening a card of `todo` takes while `pending` decisions are held on
+/// cards of `doing`: each sends its card to `done`, a column that does not
+/// hold the opened card, so none of them can change what the opened card
+/// shows. Every card of the board still reads as the whole board shows it.
+async fn open_beside_decisions(pending: usize) -> Taken {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        SqliteStorage::open_local(dir.path().join("work.db"))
+            .await
+            .unwrap(),
+    );
+    Storage::ensure_schema(store.as_ref()).await.unwrap();
+    // The spy does not pass the work schema call on.
+    store.ensure_work_receipt_schema().await.unwrap();
+    let spy = Arc::new(CallCount::new(store.clone()));
+    let writer = WorkGraph::from_storage(spy.clone()).await.unwrap();
+    let columns = DeclaredColumns::new(["todo", "doing", "done"]).unwrap();
+    let card = |key: String, column: &str| NewCard {
+        key,
+        author: author("orchestrator"),
+        title: "A short title".into(),
+        column: column.into(),
+        body: "What it is about.".into(),
+        to: Vec::new(),
+    };
+    let opened = writer
+        .create_card(card("opened".into(), "todo"), &columns)
+        .await
+        .unwrap();
+    for i in 0..2 {
+        writer
+            .create_card(card(format!("near-{i}"), "todo"), &columns)
+            .await
+            .unwrap();
+    }
+    let settings = seeded_settings().await;
+    for i in 0..pending {
+        let far = writer
+            .create_card(card(format!("far-{i}"), "doing"), &columns)
+            .await
+            .unwrap();
+        decide_ahead(&writer, &settings, &far.id, &format!("far{i}"), i % 2 == 0).await;
+    }
+    let reader = WorkGraph::from_storage(spy.clone()).await.unwrap();
+    let (read, taken) = taken(
+        &spy,
+        &store,
+        kanban_card_now(&reader, &settings, opened.id.as_str()),
+    )
+    .await;
+    assert!(read.unwrap().free_card.is_some(), "{pending}: read now");
+    let case = format!("{pending} decisions on cards of another column");
+    assert_every_card_now_as_the_board(&writer, &spy, &settings, &case).await;
+    taken
+}
+
+/// Decisions pending on cards of another column, which they send to a column
+/// that does not hold the opened card, cost its read nothing: one, five and
+/// twenty such decisions cost what one does. None pending skips the read of
+/// which card each request is on, so it costs a call less.
+#[tokio::test]
+async fn one_card_read_does_not_grow_with_decisions_that_cannot_move_it() {
+    let mut seen = Vec::new();
+    for pending in [0, 1, 5, 20] {
+        let opened = open_beside_decisions(pending).await;
+        eprintln!("ONE_CARD_READ_BESIDE {pending}: {opened:?}");
+        assert_eq!(opened.scans, 0, "{pending}: the read scans the board");
+        seen.push((pending, opened));
+    }
+    let (_, one) = seen[1];
+    for (pending, opened) in &seen[2..] {
+        assert_eq!(
+            *opened, one,
+            "{pending} decisions on other cards against one: the read grows with them"
+        );
+    }
+    assert_eq!(
+        seen, EXPECTED_BESIDE_DECISIONS,
+        "what opening one card costs"
+    );
+}
+
+/// What opening one card costs in
+/// [`one_card_read_does_not_grow_with_decisions_that_cannot_move_it`], by the
+/// decisions pending on cards of another column. Each such decision costs its
+/// request's id and the edge that names its card, which two reads take for all
+/// of them, and no payload row.
+const EXPECTED_BESIDE_DECISIONS: [(usize, Taken); 4] = [
+    (0, cost(17, 3, 3)),
+    (1, cost(18, 3, 3)),
+    (5, cost(18, 3, 3)),
+    (20, cost(18, 3, 3)),
 ];
 
 /// What [`seed_cases`] adds to a seeded board, by the case it makes.
@@ -626,14 +726,22 @@ async fn every_card_reads_as_the_board_under_each_decision() {
         }
         // Each case is what its name says on the whole board's view.
         let whole_now = BoardView::read_now(work, &settings).await.unwrap();
-        for key in decide.iter().filter(|key| key.starts_with(['c', 'p'])) {
+        for key in decide.iter() {
             let id = work.id_for(WorkNodeKind::Card, key).unwrap();
             let shown = card_in(&whole_now, id.as_str())
                 .await
                 .unwrap()
                 .free_card
                 .expect("a free card");
-            assert_eq!(shown.column, target, "{name}: {key} shows in {target}");
+            if key.starts_with("c-") || key.starts_with("p-") {
+                assert_eq!(shown.column, target, "{name}: {key} shows in {target}");
+                assert!(shown.position.is_some(), "{name}: {key} has a place there");
+            } else {
+                assert!(
+                    shown.archived && shown.position.is_none(),
+                    "{name}: {key} stays archived, with no place in a column"
+                );
+            }
         }
         assert_every_card_now_as_the_board(work, spy, &settings, name).await;
     }
