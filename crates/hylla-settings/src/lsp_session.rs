@@ -475,6 +475,141 @@ mod tests {
         );
     }
 
+    /// The idle time every release before the two-hour default shipped.
+    const OLD_SHIPPED_IDLE_MS: u64 = 600_000;
+    const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
+
+    #[test]
+    fn the_shipped_idle_time_is_two_hours() {
+        assert_eq!(
+            shipped_lsp_session_pool()
+                .expect("seed parses")
+                .idle_timeout_ms,
+            7_200_000
+        );
+        assert_eq!(TWO_HOURS_MS, 7_200_000);
+    }
+
+    /// A fresh install is seeded with two hours and the idle-time step finds
+    /// nothing to do.
+    #[tokio::test]
+    async fn a_new_install_keeps_an_unused_server_two_hours() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_session_pool().await.expect("seed");
+        assert_eq!(
+            db.lsp_session_pool()
+                .await
+                .expect("read")
+                .map(|p| p.idle_timeout_ms),
+            Some(TWO_HOURS_MS)
+        );
+    }
+
+    /// A shipped idle-time change reaches an existing install: each pool body
+    /// an earlier release shipped, still unedited, takes two hours, and every
+    /// other field it holds is kept.
+    #[tokio::test]
+    async fn an_unedited_old_shipped_pool_row_moves_to_two_hours() {
+        // (which seed shipped it, its body, the step the file predates)
+        for (seed, body, step) in [
+            (
+                "the first pool seed, before query_in_flight",
+                serde_json::json!({
+                    "idle_timeout_ms": OLD_SHIPPED_IDLE_MS,
+                    "max_idle_sessions": 4,
+                    "query_parallelism": 4,
+                }),
+                crate::migrate::LSP_IN_FLIGHT_STEP,
+            ),
+            (
+                "the pool seed with query_in_flight",
+                serde_json::json!({
+                    "idle_timeout_ms": OLD_SHIPPED_IDLE_MS,
+                    "max_idle_sessions": 4,
+                    "query_parallelism": 4,
+                    "query_in_flight": 8,
+                }),
+                crate::migrate::LSP_POOL_IDLE_STEP,
+            ),
+        ] {
+            let (_dir, path) = before_step(LSP_SESSION_POOL_KEY, &body, step).await;
+            let db = SettingsDb::open(&path).await.expect("reopen migrates");
+            assert_eq!(
+                db.lsp_session_pool().await.expect("reads cleanly"),
+                Some(LspSessionPoolPolicy {
+                    idle_timeout_ms: TWO_HOURS_MS,
+                    max_idle_sessions: 4,
+                    query_parallelism: std::num::NonZeroUsize::new(4).expect("nonzero"),
+                    query_in_flight: std::num::NonZeroUsize::new(8).expect("nonzero"),
+                }),
+                "{seed}"
+            );
+        }
+    }
+
+    /// A pool row the user changed is theirs: another idle time, or the old
+    /// idle time beside any other field the user changed, is left exactly as
+    /// it was, its text and its stamp.
+    #[tokio::test]
+    async fn a_pool_row_the_user_changed_is_left_exactly_as_it_was() {
+        let row = |idle: u64, warm: u32, parallel: u32, in_flight: u32| {
+            serde_json::json!({
+                "idle_timeout_ms": idle,
+                "max_idle_sessions": warm,
+                "query_parallelism": parallel,
+                "query_in_flight": in_flight,
+            })
+        };
+        for (edit, body) in [
+            ("a shorter idle time", row(300_000, 4, 4, 8)),
+            (
+                "one off the old idle time",
+                row(OLD_SHIPPED_IDLE_MS + 1, 4, 4, 8),
+            ),
+            ("zero, closing at once", row(0, 4, 4, 8)),
+            ("already two hours", row(TWO_HOURS_MS, 4, 4, 8)),
+            ("fewer warm branches", row(OLD_SHIPPED_IDLE_MS, 2, 4, 8)),
+            ("more servers queried", row(OLD_SHIPPED_IDLE_MS, 4, 8, 8)),
+            ("a wider window", row(OLD_SHIPPED_IDLE_MS, 4, 4, 16)),
+            ("a key of its own", {
+                let mut extra = row(OLD_SHIPPED_IDLE_MS, 4, 4, 8);
+                extra["note"] = serde_json::json!("mine");
+                extra
+            }),
+        ] {
+            let (_dir, path) = before_step(
+                LSP_SESSION_POOL_KEY,
+                &body,
+                crate::migrate::LSP_POOL_IDLE_STEP,
+            )
+            .await;
+            let unmigrated = crate::db::Connection::open(path.as_std_path())
+                .await
+                .expect("raw open");
+            let stamped = raw_pool_row(&unmigrated).await;
+            drop(unmigrated);
+
+            let db = SettingsDb::open(&path).await.expect("reopen migrates");
+            assert_eq!(raw_pool_row(db.conn()).await, stamped, "{edit}");
+        }
+    }
+
+    /// The stored pool text and its stamp, exactly as on disk.
+    async fn raw_pool_row(conn: &crate::db::Connection) -> (String, String) {
+        let mut rows = conn
+            .query(
+                "SELECT value, updated_at FROM settings WHERE key = ?1",
+                [LSP_SESSION_POOL_KEY],
+            )
+            .await
+            .expect("query");
+        let row = rows.next().expect("a row");
+        (
+            row.get::<String>(0).expect("value"),
+            row.get::<String>(1).expect("updated_at"),
+        )
+    }
+
     /// A shipped wait change reaches an existing install: a bound still at
     /// the 30 s every earlier release shipped is raised, and one the user
     /// chose is theirs.

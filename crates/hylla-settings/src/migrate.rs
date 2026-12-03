@@ -126,7 +126,8 @@
 //! call one launch asked for, then [`PROJECT_START_ROWS_STEP`] `project_start_components`,
 //! `project_start_profiles` and `project_type_profiles`, the start rows one project keeps,
 //! then [`AGENT_RECORD_HOST_BOOT_STEP`] `agent_records.host_boot`, the boot the saving host
-//! ran in. Each future change
+//! ran in, then [`LSP_POOL_IDLE_STEP`] moves an `lsp.session_pool` row still exactly as an
+//! earlier release shipped it to the idle time this release ships. Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
 //! are new steps, never edits to an old block.
@@ -144,7 +145,11 @@ use hylla_sqlite::upgrade::{self, Probe, UpgradeLeave};
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = AGENT_RECORD_HOST_BOOT_STEP;
+pub const SCHEMA_VERSION: i64 = LSP_POOL_IDLE_STEP;
+
+/// The version the step moving an unedited `lsp.session_pool` row to the idle time this
+/// release ships stamps. ONE constant, so its place in the sequence moves in one place.
+pub(crate) const LSP_POOL_IDLE_STEP: i64 = AGENT_RECORD_HOST_BOOT_STEP + 1;
 
 /// Each agent record names the machine's boot its host ran in, so a later boot proves that
 /// host gone with no lock to read.
@@ -1772,6 +1777,35 @@ UPDATE settings
  WHERE key = 'lsp.session_bounds'
    AND json_type(value, ?1) = 'integer'
    AND json_extract(value, ?1) = 30000
+"#;
+
+/// The [`LSP_POOL_IDLE_STEP`] step: an `lsp.session_pool` row that is still
+/// exactly the body earlier releases shipped (idle 600000, 4 warm branches, 4
+/// servers queried, 8 requests in flight, no other key) takes the idle time this
+/// release ships. The first pool seed lacked `query_in_flight`; the
+/// [`LSP_IN_FLIGHT_STEP`] step has written 8 into it before this step runs, so
+/// it reads as the same body. A row with any field the user changed is theirs
+/// and is left as it is. `?1` the value, `?2` the timestamp. Self-idempotent.
+/// FROZEN once shipped: the old body is history, so it is written here, never
+/// read from the seed. `json_each` has a `value` column of its own, so the row's
+/// is named by its table.
+const DDL_LSP_POOL_IDLE: &str = r#"
+UPDATE settings
+   SET value = json_set(value, '$.idle_timeout_ms', ?1),
+       updated_at = ?2
+ WHERE key = 'lsp.session_pool'
+   AND CASE WHEN json_valid(value) THEN
+       json_type(value) = 'object'
+       AND (SELECT count(*) FROM json_each(settings.value)) = 4
+       AND json_type(value, '$.idle_timeout_ms') = 'integer'
+       AND json_extract(value, '$.idle_timeout_ms') = 600000
+       AND json_type(value, '$.max_idle_sessions') = 'integer'
+       AND json_extract(value, '$.max_idle_sessions') = 4
+       AND json_type(value, '$.query_parallelism') = 'integer'
+       AND json_extract(value, '$.query_parallelism') = 4
+       AND json_type(value, '$.query_in_flight') = 'integer'
+       AND json_extract(value, '$.query_in_flight') = 8
+   ELSE 0 END
 "#;
 
 /// The [`TERMINAL_SESSIONS_STEP`] step, once per field: a `terminal.sessions`
@@ -3579,6 +3613,22 @@ fn apply_step_on(
                 && !column_exists(tx, "agent_records", "host_boot")?
             {
                 tx.execute_batch(DDL_AGENT_RECORD_HOST_BOOT).seal()?;
+            }
+        }
+        from if from == LSP_POOL_IDLE_STEP - 1 => {
+            // A fresh file has no row an earlier release seeded.
+            if !fresh && table_exists(tx, "settings")? {
+                let shipped = crate::shipped_lsp_session_pool()?.idle_timeout_ms;
+                let shipped = i64::try_from(shipped).map_err(|e| {
+                    SettingsError::CorruptRow(format!(
+                        "shipped lsp.session_pool idle_timeout_ms {shipped}: {e}"
+                    ))
+                })?;
+                tx.execute(
+                    DDL_LSP_POOL_IDLE,
+                    [Value::Integer(shipped), Value::Text(util::now_rfc3339()?)],
+                )
+                .seal()?;
             }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
@@ -8636,11 +8686,12 @@ mod tests {
                 LAUNCH_CALL_STEP,
                 PROJECT_START_ROWS_STEP,
                 AGENT_RECORD_HOST_BOOT_STEP,
+                LSP_POOL_IDLE_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
                 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
-                77, 78
+                77, 78, 79
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -8884,7 +8935,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, AGENT_RECORD_HOST_BOOT_STEP);
+        assert_eq!(SCHEMA_VERSION, LSP_POOL_IDLE_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await
@@ -9021,7 +9072,8 @@ mod tests {
 
     /// A file main's build left at its own schema, holding the session rows and
     /// a server exactly as that build seeded them, takes every later step in
-    /// one open: the pool row gains the shipped window, request waits still at
+    /// one open: the pool row gains the shipped window and the shipped idle time,
+    /// request waits still at
     /// the old shipped value are raised, the server inherits Hylla's home, and
     /// every row reads back through the reader each ingest uses.
     #[tokio::test]
@@ -9074,7 +9126,7 @@ mod tests {
         assert_eq!(
             db.lsp_session_pool().await.expect("pool reads cleanly"),
             Some(crate::LspSessionPoolPolicy {
-                idle_timeout_ms: 600_000,
+                idle_timeout_ms: 7_200_000,
                 max_idle_sessions: 4,
                 query_parallelism: std::num::NonZeroUsize::new(4).expect("nonzero"),
                 query_in_flight: shipped_pool.query_in_flight,
@@ -9092,6 +9144,53 @@ mod tests {
         );
         let decl = db.lsp_declaration("typescript").await.expect("reads");
         assert!(!decl.candidates()[0].private_home);
+    }
+
+    /// The idle-time step run again finds nothing left to move: the row and its
+    /// stamp stay as the first run left them.
+    #[tokio::test]
+    async fn the_pool_idle_step_run_twice_changes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let conn = Connection::open(path.as_std_path()).await.expect("open");
+        for from in 0..LSP_POOL_IDLE_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES ('lsp.session_pool', ?1, 'then')",
+            [Value::Text(
+                r#"{"idle_timeout_ms":600000,"max_idle_sessions":4,"query_parallelism":4,"query_in_flight":8}"#
+                    .to_owned(),
+            )],
+        )
+        .await
+        .expect("an old shipped row");
+        let pool_row = || async {
+            let mut rows = conn
+                .query(
+                    "SELECT value, updated_at FROM settings WHERE key = 'lsp.session_pool'",
+                    (),
+                )
+                .await
+                .expect("read");
+            let row = rows.next().expect("row");
+            (
+                row.get::<String>(0).expect("value"),
+                row.get::<String>(1).expect("updated_at"),
+            )
+        };
+
+        run_step(&conn, LSP_POOL_IDLE_STEP - 1)
+            .await
+            .expect("first run");
+        let first = pool_row().await;
+        let moved: JsonValue = serde_json::from_str(&first.0).expect("json");
+        assert_eq!(moved["idle_timeout_ms"], 7_200_000, "{first:?}");
+        run_step(&conn, LSP_POOL_IDLE_STEP - 1)
+            .await
+            .expect("second run");
+        assert_eq!(pool_row().await, first);
     }
 
     /// A file a released build left at the lsp-status step gains `trust_requests`,
