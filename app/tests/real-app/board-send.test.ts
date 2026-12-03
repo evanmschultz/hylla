@@ -2290,40 +2290,42 @@ describe.skipIf(!declared)(
       expect(cardEvent.meta.item_id).toBeTruthy();
 
       // A question the builder asked: the reply goes to the builder alone.
-      const key = `realapp-send-ask-${stamp}`;
-      // One serve session: the card is first opened once it holds its question.
-      const [asked] = workWrites([
-        [
-          "hylla_card_create",
-          {
-            card_id: key,
-            author: ORCH,
-            column: "backlog",
-            title: "Real app send ask",
-            body: "Minted by board-send.test.ts.",
-          },
-        ],
-        [
-          "hylla_question_ask",
-          {
-            card_id: key,
-            author: BUILDER,
-            title: "Ship it?",
-            body: "Say yes or no.",
-          },
-        ],
-      ]) as [{ node_id: string }];
-      await openCard(asked.node_id, "kanban-answer-form");
-      await wd.until("the reply's To", async () =>
-        JSON.stringify(await chips("kanban-answer-form")) ===
-        JSON.stringify([BUILDER])
-          ? true
-          : null,
-      );
-      await shot("send-8-reply-to");
-      // The reply is the builder's alone, so the builder's session hears it.
+      // A reply starts addressed to its asker while the asker's agent runs,
+      // so the builder's session is there before the question is opened;
+      // the reply is the builder's alone, so that session hears it.
       const asker = await Channel.start(BUILDER);
       try {
+        const key = `realapp-send-ask-${stamp}`;
+        // One serve session: the card is first opened once it holds its question.
+        const [asked] = workWrites([
+          [
+            "hylla_card_create",
+            {
+              card_id: key,
+              author: ORCH,
+              column: "backlog",
+              title: "Real app send ask",
+              body: "Minted by board-send.test.ts.",
+            },
+          ],
+          [
+            "hylla_question_ask",
+            {
+              card_id: key,
+              author: BUILDER,
+              title: "Ship it?",
+              body: "Say yes or no.",
+            },
+          ],
+        ]) as [{ node_id: string }];
+        await openCard(asked.node_id, "kanban-answer-form");
+        await wd.until("the reply's To", async () =>
+          JSON.stringify(await chips("kanban-answer-form")) ===
+          JSON.stringify([BUILDER])
+            ? true
+            : null,
+        );
+        await shot("send-8-reply-to");
         const REPLY = `Yes, ship it ${stamp}.`;
         const replied = await send("kanban-answer-form", REPLY);
         const answerEvent = await until(
