@@ -414,8 +414,9 @@ pub const JOBS: &[Job] = &[
         per_push: true,
         tools: E2E_TOOLS,
     },
-    // By name only. A local run of the whole matrix is `GATE_HEAVY=e2e` (`pnpm test:e2e`), once
-    // per batch.
+    // By name, and each night in the hosted nightly's `browser` job, in shards there: the whole
+    // matrix under the load-flake rule (`gate-flakes e2e`). The local gate's `GATE_HEAVY=e2e`
+    // runs the same step.
     Job {
         name: E2E_FULL,
         host: Host::Any,
@@ -524,8 +525,8 @@ const NIGHTLY: &str = "nightly";
 /// In [`JOBS`] order, the order a run takes them in.
 const NIGHTLY_JOBS: [&str; 5] = [E2E, REAL_APP, TIMING, HOOK_SUITES, DOCS];
 /// The per-push jobs `changed` never runs, whatever the map selects: the browser suite. It runs by
-/// name and in `ci-job nightly`, and a red one is a card, never a held merge. `all` and
-/// `release-check` still run it.
+/// name and in `ci-job nightly`, its whole matrix runs in the hosted nightly as [`E2E_FULL`], and
+/// a red one is a card, never a held merge. `all` and `release-check` still run it.
 pub const OFF_ROUND_JOBS: [&str; 1] = [E2E];
 /// Why `changed` leaves out each of [`OFF_ROUND_JOBS`].
 const OFF_ROUND_WHY: &str =
@@ -544,7 +545,7 @@ const REALAPP_SHOT_DIR: &str = "HYLLA_REALAPP_SHOT_DIR";
 const POLICY_APP_BIN: &str = "HYLLA_POLICY_APP_BIN";
 /// The per-push browser job: one WebKit project.
 pub const E2E: &str = "e2e";
-/// The whole browser matrix, run by name.
+/// The whole browser matrix, by name and in the hosted nightly.
 pub const E2E_FULL: &str = "e2e-full";
 /// The one Playwright project a pull request runs. An exact name, never a wildcard: Playwright
 /// refuses an exact name no project carries ("Project(s) … not found"), while a wildcard runs
@@ -564,7 +565,7 @@ pub const E2E_CONFIGS: [&str; 5] = [
 ];
 
 /// Setup probes run whole on every e2e gate, without browser-project or file filters.
-const E2E_SETUP_CONFIGS: [&str; 2] = [
+pub(crate) const E2E_SETUP_CONFIGS: [&str; 2] = [
     "tests/fixtures/vite-warm-entry/controls.config.ts",
     "tests/fixtures/vite-warm-entry/expiry.config.ts",
 ];
@@ -579,6 +580,7 @@ const E2E_FAIL_ON_FLAKY: &str = "--fail-on-flaky-tests";
 #[cfg(test)]
 const E2E_SHARDS: u32 = 1;
 
+/// The hosted nightly's `browser` shards (nightly.yml's matrix, which a test holds to this).
 #[cfg(test)]
 const E2E_FULL_SHARDS: u32 = 6;
 
@@ -602,7 +604,10 @@ fn e2e_shard(value: Option<&str>) -> std::result::Result<Option<(u32, u32)>, Str
 /// The shard a sharded job's variable `var` names: `Ok(None)` runs unsharded. A value that is not
 /// `<index>/<total>` with `1 <= index <= total` is an error, never the whole run: a typo running
 /// every test on every shard would blow each shard's time limit and say nothing about why.
-fn shard_value(var: &str, value: Option<&str>) -> std::result::Result<Option<(u32, u32)>, String> {
+pub(crate) fn shard_value(
+    var: &str,
+    value: Option<&str>,
+) -> std::result::Result<Option<(u32, u32)>, String> {
     let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else {
         return Ok(None);
     };
@@ -1815,7 +1820,7 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 }
                 None => e2e_steps(root, shard, E2eScope::PullRequest),
             },
-            Ok(shard) => e2e_steps(root, shard, E2eScope::Full),
+            Ok(shard) => e2e_full_steps(root, shard, &RealAppPlaces::from_env(root)),
             Err(_) => vec![task("e2e shard", e2e_shard_refused)],
         },
         // Clippy here and nowhere else: the lint job's is `--workspace`, which cannot see a
@@ -2233,7 +2238,8 @@ fn timing_steps(root: &Path) -> Vec<Step> {
     ]
 }
 
-/// Where the real-app job builds, keeps what a failed run left, and writes its load flakes.
+/// Where the real-app and e2e-full jobs build, keep what a failed run left, and write their load
+/// flakes.
 #[derive(Clone, Debug, Default)]
 struct RealAppPlaces {
     /// The workspace's build folder. The Tauri crate builds in its `-tauri` sibling.
@@ -2265,17 +2271,15 @@ impl RealAppPlaces {
     }
 }
 
-/// How many of its own flake ledgers, `<build folder>/gate-flakes/real-app-<secs>-<pid>`, the
-/// real-app job keeps when no gate round names one. Each run starts by removing older ones.
+/// How many of its own flake ledgers, `<build folder>/gate-flakes/<job>-<secs>-<pid>`, the
+/// real-app job and the e2e-full job each keep when no gate round names one. Each run starts by
+/// removing its job's older ones.
 const KEEP_REAL_APP_LEDGERS: usize = 10;
 
-/// The start time and process of a folder name the real-app job gives its own flake ledger,
-/// `real-app-<secs>-<pid>`, or `None` for any other name.
-fn real_app_ledger_name(name: &str) -> Option<(u64, u32)> {
-    let (secs, pid) = name
-        .strip_prefix(REAL_APP)?
-        .strip_prefix('-')?
-        .split_once('-')?;
+/// The start time and process of a folder name `job` gives its own flake ledger,
+/// `<job>-<secs>-<pid>`, or `None` for any other name.
+fn own_ledger_name(job: &str, name: &str) -> Option<(u64, u32)> {
+    let (secs, pid) = name.strip_prefix(job)?.strip_prefix('-')?.split_once('-')?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     if !(digits(secs) && digits(pid)) {
         return None;
@@ -2283,9 +2287,9 @@ fn real_app_ledger_name(name: &str) -> Option<(u64, u32)> {
     Some((secs.parse().ok()?, pid.parse().ok()?))
 }
 
-/// Removes all but the newest `keep` of the real-app job's own ledger folders directly in `dir`.
-/// Only a folder whose name has that exact shape goes; a missing `dir` holds none.
-fn prune_real_app_ledgers(dir: &Path, keep: usize) -> Result<()> {
+/// Removes all but the newest `keep` of `job`'s own ledger folders directly in `dir`. Only a
+/// folder whose name has that exact shape goes; a missing `dir` holds none.
+fn prune_own_ledgers(dir: &Path, job: &str, keep: usize) -> Result<()> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -2294,7 +2298,7 @@ fn prune_real_app_ledgers(dir: &Path, keep: usize) -> Result<()> {
     let mut ledgers: Vec<((u64, u32), PathBuf)> = entries
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .filter_map(|e| Some((real_app_ledger_name(e.file_name().to_str()?)?, e.path())))
+        .filter_map(|e| Some((own_ledger_name(job, e.file_name().to_str()?)?, e.path())))
         .collect();
     ledgers.sort();
     let extra = ledgers.len().saturating_sub(keep);
@@ -2302,6 +2306,81 @@ fn prune_real_app_ledgers(dir: &Path, keep: usize) -> Result<()> {
         std::fs::remove_dir_all(old).with_context(|| format!("removing {}", old.display()))?;
     }
     Ok(())
+}
+
+/// A new flake ledger folder of `job`'s own in `target`'s `gate-flakes`, after its older ones
+/// past [`KEEP_REAL_APP_LEDGERS`] are removed.
+fn new_own_ledger(target: &Path, job: &str) -> PathBuf {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let ledgers = target.join("gate-flakes");
+    if let Err(e) = prune_own_ledgers(&ledgers, job, KEEP_REAL_APP_LEDGERS) {
+        eprintln!("warning: ci-job {job}: old flake ledgers stay: {e:#}");
+    }
+    ledgers.join(format!("{job}-{secs}-{}", std::process::id()))
+}
+
+/// The step the e2e-full job runs when it has no scratch root, or neither a gate round's ledger
+/// nor a build folder to put its own in: it fails.
+fn e2e_full_refused(_: &Path) -> Result<()> {
+    bail!(
+        "ci-job {E2E_FULL} needs CASCADE_SCRATCH_ROOT, where gate-flakes keeps a timed-out test's \
+         evidence, and GATE_FLAKES or a build folder (CARGO_TARGET_DIR, or the checkout's \
+         .hylla/cargo-build.toml) for its flake ledger"
+    )
+}
+
+/// The whole browser matrix, or `shard`'s part of it (`<index>/<total>`, from
+/// [`E2E_SHARD_ENV`]), through `gate-flakes e2e`, which runs what `pnpm test:e2e` runs: the type
+/// check, then each config. Playwright's own retry is off there. A test that timed out is run
+/// again alone twice and counts only when both pass; any other failure is never run again. Each
+/// browser config runs only the shard's part; the setup probes run whole on every shard. The
+/// cases each red run names are in `<ledger>/e2e/reds.tsv` (`gate_flakes::REDS`). With no ledger
+/// of a gate round's, the job writes its own and prints its note; then the leak check.
+fn e2e_full_steps(root: &Path, shard: Option<(u32, u32)>, places: &RealAppPlaces) -> Vec<Step> {
+    // A refusal stops the job before the leak check, which still ends its list.
+    let refused = || {
+        vec![
+            task("e2e-full places", e2e_full_refused),
+            task("tree leaks", tree_leaks::check),
+        ]
+    };
+    let Some(scratch) = &places.scratch else {
+        return refused();
+    };
+    let (flakes, own_ledger) = match (&places.flakes, &places.target) {
+        (Some(flakes), _) => (flakes.clone(), false),
+        (None, Some(target)) => (new_own_ledger(target, E2E_FULL), true),
+        (None, None) => return refused(),
+    };
+    let flakes = flakes.to_string_lossy().into_owned();
+    let scratch = scratch.to_string_lossy().into_owned();
+    let shard = shard
+        .filter(|(_, n)| *n > 1)
+        .map(|(i, n)| format!("{i}/{n}"));
+    let xtask = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("xtask"));
+    let mut args = vec![
+        "gate-flakes",
+        "e2e",
+        "--run",
+        &flakes,
+        "--keep-in",
+        &scratch,
+    ];
+    if let Some(shard) = &shard {
+        args.extend(["--shard", shard.as_str()]);
+    }
+    let mut out = vec![independent(cmd(root, &xtask, &args))];
+    if own_ledger {
+        out.push(independent(cmd(
+            root,
+            &xtask,
+            &["gate-flakes", "note", "--run", &flakes],
+        )));
+    }
+    out.push(task("tree leaks", tree_leaks::check));
+    out
 }
 
 /// The step the real-app job runs when it has no build folder or no scratch root: it fails.
@@ -2333,16 +2412,10 @@ fn real_app_steps(root: &Path, places: &RealAppPlaces) -> Vec<Step> {
     });
     let shots = shots.to_string_lossy().into_owned();
     let own_ledger = places.flakes.is_none();
-    let flakes = places.flakes.clone().unwrap_or_else(|| {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let ledgers = target.join("gate-flakes");
-        if let Err(e) = prune_real_app_ledgers(&ledgers, KEEP_REAL_APP_LEDGERS) {
-            eprintln!("warning: ci-job {REAL_APP}: old flake ledgers stay: {e:#}");
-        }
-        ledgers.join(format!("{REAL_APP}-{secs}-{}", std::process::id()))
-    });
+    let flakes = places
+        .flakes
+        .clone()
+        .unwrap_or_else(|| new_own_ledger(target, REAL_APP));
     let flakes = flakes.to_string_lossy().into_owned();
     let scratch = scratch.to_string_lossy().into_owned();
     let xtask = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("xtask"));
@@ -7661,36 +7734,87 @@ pub(crate) mod tests {
         }
     }
 
-    /// A hosted shard of the full matrix runs its part of each browser config and whole setup
-    /// probes, each still independent and failing on a flake; the shards' browser parts are
-    /// 1..=total of one total. A malformed shard value is refused, never read as "run everything".
+    /// A hosted shard of the full matrix runs `gate-flakes e2e` with its shard, which runs that
+    /// part of each browser config under the load-flake rule; one shard of one runs whole, with no
+    /// `--shard`. Nothing narrows the matrix. A malformed shard value is refused, never read as
+    /// "run everything".
     #[test]
     fn an_e2e_shard_runs_its_part_of_every_config_and_nothing_narrower() {
-        for i in 1..=E2E_FULL_SHARDS {
-            let s = e2e_steps(&root(), Some((i, E2E_FULL_SHARDS)), E2eScope::Full);
+        let checkout = tempfile::tempdir().unwrap();
+        let tmp = checkout.path();
+        let places = real_app_test_places(tmp);
+        let keep = format!("--keep-in {}", tmp.join("volume").display());
+        for shard in (1..=E2E_FULL_SHARDS)
+            .map(|i| Some((i, E2E_FULL_SHARDS)))
+            .chain([None, Some((1, 1))])
+        {
+            let s = e2e_full_steps(tmp, shard, &places);
             let labels: Vec<&str> = s.iter().map(|s| s.label.as_str()).collect();
-            assert!(labels[0].ends_with("tsc --noEmit -p tsconfig.e2e.json"));
-            for config in E2E_CONFIGS {
-                let want = if E2E_SETUP_CONFIGS.contains(&config) {
-                    format!("playwright test -c {config} --fail-on-flaky-tests")
-                } else {
-                    format!(
-                        "playwright test -c {config} --fail-on-flaky-tests \
-                         --shard={i}/{E2E_FULL_SHARDS}"
-                    )
-                };
-                let step = s
-                    .iter()
-                    .find(|s| s.label.ends_with(&want))
-                    .unwrap_or_else(|| panic!("shard {i}: no `{want}` in {labels:?}"));
-                assert!(step.independent, "shard {i}: {config} stops the job");
-            }
+            let judged: Vec<&Step> = s
+                .iter()
+                .filter(|s| s.label.contains(" gate-flakes e2e --run "))
+                .collect();
+            assert_eq!(judged.len(), 1, "{shard:?}: {labels:?}");
+            let want = match shard {
+                Some((i, n)) if n > 1 => format!("{keep} --shard {i}/{n}"),
+                _ => keep.clone(),
+            };
+            assert!(judged[0].label.ends_with(&want), "{}", judged[0].label);
+            assert!(judged[0].independent, "{shard:?}: the suite stops the job");
             for l in &labels {
                 for narrowing in ["--project", "--grep", "--last-failed", "--only"] {
                     assert!(!l.contains(narrowing), "{l} narrows the matrix");
                 }
                 assert!(l.matches("--shard").count() <= 1, "{l}");
             }
+            assert!(
+                labels
+                    .iter()
+                    .any(|l| l.contains(" gate-flakes note --run ")),
+                "{labels:?}"
+            );
+            assert_eq!(labels.last(), Some(&"tree leaks"));
+        }
+        // A gate round's own ledger: the job writes into it and leaves the note to the round.
+        let round = RealAppPlaces {
+            flakes: Some(tmp.join("round-flakes")),
+            target: None,
+            ..places.clone()
+        };
+        let l: Vec<String> = e2e_full_steps(tmp, None, &round)
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert!(
+            l.iter()
+                .any(|l| l.contains(&format!("--run {} ", tmp.join("round-flakes").display()))),
+            "{l:?}"
+        );
+        assert!(!l.iter().any(|l| l.contains(" gate-flakes note ")), "{l:?}");
+        // No scratch root, or no ledger and no build folder: the refusal runs, and nothing after it.
+        for bad in [
+            RealAppPlaces {
+                scratch: None,
+                ..places.clone()
+            },
+            RealAppPlaces {
+                target: None,
+                ..places
+            },
+        ] {
+            let s = e2e_full_steps(tmp, None, &bad);
+            assert_eq!(s.len(), 2, "{bad:?}");
+            assert!(
+                !s[0].independent,
+                "{bad:?}: the refusal lets a step run after it"
+            );
+            assert!(
+                matches!(s[0].action, Action::Task(f) if std::ptr::fn_addr_eq(
+                    f,
+                    e2e_full_refused as fn(&Path) -> Result<()>
+                )),
+                "{bad:?}"
+            );
         }
         let error = e2e_shard_refused(&root()).unwrap_err().to_string();
         assert!(error.contains(E2E_SHARD_ENV), "{error}");
@@ -8110,12 +8234,113 @@ pub(crate) mod tests {
         assert!(j.host == Host::Any);
         let tools = |j: &Job| j.tools.iter().map(|t| t.what).collect::<Vec<_>>();
         assert_eq!(tools(j), tools(job(E2E).unwrap()));
-        let whole: Vec<String> = e2e_steps(&root(), None, E2eScope::Full)
-            .into_iter()
-            .map(|s| s.label)
-            .collect();
-        assert_eq!(labels(E2E_FULL), whole);
         assert_eq!(E2E_FULL_SHARDS, 6);
+    }
+
+    /// The hosted nightly's `browser` job runs `ci-job e2e-full` in [`E2E_FULL_SHARDS`] shards,
+    /// none of which stops another, on binaries built once by `browser-build` with the very
+    /// arguments the Playwright config builds them with ([`E2E_BINARY_BUILDS`]), locked. It holds
+    /// no merge: the hosted gate names neither job.
+    #[test]
+    fn the_hosted_nightly_runs_the_whole_browser_matrix_in_shards() {
+        let read = |w: &str| std::fs::read_to_string(root().join(w)).unwrap();
+        let nightly = read(".github/workflows/nightly.yml");
+        let job = |name: &str| -> String {
+            let (_, rest) = nightly
+                .split_once(&format!("\n    {name}:\n"))
+                .unwrap_or_else(|| panic!("the nightly has a {name} job"));
+            let end = rest
+                .match_indices("\n    ")
+                .map(|(at, _)| at)
+                .find(|at| !rest[at + 5..].starts_with([' ', '#']))
+                .unwrap_or(rest.len());
+            rest[..end].to_owned()
+        };
+        let guard = "if: github.event.repository.private == false && \
+                     github.event.repository.visibility == 'public'";
+        let build = job("browser-build");
+        let browser = job("browser");
+        for (name, j) in [("browser-build", &build), ("browser", &browser)] {
+            assert!(j.contains(guard), "{name} lacks the public-only guard");
+            assert!(j.contains("runs-on: ubuntu-24.04\n"), "{name}");
+            assert!(j.contains("timeout-minutes: "), "{name}");
+        }
+        let (_, step) = build
+            .split_once("- name: Build the binaries\n")
+            .expect("browser-build has a Build the binaries step");
+        let step = step.split("\n            - name: ").next().unwrap();
+        let built: Vec<&str> = step
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("cargo "))
+            .collect();
+        let want: Vec<String> = E2E_BINARY_BUILDS
+            .iter()
+            .map(|args| format!("cargo {} --locked", args.join(" ")))
+            .collect();
+        assert_eq!(built, want, "the nightly's browser binaries");
+        let shards: Vec<String> = (1..=E2E_FULL_SHARDS).map(|i| i.to_string()).collect();
+        for want in [
+            "needs: browser-build\n".to_owned(),
+            "fail-fast: false\n".to_owned(),
+            format!("shard: [{}]\n", shards.join(", ")),
+            format!("{E2E_SHARD_ENV}: ${{{{ matrix.shard }}}}/{E2E_FULL_SHARDS}\n"),
+            format!("run: cargo xtask ci-job {E2E_FULL}\n"),
+            "if-no-files-found: ".to_owned(),
+            "GITHUB_STEP_SUMMARY".to_owned(),
+        ] {
+            assert!(browser.contains(&want), "the browser job lacks {want:?}");
+        }
+        assert_eq!(
+            browser.matches("cargo xtask ci-job ").count(),
+            1,
+            "the browser job runs one ci-job"
+        );
+        // A hung suite ends below the job's own limit: a job past its limit reads as cancelled
+        // and skips the summary and the evidence upload.
+        let minutes = |text: &str| -> u32 {
+            text.split_once("timeout-minutes: ")
+                .and_then(|(_, r)| r.lines().next())
+                .and_then(|n| n.trim().parse().ok())
+                .expect("a timeout-minutes")
+        };
+        let (head, suite) = browser
+            .split_once("- name: Browser suite\n")
+            .expect("the browser job has a Browser suite step");
+        let suite = suite.split("\n            - name: ").next().unwrap();
+        assert!(
+            minutes(suite) < minutes(head),
+            "the Browser suite step's own limit"
+        );
+        let gate = read(".github/workflows/hosted-gate.yml");
+        for name in ["browser-build:", "browser:", "ci-job e2e-full"] {
+            assert!(!gate.contains(name), "the hosted gate names {name}");
+        }
+        // It restores the hosted frontend job's xtask cache as that job does, and saves none.
+        let step = |job: &str, yml: &str, name: &str| -> Vec<String> {
+            let (_, rest) = yml
+                .split_once(&format!("\n    {job}:\n"))
+                .unwrap_or_else(|| panic!("no job {job}"));
+            let (_, body) = rest
+                .split_once(&format!("- name: {name}\n"))
+                .unwrap_or_else(|| panic!("{job} has no step {name:?}"));
+            body.split("\n            - name: ")
+                .next()
+                .unwrap()
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(str::to_owned)
+                .collect()
+        };
+        for name in ["Restore the build cache", "Source times"] {
+            assert_eq!(
+                step("browser", &nightly, name),
+                step("frontend", &gate, name),
+                "{name}"
+            );
+        }
+        assert!(!browser.contains("actions/cache/save@"));
     }
 
     /// The local gate's lint drops exactly lint's whole-workspace clippy and rustdoc check, which
@@ -8823,7 +9048,7 @@ pub(crate) mod tests {
         }
         std::fs::write(flakes.join("real-app-1-1"), "a file").unwrap();
         std::fs::create_dir_all(flakes.join("round/real-app-1-1")).unwrap();
-        prune_real_app_ledgers(&flakes, KEEP_REAL_APP_LEDGERS).unwrap();
+        prune_own_ledgers(&flakes, REAL_APP, KEEP_REAL_APP_LEDGERS).unwrap();
         for n in 0..12u64 {
             assert_eq!(
                 flakes.join(format!("{REAL_APP}-{}-7", 1_000 + n)).is_dir(),
@@ -8836,8 +9061,10 @@ pub(crate) mod tests {
         }
         assert!(flakes.join("real-app-1-1").is_file());
         assert!(flakes.join("round/real-app-1-1").is_dir());
-        assert_eq!(real_app_ledger_name("real-app-17-42"), Some((17, 42)));
-        prune_real_app_ledgers(&dir.path().join("none"), 1).unwrap();
+        assert_eq!(own_ledger_name(REAL_APP, "real-app-17-42"), Some((17, 42)));
+        assert_eq!(own_ledger_name(E2E_FULL, "e2e-full-17-42"), Some((17, 42)));
+        assert_eq!(own_ledger_name(E2E_FULL, "real-app-17-42"), None);
+        prune_own_ledgers(&dir.path().join("none"), REAL_APP, 1).unwrap();
     }
 
     /// The real-app job runs the whole real-app filter through `gate-flakes`, whatever changed: its

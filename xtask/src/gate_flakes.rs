@@ -9,11 +9,13 @@
 //! group is re-run whole, because its tests after a failure never ran.
 //!
 //! `cargo xtask gate-flakes <vitest-app|vitest-mobile|e2e> --run <dir> --keep-in <dir> [-- <args>]`
-//! runs one gate-plan recipe step this way, and `gate-flakes real-app ... --filter <set> --junit <path>
+//! runs one gate-plan recipe step this way (`e2e` also takes `--shard <i>/<n>`: each browser
+//! config runs only that part, and Playwright's own retry is always off), and `gate-flakes real-app ... --filter <set> --junit <path>
 //! -- <nextest command>` the real-app tier, reading nextest's JUnit report. Each confirmed flake goes in `<run>/ledger.tsv`, with the
 //! load at its first failure and at each re-run; `gate-flakes note --run <dir>` turns the ledger
 //! into the verdict's suffix, and `gate-plan --record --flakes` writes it into the stamp, so the
-//! pull request can name every flake. `gate-flakes load <label>` prints the
+//! pull request can name every flake. Each step that ended red or with a flake lists its cases in
+//! `<run>/<suite>/reds.tsv` ([`REDS`]): what a reader copies onto each test's card. `gate-flakes load <label>` prints the
 //! machine's load for the recipe's log.
 
 use std::collections::BTreeMap;
@@ -1514,6 +1516,223 @@ pub fn timeouts_alone(
     Ok(j.timeouts)
 }
 
+/// The file each step writes in its own work dir when it ended red or with a flake: one line per
+/// case, its four fields split by tabs ([`reds_tsv`]).
+pub const REDS: &str = "reds.tsv";
+
+/// One case of a step's list ([`REDS`]): the test as its card names it, how it failed, what its
+/// re-runs alone came to, and the first line of the reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Red {
+    pub case: String,
+    pub class: &'static str,
+    pub reruns: String,
+    pub why: String,
+}
+
+/// A failure that was no timeout: an assertion, or any other error the test raised.
+pub const RED_FAILED: &str = "failed, not a timeout";
+/// A failure that was a timeout.
+pub const RED_TIMED_OUT: &str = "timed out";
+/// A test that did not run and declares no skip.
+pub const RED_NOT_RUN: &str = "did not run";
+/// A failure no single test explains: a run error, a report that cannot be read, an exit status
+/// the report does not account for.
+pub const RED_OUTSIDE: &str = "outside any test";
+
+/// What a case that was never re-run says about its re-runs.
+const NEVER_RERUN: &str = "never re-run";
+
+/// How a case is named on its card: a Playwright test as its file, its describe titles, its own
+/// title and its project, with its config after it when that is not the main one; any other test
+/// as the log names it.
+pub fn case_name(id: &TestId) -> String {
+    match id {
+        TestId::Playwright {
+            config,
+            project,
+            file,
+            titles,
+        } => {
+            let mut parts = vec![file.as_str()];
+            parts.extend(titles.iter().map(String::as_str));
+            parts.push(project);
+            let name = parts.join(&format!(" {PATH_SEP} "));
+            if config == ci_job::E2E_CONFIGS[0] {
+                name
+            } else {
+                format!("{name} ({config})")
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Every case of one step a reader must put on a card: each test the first run failed in some
+/// other way than a timeout (never re-run), each unit that timed out with how many of its
+/// [`RERUNS`] re-runs alone passed (both passed: it counts as passed and is still owed a card),
+/// and each test that did not run. `outcomes` holds, for each of `judged.timeouts` in order, the
+/// re-runs that passed and why the next one failed. When `failed` is not empty and no line above
+/// is red, one line outside any test carries it, so a red step never lists only green cases.
+pub fn reds(
+    reports: &[std::result::Result<Report, String>],
+    judged: &Judged,
+    outcomes: &[(u32, Option<String>)],
+    failed: &[String],
+) -> Vec<Red> {
+    let in_unit = |id: &TestId| judged.timeouts.iter().any(|u| u.ids.contains(id));
+    let mut out = Vec::new();
+    for report in reports {
+        let r = match report {
+            Ok(r) => r,
+            Err(e) => {
+                out.push(Red {
+                    case: "(no test)".to_owned(),
+                    class: RED_OUTSIDE,
+                    reruns: NEVER_RERUN.to_owned(),
+                    why: format!("its report cannot be read: {}", first_line(e)),
+                });
+                continue;
+            }
+        };
+        for f in r.failures.iter().filter(|f| !in_unit(&f.id)) {
+            let (class, why) = match &f.cause {
+                Cause::Real(why) => (RED_FAILED, first_line(why)),
+                Cause::Timeout(s) => (
+                    RED_TIMED_OUT,
+                    format!("{s}; its serial group failed for real, or it cannot be named alone"),
+                ),
+            };
+            out.push(Red {
+                case: case_name(&f.id),
+                class,
+                reruns: NEVER_RERUN.to_owned(),
+                why,
+            });
+        }
+        for id in r.not_run.iter().filter(|id| !in_unit(id)) {
+            out.push(Red {
+                case: case_name(id),
+                class: RED_NOT_RUN,
+                reruns: NEVER_RERUN.to_owned(),
+                why: NOT_RUN_WHY.to_owned(),
+            });
+        }
+        for p in &r.problems {
+            out.push(Red {
+                case: "(no test)".to_owned(),
+                class: RED_OUTSIDE,
+                reruns: NEVER_RERUN.to_owned(),
+                why: first_line(p),
+            });
+        }
+    }
+    for (u, (passed, why)) in judged.timeouts.iter().zip(outcomes) {
+        let mut case = case_name(&u.first.id);
+        if u.ids.len() > 1 {
+            case.push_str(&format!(
+                " (its serial group of {}, re-run whole)",
+                u.ids.len()
+            ));
+        }
+        let signal = match &u.first.cause {
+            Cause::Timeout(s) => s.to_string(),
+            Cause::Real(why) => first_line(why),
+        };
+        out.push(Red {
+            case,
+            class: RED_TIMED_OUT,
+            reruns: if *passed == RERUNS {
+                format!("{passed} of {RERUNS} passed alone: counts as passed, owed a card")
+            } else {
+                format!("{passed} of {RERUNS} passed alone")
+            },
+            why: why.as_deref().map_or(signal, first_line),
+        });
+    }
+    let flake = |r: &Red| r.class == RED_TIMED_OUT && r.reruns.starts_with(&format!("{RERUNS} of"));
+    if !failed.is_empty() && out.iter().all(flake) {
+        out.push(Red {
+            case: "(no test)".to_owned(),
+            class: RED_OUTSIDE,
+            reruns: NEVER_RERUN.to_owned(),
+            why: first_line(&failed.join("; ")),
+        });
+    }
+    out
+}
+
+/// Why a test that did not run is red: the report cannot tell a missing skip from a serial group
+/// that a real failure stopped.
+pub const NOT_RUN_WHY: &str = "no skip declared, or a failure stopped its serial group";
+
+/// What a timed-out unit's re-runs say while they have not ended, or when an error ended the step
+/// before they did.
+pub const RERUNS_UNFINISHED: &str = "its re-runs did not finish: read the step's log";
+
+/// Writes the step's list ([`REDS`]) into `work`, each field read from the checkout's root
+/// (`prefix` stripped), or removes this step's earlier list when nothing is listed.
+fn write_reds(work: &Path, suite: Suite, prefix: &str, listed: &[Red]) -> Result<()> {
+    let path = work.join(REDS);
+    if listed.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(e).with_context(|| format!("removing {}", path.display()))
+            }
+            _ => Ok(()),
+        };
+    }
+    std::fs::write(&path, reds_tsv(listed, prefix))
+        .with_context(|| format!("writing {}", path.display()))?;
+    println!(
+        "gate-flakes: {}: {} case(s) listed in {}",
+        suite.name(),
+        listed.len(),
+        path.display()
+    );
+    Ok(())
+}
+
+/// How long one field of [`REDS`] may be: the first line of a reason, cut so a table stays read.
+const RED_FIELD_CHARS: usize = 240;
+
+/// The list as [`REDS`] holds it: one line per case, its four fields split by tabs. Each field
+/// loses every `strip` (the checkout's root) before it is cut to [`RED_FIELD_CHARS`], so a long
+/// path never shows the machine's own prefix. Each field is one line and ready for a Markdown
+/// table cell: a tab or line break is a space, and `|` is escaped.
+pub fn reds_tsv(reds: &[Red], strip: &str) -> String {
+    let cell = |s: &str| -> String {
+        let s = if strip.is_empty() {
+            s.to_owned()
+        } else {
+            s.replace(strip, "")
+        };
+        let one: String = s
+            .chars()
+            .map(|c| {
+                if matches!(c, '\t' | '\n' | '\r') {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .take(RED_FIELD_CHARS)
+            .collect();
+        one.replace('|', "\\|")
+    };
+    reds.iter()
+        .map(|r| {
+            format!(
+                "{}\t{}\t{}\t{}\n",
+                cell(&r.case),
+                cell(r.class),
+                cell(&r.reruns),
+                cell(&r.why)
+            )
+        })
+        .collect()
+}
+
 /// One machine load reading: the 1- and 5-minute load averages.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Load {
@@ -1836,8 +2055,13 @@ fn run_vitest(p: &Place, args: &[String], out: &Path) -> Result<(bool, Result<Re
 /// pay its cost on every test.
 pub(crate) const E2E_PROTOCOL_CAPTURE: (&str, &str) = ("E2E_PROTOCOL_CAPTURE", "1");
 
+/// Playwright's flag that sets its retry count, here to none, over the config's.
+const NO_RETRIES: &str = "--retries=0";
+
 /// One Playwright run of `config` with a JSON report at `out`; a `rerun` declares
-/// [`E2E_PROTOCOL_CAPTURE`].
+/// [`E2E_PROTOCOL_CAPTURE`]. Playwright's own retry is off in every run: the configs retry a
+/// failed test once where `CI` is set, which would run an assertion again and hand this rule a
+/// test it already re-ran.
 fn run_playwright(
     p: &Place,
     config: &str,
@@ -1852,6 +2076,7 @@ fn run_playwright(
     let mut c = Command::new(&bin);
     c.args(["test", "-c", config])
         .args(extra)
+        .arg(NO_RETRIES)
         .arg("--reporter=list,json")
         .env("PLAYWRIGHT_JSON_OUTPUT_FILE", out)
         .env("XTASK_E2E_PAGE_SERVER_FAILURE", &failure)
@@ -1966,7 +2191,9 @@ fn stem(config: &str) -> String {
         .replace(['/', '\\'], "-")
 }
 
-/// Runs one step under the rule: the whole step once, then each timeout alone, twice.
+/// Runs one step under the rule: the whole step once, then each timeout alone, twice. `shard`
+/// (e2e only) runs that part of each browser config's first run; the setup probes run whole, and
+/// a re-run names its tests, so it takes no shard.
 fn step(
     root: &Path,
     suite: Suite,
@@ -1974,12 +2201,23 @@ fn step(
     keep_in: &Path,
     args: &[String],
     real: Option<&RealAppRun>,
+    shard: Option<(u32, u32)>,
 ) -> Result<()> {
     if (suite == Suite::RealApp) != real.is_some() {
         bail!("gate-flakes: --filter and --junit go with real-app, and only with it\n{USAGE}");
     }
+    if shard.is_some() && suite != Suite::E2e {
+        bail!("gate-flakes: --shard goes with e2e, and only with it\n{USAGE}");
+    }
     let work = run.join(suite.name());
     std::fs::create_dir_all(&work).with_context(|| format!("creating {}", work.display()))?;
+    // An earlier step's list in the same run dir would be read as this one's.
+    match std::fs::remove_file(work.join(REDS)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(e).with_context(|| format!("removing {}", work.join(REDS).display()));
+        }
+        _ => {}
+    }
     let mut p = Place {
         root: root.to_path_buf(),
         suite,
@@ -2018,7 +2256,13 @@ fn step(
             let mut all = Judged::default();
             for (config, other) in runs {
                 let out = p.work.join(format!("first-{}.json", stem(&config)));
-                let (ok, report) = run_playwright(&p, &config, &other, &out, false)?;
+                let mut first = other.clone();
+                if let Some((i, n)) = shard.filter(|(_, n)| *n > 1)
+                    && !ci_job::E2E_SETUP_CONFIGS.contains(&config.as_str())
+                {
+                    first.push(format!("--shard={i}/{n}"));
+                }
+                let (ok, report) = run_playwright(&p, &config, &first, &out, false)?;
                 first_reports.push(out);
                 keep(&report);
                 merge(&mut all, judged(&config, ok, report));
@@ -2053,6 +2297,15 @@ fn step(
     for r in &judged_all.real {
         println!("gate-flakes: REAL, never re-run: {}", shown(r.clone()));
     }
+    // The first run's cases are listed before any evidence is kept or any re-run starts, so an
+    // error on the way still leaves them for the summary. The list is written again at the end.
+    let unfinished = vec![(0, Some(RERUNS_UNFINISHED.to_owned())); judged_all.timeouts.len()];
+    write_reds(
+        &p.work,
+        suite,
+        &prefix,
+        &reds(&read, &judged_all, &unfinished, &judged_all.real),
+    )?;
     // The load at each unit's first failure, then at the start of each of its re-runs.
     let mut loads: Vec<Vec<String>> = Vec::new();
     if !judged_all.timeouts.is_empty() {
@@ -2088,11 +2341,15 @@ fn step(
         }
     }
     let units: Vec<Unit> = judged_all.timeouts.clone();
+    let judged_copy = judged_all.clone();
+    // Each unit's re-runs that passed alone, and why the one after them failed.
+    let mut outcomes: Vec<(u32, Option<String>)> = vec![(0, None); units.len()];
     let mut n = 0;
     let settled = settle(judged_all, |unit, attempt| {
         n += 1;
         let load = load_now()?;
-        if let Some(at) = units.iter().position(|u| u == unit) {
+        let at = units.iter().position(|u| u == unit);
+        if let Some(at) = at {
             loads[at].push(format!("re-run {attempt} {load}"));
         }
         println!(
@@ -2160,8 +2417,20 @@ fn step(
                 Err(why) => format!("FAILED: {why}"),
             }
         );
+        if let Some(at) = at {
+            match &verdict {
+                Ok(()) => outcomes[at].0 += 1,
+                Err(why) => outcomes[at].1 = Some(why.clone()),
+            }
+        }
         Ok(verdict)
     })?;
+    write_reds(
+        &p.work,
+        suite,
+        &prefix,
+        &reds(&read, &judged_copy, &outcomes, &settled.failed),
+    )?;
     for f in &settled.flakes {
         let kept = p.kept()?;
         let at = units
@@ -2223,8 +2492,8 @@ fn step(
 }
 
 const USAGE: &str = "usage: cargo xtask gate-flakes \
-     <vitest-app|vitest-real-programs|vitest-mobile|e2e> --run <dir> \
-     --keep-in <dir> [-- <vitest args>] | real-app --run <dir> --keep-in <dir> --filter <filterset> \
+     <vitest-app|vitest-real-programs|vitest-mobile> --run <dir> \
+     --keep-in <dir> [-- <vitest args>] | e2e --run <dir> --keep-in <dir> [--shard <i>/<n>] | real-app --run <dir> --keep-in <dir> --filter <filterset> \
      --junit <path> -- <nextest command> | note --run <dir> | load <label>";
 
 /// `cargo xtask gate-flakes`.
@@ -2245,12 +2514,18 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let mut keep_in: Option<PathBuf> = None;
     let mut filter: Option<String> = None;
     let mut junit: Option<PathBuf> = None;
+    let mut shard: Option<(u32, u32)> = None;
     while let Some(a) = it.next() {
         match a.as_str() {
             "--run" => run_dir = Some(it.next().context("--run needs a dir")?.into()),
             "--keep-in" => keep_in = Some(it.next().context("--keep-in needs a dir")?.into()),
             "--filter" => filter = Some(it.next().context("--filter needs a filterset")?.clone()),
             "--junit" => junit = Some(it.next().context("--junit needs a path")?.into()),
+            "--shard" => {
+                let v = it.next().context("--shard needs <i>/<n>")?;
+                shard = ci_job::shard_value("--shard", Some(v))
+                    .map_err(|why| anyhow!("gate-flakes: {why}"))?;
+            }
             other => bail!("gate-flakes: unexpected argument '{other}'\n{USAGE}"),
         }
     }
@@ -2268,7 +2543,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         ),
     };
     if what == "note" {
-        if keep_in.is_some() || !tail.is_empty() {
+        if keep_in.is_some() || !tail.is_empty() || shard.is_some() {
             bail!("gate-flakes note takes only --run\n{USAGE}");
         }
         print!("{}", note(&read_ledger(&run_dir)?));
@@ -2279,7 +2554,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let keep_in =
         keep_in.with_context(|| format!("gate-flakes: --keep-in is required\n{USAGE}"))?;
     std::fs::create_dir_all(&run_dir).with_context(|| format!("creating {}", run_dir.display()))?;
-    step(root, suite, &run_dir, &keep_in, tail, real.as_ref())
+    step(root, suite, &run_dir, &keep_in, tail, real.as_ref(), shard)
 }
 
 #[cfg(test)]
@@ -4135,9 +4410,30 @@ exit "$CODE"
         }
 
         fn step(&self, suite: Suite, args: &[&str]) -> Result<()> {
+            self.step_shard(suite, args, None)
+        }
+
+        fn step_shard(&self, suite: Suite, args: &[&str], shard: Option<(u32, u32)>) -> Result<()> {
             let run = self.run_dir();
             std::fs::create_dir_all(&run).unwrap();
-            step(self.root(), suite, &run, &self.keep(), &s(args), None)
+            step(
+                self.root(),
+                suite,
+                &run,
+                &self.keep(),
+                &s(args),
+                None,
+                shard,
+            )
+        }
+
+        /// The step's list of cases, each split into its four fields.
+        fn reds(&self, suite: Suite) -> Vec<Vec<String>> {
+            std::fs::read_to_string(self.run_dir().join(suite.name()).join(REDS))
+                .unwrap_or_default()
+                .lines()
+                .map(|l| l.split('\t').map(str::to_owned).collect())
+                .collect()
         }
 
         /// The real-app step, its nextest the fake `nextest` in the app's tools, its JUnit
@@ -4166,6 +4462,7 @@ exit "$CODE"
                 &self.keep(),
                 &command,
                 Some(&real),
+                None,
             )
         }
 
@@ -4534,12 +4831,52 @@ exit "$CODE"
         for k in 2..=5 {
             assert_eq!(fake.list_seen("playwright", k).len(), 3, "re-run {k}");
         }
+        // A green step with flakes lists them: each counts as passed and is owed a card.
+        let reds = fake.reds(Suite::E2e);
+        assert_eq!(reds.len(), 2, "{reds:?}");
+        for (r, project) in reds.iter().zip(["desktop-1280x800", "mobile-375x667"]) {
+            assert_eq!(
+                r[0],
+                format!(
+                    "serial-timeout.spec.ts › serial group › first times out once › {project} \
+                     (its serial group of 3, re-run whole)"
+                )
+            );
+            assert_eq!(r[1], RED_TIMED_OUT);
+            assert_eq!(r[2], "2 of 2 passed alone: counts as passed, owed a card");
+        }
         let (_, names) = fake.kept();
         assert!(
             names.contains(&"first-playwright.json".to_owned()),
             "{names:?}"
         );
         assert!(names.contains(&"rerun-4.json".to_owned()), "{names:?}");
+    }
+
+    /// An error that ends the step before its re-runs do still leaves the first run's cases
+    /// listed: the summary names them, never only "failed outside any test".
+    #[test]
+    fn an_error_before_the_re_runs_end_keeps_the_first_runs_list() {
+        let fake = Fake::new(E2E_ONE);
+        fake.plan(
+            "playwright",
+            1,
+            &probe(PW_PROBES, "serial-timeout-first"),
+            None,
+            1,
+        );
+        // The first re-run's test list cannot be written: a folder holds its name.
+        std::fs::create_dir_all(fake.run_dir().join("e2e/rerun-1.list")).unwrap();
+        let e = fake.step(Suite::E2e, &[]).unwrap_err();
+        assert!(format!("{e:#}").contains("rerun-1.list"), "{e:#}");
+        assert_eq!(fake.calls().len(), 2, "{:?}", fake.calls());
+        let reds = fake.reds(Suite::E2e);
+        assert_eq!(reds.len(), 2, "{reds:?}");
+        for r in &reds {
+            assert_eq!(r[1], RED_TIMED_OUT, "{r:?}");
+            assert_eq!(r[2], format!("0 of {RERUNS} passed alone"), "{r:?}");
+            assert_eq!(r[3], RERUNS_UNFINISHED, "{r:?}");
+        }
     }
 
     /// Only a re-run declares the protocol capture: the first run takes whatever its caller
@@ -4595,7 +4932,8 @@ exit "$CODE"
             fake.calls(),
             vec![
                 "tsc -p x".to_owned(),
-                "playwright test -c playwright.config.ts --reporter=list,json".to_owned()
+                "playwright test -c playwright.config.ts --retries=0 --reporter=list,json"
+                    .to_owned()
             ]
         );
     }
@@ -4667,7 +5005,7 @@ exit "$CODE"
         assert_eq!(calls[0], "tsc --noEmit -p e.json");
         assert_eq!(
             calls[2],
-            "playwright test -c tests/fixtures/w/controls.config.ts --workers 1 \
+            "playwright test -c tests/fixtures/w/controls.config.ts --workers 1 --retries=0 \
              --reporter=list,json"
         );
         for c in &calls[3..] {
@@ -4710,6 +5048,182 @@ exit "$CODE"
             0,
         );
         assert!(fake.step(Suite::E2e, &[]).is_err());
+    }
+
+    /// A shard runs that part of each browser config and the setup probes whole, Playwright's
+    /// retry off in every run; the step lists each red case by its test, a failure that is no
+    /// timeout marked never re-run. The flag goes with e2e only.
+    #[test]
+    fn a_sharded_e2e_step_runs_its_part_and_lists_each_red_case() {
+        let setup = ci_job::E2E_SETUP_CONFIGS[0];
+        let fake = Fake::new(&format!(
+            "tsc -p x && {{ playwright test; a=$?; playwright test -c {setup}; b=$?; }}"
+        ));
+        fake.plan(
+            "playwright",
+            1,
+            &probe(PW_PROBES, "serial-value-first"),
+            None,
+            1,
+        );
+        fake.plan(
+            "playwright",
+            2,
+            &probe(PW_PROBES, "serial-timeout-rerun-desktop"),
+            None,
+            0,
+        );
+        assert!(fake.step_shard(Suite::E2e, &[], Some((2, 6))).is_err());
+        assert_eq!(
+            fake.calls(),
+            vec![
+                "tsc -p x".to_owned(),
+                "playwright test -c playwright.config.ts --shard=2/6 --retries=0 \
+                 --reporter=list,json"
+                    .to_owned(),
+                format!("playwright test -c {setup} --retries=0 --reporter=list,json"),
+            ],
+            "a failure that is no timeout was re-run, or a config ran the wrong part"
+        );
+        let reds = fake.reds(Suite::E2e);
+        assert!(!reds.is_empty());
+        for r in &reds {
+            assert_eq!(r.len(), 4, "{r:?}");
+            assert_eq!(r[2], "never re-run", "{r:?}");
+            assert!(
+                r[0].starts_with("serial-value.spec.ts › ") || r[0] == "(no test)",
+                "{r:?}"
+            );
+        }
+        assert!(reds.iter().any(|r| r[1] == RED_FAILED), "{reds:?}");
+        // One shard of one passes no flag; a shard outside e2e is refused before anything runs.
+        let fake = Fake::new(E2E_ONE);
+        fake.plan(
+            "playwright",
+            1,
+            &probe(PW_PROBES, "serial-timeout-rerun-desktop"),
+            None,
+            0,
+        );
+        fake.step_shard(Suite::E2e, &[], Some((1, 1))).unwrap();
+        assert_eq!(
+            fake.calls()[1],
+            "playwright test -c playwright.config.ts --retries=0 --reporter=list,json"
+        );
+        assert!(
+            fake.reds(Suite::E2e).is_empty(),
+            "a clean step lists nothing"
+        );
+        let fake = Fake::new(E2E_ONE);
+        assert!(
+            fake.step_shard(Suite::VitestApp, &["run"], Some((1, 2)))
+                .is_err()
+        );
+        assert!(fake.calls().is_empty());
+    }
+
+    /// Real Playwright 1.64.1 reports: the wrong value is a failure that is no timeout, never
+    /// re-run; each timeout says how many of its re-runs alone passed. A red step whose failure
+    /// names no test still lists one line, and each field fits one table cell.
+    #[test]
+    fn the_red_list_names_each_case_and_how_it_failed() {
+        let r = read_playwright(&doc(PW_FIRST), "playwright.config.ts").unwrap();
+        let j = judge("playwright.config.ts", false, &r);
+        assert_eq!(j.timeouts.len(), 2);
+        let outcomes = [
+            (RERUNS, None),
+            (1, Some("it timed out again (status timedOut)".to_owned())),
+        ];
+        let listed = reds(&[Ok(r)], &j, &outcomes, &["x".to_owned()]);
+        let rows: Vec<(&str, &str, &str)> = listed
+            .iter()
+            .map(|r| (r.case.as_str(), r.class, r.reruns.as_str()))
+            .collect();
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert!(
+            rows[0]
+                .0
+                .starts_with("flake-probe.spec.ts › flake probe › ")
+                && rows[0].0.ends_with(" › desktop-1280x800")
+                && rows[0].1 == RED_FAILED
+                && rows[0].2 == "never re-run",
+            "{rows:?}"
+        );
+        assert_eq!(
+            rows[1],
+            (
+                "flake-probe.spec.ts › flake probe › times out on its first run only › \
+                 desktop-1280x800",
+                RED_TIMED_OUT,
+                "2 of 2 passed alone: counts as passed, owed a card"
+            )
+        );
+        assert_eq!(
+            rows[2],
+            (
+                "flake-probe.spec.ts › flake probe › times out on every run › desktop-1280x800",
+                RED_TIMED_OUT,
+                "1 of 2 passed alone"
+            )
+        );
+        assert_eq!(listed[2].why, "it timed out again (status timedOut)");
+        // Nothing names a test: one line outside any test, so a red step never lists nothing.
+        for (reports, failed) in [
+            (
+                vec![Err("not JSON".to_owned())],
+                vec!["e2e: unreadable".to_owned()],
+            ),
+            (
+                Vec::new(),
+                vec!["e2e exited non-zero, and its report names no failed test".to_owned()],
+            ),
+        ] {
+            let l = reds(&reports, &Judged::default(), &[], &failed);
+            assert_eq!(l.len(), 1, "{l:?}");
+            assert_eq!(l[0].class, RED_OUTSIDE);
+        }
+        assert!(reds(&[], &Judged::default(), &[], &[]).is_empty());
+        // Another config follows the name; a cell holds one line and no bare `|`.
+        let quiet = TestId::Playwright {
+            config: "playwright.quiet.config.ts".to_owned(),
+            project: "desktop-1280x800".to_owned(),
+            file: "board-poll.spec.ts".to_owned(),
+            titles: s(&["polls"]),
+        };
+        assert_eq!(
+            case_name(&quiet),
+            "board-poll.spec.ts › polls › desktop-1280x800 (playwright.quiet.config.ts)"
+        );
+        let tsv = reds_tsv(
+            &[Red {
+                case: "a | b".to_owned(),
+                class: RED_FAILED,
+                reruns: "never re-run".to_owned(),
+                why: "line one\tand\nline two".to_owned(),
+            }],
+            "",
+        );
+        assert_eq!(
+            tsv,
+            "a \\| b\tfailed, not a timeout\tnever re-run\tline one and line two\n"
+        );
+        // The checkout's root goes before the cut, so a long root never fills a field.
+        let root = format!("/{}/", "r".repeat(RED_FIELD_CHARS));
+        let tsv = reds_tsv(
+            &[Red {
+                case: "(no test)".to_owned(),
+                class: RED_OUTSIDE,
+                reruns: "never re-run".to_owned(),
+                why: format!("{root}app/tests/e2e/a.spec.ts did not load"),
+            }],
+            &root,
+        );
+        assert_eq!(
+            tsv,
+            format!(
+                "(no test)\t{RED_OUTSIDE}\tnever re-run\tapp/tests/e2e/a.spec.ts did not load\n"
+            )
+        );
     }
 
     /// The e2e step takes no arguments, and its type-check must pass before any config runs.
