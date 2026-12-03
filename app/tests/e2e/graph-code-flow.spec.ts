@@ -810,56 +810,73 @@ test.describe("the graph pane's Flow layout", () => {
     page,
   }) => {
     const reads = await bridged(page);
+    // The map's read is held for the whole case: building the map's renderer
+    // and its layout takes the page's main thread for seconds in a headless
+    // browser on a loaded machine, and a key press or a read of the focus
+    // then waits on the map, not on the choice this case is about.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(backendRoute("/graph_view"), async (route) => {
+      if (route.request().method() === "POST") await held;
+      await route.fallback();
+    });
     const modes: Record<string, string> = {
       Calls: "calls",
       "Depends on": "deps",
       Contains: "contains",
     };
-    for (const size of [
-      { width: 1280, height: 800 },
-      { width: 768, height: 1024 },
-      { width: 375, height: 667 },
-    ]) {
-      await test.step(`${size.width}x${size.height}`, async () => {
-        await page.setViewportSize(size);
-        await page.goto(GRAPH_URL);
-        const layout = page.getByRole("radiogroup", { name: "Layout" });
-        await expect(layoutChoice(page, "Graph")).toBeChecked();
-        await tabInto(page, layout);
-        await expect.poll(() => focusedIn(layout)).toBe("Graph");
-        await page.keyboard.press("ArrowRight");
-        await expect.poll(() => focusedIn(layout)).toBe("Flow");
-        await page.keyboard.press("Space");
-        await expect(layoutChoice(page, "Flow")).toBeChecked();
-        await expect(page.getByText(PICK_A_NODE)).toBeVisible();
+    try {
+      for (const size of [
+        { width: 1280, height: 800 },
+        { width: 768, height: 1024 },
+        { width: 375, height: 667 },
+      ]) {
+        await test.step(`${size.width}x${size.height}`, async () => {
+          await page.setViewportSize(size);
+          await page.goto(GRAPH_URL);
+          const layout = page.getByRole("radiogroup", { name: "Layout" });
+          await expect(layoutChoice(page, "Graph")).toBeChecked();
+          await tabInto(page, layout);
+          await expect.poll(() => focusedIn(layout)).toBe("Graph");
+          await page.keyboard.press("ArrowRight");
+          await expect.poll(() => focusedIn(layout)).toBe("Flow");
+          await page.keyboard.press("Space");
+          await expect(layoutChoice(page, "Flow")).toBeChecked();
+          await expect(page.getByText(PICK_A_NODE)).toBeVisible();
 
-        const drawn = nextAnswer(page);
-        await searchPick(page, "discounted_total");
-        await drawnFor(page, await drawn);
+          const drawn = nextAnswer(page);
+          await searchPick(page, "discounted_total");
+          await drawnFor(page, await drawn);
 
-        const edges = page.getByRole("radiogroup", { name: "Edges" });
-        await tabInto(page, edges);
-        const was = await focusedIn(edges);
-        await expect(edgesChoice(page, was)).toBeChecked();
-        await page.keyboard.press("ArrowRight");
-        await expect.poll(() => focusedIn(edges)).not.toBe(was);
-        const next = await focusedIn(edges);
-        const count = reads.length;
-        const answer = nextAnswer(page);
-        await page.keyboard.press("Space");
-        await expect(edgesChoice(page, next)).toBeChecked();
-        await expect(edgesChoice(page, was)).not.toBeChecked();
-        await drawnFor(page, await answer);
-        expect(reads.slice(count).map((r) => r.mode)).toEqual([modes[next]]);
+          const edges = page.getByRole("radiogroup", { name: "Edges" });
+          await tabInto(page, edges);
+          const was = await focusedIn(edges);
+          await expect(edgesChoice(page, was)).toBeChecked();
+          await page.keyboard.press("ArrowRight");
+          await expect.poll(() => focusedIn(edges)).not.toBe(was);
+          const next = await focusedIn(edges);
+          const count = reads.length;
+          const answer = nextAnswer(page);
+          await page.keyboard.press("Space");
+          await expect(edgesChoice(page, next)).toBeChecked();
+          await expect(edgesChoice(page, was)).not.toBeChecked();
+          await drawnFor(page, await answer);
+          expect(reads.slice(count).map((r) => r.mode)).toEqual([modes[next]]);
 
-        await tabInto(page, layout, true);
-        await expect.poll(() => focusedIn(layout)).toBe("Flow");
-        await page.keyboard.press("ArrowLeft");
-        await expect.poll(() => focusedIn(layout)).toBe("Graph");
-        await page.keyboard.press("Space");
-        await expect(layoutChoice(page, "Graph")).toBeChecked();
-        await expect(drawing(page)).toHaveCount(0);
-      });
+          await tabInto(page, layout, true);
+          await expect.poll(() => focusedIn(layout)).toBe("Flow");
+          await page.keyboard.press("ArrowLeft");
+          await expect.poll(() => focusedIn(layout)).toBe("Graph");
+          await page.keyboard.press("Space");
+          await expect(layoutChoice(page, "Graph")).toBeChecked();
+          await expect(drawing(page)).toHaveCount(0);
+        });
+      }
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: "ignoreErrors" });
     }
   });
 
