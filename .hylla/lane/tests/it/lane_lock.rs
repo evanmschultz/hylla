@@ -17,19 +17,24 @@ fn waiting(lane: &Utf8Path) -> String {
     format!("{lane}: another lane command holds this lane ({NAMED}); waiting\n")
 }
 
-/// Runs the tool with `args` in `cwd` with a wait step of `step_ms`, and runs `on_wait` once the
-/// tool prints its waiting line. Hands back the exit code, stdout and stderr.
+/// The wait step of a tool that a test lets go of while it waits: 31 tries of 1 s give a loaded
+/// machine about 30 s between the waiting line and the next try, and the tool takes the lane
+/// within 1 s of its release.
+const WAIT_STEP_MS: &str = "1000";
+
+/// Runs the tool with `args` in `cwd` with a wait step of [`WAIT_STEP_MS`], and runs `on_wait`
+/// once the tool prints its waiting line. `on_wait` only lets go of the lane, so the tool's wait
+/// never runs out on a slow machine. Hands back the exit code, stdout and stderr.
 fn run_until_waiting(
     fx: &Fixture,
     cwd: &Utf8Path,
     args: &[&str],
-    step_ms: &str,
     on_wait: impl FnOnce(),
 ) -> (i32, String, String) {
     let mut child = fx
         .cmd(BIN, cwd)
         .args(args)
-        .env("LANE_TEST_POLL_MS", step_ms)
+        .env("LANE_TEST_POLL_MS", WAIT_STEP_MS)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -81,17 +86,17 @@ fn a_second_sync_of_one_lane_waits_for_the_first_then_merges_or_finds_it_current
         fx.commit_in(&lane, "own.txt", "mine\n");
         let tip = fx.advance_origin("c.txt", "c\n");
         let lock = fx.hold_lane_lock(&lane, HOLDER);
+        // The holder's merge is done under its hold before the second sync starts, so the
+        // second sync's wait covers only the release.
+        if holder_merges {
+            fx.git(&lane, &["fetch", "-q", "origin"]);
+            fx.git(&lane, &["merge", "-q", "--no-edit", "origin/main"]);
+        }
         let (exit, out, err) = run_until_waiting(
             &fx,
             &fx.main,
             &["sync", "--as", "orch", "--lane", lane.as_str()],
-            "100",
-            || {
-                if holder_merges {
-                    fx.git(&lane, &["merge", "-q", "--no-edit", "origin/main"]);
-                }
-                drop(lock);
-            },
+            || drop(lock),
         );
         assert_eq!(exit, 0, "{case}: {out}\n{err}");
         assert!(out.contains(&waiting(&lane)), "{case}: {out}");
@@ -218,6 +223,46 @@ fn a_merge_whose_files_do_not_match_the_new_head_fails_loudly_and_is_not_repaire
 }
 
 #[test]
+fn a_merge_whose_check_cannot_run_is_named_loudly_and_never_tried_again() {
+    let fx = Fixture::new();
+    let lane = fx.make_lane("unchecked-l");
+    fx.commit_in(&lane, "own.txt", "mine\n");
+    let tip = fx.advance_origin("c.txt", "c\n");
+    fx.stub_git();
+    // Git's words for a held index lock, which a sync's error path would otherwise try again.
+    fx.diff_cached_fails("fatal: Unable to create '/x/index.lock': File exists.");
+    let out = fx.lane(&fx.main, &["sync", "--as", "orch", "--lane", lane.as_str()]);
+    assert_eq!(code(&out), 1, "{}\n{}", stdout(&out), stderr(&out));
+    let text = stdout(&out);
+    let named: Vec<&str> = text
+        .lines()
+        .filter(|l| l.starts_with(&format!("{lane} ")))
+        .collect();
+    assert_eq!(named.len(), 1, "one line, no second try: {text}");
+    let line = named[0];
+    assert!(
+        line.starts_with(&format!(
+            "{lane} merged, but the check that its index and files match its new head could not run (git -C {lane} diff --cached --name-only"
+        )) && line.ends_with(
+            "fatal: Unable to create '/x/index.lock': File exists.); an orch must look before any commit there"
+        ),
+        "{line}"
+    );
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "lane: the index and files of {lane} could not be checked against the new head after the merge; an orch must look before any commit there\n"
+        )
+    );
+    assert_eq!(
+        fx.git_code(&lane, &["merge-base", "--is-ancestor", &tip, "HEAD"]),
+        0,
+        "the merge stays"
+    );
+    assert_eq!(parents(&fx, &lane), 2, "HEAD is the merge");
+}
+
+#[test]
 fn a_commit_while_another_holds_the_lane_waits_then_fails_with_the_holder_named() {
     let fx = Fixture::new();
     let lane = fx.make_lane("feat-a");
@@ -238,7 +283,7 @@ fn a_commit_while_another_holds_the_lane_waits_then_fails_with_the_holder_named(
     assert_eq!(fx.head(&lane), head);
     assert_eq!(fx.git_text(&lane, &["diff", "--cached", "--name-only"]), "");
 
-    let (exit, out, err) = run_until_waiting(&fx, &lane, &args, "100", || drop(lock));
+    let (exit, out, err) = run_until_waiting(&fx, &lane, &args, || drop(lock));
     assert_eq!(exit, 0, "{out}\n{err}");
     assert!(out.starts_with(&waiting(&lane)), "{out}");
     assert_eq!(parents(&fx, &lane), 1);

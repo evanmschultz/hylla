@@ -10,7 +10,8 @@
 //! run under its lane lock ([`crate::lane_lock`]), so two syncs never merge into one lane at once,
 //! and a merge in progress that this call did not start is never aborted: it is named as busy. A
 //! merge that went through is checked last: every path main brought must match the new head in
-//! the index and the files, or the lane is named loudly and left for an orch.
+//! the index and the files, or the lane is named loudly and left for an orch; so is a lane whose
+//! check could not run.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -51,6 +52,9 @@ pub enum Outcome {
     Locked,
     /// Merged, but the index or the files at these paths main brought do not match the new head.
     Mismatch(Vec<String>),
+    /// Merged, but the check of the index and the files against the new head could not run:
+    /// git's error.
+    Unchecked(String),
 }
 
 /// The slow edge a sync reads besides git: whether a build runs in a lane.
@@ -126,15 +130,32 @@ pub fn run(cwd: &Utf8Path, name: &str, target: &Target<'_>, keep_conflict: bool)
         Target::All => repo.lanes.iter().collect(),
     };
     let outcomes = sync_lanes(&repo, &lanes, keep_conflict)?;
-    let wrong: Vec<String> = outcomes
-        .iter()
-        .filter(|(_, o)| matches!(o, Outcome::Mismatch(_)))
-        .map(|(p, _)| p.to_string())
-        .collect();
+    let lanes_where = |want: fn(&Outcome) -> bool| -> Vec<String> {
+        outcomes
+            .iter()
+            .filter(|(_, o)| want(o))
+            .map(|(p, _)| p.to_string())
+            .collect()
+    };
+    let wrong = lanes_where(|o| matches!(o, Outcome::Mismatch(_)));
+    let unchecked = lanes_where(|o| matches!(o, Outcome::Unchecked(_)));
+    let mut failures = Vec::new();
     if !wrong.is_empty() {
-        return Err(crate::Error::Failed(format!(
-            "the index or files of {} do not match the new head after the merge; an orch must look before any commit there",
+        failures.push(format!(
+            "the index or files of {} do not match the new head after the merge",
             wrong.join(", ")
+        ));
+    }
+    if !unchecked.is_empty() {
+        failures.push(format!(
+            "the index and files of {} could not be checked against the new head after the merge",
+            unchecked.join(", ")
+        ));
+    }
+    if !failures.is_empty() {
+        return Err(crate::Error::Failed(format!(
+            "{}; an orch must look before any commit there",
+            failures.join("; ")
         )));
     }
     Ok(done_of(&outcomes))
@@ -232,6 +253,9 @@ fn describe(lane: &Utf8Path, outcome: &Outcome) -> String {
             "merged, but its index or files do not match its new head at {}; an orch must look before any commit there; nothing was repaired",
             up_to_twenty(paths)
         ),
+        Outcome::Unchecked(e) => format!(
+            "merged, but the check that its index and files match its new head could not run ({e}); an orch must look before any commit there"
+        ),
     }
 }
 
@@ -288,14 +312,16 @@ fn unmatched(git: &Git, incoming: &[String]) -> Result<Vec<String>> {
     Ok(found.into_iter().collect())
 }
 
-/// `Merged`, or `Mismatch` naming each incoming path that does not match the new head.
-fn checked(git: &Git, incoming: &[String]) -> Result<Outcome> {
-    let wrong = unmatched(git, incoming)?;
-    Ok(if wrong.is_empty() {
-        Outcome::Merged
-    } else {
-        Outcome::Mismatch(wrong)
-    })
+/// `Merged`, `Mismatch` naming each incoming path that does not match the new head, or
+/// `Unchecked` when the check itself failed. HEAD already holds the merge, so a failed check is
+/// an outcome of its own, never an error a retry would run the sync again for: that sync would
+/// find the lane current and never check it.
+fn checked(git: &Git, incoming: &[String]) -> Outcome {
+    match unmatched(git, incoming) {
+        Ok(wrong) if wrong.is_empty() => Outcome::Merged,
+        Ok(wrong) => Outcome::Mismatch(wrong),
+        Err(e) => Outcome::Unchecked(e.to_string()),
+    }
 }
 
 /// `hold_gate` is asked only when the lane is the gate's checkout, at the moment it is reached;
@@ -362,7 +388,7 @@ fn sync_one(
         let out = git.output(&["merge", "--quiet", "--ff-only", "--no-autostash", base])?;
         let why = first_line(&out);
         return Ok(if out.status.success() {
-            checked(&git, &incoming)?
+            checked(&git, &incoming)
         } else if held_lock(&why) {
             Outcome::Locked
         } else {
@@ -402,7 +428,7 @@ fn sync_one(
         base,
     ])?;
     if out.status.success() {
-        return checked(&git, &incoming);
+        return Ok(checked(&git, &incoming));
     }
     let why = first_line(&out);
     // Git refused before the merge began, so there is nothing to abort; a merge in progress seen

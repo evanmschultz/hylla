@@ -34,8 +34,9 @@ exec /opt/homebrew/bin/wt "$@"
 /// runs, and the n-th fails with the text of `fetch-fails.<n>` in `$STUB_DIR` when that file
 /// exists, as a fetch that lost to another one does. When `merge-head` is in `$STUB_DIR`, the
 /// tool's merge commit call (`git -C <dir> -c commit.gpgsign=false merge`) first copies it to
-/// MERGE_HEAD in that lane's git folder, as another process's merge in flight leaves it. Every
-/// call goes on to the real git.
+/// MERGE_HEAD in that lane's git folder, as another process's merge in flight leaves it. When
+/// `diff-cached-fails` is in `$STUB_DIR`, each `git -C <dir> diff --cached --name-only` fails
+/// with its text on stderr and exit 128. Every other call goes on to the real git.
 const STUB_GIT: &str = r#"#!/bin/sh
 if [ "$1" = -C ] && [ "$3" = fetch ]; then
   n=$(( $(cat "$STUB_DIR/fetch.count" 2>/dev/null || echo 0) + 1 ))
@@ -45,6 +46,9 @@ fi
 if [ "$1" = -C ] && [ "$3 $4 $5" = "-c commit.gpgsign=false merge" ] && [ -f "$STUB_DIR/merge-head" ]; then
   gd=$(/opt/homebrew/bin/git -C "$2" rev-parse --absolute-git-dir) || exit 1
   cp "$STUB_DIR/merge-head" "$gd/MERGE_HEAD" || exit 1
+fi
+if [ "$1" = -C ] && [ "$3 $4 $5" = "diff --cached --name-only" ] && [ -f "$STUB_DIR/diff-cached-fails" ]; then
+  cat "$STUB_DIR/diff-cached-fails" >&2; exit 128
 fi
 exec /opt/homebrew/bin/git "$@"
 "#;
@@ -364,6 +368,11 @@ impl Fixture {
     /// already in the lane, written just after the tool's own checks.
     pub fn merge_head_appears(&self, commit: &str) {
         fs::write(self.stub.join("merge-head"), format!("{commit}\n")).expect("merge-head knob");
+    }
+
+    /// Makes every `git -C <dir> diff --cached --name-only` under the stub `git` fail with `text`.
+    pub fn diff_cached_fails(&self, text: &str) {
+        fs::write(self.stub.join("diff-cached-fails"), format!("{text}\n")).expect("diff knob");
     }
 
     /// The lane's own git folder.
