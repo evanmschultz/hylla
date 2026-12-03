@@ -25,8 +25,11 @@
 # tests then say. `mac-crates` is that cache's only saver: the hosted job tests only the packages
 # a change reaches, so a commit it recorded would give old times to another package's newer
 # change. `mac-tauri` saves beside a push to main whose suites passed, which a newer merge most
-# often cancels first. The pull requests that run those jobs build from the night's build; every
-# other job builds from a clean checkout.
+# often cancels first. Their "Restore the build cache" and "Source times" steps, and mac-tauri's
+# "Save the build cache", are the hosted job's, line for line (`if:` and comments aside); a test
+# in xtask/src/gate_map/push_base.rs holds them equal. When the tests did not pass, each job drops
+# what they build at run time and its Build step does not, before the save. The pull requests that
+# run those jobs build from the night's build; every other job builds from a clean checkout.
 #
 # EVERY PINNED THING IS EXACT. Each action is pinned by full commit SHA with its release beside
 # it, because a tag can be moved to other code after we read it. The Rust version is
@@ -69,7 +72,8 @@ env:
 
 jobs:
     # The workspace's API docs, warnings denied. Its own `ci-job` entry point is not in main yet;
-    # this is the command that entry point runs.
+    # this is the command that entry point runs on GitHub, with the developer's own machine tools
+    # left out (`gate_map::MAC_LEFT_OUT`), as the hosted lint leaves them out.
     docs:
         name: docs
         # Off while the repository is private: then every runner minute is billed.
@@ -97,7 +101,7 @@ jobs:
             - name: Docs
               env:
                   RUSTDOCFLAGS: -D warnings --document-private-items -A rustdoc::private_intra_doc_links
-              run: cargo doc --locked --workspace --all-features --no-deps
+              run: cargo doc --locked --workspace --exclude hylla-lane --exclude hylla-build-clean --all-features --no-deps
 
     # Every hook suite under the pinned CPython. The suites feed command text to the guards and
     # read their verdicts; nothing in them needs macOS, so the cheaper Linux runner does. xtask
@@ -516,19 +520,29 @@ jobs:
                   done
                   exit "$failed"
 
+            # The tests build hylla-test-support's scripted agents into target/debug at run time
+            # (`build_bin` in crates/hylla-test-support/src/lib.rs), and the Build step does not. A
+            # red test may have stopped before that build, and an older agent recorded as built on
+            # this commit would test stale code, so they go.
+            - name: Drop what the tests build
+              id: drop
+              if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.tests.outcome != 'success' && env.SAVE_CACHE == 'true' }}
+              run: rm -f target/debug/scripted_enrichment_agent target/debug/scripted_enrichment_agent.d target/debug/scripted_node_agent target/debug/scripted_node_agent.d
+
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
             # The save steps run after a red Tests step too (`!cancelled()`), keyed on the Build
-            # step alone; a red test still ends the job red.
+            # step and on no failed drop or trim; a red test still ends the job red.
             - name: Trim before the save
+              id: trim
               if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: cargo xtask build-trim target --delete
 
             - name: Record the built commit
-              if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.drop.outcome != 'failure' && steps.trim.outcome != 'failure' && env.SAVE_CACHE == 'true' }}
               run: git rev-parse HEAD > target/.ci-cache-marker
 
             - name: Save the build cache
-              if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.drop.outcome != 'failure' && steps.trim.outcome != 'failure' && env.SAVE_CACHE == 'true' }}
               uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: |
@@ -711,13 +725,16 @@ jobs:
             # app/src-tauri/target/protocol-test. A red suite may have stopped before that build, and
             # an older one recorded as built on this commit would test stale code, so it goes.
             - name: Drop what the suites build
+              id: drop
               if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.suites.outcome != 'success' && env.SAVE_CACHE == 'true' }}
               run: rm -rf app/src-tauri/target/protocol-test
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output,
             # in each of the three build folders. The save steps run after a red suite too
-            # (`!cancelled()`), keyed on the Build step alone; a red suite still ends the job red.
+            # (`!cancelled()`), keyed on the Build step and on no failed drop or trim; a red suite
+            # still ends the job red.
             - name: Trim before the save
+              id: trim
               if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: |
                   cargo xtask build-trim target --delete
@@ -725,11 +742,11 @@ jobs:
                   cargo xtask build-trim mobile/src-tauri/target --delete
 
             - name: Record the built commit
-              if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.drop.outcome != 'failure' && steps.trim.outcome != 'failure' && env.SAVE_CACHE == 'true' }}
               run: git rev-parse HEAD > target/.ci-cache-marker
 
             - name: Save the build cache
-              if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.drop.outcome != 'failure' && steps.trim.outcome != 'failure' && env.SAVE_CACHE == 'true' }}
               uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: |

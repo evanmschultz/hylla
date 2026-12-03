@@ -295,7 +295,7 @@ pub fn derive(
                 }),
                 // The phone suite's team-id test: one vitest file, light enough to run here.
                 StepView::Cmd { program, args, cwd }
-                    if program.file_name().is_some_and(|f| f == "vitest") =>
+                    if args.iter().any(|a| a == ci_job::TEAM_ID_TEST) =>
                 {
                     checks.push(Check {
                         name: "lint-team-id".to_owned(),

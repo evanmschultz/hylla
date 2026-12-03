@@ -509,8 +509,12 @@ jobs:
                       echo "no usable cached build: every file marked changed"
                   fi
 
+            # The key leaves the developer's own machine tools out of lint's workspace clippy and
+            # rustdoc check (`ci_job::LINT_LEAVES_OUT_LOCAL_TOOLS_ENV`): nothing here runs them.
             - name: Lint
               id: lint
+              env:
+                  XTASK_LINT_LEAVES_OUT_LOCAL_TOOLS: "1"
               run: cargo xtask ci-job lint
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.

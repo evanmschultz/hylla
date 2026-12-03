@@ -1651,8 +1651,9 @@ pub const MAC_GATES: [&str; 3] = [
 ];
 
 /// The developer's own machine tools: no hosted job runs their tests, since they name programs at
-/// his Mac's paths, and lint's workspace clippy and rustdoc check leave them out
-/// (`ci_job::workspace_clippy`). `cargo xtask check-mine` lints them by `-p` when they change.
+/// his Mac's paths, and on GitHub lint's workspace clippy and rustdoc check leave them out
+/// (`ci_job::LINT_LEAVES_OUT_LOCAL_TOOLS_ENV`). `cargo xtask check-mine` lints them by `-p` when
+/// they change.
 pub const MAC_LEFT_OUT: &[&str] = &["hylla-lane", "hylla-build-clean"];
 
 /// The packages of [`MAC_PACKAGES`] the plan's test packages reach, space-separated: all of them
@@ -5540,6 +5541,34 @@ GATE_FLAKES=/owned/flakes
             "the scan found only {seen} reads out of a package"
         );
         assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// Every `READS` row names a read the scan sees: a row whose reader reads no such file routes a
+    /// change to tests that do not look at it, and claims a coupling the code does not have. The
+    /// scan does not follow a path joined to the workspace root, so those reads are listed here.
+    #[test]
+    fn every_reads_row_is_a_read_the_scan_sees() {
+        const FROM_THE_WORKSPACE_ROOT: &[(&str, &str)] = &[
+            (
+                "crates/hylla-test-support/",
+                "app/tests/e2e/fixtures/embedding-declaration.json",
+            ),
+            (
+                "crates/hylla-work/",
+                "app/src/modules/markdown/plain-words-vectors.json",
+            ),
+        ];
+        let pkgs = real();
+        let seen: BTreeSet<(String, String)> = scanned_reads(&pkgs)
+            .into_iter()
+            .map(|r| (pkgs.0[r.reader].dir.clone(), r.target))
+            .collect();
+        let stale: Vec<&(&str, &str)> = READS
+            .iter()
+            .filter(|(dir, target)| !seen.contains(&((*dir).to_owned(), (*target).to_owned())))
+            .filter(|row| !FROM_THE_WORKSPACE_ROOT.contains(row))
+            .collect();
+        assert!(stale.is_empty(), "READS rows no read backs: {stale:#?}");
     }
 
     /// The control on the scan above: without the `READS` table, the reads it declares are named.

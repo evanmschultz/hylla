@@ -957,13 +957,17 @@ Local properties that need care:
     (`reaches_workspace_builds` in `xtask/src/gate_map.rs`). Its guards still run: each reads the
     whole tree. Its hook suites run only when a hook input changed (above). The Tauri crates are outside the workspace: `tauri-suites` runs their clippy and tests, and the nightly's `docs` job their rustdoc check.
     `ci-job lint` and `all` keep both builds.
-  - Lint's whole-workspace clippy and rustdoc check leave out `hylla-lane` and
+  - On GitHub only, lint's whole-workspace clippy and rustdoc check leave out `hylla-lane` and
     `hylla-build-clean` (`--exclude`, from `gate_map::MAC_LEFT_OUT`), the developer's own machine
-    tools: GitHub runs nothing against them. `cargo xtask check-mine` runs their clippy by `-p`
-    when a change reaches them.
+    tools: GitHub runs nothing against them. The hosted lint step sets
+    `XTASK_LINT_LEAVES_OUT_LOCAL_TOOLS: "1"` (`ci_job::LINT_LEAVES_OUT_LOCAL_TOOLS_ENV`), and
+    the nightly's `docs` job passes the same two `--exclude` flags. A `cargo xtask ci-job lint`
+    on this Mac has the key unset and checks both tools; `ci-job changed` refuses the key, as it
+    refuses every key that narrows a merge proof. `cargo xtask check-mine` runs their clippy by
+    `-p` when a change reaches them.
   - **A gate round leaves the docs build out of `lint`.** In `ci-job changed` in the gate's
     checkout, `lint` drops its whole-workspace rustdoc check (`cargo doc --locked --workspace
-    --exclude hylla-lane --exclude hylla-build-clean --all-features --no-deps` under `RUSTDOC_FLAGS`). It prints `lint: <step label> is not selected: not in a
+    --all-features --no-deps` under `RUSTDOC_FLAGS`). It prints `lint: <step label> is not selected: not in a
     gate round; a builder's lint and the nightly run build them`, and the summary names the step NOT SELECTED.
     The check took 12 min 38 s in a cold round. `changed_selection` and `steps_not_selected` in
     `xtask/src/ci_job.rs` decide it.
@@ -1063,7 +1067,7 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
 - **The nightly runs on GitHub's hosted runners.** `.github/workflows/nightly.yml` runs once a
   night (10:37 UTC, night in US Pacific time) and on demand (`workflow_dispatch`), never on a push
   or a pull request. It has six jobs, each on a free standard runner: `docs` (`cargo doc` with
-  warnings denied) and `hook-suites` and `timing` on `ubuntu-24.04`, and `real-app`,
+  warnings denied, the two machine tools left out) and `hook-suites` and `timing` on `ubuntu-24.04`, and `real-app`,
   `mac-crates` and `mac-tauri` on `macos-26`. Each job but `docs` and `mac-crates` calls `cargo xtask ci-job
   <job>`, the entry point a local run uses; `docs` calls `cargo doc` directly until `ci-job docs`
   is in main. `mac-crates` runs the hosted gate's job of that name for every package of
@@ -1073,7 +1077,14 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   job's build cache the same way: a step of its own first builds what the suites build, with the
   same commands and flags, and the save follows that build, so each morning a pull request's
   `mac-tauri` builds from the night's build and not from the last push to main whose suites
-  passed, which a newer merge most often cancels first. It holds no merge: a red night is
+  passed, which a newer merge most often cancels first. Its "Restore the build cache", "Source
+  times" and "Save the build cache" steps are the hosted job's, line for line, `if:` and comments
+  aside, and its `mac-crates` restores and stamps by the hosted job's "Restore the build cache" and
+  "Source times" the same way; a test in `xtask/src/gate_map/push_base.rs` holds each pair equal.
+  When the tests or the suites did not pass, each job first drops what they build at run time
+  and its Build step does not (`mac-crates`: the scripted agents `hylla-test-support` builds into
+  `target/debug`; `mac-tauri`: `app/src-tauri/target/protocol-test`), and the commit is recorded
+  and saved only when that drop and the trim did not fail. It holds no merge: a red night is
   a card. Every job is off while the repository is private, where each runner minute is billed.
   `cargo xtask ci-job nightly` still runs the other three jobs locally, by hand (it has no docs
   job yet), and the timer and the run service's job below still exist.
