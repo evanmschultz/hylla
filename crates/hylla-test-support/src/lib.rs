@@ -43,15 +43,16 @@ pub use warm_up::warm_up;
 /// Build `scripted_enrichment_agent` and return its path.
 ///
 /// Cargo defines `CARGO_BIN_EXE_*` only for a package's OWN integration tests, and it does not
-/// build a dependency package's binaries at all — so a test in another crate has no way to reach
-/// this one's agent. Building it here is the only route.
+/// build another package's binaries at all — so a test in another crate has no way to reach the
+/// agent. Building it here is the only route.
 ///
 /// Where cargo built the tests in this build folder, cargo is asked on the first call in each test
 /// process, and it builds the agent in a build folder of its own, [`stand_ins_target_dir`]: the
-/// test build and this ask build the package with different features, and in one folder each
-/// would link its copy over the other's, and the ask would wait on the test build's lock. Cargo
+/// test build and this ask build the package with different resolved dependency features, and in
+/// one folder each would link its copy over the other's, and the ask would wait on the test
+/// build's lock. Cargo
 /// alone decides whether the agent is fresh: it rebuilds only when an input
-/// changed (the agent's source, the library and the dependencies it links, the toolchain, the
+/// changed (the agent's source, the dependencies it links, the toolchain, the
 /// profile). A file-time check of the source alone would serve a stale agent after any other input
 /// changed, and a restored build cache makes old files look new; a stale agent hides a change from
 /// the test that exists to catch it. The path returned is a copy of cargo's output named by its
@@ -161,7 +162,7 @@ fn build_in(profile_dir: &std::path::Path, name: &str) -> std::path::PathBuf {
     build_once(&SERVED, &program, || {
         let manifest = hylla_config::source_root::active_workspace_root()
             .expect("scripted agent requires an active Hylla workspace")
-            .join("crates/hylla-test-support/Cargo.toml");
+            .join("crates/hylla-stand-ins/Cargo.toml");
         let args = cargo_build_args(&manifest, name, &target_dir, &folder);
         let profile = program
             .parent()
@@ -486,14 +487,14 @@ mod tests {
         }
     }
 
-    /// Each stand-in is a binary of this package, so `cargo build --bin` of it here builds it.
+    /// Each stand-in is a binary of hylla-stand-ins, so `cargo build --bin` of it there builds it.
     #[test]
-    fn every_stand_in_is_a_binary_of_this_package() {
-        let bins = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin");
+    fn every_stand_in_is_a_binary_of_hylla_stand_ins() {
+        let bins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hylla-stand-ins/src/bin");
         for name in super::STAND_INS {
             assert!(
                 bins.join(format!("{name}.rs")).is_file(),
-                "{name} is no binary of hylla-test-support"
+                "{name} is no binary of hylla-stand-ins"
             );
         }
     }

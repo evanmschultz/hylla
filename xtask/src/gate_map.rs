@@ -727,6 +727,14 @@ pub const RULES: &[Rule] = &[
         effects: &[Owner, T(Tier::RealApp)],
         why: "the app host dispatches the persisted board gate",
     },
+    // No package depends on the stand-ins: hylla-test-support builds them by their manifest for
+    // the tests that start them, so a change to one reaches every test that hylla-test-support
+    // reaches.
+    Rule {
+        pat: Pat::Under("crates/hylla-stand-ins/"),
+        effects: &[Owner, PackageAt("crates/hylla-test-support/")],
+        why: "the stand-in programs hylla-test-support builds for other crates' tests",
+    },
     Rule {
         pat: Pat::Under("crates/"),
         effects: &[Owner],
