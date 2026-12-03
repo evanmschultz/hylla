@@ -165,9 +165,8 @@ E2E_PROTOCOL_CAPTURE=1 pnpm test:e2e
 - **Not under `HYLLA_`**: the product reads every `HYLLA_` variable as its own
   configuration, and the gate's tooling sets this one.
 - **Declared on** for the gate's flake re-runs (`cargo xtask gate-flakes` declares it on each
-  Playwright re-run: `E2E_PROTOCOL_CAPTURE` in `xtask/src/gate_flakes.rs`) and for the
-  nightly full set (the `Checks` step of `.github/workflows/e2e-full.yml`; `cargo xtask
-  ci-job lint` holds it there, and off in `ci.yml`'s e2e job).
+  Playwright re-run: `E2E_PROTOCOL_CAPTURE` in `xtask/src/gate_flakes.rs`), in a local run and
+  in the hosted nightly's `browser` shards alike. A first run never declares it.
 - **An armed run says so on its first line**: `[hylla-e2e] PROTOCOL CAPTURE ARMED
   (E2E_PROTOCOL_CAPTURE=1): …`.
 - The config turns on Playwright's `DEBUG=pw:protocol` log for its workers
