@@ -9,6 +9,8 @@
 #[cfg(unix)]
 mod host;
 #[cfg(target_os = "macos")]
+mod ingest_ask;
+#[cfg(target_os = "macos")]
 mod ingest_host;
 #[cfg(unix)]
 mod launch_ask;

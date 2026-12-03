@@ -62,7 +62,7 @@ fn bounds() -> SessionBounds {
     }
 }
 
-fn keep(idle_timeout: Duration) -> SessionPoolPolicy {
+pub(crate) fn keep(idle_timeout: Duration) -> SessionPoolPolicy {
     SessionPoolPolicy {
         idle_timeout,
         max_idle: 4,
@@ -73,14 +73,14 @@ fn keep(idle_timeout: Duration) -> SessionPoolPolicy {
 
 /// A folder of sources, a base for the servers' workspace copies and the stand-in's dump, kept
 /// for as long as the servers rooted in them.
-struct Place {
+pub(crate) struct Place {
     sources: tempfile::TempDir,
     base: tempfile::TempDir,
     stand_in: PathBuf,
 }
 
 impl Place {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             sources: tempfile::TempDir::new().expect("a folder for the sources"),
             base: tempfile::TempDir::new().expect("a folder for the workspace copies"),
@@ -97,7 +97,7 @@ impl Place {
     }
 
     /// Leases one stand-in server for the source folder `name`.
-    async fn lease(
+    pub(crate) async fn lease(
         &self,
         pool: &Arc<LspSessionPool>,
         name: &str,
@@ -106,6 +106,39 @@ impl Place {
         let root = self.sources.path().join(name);
         std::fs::create_dir_all(&root).expect("a source folder");
         let root = utf8(&root.canonicalize().expect("a canonical source folder"));
+        self.lease_tree(pool, root.clone(), &SourceTree::dir(root), policy)
+            .await
+    }
+
+    /// Leases one stand-in server for the git repository `name`, made on its first lease with
+    /// one commit on `main`. A source at a commit is what lets the pool reuse a warm server.
+    pub(crate) async fn lease_git(
+        &self,
+        pool: &Arc<LspSessionPool>,
+        name: &str,
+        policy: SessionPoolPolicy,
+    ) -> SessionLease {
+        let root = self.sources.path().join(name);
+        if !root.exists() {
+            std::fs::create_dir_all(&root).expect("a source folder");
+            hylla_ingest::testing::git_repo::GitRepo::init(&root).commit(
+                "main",
+                None,
+                &[("lib.rs", b"fn a() {}\n")],
+            );
+        }
+        let root = utf8(&root.canonicalize().expect("a canonical source folder"));
+        let tree = SourceTree::open(&root, "main").expect("the repository's main tree");
+        self.lease_tree(pool, root, &tree, policy).await
+    }
+
+    async fn lease_tree(
+        &self,
+        pool: &Arc<LspSessionPool>,
+        root: Utf8PathBuf,
+        tree: &SourceTree,
+        policy: SessionPoolPolicy,
+    ) -> SessionLease {
         let detected = [DetectedServer {
             language: "rust".to_owned(),
             server: ServerCandidate::new(self.stand_in.display().to_string(), vec![self.dump()]),
@@ -115,7 +148,7 @@ impl Place {
                 artifact: ArtifactRef::new("github.com/me/host", "main").expect("an artifact"),
                 source_root: root.clone(),
             },
-            &SourceTree::dir(root),
+            tree,
             &utf8(self.base.path()),
             &detected,
             bounds(),

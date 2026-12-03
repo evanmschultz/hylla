@@ -17,6 +17,7 @@ use hylla_runtime::core_host::{
 use hylla_runtime::one_line::OneLine;
 use hylla_sessions::serve::{Kept, ServeHook, Start, app_entry_with, main_from_with};
 
+use crate::ingest_ask::{IngestAsks, NotWired};
 use crate::ingest_host::{self, IngestHost};
 use crate::launch_ask::{AccountFn, Asks};
 use crate::settings_starts::RecordJob;
@@ -133,7 +134,8 @@ pub fn app_entry(argv: &[OsString]) -> Option<ExitCode> {
 /// The hook also starts the daemon's ingest host ([`crate::ingest_host`]): one pool of language
 /// servers and one runtime for the daemon's life, which first ends the recorded servers of a gone
 /// daemon on the same data root. Dropping what the daemon keeps closes the servers the pool
-/// holds, within the daemon's bound on that drop.
+/// holds, within the daemon's bound on that drop. While the ingest host runs, the hook sets the
+/// daemon's ingest handler ([`IngestAsks`]), which holds no share of the host's pool.
 ///
 /// The installed app and its daemon program run this hook through [`main_from`] and
 /// [`app_entry`].
@@ -184,6 +186,23 @@ pub fn core_hook_with_account(limits: HostLimits, account: AccountFn) -> ServeHo
             );
         }
         let ingest = ingest_host::in_daemon(context.socket(), context.log_sink());
+        if let Some(host) = &ingest {
+            let asks = IngestAsks::new(
+                host,
+                Arc::new(NotWired),
+                hylla_sessions::INGEST_BUILD,
+                context.log_sink(),
+            );
+            if context
+                .ingest_slot()
+                .answer_with(asks.into_handler())
+                .is_err()
+            {
+                (context.log_sink())(
+                    "hylla-core: an ingest handler was already set; this one is not used",
+                );
+            }
+        }
         let kept: Kept = Box::new(CoreKept {
             _host: host,
             _ingest: ingest,

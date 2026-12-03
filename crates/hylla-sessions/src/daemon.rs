@@ -21,10 +21,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::exits::{Board, ExitProbe, Probe, ProbeState};
+use crate::ingest::{self, INGEST_UNREADABLE_CODE, INGEST_UNREADABLE_WORDS, IngestSlot};
 use crate::proto::{
     self, AgentLaunchAnswer, AgentLaunchAsk, AlreadyThere, AttachOnly, Attached, Dismiss, Exited,
-    Handover, Hello, Identity, InputStalled, Listed, Mismatch, NOT_HOSTED_CODE, NoSession, Open,
-    Own, Owner, PROTOCOL, ProtoError, Refused, Rename, ResetModes, Resize, Tag,
+    Handover, Hello, INGEST_BEAT, INGEST_FRAME_BOUND, Identity, IngestAsk, InputStalled, Listed,
+    Mismatch, NOT_HOSTED_CODE, NoSession, Open, Own, Owner, PROTOCOL, ProtoError, Refused, Rename,
+    ResetModes, Resize, Tag,
 };
 use crate::pty::{self, InputError, Wake, Woke};
 use crate::ring::Ring;
@@ -385,6 +387,9 @@ pub(crate) struct Core {
     /// The handler a launch ask goes to, once this daemon's host sets it. Each daemon makes its
     /// own, so no two daemons share one.
     pub(crate) launches: LaunchSlot,
+    /// The handler an ingest ask goes to, once this daemon's host sets it. Each daemon makes its
+    /// own, so no two daemons share one.
+    pub(crate) ingests: IngestSlot,
 }
 
 /// What a client asking for something a handover would miss is told.
@@ -415,6 +420,7 @@ impl Core {
             kept: Mutex::default(),
             watchers: Mutex::default(),
             launches: LaunchSlot::default(),
+            ingests: IngestSlot::default(),
         }
     }
 
@@ -715,6 +721,11 @@ impl Daemon {
     /// This daemon's own slot for the launch handler, shared with its core.
     pub(crate) fn launch_slot(&self) -> LaunchSlot {
         self.core.launches.clone()
+    }
+
+    /// This daemon's own slot for the ingest handler, shared with its core.
+    pub(crate) fn ingest_slot(&self) -> IngestSlot {
+        self.core.ingests.clone()
     }
 
     /// Stops the accept loop from another thread, so a test's
@@ -1295,6 +1306,10 @@ enum Request {
     UnreadableAsk {
         edit: bool,
     },
+    Ingest(IngestAsk),
+    /// An ingest ask whose body did not read, or is larger than its bound. The parser's words
+    /// reach no answer: they could quote the ask.
+    UnreadableIngest,
 }
 
 impl Sink {
@@ -1657,6 +1672,13 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
                 Request::AgentLaunch,
             )))
         }
+        Some((Tag::IngestAsk, body)) if body.len() > INGEST_FRAME_BOUND => {
+            Ok(Some(Request::UnreadableIngest))
+        }
+        Some((Tag::IngestAsk, body)) => Ok(Some(
+            proto::parse::<IngestAsk>(Tag::IngestAsk, &body)
+                .map_or(Request::UnreadableIngest, Request::Ingest),
+        )),
         Some((got, _)) => Err(ProtoError::Unexpected {
             expected: Tag::Open,
             got,
@@ -1714,6 +1736,16 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
                 return Ok(());
             };
             return proto::write_json(&mut stream, Tag::AgentLaunched, &answer);
+        }
+        Request::UnreadableIngest => {
+            return proto::write_json(
+                &mut stream,
+                Tag::IngestAnswer,
+                &ingest::refusal(INGEST_UNREADABLE_CODE, INGEST_UNREADABLE_WORDS),
+            );
+        }
+        Request::Ingest(ask) => {
+            return ingest::answer_ingest(id, stream, &core.ingests, ask, INGEST_BEAT);
         }
         Request::ListClosed => {
             let closed: Vec<String> = lock(&core.closed).iter().cloned().collect();
