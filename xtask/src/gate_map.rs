@@ -1074,12 +1074,6 @@ pub const READS: &[(&str, &str)] = &[
         "crates/hylla-test-support/",
         "app/tests/e2e/fixtures/embedding-declaration.json",
     ),
-    // The self-ingest test checks that the declaration excludes generated licence data.
-    ("crates/hylla-ingest/", "app/src/settings/licences.json"),
-    (
-        "crates/hylla-ingest/",
-        "app/src/settings/licence-texts.json",
-    ),
     // The app and the desktop say an item's Markdown as the same plain words.
     (
         "crates/hylla-work/",

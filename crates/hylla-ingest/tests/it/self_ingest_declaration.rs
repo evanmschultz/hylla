@@ -2,18 +2,26 @@
 //! says: the committed `.ignore` leaves out evidence captures and generated
 //! data, and both apps' Rust is read.
 //!
-//! Real data: the repository's tracked path set and its ignore files, committed
-//! into a scratch repository so the walk reads a branch exactly as a self-ingest
-//! does. The real repository is only read.
+//! The declaration is the repository's own `.ignore`, compiled in. The tree is
+//! a scratch repository shaped like the real one: one small file at each path
+//! the lists below name, so the test reads nothing else of the repository.
+//! `cargo xtask self-ingest-shape` holds the real tree to this shape. It parses
+//! the six lists out of this file, so each stays a plain list of string
+//! literals with no comment inside it and no entry twice.
 
 use std::collections::BTreeSet;
 use std::process::Command;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use hylla_ingest::{CallIgnore, SourceTree, Walk, skiplist::SkipList, walk_source_declared};
+use hylla_ingest::{
+    CallIgnore, NotReadReason, SourceTree, Walk, skiplist::SkipList, walk_source_declared,
+};
 use tempfile::TempDir;
 
-/// Tracked generated paths and a committed evidence control keep exclusion assertions non-vacuous.
+/// The repository's declaration of what an ingest leaves out.
+const DECLARATION: &str = include_str!("../../../../.ignore");
+
+/// Paths the declaration leaves out; a trailing `/` names a folder.
 const EXCLUDED: &[&str] = &[
     "docs/evidence/",
     "app/src/settings/licences.json",
@@ -23,15 +31,50 @@ const EXCLUDED: &[&str] = &[
     "mobile/src-tauri/plugins/hylla-markup/permissions/schemas/",
 ];
 
-/// The app crates whose Rust a self-ingest must read.
-const INCLUDED_RUST: &[&str] = &["app/src-tauri/", "mobile/src-tauri/"];
+/// Excluded paths the real tree need not hold: evidence captures stay local.
+const LOCAL_ONLY: &[&str] = &["docs/evidence/"];
 
-fn repo_root() -> Utf8PathBuf {
-    Utf8Path::new(hylla_config::source_root::test_package_dir_str())
-        .join("../..")
-        .canonicalize_utf8()
-        .expect("repository root")
-}
+/// The app crates, whose Rust a self-ingest must read.
+const APP_CRATES: &[&str] = &["app/src-tauri/", "mobile/src-tauri/"];
+
+/// Rust files of the app crates, beside and above the excluded folders.
+const INCLUDED_RUST: &[&str] = &[
+    "app/src-tauri/build.rs",
+    "app/src-tauri/src/lib.rs",
+    "mobile/src-tauri/build.rs",
+    "mobile/src-tauri/src/lib.rs",
+    "mobile/src-tauri/plugins/hylla-markup/build.rs",
+    "mobile/src-tauri/plugins/hylla-markup/src/lib.rs",
+];
+
+/// Folder names the shipped skip list leaves out at any depth: no Rust of an
+/// app crate may sit under one.
+const SKIPPED_DIRS: &[&str] = &[
+    "node_modules",
+    "vendor",
+    "target",
+    "dist",
+    "build",
+    ".git",
+    ".cache",
+    "__pycache__",
+    "graphify-out",
+    ".hylla",
+];
+
+/// SSH private key names: a file named one of these and then a dot is never
+/// read, whatever follows but `.pub`, so no Rust of an app crate may be named so.
+const KEY_NAMES: &[&str] = &[
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+    "id_ecdsa_sk",
+    "id_ed25519_sk",
+];
+
+/// The file made inside each excluded folder.
+const IN_A_FOLDER: &str = "shape.json";
 
 fn git(dir: &Utf8Path, args: &[&str]) -> Vec<u8> {
     let out = Command::new("git")
@@ -47,7 +90,7 @@ fn git(dir: &Utf8Path, args: &[&str]) -> Vec<u8> {
     out.stdout
 }
 
-/// Every path the real repository tracks, as git lists it.
+/// Every path a repository tracks, as git lists it.
 fn tracked(root: &Utf8Path) -> Vec<Utf8PathBuf> {
     git(root, &["ls-files", "-z"])
         .split(|b| *b == 0)
@@ -56,31 +99,32 @@ fn tracked(root: &Utf8Path) -> Vec<Utf8PathBuf> {
         .collect()
 }
 
-/// Commits `paths`, copied from `root`, on branch `main` of a new scratch
-/// repository, links kept as links.
-fn commit_copy(root: &Utf8Path, paths: &[Utf8PathBuf]) -> (TempDir, Utf8PathBuf) {
+/// The file the scratch tree holds for one listed path.
+fn made(path: &str) -> String {
+    if path.ends_with('/') {
+        format!("{path}{IN_A_FOLDER}")
+    } else {
+        path.to_owned()
+    }
+}
+
+/// Commits the declaration and one small file per listed path on branch `main`
+/// of a new scratch repository.
+fn commit_shape() -> (TempDir, Utf8PathBuf) {
     let dir = TempDir::new().expect("tempdir");
     let copy = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf-8 tempdir");
-    for path in paths {
-        let from = root.join(path);
-        let Ok(meta) = std::fs::symlink_metadata(&from) else {
-            // Tracked but deleted in this checkout: not part of what is read.
-            continue;
-        };
+    let write = |path: &str, body: &str| {
         let to = copy.join(path);
         std::fs::create_dir_all(to.parent().expect("parent")).expect("mkdir");
-        if meta.file_type().is_symlink() {
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(std::fs::read_link(&from).expect("link"), &to)
-                .expect("symlink");
-        } else {
-            std::fs::copy(&from, &to).expect("copy");
-        }
+        std::fs::write(&to, body).expect("write");
+    };
+    write(".ignore", DECLARATION);
+    for path in EXCLUDED {
+        write(&made(path), "{}\n");
     }
-    // Local evidence is untracked in the repository, but the committed-tree walk must exclude it too.
-    let evidence = copy.join("docs/evidence/self-ingest-control.md");
-    std::fs::create_dir_all(evidence.parent().expect("parent")).expect("evidence directory");
-    std::fs::write(&evidence, "# Evidence exclusion control\n").expect("evidence control");
+    for path in INCLUDED_RUST {
+        write(path, "pub fn shape() {}\n");
+    }
     git(&copy, &["init", "-q", "-b", "main"]);
     git(&copy, &["add", "-f", "-A"]);
     git(
@@ -124,25 +168,25 @@ fn every_named(walk: &Walk) -> BTreeSet<Utf8PathBuf> {
 
 #[test]
 fn a_branch_self_ingest_takes_in_what_the_repository_declares() {
-    let root = repo_root();
-    let paths = tracked(&root);
-    for prefix in EXCLUDED
-        .iter()
-        .filter(|prefix| **prefix != "docs/evidence/")
-        .chain(INCLUDED_RUST)
-    {
+    for path in LOCAL_ONLY {
         assert!(
-            paths.iter().any(|p| under(p, prefix)),
-            "precondition: the repository tracks `{prefix}`"
+            EXCLUDED.contains(path),
+            "`{path}` is local only, so excluded"
+        );
+    }
+    for path in INCLUDED_RUST {
+        assert!(
+            path.ends_with(".rs") && APP_CRATES.iter().any(|c| path.starts_with(c)),
+            "`{path}` is Rust of an app crate"
         );
     }
 
-    let (_dir, copy) = commit_copy(&root, &paths);
+    let (_dir, copy) = commit_shape();
     let committed = tracked(&copy);
-    for prefix in EXCLUDED {
+    for path in EXCLUDED.iter().chain(INCLUDED_RUST) {
         assert!(
-            committed.iter().any(|path| under(path, prefix)),
-            "committed control missing for `{prefix}`"
+            committed.iter().any(|p| under(p, path)),
+            "the scratch branch holds `{path}`"
         );
     }
     let source = SourceTree::open(&copy, "main").expect("open the branch");
@@ -155,30 +199,76 @@ fn a_branch_self_ingest_takes_in_what_the_repository_declares() {
         let leaked: Vec<&Utf8PathBuf> = named.iter().filter(|p| under(p, prefix)).collect();
         assert!(
             leaked.is_empty(),
-            "`{prefix}` is declared out of the ingest, yet the walk names {} of its files, e.g. {:?}",
-            leaked.len(),
-            leaked.iter().take(3).collect::<Vec<_>>()
+            "`{prefix}` is declared out of the ingest, yet the walk names {leaked:?}"
         );
     }
 
-    let read: BTreeSet<&Utf8PathBuf> = walk.files.iter().map(|f| &f.path).collect();
-    for prefix in INCLUDED_RUST {
-        let rust: Vec<&Utf8PathBuf> = paths
-            .iter()
-            .filter(|p| under(p, prefix) && p.extension() == Some("rs"))
-            .collect();
+    let read: BTreeSet<&Utf8Path> = walk.files.iter().map(|f| f.path.as_path()).collect();
+    let missing: Vec<&&str> = INCLUDED_RUST
+        .iter()
+        .filter(|p| !read.contains(Utf8Path::new(p)))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "every Rust file of the app crates is read; missing {missing:?}"
+    );
+}
+
+/// Beside the declaration, the ingest leaves a Rust file out by its path alone
+/// in three ways: a skip-list folder above it, a dot-named part, an SSH key
+/// name. `SKIPPED_DIRS` and `KEY_NAMES` name them, so
+/// `cargo xtask self-ingest-shape` refuses such a path in the real tree; no
+/// shipped extension or file name leaves out Rust.
+#[test]
+fn the_lists_name_every_path_rule_that_leaves_rust_out() {
+    let skip = SkipList::shipped();
+    let shipped: BTreeSet<&str> = skip.dirs.literals.iter().map(String::as_str).collect();
+    let listed: BTreeSet<&str> = SKIPPED_DIRS.iter().copied().collect();
+    let unlisted: Vec<&&str> = shipped.difference(&listed).collect();
+    let unshipped: Vec<&&str> = listed.difference(&shipped).collect();
+    assert!(
+        unlisted.is_empty() && unshipped.is_empty(),
+        "SKIPPED_DIRS equals the shipped skip list's folders: add {unlisted:?}, drop {unshipped:?}"
+    );
+    for ext in &skip.extensions.literals {
         assert!(
-            rust.len() >= 10,
-            "precondition: `{prefix}` holds Rust ({})",
-            rust.len()
+            !ext.eq_ignore_ascii_case("rs"),
+            "the shipped skip list leaves out every `.{ext}` file"
         );
-        let missing: Vec<&&Utf8PathBuf> = rust.iter().filter(|p| !read.contains(**p)).collect();
+    }
+    for name in &skip.filenames.literals {
         assert!(
-            missing.is_empty(),
-            "every tracked Rust file under `{prefix}` is read; missing {} of {}, e.g. {:?}",
-            missing.len(),
-            rust.len(),
-            missing.iter().take(3).collect::<Vec<_>>()
+            !name.to_ascii_lowercase().ends_with(".rs"),
+            "the shipped skip list leaves out every file named `{name}`"
         );
+    }
+
+    let hidden = Some(NotReadReason::Hidden);
+    let key = Some(NotReadReason::KeyOrCertificate);
+    for krate in APP_CRATES {
+        let mut cases: Vec<(String, Option<NotReadReason>)> = vec![
+            ("src/x.rs".into(), None),
+            ("src/.hidden/x.rs".into(), hidden),
+            ("src/.x.rs".into(), hidden),
+        ];
+        for dir in SKIPPED_DIRS {
+            cases.push((format!("src/{dir}/mod.rs"), Some(NotReadReason::SkipList)));
+            let named_like = if dir.starts_with('.') { hidden } else { None };
+            cases.push((format!("src/{dir}.rs"), named_like));
+        }
+        for name in KEY_NAMES {
+            cases.push((format!("src/{name}.rs"), key));
+            cases.push((format!("src/{}.rs", name.to_ascii_uppercase()), key));
+            cases.push((format!("src/{name}.old.rs"), key));
+            cases.push((format!("src/{name}_notes.rs"), None));
+        }
+        for (path, want) in cases {
+            let path = format!("{krate}{path}");
+            assert_eq!(
+                NotReadReason::of(Utf8Path::new(&path), &skip),
+                want,
+                "{path}"
+            );
+        }
     }
 }
