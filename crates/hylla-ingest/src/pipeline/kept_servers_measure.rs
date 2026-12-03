@@ -83,6 +83,18 @@ const IGNORE: &[&str] = &[
 
 type Pipeline = IngestPipeline<SqliteStorage, PdfiumDocLoader, FsBlobStore>;
 
+/// What every ingest of the measure runs with besides its servers: the shipped
+/// unit declaration, as a host reading a freshly seeded settings.db hands it
+/// over, so the declared nodes of a served language are classified as the
+/// `hylla` program classifies them; the ignore list; and the structural-only
+/// label.
+fn declared(pipeline: Pipeline) -> Pipeline {
+    pipeline
+        .with_embedding_units(crate::testing::shipped_embedding_units())
+        .with_call_ignore(CallIgnore::new(IGNORE).expect("the ignore list compiles"))
+        .with_structural_only()
+}
+
 /// Runs git in `dir` with hooks pointed at an empty directory, so no hook of
 /// the user's global configuration runs inside the scratch clone.
 fn git(dir: &Utf8Path, no_hooks: &Utf8Path, args: &[&str]) -> Result<(), String> {
@@ -401,17 +413,23 @@ struct Seen {
     descendants: BTreeSet<(u32, String)>,
 }
 
-/// Prints the servers `measured` held, their resident memory and their
-/// descendants, and records each for the look after close.
+/// Prints, after every ingest, the servers `measured` held, the resident
+/// memory of each and their sum, and their descendants, and records each for
+/// the look after close. The sum leaves out a server whose memory `ps` could
+/// not read and every descendant.
 fn look_at_servers(n: u32, measured: &Measured, seen: &mut Seen) {
     let table = process_table();
+    let mut total_rss_kib: u64 = 0;
     for &pid in &measured.pids {
         let program = table
             .get(&pid)
             .map(|(_, program)| program.clone())
             .unwrap_or_default();
         let rss = match rss_kib(pid) {
-            Some(kib) => format!("rss_kib={kib}"),
+            Some(kib) => {
+                total_rss_kib += kib;
+                format!("rss_kib={kib}")
+            }
             None => "rss_kib=unknown".to_owned(),
         };
         println!("MEASURE server ingest={n} pid={pid} program={program} {rss}");
@@ -419,6 +437,7 @@ fn look_at_servers(n: u32, measured: &Measured, seen: &mut Seen) {
             seen.servers.push((pid, program));
         }
     }
+    println!("MEASURE total_rss_kib ingest={n} {total_rss_kib}");
     let below = descendants(&table, &measured.pids);
     println!(
         "MEASURE descendants ingest={n} running={} {:?}",
@@ -523,13 +542,10 @@ fn make_change(
             commit(repo, no_hooks, &[ADDED_FILE], "measure: add a file")
         }
         "restart-file-renamed" => {
+            // `git mv` stages the removal of the old path, and a pathspec of
+            // that gone path matches nothing in `git add`.
             git(repo, no_hooks, &["mv", ADDED_FILE, RENAMED_FILE])?;
-            commit(
-                repo,
-                no_hooks,
-                &[ADDED_FILE, RENAMED_FILE],
-                "measure: rename a file",
-            )
+            commit(repo, no_hooks, &[RENAMED_FILE], "measure: rename a file")
         }
         "restart-cargo-toml" => {
             append_lines(&repo.join(MANIFEST_FILE), &["# measure".to_owned()])?;
@@ -616,6 +632,86 @@ async fn measure(
         before = measured.pids;
     }
     Ok(failed)
+}
+
+/// Every case's change commits on a real repository that holds the files the
+/// cases touch, so a measure run never stops on a git call between ingests.
+#[test]
+fn every_case_commits_its_change_on_a_real_repository() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let base = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 temp dir");
+    let no_hooks = base.join("no-hooks");
+    let repo = base.join("repo");
+    std::fs::create_dir_all(&no_hooks).expect("no-hooks dir");
+    std::fs::create_dir_all(repo.join("crates/hylla-model/src")).expect("source dir");
+    git(&repo, &no_hooks, &["init", "--quiet"]).expect("git init");
+    for (key, value) in [
+        ("user.name", "hylla-measure"),
+        ("user.email", "measure@hylla.invalid"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&repo, &no_hooks, &["config", key, value]).expect("local git config");
+    }
+    for (path, text) in [
+        ("README.md", "# repo\n"),
+        (MANIFEST_FILE, "[workspace]\n"),
+        (DEFAULT_EDIT_FILE, "pub mod edge;\n"),
+        (BODY_FILE, "pub fn edge() -> u32 {\n    1\n}\n"),
+    ] {
+        write(&repo.join(path), text).expect("seed file");
+    }
+    commit(&repo, &no_hooks, &["."], "seed").expect("seed commit");
+
+    for case in CASES {
+        make_change(case.label, &repo, &no_hooks, DEFAULT_EDIT_FILE)
+            .unwrap_or_else(|e| panic!("case {}: {e}", case.label));
+    }
+
+    let out = Command::new("git")
+        .args(["ls-files", "--", ADDED_FILE, RENAMED_FILE])
+        .current_dir(&repo)
+        .output()
+        .expect("git ls-files");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), RENAMED_FILE);
+    let out = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(&repo)
+        .output()
+        .expect("git status");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "",
+        "every change is committed"
+    );
+    let out = Command::new("git")
+        .args(["rev-list", "--count", "HEAD"])
+        .current_dir(&repo)
+        .output()
+        .expect("git rev-list");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        (CASES.len() + 1).to_string(),
+        "one commit per case after the seed"
+    );
+}
+
+/// The measure classifies with the shipped unit declaration: with none, the
+/// first declared node of a served language fails the ingest as undeclared.
+#[tokio::test]
+async fn the_measure_classifies_with_the_shipped_unit_declaration() {
+    let storage = SqliteStorage::open_in_memory()
+        .await
+        .expect("in-memory store");
+    let blob_dir = tempfile::tempdir().expect("blob dir");
+    let blobs = FsBlobStore::new(
+        Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf()).expect("utf8 blob dir"),
+    );
+    let pipeline = declared(Pipeline::new(storage, None, blobs));
+    assert!(!pipeline.embedding_units.is_empty());
+    assert_eq!(
+        pipeline.embedding_units,
+        crate::testing::shipped_embedding_units()
+    );
 }
 
 /// Run: HYLLA_MEASURE_SOURCE_REPO=<repo> [HYLLA_MEASURE_SOURCE_REF=<ref>]
@@ -738,15 +834,11 @@ async fn measure_ingest_again_with_the_language_servers_kept() {
     .with_session_pool_policy(policy);
 
     let pool = LspSessionPool::new();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(
-        storage,
-        None,
-        FsBlobStore::new(blobs_root.clone()),
-    )
-    .with_language_servers(servers)
-    .with_session_pool(pool.clone())
-    .with_call_ignore(CallIgnore::new(IGNORE).expect("the ignore list compiles"))
-    .with_structural_only();
+    let pipeline = declared(
+        Pipeline::new(storage, None, FsBlobStore::new(blobs_root.clone()))
+            .with_language_servers(servers)
+            .with_session_pool(pool.clone()),
+    );
     let artifact = ArtifactRef::new("measure/kept-servers", BRANCH).expect("artifact");
 
     let mut seen = Seen::default();
