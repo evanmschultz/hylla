@@ -744,6 +744,7 @@ async fn measure_ingest_again_with_the_language_servers_kept() {
         FsBlobStore::new(blobs_root.clone()),
     )
     .with_language_servers(servers)
+    .with_embedding_units(crate::testing::shipped_embedding_units())
     .with_session_pool(pool.clone())
     .with_call_ignore(CallIgnore::new(IGNORE).expect("the ignore list compiles"))
     .with_structural_only();
