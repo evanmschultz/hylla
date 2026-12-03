@@ -369,6 +369,12 @@ filter = '''package(=hylla-cli) & binary(=it) & (
 )'''
 threads-required = 2
 
+# `hylla_test_support::build_recording_lsp_server` runs `cargo build` for its server binary on the
+# same terms.
+[[profile.default.overrides]]
+filter = 'package(=hylla-fe-api) & binary(=it) & test(/^lsp_handshake_declaration::/)'
+threads-required = 2
+
 # CI mirrors default; kept explicit so a future CI-only tweak has a home. A hosted runner is no
 # shared machine, so it keeps every core rather than `default`'s cap.
 [profile.ci]
