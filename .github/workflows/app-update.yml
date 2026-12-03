@@ -67,15 +67,19 @@
 # why). A download with `gh` carries no quarantine mark, so
 # Gatekeeper does not judge the app; scripts/update-from-github.sh refuses an app that has one.
 #
-# PUBLISHING. One prerelease, tag `rolling`. A run publishes only while its commit is still the
-# head of main, asked of GitHub just before; otherwise the run of the newer commit publishes. It
+# PUBLISHING. One prerelease, tag `rolling`; the tag names the published commit. A run publishes
+# only when its commit is newer than that one: GitHub's compare of the two, asked just before, says
+# `ahead`. A run whose commit is the published one, older or on another line publishes nothing and
+# says so; with no tag yet it publishes. When the tag or the compare cannot be read, the run fails
+# and publishes nothing. So the newest build that finishes publishes, though main has moved on. It
 # replaces the archive and the sum file in place (`gh release upload --clobber`), makes the
 # release only when there is none, and moves the tag to its commit. Only the signing job writes to
 # the repository (`contents: write`, for the release), with the job's own token.
 #
 # ONE RUN AT A TIME. The concurrency group, one per branch, queues a newer run behind the one in
-# progress and never cancels it: a build that started finishes, and only the head check above keeps
-# it from publishing. A run by hand on another branch is in a group of its own, so it never takes
+# progress and never cancels it: a build that started finishes. GitHub keeps one waiting run and
+# cancels an older waiting one, so runs publish in the order of their commits, and so of their run
+# numbers: a build never replaces a newer one, and the compare above refuses one that would. A run by hand on another branch is in a group of its own, so it never takes
 # the place of a waiting run of main.
 #
 # THE BUILD CACHE works as hosted-gate.yml's header says ("THE BUILD CACHE", "Source times"), under
@@ -570,10 +574,32 @@ jobs:
                   VERSION: ${{ needs.build.outputs.version }}
               run: |
                   set -euo pipefail
-                  head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
-                  if [ "$head" != "$GITHUB_SHA" ]; then
-                      echo "::notice::main is at $head now, so this build of $GITHUB_SHA publishes nothing; the run of the newer commit publishes."
-                      exit 0
+                  # The tag `rolling` names the published commit: each publish moves it. No tag: no
+                  # build is published yet. Any other failure to read it publishes nothing.
+                  if ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/rolling" --jq '.object.type + " " + .object.sha' 2> "$RUNNER_TEMP/ref.err")"; then
+                      published="${ref#commit }"
+                      if ! [[ $ref == "commit "* && $published =~ ^[0-9a-f]{40}$ ]]; then
+                          echo "::error::the tag rolling does not name a commit (it reads '$ref'); this run publishes nothing."
+                          exit 1
+                      fi
+                      status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$published...$GITHUB_SHA" --jq .status)"
+                      case "$status" in
+                          ahead) echo "this build of $GITHUB_SHA is newer than the published $published: it publishes." ;;
+                          identical | behind | diverged)
+                              echo "::notice::this build of $GITHUB_SHA is $status against the published $published, so it publishes nothing."
+                              exit 0
+                              ;;
+                          *)
+                              echo "::error::GitHub's compare of $published and $GITHUB_SHA gave '$status'; this run publishes nothing."
+                              exit 1
+                              ;;
+                      esac
+                  elif grep -q '(HTTP 404)' "$RUNNER_TEMP/ref.err"; then
+                      echo "no tag rolling yet: this build of $GITHUB_SHA publishes the first release."
+                  else
+                      cat "$RUNNER_TEMP/ref.err"
+                      echo "::error::the tag rolling could not be read; this run publishes nothing."
+                      exit 1
                   fi
                   title="Hylla $VERSION (rolling)"
                   notes="Hylla $VERSION for Apple silicon Macs, built from $GITHUB_SHA. Install it with scripts/update-from-github.sh."
