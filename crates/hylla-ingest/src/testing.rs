@@ -533,6 +533,21 @@ pub fn request_log(path: &camino::Utf8Path) -> [String; 2] {
     ["--log".to_owned(), path.as_str().to_owned()]
 }
 
+/// The arguments that make the scripted server hold back its replies to
+/// `method` requests asked on a line holding `at` (any line when empty), and
+/// write them a group at a time once each group of `groups` sizes is full, so
+/// a test knows each group's requests were outstanding at once. Each group
+/// is written last-read first, so replies arrive out of send order. A reply
+/// past the last group is written at once. [`request_log`] logs each group
+/// written as `{"released": [ID, ...]}`.
+#[must_use]
+pub fn hold(method: &str, at: &str, groups: &[usize]) -> [String; 2] {
+    [
+        "--hold".to_owned(),
+        serde_json::json!({"method": method, "at": at, "groups": groups}).to_string(),
+    ]
+}
+
 /// `pairs` as a JSON object of each key's names, each list in the order given.
 fn name_table(pairs: &[(&str, &str)]) -> String {
     let mut table: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -566,8 +581,8 @@ pub(crate) fn load_on(method: &str) -> [String; 2] {
 /// The arguments that make the scripted server answer each `method` request
 /// asked on a line holding `at` (any line when `at` is empty) with the error
 /// `message`, code -32603.
-#[cfg(test)]
-pub(crate) fn refuse(method: &str, at: &str, message: &str) -> [String; 6] {
+#[must_use]
+pub fn refuse(method: &str, at: &str, message: &str) -> [String; 6] {
     [
         "--refuse-on".to_owned(),
         method.to_owned(),

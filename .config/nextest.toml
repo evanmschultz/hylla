@@ -298,13 +298,11 @@ filter = '''package(=hylla-ingest) & kind(lib) & (
 threads-required = 2
 test-group = 'real-server'
 
-# Integration tests that ingest a fixture with a real rust-analyzer session.
+# Integration tests that ingest a fixture with a real rust-analyzer session. Every other
+# `ask_in_batches` test runs on the scripted server.
 [[profile.default.overrides]]
 filter = '''package(=hylla-ingest) & binary(=it) & (
-    test(=declared_bodies_ask_in_batches::declared_bodies_keep_several_requests_in_flight_per_session)
-    | test(/^implements_ask_in_batches::/)
-    | test(/^imports_ask_in_batches::/)
-    | test(/^re_exports_ask_in_batches::/)
+    test(=ask_in_batches::a_real_rust_analyzer_answers_every_batched_pass_several_at_a_time)
     | test(=reingest_parity::reingest_with_the_filter_matches_one_without)
 )'''
 threads-required = 2

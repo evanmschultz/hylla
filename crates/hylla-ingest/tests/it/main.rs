@@ -4,19 +4,16 @@
 
 mod common;
 
+mod ask_in_batches;
 mod builder_code;
 mod builder_doc;
-mod declared_bodies_ask_in_batches;
 mod embedding_pipeline;
 mod embedding_rule_provenance;
 mod evict_inventory_doc_route;
-mod implements_ask_in_batches;
-mod imports_ask_in_batches;
 mod lockfile_reingest;
 mod ni_path_ids_root_relative;
 mod pipeline;
 mod prompt_taxonomy_covers_minted_kinds;
-mod re_exports_ask_in_batches;
 mod refutation_bubble_sqlite;
 mod reingest_parity;
 mod self_ingest_declaration;

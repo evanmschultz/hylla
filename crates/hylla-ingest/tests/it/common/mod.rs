@@ -1,10 +1,10 @@
 //! What the batched-pass tests share: a traced ingest of a small Rust crate
-//! by a real rust-analyzer session, the edges a pass wrote, and the most
+//! by one declared Rust server session, the edges a pass wrote, and the most
 //! requests one session had outstanding during a phase.
 //!
 //! A batched pass must write the same edges as the same pass asking one
-//! question at a time, so each test ingests its fixture twice: with the
-//! window of [`WINDOW`] requests and with a window of one.
+//! question at a time, so a test ingests its fixture twice: with the window of
+//! [`WINDOW`] requests and with a window of one.
 //!
 //! A pass that waits for each answer before the next ask never has more than
 //! one request outstanding on a session. Grouping by session matters: two
@@ -18,6 +18,7 @@ use camino::Utf8PathBuf;
 use futures::TryStreamExt;
 use hylla_blob_fs::FsBlobStore;
 use hylla_doc::PdfiumDocLoader;
+use hylla_ingest::LanguageServers;
 use hylla_ingest::lsp::trace::TraceDeclaration;
 use hylla_ingest::pipeline::IngestPipeline;
 use hylla_ingest::testing;
@@ -44,13 +45,29 @@ fn utf8(dir: &TempDir) -> Utf8PathBuf {
 }
 
 /// Ingests one Rust crate made of `files` (root-relative path and text; its
-/// `Cargo.toml` is written here) with one rust-analyzer session that keeps up
+/// `Cargo.toml` is written here) with one session of `servers` that keeps up
 /// to `in_flight` requests outstanding, tracing every request.
+///
+/// # Panics
+/// When the ingest fails; [`try_ingest_traced`] returns that failure.
 pub async fn ingest_traced(
     name: &str,
     files: &[(&str, String)],
+    servers: &LanguageServers,
     in_flight: NonZeroUsize,
 ) -> Traced {
+    try_ingest_traced(name, files, servers, in_flight)
+        .await
+        .unwrap_or_else(|error| panic!("ingest {name}: {error}"))
+}
+
+/// [`ingest_traced`], or the ingest's failure as its message.
+pub async fn try_ingest_traced(
+    name: &str,
+    files: &[(&str, String)],
+    servers: &LanguageServers,
+    in_flight: NonZeroUsize,
+) -> Result<Traced, String> {
     let repo = TempDir::new().expect("repo tempdir");
     let root = utf8(&repo);
     let write = |path: &str, text: &str| {
@@ -78,7 +95,8 @@ pub async fn ingest_traced(
         .configure_embedding_dim(testing::dimension())
         .expect("configure embedding dimension before schema");
     storage.ensure_schema().await.expect("ensure_schema");
-    let servers = testing::rust_analyzer()
+    let servers = servers
+        .clone()
         .in_workspace_root(utf8(&workspace))
         .with_session_bounds(hylla_ingest::SessionBounds {
             initialize_timeout: Duration::from_secs(60),
@@ -122,13 +140,13 @@ pub async fn ingest_traced(
             }),
         )
         .await
-        .expect("ingest");
+        .map_err(|error| error.to_string())?;
     let trace = std::fs::read_to_string(&trace_path).expect("read trace");
-    Traced {
+    Ok(Traced {
         storage,
         artifact,
         trace,
-    }
+    })
 }
 
 /// One stored edge with its endpoints read as node names; a file's node is
@@ -209,16 +227,17 @@ impl Traced {
     }
 
     /// Fails unless the pass of `provenance` wrote here exactly the edges an
-    /// ingest of the same fixture writes asking one question at a time, and
-    /// that ingest kept to one request per session in `phase`.
+    /// ingest of the same fixture by `servers` writes asking one question at
+    /// a time, and that ingest kept to one request per session in `phase`.
     pub async fn assert_same_edges_as_one_at_a_time(
         &self,
         name: &str,
         files: &[(&str, String)],
+        servers: &LanguageServers,
         provenance: &str,
         phase: &str,
     ) {
-        let serial = ingest_traced(name, files, NonZeroUsize::MIN).await;
+        let serial = ingest_traced(name, files, servers, NonZeroUsize::MIN).await;
         serial.assert_within(phase, NonZeroUsize::MIN);
         let batched = self.pass_edges(provenance).await;
         assert!(!batched.is_empty(), "the {phase} phase wrote no edge");
