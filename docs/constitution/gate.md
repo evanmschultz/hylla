@@ -837,7 +837,8 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # evidence folder (`$GATE_ROOT/hylla-evidence-exit-failure/<build folder name>` unless the
 # caller names one), builds the front end, runs `REAL_APP_FILTER` once under nextest's `gate-flakes` profile on
 # the WebDriver build in the Tauri dir, re-runs only a timeout alone, twice, and records it in
-# "$GATE_FLAKES", then runs the policy host proof against that build.
+# "$GATE_FLAKES", then runs the Tauri lib's unit tests under the same features from that build,
+# then the policy host proof against that build.
 if runs real-app; then
   step real-app env CARGO_TARGET_DIR="$GATE_TARGET" CASCADE_SCRATCH_ROOT="$GATE_ROOT" \
     GATE_FLAKES="$GATE_FLAKES" "$GATE_XTASK" ci-job real-app
@@ -1079,7 +1080,7 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   whole vitest suites, the vite builds, the workspace rustdoc check, the hook suites, e2e, the
   macOS job, code under a cfg that only Linux compiles, and the whole-workspace feature set.
 - **`nightly` runs what no round runs, on the checkout as it stands, whatever changed:**
-  `real-app` (the whole `REAL_APP_FILTER`), `timing`, `hook-suites` (every hook suite),
+  `real-app` (the whole `REAL_APP_FILTER`, and the Tauri lib's unit tests under its `wdio` build), `timing`, `hook-suites` (every hook suite),
   `docs` (lint's whole-workspace rustdoc check and each Tauri crate's) and `e2e`, by name, with `--keep-going`. It runs no first steps. It
   takes no argument and switches no branch. Its first line, `NIGHTLY_HEAD: <commit>; branch:
   <name>|detached; tree: clean|dirty; files differing from origin/main: <count>|unknown`, says
