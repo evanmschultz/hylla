@@ -1111,7 +1111,8 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   check out of the jobs' own steps. It runs the format checks and locked reads of `quick`, lint's
   in-process guards and its team-id test (one vitest file in `mobile`), cargo-shear and the
   duplicate scans when Rust or a manifest changed, clippy with warnings denied over the reached
-  packages, one nextest run of the reached packages under the
+  packages, the clippy of each Tauri crate the map reaches (the words the `tauri-suites` job uses,
+  built in the lane's `-tauri` folder), one nextest run of the reached packages under the
   gate's filter (a selection with no tests is a PASS, as the hosted `--no-tests=warn` makes it),
   the doc checks after a docs change, the licence check after a lockfile change, the dependency
   scans when selected (a SKIP when offline), and for the front end the type check, biome on the
@@ -1127,7 +1128,8 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   last line counts passed, failed, skipped and left. A check skipped because its tool is missing
   here (no `app/node_modules` or `mobile/node_modules`, no cargo-shear) makes the run exit
   non-zero and says how to get the tool. `--list` runs nothing. What it does not run it prints as `LEFT` lines, "left to GitHub",
-  each with why: the Tauri suites, a whole-workspace round when the plan selects every job, the
+  each with why: the Tauri suites' tests, which launch the apps, the clippy of a Tauri crate the
+  change does not reach, a whole-workspace round when the plan selects every job, the
   whole vitest suites, the vite builds, rustdoc of every workspace package it did not document and
   of the Tauri crates, the hook suites, e2e, the
   macOS job, code under a cfg that only Linux compiles, and the whole-workspace feature set.

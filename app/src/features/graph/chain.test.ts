@@ -2,6 +2,7 @@ import type { GraphNode, GraphView, GraphViewEdge } from "@/lib/hylla";
 import { describe, expect, it } from "vitest";
 import {
   buildChainIndex,
+  chainBuildTime,
   chainIndexOf,
   chainMembers,
   dependencyLevels,
@@ -513,5 +514,19 @@ describe("oneEdgeAway", () => {
     expect(oneEdgeAway(graph, "P", "up")).toEqual([]);
     expect(oneEdgeAway(graph, "B", "down")).toEqual([]);
     expect(oneEdgeAway(graph, "nope", "up")).toEqual([]);
+  });
+});
+
+describe("chainBuildTime", () => {
+  it("builds in an idle callback where there is one, else after the layout settles", () => {
+    const cases: [string, boolean, boolean, string][] = [
+      ["idle callback, layout moving", true, false, "idle"],
+      ["idle callback, layout settled", true, true, "idle"],
+      ["no idle callback, layout moving", false, false, "after-settle"],
+      ["no idle callback, layout settled", false, true, "now"],
+    ];
+    for (const [name, idle, settled, want] of cases) {
+      expect(chainBuildTime(idle, settled), name).toBe(want);
+    }
   });
 });
