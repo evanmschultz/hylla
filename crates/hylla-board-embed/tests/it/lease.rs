@@ -717,6 +717,28 @@ async fn a_refused_claim_after_a_dropped_one_leaves_the_stop_to_give_the_lease_u
     assert_eq!(rig.store.row().owner, None, "the stop gave the lease up");
 }
 
+/// A claim a live lease refused, whose state read then fails, is a port
+/// failure and no answer about who holds the lease.
+#[tokio::test]
+async fn a_failed_state_read_after_a_refused_claim_is_a_port_error_not_no_lease() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    {
+        let mut row = rig.store.row();
+        row.owner = Some("w2".to_owned());
+        row.lease_until_ms = i64::MAX;
+        row.state_fails = true;
+    }
+    let mut worker = rig.worker("w1");
+
+    let turn = worker.turn().await;
+
+    assert!(
+        matches!(&turn, Turn::PortError { message } if message.contains("state unreadable")),
+        "{turn:?}"
+    );
+}
+
 #[tokio::test]
 async fn the_loop_sleeps_on_the_timer_and_gives_the_lease_up_when_told_to_stop() {
     let rig = Rig::new();
