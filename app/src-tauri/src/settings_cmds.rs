@@ -3202,7 +3202,11 @@ mod tests {
         let board = hylla_work::Board::new(state.work(), state.settings());
         let mut above: Option<hylla_model::NodeId> = None;
         let mut child = None;
-        for (key, column) in [("parent", "ready"), ("child", "ready"), ("grandchild", "blocked")] {
+        for (key, column) in [
+            ("parent", "ready"),
+            ("child", "ready"),
+            ("grandchild", "blocked"),
+        ] {
             let card = state
                 .work()
                 .create_card(
@@ -3231,7 +3235,13 @@ mod tests {
             above = Some(card.id);
         }
         let child: hylla_work::WorkNode = child.expect("the child");
-        let version = state.work().node(&child.id).await.expect("the child").uuid.to_string();
+        let version = state
+            .work()
+            .node(&child.id)
+            .await
+            .expect("the child")
+            .uuid
+            .to_string();
         app.manage(state);
         let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
