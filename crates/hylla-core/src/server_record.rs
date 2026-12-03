@@ -1605,6 +1605,40 @@ mod tests {
         assert_eq!(files(&records), vec![file_name(100, 1)]);
     }
 
+    /// A stop that comes while the pass checks the mark again at the end of the grace, after it
+    /// chose to send the KILL and before it, sends no KILL and keeps the record. Catches: a KILL
+    /// sent after the host's drop because the stop was read only before that check.
+    #[test]
+    fn a_stop_during_the_checks_before_the_kill_sends_no_kill() {
+        let world = Arc::new(World::default());
+        let (_dir, records) = records();
+        // It ignores its TERM, so the pass goes on to the KILL.
+        world.server(100, owner(GONE), 1, None);
+        records.write(&record(100, 1, owner(GONE))).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let at = Arc::clone(&stop);
+        let seen = Arc::downgrade(&world);
+        let polls = u32::try_from(BOUNDS.term_grace.as_millis() / BOUNDS.poll.as_millis())
+            .expect("few polls");
+        // At the last sleep of the grace, the next read of the environment is the check
+        // before the KILL; the first read, before the TERM, has passed.
+        world.at(polls, move |_| {
+            if let Some(world) = seen.upgrade() {
+                *lock(&world.on_environment) =
+                    Some(Box::new(move || at.store(true, Ordering::Release)));
+            }
+        });
+
+        let reaped = reap_orphans(&records, &*world, &*world, me(), BOUNDS, &stop);
+
+        assert_eq!(world.signals(), vec![(100, Signal::Term)]);
+        assert!(reaped.stopped);
+        assert_eq!(reaped.held_by_stop, vec![100]);
+        assert_eq!(listed(&reaped), 1);
+        assert!(world.alive(100));
+        assert_eq!(files(&records), vec![file_name(100, 1)]);
+    }
+
     /// A prune removes a file a writer left half written once its pid is gone, keeps one whose
     /// pid runs (a writer may be at it), and removes a record of another boot. Nothing is
     /// signalled. Catches: half-written files that pile up, or a prune that races a writer.

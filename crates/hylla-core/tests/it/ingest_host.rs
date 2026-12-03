@@ -18,7 +18,7 @@ use std::time::Duration;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_core::server_record::{
     Instance, LANGUAGE_SERVER_MARK_VAR, Owner, Processes, Reaped, Records, ServerRecord,
-    SystemClock, SystemProcesses, fresh_nonce, mark_value, reap_orphans,
+    SystemClock, SystemProcesses, fresh_nonce, mark_value, prune, reap_orphans,
 };
 use hylla_core::{IngestHost, REAP_BOUNDS, Recording};
 use hylla_ingest::{
@@ -135,6 +135,18 @@ fn alive(pid: u32) -> bool {
         .status()
         .expect("run kill -0")
         .success()
+}
+
+/// Whether `pid` is gone within [`BOUND`]. Each look runs `kill -0`, which paces the wait.
+fn gone_within_bound(pid: u32) -> bool {
+    let give_up = std::time::Instant::now() + BOUND;
+    while alive(pid) {
+        if std::time::Instant::now() >= give_up {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+    true
 }
 
 /// This process as the owner of the servers its hosts start.
@@ -275,8 +287,14 @@ fn daemon_shutdown_reaps_every_kept_server() {
 
     drop(host);
 
-    let left: Vec<u32> = pids.into_iter().filter(|&pid| alive(pid)).collect();
+    // The lease in flight is a task the runtime's shutdown drops on a worker, which may come
+    // after the drop's own prune; so the test waits for each server and prunes once more.
+    let left: Vec<u32> = pids
+        .into_iter()
+        .filter(|&pid| !gone_within_bound(pid))
+        .collect();
     assert_eq!(left, Vec::<u32>::new(), "servers outlived the drop");
+    prune(&records, &SystemProcesses);
     assert_eq!(
         record_files(&records),
         Vec::new(),
@@ -582,7 +600,11 @@ fn expiry_timers_outlive_one_ask() {
 
     drop(pool);
     drop(host);
-    assert!(!alive(pid), "the expired server outlived the host");
+    // Its close may still run on a worker when the runtime's shutdown drops it.
+    assert!(
+        gone_within_bound(pid),
+        "the expired server outlived the host"
+    );
 }
 
 /// A pool whose drop runs inside a runtime that still runs, so the servers it holds are ended
