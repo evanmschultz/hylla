@@ -21,8 +21,7 @@ import { GRAPH_ROUTES, installTauriShellBridge } from "./tauri-shell-bridge";
  * id, goes to the devserver's `/node`.
  *
  * Every test runs once, at the wide desktop size; the keyboard test walks
- * three sizes itself. Pinning and the info box's buttons are left to their own
- * specs.
+ * three sizes itself. The info box's buttons are left to their own specs.
  */
 
 const SEED = { artifact_id: "hylla-fixture/e2e-seed", branch: "main" };
@@ -32,10 +31,6 @@ const GRAPH_URL = `/graph.html?artifact_id=${SEED.artifact_id}&branch=${SEED.bra
 const OTHER = { artifact_id: "graph-code-flow-e2e-other", branch: "main" };
 
 const WIDE = "desktop-1280x800";
-
-/** The reason every test here that waits on a product fix carries. */
-const FIXME =
-  "turn back on and fix once the feature is built; card d228f48d-e26d-43f5-97c4-fe0f69f571a8";
 
 const PICK_A_NODE =
   "Pick a node to trace its flow: search for it, or pick it in the Graph layout.";
@@ -57,6 +52,7 @@ interface FlowAnswer {
     readonly name: string;
     readonly column: number;
   }>;
+  readonly edges: ReadonlyArray<{ readonly from: string; readonly to: string }>;
 }
 
 type Invoke = (
@@ -296,6 +292,160 @@ async function goesInKeepingTheDrawing(
   expect(reads).toHaveLength(before + 1);
 }
 
+/**
+ * The names on the chain through `name`, sorted: the box, every box above it
+ * and every box below it, as the pane draws a pin.
+ */
+function chainNames(answer: FlowAnswer, name: string): string[] {
+  const start = idOf(answer, name);
+  const on = new Set([start]);
+  for (const [from, to] of [
+    ["from", "to"],
+    ["to", "from"],
+  ] as const) {
+    const queue = [start];
+    const seen = new Set([start]);
+    while (queue.length > 0) {
+      const at = queue.pop();
+      for (const edge of answer.edges) {
+        if (edge[from] !== at || seen.has(edge[to])) continue;
+        seen.add(edge[to]);
+        on.add(edge[to]);
+        queue.push(edge[to]);
+      }
+    }
+  }
+  return answer.nodes
+    .filter((n) => on.has(n.id))
+    .map((n) => n.name)
+    .sort();
+}
+
+/** The strip above the drawing that names the pinned box. */
+const pinStrip = (page: Page): Locator =>
+  page.getByTestId("graph-flow-root").locator("[data-flow-pinned]");
+
+/** Waits until `name` is pinned: the strip names it and its chain is drawn. */
+async function pinnedTo(
+  page: Page,
+  answer: FlowAnswer,
+  name: string,
+): Promise<void> {
+  await expect(pinStrip(page)).toHaveText(
+    new RegExp(`Pinned: ${escaped(name)}`),
+  );
+  await expect(box(page, name)).toHaveAttribute("data-pinned", "");
+  await expect
+    .poll(() => drawnNames(page), { timeout: 30_000 })
+    .toEqual(chainNames(answer, name));
+}
+
+/** Waits until no box is pinned and the whole answer is drawn again. */
+async function unpinned(page: Page, answer: FlowAnswer): Promise<void> {
+  await expect(pinStrip(page)).toHaveCount(0);
+  await expect(drawing(page).locator("[data-pinned]")).toHaveCount(0);
+  await drawnFor(page, answer);
+}
+
+/** Pins `name` by two clicks: the first selects it, the second pins it. */
+async function pinByClicks(
+  page: Page,
+  answer: FlowAnswer,
+  name: string,
+): Promise<void> {
+  await box(page, name).click();
+  await expect(box(page, name)).toHaveAttribute("aria-current", "true");
+  await box(page, name).click();
+  await pinnedTo(page, answer, name);
+}
+
+/**
+ * Starts recording how the drawing moves: every CSS transition or animation
+ * that starts in the drawing or the pin strip, and each distinct place the
+ * box named `name` takes, frame by frame. The reader stops the recording.
+ */
+async function recordMotion(
+  page: Page,
+  name: string,
+): Promise<() => Promise<{ started: string[]; places: number }>> {
+  await page.evaluate((watched) => {
+    const w = window as unknown as {
+      __e2eMotion: { started: string[]; places: Set<string>; frame: number };
+    };
+    const moving = (target: EventTarget | null) =>
+      target instanceof Element &&
+      target.closest(".flow-surface, [data-flow-pinned]") !== null;
+    const motion = {
+      started: [] as string[],
+      places: new Set<string>(),
+      frame: 0,
+    };
+    w.__e2eMotion = motion;
+    const note = (e: Event) => {
+      if (moving(e.target))
+        motion.started.push(`${e.type} on ${(e.target as Element).className}`);
+    };
+    document.addEventListener("transitionrun", note, true);
+    document.addEventListener("animationstart", note, true);
+    const place = () => {
+      const el = [...document.querySelectorAll("[data-flow-node]")].find(
+        (b) => (b.getAttribute("aria-label") ?? "").split(", ")[0] === watched,
+      );
+      if (el !== undefined) {
+        const r = el.getBoundingClientRect();
+        motion.places.add([r.x, r.y, r.width, r.height].join(","));
+      }
+      motion.frame = requestAnimationFrame(place);
+    };
+    place();
+  }, name);
+  return () =>
+    page.evaluate(() => {
+      const motion = (
+        window as unknown as {
+          __e2eMotion: {
+            started: string[];
+            places: Set<string>;
+            frame: number;
+          };
+        }
+      ).__e2eMotion;
+      cancelAnimationFrame(motion.frame);
+      const running = document
+        .getAnimations()
+        .filter((a) => {
+          const target = (a.effect as KeyframeEffect | null)?.target;
+          return (
+            target instanceof Element &&
+            target.closest(".flow-surface, [data-flow-pinned]") !== null
+          );
+        })
+        .map((a) => `running ${a.constructor.name}`);
+      return {
+        started: [...motion.started, ...running],
+        places: motion.places.size,
+      };
+    });
+}
+
+/** Waits until the boxes hold still over two frames. */
+async function boxesStill(page: Page): Promise<void> {
+  const twoFrames = () =>
+    page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+  await expect
+    .poll(async () => {
+      const before = await boxRects(page);
+      await twoFrames();
+      return JSON.stringify(before) === JSON.stringify(await boxRects(page));
+    })
+    .toBe(true);
+}
+
 /** The screen rect of every drawn box, by its index. */
 async function boxRects(page: Page): Promise<Record<string, number[]>> {
   return drawing(page)
@@ -437,12 +587,21 @@ test.describe("the graph pane's Flow layout", () => {
   });
 
   test("a callee box beside the info box takes a click", async ({ page }) => {
-    // Product fault: the info box lies over the right of the drawing, and the
-    // drawing is fitted under it, so the callees' column is covered at
-    // 1280x800 and a click on a callee box lands on the info box.
-    test.fixme(true, FIXME);
     const reads = await openGraph(page);
     await flowOf(page, "discounted_total");
+    // The info box has a room of its own beside the drawing, not over it.
+    await expect(page.getByTestId("graph-flow-frame")).toHaveAttribute(
+      "data-detail-room",
+      "side",
+    );
+    const info = await page
+      .getByRole("region", { name: "Node detail" })
+      .boundingBox();
+    const drawn = await drawing(page).boundingBox();
+    expect(info).not.toBeNull();
+    expect(drawn).not.toBeNull();
+    if (info !== null && drawn !== null)
+      expect(drawn.x + drawn.width).toBeLessThanOrEqual(info.x + 1);
     const before = reads.length;
     await box(page, "apply").click({ timeout: 5_000 });
     await expect(box(page, "apply")).toHaveAttribute("aria-current", "true");
@@ -502,9 +661,6 @@ test.describe("the graph pane's Flow layout", () => {
   test("a search pick of the box just clicked in the pane re-centres on it", async ({
     page,
   }) => {
-    // Product fault: the pick selects the node already selected, so the
-    // store does not change, the focus stays and no flow read is made.
-    test.fixme(true, FIXME);
     const reads = await openGraph(page);
     const first = await flowOf(page, "discounted_total");
     await box(page, "build").click();
@@ -733,6 +889,137 @@ test.describe("the graph pane's Flow layout", () => {
       "true",
     );
     expect(await boxRects(page)).toEqual(rects);
+  });
+
+  test("a second click on the selected box pins it: the strip names it and only its chain is drawn", async ({
+    page,
+  }) => {
+    const reads = await openGraph(page);
+    const answer = await flowOf(page, "discounted_total");
+    const whole = await drawnNames(page);
+    const chain = chainNames(answer, "apply");
+    // The fixture's chain through `apply` leaves a box out.
+    expect(chain.length).toBeLessThan(whole.length);
+    const before = reads.length;
+
+    await box(page, "apply").click();
+    await expect(box(page, "apply")).toHaveAttribute("aria-current", "true");
+    await expect(pinStrip(page)).toHaveCount(0);
+    await box(page, "apply").click();
+    await pinnedTo(page, answer, "apply");
+    await expect(
+      pinStrip(page).getByRole("button", { name: "Show pinned box apply" }),
+    ).toBeVisible();
+    await expect(
+      pinStrip(page).getByRole("button", { name: "Unpin apply" }),
+    ).toBeVisible();
+    await expect(box(page, "apply")).toHaveAttribute("aria-current", "true");
+    expect(await drawing(page).locator("[data-flow-node]").count()).toBe(
+      chain.length,
+    );
+    // The pin cuts the drawing it has: no new read.
+    expect(reads).toHaveLength(before);
+  });
+
+  test("Unpin and Esc each bring the whole drawing back", async ({ page }) => {
+    const reads = await openGraph(page);
+    const answer = await flowOf(page, "discounted_total");
+    const before = reads.length;
+
+    await pinByClicks(page, answer, "apply");
+    await pinStrip(page).getByRole("button", { name: "Unpin apply" }).click();
+    await unpinned(page, answer);
+    // Unpin keeps the selection.
+    await expect(box(page, "apply")).toHaveAttribute("aria-current", "true");
+
+    // The selected box pins again on one more click; Esc unpins it.
+    await box(page, "apply").click();
+    await pinnedTo(page, answer, "apply");
+    await expect(box(page, "apply")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await unpinned(page, answer);
+    await expect(box(page, "apply")).toHaveAttribute("aria-current", "true");
+    expect(reads).toHaveLength(before);
+  });
+
+  test("a click and a second click on another box of the pinned chain move the pin to it", async ({
+    page,
+  }) => {
+    const reads = await openGraph(page);
+    const answer = await flowOf(page, "discounted_total");
+    expect(chainNames(answer, "apply")).toContain("build");
+    const before = reads.length;
+
+    await pinByClicks(page, answer, "apply");
+    // One click selects: the pin stays.
+    await box(page, "build").click();
+    await expect(box(page, "build")).toHaveAttribute("aria-current", "true");
+    await expect(pinStrip(page)).toHaveText(/Pinned: apply/);
+    expect(await drawnNames(page)).toEqual(chainNames(answer, "apply"));
+    // The second click pins it, and its own chain is drawn.
+    await box(page, "build").click();
+    await pinnedTo(page, answer, "build");
+    await expect(drawing(page).locator("[data-pinned]")).toHaveCount(1);
+    expect(reads).toHaveLength(before);
+  });
+
+  test("P pins the box that has the keys, and P again unpins it", async ({
+    page,
+  }) => {
+    const reads = await openGraph(page);
+    const answer = await flowOf(page, "discounted_total");
+    const before = reads.length;
+    await box(page, "apply").click();
+    await expect(box(page, "apply")).toBeFocused();
+
+    await page.keyboard.press("p");
+    await pinnedTo(page, answer, "apply");
+    await expect(box(page, "apply")).toBeFocused();
+
+    await page.keyboard.press("p");
+    await unpinned(page, answer);
+    await expect(box(page, "apply")).toHaveAttribute("aria-current", "true");
+    expect(reads).toHaveLength(before);
+  });
+
+  test("a pin and an unpin move nothing by animation", async ({ page }) => {
+    await openGraph(page);
+    const answer = await flowOf(page, "discounted_total");
+    await box(page, "apply").click();
+    await expect(box(page, "apply")).toBeFocused();
+    await boxesStill(page);
+
+    for (const [step, key, settled] of [
+      ["pin", "p", () => pinnedTo(page, answer, "apply")],
+      ["unpin", "Escape", () => unpinned(page, answer)],
+    ] as const) {
+      await test.step(step, async () => {
+        const motion = await recordMotion(page, "apply");
+        await page.keyboard.press(key);
+        await settled();
+        await boxesStill(page);
+        const { started, places } = await motion();
+        expect(started).toEqual([]);
+        // A jump moves the box once for each change: the new drawing, the
+        // strip's room and the box brought into view. A tween moves it on
+        // many frames.
+        expect(places).toBeLessThanOrEqual(4);
+      });
+    }
+  });
+
+  test("the Flow layout with the pin strip open has no WCAG A/AA violations", async ({
+    page,
+  }, testInfo) => {
+    await openGraph(page);
+    const answer = await flowOf(page, "discounted_total");
+    await pinByClicks(page, answer, "apply");
+    const violations = await scan(page, '[data-testid="graph-flow-root"]');
+    await testInfo.attach("axe-flow-pinned.txt", {
+      body: render(violations).join("\n"),
+      contentType: "text/plain",
+    });
+    assertClean(violations, "axe on the Flow layout with a pin");
   });
 
   test("the Flow layout has no WCAG A/AA violations", async ({
