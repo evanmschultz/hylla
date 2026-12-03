@@ -229,7 +229,17 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
      run. If the merge only armed auto-merge (pending required checks), it turns
      auto-merge off with `gh pr merge N --disable-auto` and fails, so nothing lands unproven
      later. Print `landed H as M (#N)`.
-  7. Sync every other lane as `lane sync --all` does: the main checkout fast-forwards, each
+  7. First, with `--docs-only`, `--install-script` or `--tooling`, after every merge this run
+     made or found: read the pull request runs of the hosted gate for H (`gh run list
+     --workflow=hosted-gate.yml --event=pull_request --commit=H`) and cancel each one of H from
+     the lane's branch that has not completed (`gh run cancel <id>`), with one line each:
+     `hosted gate: cancelled run <id> of H: its pull request is merged, so the run proves nothing
+     more`. Such a run only holds
+     GitHub's runners. A completed run is never asked to cancel, so a second run does no harm. A
+     failed read or cancel prints why (`hosted gate: the runs of H could not be read, so none was
+     cancelled: ...`, `hosted gate: run <id> of H not cancelled: ...; it runs on and proves
+     nothing`) and never changes the exit code: the merge is done. `--hosted` cancels nothing,
+     since its run is the proof. Then sync every other lane as `lane sync --all` does: the main checkout fast-forwards, each
      lane gets one line, the gate's checkout is skipped while its round runs, and a lane with a
      live cargo build is skipped as `lane sync` skips it. The lane that
      landed is left out and keeps its HEAD (H, or with `--hosted` at times H plus clean merges
