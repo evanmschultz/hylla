@@ -21,12 +21,17 @@
 //! - Every write is one statement that carries the state it expects in its
 //!   `WHERE` clause, inside one immediate transaction. A write that finds
 //!   another state is refused with the state it found, and changes nothing.
+//!   One write is not refused: a take-over's end of the record that held the
+//!   name. One that finds another state changes nothing, and its save then
+//!   meets the name as a plain save does.
 //! - Two processes on one machine that open the same database file are
 //!   covered by the write lock and the unique indexes. Two machines are out
 //!   of scope.
 //! - A row names the host process that saved it. A starting or living row whose host is
 //!   proven gone is marked lost by [`crate::SettingsDb::agent_records_lost_pass`]; only its
 //!   state changes.
+//! - A launch that gives a name held by a record of an earlier boot ends that record and saves
+//!   its own in one transaction: [`crate::SettingsDb::agent_record_save_taking_over`].
 
 use std::collections::BTreeSet;
 
@@ -55,7 +60,9 @@ pub enum AgentState {
     /// The host process that saved the record is gone. The agent's process may still run.
     /// The record keeps its name and terminal, because, in the developer's words, "after a
     /// crash or a system restart, agents are picked up from that and started again by the
-    /// launcher". No write moves a lost record on.
+    /// launcher". One write moves a lost record on: a launch that takes over its name ends it,
+    /// when the record is of an earlier boot, as
+    /// [`crate::SettingsDb::agent_record_save_taking_over`] says.
     Lost,
 }
 
@@ -168,22 +175,7 @@ impl SettingsDb {
         self.conn()
             .with_conn(move |conn| {
                 let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
-                if let Some(refusal) = first_clash(&tx, &agent)? {
-                    return Err(refusal);
-                }
-                if !agent_type_stored(&tx, &agent.type_id)? {
-                    return Err(SettingsError::InvalidAgentRecord {
-                        field: "type_id",
-                        reason: "names no stored agent type",
-                    });
-                }
-                let mut rows = insert_or_refuse(&tx, &agent, started_at)?;
-                let Some(row) = rows.next() else {
-                    return Err(SettingsError::CorruptRow(
-                        "agent_records insert returned no row".to_owned(),
-                    ));
-                };
-                let written = row_to_agent_record(&row)?;
+                let written = save_in(&tx, &agent, started_at)?;
                 commit_with_lock_retry(tx)?;
                 Ok(written)
             })
@@ -531,9 +523,34 @@ impl SettingsDb {
     }
 }
 
+/// Saves `agent` as starting inside the writer's transaction `tx`, every check before the
+/// write, and answers the row as written. `started_at` is its start time as stored.
+pub(crate) fn save_in(
+    tx: &Transaction,
+    agent: &NewAgentRecord,
+    started_at: String,
+) -> Result<AgentRecord, SettingsError> {
+    if let Some(refusal) = first_clash(tx, agent)? {
+        return Err(refusal);
+    }
+    if !agent_type_stored(tx, &agent.type_id)? {
+        return Err(SettingsError::InvalidAgentRecord {
+            field: "type_id",
+            reason: "names no stored agent type",
+        });
+    }
+    let mut rows = insert_or_refuse(tx, agent, started_at)?;
+    let Some(row) = rows.next() else {
+        return Err(SettingsError::CorruptRow(
+            "agent_records insert returned no row".to_owned(),
+        ));
+    };
+    row_to_agent_record(&row)
+}
+
 /// Refuses an empty name or terminal and a folder that is not absolute,
 /// before any transaction opens.
-fn check_new(agent: &NewAgentRecord) -> Result<(), SettingsError> {
+pub(crate) fn check_new(agent: &NewAgentRecord) -> Result<(), SettingsError> {
     let invalid = |field: &'static str, reason: &'static str| -> Result<(), SettingsError> {
         Err(SettingsError::InvalidAgentRecord { field, reason })
     };
@@ -723,7 +740,7 @@ fn state_of(tx: &Transaction, short_id: &str) -> Result<Option<AgentState>, Sett
 /// `at` in UTC, in the RFC 3339 form every time column holds. The text is not
 /// ordered (the formatter cuts trailing zeros from a fraction of a second), so
 /// a stored time is parsed before it is compared.
-fn utc_rfc3339(at: OffsetDateTime) -> Result<String, SettingsError> {
+pub(crate) fn utc_rfc3339(at: OffsetDateTime) -> Result<String, SettingsError> {
     util::format_rfc3339(at.to_offset(UtcOffset::UTC))
 }
 

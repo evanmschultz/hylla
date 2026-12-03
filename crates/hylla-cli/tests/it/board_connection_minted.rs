@@ -278,6 +278,7 @@ impl Fixture {
             working_folder: None,
             started_at: std::time::SystemTime::now(),
             host: None,
+            take_over: None,
         })
         .await
         .expect("a saved start")
