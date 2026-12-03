@@ -283,11 +283,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
             let pause: &mut dyn FnMut() = &mut sleep;
             let pause = wait.then_some(pause);
             let outcome = heavy_run(&dirs, &holder, pause, &command, &RealProcTable)?;
-            Ok(match outcome {
-                Outcome::Ran { code, .. } => code,
-                Outcome::Refused { .. } => REFUSED,
-                Outcome::Stuck { .. } => STUCK,
-            })
+            Ok(code_of(&outcome))
         }
     }
 }
@@ -1776,12 +1772,31 @@ fn service_id(text: &str) -> Option<u32> {
 /// The command for `program` in a new process group of its own, whose id is its pid. So the
 /// group's members are the run's processes and none of the wrapper's. Its stdin is empty: a
 /// background group that reads the terminal is stopped, and its wrapper would wait for ever.
-fn own_group(program: &str, args: &[String]) -> Command {
+/// What the program gets beside its words. The default is what the command line gives it: this
+/// process's folder, environment, stdout and stderr.
+#[derive(Debug, Default)]
+pub struct Setup {
+    /// The folder it runs in.
+    pub cwd: Option<PathBuf>,
+    /// Pairs added to the environment it inherits.
+    pub env: Vec<(String, String)>,
+    /// Where its stdout and stderr both go, so a caller can read them.
+    pub output: Option<io::PipeWriter>,
+}
+
+fn own_group(program: &str, args: &[String], setup: Setup) -> io::Result<Command> {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    command
+    command.envs(setup.env);
+    if let Some(dir) = setup.cwd {
+        command.current_dir(dir);
+    }
+    if let Some(output) = setup.output {
+        command.stdout(output.try_clone()?).stderr(output);
+    }
+    Ok(command)
 }
 
 /// Runs `command` (a program and its arguments) while holding one slot of `dirs` for `name`.
@@ -1805,7 +1820,37 @@ pub(crate) fn heavy_run(
         now: &SystemTime::now,
         limit: STUCK_LIMIT,
     };
-    heavy_run_with(dirs, name, wait, clock, command, table)
+    heavy_run_with(dirs, name, wait, clock, command, table, Setup::default())
+}
+
+/// Runs `command` for `name` in one slot of `dirs` as `--wait` does, with `setup`: how another
+/// xtask command sends one run by this route from its own process. The exit code is the one the
+/// command line gives: the program's, or [`STUCK`] when the wait gave up.
+pub fn run_waiting(dirs: &[PathBuf], name: &str, command: &[String], setup: Setup) -> Result<i32> {
+    let mut sleep = || std::thread::sleep(POLL);
+    let clock = WaitLimit {
+        now: &SystemTime::now,
+        limit: STUCK_LIMIT,
+    };
+    let outcome = heavy_run_with(
+        dirs,
+        name,
+        Some(&mut sleep),
+        clock,
+        command,
+        &RealProcTable,
+        setup,
+    )?;
+    Ok(code_of(&outcome))
+}
+
+/// The command line's exit code for `outcome`.
+fn code_of(outcome: &Outcome) -> i32 {
+    match outcome {
+        Outcome::Ran { code, .. } => *code,
+        Outcome::Refused { .. } => REFUSED,
+        Outcome::Stuck { .. } => STUCK,
+    }
 }
 
 /// [`heavy_run`] with the wait's clock and limit in `clock`, so a test passes time without
@@ -1817,6 +1862,7 @@ fn heavy_run_with(
     clock: WaitLimit<'_>,
     command: &[String],
     table: &dyn ProcTable,
+    setup: Setup,
 ) -> Result<Outcome> {
     let [program, args @ ..] = command else {
         bail!("no program to run\n{USAGE}");
@@ -1882,7 +1928,7 @@ fn heavy_run_with(
         "heavy-run: the program runs in its own process group; if this wrapper is stopped, the \
          run goes on and holds the slot until it ends; see it with cargo xtask heavy-run --status"
     );
-    let mut child = match own_group(program, args).spawn() {
+    let mut child = match own_group(program, args, setup).and_then(|mut c| c.spawn()) {
         Ok(child) => child,
         Err(e) => {
             if let Some(w) = lock.release().warning(dir) {
@@ -3485,6 +3531,33 @@ printf 'someone else\n' > "$1/holder""#;
     }
 
     #[test]
+    fn a_setup_gives_the_program_its_folder_its_env_and_a_readable_output() {
+        let (d, dirs) = volume();
+        let (mut reader, writer) = io::pipe().unwrap();
+        let setup = Setup {
+            cwd: Some(d.path().to_path_buf()),
+            env: vec![("HR_SETUP_KEY".to_owned(), "a value".to_owned())],
+            output: Some(writer),
+        };
+        let script = r#"printf '%s|%s\n' "$HR_SETUP_KEY" "$(pwd -P)"; echo to-stderr >&2; exit 4"#;
+        let got = std::thread::scope(|s| {
+            let run = s.spawn(|| run_waiting(&dirs, "me", &sh(script, &[]), setup));
+            let mut text = String::new();
+            io::Read::read_to_string(&mut reader, &mut text).unwrap();
+            (run.join().unwrap().unwrap(), text)
+        });
+        let folder = fs::canonicalize(d.path()).unwrap();
+        assert_eq!(
+            got,
+            (4, format!("a value|{}\nto-stderr\n", folder.display())),
+            "the program's code, its env pair, its folder, and both streams in the pipe"
+        );
+        for dir in &dirs {
+            assert!(!dir.exists(), "the slot is released: {}", dir.display());
+        }
+    }
+
+    #[test]
     fn the_program_reads_an_empty_stdin() {
         let (_d, dirs) = volume();
         let script = "read line && exit 9; exit 0";
@@ -3499,7 +3572,12 @@ printf 'someone else\n' > "$1/holder""#;
     #[test]
     fn the_program_runs_in_its_own_process_group() {
         let table = RealProcTable;
-        let mut command = own_group("sh", &["-c".to_owned(), "read line".to_owned()]);
+        let mut command = own_group(
+            "sh",
+            &["-c".to_owned(), "read line".to_owned()],
+            Setup::default(),
+        )
+        .unwrap();
         let mut child = command.stdin(std::process::Stdio::piped()).spawn().unwrap();
         let pid = child.id();
         let members = table.group_members(pid);
@@ -3823,8 +3901,16 @@ printf 'someone else\n' > "$1/holder""#;
             now: &now,
             limit: STUCK_LIMIT,
         };
-        let outcome =
-            heavy_run_with(dirs, "me", Some(pause), limit, &sh("exit 0", &[]), table).unwrap();
+        let outcome = heavy_run_with(
+            dirs,
+            "me",
+            Some(pause),
+            limit,
+            &sh("exit 0", &[]),
+            table,
+            Setup::default(),
+        )
+        .unwrap();
         (outcome, pauses)
     }
 

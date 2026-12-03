@@ -1109,13 +1109,20 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   the doc checks after a docs change, the licence check after a lockfile change, the dependency
   scans when selected (a SKIP when offline), and for the front end the type check, biome on the
   changed files (on the whole app when biome's config, `app/package.json` or the app lockfile
-  changed) and vitest of the changed folders. Every heavy command goes through the run service,
-  one at a time, each under a new key; a denial is a FAIL named "refused: run it by route 2". The
+  changed) and one vitest run of the changed folders and the named test files, and last rustdoc over the clippy packages
+  (`cargo doc --locked -p … --all-features --no-deps` under lint's `RUSTDOCFLAGS`). Every heavy
+  command runs one at a time. Each but rustdoc goes through the run service under a new key; a
+  denial is a FAIL named "refused: run it by route 2". Rustdoc goes by route 2 itself, from its own
+  process under the old two locks as `cargo xtask heavy-run --holder check-mine --wait` takes them,
+  because the service's sealed environment does not carry `RUSTDOCFLAGS`: it needs
+  `.hylla/heavy-run.toml` (a FAIL that says so when it is missing), builds in the lane's own build
+  folder as a plain cargo does, and its result line says "route 2". The
   last line counts passed, failed, skipped and left. A check skipped because its tool is missing
   here (no `app/node_modules` or `mobile/node_modules`, no cargo-shear) makes the run exit
   non-zero and says how to get the tool. `--list` runs nothing. What it does not run it prints as `LEFT` lines, "left to GitHub",
   each with why: the Tauri suites, a whole-workspace round when the plan selects every job, the
-  whole vitest suites, the vite builds, the workspace rustdoc check, the hook suites, e2e, the
+  whole vitest suites, the vite builds, rustdoc of every workspace package it did not document and
+  of the Tauri crates, the hook suites, e2e, the
   macOS job, code under a cfg that only Linux compiles, and the whole-workspace feature set.
 - **`nightly` runs what no round runs, on the checkout as it stands, whatever changed:**
   `real-app` (the whole `REAL_APP_FILTER`, and the Tauri lib's unit tests under its `wdio` build), `timing`, `hook-suites` (every hook suite),
