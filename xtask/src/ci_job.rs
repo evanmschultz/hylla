@@ -163,6 +163,21 @@ const TAURI_FMT: [fn(&Path) -> Result<()>; TAURI_MANIFESTS.len()] = [
     |root| fmt_gate::check_manifest(root, TAURI_MANIFESTS[1].0),
 ];
 
+/// Clippy's words for a workspace-excluded Tauri manifest, warnings denied. `tauri-suites` runs
+/// them, and `cargo xtask check-mine` sends the same words through the run service.
+pub(crate) fn tauri_clippy_args(manifest: &str) -> [&str; 8] {
+    [
+        "clippy",
+        "--locked",
+        "--manifest-path",
+        manifest,
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ]
+}
+
 /// The label of a workspace-excluded manifest's formatting check.
 fn manifest_fmt_label(manifest: &str) -> String {
     format!("cargo fmt --manifest-path {manifest} -- --check")
@@ -1939,17 +1954,10 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             // them in its first steps and drops them here.
             for ((manifest, suffix), fmt) in TAURI_MANIFESTS.iter().zip(TAURI_FMT) {
                 out.push(task(&manifest_fmt_label(manifest), fmt));
-                let lint = &[
-                    "clippy",
-                    "--locked",
-                    "--manifest-path",
-                    manifest,
-                    "--all-targets",
-                    "--",
-                    "-D",
-                    "warnings",
-                ][..];
-                out.push(with_sibling_target(cmd(root, "cargo", lint), suffix));
+                out.push(with_sibling_target(
+                    cmd(root, "cargo", &tauri_clippy_args(manifest)),
+                    suffix,
+                ));
                 let build = [
                     "nextest",
                     "run",
