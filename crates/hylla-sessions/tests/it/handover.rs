@@ -29,7 +29,7 @@ use hylla_sessions::{
     Client, ClientError, Event, Handover, Listed, Open, PROTOCOL, dismiss, identify, list,
 };
 
-use crate::common::left;
+use crate::common::{REAPED_AFTER_EXIT, alive, left, reaped_within};
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -437,11 +437,6 @@ fn shell(session: &str) -> Open {
     }
 }
 
-fn alive(pid: u32) -> bool {
-    // SAFETY: signal 0 only asks whether the pid exists.
-    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
-}
-
 fn request(timeout_ms: u64) -> Handover {
     Handover {
         exe: BIN.into(),
@@ -505,10 +500,8 @@ fn close_ends_with_hang_up(watching: &mut Watching, pid: u32) {
     watching.writer.close().expect("close");
     let exit = exited(watching);
     assert_eq!(exit.signal, Some(libc::SIGHUP), "{exit:?}");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while alive(pid) {
-        assert!(Instant::now() < deadline, "pid {pid} outlived its close");
-        thread::sleep(Duration::from_millis(10));
+    if let Err(lingering) = reaped_within(pid, REAPED_AFTER_EXIT) {
+        panic!("the shell outlived its close: {lingering}");
     }
 }
 
@@ -942,26 +935,16 @@ fn exit_codes_and_hang_ups_stay_right_across_a_chain_of_handovers() {
     );
     // The exit is reported when the kernel says the shell ended; whoever
     // inherited it once its first daemon exited reaps it a moment later.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while alive(seven_pid) {
-        assert!(
-            Instant::now() < deadline,
-            "pid {seven_pid} outlived its exit"
-        );
-        thread::sleep(Duration::from_millis(10));
+    if let Err(lingering) = reaped_within(seven_pid, REAPED_AFTER_EXIT) {
+        panic!("the shell outlived its exit: {lingering}");
     }
 
     closing.writer.close().expect("close after two moves");
     let exit = exited(&closing);
     assert_eq!(exit.signal, Some(libc::SIGHUP), "{exit:?}");
     // Reaped a moment after its exit is told, as the shell above.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while alive(closing_pid) {
-        assert!(
-            Instant::now() < deadline,
-            "a close after the handovers left pid {closing_pid} running"
-        );
-        thread::sleep(Duration::from_millis(10));
+    if let Err(lingering) = reaped_within(closing_pid, REAPED_AFTER_EXIT) {
+        panic!("a close after the handovers left the shell: {lingering}");
     }
     listed_until(&socket, "the closed session gone", |l| {
         !l.iter().any(|s| s.session == "closing")
@@ -1090,10 +1073,11 @@ fn a_shell_that_ends_mid_handover_keeps_its_exit_code() {
     let new_pid = hand_over(&socket, 10_000).expect("the handover");
     let _new = Adopted::new(new_pid);
     old.handed_over();
-    assert!(
-        !alive(pid),
-        "the shell was meant to end during the handover"
-    );
+    // Ended during the handover, but the old daemon may exit before its
+    // waiter reaps the shell, which launchd then reaps a moment later.
+    if let Err(lingering) = reaped_within(pid, REAPED_AFTER_EXIT) {
+        panic!("the shell was meant to end during the handover: {lingering}");
+    }
     let listed = listed_until(&socket, "the late shell ended", |l| {
         l.iter().any(|s| s.session == "late" && s.exited.is_some())
     });
@@ -1363,10 +1347,8 @@ fn a_closed_shell_still_running_is_forgotten_when_it_ends_in_the_new_daemon() {
     assert!(alive(pid), "the handover ended a closed shell early");
     listed_until(&socket, "the closed shell gone", <[Listed]>::is_empty);
     // Reaped a moment after its exit is reported, by whoever inherited it.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while alive(pid) {
-        assert!(Instant::now() < deadline, "pid {pid} outlived its exit");
-        thread::sleep(Duration::from_millis(10));
+    if let Err(lingering) = reaped_within(pid, REAPED_AFTER_EXIT) {
+        panic!("the shell outlived its exit: {lingering}");
     }
 }
 
