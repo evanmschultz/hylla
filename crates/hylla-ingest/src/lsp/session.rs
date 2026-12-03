@@ -1701,19 +1701,33 @@ mod tests {
         }
     }
 
+    /// The scripted server, as the declared `language` server, run with
+    /// `args`: these tests prove our own refusal text and trace, which no
+    /// real server's answers change.
+    fn scripted(language: &str, args: &[&str]) -> DetectedServer {
+        DetectedServer {
+            language: language.to_owned(),
+            server: crate::testing::loading_server_candidate(
+                &args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(),
+            ),
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
-    async fn real_gopls_initialize_timeout_names_session_and_hop() {
+    async fn initialize_timeout_names_session_and_hop() {
         let (_source_dir, _base_dir, source, base) = world();
+        // The server never answers `initialize`, so only the declared bound
+        // can end the wait.
         let mut sessions = LspSessions::start(
             &source,
             &base,
             "trace-timeout",
-            &[detected("go", "gopls", &[])],
+            &[scripted("go", &["0", "initialize"])],
             &short_bounds(Duration::from_nanos(1)),
             &ProjectDirs::new(),
         )
         .await
-        .expect("installed gopls must spawn");
+        .expect("the scripted server spawns");
         let outcome = sessions.initialize().await;
         sessions.close().await;
         let error = outcome.expect_err("the declared initialize bound must expire");
@@ -1721,7 +1735,10 @@ mod tests {
             panic!("expected initialize refusal: {error}");
         };
         assert_eq!(servers.len(), 1);
-        assert_eq!(servers[0].command, "gopls");
+        assert_eq!(
+            servers[0].command,
+            crate::testing::scripted_server_program()
+        );
         assert!(
             servers[0].cause.contains("initialize"),
             "{}",
@@ -1939,7 +1956,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn real_gopls_initialize_reaches_declared_jsonl_before_shutdown() {
+    async fn initialize_reaches_declared_jsonl_before_shutdown() {
         use crate::lsp::trace::{TraceDeclaration, TraceWriter};
 
         let (_source_dir, _base_dir, source, base) = world();
@@ -1955,13 +1972,13 @@ mod tests {
             &source,
             &base,
             "trace-jsonl",
-            &[detected("go", "gopls", &[])],
+            &[scripted("go", &["0"])],
             &short_bounds(Duration::from_secs(10)),
             &ProjectDirs::new(),
             Some(sender.sink("lsp.start")),
         )
         .await
-        .expect("installed gopls must spawn");
+        .expect("the scripted server spawns");
         let outcome = sessions.initialize().await;
         sessions.set_trace(Some(sender.sink("lsp.close")));
         sessions.close().await;
@@ -2002,25 +2019,22 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn real_gopls_document_timeout_trace_names_path_and_position() {
+    async fn document_timeout_trace_names_path_and_position() {
         let (source_dir, _base_dir, source, base) = world();
         let content = "package example\nfunc target() int { return 1 }\nfunc caller() int { return target() }\n";
-        std::fs::write(
-            source_dir.path().join("go.mod"),
-            "module example\ngo 1.24\n",
-        )
-        .expect("Go module");
         std::fs::write(source_dir.path().join("a.go"), content).expect("Go source");
+        // The server never answers `textDocument/definition`, so only the
+        // declared bounds can end the request.
         let mut sessions = LspSessions::start(
             &source,
             &base,
             "document-timeout",
-            &[detected("go", "gopls", &[])],
+            &[scripted("go", &["0", "textDocument/definition"])],
             &short_bounds(Duration::from_secs(10)),
             &ProjectDirs::new(),
         )
         .await
-        .expect("installed gopls");
+        .expect("the scripted server spawns");
         let initialized = sessions.initialize().await;
         if let Err(error) = initialized {
             sessions.close().await;
