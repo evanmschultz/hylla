@@ -3899,6 +3899,9 @@ fn piece_names(
 mod vector_apply_retry_tests;
 
 #[cfg(test)]
+mod kept_servers_measure;
+
+#[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;
     use std::sync::atomic::{AtomicUsize, Ordering};
