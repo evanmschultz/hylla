@@ -182,6 +182,53 @@ fn a_claims_drop_removes_its_copy_only_when_nothing_runs_from_it() {
     }
 }
 
+/// A launch's drop ends the daemons its own evidence names whether or not its
+/// app still runs: a daemon still running from the launch's copy is ended,
+/// once however often it is named; a pid that names no process is skipped; a
+/// pid another program holds now is refused and said, never ended. The
+/// process table is a hand-written fake, never the machine's.
+#[test]
+fn a_launchs_drop_ends_its_daemon_with_the_app_gone() {
+    let copy = PathBuf::from("/shared/app.hylla.test.bg-drop-daemon-0.app");
+    let daemon = copy.join("Contents/MacOS").join(background::DAEMON_PROGRAM);
+    // The app, pid 10, has quit: the table no longer lists it.
+    let table = [(20, daemon), (30, PathBuf::from("/bin/zsh"))];
+    let mut capture = |pid: u32| match table.iter().find(|(listed, _)| *listed == pid) {
+        None => Ok(None),
+        Some((_, exe)) if exe.starts_with(&copy) => Ok(Some(pid)),
+        Some((_, exe)) => Err(format!("pid {pid} runs {}", exe.display())),
+    };
+    // (case, the pids the launch's log, socket and hand-over name, the ones
+    // ended, the ones refused)
+    let cases: [(&str, Vec<u32>, Vec<u32>, Vec<u32>); 4] = [
+        (
+            "app gone, its daemon runs from the copy: ended",
+            vec![10, 20],
+            vec![20],
+            vec![],
+        ),
+        (
+            "named by its log and its socket: ended once",
+            vec![20, 10, 20],
+            vec![20],
+            vec![],
+        ),
+        (
+            "a named pid another program holds now: refused",
+            vec![30, 20],
+            vec![20],
+            vec![30],
+        ),
+        ("every named pid gone: nothing", vec![10], vec![], vec![]),
+    ];
+    for (case, evidence, ended, refused) in cases {
+        let (ours, foreign) = background::own_daemons(evidence, &mut capture);
+        assert_eq!(ours, ended, "{case}: ended");
+        let foreign: Vec<u32> = foreign.iter().map(|(pid, _)| *pid).collect();
+        assert_eq!(foreign, refused, "{case}: refused");
+    }
+}
+
 /// The sweep removes each copy no run holds and nothing runs from, keeping its
 /// lock file, and leaves a held copy, one in use, one with no lock file, and
 /// anything this suite did not make.
