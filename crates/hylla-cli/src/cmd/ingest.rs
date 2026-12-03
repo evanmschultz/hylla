@@ -379,13 +379,13 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     // Servers are rooted at a copy under the resolved data dir, never at the
     // repository: a server writes into the tree it is rooted at, and ingest
     // must leave the checkout exactly as it found it.
-    let language_servers = hylla_mcp::tools::ingest::declared_language_servers(
+    let language_servers = hylla_ingest_host::declared_language_servers(
         &settings,
         Some(dirs.lsp_workspaces().path.as_path()),
     )
     .await
     .context("read the declared language servers ingest detects")?;
-    let embedding_units = hylla_mcp::tools::ingest::declared_embedding_units(&settings)
+    let embedding_units = hylla_ingest_host::declared_embedding_units(&settings)
         .await
         .context("read the declared per-language embedding units")?;
     let language_containers = settings
@@ -400,7 +400,7 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
         resolve_ingest_declaration(&settings, &args.artifact_type, &args.prompt_profile).await?;
     // Read before the corpus opens, so a malformed row refuses with nothing
     // written.
-    let skip_list = hylla_mcp::tools::ingest::declared_skip_list(&settings)
+    let skip_list = hylla_ingest_host::declared_skip_list(&settings)
         .await
         .context("read the declared ingest skip list")?;
     drop(settings);

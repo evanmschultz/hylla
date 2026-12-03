@@ -2689,6 +2689,7 @@ dependencies = [
  "hylla-fe-api",
  "hylla-harness",
  "hylla-ingest",
+ "hylla-ingest-host",
  "hylla-llm",
  "hylla-log",
  "hylla-mcp",
@@ -3006,6 +3007,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hylla-ingest-host"
+version = "0.0.17"
+dependencies = [
+ "camino",
+ "hylla-ingest",
+ "hylla-settings",
+ "pretty_assertions",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "hylla-lane"
 version = "0.0.17"
 dependencies = [
@@ -3065,6 +3078,7 @@ dependencies = [
  "hylla-findings",
  "hylla-gdd",
  "hylla-ingest",
+ "hylla-ingest-host",
  "hylla-llm",
  "hylla-model",
  "hylla-prompt",

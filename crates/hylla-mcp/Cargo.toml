@@ -25,6 +25,7 @@ hylla-enrich = { path = "../hylla-enrich" }
 hylla-prompt = { path = "../hylla-prompt" }
 hylla-concept = { path = "../hylla-concept" }
 hylla-ingest = { path = "../hylla-ingest", features = ["settings-translation"] }
+hylla-ingest-host = { path = "../hylla-ingest-host" }
 hylla-doc = { path = "../hylla-doc" }
 hylla-blob-fs = { path = "../hylla-blob-fs" }
 camino = { workspace = true }

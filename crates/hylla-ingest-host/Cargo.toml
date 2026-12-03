@@ -1,0 +1,22 @@
+[package]
+name = "hylla-ingest-host"
+description = "Turns stored settings into what an ingest needs: the declared language servers, embedding units and skip list"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+hylla-ingest = { path = "../hylla-ingest", features = ["settings-translation"] }
+hylla-settings = { path = "../hylla-settings" }
+camino = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

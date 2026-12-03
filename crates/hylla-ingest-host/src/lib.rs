@@ -1,0 +1,183 @@
+//! Turns stored settings into what an ingest needs: the language servers, the
+//! embedding units and the skip list settings.db declares, as the ingest
+//! crate's own types. The daemon and, until they ask the daemon, the clients
+//! call it, so every host runs an ingest by the rows the user holds.
+
+use hylla_ingest::settings_translation::{server_candidate, session_bounds};
+use hylla_ingest::skiplist::SkipList;
+use hylla_ingest::{EmbeddingUnits, EmbeddingUnitsError, LanguageServers};
+
+/// Why the per-language unit declaration could not be handed to ingest.
+#[derive(Debug, thiserror::Error)]
+pub enum UnitDeclarationError {
+    /// The settings read failed.
+    #[error(transparent)]
+    Settings(#[from] hylla_settings::SettingsError),
+    /// The rows name one language twice.
+    #[error(transparent)]
+    Units(#[from] EmbeddingUnitsError),
+}
+
+/// Every language's unit declaration in settings.db, as the ingest crate's own
+/// type, so each host that runs an ingest embeds by the rows the user holds.
+///
+/// # Errors
+/// The settings read failed, or its rows name one language twice.
+pub async fn declared_embedding_units(
+    settings: &hylla_settings::SettingsDb,
+) -> Result<EmbeddingUnits, UnitDeclarationError> {
+    Ok(EmbeddingUnits::new(settings.unit_rules_all().await?)?)
+}
+
+/// The skip list settings.db declares, as the ingest crate's own type, so every
+/// host skips by the one row the user holds.
+///
+/// # Errors
+/// The row read failed, or the row is malformed.
+pub async fn declared_skip_list(
+    settings: &hylla_settings::SettingsDb,
+) -> Result<SkipList, hylla_settings::SkipListReadError> {
+    Ok(SkipList::from_declaration(
+        settings.ingest_skip_list().await?,
+    ))
+}
+
+/// Every server declaration in settings.db, in declared candidate order, plus
+/// the languages declared as requiring a server, as the ingest crate's own
+/// type: ingest reads no settings itself, so each host that runs an ingest
+/// resolves its declarations through this one mapping.
+///
+/// `workspace_root` is where an ingest materialises the copy its servers are
+/// rooted at, so nothing a server writes reaches the repository being read.
+/// The HOST resolves it, because the host is what resolved its data root;
+/// `None` leaves it undeclared and an ingest needing a session then refuses by
+/// name rather than picking a directory.
+///
+/// # Errors
+/// The settings read failed.
+pub async fn declared_language_servers(
+    settings: &hylla_settings::SettingsDb,
+    workspace_root: Option<&camino::Utf8Path>,
+) -> Result<LanguageServers, hylla_settings::SettingsError> {
+    let declarations = settings.lsp_declarations(None).await?;
+    let requirements = settings.unit_language_requirements().await?;
+    let root_markers: Vec<(String, Vec<String>)> = declarations
+        .items
+        .iter()
+        .filter_map(|decl| Some((decl.language().to_owned(), decl.root_markers()?.to_vec())))
+        .collect();
+    let servers = LanguageServers::new(declarations.items.into_iter().map(|decl| {
+        let candidates = decl.candidates().iter().map(server_candidate).collect();
+        (decl.language().to_owned(), candidates)
+    }))
+    .with_language_requirements(requirements)
+    .with_root_markers(root_markers);
+    let servers = match workspace_root {
+        Some(root) => servers.in_workspace_root(root.to_owned()),
+        None => servers,
+    };
+    // Undeclared bounds and policy are left absent: ingest refuses only when it
+    // must open a session, so an ingest with no server-backed language still runs.
+    let servers = match settings.lsp_session_bounds().await? {
+        Some(bounds) => servers.with_session_bounds(session_bounds(&bounds)),
+        None => servers,
+    };
+    Ok(match settings.lsp_session_pool().await? {
+        Some(policy) => servers.with_session_pool_policy(session_pool_policy(&policy)),
+        None => servers,
+    })
+}
+
+/// The declared pool policy as the one ingest observes.
+pub fn session_pool_policy(
+    declared: &hylla_settings::LspSessionPoolPolicy,
+) -> hylla_ingest::SessionPoolPolicy {
+    let hylla_settings::LspSessionPoolPolicy {
+        idle_timeout_ms,
+        max_idle_sessions,
+        query_parallelism,
+        query_in_flight,
+    } = *declared;
+    hylla_ingest::SessionPoolPolicy {
+        idle_timeout: std::time::Duration::from_millis(idle_timeout_ms),
+        max_idle: max_idle_sessions as usize,
+        query_parallelism,
+        query_in_flight,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    /// The pool policy an ingest observes is the one settings.db declares,
+    /// and absent when the row is removed.
+    #[tokio::test]
+    async fn declared_pool_policy_reaches_the_ingest_declaration() {
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        settings
+            .seed_default_ingest_declarations()
+            .await
+            .expect("seed");
+        settings
+            .lsp_session_pool_set(&hylla_settings::LspSessionPoolPolicy {
+                idle_timeout_ms: 1234,
+                max_idle_sessions: 3,
+                query_parallelism: std::num::NonZeroUsize::new(5).expect("nonzero"),
+                query_in_flight: std::num::NonZeroUsize::new(7).expect("nonzero"),
+            })
+            .await
+            .expect("declare");
+        let declared = declared_language_servers(&settings, None)
+            .await
+            .expect("read");
+        assert_eq!(
+            declared.session_pool_policy(),
+            Some(hylla_ingest::SessionPoolPolicy {
+                idle_timeout: std::time::Duration::from_millis(1234),
+                max_idle: 3,
+                query_parallelism: std::num::NonZeroUsize::new(5).expect("nonzero"),
+                query_in_flight: std::num::NonZeroUsize::new(7).expect("nonzero"),
+            })
+        );
+        settings
+            .setting_delete(hylla_settings::LSP_SESSION_POOL_KEY)
+            .await
+            .expect("remove");
+        let declared = declared_language_servers(&settings, None)
+            .await
+            .expect("read");
+        assert_eq!(declared.session_pool_policy(), None);
+    }
+
+    /// A language's declared root markers reach the ingest declaration, so
+    /// the layout refusal checks what the user holds.
+    #[tokio::test]
+    async fn declared_root_markers_reach_the_ingest_declaration() {
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        settings
+            .seed_default_ingest_declarations()
+            .await
+            .expect("seed");
+        let declared = declared_language_servers(&settings, None)
+            .await
+            .expect("read");
+        assert_eq!(
+            declared.root_markers("rust"),
+            ["Cargo.toml".to_owned(), "rust-project.json".to_owned()]
+        );
+        assert_eq!(
+            declared.root_markers("go"),
+            ["go.mod".to_owned(), "go.work".to_owned()]
+        );
+        // A language whose server resolves from the workspace root alone
+        // declares nothing, so the gate cannot refuse a layout pyright serves.
+        assert!(declared.root_markers("python").is_empty());
+    }
+}

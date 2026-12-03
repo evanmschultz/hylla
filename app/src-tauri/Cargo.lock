@@ -3798,6 +3798,7 @@ dependencies = [
  "hylla-enrich",
  "hylla-harness",
  "hylla-ingest",
+ "hylla-ingest-host",
  "hylla-log",
  "hylla-mcp",
  "hylla-model",
@@ -4030,6 +4031,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hylla-ingest-host"
+version = "0.0.17"
+dependencies = [
+ "camino",
+ "hylla-ingest",
+ "hylla-settings",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "hylla-llm"
 version = "0.0.17"
 dependencies = [
@@ -4074,6 +4085,7 @@ dependencies = [
  "hylla-findings",
  "hylla-gdd",
  "hylla-ingest",
+ "hylla-ingest-host",
  "hylla-llm",
  "hylla-model",
  "hylla-prompt",
