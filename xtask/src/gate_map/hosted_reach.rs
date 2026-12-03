@@ -1,20 +1,48 @@
-//! Holds the xtask files [`super::RULES`] narrows to xtask alone to the code the hosted jobs run.
-//! A hosted workflow starts xtask only as `cargo xtask <command>`. Each such command's module, and
-//! every module its code names through `crate::`, `xtask::` or a top-level `super::`, is the gate's
-//! own code: none of its files may be narrowed. Test code is left out, since it runs only in
-//! xtask's own suite, which a narrowed change still runs. The run service is the one module the
-//! gate's code names by item: [`RUN_SERVICE_ITEMS`] lists what it takes.
+//! Holds the xtask files [`super::RULES`] narrows to xtask alone, or marks local tools, to the code
+//! the hosted jobs run. A hosted workflow starts xtask only as `cargo xtask <command>`. Each such
+//! command's module, and every module its code names through `crate::`, `xtask::` or a top-level
+//! `super::`, is the gate's own code: none of its files may be narrowed or local. Test code is left
+//! out, since it runs only in xtask's own suite, which a narrowed change still runs. The run service
+//! is the one module the gate's code names by item: [`RUN_SERVICE_ITEMS`] lists what it takes.
+//! Every other top-level module is a local tool ([`LOCAL_TOOL_MODULES`]) or test code, and the
+//! hosted gate's Plan step names every file the gate's code is built from.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use super::{Effect, Packages, Pat, RULES, job_selection, plan, rule_for, test_packages};
+use super::{
+    Effect, MacRule, Packages, Pat, READS, RULES, RootDelta, Target, github_output,
+    hosted_mac_paths, is_local_package, is_local_tool, job_selection, mac_rule, plan, plan_with,
+    rule_for, test_packages,
+};
 
 /// Each `cargo xtask` command a hosted workflow starts, and the module `main.rs` hands it to.
 const HOSTED_COMMANDS: [(&str, &str); 3] = [
     ("build-trim", "build_trim"),
     ("ci-job", "ci_job"),
     ("gate-plan", "gate_map"),
+];
+
+/// The top-level xtask modules that are local tools: no hosted command reaches them, and each of
+/// their files is a local tool in [`RULES`], but the run service's files the gate takes items
+/// from ([`RUN_SERVICE_ITEMS`], and the start-time read their process table calls). `bin` is the folder of xtask's other programs.
+const LOCAL_TOOL_MODULES: [&str; 16] = [
+    "bin",
+    "board_db_report",
+    "build_empty",
+    "check_mine",
+    "coverage",
+    "doc_counts",
+    "doc_foundation",
+    "doctor",
+    "feature_checks",
+    "gate_proof",
+    "heavy_queue",
+    "heavy_run",
+    "mutant_watch",
+    "reclaim",
+    "scratch",
+    "size",
 ];
 
 /// The run service's module. The gate's code names a few of its items, never the module whole.
@@ -561,19 +589,20 @@ fn no_hosted_job_reaches_a_narrowed_xtask_file() {
     let patterns = rule_patterns();
     let mut narrowed = Vec::new();
     for (file, text) in &reach.files {
-        if !runs_everything(file) {
+        if !runs_everything(file) || is_local_tool(file) {
             narrowed.push(format!("{file}: the hosted jobs run it"));
         }
         for literal in xtask_literals(file, text) {
             let routes = file == "xtask/src/gate_map.rs" && patterns.contains(literal.as_str());
-            if !routes && !runs_everything(&literal) {
+            if !routes && (!runs_everything(&literal) || is_local_tool(&literal)) {
                 narrowed.push(format!("{literal}: {file} reads it"));
             }
         }
     }
     assert!(
         narrowed.is_empty(),
-        "narrowed in gate_map::RULES, yet a hosted job runs or reads it; give it every job:\n{}",
+        "narrowed or a local tool in gate_map::RULES, yet a hosted job runs or reads it; give it \
+         every job:\n{}",
         narrowed.join("\n")
     );
 }
@@ -596,8 +625,8 @@ fn the_gate_takes_only_the_named_run_service_items() {
     for (item, file) in RUN_SERVICE_ITEMS {
         let path = format!("xtask/src/heavy_queue/{file}");
         assert!(
-            runs_everything(&path),
-            "{path} defines {item}, yet it is narrowed"
+            runs_everything(&path) && !is_local_tool(&path),
+            "{path} defines {item}, yet it is narrowed or a local tool"
         );
         let name = item.rsplit("::").next().unwrap();
         if !name.chars().all(|c| c.is_ascii_uppercase() || c == '_') {
@@ -694,5 +723,403 @@ fn a_narrowed_xtask_file_runs_xtask_alone() {
         }
         assert_eq!(test_packages(&pkgs, &p), "xtask", "{path}");
         assert_eq!(selected(&p), selected(&leaf), "{path}");
+    }
+}
+
+/// The top-level modules under `xtask/src`: each `.rs` file and each folder, less the crate roots.
+fn top_level_modules(root: &Path) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for entry in std::fs::read_dir(root.join("xtask/src")).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            out.insert(name);
+        } else if let Some(stem) = name.strip_suffix(".rs") {
+            out.insert(stem.to_owned());
+        }
+    }
+    out.remove("main");
+    out.remove("lib");
+    out
+}
+
+/// The top-level module a file under `xtask/src/` belongs to.
+fn module_of(file: &str) -> &str {
+    let rest = &file["xtask/src/".len()..];
+    let first = rest.split('/').next().unwrap_or(rest);
+    first.strip_suffix(".rs").unwrap_or(first)
+}
+
+/// Every top-level xtask module is the gate's own code (a hosted command reaches it), a local tool
+/// ([`LOCAL_TOOL_MODULES`]) or test code (`#[cfg(test)] mod` in `main.rs`), and only one of the
+/// three. [`RULES`] agrees: each file of a local module is a local tool, but the run service's
+/// files the gate takes items from, and no other xtask source file is one.
+#[test]
+fn every_xtask_module_has_one_class() {
+    let root = root();
+    let reach = reach(&root);
+    let local: BTreeSet<String> = LOCAL_TOOL_MODULES.iter().map(|m| (*m).to_owned()).collect();
+    let main = std::fs::read_to_string(root.join("xtask/src/main.rs")).unwrap();
+    let test_only: BTreeSet<String> = test_module_files(&main).into_iter().collect();
+    let modules = top_level_modules(&root);
+    let mut wrong = Vec::new();
+    for m in &modules {
+        let classes: Vec<&str> = [
+            ("reached by a hosted command", reach.modules.contains(m)),
+            ("a local tool", local.contains(m)),
+            ("test code", test_only.contains(m)),
+        ]
+        .into_iter()
+        .filter(|(_, on)| *on)
+        .map(|(class, _)| class)
+        .collect();
+        if classes.len() != 1 {
+            wrong.push(format!("{m}: {classes:?}"));
+        }
+    }
+    for m in &local {
+        if !modules.contains(m) {
+            wrong.push(format!(
+                "{m}: LOCAL_TOOL_MODULES names it, yet xtask/src has no such module"
+            ));
+        }
+    }
+    // The files defining the items, and `fixture_runner.rs`, whose start-time read the process
+    // table calls (`the_gate_takes_only_the_named_run_service_items`).
+    let item_files: BTreeSet<String> = RUN_SERVICE_ITEMS
+        .iter()
+        .map(|(_, f)| *f)
+        .chain(["fixture_runner.rs"])
+        .map(|f| format!("xtask/src/{RUN_SERVICE}/{f}"))
+        .collect();
+    let mut files = Vec::new();
+    rust_files_under(&root, "xtask/src", &mut files);
+    for f in &files {
+        let in_local = local.contains(module_of(f));
+        let want = in_local && !item_files.contains(f);
+        if is_local_tool(f) != want {
+            wrong.push(format!(
+                "{f}: a local tool in RULES is {}, its class says {want}",
+                is_local_tool(f)
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "xtask's module classes:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// The pieces of the hosted gate's `plan_code`, the paths whose change runs every job and carries
+/// nothing: its `plan_code='…'` and `plan_code+='…'` lines joined, the alternation split as
+/// plain text, each piece unescaped. A file piece ends in `$`; a folder piece ends in `/`.
+fn plan_guard(workflow: &str) -> Vec<String> {
+    let code: String = workflow
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            l.strip_prefix("plan_code='")
+                .or_else(|| l.strip_prefix("plan_code+='"))
+                .and_then(|rest| rest.strip_suffix('\''))
+        })
+        .collect();
+    let alternation = code
+        .strip_prefix("^(")
+        .and_then(|c| c.strip_suffix(')'))
+        .unwrap_or_else(|| panic!("plan_code is no ^(…) alternation: {code}"));
+    alternation
+        .split('|')
+        .map(|piece| {
+            assert!(
+                piece.ends_with('$') || piece.ends_with('/'),
+                "plan_code: {piece} is neither a whole file nor a folder"
+            );
+            piece.replace("\\.", ".").trim_end_matches('$').to_owned()
+        })
+        .collect()
+}
+
+/// The hosted gate's Plan step names every file the plan's code is built from: each file a hosted
+/// command reaches, `main.rs`, `lib.rs` and xtask's manifest, beside the workflows and the
+/// `cargo xtask` alias. A change to one runs every job and carries nothing.
+#[test]
+fn the_plan_guard_names_every_reached_file() {
+    let root = root();
+    let workflow = std::fs::read_to_string(root.join(super::HOSTED_GATE_WORKFLOW)).unwrap();
+    let named: BTreeSet<String> = plan_guard(&workflow).into_iter().collect();
+    let mut want: BTreeSet<String> = reach(&root).files.into_iter().map(|(f, _)| f).collect();
+    want.extend(
+        [
+            ".github/",
+            ".cargo/config.toml",
+            "xtask/Cargo.toml",
+            "xtask/src/main.rs",
+            "xtask/src/lib.rs",
+        ]
+        .map(str::to_owned),
+    );
+    assert_eq!(
+        named,
+        want,
+        "the plan_code of {}: missing {:?}, extra {:?}",
+        super::HOSTED_GATE_WORKFLOW,
+        want.difference(&named).collect::<Vec<_>>(),
+        named.difference(&want).collect::<Vec<_>>()
+    );
+}
+
+/// What the hosted plan selects for a change, against what the local plan selects.
+enum Want {
+    /// Only the hosted checks that still read a local tool (`super::hosted_local_effects`): lint,
+    /// xtask's tests and the phone suite's team-id search, with xtask the one test package.
+    LocalChecks,
+    /// Every hosted job, every package.
+    Every,
+    /// The hosted output of these paths alone.
+    SameAs(&'static [&'static str]),
+    /// The hosted output equals the local plan's: nothing is left out.
+    AsLocal,
+    /// The local plan's test packages.
+    LocalTests(&'static str),
+}
+
+/// A local tool's change keeps on GitHub only the checks that still read it, and leaves the rest
+/// of a mixed change as it is; the gate's own code and an unknown path still run every job; the
+/// local plan keeps its effects.
+#[test]
+fn the_hosted_plan_leaves_out_local_tools() {
+    let pkgs = Packages::load(&root()).expect("cargo metadata over the three graphs");
+    let of = |paths: &[&str], target: Target| -> super::Plan {
+        let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
+        plan_with(
+            &pkgs,
+            &paths,
+            READS,
+            &RootDelta::unknown("no base"),
+            None,
+            target,
+        )
+    };
+    let out = |p: &super::Plan| github_output(&root(), &pkgs, p, &MacRule::Every);
+    let local_checks = [
+        "lint=true",
+        "test=true",
+        "tauri_suites=false",
+        "frontend_static=false",
+        "frontend_unit=true",
+        "e2e=false",
+        "deps_security=false",
+        "test_packages=xtask",
+    ];
+    let cases: &[(&str, &[&str], Want)] = &[
+        (
+            "the git-write tool",
+            &[".hylla/lane/src/lib.rs"],
+            Want::LocalChecks,
+        ),
+        (
+            "the build-folder cleaner",
+            &[".hylla/build-clean/src/sweep.rs"],
+            Want::LocalChecks,
+        ),
+        ("worktrunk's hooks", &[".config/wt.toml"], Want::LocalChecks),
+        (
+            "the run service",
+            &["xtask/src/heavy_queue/request.rs"],
+            Want::LocalChecks,
+        ),
+        (
+            "the run service's tests",
+            &["xtask/tests/heavy_queue_service.rs"],
+            Want::LocalChecks,
+        ),
+        (
+            "a contributor hook, which xtask's tests and lint's hook suites read",
+            &[".claude/hooks/signal_guard.py"],
+            Want::LocalChecks,
+        ),
+        (
+            "a skill, which the case guard reads",
+            &[".claude/skills/handoff/SKILL.md"],
+            Want::LocalChecks,
+        ),
+        ("a git hook", &[".githooks/pre-commit"], Want::LocalChecks),
+        (
+            "check-mine, whose unit tests xtask's tests run",
+            &["xtask/src/check_mine.rs"],
+            Want::LocalChecks,
+        ),
+        (
+            "build-empty",
+            &["xtask/src/build_empty/at.rs"],
+            Want::LocalChecks,
+        ),
+        (
+            "gate-proof, which the gate's own tests call",
+            &["xtask/src/gate_proof.rs"],
+            Want::LocalChecks,
+        ),
+        (
+            "the scratch check, whose marker the map's tests read",
+            &["xtask/src/scratch.rs"],
+            Want::LocalChecks,
+        ),
+        (
+            "the tool check, which hosted lint compiles",
+            &["xtask/src/doctor.rs"],
+            Want::LocalChecks,
+        ),
+        (
+            "a local tool beside a product crate",
+            &[".hylla/lane/src/lib.rs", "crates/mapeq/src/lib.rs"],
+            Want::SameAs(&["crates/mapeq/src/lib.rs"]),
+        ),
+        ("the map", &["xtask/src/gate_map.rs"], Want::Every),
+        (
+            "a run-service file the gate takes from",
+            &["xtask/src/heavy_queue/config.rs"],
+            Want::Every,
+        ),
+        ("an unknown path", &["some/new/file"], Want::Every),
+        (
+            "a local tool beside an unknown path",
+            &[".hylla/lane/src/lib.rs", "some/new/file"],
+            Want::Every,
+        ),
+        (
+            "the agent launcher",
+            &[".hylla/launcher/src/lib.rs"],
+            Want::AsLocal,
+        ),
+        (
+            "xtask's own tests",
+            &["xtask/tests/it/gate_scope.rs"],
+            Want::AsLocal,
+        ),
+        (
+            "the git-write tool, planned locally",
+            &[".hylla/lane/src/lib.rs"],
+            Want::LocalTests("hylla-lane xtask"),
+        ),
+        (
+            "the run service, planned locally",
+            &["xtask/src/heavy_queue/request.rs"],
+            Want::LocalTests("xtask"),
+        ),
+    ];
+    for (case, paths, want) in cases {
+        let hosted = of(paths, Target::Hosted);
+        match want {
+            Want::LocalChecks => {
+                assert!(
+                    hosted.everything.is_none(),
+                    "{case}: {:?}",
+                    hosted.everything
+                );
+                let lines = out(&hosted);
+                for line in local_checks {
+                    assert!(lines.iter().any(|l| l == line), "{case}: {line}: {lines:?}");
+                }
+                let reached: Vec<&str> = hosted
+                    .workspace(&pkgs)
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .filter(|n| *n != "xtask")
+                    .collect();
+                assert!(reached.is_empty(), "{case}: {reached:?}");
+            }
+            Want::Every => {
+                assert!(hosted.everything.is_some(), "{case}");
+                assert!(
+                    job_selection(&hosted).iter().all(|(_, r)| r.is_ok()),
+                    "{case}: {:?}",
+                    job_selection(&hosted)
+                );
+                assert_eq!(test_packages(&pkgs, &hosted), "--workspace", "{case}");
+            }
+            Want::SameAs(alone) => {
+                assert_eq!(out(&hosted), out(&of(alone, Target::Hosted)), "{case}");
+            }
+            Want::AsLocal => {
+                assert_eq!(out(&hosted), out(&of(paths, Target::Local)), "{case}");
+            }
+            Want::LocalTests(names) => {
+                assert_eq!(
+                    test_packages(&pkgs, &of(paths, Target::Local)),
+                    *names,
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+/// On GitHub a local xtask file that holds macOS code still brings the Mac job for xtask, whose
+/// macOS modules only that job compiles; a local tool outside xtask never names the reason.
+#[test]
+fn a_local_tools_macos_code_reaches_the_mac_job_only_through_xtask() {
+    let root = root();
+    let pkgs = Packages::load(&root).expect("cargo metadata over the three graphs");
+    let request = "xtask/src/heavy_queue/request.rs".to_owned();
+    let changed = vec![request.clone()];
+    let p = plan_with(
+        &pkgs,
+        &changed,
+        READS,
+        &RootDelta::unknown("no base"),
+        None,
+        Target::Hosted,
+    );
+    match mac_rule(&root, &pkgs, None, &p, &hosted_mac_paths(&changed)) {
+        MacRule::Changed { reached, why } => {
+            assert_eq!(reached, "xtask");
+            assert_eq!(why.as_deref(), Some(request.as_str()));
+        }
+        MacRule::Every => panic!("a pull request's rule is never Every"),
+    }
+    let mixed: Vec<String> = [
+        ".hylla/lane/src/lib.rs",
+        ".claude/hooks/signal_guard.py",
+        request.as_str(),
+        "crates/hylla-sessions/src/lib.rs",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    assert_eq!(
+        hosted_mac_paths(&mixed),
+        [
+            request.clone(),
+            "crates/hylla-sessions/src/lib.rs".to_owned()
+        ]
+    );
+}
+
+/// No package outside the local tools depends on one, so a hosted plan that leaves out a local
+/// tool's change never leaves out a product package that would have been tested for it.
+#[test]
+fn no_product_package_depends_on_a_local_tool() {
+    let pkgs = Packages::load(&root()).expect("cargo metadata over the three graphs");
+    let local: BTreeSet<usize> = (0..pkgs.0.len())
+        .filter(|i| is_local_package(&pkgs.0[*i]))
+        .collect();
+    let names: BTreeSet<&str> = local.iter().map(|i| pkgs.0[*i].name.as_str()).collect();
+    assert_eq!(
+        names,
+        BTreeSet::from(["hylla-build-clean", "hylla-lane"]),
+        "the local tools' packages"
+    );
+    for i in &local {
+        let product: Vec<&str> = pkgs
+            .dependents_closure(&BTreeSet::from([*i]))
+            .into_iter()
+            .filter(|j| !local.contains(j))
+            .map(|j| pkgs.0[j].name.as_str())
+            .collect();
+        assert!(
+            product.is_empty(),
+            "{} is a local tool, yet {product:?} depend on it",
+            pkgs.0[*i].name
+        );
     }
 }

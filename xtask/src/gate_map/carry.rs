@@ -50,8 +50,8 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use super::{
-    HOSTED_GATE_WORKFLOW, Packages, READS, changed_paths, delta_for, github_output, mac_rule,
-    plan_with, short,
+    HOSTED_GATE_WORKFLOW, Packages, READS, Target, changed_paths, delta_for, github_output,
+    hosted_mac_paths, mac_rule, plan_with, short,
 };
 use crate::{ci_job, gate_stamp};
 
@@ -667,8 +667,14 @@ impl Edges for GitHub<'_> {
     fn since(&self, commit: &str) -> Result<Vec<String>> {
         let changed = changed_since(self.root, commit, &self.head)?;
         let delta = delta_for(self.root, commit, self.pkgs, &changed);
-        let p = plan_with(self.pkgs, &changed, READS, &delta, None);
-        let rule = mac_rule(self.root, self.pkgs, Some(commit), &p, &changed);
+        let p = plan_with(self.pkgs, &changed, READS, &delta, None, Target::Hosted);
+        let rule = mac_rule(
+            self.root,
+            self.pkgs,
+            Some(commit),
+            &p,
+            &hosted_mac_paths(&changed),
+        );
         Ok(github_output(self.root, self.pkgs, &p, &rule))
     }
 
@@ -771,8 +777,9 @@ mod tests {
         lines
     }
 
-    /// The lines the real map gives for a change to `paths`, with the macOS rule the change
-    /// since a base takes (`GitHub`'s `since`), read in the working tree.
+    /// The lines the real map gives for a change to `paths` under the local plan, with the macOS
+    /// rule over those paths, read in the working tree. `GitHub`'s `since` plans the hosted way;
+    /// the two agree for every path that is not a local tool.
     fn real(pkgs: &Packages, paths: &[&str]) -> Vec<String> {
         let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
         let root = crate::workspace_root().expect("the test binary runs inside the workspace");

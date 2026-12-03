@@ -1391,7 +1391,7 @@ fn required(
     base: Option<&str>,
 ) -> Result<Vec<Required>> {
     let mb = merge_base(root, base)?;
-    let (_, _, plan) = gate_map::plan_since(root, pkgs, Some(&mb))?;
+    let (_, _, plan) = gate_map::plan_since(root, pkgs, Some(&mb), gate_map::Target::Local)?;
     let mut scope = gate_map::stamp_scope(pkgs, &plan, &mb);
     if let Some(o) = scope.as_object_mut() {
         o.remove("environment");
@@ -1426,7 +1426,14 @@ fn moved_between(
 ) -> Result<Moved> {
     let changed = ci_job::changed_files(root, &[&origin.head, head])?;
     let delta = gate_map::delta_for(root, &origin.head, pkgs, &changed);
-    let plan = gate_map::plan_with(pkgs, &changed, gate_map::READS, &delta, None);
+    let plan = gate_map::plan_with(
+        pkgs,
+        &changed,
+        gate_map::READS,
+        &delta,
+        None,
+        gate_map::Target::Local,
+    );
     let instances = if plan.everything.is_some() {
         Tier::ALL.iter().map(|t| t.name().to_owned()).collect()
     } else {
