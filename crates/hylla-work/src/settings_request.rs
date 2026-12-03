@@ -646,12 +646,14 @@ async fn request_card(
 }
 
 /// The settings requests open at one pin, each with the cards its `on` edges
-/// name: which decision can touch which card, known before any decision is
-/// read. Two reads in all, ids and edges with no body, however many are open.
+/// name, in the order the store reads them: which decision can touch which
+/// card, known before any decision is read. One read of their ids and one of
+/// their `on` edges, with no body, never one per request; the store pages the
+/// edge read by the ids it binds at once, as it pages every read by ids.
 #[derive(Debug, Default)]
 pub(crate) struct OpenRequests {
     /// Each open request, by id, with the cards it is on.
-    on: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    on: BTreeMap<NodeId, Vec<NodeId>>,
 }
 
 impl OpenRequests {
@@ -670,10 +672,8 @@ impl OpenRequests {
             .work_pending_request_ids(work.scope.clone(), at)
             .try_collect()
             .await?;
-        let mut on: BTreeMap<NodeId, BTreeSet<NodeId>> =
-            ids.iter().map(|id| (id.clone(), BTreeSet::new())).collect();
         if ids.is_empty() {
-            return Ok(Self { on });
+            return Ok(Self::default());
         }
         let edges: Vec<hylla_model::Edge> = work
             .storage
@@ -686,39 +686,87 @@ impl OpenRequests {
             )
             .try_collect()
             .await?;
+        Ok(Self::from_edges(ids, edges))
+    }
+
+    /// The requests `ids` with the cards the `on` edges among `edges` name,
+    /// each request's in the order of `edges`.
+    fn from_edges(ids: Vec<NodeId>, edges: Vec<hylla_model::Edge>) -> Self {
+        let mut on: BTreeMap<NodeId, Vec<NodeId>> =
+            ids.into_iter().map(|id| (id, Vec::new())).collect();
         for edge in edges {
             if edge.relation_kind.as_deref() == Some(WorkEdgeKind::On.as_str())
                 && let Some(cards) = on.get_mut(&edge.from)
             {
-                cards.insert(edge.to);
+                cards.push(edge.to);
             }
         }
-        Ok(Self { on })
+        Self { on }
     }
 
-    /// Takes out the requests on one of `cards`, in id order.
-    pub(crate) fn take_on(&mut self, cards: &BTreeSet<NodeId>) -> Vec<NodeId> {
-        let taken: Vec<NodeId> = self
-            .on
-            .iter()
-            .filter(|(_, on)| !on.is_disjoint(cards))
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in &taken {
-            self.on.remove(id);
+    /// Takes out the requests whose first `on` edge names one of `cards`, in
+    /// id order, each with that card: the card a decision is on is the one
+    /// its request's first `on` edge names, as [`DecisionsAhead::read`] reads
+    /// it. A second edge never takes a request, as its decision cannot touch
+    /// the card that edge names.
+    pub(crate) fn take_first_on(
+        &mut self,
+        cards: &BTreeSet<NodeId>,
+    ) -> Vec<(NodeId, Option<NodeId>)> {
+        self.take_where(|on| on.first().is_some_and(|card| cards.contains(card)))
+    }
+
+    /// Takes out every request left when a card that shows in `columns` can
+    /// be moved by any of them: when it shows in the decided column `decided`,
+    /// or that column is not known (`None`), as every decision then sends
+    /// its card above it. A card that shows in no column takes none. Each
+    /// comes with the card its first `on` edge names.
+    pub(crate) fn take_rest_shown_in(
+        &mut self,
+        columns: &BTreeSet<String>,
+        decided: Option<&str>,
+    ) -> Vec<(NodeId, Option<NodeId>)> {
+        if columns.is_empty() || decided.is_some_and(|done| !columns.contains(done)) {
+            return Vec::new();
         }
-        taken
-    }
-
-    /// Takes out every request left, in id order.
-    pub(crate) fn take_rest(&mut self) -> Vec<NodeId> {
-        std::mem::take(&mut self.on).into_keys().collect()
+        std::mem::take(&mut self.on)
+            .into_iter()
+            .map(|(id, on)| (id, on.into_iter().next()))
+            .collect()
     }
 
     /// No request is left.
     pub(crate) fn is_empty(&self) -> bool {
         self.on.is_empty()
     }
+
+    fn take_where(
+        &mut self,
+        on_cards: impl Fn(&[NodeId]) -> bool,
+    ) -> Vec<(NodeId, Option<NodeId>)> {
+        let taken: Vec<NodeId> = self
+            .on
+            .iter()
+            .filter(|(_, on)| on_cards(on))
+            .map(|(id, _)| id.clone())
+            .collect();
+        taken
+            .into_iter()
+            .map(|id| {
+                let card = self.on.remove(&id).and_then(|on| on.into_iter().next());
+                (id, card)
+            })
+            .collect()
+    }
+}
+
+/// Where [`DecisionsAhead::add_request`] learns the card a request is on.
+enum RequestCard {
+    /// From the request's own edges, read once its decision is known.
+    Unread,
+    /// Already read with every open request's edges: the card its first `on`
+    /// edge names, if it has one.
+    Held(Option<NodeId>),
 }
 
 /// Every [`DecidedAhead`] on one view of the board.
@@ -744,13 +792,28 @@ impl DecisionsAhead {
         head: &WorkHead,
         settings: &SettingsDb,
     ) -> Result<Self, WorkError> {
-        Self::read_where(work, head, settings, None).await
+        use futures::TryStreamExt;
+
+        let mut ahead = Self::default();
+        let ids: Vec<NodeId> = work
+            .storage
+            .work_pending_request_ids(work.scope.clone(), head.at())
+            .try_collect()
+            .await?;
+        for id in ids {
+            ahead
+                .add_request(work, head, settings, id, RequestCard::Unread)
+                .await?;
+        }
+        Ok(ahead)
     }
 
     /// [`Self::read`] of the decisions on `cards` alone. A decision's row is keyed by
     /// its request and the request's own edge names its card, so a call touching one
-    /// card never reads, and never fails on, a decision about another. A declared
-    /// column is read only when one of `cards` holds a decision.
+    /// card never reads, and never fails on, a decision about another. Which card
+    /// each open request is on is read at once for all of them: their ids, and the
+    /// edges that name their cards, never one read per request. No card asked reads
+    /// nothing. A declared column is read only when one of `cards` holds a decision.
     ///
     /// # Errors
     /// As [`Self::read`], for a decision on one of `cards`; a request's edge row that
@@ -761,38 +824,21 @@ impl DecisionsAhead {
         settings: &SettingsDb,
         cards: &BTreeSet<NodeId>,
     ) -> Result<Self, WorkError> {
-        Self::read_where(work, head, settings, Some(cards)).await
-    }
-
-    async fn read_where(
-        work: &WorkGraph,
-        head: &WorkHead,
-        settings: &SettingsDb,
-        only: Option<&BTreeSet<NodeId>>,
-    ) -> Result<Self, WorkError> {
-        use futures::TryStreamExt;
-
         let mut ahead = Self::default();
-        let ids: Vec<NodeId> = work
-            .storage
-            .work_pending_request_ids(work.scope.clone(), head.at())
-            .try_collect()
-            .await?;
-        for id in ids {
-            if let Some(cards) = only
-                && !request_card(work, head, &id)
-                    .await?
-                    .is_some_and(|card| cards.contains(&card))
-            {
-                continue;
-            }
-            ahead.add_request(work, head, settings, id).await?;
+        if cards.is_empty() {
+            return Ok(ahead);
         }
+        let on = OpenRequests::read(work, head.at())
+            .await?
+            .take_first_on(cards);
+        ahead.add_requests(work, head, settings, on).await?;
         Ok(ahead)
     }
 
     /// Adds the decisions `settings.db` holds on the open settings requests
-    /// `ids`, each read as [`Self::read`] reads it.
+    /// `requests`, each read as [`Self::read`] reads it, on the card
+    /// [`OpenRequests`] holds for it: the card that took it is the card its
+    /// decision is on, with no second read to disagree.
     ///
     /// # Errors
     /// As [`Self::read`].
@@ -801,10 +847,11 @@ impl DecisionsAhead {
         work: &WorkGraph,
         head: &WorkHead,
         settings: &SettingsDb,
-        ids: Vec<NodeId>,
+        requests: Vec<(NodeId, Option<NodeId>)>,
     ) -> Result<(), WorkError> {
-        for id in ids {
-            self.add_request(work, head, settings, id).await?;
+        for (id, card) in requests {
+            self.add_request(work, head, settings, id, RequestCard::Held(card))
+                .await?;
         }
         Ok(())
     }
@@ -817,6 +864,7 @@ impl DecisionsAhead {
         head: &WorkHead,
         settings: &SettingsDb,
         id: NodeId,
+        card: RequestCard,
     ) -> Result<(), WorkError> {
         let Some(decision) = settings
             .settings_request_decision(id.as_str())
@@ -836,7 +884,11 @@ impl DecisionsAhead {
         if !head.sources_into(&id, WorkEdgeKind::Answers).is_empty() {
             return Ok(());
         }
-        let Some(card) = request_card(work, head, &id).await? else {
+        let card = match card {
+            RequestCard::Held(card) => card,
+            RequestCard::Unread => request_card(work, head, &id).await?,
+        };
+        let Some(card) = card else {
             return Ok(());
         };
         if self.column.is_none() {
@@ -1126,6 +1178,169 @@ mod tests {
             },
             answer: String::new(),
             outcome: String::new(),
+        }
+    }
+
+    /// A case of taking requests by their first card: its name, the cards
+    /// asked, and each request taken with the card it holds.
+    type FirstCase = (
+        &'static str,
+        &'static [&'static str],
+        &'static [(&'static str, &'static str)],
+    );
+
+    /// A case of a one-card read: its name, the card its request is on, the
+    /// columns the card shows in, the decided column, and whether it reads the
+    /// request.
+    type ReadCase = (
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+        Option<&'static str>,
+        bool,
+    );
+
+    fn edge(from: &str, kind: &str, to: &str) -> hylla_model::Edge {
+        hylla_model::Edge {
+            from: node(from),
+            to: node(to),
+            edge_family: hylla_model::EdgeFamily::DependsOn,
+            relation_kind: Some(kind.into()),
+            scope: hylla_model::Scope::Artifact(hylla_model::ArtifactRef {
+                artifact_id: "hylla.work".into(),
+                branch: "main".into(),
+            }),
+            algo_provenance: "human-curated".into(),
+            confidence: 1.0,
+            confidence_tier: hylla_model::ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: hylla_model::SnapshotWindow::open(hylla_model::Snapshot::new(1)),
+        }
+    }
+
+    fn open(requests: &[&str], edges: &[(&str, &str, &str)]) -> OpenRequests {
+        OpenRequests::from_edges(
+            requests.iter().map(|id| node(id)).collect(),
+            edges
+                .iter()
+                .map(|(from, kind, to)| edge(from, kind, to))
+                .collect(),
+        )
+    }
+
+    fn cards(ids: &[&str]) -> BTreeSet<NodeId> {
+        ids.iter().map(|id| node(id)).collect()
+    }
+
+    /// A request is on the cards its `on` edges name, in the order they are
+    /// read: its first names the card its decision is on, and only that card
+    /// takes it, held with it. An edge of another kind, or from a request not
+    /// open, names nothing; a request with no `on` edge holds no card.
+    #[test]
+    fn a_request_is_on_the_cards_its_on_edges_name_and_its_decision_on_the_first() {
+        let edges = [
+            ("q-two", "on", "card-b"),
+            ("q-two", "on", "card-a"),
+            ("q-refs", "refs", "card-a"),
+            ("q-gone", "on", "card-a"),
+        ];
+        let requests = ["q-two", "q-refs", "q-none"];
+        let cases: [FirstCase; 4] = [
+            ("by the second card", &["card-a"], &[]),
+            ("by the first card", &["card-b"], &[("q-two", "card-b")]),
+            (
+                "by both cards",
+                &["card-a", "card-b"],
+                &[("q-two", "card-b")],
+            ),
+            ("a card no edge names", &["card-c"], &[]),
+        ];
+        for (name, on, expected) in cases {
+            let mut open = open(&requests, &edges);
+            let taken = open.take_first_on(&cards(on));
+            let held: Vec<(NodeId, Option<NodeId>)> = expected
+                .iter()
+                .map(|(id, card)| (node(id), Some(node(card))))
+                .collect();
+            assert_eq!(taken, held, "{name}");
+            let left: Vec<&str> = requests
+                .iter()
+                .copied()
+                .filter(|id| !expected.iter().any(|(taken, _)| taken == id))
+                .collect();
+            assert_eq!(
+                open.on.keys().cloned().collect::<BTreeSet<_>>(),
+                cards(&left),
+                "{name}: what is left"
+            );
+        }
+        let mut open = open(&requests, &edges);
+        let todo = BTreeSet::from(["todo".to_owned()]);
+        assert_eq!(
+            open.take_rest_shown_in(&todo, None),
+            vec![
+                (node("q-none"), None),
+                (node("q-refs"), None),
+                (node("q-two"), Some(node("card-b"))),
+            ],
+            "the rest, each with its first card"
+        );
+    }
+
+    /// Which open requests a one-card read reads the decisions of, step by
+    /// step as it reads them: those on the card, then those on a card of a
+    /// column it shows in, then the rest only when the card shows in the
+    /// decided column or that column is unknown. A card that shows in no
+    /// column, as an archived one, reads none of the rest.
+    #[test]
+    fn a_one_card_read_reads_the_requests_that_can_move_its_card() {
+        let cases: [ReadCase; 7] = [
+            ("on the card", "card", &["todo"], Some("done"), true),
+            (
+                "on a card of a column it shows in",
+                "beside",
+                &["todo"],
+                Some("done"),
+                true,
+            ),
+            (
+                "elsewhere, the card in the decided column",
+                "far",
+                &["todo", "done"],
+                Some("done"),
+                true,
+            ),
+            (
+                "elsewhere, the card only in the decided column",
+                "far",
+                &["done"],
+                Some("done"),
+                true,
+            ),
+            (
+                "elsewhere, the decided column unknown",
+                "far",
+                &["todo"],
+                None,
+                true,
+            ),
+            ("elsewhere otherwise", "far", &["todo"], Some("done"), false),
+            ("elsewhere, the card in no column", "far", &[], None, false),
+        ];
+        for (name, on, columns, decided, read) in cases {
+            let mut open = open(&["q-1"], &[("q-1", "on", on)]);
+            let columns: BTreeSet<String> = columns.iter().map(|c| (*c).to_owned()).collect();
+            let mut taken = open.take_first_on(&cards(&["card"]));
+            taken.extend(open.take_first_on(&cards(&["beside"])));
+            taken.extend(open.take_rest_shown_in(&columns, decided));
+            let expected = if read {
+                vec![(node("q-1"), Some(node(on)))]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(taken, expected, "{name}");
+            assert_eq!(open.is_empty(), read, "{name}: what is left");
         }
     }
 
