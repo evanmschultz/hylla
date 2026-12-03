@@ -39,7 +39,9 @@ const IN_MEMORY: &str = ":memory:";
 const MMAP_BYTES: i64 = 1 << 30;
 
 /// Private page cache per connection, in KiB. It grows only as pages are read.
-const CACHE_KIB: i64 = 64 * 1024;
+/// The writer takes more while an ingest applies, up to an eighth of the
+/// machine's memory: [`crate::writer_cache`].
+pub(crate) const CACHE_KIB: i64 = 64 * 1024;
 
 /// Bytes a log file keeps once SQLite resets it. Without a limit the write-ahead
 /// log stays as large as the largest write ever made.
@@ -120,6 +122,9 @@ pub(crate) struct Conn {
     retry_counters: RetryCounters,
     /// VM steps the counted read statements ran, shared by this handle's clones.
     read_steps: ReadSteps,
+    /// The apply's cache when one is set in place of this machine's, as a
+    /// test sets it; `None` reads this machine's at the first apply.
+    apply_cache_kib: Option<Option<i64>>,
 }
 
 /// The VM steps of the read statements that report them: what a read cost
@@ -204,7 +209,23 @@ impl Conn {
             reads_apart: Arc::new(OnceLock::new()),
             retry_counters: RetryCounters::default(),
             read_steps: ReadSteps::default(),
+            apply_cache_kib: None,
         }
+    }
+
+    /// The writer's cache, in KiB, while an ingest applies its result;
+    /// `None` keeps the size in force. The machine's memory is read at the
+    /// first call, so a process that never applies never reads it.
+    pub(crate) fn apply_cache_kib(&self) -> Option<i64> {
+        self.apply_cache_kib
+            .unwrap_or_else(crate::writer_cache::apply_cache_kib_here)
+    }
+
+    /// Sets the apply's cache, so a test sees the raise this machine may not
+    /// make.
+    #[cfg(test)]
+    pub(crate) fn set_apply_cache_kib(&mut self, kib: Option<i64>) {
+        self.apply_cache_kib = Some(kib);
     }
 
     /// The count every counted read statement adds its VM steps to.
