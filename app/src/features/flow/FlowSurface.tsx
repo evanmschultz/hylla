@@ -79,7 +79,12 @@ import {
   traceLoop,
   traceStraight,
 } from "./flowDraw";
-import { createFlowHover, hoversWith } from "./flowHover";
+import {
+  createFlowHover,
+  hoverPlace as hoverPlaceOf,
+  hoversWith,
+  hoverTakesEsc,
+} from "./flowHover";
 import {
   buildFlowIndex,
   edgeRun,
@@ -108,6 +113,7 @@ import {
   zoomBand,
   zoomLimits,
 } from "./flowView";
+import { HoverBox } from "./HoverBox";
 import { edgePath, traceRun } from "./layout/levelLayout";
 
 export type { FlowTone } from "./flowColors";
@@ -596,6 +602,21 @@ export function FlowSurface({
     }),
   );
   useEffect(() => () => hover.clear(), [hover]);
+  // Esc ends a shown box while the keys are on the surface or on nothing,
+  // before the surface's own keys take it; it is listened for only while a
+  // box shows.
+  const hoverOpen = hoverId !== null;
+  useEffect(() => {
+    if (!hoverOpen) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (!hoverTakesEsc(event, hostRef.current)) return;
+      event.preventDefault();
+      hover.clear();
+    };
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () =>
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, [hoverOpen, hover]);
   // A new drawing ends it before it paints.
   // biome-ignore lint/correctness/useExhaustiveDependencies: each new index is a new drawing.
   useLayoutEffect(() => {
@@ -1646,32 +1667,19 @@ export function FlowSurface({
   let hoverPlace: CSSProperties | undefined;
   if (hoverAt !== undefined && view !== null && size !== null) {
     const { k, x, y } = view.cam;
-    const gap = KEY_INSET;
-    const { w, h } = hoverSize;
-    const bx0 = layout.x[hoverAt] * k + x;
-    const by0 = layout.y[hoverAt] * k + y;
-    const bx1 = bx0 + boxWidth[hoverAt] * k;
-    const by1 = by0 + boxHeight[hoverAt] * k;
-    const clamp = (v: number, room: number) =>
-      Math.max(gap, Math.min(v, room - gap));
-    const left = clamp(bx0, size.w - w);
-    const top = clamp(by0, size.h - h);
-    const sides = [
-      { left: bx1 + gap, top },
-      { left: bx0 - gap - w, top },
-      { left, top: by1 + gap },
-      { left, top: by0 - gap - h },
-    ];
-    const fits = (s: { left: number; top: number }) =>
-      s.left >= gap &&
-      s.left + w <= size.w - gap &&
-      s.top >= gap &&
-      s.top + h <= size.h - gap;
-    const side = sides.find(fits) ?? sides[0];
-    hoverPlace = {
-      left: clamp(side.left, size.w - w),
-      top: clamp(side.top, size.h - h),
-    };
+    const left = layout.x[hoverAt] * k + x;
+    const top = layout.y[hoverAt] * k + y;
+    hoverPlace = hoverPlaceOf(
+      {
+        left,
+        top,
+        right: left + boxWidth[hoverAt] * k,
+        bottom: top + boxHeight[hoverAt] * k,
+      },
+      hoverSize,
+      size,
+      KEY_INSET,
+    );
   }
 
   const endPointer = (e: React.PointerEvent) => {
@@ -1764,6 +1772,9 @@ export function FlowSurface({
           move((cam) => ({ ...cam, x: cam.x + dx, y: cam.y + dy }), true);
         switch (e.key) {
           case "Escape": {
+            // An Esc the shown hover box took, by its window listener, does
+            // nothing more.
+            if (e.defaultPrevented) return;
             // Esc closes the hover box first; then it folds an open key; then
             // it unpins and keeps the selection, then clears it; with nothing
             // to clear it is the app's.
@@ -2044,20 +2055,12 @@ export function FlowSurface({
           />
         )}
         {hoverNode !== undefined && hoverPlace !== undefined && (
-          // Not linked to its box by aria-describedby: the box's name already
-          // holds the title, and words that come a moment after the focus
-          // are not read with it.
-          <div
+          <HoverBox
             ref={hoverRef}
-            className="flow-hover"
-            role="tooltip"
+            name={hoverNode.title}
+            detail={hoverNode.detail}
             style={hoverPlace}
-          >
-            <p className="flow-hover-title">{hoverNode.title}</p>
-            {hoverNode.detail !== undefined && (
-              <p className="flow-hover-detail">{hoverNode.detail}</p>
-            )}
-          </div>
+          />
         )}
         {overview ? (
           <canvas ref={canvasRef} className="flow-overview" />

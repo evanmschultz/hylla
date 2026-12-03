@@ -61,7 +61,7 @@ const KIND_LOOKS: readonly {
 ];
 
 /** The kind's last part, in words: `code.function_item` is "function item". */
-const kindWords = (kind: string) =>
+export const kindWords = (kind: string): string =>
   kind.slice(kind.lastIndexOf(".") + 1).replace(/_/g, " ");
 
 /**

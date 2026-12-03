@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createFlowHover, HOVER_REST_MS, hoversWith } from "./flowHover";
+import {
+  createFlowHover,
+  HOVER_REST_MS,
+  hoverPlace,
+  hoversWith,
+} from "./flowHover";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -186,5 +191,56 @@ describe("createFlowHover", () => {
     expect(vi.getTimerCount()).toBe(0);
     vi.advanceTimersByTime(1000);
     expect(log).toEqual([]);
+  });
+});
+
+describe("hoverPlace", () => {
+  it("puts the box after its target, else before, else below, else above, inside the room", () => {
+    const cases: {
+      name: string;
+      target: { left: number; top: number; right: number; bottom: number };
+      size: { w: number; h: number };
+      room: { w: number; h: number };
+      at: { left: number; top: number };
+    }[] = [
+      {
+        name: "after it where it fits",
+        target: { left: 100, top: 100, right: 140, bottom: 120 },
+        size: { w: 80, h: 30 },
+        room: { w: 400, h: 300 },
+        at: { left: 148, top: 100 },
+      },
+      {
+        name: "before it near the right edge",
+        target: { left: 320, top: 100, right: 360, bottom: 120 },
+        size: { w: 80, h: 30 },
+        room: { w: 400, h: 300 },
+        at: { left: 232, top: 100 },
+      },
+      {
+        name: "below a target as wide as the room",
+        target: { left: 10, top: 100, right: 190, bottom: 120 },
+        size: { w: 80, h: 30 },
+        room: { w: 200, h: 300 },
+        at: { left: 10, top: 128 },
+      },
+      {
+        name: "above it when below has no room",
+        target: { left: 10, top: 110, right: 190, bottom: 130 },
+        size: { w: 80, h: 30 },
+        room: { w: 200, h: 150 },
+        at: { left: 10, top: 72 },
+      },
+      {
+        name: "after it, held inside the room, where no side fits",
+        target: { left: 10, top: 10, right: 30, bottom: 30 },
+        size: { w: 80, h: 40 },
+        room: { w: 100, h: 50 },
+        at: { left: 12, top: 8 },
+      },
+    ];
+    for (const c of cases) {
+      expect(hoverPlace(c.target, c.size, c.room, 8), c.name).toEqual(c.at);
+    }
   });
 });

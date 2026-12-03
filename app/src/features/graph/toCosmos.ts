@@ -674,6 +674,59 @@ export function toCosmos(
 }
 
 /**
+ * The link colours and widths a selection of `id` would give `input`'s
+ * links, and nothing else: the hover box lights the chain of the node a
+ * pointer rests on with the selection's own lit links, while every point
+ * keeps its size, colour and place and every label stays. Null where the
+ * links already show a selection or a pin, or where `id` is not drawn.
+ */
+export function hoverLinks(
+  graph: HyllaGraph,
+  input: CosmosInput,
+  id: string,
+  colors: GraphColors = FALLBACK_GRAPH_COLORS,
+): { linkColors: Float32Array; linkWidths: Float32Array } | null {
+  if (input.lit !== null || input.pinned) return null;
+  const at = visiblePointIndex(input, id);
+  if (at === undefined) return null;
+  const chainIndex = chainIndexOf(graph);
+  const chain = walkChain(chainIndex, at);
+  const [mr, mg, mb] = colors.muted;
+  const [pr, pg, pb] = colors.primary;
+  const linkColors = new Float32Array(input.linkCount * 4);
+  const linkWidths = new Float32Array(input.linkCount);
+  // Without a selection or a pin, the links are the graph's edges in order,
+  // less each one with an end that is not drawn.
+  let link = 0;
+  let edgeIndex = -1;
+  let fits = true;
+  graph.forEachEdge((_edge, _attrs, source, target) => {
+    edgeIndex += 1;
+    const s = input.idToIndex.get(source);
+    const t = input.idToIndex.get(target);
+    if (s === undefined || t === undefined) return;
+    if (!(input.pointSizes[s] > 0) || !(input.pointSizes[t] > 0)) return;
+    if (link >= input.linkCount) {
+      fits = false;
+      return;
+    }
+    const onChain = edgeLit(
+      chain,
+      chainIndex.edgeUpper[edgeIndex],
+      chainIndex.edgeLower[edgeIndex],
+    );
+    const o = link * 4;
+    linkColors[o] = onChain ? pr : mr;
+    linkColors[o + 1] = onChain ? pg : mg;
+    linkColors[o + 2] = onChain ? pb : mb;
+    linkColors[o + 3] = onChain ? LIT_LINK_ALPHA : OFF_CHAIN_LINK_ALPHA;
+    linkWidths[link] = onChain ? LIT_LINK_WIDTH : LINK_WIDTH;
+    link += 1;
+  });
+  return fits && link === input.linkCount ? { linkColors, linkWidths } : null;
+}
+
+/**
  * Resolves an id only when its projected point is visible. Hidden size-0 points
  * keep their stable index but may not receive Cosmos focus or camera navigation.
  */
