@@ -20,10 +20,17 @@
 # Never name a larger runner here: larger runners are billed, also for a public repository.
 # ubuntu-24.04 (4 cores, 16 GB) and macos-26 (3 Apple M1 cores, 7 GB) are standard runners.
 #
-# Build cache: only `mac-crates` keeps one. It restores and saves hosted-gate.yml's mac-crates
-# cache, and is its only saver: the hosted job tests only the packages a change reaches, so a
-# commit it recorded would give old times to another package's newer change. The pull requests
-# that run that job build from the night's build; every other job builds from a clean checkout.
+# Build cache: `mac-crates` and `mac-tauri` keep one each. Each restores and saves the cache of
+# hosted-gate.yml's job of its name, under that job's key, when its build step passed, whatever its
+# tests then say. `mac-crates` is that cache's only saver: the hosted job tests only the packages
+# a change reaches, so a commit it recorded would give old times to another package's newer
+# change. `mac-tauri` saves beside a push to main whose suites passed, which a newer merge most
+# often cancels first. Their "Restore the build cache" and "Source times" steps, and mac-tauri's
+# "Save the build cache", are the hosted job's, line for line (`if:` and comments aside); a test
+# in xtask/src/gate_map/push_base.rs holds them equal. When the suites did not pass, `mac-tauri`
+# drops what they build at run time and its Build step does not, before the save. `mac-crates`
+# drops nothing: its Build step builds the scripted agents its tests ask for. The pull requests
+# that run those jobs build from the night's build; every other job builds from a clean checkout.
 #
 # EVERY PINNED THING IS EXACT. Each action is pinned by full commit SHA with its release beside
 # it, because a tag can be moved to other code after we read it. The Rust version is
@@ -66,7 +73,8 @@ env:
 
 jobs:
     # The workspace's API docs, warnings denied. Its own `ci-job` entry point is not in main yet;
-    # this is the command that entry point runs.
+    # this is the command that entry point runs on GitHub, with the developer's own machine tools
+    # left out (`gate_map::MAC_LEFT_OUT`), as the hosted lint leaves them out.
     docs:
         name: docs
         # Off while the repository is private: then every runner minute is billed.
@@ -94,7 +102,7 @@ jobs:
             - name: Docs
               env:
                   RUSTDOCFLAGS: -D warnings --document-private-items -A rustdoc::private_intra_doc_links
-              run: cargo doc --locked --workspace --all-features --no-deps
+              run: cargo doc --locked --workspace --exclude hylla-lane --exclude hylla-build-clean --all-features --no-deps
 
     # Every hook suite under the pinned CPython. The suites feed command text to the guards and
     # read their verdicts; nothing in them needs macOS, so the cheaper Linux runner does. xtask
@@ -470,6 +478,26 @@ jobs:
                   cat "$RUNNER_TEMP/plan"
                   cat "$RUNNER_TEMP/plan" >> "$GITHUB_OUTPUT"
 
+            # The test programs are built in a step of their own, with the Tests step's packages,
+            # features and lock flag, so the Tests step rebuilds nothing. The cache is saved when this
+            # build passed, whatever the tests then say: a red test leaves a whole build, and without
+            # the save every pull request of the next day builds from an older night. The scripted
+            # agents the tests ask for (`build_bin` in crates/hylla-test-support/src/lib.rs) are
+            # binaries of hylla-test-support, a package of the plan with integration tests, so this
+            # build makes them too, and a red test leaves no older agent to drop before the save.
+            - name: Build
+              id: build
+              env:
+                  PACKAGES: ${{ steps.plan.outputs.mac_packages }}
+              run: |
+                  set -euo pipefail
+                  if [ -z "$PACKAGES" ]; then
+                      echo "::error::the gate map named no macOS package"
+                      exit 1
+                  fi
+                  # shellcheck disable=SC2046,SC2086
+                  cargo nextest run --locked --all-features $(printf -- '-p %s ' $PACKAGES) --no-run
+
             # PARTITIONS is `gate_map::TEST_PARTITIONS`.
             - name: Tests
               id: tests
@@ -484,7 +512,7 @@ jobs:
                   fi
                   echo "packages: $PACKAGES"
                   # nextest's run ceiling (`global-timeout`) is per run, so each hashed partition has the
-                  # whole of it. The first run builds; the later ones reuse its build. A red partition
+                  # whole of it. Each run reuses the Build step's build. A red partition
                   # stops none after it, as in `ci-job changed`, and fails the step at the end.
                   failed=0
                   for part in $(seq 1 "$PARTITIONS"); do
@@ -497,16 +525,19 @@ jobs:
                   exit "$failed"
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
+            # The save steps run after a red Tests step too (`!cancelled()`), keyed on the Build
+            # step and on no failed trim; a red test still ends the job red.
             - name: Trim before the save
-              if: ${{ steps.tests.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              id: trim
+              if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               run: cargo xtask build-trim target --delete
 
             - name: Record the built commit
-              if: ${{ steps.tests.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.trim.outcome != 'failure' && env.SAVE_CACHE == 'true' }}
               run: git rev-parse HEAD > target/.ci-cache-marker
 
             - name: Save the build cache
-              if: ${{ steps.tests.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.trim.outcome != 'failure' && env.SAVE_CACHE == 'true' }}
               uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: |
@@ -514,4 +545,210 @@ jobs:
                       ~/.cargo/registry/cache/
                       ~/.cargo/git/db/
                       target/
+                  key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    # The whole `mac-tauri` job of hosted-gate.yml: `ci-job tauri-suites`, both Tauri crates whole.
+    # A pull request runs that job only when a change reaches a Tauri crate, and a push to main
+    # saves its cache only when its suites passed on a run no newer merge cancelled, which is
+    # seldom. This night saves that cache under that job's key whenever both crates built, so a
+    # pull request's mac-tauri job builds from this night's build. Its steps are that job's, with
+    # the suites' builds in a step of their own.
+    mac-tauri:
+        name: mac tauri
+        # Off while the repository is private: then every runner minute is billed.
+        if: github.event.repository.private == false && github.event.repository.visibility == 'public'
+        runs-on: macos-26
+        timeout-minutes: 150
+        permissions:
+            contents: read
+        env:
+            # Only a night on main saves the cache: a run by hand on another branch would save
+            # where no pull request reads it.
+            SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Disk space
+              run: df -h /
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.99.0
+                  components: rustfmt, clippy
+
+            - name: Install cargo-nextest
+              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
+              with:
+                  tool: cargo-nextest@0.9.146
+                  fallback: none
+
+            # No `version:` input: the hash-pinned `packageManager` field is the pin. pnpm comes first:
+            # setup-node's pnpm cache asks pnpm where its store is.
+            # Its failure does not end the job: the next step finishes the switch or fails.
+            - name: Install pnpm
+              id: pnpm
+              continue-on-error: true
+              uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+              with:
+                  package_json_file: app/package.json
+
+            # The action switches its own pnpm to the pin with `pnpm self-update`, which reads npm's
+            # registry to check the release's signature. This step checks the switch and finishes it when it failed.
+            # A registry that could not be read (ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE) is tried
+            # again; a release that does not match its signature or checksum, and every other failure,
+            # stops the job at once. It runs in the action's folder: in the checkout, self-update would
+            # rewrite the pin.
+            - name: Switch pnpm to its pin
+              run: |
+                  want=$(sed -n 's/.*"packageManager": *"pnpm@\([^+"]*\).*/\1/p' app/package.json)
+                  test -n "$want"
+                  cd ~/setup-pnpm
+                  for try in 1 2 3 4 5; do
+                      hash -r
+                      if [ "$(pnpm --version)" = "$want" ]; then
+                          exit 0
+                      fi
+                      if out=$(pnpm self-update "$want" 2>&1); then
+                          echo "$out"
+                          continue
+                      fi
+                      echo "$out"
+                      case "$out" in
+                          *ERR_PNPM_PNPM_ENGINE_IDENTITY_MISMATCH* | *ERR_PNPM_TARBALL_INTEGRITY*)
+                              echo "::error::pnpm $want does not match its signed npm release: the job stops without trying again"
+                              exit 1
+                              ;;
+                          *ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE*) ;;
+                          *)
+                              echo "::error::pnpm $want could not be installed, and not because the registry could not be read: see the lines above"
+                              exit 1
+                              ;;
+                      esac
+                      if [ "$try" = 5 ]; then
+                          echo "::error::pnpm $want could not be installed after 5 tries: the runner could not read npm's registry"
+                          exit 1
+                      fi
+                      sleep $((try * 10))
+                  done
+                  hash -r
+                  test "$(pnpm --version)" = "$want"
+
+            - name: Install Node, with the pnpm store cache
+              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+              with:
+                  node-version: 26.8.2
+                  cache: pnpm
+                  cache-dependency-path: |
+                      app/pnpm-lock.yaml
+                      mobile/pnpm-lock.yaml
+
+            # The link and markup contract tests run the phone's TypeScript clients with app's vitest.
+            - name: Install app dependencies
+              working-directory: app
+              run: pnpm install --frozen-lockfile
+
+            - name: Install mobile dependencies
+              working-directory: mobile
+              run: pnpm install --frozen-lockfile
+
+            # Each Tauri crate embeds a built front end (frontendDist in its tauri.conf.json) and does not
+            # compile without it: the same two builds `ci-job frontend-static` makes.
+            - name: Front-end builds the apps embed
+              working-directory: app
+              run: |
+                  node_modules/.bin/vite build
+                  node_modules/.bin/vite build --mode mobile
+
+            # hosted-gate.yml's mac-tauri key scheme, which that job restores from.
+            - name: Restore the build cache
+              id: cache
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                      app/src-tauri/target/
+                      mobile/src-tauri/target/
+                  key: rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'mobile/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  restore-keys: |
+                      rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'mobile/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+
+            # "Source times" in hosted-gate.yml's header: every tracked file gets one old time, and
+            # only the files that differ from the cached build's commit get the current one.
+            - name: Source times
+              run: |
+                  set -euo pipefail
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
+                  base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
+                  if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
+                      && git cat-file -e "$base^{commit}"; then
+                      git diff -z --name-only --no-renames --diff-filter=d "$base" HEAD \
+                          | xargs -0 -r touch -h -m --
+                      echo "files marked changed since the cached build's commit $base: $(git diff --name-only --no-renames --diff-filter=d "$base" HEAD | wc -l)"
+                  else
+                      git ls-files -z | xargs -0 touch -h -m --
+                      echo "no usable cached build: every file marked changed"
+                  fi
+
+            # The builds of `ci-job tauri-suites` (xtask/src/ci_job.rs), with its very commands and
+            # flags, in a step of their own, so the Tauri suites step rebuilds nothing: the root
+            # lock's fetch, then each Tauri crate's clippy and test programs. The cache is saved when
+            # this build passed, whatever the suites then say: a red suite leaves a whole build, and
+            # without the save every pull request of the next day builds from an older one.
+            - name: Build
+              id: build
+              run: |
+                  set -euo pipefail
+                  cargo fetch --locked --manifest-path Cargo.toml
+                  cargo clippy --locked --manifest-path mobile/src-tauri/Cargo.toml --all-targets -- -D warnings
+                  cargo nextest run --locked --manifest-path mobile/src-tauri/Cargo.toml --no-run
+                  cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnings
+                  cargo nextest run --locked --manifest-path app/src-tauri/Cargo.toml --no-run
+
+            - name: Tauri suites
+              id: suites
+              run: cargo xtask ci-job tauri-suites
+
+            # The pty daemon tests build `hylla-sessions` during the suites, into
+            # app/src-tauri/target/protocol-test. A red suite may have stopped before that build, and
+            # an older one recorded as built on this commit would test stale code, so it goes.
+            - name: Drop what the suites build
+              id: drop
+              if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.suites.outcome != 'success' && env.SAVE_CACHE == 'true' }}
+              run: rm -rf app/src-tauri/target/protocol-test
+
+            # What the cache keeps stays inside its size limit: xtask's own trim of old build output,
+            # in each of the three build folders. The save steps run after a red suite too
+            # (`!cancelled()`), keyed on the Build step and on no failed drop or trim; a red suite
+            # still ends the job red.
+            - name: Trim before the save
+              id: trim
+              if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              run: |
+                  cargo xtask build-trim target --delete
+                  cargo xtask build-trim app/src-tauri/target --delete
+                  cargo xtask build-trim mobile/src-tauri/target --delete
+
+            - name: Record the built commit
+              if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.drop.outcome != 'failure' && steps.trim.outcome != 'failure' && env.SAVE_CACHE == 'true' }}
+              run: git rev-parse HEAD > target/.ci-cache-marker
+
+            - name: Save the build cache
+              if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.drop.outcome != 'failure' && steps.trim.outcome != 'failure' && env.SAVE_CACHE == 'true' }}
+              uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                      app/src-tauri/target/
+                      mobile/src-tauri/target/
                   key: ${{ steps.cache.outputs.cache-primary-key }}

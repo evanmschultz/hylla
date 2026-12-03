@@ -350,6 +350,12 @@ struct Loopback {
 
 impl Loopback {
     fn start() -> Self {
+        Self::start_with(REQUEST_LIFETIME)
+    }
+
+    /// A pool whose requests live for `lifetime`, so a test that holds
+    /// requests open does not depend on how fast the machine runs it.
+    fn start_with(lifetime: Duration) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind the loopback server");
         let port = listener.local_addr().expect("its address").port();
         let log: Log = Arc::default();
@@ -377,7 +383,9 @@ impl Loopback {
                 .spawn(move || {
                     while !stopped.load(Ordering::SeqCst) {
                         match listener.accept() {
-                            Ok((stream, _)) => answer(stream, &seen, &page, &html, &svg, &stopped),
+                            Ok((stream, _)) => {
+                                answer(stream, &seen, &page, &html, &svg, &stopped, lifetime);
+                            }
                             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                                 std::thread::sleep(LOOPBACK_POLL);
                             }
@@ -418,8 +426,16 @@ impl Drop for Loopback {
     }
 }
 
-fn answer(mut stream: TcpStream, log: &Log, page: &str, html: &str, svg: &str, stop: &AtomicBool) {
-    let deadline = Instant::now() + REQUEST_LIFETIME;
+fn answer(
+    mut stream: TcpStream,
+    log: &Log,
+    page: &str,
+    html: &str,
+    svg: &str,
+    stop: &AtomicBool,
+    lifetime: Duration,
+) {
+    let deadline = Instant::now() + lifetime;
     stream.set_nonblocking(true).expect("nonblocking client");
     let active = || !stop.load(Ordering::SeqCst) && Instant::now() < deadline;
     let mut head = Vec::new();
@@ -596,6 +612,93 @@ mod loopback_tests {
             }
         }
         assert!(TcpStream::connect_timeout(&address, Duration::from_secs(2)).is_err());
+    }
+
+    fn still_open(client: &mut TcpStream) -> bool {
+        client.set_nonblocking(true).unwrap();
+        let open = matches!(
+            client.read(&mut [0]),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock
+        );
+        client.set_nonblocking(false).unwrap();
+        open
+    }
+
+    #[test]
+    fn loopback_eight_requests_overlap_before_the_ninth_is_answered() {
+        // No held request expires during the test, so only the release below
+        // can free a worker. Drop still stops them all.
+        let server = Loopback::start_with(Duration::from_secs(3600));
+        // Accept is first in, first out: the eight held requests take the
+        // workers, and the ninth waits in the backlog until one is free.
+        let mut held: Vec<_> = (0..8)
+            .map(|_| {
+                let mut client = connect(&server);
+                client.write_all(b"GET /sink/held HTTP/1.1\r\n").unwrap();
+                client
+            })
+            .collect();
+        let mut ninth = connect(&server);
+        ninth
+            .write_all(b"GET /sink/ninth HTTP/1.1\r\n\r\n")
+            .unwrap();
+        // A grace window for a spare worker to answer; the log order below is
+        // the proof, since it records the ninth only after the release.
+        ninth
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        match ninth.read(&mut [0]) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            other => panic!("the ninth request was answered beside eight held ones: {other:?}"),
+        }
+        let mut released = held.pop().unwrap();
+        released.write_all(b"\r\n").unwrap();
+        let mut reply = String::new();
+        released.read_to_string(&mut reply).unwrap();
+        assert!(reply.ends_with("\r\n\r\nok"));
+        ninth
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut reply = String::new();
+        ninth.read_to_string(&mut reply).unwrap();
+        assert!(reply.ends_with("\r\n\r\nok"));
+        // The other seven are still held, so the released worker answered the ninth.
+        assert!(
+            held.iter_mut().all(still_open),
+            "a held request ended early"
+        );
+        assert_eq!(
+            server.lines(),
+            [
+                "GET /sink/held HTTP/1.1 origin=-",
+                "GET /sink/ninth HTTP/1.1 origin=-"
+            ]
+        );
+    }
+
+    #[test]
+    fn loopback_drop_joins_every_worker_before_it_returns() {
+        for (case, unwind) in [("plain drop", false), ("owner unwind", true)] {
+            let server = Loopback::start();
+            // Each worker holds a clone of the log until it ends.
+            let log = Arc::clone(&server.log);
+            let mut busy: Vec<_> = (0..LOOPBACK_WORKERS).map(|_| connect(&server)).collect();
+            for client in &mut busy {
+                client.write_all(b"GET /sink/partial HTTP/1.1\r\n").unwrap();
+            }
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let _server = server;
+                if unwind {
+                    panic!("exercise owner cleanup on failure");
+                }
+            }));
+            assert_eq!(result.is_err(), unwind, "{case}");
+            assert_eq!(Arc::strong_count(&log), 1, "{case}: a worker outlived drop");
+        }
     }
 }
 
