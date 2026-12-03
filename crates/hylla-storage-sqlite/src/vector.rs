@@ -934,13 +934,44 @@ fn node_embeddings_table_present(tx: &Connection) -> Result<bool, SqliteError> {
     Ok(present)
 }
 
+/// The start of one facet's open vector row; test writers only.
+#[cfg(test)]
+const OPEN_FACET_START_SQL: &str = concat!(
+    "SELECT snapshot_start FROM node_embeddings
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                       AND facet = ?5 AND ",
+    window_open!()
+);
+
+/// Closes one facet's open vector row at `?6`; test writers only.
+#[cfg(test)]
+const CLOSE_OPEN_FACET_SQL: &str = concat!(
+    "UPDATE node_embeddings SET snapshot_end = ?6
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                       AND facet = ?5 AND ",
+    window_open!()
+);
+
+/// Rewrites one facet's open vector in place to `?6`; test writers only.
+#[cfg(test)]
+const REWRITE_OPEN_FACET_SQL: &str = concat!(
+    "UPDATE node_embeddings SET embedding = ?6
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                       AND facet = ?5 AND ",
+    window_open!()
+);
+
 /// "This identity has a vector row whose window holds `?5`", any facet. The
 /// four leading columns are the primary key's prefix, so each probe is one
 /// index seek.
-const VECTOR_OPEN_AT_SQL: &str = "SELECT 1 FROM node_embeddings
+const VECTOR_OPEN_AT_SQL: &str = concat!(
+    "SELECT 1 FROM node_embeddings
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-       AND snapshot_start <= ?5 AND (snapshot_end IS NULL OR snapshot_end > ?5)
-     LIMIT 1";
+       AND snapshot_start <= ?5 AND (",
+    window_open!(),
+    " OR snapshot_end > ?5)
+     LIMIT 1"
+);
 
 /// The ids of `ids` holding a vector in `scope` at `at`; none when the store
 /// has no vector table.
@@ -2599,11 +2630,7 @@ impl SqliteStorage {
 
                 // The identity's currently-open (HEAD) row's `snapshot_start`, if any.
                 let open_start: Option<i64> = {
-                    let mut stmt = tx.prepare(
-                        "SELECT snapshot_start FROM node_embeddings
-                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND facet = ?5 AND snapshot_end IS NULL",
-                    )?;
+                    let mut stmt = tx.prepare(OPEN_FACET_START_SQL)?;
                     let mut rows =
                         stmt.query((scope_kind, artifact_id, branch, node_id.as_str(), facet))?;
                     match rows.next()? {
@@ -2617,9 +2644,7 @@ impl SqliteStorage {
                     // open a fresh row — the prior embedding survives as history.
                     Some(prior) if prior < snapshot.value() => {
                         tx.execute(
-                            "UPDATE node_embeddings SET snapshot_end = ?6
-                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND facet = ?5 AND snapshot_end IS NULL",
+                            CLOSE_OPEN_FACET_SQL,
                             (
                                 scope_kind,
                                 artifact_id,
@@ -2643,9 +2668,7 @@ impl SqliteStorage {
                     // HEAD without minting a spurious backward window.
                     Some(prior) if prior == snapshot.value() => {
                         tx.execute(
-                            "UPDATE node_embeddings SET embedding = ?6
-                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND facet = ?5 AND snapshot_end IS NULL",
+                            REWRITE_OPEN_FACET_SQL,
                             (
                                 scope_kind,
                                 artifact_id,
@@ -2781,6 +2804,46 @@ mod tests {
 
     use super::*;
     use crate::VectorIndexDeclaration;
+
+    /// The vector reads take their open test from the window home and keep the
+    /// text they had, so the statement cache sees the same text.
+    #[test]
+    fn the_open_vector_reads_keep_their_text() {
+        let cases = [
+            (
+                "open at",
+                VECTOR_OPEN_AT_SQL,
+                "SELECT 1 FROM node_embeddings
+     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+       AND snapshot_start <= ?5 AND (snapshot_end IS NULL OR snapshot_end > ?5)
+     LIMIT 1",
+            ),
+            (
+                "open start",
+                OPEN_FACET_START_SQL,
+                "SELECT snapshot_start FROM node_embeddings
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                       AND facet = ?5 AND snapshot_end IS NULL",
+            ),
+            (
+                "close",
+                CLOSE_OPEN_FACET_SQL,
+                "UPDATE node_embeddings SET snapshot_end = ?6
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                       AND facet = ?5 AND snapshot_end IS NULL",
+            ),
+            (
+                "rewrite",
+                REWRITE_OPEN_FACET_SQL,
+                "UPDATE node_embeddings SET embedding = ?6
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                       AND facet = ?5 AND snapshot_end IS NULL",
+            ),
+        ];
+        for (name, generated, written) in cases {
+            assert_eq!(generated, written, "{name}");
+        }
+    }
 
     /// The snapshot the generic vector tests stamp their embeddings at — a
     /// committed band (open at HEAD). WG6 stamps embeddings at snapshot bands;

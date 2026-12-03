@@ -295,12 +295,7 @@ pub(crate) async fn undated_window_ends(storage: &SqliteStorage) -> (Vec<(String
                 if !present {
                     continue;
                 }
-                let ends = format!(
-                    "SELECT scope_kind, artifact_id, branch, snapshot_start AS s FROM {table}
-                     UNION ALL
-                     SELECT scope_kind, artifact_id, branch, snapshot_end FROM {table}
-                     WHERE snapshot_end IS NOT NULL"
-                );
+                let ends = window_ends_sql(table);
                 read += conn.query_row(&format!("SELECT count(*) FROM ({ends})"), (), |row| {
                     row.get::<_, i64>(0)
                 })?;
@@ -321,6 +316,22 @@ pub(crate) async fn undated_window_ends(storage: &SqliteStorage) -> (Vec<(String
         .expect("read window ends")
 }
 
+/// Every endpoint of `table`'s windows: each start, and each end of a closed
+/// window, as column `s` beside the scope.
+#[cfg(test)]
+fn window_ends_sql(table: &str) -> String {
+    format!(
+        concat!(
+            "SELECT scope_kind, artifact_id, branch, snapshot_start AS s FROM {table}
+                     UNION ALL
+                     SELECT scope_kind, artifact_id, branch, snapshot_end FROM {table}
+                     WHERE ",
+            crate::window::window_closed!()
+        ),
+        table = table
+    )
+}
+
 /// Panics unless every window endpoint on disk is dated, and at least one was
 /// read.
 #[cfg(test)]
@@ -336,6 +347,17 @@ mod tests {
     use hylla_test_support::fixtures::{make_node, test_artifact};
 
     use super::*;
+
+    #[test]
+    fn the_window_ends_read_keeps_its_text() {
+        assert_eq!(
+            window_ends_sql("nodes"),
+            "SELECT scope_kind, artifact_id, branch, snapshot_start AS s FROM nodes
+                     UNION ALL
+                     SELECT scope_kind, artifact_id, branch, snapshot_end FROM nodes
+                     WHERE snapshot_end IS NOT NULL"
+        );
+    }
 
     fn committed(n: i64) -> i64 {
         Snapshot::committed(n).expect("committed").value()

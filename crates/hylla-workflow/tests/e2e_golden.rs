@@ -12,7 +12,7 @@
 //! Determinism strategy: the golden DAG is fully SEQUENTIAL (every scope is a
 //! chain — root edges + internally-chained container bodies), so at most one
 //! leaf/predicate is ever in flight ⇒ the event emission order is deterministic
-//! regardless of runtime scheduling. Genuine concurrency + delay-driven stable
+//! regardless of runtime scheduling. Genuine concurrency + a test-forced
 //! completion order is proven SEPARATELY ([`concurrent_completion_order_stable`],
 //! AC7) so the golden itself never depends on a race.
 
@@ -37,15 +37,23 @@ use serde_json::{Value, json};
 // Real `sh -c` subprocess spawner (sanctioned FakeHarness pattern).
 // ---------------------------------------------------------------------------
 
-/// Scripted per-request behavior. `Echo` runs a REAL `sh -c` child that sleeps
-/// `delay_ms` then `printf`s one `{"output": …}` NDJSON line; `Park` blocks
-/// forever (the SIGKILL fixture parks mid-run so early steps stay durably
-/// cached). Never a behavioral mock — a real subprocess / real park.
+/// Scripted per-request behavior. `Echo` runs a REAL `sh -c` child that
+/// `printf`s one `{"output": …}` NDJSON line; `Gated` runs the same child, but
+/// it first creates `<dir>/started.<step>` and then waits until the test
+/// creates `<dir>/release.<step>`, so the test decides when each step ends;
+/// `Park` blocks forever (the SIGKILL fixture parks mid-run so early steps stay
+/// durably cached). Never a behavioral mock — a real subprocess / real park.
 #[derive(Clone)]
 enum Beh {
-    Echo { output: Value, delay_ms: u64 },
+    Echo { output: Value },
+    Gated { output: Value, dir: PathBuf },
     Park,
 }
+
+/// How many 10 ms polls a `Gated` child waits for its release before it exits
+/// non-zero with no output: a broken run fails its step in about ten seconds
+/// instead of hanging.
+const GATE_POLLS: u32 = 1000;
 
 /// Real-subprocess [`AgentSpawner`] + spawn spy: counts spawns, records received
 /// step keys (order = spawn order), and returns a DETERMINISTIC per-step audit
@@ -70,16 +78,16 @@ impl ShSpawner {
     }
 }
 
-/// Run a real `sh -c` child; `$1` carries the payload verbatim (distinct argv
-/// slot ⇒ no shell escaping). Blocking `std::process` on `spawn_blocking` so the
+/// Run a real `sh -c` child; `args` become `$1`, `$2`, … verbatim (distinct argv
+/// slots ⇒ no shell escaping). Blocking `std::process` on `spawn_blocking` so the
 /// async runtime is never stalled.
-async fn run_sh(script: String, arg: String) -> std::io::Result<std::process::Output> {
+async fn run_sh(script: String, args: Vec<String>) -> std::io::Result<std::process::Output> {
     tokio::task::spawn_blocking(move || {
         std::process::Command::new("sh")
             .arg("-c")
             .arg(&script)
             .arg("sh") // $0
-            .arg(&arg) // $1
+            .args(&args)
             .output()
     })
     .await
@@ -107,26 +115,45 @@ impl AgentSpawner for ShSpawner {
             match beh {
                 // Parks forever; arm type unifies to the async block's Result.
                 Beh::Park => std::future::pending().await,
-                Beh::Echo { output, delay_ms } => {
+                Beh::Echo { output } => {
                     let ndjson = json!({ "output": output }).to_string();
-                    let secs = delay_ms as f64 / 1000.0;
-                    let out = run_sh(format!("sleep {secs}; printf '%s\\n' \"$1\""), ndjson)
-                        .await
-                        .map_err(|e| AgentSpawnError::Spawn(e.to_string()))?;
-                    let text = String::from_utf8_lossy(&out.stdout);
-                    let parsed: Value = text
-                        .lines()
-                        .find(|l| !l.trim().is_empty())
-                        .and_then(|l| serde_json::from_str(l).ok())
-                        .ok_or_else(|| AgentSpawnError::Spawn("no NDJSON line".into()))?;
-                    Ok(AgentOutcome {
-                        output: parsed.get("output").cloned().unwrap_or(Value::Null),
+                    complete(
+                        run_sh("printf '%s\\n' \"$1\"".into(), vec![ndjson]).await,
                         audit_run_id,
-                    })
+                    )
+                }
+                Beh::Gated { output, dir } => {
+                    let ndjson = json!({ "output": output }).to_string();
+                    let script = format!(
+                        "touch \"$2/started.$3\" || exit 2; i=0; \
+                         while [ ! -e \"$2/release.$3\" ]; do \
+                         i=$((i + 1)); [ \"$i\" -gt {GATE_POLLS} ] && exit 3; sleep 0.01; \
+                         done; printf '%s\\n' \"$1\""
+                    );
+                    let args = vec![ndjson, dir.display().to_string(), req.step_key.clone()];
+                    complete(run_sh(script, args).await, audit_run_id)
                 }
             }
         }
     }
+}
+
+/// Parse a child's first NDJSON line into the step's outcome.
+fn complete(
+    out: std::io::Result<std::process::Output>,
+    audit_run_id: Option<String>,
+) -> Result<AgentOutcome, AgentSpawnError> {
+    let out = out.map_err(|e| AgentSpawnError::Spawn(e.to_string()))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let parsed: Value = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .and_then(|l| serde_json::from_str(l).ok())
+        .ok_or_else(|| AgentSpawnError::Spawn("no NDJSON line".into()))?;
+    Ok(AgentOutcome {
+        output: parsed.get("output").cloned().unwrap_or(Value::Null),
+        audit_run_id,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -341,7 +368,6 @@ impl RunAdmission for StubAdmission {
 fn golden_spawner() -> ShSpawner {
     ShSpawner::new(|req| Beh::Echo {
         output: json!({ "step": req.step_key }),
-        delay_ms: 0,
     })
 }
 
@@ -834,7 +860,6 @@ async fn different_seed_misses_conditional_cache() {
         async move {
             let spawner = ShSpawner::new(|req| Beh::Echo {
                 output: json!({ "step": req.step_key }),
-                delay_ms: 0,
             });
             let engine = Engine::new(spawner, cache, emitter, 4, RetryPolicy::none());
             engine
@@ -927,12 +952,10 @@ async fn different_upstream_output_misses_leaf_cache() {
             if req.step_key == "up" {
                 Beh::Echo {
                     output: marker.clone(),
-                    delay_ms: 0,
                 }
             } else {
                 Beh::Echo {
                     output: json!({ "step": req.step_key }),
-                    delay_ms: 0,
                 }
             }
         });
@@ -958,16 +981,56 @@ async fn different_upstream_output_misses_leaf_cache() {
 }
 
 // ---------------------------------------------------------------------------
-// AC7: deterministic subprocess delays force a stable concurrent completion
-// order (proves the golden's determinism does not merely mask a race).
+// AC7: three steps in flight at once complete in the order the test releases
+// them (proves the golden's determinism does not merely mask a race).
 // ---------------------------------------------------------------------------
+
+/// Bound on every wait of the AC7 driver, so a broken run fails instead of
+/// hanging.
+const AC7_WAIT: Duration = Duration::from_secs(20);
+
+/// Wait until every `started.<step>` marker exists in `dir`.
+async fn await_started(dir: &Path, steps: &[&str]) {
+    let deadline = std::time::Instant::now() + AC7_WAIT;
+    while !steps
+        .iter()
+        .all(|s| dir.join(format!("started.{s}")).exists())
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "not every child of {steps:?} started within {AC7_WAIT:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// The step key of the next live `step_completed`; a `step_failed` panics.
+async fn next_completed(
+    live: &mut tokio::sync::broadcast::Receiver<hylla_workflow::Event>,
+) -> String {
+    loop {
+        let event = tokio::time::timeout(AC7_WAIT, live.recv())
+            .await
+            .expect("a step completes within the bound")
+            .expect("live event stream");
+        assert_ne!(
+            event.name,
+            EventName::StepFailed,
+            "step failed: {:?} {}",
+            event.step_key,
+            event.payload
+        );
+        if event.name == EventName::StepCompleted {
+            return event.step_key.expect("step_completed names its step");
+        }
+    }
+}
 
 #[tokio::test]
 async fn concurrent_completion_order_stable() {
-    // Three INDEPENDENT agents, all ready at once, concurrency 3 ⇒ genuinely
-    // concurrent. Well-separated real `sleep` delays (150/450/900ms, still
-    // <2s total) pin the completion order deterministically with margin to
-    // survive loaded CI runners.
+    // Three INDEPENDENT agents, all ready at once, concurrency 3. Each child
+    // blocks until the test releases it, so the test, never the clock, decides
+    // which step ends first. Each round releases in a different order.
     let def = WorkflowDefinition {
         id: "wf-conc".into(),
         name: "conc".into(),
@@ -984,37 +1047,45 @@ async fn concurrent_completion_order_stable() {
             edges: vec![],
         },
     };
-    let delay = |k: &str| match k {
-        "a0" => 150,
-        "a1" => 450,
-        _ => 900,
-    };
-    for _ in 0..3 {
+    let rounds: [[&str; 3]; 3] = [["a0", "a1", "a2"], ["a2", "a1", "a0"], ["a1", "a2", "a0"]];
+    for release_order in rounds {
         let tmp = TmpDir::new();
-        let cache = StepCache::new(tmp.0.clone());
-        let spawner = ShSpawner::new(move |req| Beh::Echo {
+        let gate = tmp.0.join("gate");
+        std::fs::create_dir_all(&gate).expect("gate dir");
+        let cache = StepCache::new(tmp.0.join("cache"));
+        let gate_dir = gate.clone();
+        let spawner = ShSpawner::new(move |req| Beh::Gated {
             output: json!({ "step": req.step_key }),
-            delay_ms: delay(&req.step_key),
+            dir: gate_dir.clone(),
         });
         let emitter = emitter().await;
+        let mut live = emitter.subscribe();
         let engine = Engine::new(spawner, cache, emitter.clone(), 3, RetryPolicy::none());
-        engine
-            .run(spec("run-conc", def.clone(), 1), CancelToken::new())
-            .await
-            .expect("run");
-        // step_completed emission order == real completion order (emitted right
-        // after the child returns). Delays ⇒ a0, a1, a2 every time.
+        let run = engine.run(spec("run-conc", def.clone(), 1), CancelToken::new());
+        let drive = async {
+            // All three children run and none is released yet: three steps are
+            // in flight at the same time.
+            await_started(&gate, &["a0", "a1", "a2"]).await;
+            for step in release_order {
+                std::fs::write(gate.join(format!("release.{step}")), b"").expect("release");
+                // The next step is released only after this one's completion
+                // is emitted, so the completion order is the release order.
+                assert_eq!(
+                    next_completed(&mut live).await,
+                    step,
+                    "live completion order"
+                );
+            }
+        };
+        let (report, ()) = tokio::join!(run, drive);
+        assert_eq!(report.expect("run").status, RunStatus::Completed);
         let order: Vec<String> = drain_events(&emitter, "run-conc")
             .await
             .into_iter()
             .filter(|e| e.name == EventName::StepCompleted)
             .filter_map(|e| e.step_key)
             .collect();
-        assert_eq!(
-            order,
-            vec!["a0", "a1", "a2"],
-            "delay-driven completion order must be stable"
-        );
+        assert_eq!(order, release_order, "logged completion order");
     }
 }
 
@@ -1084,7 +1155,6 @@ async fn sigkill_resume_preserves_cache_bytes() {
             } else {
                 Beh::Echo {
                     output: json!({ "step": req.step_key, "nonce": pid }),
-                    delay_ms: 0,
                 }
             }
         });
@@ -1140,7 +1210,6 @@ async fn sigkill_resume_preserves_cache_bytes() {
     let cache = StepCache::new(base.clone());
     let spawner = ShSpawner::new(|req| Beh::Echo {
         output: json!({ "step": req.step_key }),
-        delay_ms: 0,
     });
     let spawns = spawner.spawns.clone();
     let received = spawner.received.clone();
