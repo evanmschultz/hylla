@@ -1068,6 +1068,26 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     await expect(page.getByTestId("graph-selection")).toHaveText(
       "selected: none",
     );
+    // The clear gives the whole graph back in a glide from the pin's frame:
+    // the picked pixel holds the node again once the camera has stopped.
+    let lastCamera: { x: number; y: number; k: number } | null = null;
+    await expect
+      .poll(async () => {
+        const camera = await page.evaluate(
+          () =>
+            (window as unknown as CosmosWindow).__hyllaCosmos?.getCamera() ??
+            null,
+        );
+        const still =
+          camera !== null &&
+          lastCamera !== null &&
+          camera.x === lastCamera.x &&
+          camera.y === lastCamera.y &&
+          camera.k === lastCamera.k;
+        lastCamera = camera;
+        return still;
+      })
+      .toBe(true);
 
     // Two quick clicks are a first click and a second click: select, then pin.
     await page.mouse.dblclick(foldable.sx, foldable.sy);
