@@ -298,6 +298,43 @@ describe("CodeFlowPane", () => {
     expect(asked).toEqual([request("f"), request("far"), request("u")]);
   });
 
+  it("re-centres on a box it clicked, once picked from outside the pane, with one read", async () => {
+    const { asked } = await drawnAroundF();
+    fireEvent.click(box("d"), { detail: 1 });
+    await act(async () => {});
+    expect(asked).toHaveLength(1);
+    await act(async () => useGraphStore.getState().select("d"));
+    expect(asked).toEqual([request("f"), request("d")]);
+  });
+
+  it("reads nothing when the focus is picked again from outside the pane", async () => {
+    const { asked } = await drawnAroundF();
+    await act(async () => useGraphStore.getState().select("f"));
+    fireEvent.click(box("d"), { detail: 1 });
+    await act(async () => useGraphStore.getState().select("f"));
+    expect(useGraphStore.getState().selection).toBe("f");
+    expect(asked).toEqual([request("f")]);
+  });
+
+  it("reads nothing for a click on a box already selected in the pane", async () => {
+    const { asked } = await drawnAroundF();
+    fireEvent.click(box("d"), { detail: 1 });
+    fireEvent.click(box("u"), { detail: 1 });
+    fireEvent.click(box("d"), { detail: 1 });
+    await act(async () => {});
+    expect(useGraphStore.getState().selection).toBe("d");
+    expect(asked).toEqual([request("f")]);
+  });
+
+  it("keeps the focus it was mounted on over an older outside pick", async () => {
+    useGraphStore.getState().select("old");
+    useGraphStore.setState({ selection: "f" });
+    const { client, asked } = fakeClient();
+    show(client);
+    await act(async () => {});
+    expect(asked).toEqual([request("f")]);
+  });
+
   it("drops its focus when the scope changes, and reads nothing for the old node", async () => {
     const { asked } = await drawnAroundF();
     await act(async () =>

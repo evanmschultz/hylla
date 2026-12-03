@@ -7,8 +7,9 @@
  * mount the selection is the focus. A click on a box selects it and keeps the
  * focus; going in (Enter, or a double click) centres the flow on the box,
  * with one new read, while the last drawing stays on screen. A node picked
- * outside the pane (a search hit, a row of the info box) is a new focus, and
- * a new scope drops the focus: its nodes are others.
+ * outside the pane (a search hit, a row of the info box) is a new focus, also
+ * when it is the selection already, and a new scope drops the focus: its
+ * nodes are others.
  * The pane keeps its own pin. A box selected here is a new selection, so the
  * map's pin goes with the old one, as after any pick off the map.
  *
@@ -163,11 +164,19 @@ export function CodeFlowPane({
   /** The selection the pane itself made last: it moves no focus. It counts
    * once, so the same node picked again from outside later moves the focus. */
   const own = useRef<string | null>(null);
+  // Each pick is an event, so a node picked from outside again is a new
+  // focus even when it is the selection already. A pick made before the pane
+  // mounted is not one: the pane starts on the selection.
+  const nodePick = useGraphStore((s) => s.nodePick);
+  const seenPick = useRef(nodePick);
   useEffect(() => {
+    if (nodePick === seenPick.current) return;
+    seenPick.current = nodePick;
     const mine = own.current;
     own.current = null;
-    if (selection !== null && selection !== mine) setFocus(selection);
-  }, [selection]);
+    const id = nodePick?.id ?? null;
+    if (id !== null && id !== mine) setFocus(id);
+  }, [nodePick]);
 
   const api = useMemo(() => client ?? createHyllaClient(), [client]);
   // The read is one function per scope, and the focus and the mode are read
