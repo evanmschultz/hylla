@@ -586,6 +586,60 @@ describe("flowView", () => {
   });
 });
 
+describe("nodeSource", () => {
+  const scope = {
+    Artifact: { artifact_id: "github.com/me/foo", branch: "main" },
+  };
+  const id = "github.com/me/foo@main/f";
+  const answer = {
+    kind: "found",
+    absolute_path: "/work/foo/src/f.rs",
+    start_line: 3,
+    end_line: 9,
+  };
+
+  afterEach(() => {
+    clearMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("asks the desktop's hylla_node_source with the scope and id under one query", async () => {
+    const calls: { cmd: string; args: unknown }[] = [];
+    mockIPC((cmd, args) => {
+      calls.push({ cmd, args });
+      return answer;
+    });
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    await expect(client.nodeSource(scope, id)).resolves.toEqual(answer);
+    expect(calls).toEqual([
+      { cmd: "hylla_node_source", args: { query: { scope, id } } },
+    ]);
+  });
+
+  it("posts the scope and id as the body of /node_source over HTTP", async () => {
+    const sent: { url: string; method?: string; body?: unknown }[] = [];
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      sent.push({
+        url: String(input),
+        method: init?.method,
+        body: JSON.parse(String(init?.body)),
+      });
+      return Promise.resolve(new Response(JSON.stringify(answer)));
+    });
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://node-source.test" },
+    });
+    await expect(client.nodeSource(scope, id)).resolves.toEqual(answer);
+    expect(sent).toEqual([
+      {
+        url: "http://node-source.test/node_source",
+        method: "POST",
+        body: { scope, id },
+      },
+    ]);
+  });
+});
+
 describe("graphViewWatched over the desktop's IPC", () => {
   it("ends its answer at the deadline and its settled when the read ends", async () => {
     vi.useFakeTimers();

@@ -2834,6 +2834,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         hylla::hylla_flow_view,
         hylla::hylla_search,
         hylla::hylla_node_detail,
+        hylla::hylla_node_source,
         hylla::hylla_graph_stats,
         hylla::hylla_graph_head,
         hylla::hylla_ingest_start,
