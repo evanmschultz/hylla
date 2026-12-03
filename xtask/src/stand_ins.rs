@@ -41,10 +41,6 @@ const NAMES: [&str; 4] = [
 /// The stand-ins' own build folder inside a test build's: `hylla_test_support::STAND_INS_DIR`.
 const STAND_INS_DIR: &str = "stand-ins";
 
-/// The keys the build of a stand-in does not inherit:
-/// `hylla_test_support::STAND_IN_CARGO_DROPPED_ENV`.
-const DROPPED_ENV: [&str; 3] = ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "LLVM_PROFILE_FILE"];
-
 /// The desktop app's manifest: the one crate outside the workspace whose tests start a stand-in.
 pub const APP_MANIFEST: &str = "app/src-tauri/Cargo.toml";
 
@@ -85,12 +81,9 @@ fn build(root: &Path, callers: &str, declared: Option<PathBuf>, cwd: &Path) -> R
     let manifest = root.join(MANIFEST);
     for name in NAMES {
         let args = cargo_build_args(&manifest, name, &target);
-        let mut cargo = Command::new("cargo");
-        cargo.args(&args).current_dir(cwd);
-        for key in DROPPED_ENV {
-            cargo.env_remove(key);
-        }
-        let status = cargo
+        let status = Command::new("cargo")
+            .args(&args)
+            .current_dir(cwd)
             .status()
             .with_context(|| format!("run cargo build for {name}"))?;
         ensure!(status.success(), "building the stand-in {name} failed");
@@ -145,16 +138,15 @@ fn cargo_build_args(manifest: &Path, name: &str, target_dir: &Path) -> Vec<OsStr
 mod tests {
     use std::path::Path;
 
-    use super::{DROPPED_ENV, NAMES, STAND_INS_DIR, cargo_build_args};
+    use super::{NAMES, STAND_INS_DIR, cargo_build_args};
 
     /// The build here is the build a test asks for: the same stand-ins, and for each the same
     /// arguments as `hylla_test_support` gives cargo for a test program in a test build's
-    /// `debug` folder, in the same build folder of their own, without the same keys.
+    /// `debug` folder, in the same build folder of their own.
     #[test]
     fn the_stand_ins_and_their_build_are_the_ones_a_test_asks_for() {
         assert_eq!(NAMES, hylla_test_support::STAND_INS);
         assert_eq!(STAND_INS_DIR, hylla_test_support::STAND_INS_DIR);
-        assert_eq!(DROPPED_ENV, hylla_test_support::STAND_IN_CARGO_DROPPED_ENV);
         let manifest = Path::new("/w/crates/hylla-test-support/Cargo.toml");
         let target = Path::new("/t");
         for name in NAMES {

@@ -532,13 +532,16 @@ jobs:
                   done
                   exit "$failed"
 
-            # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
-            # The save steps run after a red Tests step too (`!cancelled()`), keyed on the Build
-            # step and on no failed trim; a red test still ends the job red.
+            # What the cache keeps stays inside its size limit: xtask's own trim of old build output,
+            # in the build folder and in the stand-ins' own build folder inside it, which a trim of
+            # the outer folder skips. The save steps run after a red Tests step too (`!cancelled()`),
+            # keyed on the Build step and on no failed trim; a red test still ends the job red.
             - name: Trim before the save
               id: trim
               if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
-              run: cargo xtask build-trim target --delete
+              run: |
+                  cargo xtask build-trim target --delete
+                  if [ -d target/stand-ins ]; then cargo xtask build-trim target/stand-ins --delete; fi
 
             - name: Record the built commit
               if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.trim.outcome != 'failure' && env.SAVE_CACHE == 'true' }}
@@ -735,7 +738,9 @@ jobs:
               run: rm -rf app/src-tauri/target/protocol-test
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output,
-            # in each of the three build folders. The save steps run after a red suite too
+            # in each of the three build folders and in the stand-ins' own build folders inside two of
+            # them, which a trim of the outer folder skips; build-trim fails on a missing folder, so
+            # those two are trimmed only when there. The save steps run after a red suite too
             # (`!cancelled()`), keyed on the Build step and on no failed drop or trim; a red suite
             # still ends the job red.
             - name: Trim before the save
@@ -745,6 +750,8 @@ jobs:
                   cargo xtask build-trim target --delete
                   cargo xtask build-trim app/src-tauri/target --delete
                   cargo xtask build-trim mobile/src-tauri/target --delete
+                  if [ -d target/stand-ins ]; then cargo xtask build-trim target/stand-ins --delete; fi
+                  if [ -d app/src-tauri/target/stand-ins ]; then cargo xtask build-trim app/src-tauri/target/stand-ins --delete; fi
 
             - name: Record the built commit
               if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.drop.outcome != 'failure' && steps.trim.outcome != 'failure' && env.SAVE_CACHE == 'true' }}

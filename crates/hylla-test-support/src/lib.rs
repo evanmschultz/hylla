@@ -54,8 +54,10 @@ pub use warm_up::warm_up;
 /// changed (the agent's source, the library and the dependencies it links, the toolchain, the
 /// profile). A file-time check of the source alone would serve a stale agent after any other input
 /// changed, and a restored build cache makes old files look new; a stale agent hides a change from
-/// the test that exists to catch it. Later calls in the same process reuse that answer; nextest
-/// runs each test in its own process, so there each such test asks once.
+/// the test that exists to catch it. The path returned is a copy of cargo's output named by its
+/// bytes, which no later ask writes again, made while the ask holds a lock the test processes
+/// share ([`ask_and_serve`]). Later calls in the same process reuse that answer; nextest runs each
+/// test in its own process, so there each such test asks once.
 ///
 /// Where the run's programs come prebuilt (`hylla_config::test_programs_env`), as in a run from
 /// a nextest archive, which holds the agent beside the test programs but no cargo build state,
@@ -153,19 +155,26 @@ fn build_in(profile_dir: &std::path::Path, name: &str) -> std::path::PathBuf {
             Err(why) => panic!("{why}"),
         };
 
-    static BUILT: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> =
-        std::sync::Mutex::new(std::collections::BTreeSet::new());
-    build_once(&BUILT, &program, || {
+    static SERVED: std::sync::Mutex<
+        std::collections::BTreeMap<std::path::PathBuf, std::path::PathBuf>,
+    > = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    build_once(&SERVED, &program, || {
         let manifest = hylla_config::source_root::active_workspace_root()
             .expect("scripted agent requires an active Hylla workspace")
             .join("crates/hylla-test-support/Cargo.toml");
         let args = cargo_build_args(&manifest, name, &target_dir, &folder);
-        let status = stand_in_cargo(std::process::Command::new(env!("CARGO")), &args)
-            .status()
-            .unwrap_or_else(|e| panic!("run cargo build for {name}: {e}"));
-        assert!(status.success(), "building {name} failed");
-    });
-    program
+        let profile = program
+            .parent()
+            .unwrap_or_else(|| panic!("{} has no profile folder", program.display()));
+        ask_and_serve(profile, name, std::time::SystemTime::now(), || {
+            let status = std::process::Command::new(env!("CARGO"))
+                .args(&args)
+                .status()
+                .unwrap_or_else(|e| panic!("run cargo build for {name}: {e}"));
+            assert!(status.success(), "building {name} failed");
+        })
+        .unwrap_or_else(|e| panic!("serve a copy of {name} in {}: {e}", profile.display()))
+    })
 }
 
 /// The folder, inside a test build's target directory, that cargo builds the stand-ins in when a
@@ -179,24 +188,137 @@ pub fn stand_ins_target_dir(target_dir: &std::path::Path) -> std::path::PathBuf 
     target_dir.join(STAND_INS_DIR)
 }
 
-/// The environment keys the cargo that builds a stand-in does not inherit from the test. Under a
-/// coverage run they make every program cargo builds write coverage profiles, and a stand-in is
-/// no code under measure. Every other key, `RUSTC_WRAPPER` (the shared compile cache) too, is
-/// inherited. `cargo xtask stand-ins` holds a copy equal to this.
-pub const STAND_IN_CARGO_DROPPED_ENV: [&str; 3] =
-    ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "LLVM_PROFILE_FILE"];
+/// The lock file in a stand-ins profile folder. Every test process that asks cargo for a stand-in
+/// of that folder holds it across the ask and the copy it is served: on macOS cargo copies the
+/// program into `<profile>/<program>` on every ask, fresh or not, so without it one process could
+/// start that path while another's ask has it removed or half written.
+const SERVE_LOCK: &str = ".stand-ins.lock";
 
-/// `cargo`, with `args`, made into the build of a stand-in: without the keys of
-/// [`STAND_IN_CARGO_DROPPED_ENV`] in its environment.
-fn stand_in_cargo(
-    mut cargo: std::process::Command,
-    args: &[std::ffi::OsString],
-) -> std::process::Command {
-    cargo.args(args);
-    for key in STAND_IN_CARGO_DROPPED_ENV {
-        cargo.env_remove(key);
+/// The lock file of the stand-ins profile folder `profile`.
+fn serve_lock_path(profile: &std::path::Path) -> std::path::PathBuf {
+    profile.join(SERVE_LOCK)
+}
+
+/// How long a served copy that no ask has served stays. A test may still run an older copy; on
+/// unix removing a running program leaves it running, so only a test that holds a path a whole
+/// day before it starts it could miss its copy.
+const KEEP_UNSERVED: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Asks cargo for the stand-in `name` (`ask`) under the lock of its profile folder `profile`,
+/// and returns a copy of cargo's output that is never written again: `<name>-<hash of its
+/// bytes>` beside it ([`serve_copy`]). Still under the lock, it removes the copies of `name` no
+/// ask served for [`KEEP_UNSERVED`] and any temporary file a stopped copy left ([`sweep`]).
+fn ask_and_serve(
+    profile: &std::path::Path,
+    name: &str,
+    now: std::time::SystemTime,
+    ask: impl FnOnce(),
+) -> std::io::Result<std::path::PathBuf> {
+    std::fs::create_dir_all(profile)?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(serve_lock_path(profile))?;
+    lock.lock()?;
+    ask();
+    let served = serve_copy(profile, name, now)?;
+    sweep(profile, name, &served, now);
+    Ok(served)
+}
+
+/// The name of the served copy of the stand-in `name` whose bytes hash to `hash`.
+fn served_name(name: &str, hash: u64) -> String {
+    format!("{name}-{hash:016x}")
+}
+
+/// FNV-1a, 64 bits: a hash that names a served copy by its bytes, the same in every build.
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Copies cargo's output `<profile>/<name>`, with its permissions, to its served name, through a
+/// temporary file renamed into place, and returns that path. A copy of the same bytes that is
+/// there already is kept, and its write time is set to `now`, so [`sweep`] counts its age from
+/// the last ask that served it. The caller holds the folder's lock.
+fn serve_copy(
+    profile: &std::path::Path,
+    name: &str,
+    now: std::time::SystemTime,
+) -> std::io::Result<std::path::PathBuf> {
+    let built = profile.join(name);
+    let bytes = std::fs::read(&built)?;
+    let served = profile.join(served_name(name, fnv1a64(&bytes)));
+    if served.is_file() {
+        // Read-only: Linux refuses to open a running program for writing.
+        std::fs::File::open(&served)?.set_modified(now)?;
+        return Ok(served);
     }
-    cargo
+    let temp = profile.join(format!(".{name}-{}.tmp", std::process::id()));
+    std::fs::write(&temp, &bytes)?;
+    std::fs::set_permissions(&temp, std::fs::metadata(&built)?.permissions())?;
+    std::fs::File::open(&temp)?.set_modified(now)?;
+    std::fs::rename(&temp, &served)?;
+    Ok(served)
+}
+
+/// Whether `file` is a served copy of the stand-in `name`: `<name>-<16 lowercase hex digits>`.
+fn is_served_copy(file: &str, name: &str) -> bool {
+    file.strip_prefix(name)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|hash| {
+            hash.len() == 16
+                && hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
+/// Whether `file` is a temporary file [`serve_copy`] writes for `name`: `.<name>-<process id>.tmp`.
+fn is_temp_copy(file: &str, name: &str) -> bool {
+    file.strip_prefix('.')
+        .and_then(|rest| rest.strip_prefix(name))
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Removes from `profile` every served copy of `name` but `served` that no ask served for
+/// [`KEEP_UNSERVED`] before `now`, and every temporary copy of `name`: under the folder's lock
+/// no copy is being written, so a temporary file is one a stopped process left. A file it cannot
+/// read or remove stays for the next ask to try.
+fn sweep(
+    profile: &std::path::Path,
+    name: &str,
+    served: &std::path::Path,
+    now: std::time::SystemTime,
+) {
+    let Ok(entries) = std::fs::read_dir(profile) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let file = entry.file_name();
+        let Some(file) = file.to_str() else {
+            continue;
+        };
+        let old = || {
+            entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|written| {
+                    now.duration_since(written)
+                        .is_ok_and(|age| age > KEEP_UNSERVED)
+                })
+        };
+        let gone =
+            is_temp_copy(file, name) || (path != served && is_served_copy(file, name) && old());
+        if gone {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }
 
 /// How a stand-in program is got.
@@ -263,22 +385,24 @@ fn cargo_profile(folder: &str) -> &str {
     }
 }
 
-/// Runs `build` for `program` unless an earlier call in this process already built it. The lock
-/// is held across the build, so two threads never ask cargo for the same program at once. A build
-/// that panicked records nothing, so the next call asks cargo again.
+/// The served copy of `program` an earlier call in this process got, else `build`'s, which is
+/// kept for the later calls. The lock is held across the build, so two threads never ask cargo for
+/// the same program at once. A build that panicked records nothing, so the next call asks cargo
+/// again.
 fn build_once(
-    built: &std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>>,
+    built: &std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, std::path::PathBuf>>,
     program: &std::path::Path,
-    build: impl FnOnce(),
-) {
+    build: impl FnOnce() -> std::path::PathBuf,
+) -> std::path::PathBuf {
     let mut built = built
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if built.contains(program) {
-        return;
+    if let Some(served) = built.get(program) {
+        return served.clone();
     }
-    build();
-    built.insert(program.to_path_buf());
+    let served = build();
+    built.insert(program.to_path_buf(), served.clone());
+    served
 }
 
 /// The `cargo build` arguments that put `name` into the profile folder `folder` of the stand-ins'
@@ -303,11 +427,15 @@ pub fn cargo_build_args(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-    use std::path::Path;
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
     use std::sync::Mutex;
+    use std::time::{Duration, SystemTime};
 
-    use super::{Get, STAND_IN_CARGO_DROPPED_ENV, build_once, cargo_build_args, how_to_get};
+    use super::{
+        Get, KEEP_UNSERVED, ask_and_serve, build_once, cargo_build_args, fnv1a64, how_to_get,
+        is_served_copy, is_temp_copy, serve_lock_path, served_name,
+    };
 
     #[test]
     fn the_cargo_arguments_follow_the_profile_folder() {
@@ -448,57 +576,9 @@ mod tests {
         }
     }
 
-    /// The cargo a test asks builds no stand-in under a coverage run's flags, and keeps the rest
-    /// of the test's environment: the shared compile cache above all. The test's environment is
-    /// a hand-written fake set on a command that is never started.
-    #[test]
-    fn a_stand_in_build_drops_only_the_coverage_keys() {
-        let inherited = [
-            ("RUSTFLAGS", "-C instrument-coverage"),
-            ("CARGO_ENCODED_RUSTFLAGS", "-Cinstrument-coverage"),
-            ("LLVM_PROFILE_FILE", "/t/%p.profraw"),
-            ("RUSTC_WRAPPER", "sccache"),
-            ("CARGO_TARGET_DIR", "/t"),
-            ("PATH", "/bin"),
-        ];
-        let mut fake = std::process::Command::new("cargo");
-        fake.envs(inherited);
-        let cargo = super::stand_in_cargo(fake, &["build".into()]);
-        let env: Vec<(String, Option<String>)> = cargo
-            .get_envs()
-            .map(|(k, v)| {
-                (
-                    k.to_string_lossy().into_owned(),
-                    v.map(|v| v.to_string_lossy().into_owned()),
-                )
-            })
-            .collect();
-        let cases = [
-            ("RUSTFLAGS", None),
-            ("CARGO_ENCODED_RUSTFLAGS", None),
-            ("LLVM_PROFILE_FILE", None),
-            ("RUSTC_WRAPPER", Some("sccache")),
-            ("CARGO_TARGET_DIR", Some("/t")),
-            ("PATH", Some("/bin")),
-        ];
-        for (key, want) in cases {
-            let got = env
-                .iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v.as_deref());
-            assert_eq!(got, Some(want), "{key}");
-        }
-        let dropped: Vec<&str> = cases
-            .iter()
-            .filter_map(|(k, v)| v.is_none().then_some(*k))
-            .collect();
-        assert_eq!(dropped, STAND_IN_CARGO_DROPPED_ENV);
-        assert_eq!(cargo.get_args().collect::<Vec<_>>(), ["build"]);
-    }
-
     #[test]
     fn cargo_is_asked_once_per_program_in_a_process() {
-        let built = Mutex::new(BTreeSet::new());
+        let built = Mutex::new(BTreeMap::new());
         let calls = Mutex::new(Vec::new());
         let asks: [(&str, &str, &[&str]); 3] = [
             ("the first call builds", "/t/debug/a", &["a"]),
@@ -514,25 +594,265 @@ mod tests {
             ),
         ];
         for (case, program, expected) in asks {
-            build_once(&built, Path::new(program), || {
+            let served = build_once(&built, Path::new(program), || {
                 calls
                     .lock()
                     .unwrap()
                     .push(program.rsplit('/').next().unwrap());
+                PathBuf::from(format!("{program}-served"))
             });
             assert_eq!(*calls.lock().unwrap(), expected, "{case}");
+            assert_eq!(served, PathBuf::from(format!("{program}-served")), "{case}");
         }
     }
 
     #[test]
     fn a_build_that_panicked_is_asked_again() {
-        let built = Mutex::new(BTreeSet::new());
+        let built = Mutex::new(BTreeMap::new());
         let program = Path::new("/t/debug/a");
         let failed =
             std::panic::catch_unwind(|| build_once(&built, program, || panic!("no cargo")));
         assert!(failed.is_err());
         let mut asked = false;
-        build_once(&built, program, || asked = true);
+        build_once(&built, program, || {
+            asked = true;
+            program.to_path_buf()
+        });
         assert!(asked, "the next call asks cargo again");
+    }
+
+    #[test]
+    fn each_profile_folder_has_its_own_lock_file() {
+        let cases = [
+            ("/t/stand-ins/debug", "/t/stand-ins/debug/.stand-ins.lock"),
+            (
+                "/t/stand-ins/release",
+                "/t/stand-ins/release/.stand-ins.lock",
+            ),
+            (
+                "/t-tauri/stand-ins/debug",
+                "/t-tauri/stand-ins/debug/.stand-ins.lock",
+            ),
+        ];
+        for (profile, lock) in cases {
+            assert_eq!(
+                serve_lock_path(Path::new(profile)),
+                Path::new(lock),
+                "{profile}"
+            );
+        }
+    }
+
+    /// The name of a served copy is the stand-in's and FNV-1a of its bytes, checked against the
+    /// published FNV-1a 64 test values; the sweep knows its own names and no other.
+    #[test]
+    fn a_served_copy_is_named_by_its_bytes() {
+        let cases: [(&str, &[u8], &str); 3] = [
+            ("no bytes", b"", "scripted_node_agent-cbf29ce484222325"),
+            ("one byte", b"a", "scripted_node_agent-af63dc4c8601ec8c"),
+            (
+                "six bytes",
+                b"foobar",
+                "scripted_node_agent-85944171f73967e8",
+            ),
+        ];
+        for (case, bytes, want) in cases {
+            let got = served_name("scripted_node_agent", fnv1a64(bytes));
+            assert_eq!(got, want, "{case}");
+            assert!(is_served_copy(&got, "scripted_node_agent"), "{case}");
+        }
+        let names = [
+            ("a served copy", "a-0123456789abcdef", true, false),
+            ("cargo's own output", "a", false, false),
+            ("cargo's dependency file", "a.d", false, false),
+            (
+                "another stand-in's copy",
+                "ab-0123456789abcdef",
+                false,
+                false,
+            ),
+            ("a short hash", "a-0123456789abcde", false, false),
+            ("an upper-case hash", "a-0123456789ABCDEF", false, false),
+            ("a temporary copy", ".a-4242.tmp", false, true),
+            (
+                "another stand-in's temporary copy",
+                ".ab-4242.tmp",
+                false,
+                false,
+            ),
+            ("the lock file", ".stand-ins.lock", false, false),
+        ];
+        for (case, file, served, temp) in names {
+            assert_eq!(is_served_copy(file, "a"), served, "{case}");
+            assert_eq!(is_temp_copy(file, "a"), temp, "{case}");
+        }
+    }
+
+    /// Writes `bytes` to `path` as cargo's copy does: the old file removed, the new one written in
+    /// two parts, so a reader between the parts sees half a program.
+    fn rewrite_like_cargo(path: &Path, bytes: &[u8]) {
+        use std::io::Write as _;
+        let _ = std::fs::remove_file(path);
+        let mut file = std::fs::File::create(path).unwrap();
+        let (head, tail) = bytes.split_at(bytes.len() / 2);
+        file.write_all(head).unwrap();
+        file.flush().unwrap();
+        file.write_all(tail).unwrap();
+    }
+
+    /// The same bytes are served at the same path however often cargo rewrites its output; new
+    /// bytes get a new path, and the old path keeps its old bytes.
+    #[test]
+    fn a_served_copy_is_never_written_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let built = profile.join("a");
+        let now = SystemTime::now();
+        rewrite_like_cargo(&built, b"first build");
+        let first = ask_and_serve(profile, "a", now, || {}).unwrap();
+        let again = ask_and_serve(profile, "a", now, || {
+            rewrite_like_cargo(&built, b"first build")
+        })
+        .unwrap();
+        assert_eq!(again, first, "the same bytes: the same path");
+        let second = ask_and_serve(profile, "a", now, || {
+            rewrite_like_cargo(&built, b"second build")
+        })
+        .unwrap();
+        assert_ne!(second, first, "new bytes: a new path");
+        assert_eq!(std::fs::read(&first).unwrap(), b"first build");
+        assert_eq!(std::fs::read(&second).unwrap(), b"second build");
+    }
+
+    /// The served copy keeps the permissions of cargo's output, its execute bits above all.
+    #[cfg(unix)]
+    #[test]
+    fn a_served_copy_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let cases = [
+            ("everyone may run it", 0o755),
+            ("only its owner may", 0o700),
+        ];
+        for (case, mode) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let built = dir.path().join("a");
+            std::fs::write(&built, case).unwrap();
+            std::fs::set_permissions(&built, std::fs::Permissions::from_mode(mode)).unwrap();
+            let served = ask_and_serve(dir.path(), "a", SystemTime::now(), || {}).unwrap();
+            let got = std::fs::metadata(&served).unwrap().permissions().mode() & 0o777;
+            assert_eq!(got, mode, "{case}");
+        }
+    }
+
+    /// Asks that each open the lock file on their own, as test processes do, while each ask
+    /// rewrites cargo's output the way cargo does on macOS: every ask is served the same path, and
+    /// a reader of that path never sees other bytes.
+    #[test]
+    fn asks_side_by_side_are_served_one_unchanging_copy() {
+        const ASKERS: usize = 4;
+        const ASKS: usize = 50;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let built = profile.join("a");
+        let bytes: Vec<u8> = (0..64 * 1024_u32)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+        rewrite_like_cargo(&built, &bytes);
+        let now = SystemTime::now();
+        let served = ask_and_serve(profile, "a", now, || {}).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let start = std::sync::Barrier::new(ASKERS + 1);
+        std::thread::scope(|s| {
+            let askers: Vec<_> = (0..ASKERS)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        for _ in 0..ASKS {
+                            let got = ask_and_serve(profile, "a", now, || {
+                                rewrite_like_cargo(&built, &bytes);
+                            })
+                            .unwrap();
+                            assert_eq!(got, served);
+                        }
+                    })
+                })
+                .collect();
+            let reader = s.spawn(|| {
+                start.wait();
+                let mut reads = 0_usize;
+                while !done.load(std::sync::atomic::Ordering::Acquire) || reads == 0 {
+                    assert!(std::fs::read(&served).unwrap() == bytes, "read {reads}");
+                    reads += 1;
+                }
+            });
+            for asker in askers {
+                asker.join().unwrap();
+            }
+            done.store(true, std::sync::atomic::Ordering::Release);
+            reader.join().unwrap();
+        });
+    }
+
+    /// Under the lock, the copies of the stand-in no ask served for a day go, and so does a
+    /// temporary copy; the copy served now, a newer one, cargo's output and other files stay.
+    #[test]
+    fn an_ask_removes_old_copies_of_its_stand_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let now = SystemTime::now();
+        let day_and_more = KEEP_UNSERVED + Duration::from_secs(60);
+        std::fs::write(profile.join("a"), b"now").unwrap();
+        let served_now = profile.join(served_name("a", fnv1a64(b"now")));
+        let files = [
+            (
+                "the copy served now, written long ago",
+                served_now.clone(),
+                day_and_more,
+                true,
+            ),
+            (
+                "an older copy",
+                profile.join("a-0000000000000001"),
+                day_and_more,
+                false,
+            ),
+            (
+                "a copy served an hour ago",
+                profile.join("a-0000000000000002"),
+                Duration::from_secs(3600),
+                true,
+            ),
+            (
+                "a temporary copy a stopped ask left",
+                profile.join(".a-4242.tmp"),
+                Duration::ZERO,
+                false,
+            ),
+            (
+                "another stand-in's old copy",
+                profile.join("b-0000000000000001"),
+                day_and_more,
+                true,
+            ),
+            (
+                "cargo's dependency file",
+                profile.join("a.d"),
+                day_and_more,
+                true,
+            ),
+        ];
+        for (_, path, age, _) in &files {
+            std::fs::write(path, b"now").unwrap();
+            std::fs::File::open(path)
+                .unwrap()
+                .set_modified(now - *age)
+                .unwrap();
+        }
+        let served = ask_and_serve(profile, "a", now, || {}).unwrap();
+        assert_eq!(served, served_now);
+        for (case, path, _, kept) in files {
+            assert_eq!(path.exists(), kept, "{case}");
+        }
+        assert!(profile.join("a").exists(), "cargo's output stays");
     }
 }
