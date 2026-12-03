@@ -48,6 +48,9 @@ hylla-test-support = { path = "../hylla-test-support" }
 # The artifact and the paths a stand-in server's lease names.
 hylla-model = { path = "../hylla-model" }
 camino = { workspace = true }
+# A git repository written object by object for the ingest ask's tests: a source at a commit is
+# what lets the pool reuse a warm server. Test-only, so no shipped build compiles the fixtures.
+hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
 
 [lints]
 workspace = true

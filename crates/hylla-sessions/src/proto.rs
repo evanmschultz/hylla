@@ -213,6 +213,24 @@ pub enum Tag {
     /// Daemon → client, the whole answer to [`Tag::AgentLaunch`]:
     /// [`AgentLaunchAnswer`], then the connection closes.
     AgentLaunched = 48,
+    /// Client → daemon, the request after `Hello`: [`IngestAsk`]; the daemon
+    /// hands it to the ingest handler its host set. While the ingest runs the
+    /// daemon sends [`Tag::IngestProgress`] frames, then one
+    /// [`Tag::IngestAnswer`], and closes. A daemon with no handler answers a
+    /// refusal coded [`NOT_HOSTED_CODE`] and ingests nothing. A daemon that
+    /// predates it cannot read the tag and refuses the connection, so it
+    /// ingests nothing.
+    IngestAsk = 49,
+    /// Daemon → client while an ingest runs: [`IngestProgress`]. At most one
+    /// waits to be sent: a newer one replaces it, and the count of those
+    /// replaced rides on the next one sent.
+    IngestProgress = 50,
+    /// Daemon → client, the end of an ingest ask: [`IngestAnswer`], then the
+    /// connection closes. Never dropped for progress.
+    IngestAnswer = 51,
+    /// Client → daemon after an [`Tag::IngestAsk`], no payload: stop the
+    /// ingest. Its answer still comes. A connection that closes stops it too.
+    IngestCancel = 52,
 }
 
 impl Tag {
@@ -237,6 +255,10 @@ impl Tag {
             37 => Self::Opened,
             47 => Self::AgentLaunch,
             48 => Self::AgentLaunched,
+            49 => Self::IngestAsk,
+            50 => Self::IngestProgress,
+            51 => Self::IngestAnswer,
+            52 => Self::IngestCancel,
             1 => Self::Open,
             2 => Self::Input,
             3 => Self::Resize,
@@ -633,6 +655,111 @@ pub const AGENT_LAUNCH_BOUND: Duration = Duration::from_secs(60);
 /// The code of the refusal a daemon whose host set no launch handler answers.
 pub const NOT_HOSTED_CODE: &str = "core-not-hosted";
 
+/// Ingest a repository through the daemon's own ingest code and its kept
+/// language servers. It carries only resolved, non-secret inputs: never a key
+/// or a token. No `Debug` derive is needed by the wire, and none is given, so
+/// the ask never reaches a log line whole.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IngestAsk {
+    /// The build that asks, as [`INGEST_BUILD`] reads in the client. The
+    /// daemon refuses an ask from another build: ingest code of another build
+    /// can write other edges.
+    pub build: String,
+    /// The absolute folder of the repository.
+    pub repo: String,
+    /// The artifact the graph is written under.
+    pub artifact_id: String,
+    pub branch: String,
+    /// The absolute data root whose corpus, settings and blobs the ingest
+    /// uses, as the client resolved it.
+    pub data_root: String,
+    pub mode: IngestAskMode,
+    /// The declared artifact type and prompt set.
+    pub artifact_type: String,
+    pub prompt_profile: String,
+    #[serde(default)]
+    pub allow_dirty: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_max_chars: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doi: Option<String>,
+}
+
+/// Which ingest tiers an [`IngestAsk`] runs, as the CLI's `--mode` names them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IngestAskMode {
+    /// The graph only, with no embedding: no key is needed.
+    #[default]
+    Structural,
+    /// The graph and content embeddings: the embedding key is needed.
+    Embeddings,
+    /// Everything, enrichment too: the embedding key is needed.
+    Full,
+}
+
+impl IngestAskMode {
+    /// Whether an ingest in this mode needs the embedding provider's key.
+    #[must_use]
+    pub fn needs_a_key(self) -> bool {
+        match self {
+            Self::Structural => false,
+            Self::Embeddings | Self::Full => true,
+        }
+    }
+}
+
+/// How an ingest the daemon runs stands.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IngestProgress {
+    /// The step the ingest is at, in a few words; `running` when nothing newer
+    /// was said since the last frame.
+    pub phase: String,
+    /// How many progress frames were replaced before this one could be sent.
+    #[serde(default)]
+    pub dropped: u64,
+}
+
+/// What became of an [`IngestAsk`]. `words` is for a person, `code` for a
+/// program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum IngestAnswer {
+    /// The ingest published; `report` is the ingest's own report.
+    Done { report: serde_json::Value },
+    /// Nothing was ingested: the ask was refused before the ingest started.
+    Refused { code: String, words: String },
+    /// The ingest started and failed. `code` names the kind of failure.
+    Failed { code: String, words: String },
+    /// The ingest stopped because its asker cancelled it or left.
+    Cancelled { words: String },
+}
+
+/// The build an [`IngestAsk`] names and the daemon compares: this
+/// workspace's version, which every build of the app and the `hylla` program
+/// steps.
+pub const INGEST_BUILD: &str = env!("CARGO_PKG_VERSION");
+
+/// The largest frame of the ingest ask's set: an ask, a progress frame or an
+/// answer. Far above any of them; an ask past it is refused unread, and an
+/// answer past it is replaced by a failure that says so.
+pub const INGEST_FRAME_BOUND: usize = 1024 * 1024;
+
+/// The longest the daemon goes without a frame to the asker while an ingest
+/// runs: a progress frame comes at least this often.
+pub const INGEST_BEAT: Duration = Duration::from_secs(10);
+
+/// How long a client waits with nothing arriving for the next frame of an
+/// ingest ask: several beats, so only a daemon that is gone or stuck passes it.
+pub const INGEST_IDLE_BOUND: Duration = Duration::from_secs(60);
+
 /// The size the shell's terminal now has, in character cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Resize {
@@ -875,8 +1002,8 @@ mod tests {
     }
 
     /// It fails when a tag of the launch is not read back as itself, when one
-    /// takes a byte another tag already has, or when the first byte after
-    /// them is read as a tag.
+    /// takes a byte another tag already has, or when the byte after them is
+    /// not the ingest ask's.
     #[test]
     fn the_launch_tags_read_back_and_the_first_free_byte_is_not_a_tag() {
         let tags = [Tag::AgentLaunch, Tag::AgentLaunched];
@@ -884,7 +1011,111 @@ mod tests {
             assert_eq!(Tag::from_byte(tag as u8), Some(tag));
         }
         assert_eq!(tags.map(|tag| tag as u8), [47, 48]);
-        assert_eq!(Tag::from_byte(49), None);
+        assert_eq!(Tag::from_byte(49), Some(Tag::IngestAsk));
+    }
+
+    /// It fails when a tag of the ingest ask is not read back as itself, when
+    /// one takes a byte another tag already has, or when the first byte after
+    /// them is read as a tag.
+    #[test]
+    fn the_ingest_tags_read_back_and_the_first_free_byte_is_not_a_tag() {
+        let tags = [
+            Tag::IngestAsk,
+            Tag::IngestProgress,
+            Tag::IngestAnswer,
+            Tag::IngestCancel,
+        ];
+        for tag in tags {
+            assert_eq!(Tag::from_byte(tag as u8), Some(tag));
+        }
+        assert_eq!(tags.map(|tag| tag as u8), [49, 50, 51, 52]);
+        assert_eq!(Tag::from_byte(53), None);
+    }
+
+    /// It fails when an ingest ask loses a field on the way through the wire,
+    /// when an ask with only the needed keys does not read, when an unknown
+    /// key (a key, say) is read rather than refused, or when a mode that needs
+    /// the embedding key is not told apart.
+    #[test]
+    fn an_ingest_ask_round_trips_and_refuses_an_unknown_key() {
+        let plain = br#"{"build":"0.0.9","repo":"/abs/repo","artifact_id":"a","branch":"main","data_root":"/abs/data","mode":"structural","artifact_type":"code","prompt_profile":"p"}"#;
+        let ask: IngestAsk = parse(Tag::IngestAsk, plain).unwrap();
+        assert_eq!(
+            (
+                ask.build.as_str(),
+                ask.repo.as_str(),
+                ask.mode,
+                ask.allow_dirty
+            ),
+            ("0.0.9", "/abs/repo", IngestAskMode::Structural, false)
+        );
+        let full = IngestAsk {
+            mode: IngestAskMode::Embeddings,
+            allow_dirty: true,
+            ignore: vec!["x".into()],
+            split_max_chars: Some(400),
+            release_version: Some("1.2.3".into()),
+            release_label: Some("r".into()),
+            doi: Some("10.1/x".into()),
+            ..ask
+        };
+        let sent = serde_json::to_vec(&full).unwrap();
+        assert!(parse::<IngestAsk>(Tag::IngestAsk, &sent).unwrap() == full);
+        let keyed = br#"{"build":"b","repo":"/r","artifact_id":"a","branch":"m","data_root":"/d","mode":"embeddings","artifact_type":"c","prompt_profile":"p","api_key":"k"}"#;
+        assert!(parse::<IngestAsk>(Tag::IngestAsk, keyed).is_err());
+        let cases = [
+            (IngestAskMode::Structural, false, "structural"),
+            (IngestAskMode::Embeddings, true, "embeddings"),
+            (IngestAskMode::Full, true, "full"),
+        ];
+        for (mode, needs, word) in cases {
+            assert_eq!(mode.needs_a_key(), needs, "{word}");
+            assert_eq!(serde_json::to_string(&mode).unwrap(), format!("\"{word}\""));
+        }
+    }
+
+    /// It fails when an ingest answer or a progress frame loses a field on the
+    /// way through the wire, or when an answer is not written with its outcome
+    /// as a word.
+    #[test]
+    fn an_ingest_answer_and_progress_round_trip() {
+        let refused = IngestAnswer::Refused {
+            code: NOT_HOSTED_CODE.into(),
+            words: "w".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&refused).unwrap(),
+            r#"{"outcome":"refused","code":"core-not-hosted","words":"w"}"#
+        );
+        let answers = [
+            refused,
+            IngestAnswer::Done {
+                report: serde_json::json!({"nodes_written": 3}),
+            },
+            IngestAnswer::Failed {
+                code: "f".into(),
+                words: "w".into(),
+            },
+            IngestAnswer::Cancelled { words: "w".into() },
+        ];
+        for answer in answers {
+            let sent = serde_json::to_vec(&answer).unwrap();
+            assert_eq!(
+                parse::<IngestAnswer>(Tag::IngestAnswer, &sent).unwrap(),
+                answer
+            );
+        }
+        let progress = IngestProgress {
+            phase: "parse".into(),
+            dropped: 2,
+        };
+        let sent = serde_json::to_vec(&progress).unwrap();
+        assert_eq!(
+            parse::<IngestProgress>(Tag::IngestProgress, &sent).unwrap(),
+            progress
+        );
+        let bare: IngestProgress = parse(Tag::IngestProgress, br#"{"phase":"walk"}"#).unwrap();
+        assert_eq!(bare.dropped, 0);
     }
 
     /// It fails when an ask loses or swaps a field on the way through the

@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 
+use crate::ingest::IngestSlot;
 use crate::proto::{AgentLaunchAnswer, AgentLaunchAsk};
 
 /// The first argument that turns an app's executable into the daemon; what
@@ -65,6 +66,7 @@ pub struct HookContext<'a> {
     socket: &'a Path,
     start: Start,
     launches: LaunchSlot,
+    ingests: IngestSlot,
 }
 
 impl HookContext<'_> {
@@ -95,6 +97,11 @@ impl HookContext<'_> {
     /// This daemon's slot for the launch handler; see [`LaunchSlot`].
     pub fn launch_slot(&self) -> LaunchSlot {
         self.launches.clone()
+    }
+
+    /// This daemon's slot for the ingest handler; see [`IngestSlot`].
+    pub fn ingest_slot(&self) -> IngestSlot {
+        self.ingests.clone()
     }
 }
 
@@ -240,7 +247,7 @@ fn run_hook(
     socket: &Path,
     start: Start,
     wait: HookWait,
-    launches: LaunchSlot,
+    (launches, ingests): (LaunchSlot, IngestSlot),
 ) -> Option<Kept> {
     let log = wait.log;
     // No room in the channel: once the wait has given up, the hook's send
@@ -255,6 +262,7 @@ fn run_hook(
                     socket: &socket,
                     start,
                     launches,
+                    ingests,
                 },
                 log,
             );
@@ -374,7 +382,13 @@ fn serve_waiting(
     wait: HookWait,
 ) -> Result<(), crate::DaemonError> {
     if let Some(hook) = hook
-        && let Some(kept) = run_hook(hook, socket, start, wait, daemon.launch_slot())
+        && let Some(kept) = run_hook(
+            hook,
+            socket,
+            start,
+            wait,
+            (daemon.launch_slot(), daemon.ingest_slot()),
+        )
     {
         daemon.keep(kept);
     }

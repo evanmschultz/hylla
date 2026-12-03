@@ -19,7 +19,12 @@
 //! The hook also starts the daemon's ingest host ([`IngestHost`]): one pool of language servers
 //! and one runtime for the daemon's whole life, so a server stays warm between ingests. It records
 //! each server it starts, so the next daemon on the same data root can end the servers of one that
-//! died without closing them. Nothing asks it to ingest yet.
+//! died without closing them.
+//!
+//! The hook also sets the daemon's ingest handler ([`IngestAsks`]). An ingest ask that reaches
+//! the daemon's socket is checked (the same build, no embedding key needed, no ingest of that
+//! artifact and branch already running) and run on the ingest host's runtime with its pool. The
+//! daemon's runner is not wired to the pipeline yet ([`NotWired`]), and no client sends the ask.
 //!
 //! The hook also sets the daemon's launch handler. A launch ask that reaches the daemon's socket
 //! opens a tab and launches an agent of a stored type in it, through that same launch, while the
@@ -40,6 +45,8 @@
 #[cfg(unix)]
 mod entry;
 #[cfg(unix)]
+mod ingest_ask;
+#[cfg(unix)]
 mod ingest_host;
 #[cfg(unix)]
 mod launch_ask;
@@ -56,6 +63,12 @@ mod settings_starts;
 
 #[cfg(unix)]
 pub use entry::{app_entry, core_hook, main_from};
+#[cfg(unix)]
+pub use ingest_ask::{
+    BUILD_MISMATCH_CODE, BUSY_CODE, IngestAsks, IngestJob, IngestRun, IngestRunner,
+    NEEDS_A_KEY_CODE, NEEDS_A_KEY_WORDS, NOT_WIRED_CODE, NOT_WIRED_WORDS, NotWired, STOPPED_CODE,
+    check_build, check_key,
+};
 #[cfg(unix)]
 pub use ingest_host::IngestHost;
 #[cfg(unix)]
