@@ -899,6 +899,7 @@ mod tests {
                 .map_err(|source| NotReady {
                     path: Utf8PathBuf::from("a.rs"),
                     source: Box::new(source),
+                    asked: crate::lsp::ready::GateAsked::Nowhere,
                 })
         }
 
@@ -912,6 +913,7 @@ mod tests {
                 .map_err(|source| NotReady {
                     path: Utf8PathBuf::from("a.rs"),
                     source: Box::new(source),
+                    asked: crate::lsp::ready::GateAsked::Nowhere,
                 })
         }
 
