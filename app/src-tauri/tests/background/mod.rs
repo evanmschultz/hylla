@@ -1208,6 +1208,7 @@ impl Drop for Reaped {
             };
         }
         if let Some((wrapper, id)) = &self.wrapper {
+            let plan = teardown(self.quit_fixture);
             // The app's terminal-session daemon outlives the app by design, so
             // it is ended here whether or not the app still runs: a quit
             // fixture's too, also when its test failed before its own checked
@@ -1222,38 +1223,51 @@ impl Drop for Reaped {
             // nothing of the developer's, is ever reached.
             // Resolved, as the kernel names a process's file. The wrapper
             // counts only once it resolves inside the shared folder.
-            let mut roots = Vec::new();
-            match wrapper_bounds(wrapper, shared_dir()) {
-                Ok(bounds) => roots.push(bounds.wrapper),
-                Err(why) => eprintln!("reaping {id}: no daemon is matched by its wrapper: {why}"),
-            }
-            roots.extend(self.made_home.as_deref().map(resolved));
-            roots.extend(self.data_dir.clone());
-            let mut evidence = self.handed_daemons.clone();
-            evidence.extend(logged_daemon_pids(&self.output()));
-            evidence.extend(self.data_dir.as_deref().and_then(serving_daemon));
-            let (ours, foreign) = own_daemons(evidence, &mut |pid| Proc::capture_in(pid, &roots));
-            for (pid, why) in foreign {
-                eprintln!(
-                    "daemon pid {pid}, named by this launch's log or data dir, is no longer \
+            if plan.end_daemons {
+                let mut roots = Vec::new();
+                match wrapper_bounds(wrapper, shared_dir()) {
+                    Ok(bounds) => roots.push(bounds.wrapper),
+                    Err(why) => {
+                        eprintln!("reaping {id}: no daemon is matched by its wrapper: {why}")
+                    }
+                }
+                roots.extend(self.made_home.as_deref().map(resolved));
+                roots.extend(self.data_dir.clone());
+                let mut evidence = self.handed_daemons.clone();
+                evidence.extend(logged_daemon_pids(&self.output()));
+                evidence.extend(self.data_dir.as_deref().and_then(serving_daemon));
+                let (ours, foreign) =
+                    own_daemons(evidence, &mut |pid| Proc::capture_in(pid, &roots));
+                for (pid, why) in foreign {
+                    eprintln!(
+                        "daemon pid {pid}, named by this launch's log or data dir, is no longer \
                      this launch's ({why}); left running"
-                );
+                    );
+                }
+                if !ours.is_empty() {
+                    eprintln!(
+                        "reaping {id}: TERM to its own daemons {ours:?} (from {}); KILL to \
+                     one still running 10s after",
+                        wrapper.display()
+                    );
+                }
+                end_all(&ours);
             }
-            if !ours.is_empty() {
-                eprintln!(
-                    "reaping {id}: TERM to its own daemons {ours:?} (from {})",
-                    wrapper.display()
-                );
-            }
-            end_all(&ours);
             // The copy goes with the claim ([`Claim::remove_copy_on_drop`])
             // once nothing runs from it: every launch copies anew anyway
             // ([`wrap_in`]), and a kept one fills the shared folder. One
             // still in use is left for the next run's sweep ([`sweep_copies`]).
-            if let Some(claim) = self.claim.as_mut() {
-                claim.remove_copy_on_drop();
+            if plan.remove_copy {
+                if let Some(claim) = self.claim.as_mut() {
+                    claim.remove_copy_on_drop();
+                }
             }
-            forget_bundle_state(&self.home, id);
+            // A quit fixture's test releases this itself, once its daemon is
+            // proved gone ([`Reaped::forget_quit_bundle`]): when that test
+            // fails, what macOS kept under the fixture's HOME is the evidence.
+            if plan.forget_bundle_state {
+                forget_bundle_state(&self.home, id);
+            }
         }
         if let Some(home) = &self.made_home {
             let _ = std::fs::remove_dir_all(home);
@@ -1446,6 +1460,31 @@ pub fn owned_by(candidates: &[(u32, String)], roots: &[PathBuf]) -> (Vec<u32>, V
         }
     }
     (ours, theirs)
+}
+
+/// What a launch's drop does with what the launch leaves, beyond stopping its
+/// app ([`teardown`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Teardown {
+    /// End the daemons its own evidence names ([`own_daemons`]).
+    pub end_daemons: bool,
+    /// Remove its copy once nothing runs from it.
+    pub remove_copy: bool,
+    /// Remove what macOS kept under its bundle id ([`forget_bundle_state`]).
+    pub forget_bundle_state: bool,
+}
+
+/// What a launch's drop does, by whether the launch is a quit fixture's. Its
+/// daemons and its copy go for every launch: a daemon left running holds the
+/// copy, and the shared folder fills. A quit fixture keeps its bundle state:
+/// its test releases that once the daemon is proved gone, and keeps it as
+/// evidence when the test fails.
+pub fn teardown(quit_fixture: bool) -> Teardown {
+    Teardown {
+        end_daemons: true,
+        remove_copy: true,
+        forget_bundle_state: !quit_fixture,
+    }
 }
 
 /// Of the daemon pids a launch's own evidence names (`evidence`: what its
