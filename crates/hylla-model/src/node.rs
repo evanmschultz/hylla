@@ -145,6 +145,28 @@ pub const SOURCE_FILE_KIND: &str = "file.Source";
 /// only graph navigation.
 pub const LOCKFILE_KIND_PREFIX: &str = "build.Lockfile.";
 
+/// The kind prefix of every locked package node, `deps.Package.<ecosystem>`.
+pub const PACKAGE_KIND_PREFIX: &str = "deps.Package.";
+
+/// The kind prefixes of the nodes a lock file stands for: the lock file itself
+/// and each package it pins.
+///
+/// The developer ruled that these stay in the graph so the dependency chain can
+/// be walked, and stay out of the way otherwise: a search that names no kind
+/// leaves them out, and no route summarizes them. A lock file is refused
+/// content embedding by its kind; a package carries no content or locator, so
+/// it has nothing to embed. One list, so the search and the enrichment rules
+/// cannot drift apart.
+pub const LOCK_GRAPH_KIND_PREFIXES: [&str; 2] = [LOCKFILE_KIND_PREFIX, PACKAGE_KIND_PREFIX];
+
+/// Whether `kind` is under one of [`LOCK_GRAPH_KIND_PREFIXES`].
+#[must_use]
+pub fn is_lock_graph_kind(kind: &str) -> bool {
+    LOCK_GRAPH_KIND_PREFIXES
+        .iter()
+        .any(|prefix| kind.starts_with(prefix))
+}
+
 /// Whether a node may enter the structural-exit content-embedding pass.
 ///
 /// Purely STRUCTURAL: derived from `kind`/`content`/`locator` alone — no model,
@@ -1484,6 +1506,27 @@ mod tests {
             assert_eq!(node.embedding_eligibility(), expected, "{why}");
         }
         assert_eq!(LOCKFILE_KIND_PREFIX, "build.Lockfile.");
+    }
+
+    #[test]
+    fn lock_graph_kinds_are_the_lock_files_and_their_packages_table() {
+        // The prefixes keep their dot, so a kind that only begins alike is not
+        // swept in, and the match is case-exact like every kind.
+        let cases = [
+            ("build.Lockfile.Cargo", true),
+            ("build.Lockfile.Yarn", true),
+            ("deps.Package.cargo", true),
+            ("deps.Package.npm", true),
+            ("deps.Package", false),
+            ("deps.PackageX.npm", false),
+            ("deps.Finding", false),
+            ("build.LockfileX", false),
+            ("Deps.Package.npm", false),
+            ("code.function_item", false),
+        ];
+        for (kind, expected) in cases {
+            assert_eq!(is_lock_graph_kind(kind), expected, "{kind}");
+        }
     }
 
     #[test]

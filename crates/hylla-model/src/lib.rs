@@ -55,9 +55,9 @@ pub use ids::{
 pub use locator::{HashHex, HashHexError, Locator, LocatorError};
 pub use never_ingested::{ENV_TEMPLATE_NAME, NEVER_INGESTED_NAME, is_never_ingested};
 pub use node::{
-    EmbeddingEligibility, EmbeddingIneligibleReason, ExternalCall, LOCKFILE_KIND_PREFIX, Node,
-    NodeCore, NodeError, PLAIN_TEXT_LABEL, SLOT_ANCHOR_KIND, SplitLabel, Validate,
-    content_fingerprint, validate_all,
+    EmbeddingEligibility, EmbeddingIneligibleReason, ExternalCall, LOCK_GRAPH_KIND_PREFIXES,
+    LOCKFILE_KIND_PREFIX, Node, NodeCore, NodeError, PACKAGE_KIND_PREFIX, PLAIN_TEXT_LABEL,
+    SLOT_ANCHOR_KIND, SplitLabel, Validate, content_fingerprint, is_lock_graph_kind, validate_all,
 };
 pub use page::Page;
 pub use query::{EdgeQuery, NodeQuery, SnapshotPredicate};
