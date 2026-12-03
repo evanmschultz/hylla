@@ -78,7 +78,7 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
   whose lane synced main), or `keeps commits not in` it. Without `--slot`, worktrunk makes a new lane with
   `wt switch --create <branch> --base origin/main --no-cd --yes`, once its hooks are approved;
   the tool checks that the pre-start hook named the lane's build folder, then runs
-  `wt step copy-ignored`. Last, it records the builder as the owner. A second run finishes a cut
+  `wt step copy-ignored --require-include` (it copies only what the main checkout's `.worktreeinclude` lists; with no such file it copies nothing, and the tool warns). Last, it records the builder as the owner. A second run finishes a cut
   that stopped part-way.
 - `lane own --as <orch> --for <builder> <absolute path>`: records the owner of an existing lane.
   A lane with no owner refuses a builder's commit until an orch runs this or `lane cut`.
