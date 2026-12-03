@@ -1658,7 +1658,10 @@ async fn admission<S, F>(
                     match outcome {
                         Unparked::StillPaused => ParkSeen::HeldToTheBound,
                         Unparked::Removed => ParkSeen::Removed,
-                        Unparked::Admit(_) | Unparked::Ended => ParkSeen::Ended,
+                        Unparked::Ended => ParkSeen::Ended,
+                        Unparked::Admit(_) => {
+                            unreachable!("an admitted phone is served by the arm above")
+                        }
                     },
                 );
                 // Only a phone that proved its key reaches here, so it may be told the desktop
@@ -1904,9 +1907,11 @@ async fn park(
     }
 }
 
-/// What [`park`] last did with a held phone. Tests read it to wait for the hold
-/// and to tell a Resume's wake from the bound running out. Every way a wait ends
-/// is recorded where its outcome is acted on, so the admission is already certain.
+/// How a held phone's latest wait in [`park`] stands. Tests read it to wait for the
+/// hold and to tell a Resume's wake from the bound running out. `park` records
+/// [`ParkSeen::Waiting`]; the admission records the end once it acts on what `park`
+/// handed back, so that end is already certain. A connection task dropped mid-wait
+/// records no end: its last record stays `Waiting`.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ParkSeen {

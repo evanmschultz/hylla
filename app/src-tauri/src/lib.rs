@@ -5250,17 +5250,21 @@ mod phone_link_host_tests {
         let mut seen = r.host.park_seen().await;
         let saw = |seen: &remote::testing::ParkBook| seen.borrow().get(key.public()).copied();
         r.host.set_paused(true).await.expect("paused");
-        let mut cycles = Vec::new();
-        for _ in 0..2 {
-            let started = std::time::Instant::now();
-            let outcome = resume_at(r.lan, &desktop, &key).await.map(drop);
-            cycles.push((outcome, saw(&seen), started.elapsed()));
-        }
         let dial = || {
             let key = key.clone();
             let lan = r.lan;
             tokio::spawn(async move { resume_at(lan, &desktop, &key).await.map(drop) })
         };
+        // Each cycle is seen waiting before its own end is read, so the record the cycle
+        // before left can never stand in for this one's.
+        let mut cycles = Vec::new();
+        for _ in 0..2 {
+            let started = std::time::Instant::now();
+            let mut redial = dial();
+            remote::testing::held_by_the_pause(&mut seen, key.public(), &mut redial).await;
+            let outcome = redial.await.expect("joined");
+            cycles.push((outcome, saw(&seen), started.elapsed()));
+        }
         let mut waiting = dial();
         remote::testing::held_by_the_pause(&mut seen, key.public(), &mut waiting).await;
         r.host.set_paused(false).await.expect("resumed");
@@ -5277,8 +5281,8 @@ mod phone_link_host_tests {
             eprintln!("MEASURED paused redial cycle: {took:?}");
         }
 
-        // Each redial ran its hold to the bound before the next; the waiting dial was let
-        // in by the Resume and the held one ended by the unpair, each seen waiting first.
+        // Each redial, seen waiting, ran its hold to the bound before the next; the waiting
+        // dial was let in by the Resume and the held one ended by the unpair.
         let paused = Err((4006, "desktop_paused".to_owned()));
         let to_the_bound = Some(remote::ParkSeen::HeldToTheBound);
         assert_eq!(
