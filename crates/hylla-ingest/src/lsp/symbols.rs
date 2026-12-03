@@ -802,6 +802,8 @@ impl Binders {
     /// is scanned once, from its first name to its last bound name
     /// ([`DeclaratorList`]).
     fn admitted(&self, text: &str, symbols: &[Symbol]) -> Vec<(usize, u64)> {
+        let unit_ends = unit_ends(symbols);
+        let unit_end = |index: usize| unit_ends.get(&index).copied().unwrap_or(symbols[index].end);
         let mut admitted = Vec::new();
         let mut later = Vec::new();
         for (index, symbol) in symbols.iter().enumerate() {
@@ -820,7 +822,7 @@ impl Binders {
                 .min_by_key(|d| d.end - d.start);
             match exact {
                 Some(binder) => {
-                    if placed_at_binding(text, binder.start, at, symbol.start, symbol.end) {
+                    if placed_at_binding(text, binder.start, at, symbol.start, unit_end(index)) {
                         admitted.push((index, at));
                     }
                 }
@@ -865,7 +867,7 @@ impl Binders {
             for &(_, at, index) in list {
                 let symbol = &symbols[index];
                 if scan.later_declarator(text, at)
-                    && placed_at_binding(text, binder.start, at, symbol.start, symbol.end)
+                    && placed_at_binding(text, binder.start, at, symbol.start, unit_end(index))
                 {
                     admitted.push((index, at));
                 }
@@ -873,6 +875,41 @@ impl Binders {
         }
         admitted
     }
+}
+
+/// Where the whole unit ends of each bound symbol that heads a split unit,
+/// by index: the end of the last piece that tiles on from it
+/// ([`NodeId::piece`] names the pieces `_0`, `_1`, …). A head piece ends
+/// where the next piece starts, so the text after its own end is that piece's
+/// and says nothing about whether the function is wrapped. Each piece is
+/// walked once, by its own head.
+fn unit_ends(symbols: &[Symbol]) -> HashMap<usize, u64> {
+    let heads: Vec<(usize, &str)> = symbols
+        .iter()
+        .enumerate()
+        .filter(|(_, symbol)| symbol.binding.is_some())
+        .filter_map(|(index, symbol)| Some((index, symbol.id.as_str().strip_suffix("_0")?)))
+        .collect();
+    if heads.is_empty() {
+        return HashMap::new();
+    }
+    let spans: HashMap<&str, (u64, u64)> = symbols
+        .iter()
+        .map(|symbol| (symbol.id.as_str(), (symbol.start, symbol.end)))
+        .collect();
+    heads
+        .into_iter()
+        .map(|(index, unit)| {
+            let mut end = symbols[index].end;
+            for ordinal in 1_u32.. {
+                match spans.get(format!("{unit}_{ordinal}").as_str()) {
+                    Some(&(start, next_end)) if start == end => end = next_end,
+                    _ => break,
+                }
+            }
+            (index, end)
+        })
+        .collect()
 }
 
 /// Whether the declaration starting at `start` is a `const` one, behind
@@ -1470,6 +1507,122 @@ class K {
                 "{case}"
             );
         }
+    }
+
+    /// A function split into pieces is judged with the whole unit's end: the
+    /// text after its head piece is the next piece's, never a wrapper. A later
+    /// piece that opens with `!` is no non-null assertion, and an `as` after
+    /// the last piece still wraps the function. A function left whole reads as
+    /// before.
+    #[test]
+    fn a_split_function_is_judged_by_its_whole_units_end() {
+        let rows = [
+            (
+                "split arrow, a later piece opens with `!`",
+                "export const Big = () => {\n  step();\n!done && step();\n};\n",
+                "Big",
+                "() => {\n  step();\n!done && step();\n}",
+                &["!done"][..],
+                true,
+            ),
+            (
+                "split function expression cast with `as`",
+                "const Big = function () {\n  step();\n  last();\n} as H;\n",
+                "Big",
+                "function () {\n  step();\n  last();\n}",
+                &["  last();"][..],
+                false,
+            ),
+            (
+                "split later declarator, a later piece opens with `!`",
+                "const a = 1, Big = () => {\n  step();\n!done && step();\n};\n",
+                "Big",
+                "() => {\n  step();\n!done && step();\n}",
+                &["!done"][..],
+                true,
+            ),
+            (
+                "split arrow in three pieces",
+                "export const Big = () => {\n  step();\n  more();\n  last();\n};\n",
+                "Big",
+                "() => {\n  step();\n  more();\n  last();\n}",
+                &["  more();", "  last();"][..],
+                true,
+            ),
+            (
+                "whole arrow",
+                "export const Big = () => {\n  step();\n};\n",
+                "Big",
+                "() => {\n  step();\n}",
+                &[][..],
+                true,
+            ),
+            (
+                "whole function expression cast with `as`",
+                "const Big = function () {\n  step();\n} as H;\n",
+                "Big",
+                "function () {\n  step();\n}",
+                &[][..],
+                false,
+            ),
+            (
+                "whole function expression with a non-null assertion",
+                "const Big = function () {\n  step();\n}!;\n",
+                "Big",
+                "function () {\n  step();\n}",
+                &[][..],
+                false,
+            ),
+        ];
+        let mut got = Vec::new();
+        let mut want = Vec::new();
+        for (case, text, name, own, cuts, asked) in rows {
+            let at = text.find(name).expect("name") as u64;
+            let start = text.find(own).expect("function");
+            let end = start + own.len();
+            let mut bounds: Vec<usize> = cuts
+                .iter()
+                .map(|cut| start + own.find(cut).expect("cut inside the function"))
+                .collect();
+            bounds.insert(0, start);
+            bounds.push(end);
+            let unit = node_id("Big");
+            let pieces: Vec<Symbol> = bounds
+                .windows(2)
+                .enumerate()
+                .map(|(ordinal, span)| Symbol {
+                    id: if cuts.is_empty() {
+                        unit.clone()
+                    } else {
+                        unit.piece(u32::try_from(ordinal).expect("few pieces"))
+                    },
+                    binding: (ordinal == 0).then_some(at),
+                    ..nested("piece", span[0] as u64, span[1] as u64, 1)
+                })
+                .collect();
+            // The declaration starts the text and is named at its first
+            // declarator.
+            let declared = [NamedSpan {
+                path: Utf8Path::new("big.ts"),
+                at: (text.find("const ").expect("const") + "const ".len()) as u64,
+                start: 0,
+                end: (text.rfind(';').expect("statement end") + 1) as u64,
+            }];
+            let mut language = LanguageSymbols::default();
+            language.files.insert(
+                Utf8PathBuf::from("big.ts"),
+                (Arc::new(Document::new(text.to_owned())), pieces),
+            );
+            let mut by_language = ByLanguage::from([("typescript".to_owned(), language)]);
+            admit_bound_names(&mut by_language, declared);
+            let file = &by_language["typescript"].files[Utf8Path::new("big.ts")].1;
+            let named: Vec<Option<u64>> = file.iter().map(|s| s.name_at).collect();
+            let mut expected = vec![None; file.len()];
+            expected[0] = asked.then_some(at);
+            got.push((case, named));
+            want.push((case, expected));
+        }
+        assert_eq!(got, want);
     }
 
     /// The symbols of a TypeScript file `a.ts` holding `src`, as the calls
