@@ -33,8 +33,8 @@ use crate::heavy_queue::command_runner;
 use crate::heavy_queue::fixture_runner::process_start_time;
 use crate::heavy_queue::lock_slots::{GIB, volume_free_bytes};
 use crate::heavy_queue::operator_job::{
-    self, Active, Form, Group, Held, JobControl, JobEnd, Kill, OperatorJob, Output, Phase,
-    Prepared, Spawned, Stop, StopBy,
+    self, Active, Form, Group, Held, JobControl, JobEnd, Kill, KillState, OperatorJob, Output,
+    Phase, Prepared, Spawned, Stop, StopBy,
 };
 use crate::heavy_queue::store::Leftover;
 
@@ -1194,14 +1194,12 @@ pub(super) enum Stopped {
 pub(super) struct Repeat {
     /// Who sent the SIGTERM.
     pub(super) by: StopBy,
-    /// Whether the job's one SIGKILL waits for its grace.
-    pub(super) kill_armed: bool,
+    /// Where the job's one SIGKILL stands, read once after this stop.
+    pub(super) kill: KillState,
     /// Whether this stop armed it.
     pub(super) armed_now: bool,
     /// The grace, in milliseconds.
     pub(super) grace_ms: u64,
-    /// Whether the job's thread already sent that SIGKILL.
-    pub(super) killed: bool,
 }
 
 /// A clear of an operator job that went ahead: the console's line, and whether it changed
@@ -1217,28 +1215,35 @@ pub(super) fn stop_line(id: RunId, stopped: &Stopped) -> String {
         Stopped::Sent => format!("{id}: sent its group one SIGTERM"),
         Stopped::Already(Repeat {
             by,
-            kill_armed,
+            kill,
             armed_now,
             grace_ms,
-            killed,
         }) => {
             let when = "if it is still this service's unreaped child";
-            let kill = if *armed_now && *killed {
-                format!(
+            let again = "it will not be tried again";
+            // An act that armed the SIGKILL never reads it unarmed: only the job's thread takes
+            // the arm, and it marks the SIGKILL tried as it does (`JobControl::kill_if_due`).
+            let kill = match (*armed_now, kill) {
+                (true, KillState::Sent) => format!(
                     "; this act armed one SIGKILL, which was sent to its group after the grace of \
                      {grace_ms} ms"
-                )
-            } else if *armed_now {
-                format!(
+                ),
+                (true, KillState::Withheld) => format!(
+                    "; this act armed one SIGKILL, which was tried after the grace of {grace_ms} \
+                     ms and withheld; {again}"
+                ),
+                (true, KillState::Armed | KillState::Unarmed) => format!(
                     "; this act armed one SIGKILL, which follows after the grace of {grace_ms} ms \
                      {when}"
-                )
-            } else if *kill_armed {
-                format!("; one SIGKILL is already armed and follows after the grace {when}")
-            } else if *killed {
-                "; its one SIGKILL was already sent".to_string()
-            } else {
-                String::new()
+                ),
+                (false, KillState::Armed) => {
+                    format!("; one SIGKILL is already armed and follows after the grace {when}")
+                }
+                (false, KillState::Sent) => "; its one SIGKILL was already sent".to_string(),
+                (false, KillState::Withheld) => {
+                    format!("; its one SIGKILL was tried and withheld; {again}")
+                }
+                (false, KillState::Unarmed) => String::new(),
             };
             format!(
                 "{id}: one SIGTERM was already sent, by the {}; no second SIGTERM was sent{kill}",
@@ -1387,19 +1392,17 @@ impl Shared {
         let intent = actor.intent(json!({ "confirmed": true }));
         self.audit_stop(id, intent, &stop, already);
         // This stop's evidence, read under the job's lock, says whether this act armed the
-        // SIGKILL; the control knows of one an earlier act armed or sent.
-        let kill_armed = control.is_some_and(|control| control.kill_armed());
-        let killed = control.is_some_and(|control| control.killed());
+        // SIGKILL; one read of the control says where it stands now.
+        let kill = control.map_or(KillState::Unarmed, JobControl::kill_state);
         let armed_now = stop.evidence["sigkill_armed_now"] == true;
         let grace_ms = stop.evidence["sigkill_grace_ms"].as_u64().unwrap_or(0);
         match (stop.sent, already) {
             (Ok(()), _) => Stopped::Sent,
             (Err(_), Some(by)) => Stopped::Already(Repeat {
                 by,
-                kill_armed,
+                kill,
                 armed_now,
                 grace_ms,
-                killed,
             }),
             (Err(why), None) => Stopped::Refused(why),
         }
@@ -2223,13 +2226,12 @@ mod tests {
     #[test]
     fn a_repeated_stop_says_whether_it_armed_the_sigkill() {
         let id = RunId(7);
-        let line = |kill_armed, armed_now, killed| {
+        let line = |kill, armed_now| {
             let repeat = Repeat {
                 by: StopBy::MaxSecs,
-                kill_armed,
+                kill,
                 armed_now,
                 grace_ms: 30_000,
-                killed,
             };
             stop_line(id, &Stopped::Already(repeat))
         };
@@ -2237,27 +2239,35 @@ mod tests {
                     if it is still this service's unreaped child";
         let fired = "this act armed one SIGKILL, which was sent to its group after the grace of \
                      30000 ms";
+        let refused = "this act armed one SIGKILL, which was tried after the grace of 30000 ms \
+                       and withheld; it will not be tried again";
         let before = "one SIGKILL is already armed";
         let sent = "its one SIGKILL was already sent";
-        // (name, kill_armed, armed_now, killed, the SIGKILL clause, or none)
+        let withheld = "its one SIGKILL was tried and withheld; it will not be tried again";
+        // (name, the SIGKILL's state, armed_now, the SIGKILL clause, or none). This act armed
+        // it and reads it unarmed never happens: only `JobControl::kill_if_due` takes the arm,
+        // and it marks the SIGKILL tried as it does.
+        use KillState::{Armed, Sent, Unarmed, Withheld};
         let cases = [
-            ("armed here, waits", true, true, false, Some(here)),
-            ("armed here, grace over", false, true, true, Some(fired)),
-            ("armed before", true, false, false, Some(before)),
-            ("sent before", false, false, true, Some(sent)),
-            ("no SIGKILL", false, false, false, None),
+            ("armed here, waits", Armed, true, Some(here)),
+            ("armed here, then sent", Sent, true, Some(fired)),
+            ("armed here, then withheld", Withheld, true, Some(refused)),
+            ("armed before", Armed, false, Some(before)),
+            ("sent before", Sent, false, Some(sent)),
+            ("withheld before", Withheld, false, Some(withheld)),
+            ("no SIGKILL", Unarmed, false, None),
         ];
-        for (name, kill_armed, armed_now, killed, clause) in cases {
-            let got = line(kill_armed, armed_now, killed);
+        for (name, kill, armed_now, clause) in cases {
+            let got = line(kill, armed_now);
             let by = "already sent, by the max-secs";
             assert!(got.contains(by), "{name}: {got}");
             match clause {
                 Some(clause) => {
                     assert!(got.contains(clause), "{name}: {got}");
-                    if clause == fired {
+                    if clause != here && clause != before {
                         assert!(!got.contains("follows"), "{name}: {got}");
                     }
-                    for other in [here, fired, before, sent] {
+                    for other in [here, fired, refused, before, sent, withheld] {
                         assert!(other == clause || !got.contains(other), "{name}: {got}");
                     }
                 }
