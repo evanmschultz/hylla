@@ -44,7 +44,7 @@ use std::time::Duration;
 use super::command_runner::{
     Boundary, CommandRunner, RUN_KILL_GRACE, RUN_TOKEN_ENV, SHARED_DAEMONS,
 };
-use super::config::{CONFIG_FILE, Config, RunEnv};
+use super::config::{CONFIG_FILE, Config, HoldPressure, RunEnv};
 use super::facts::GitFactsReader;
 use super::file_issuer::FileIssuer;
 use super::identity::{Credential, GrantCheck, GrantRef, Issuer, Principal, Refused};
@@ -53,6 +53,7 @@ use super::operator_job::{self, Form};
 use super::protocol::{self, exit};
 use super::service::{self, Completion, Parts, Runner, Slots, StartError, StartRun};
 use super::store::RunId;
+use super::weight;
 
 use prepared::{Prepared, Raised, prepare};
 
@@ -356,8 +357,9 @@ mod prepared {
     ) -> Result<Prepared, ConfigRefusal> {
         let refused = |e: String| ConfigRefusal(format!("{} {e}", path.display()));
         let config = Config::parse(text).map_err(refused)?;
-        let limits =
-            Limits::new(config.max_runs, f64::from(config.max_load_1m)).map_err(refused)?;
+        let limits = Limits::new(config.max_runs, f64::from(config.max_load_1m))
+            .and_then(|limits| limits.with_memory(config.hold_pressure, config.max_swap_pct))
+            .map_err(refused)?;
         let open_files = raise_open_files(config.open_files, ops).map_err(ConfigRefusal)?;
         Ok(Prepared {
             config,
@@ -407,7 +409,7 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
         ),
         format!(
             "heavy: admits up to {} runs, the plain heavy-run locks counted, while the 1-minute \
-             load is under {}, memory pressure is not critical, {} and the build volume of the \
+             load is under {}, {} and the build volume of the \
              run's own build folder ({}) each have {} GiB free, the same floor on each volume, \
              and {} is absent or at least {}s old by its modified time; past that limit it no \
              longer holds and stays in place",
@@ -424,6 +426,16 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
             config.gate_marker.display(),
             config.gate_marker_limit_secs()
         ),
+        format!(
+            "heavy: admits a run only while the live runs' weight and its own stay within {}: a \
+             run weighs {} to {} by what it builds, and a lock this service did not take weighs \
+             {}, counted only while a run of this service is live",
+            config.max_weight,
+            weight::LIGHT,
+            weight::HEAVY,
+            weight::FOREIGN,
+        ),
+        memory_line(config.hold_pressure, config.max_swap_pct),
         run_limit_line(config.max_run_secs),
         warns,
         format!(
@@ -552,6 +564,26 @@ fn beside_job_limit_line(beside: u32, max_runs: u32) -> String {
          admitted, the plain heavy-run locks counted; a run already live is never stopped, and \
          new ones wait with the reason \"{}\"",
         operator_job::beside_job_hold(beside)
+    )
+}
+
+/// The start line that says which memory pressure holds under `hold_pressure`, and whether
+/// `max_swap_pct` is read at all: under `"warn"` warn itself holds, so swap never does.
+fn memory_line(hold_pressure: HoldPressure, max_swap_pct: u32) -> String {
+    let warn = match hold_pressure {
+        HoldPressure::Warn => {
+            "warn holds while any run or lock is live, and admits one when none is; max_swap_pct \
+             is not read"
+                .to_string()
+        }
+        HoldPressure::Critical => format!(
+            "warn holds only while any run or lock is live and swap is {max_swap_pct}% full or \
+             more (100 is off)"
+        ),
+    };
+    format!(
+        "heavy: hold_pressure {}: memory pressure critical holds every run; {warn}",
+        hold_pressure.word()
     )
 }
 
@@ -868,6 +900,20 @@ mod tests {
         config.operator_jobs.insert("gate".into(), job(true));
         let line = beside_job_limit(&config).expect("a beside job");
         assert!(line.starts_with("heavy: max_runs_beside_job 2: "), "{line}");
+    }
+
+    #[test]
+    fn the_memory_start_line_names_only_the_holds_its_setting_can_reach() {
+        let warn = memory_line(HoldPressure::Warn, 90);
+        assert!(
+            warn.contains("warn holds while any run or lock is live"),
+            "{warn}"
+        );
+        assert!(warn.contains("max_swap_pct is not read"), "{warn}");
+        assert!(!warn.contains("90"), "{warn}");
+        let critical = memory_line(HoldPressure::Critical, 75);
+        assert!(critical.contains("swap is 75% full or more"), "{critical}");
+        assert!(critical.contains("critical holds every run"), "{critical}");
     }
 
     #[test]
