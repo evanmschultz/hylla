@@ -737,18 +737,23 @@ impl Screen {
     }
 
     /// Takes the report of the last [`Next::Start`]. A start the core stopped because the given
-    /// name is taken opens the name again with the core's words, every answer kept, and gives
+    /// name is taken opens the name again with the core's words, and its line for a record of an
+    /// earlier boot it took the name over from before it stopped, every answer kept, and gives
     /// `None`: the screen goes on. Any other report ends the screen, and comes back as `Some`.
     #[must_use]
     pub fn on_started(&mut self, report: LaunchReport) -> Option<LaunchReport> {
         match report {
             LaunchReport::Stopped {
                 name_taken: Some(words),
+                took_over,
                 ..
             } => {
                 self.step = Step::Prompt;
                 self.on_name = true;
-                self.note = Some(words);
+                self.note = Some(match took_over {
+                    Some(line) => format!("{words} {line}"),
+                    None => words,
+                });
                 None
             }
             other => Some(other),
@@ -2467,6 +2472,7 @@ fn stopped(why: &str) -> LaunchReport {
         stop: format!("stopped: {why}"),
         exit: SCREEN_STOP,
         name_taken: None,
+        took_over: None,
     }
 }
 
@@ -2601,15 +2607,32 @@ fn leave_on_signal(mut signals: TerminalSignals) -> tokio::task::JoinHandle<()> 
 }
 
 /// The end of the screen when `signal`, a terminal's signal, arrived while the screen did not
-/// hold the terminal: the start's own stop words when it had some, and the signal's exit status.
+/// hold the terminal: the start's own stop words and take-over line when it had some, and the
+/// signal's exit status.
 /// The screen does not open again after one: on a closed terminal no second signal follows, and
 /// the screen's read of a key would never return.
-fn left_by_signal(signal: Option<StopSignal>, taken: Option<(String, u8)>) -> Option<LaunchReport> {
-    signal.map(|signal| LaunchReport::Stopped {
-        stop: taken.map_or_else(|| LEFT.to_owned(), |(stop, _)| stop),
-        exit: signal.exit_status(),
-        name_taken: None,
+fn left_by_signal(signal: Option<StopSignal>, taken: Option<TakenStop>) -> Option<LaunchReport> {
+    signal.map(|signal| {
+        let (stop, took_over) = taken.map_or_else(
+            || (LEFT.to_owned(), None),
+            |taken| (taken.stop, taken.took_over),
+        );
+        LaunchReport::Stopped {
+            stop,
+            exit: signal.exit_status(),
+            name_taken: None,
+            took_over,
+        }
     })
+}
+
+/// The core's report of the last start the screen opened again after: its stop words, exit
+/// status and take-over line.
+#[derive(Clone)]
+struct TakenStop {
+    stop: String,
+    exit: u8,
+    took_over: Option<String>,
 }
 
 /// The screen and its starts, one after the other, until a start ends the command or the
@@ -2623,7 +2646,7 @@ async fn screens(
     mut screen: Screen,
     heard: &mut TerminalSignals,
 ) -> anyhow::Result<LaunchReport> {
-    let mut taken: Option<(String, u8)> = None;
+    let mut taken: Option<TakenStop> = None;
     loop {
         if let Some(report) = left_by_signal(heard.heard(), taken.clone()) {
             return Ok(report);
@@ -2631,13 +2654,17 @@ async fn screens(
         let (guard, terminal) = match hold_terminal() {
             Ok(held) => held,
             Err(err) => {
-                let Some((stop, exit)) = taken else {
+                let Some(taken) = taken else {
                     return Err(err.context("open the launch screen"));
                 };
                 return Ok(LaunchReport::Stopped {
-                    stop: format!("{stop}; the launch screen could not open again: {err:#}"),
-                    exit,
+                    stop: format!(
+                        "{}; the launch screen could not open again: {err:#}",
+                        taken.stop
+                    ),
+                    exit: taken.exit,
                     name_taken: None,
+                    took_over: taken.took_over,
                 });
             }
         };
@@ -2651,8 +2678,18 @@ async fn screens(
             return Ok(stopped(LEFT));
         };
         let report = unix::start_after(ask, || heard.heard()).await;
-        if let LaunchReport::Stopped { stop, exit, .. } = &report {
-            taken = Some((stop.clone(), *exit));
+        if let LaunchReport::Stopped {
+            stop,
+            exit,
+            took_over,
+            ..
+        } = &report
+        {
+            taken = Some(TakenStop {
+                stop: stop.clone(),
+                exit: *exit,
+                took_over: took_over.clone(),
+            });
         }
         if let Some(report) = screen.on_started(report) {
             return Ok(report);
@@ -2764,6 +2801,7 @@ fn refused(screen: &Screen, otherwise: &str) -> LaunchReport {
         stop: screen.note().unwrap_or(otherwise).to_owned(),
         exit: SCREEN_STOP,
         name_taken: None,
+        took_over: None,
     }
 }
 
@@ -2891,6 +2929,7 @@ async fn plain_call(core: &Core<'_>, screen: &mut Screen) -> anyhow::Result<Opti
                         stop: words.clone(),
                         exit: SCREEN_STOP,
                         name_taken: None,
+                        took_over: None,
                     },
                     _ => stopped("the core gave no call"),
                 }));
@@ -3083,6 +3122,7 @@ async fn plain_review(core: &Core<'_>, screen: &mut Screen) -> anyhow::Result<La
                 stop: words.clone(),
                 exit: SCREEN_STOP,
                 name_taken: None,
+                took_over: None,
             },
             _ => stopped("the core gave no call to start"),
         });
@@ -4559,6 +4599,7 @@ mod tests {
             stop: format!("stopped at the agent's record: {TAKEN}; record: none saved"),
             exit: 1,
             name_taken: Some(TAKEN.to_owned()),
+            took_over: None,
         }
     }
 
@@ -4623,6 +4664,43 @@ mod tests {
         );
     }
 
+    /// A start stopped for a taken name after it took that name over from a record of an earlier
+    /// boot opens the name again with both of the core's lines: the name taken, then the record
+    /// it ended, which stays ended.
+    ///
+    /// Red: in `Screen::on_started`, change
+    /// `Some(line) => format!("{words} {line}"),` to `Some(_) => words,`.
+    #[test]
+    fn a_taken_name_after_a_take_over_says_which_record_was_ended() {
+        const TOOK: &str = "this launch took over the name ana from agent record aaaaaa, of an \
+                            earlier boot of this Mac, before it stopped: that record is ended \
+                            and stays ended, and its conversation was lost.";
+        let mut screen = at_name();
+        assert_eq!(screen.on_paste("ana"), Next::Stay);
+        assert_eq!(
+            screen.on_key(key(KeyCode::Enter)),
+            Next::Preview(request(Some("ana")))
+        );
+        screen.on_answer(Answer::Call(Box::new(call(PROMPT))));
+        assert_eq!(
+            screen.on_key(key(KeyCode::Enter)),
+            Next::Start(request(Some("ana")))
+        );
+        let LaunchReport::Stopped { stop, exit, .. } = taken_stop() else {
+            unreachable!("a stop");
+        };
+        let report = LaunchReport::Stopped {
+            stop,
+            exit,
+            name_taken: Some(TAKEN.to_owned()),
+            took_over: Some(TOOK.to_owned()),
+        };
+        assert!(screen.on_started(report).is_none());
+        assert_eq!(screen.step(), Step::Prompt);
+        assert!(screen.on_name);
+        assert_eq!(screen.note(), Some(format!("{TAKEN} {TOOK}").as_str()));
+    }
+
     /// A start that stopped for another reason, or that ran and ended, ends the screen with its
     /// report as the core gave it.
     ///
@@ -4635,12 +4713,13 @@ mod tests {
             stop: missing.to_owned(),
             exit: 1,
             name_taken: None,
+            took_over: None,
         };
         let back = screen.on_started(stop);
         assert!(
             matches!(
                 &back,
-                Some(LaunchReport::Stopped { stop, exit: 1, name_taken: None }) if stop == missing
+                Some(LaunchReport::Stopped { stop, exit: 1, name_taken: None, took_over: None }) if stop == missing
             ),
             "{back:?}"
         );

@@ -262,9 +262,10 @@ pub enum AgentStartError {
     /// type. A name is taken over only for the type its record had, so nothing was saved.
     #[error(
         "the name {name} is held by agent record {holder} of an earlier boot of this Mac, which \
-         is of another agent type than {type_name}. A launch takes over a name only for the \
-         type its record had. Nothing was saved. Give another name, or launch that record's \
-         type."
+         is of {}, not {type_name}. A launch takes over a name only for the type its record \
+         had. Nothing was saved. Give another name{}.",
+        holder_kind(.holder_type.as_deref()),
+        launch_hint(.holder_type.as_deref())
     )]
     NameHeldByAnotherType {
         /// The name the caller gave.
@@ -273,7 +274,39 @@ pub enum AgentStartError {
         holder: ShortId,
         /// The name of the agent type this start asked for.
         type_name: String,
+        /// The name of the agent type the record that holds it has; `None` when no stored type
+        /// has its id now, or the type could not be read, so the words name no type to launch.
+        holder_type: Option<String>,
     },
+    /// The start took its given name over from a record of an earlier boot of this machine,
+    /// then stopped for `source`. That record stays ended: an end is final.
+    #[error(
+        "{source} Before it stopped, this start took the name {name} over from agent record \
+         {took_over_from} of an earlier boot, which stays ended."
+    )]
+    StoppedAfterTakeOver {
+        /// The name taken over.
+        name: String,
+        /// The short id of the ended record of the earlier boot.
+        took_over_from: ShortId,
+        /// Why the start stopped.
+        source: Box<AgentStartError>,
+    },
+}
+
+/// The type a refusal of [`AgentStartError::NameHeldByAnotherType`] names for the holder:
+/// `holder_type` when it is known.
+fn holder_kind(holder_type: Option<&str>) -> String {
+    holder_type.map_or_else(
+        || "another agent type".to_owned(),
+        |name| format!("agent type {name}"),
+    )
+}
+
+/// The other way out such a refusal offers: a launch of the holder's type, only when that type
+/// can be named.
+fn launch_hint(holder_type: Option<&str>) -> String {
+    holder_type.map_or_else(String::new, |name| format!(", or launch type {name}"))
 }
 
 /// Who holds a given name that a draw refused.
@@ -747,6 +780,8 @@ pub struct DrawnAgent {
 /// [`AgentStartError::SavesUsedUp`] once every save was refused or found its name held;
 /// [`AgentStartError::NotAdmitted`] when a lock could not be read;
 /// [`AgentStartError::RemoveRefusedStart`] when a refused record could not be removed;
+/// [`AgentStartError::StoppedAfterTakeOver`], with the refusal inside, when the save took a
+/// given name over before the refusal;
 /// [`AgentStartError::OwnerLost`] when the owner task ended before it answered. A refusal has
 /// no short id field of its own; a settings error inside one may name the short id. Only
 /// [`AgentStartError::GivenNameInvalid`], [`AgentStartError::GivenNameHyphen`],
@@ -927,7 +962,23 @@ impl RecordStore for SettingsDb {
         Ok(
             match self.agent_record_save_taking_over(record, hosts).await? {
                 NameSave::Saved { took_over_from, .. } => TakeOver::Saved(took_over_from),
-                NameSave::HeldByAnotherType { holder, .. } => TakeOver::HeldByAnotherType(holder),
+                NameSave::HeldByAnotherType {
+                    holder,
+                    holder_type_id,
+                } => {
+                    // WHY a failed read names no type: the refusal stands either way, and only
+                    // its words lose the type to launch.
+                    let holder_type = self
+                        .agent_type_get(&holder_type_id)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|row| row.declaration.name);
+                    TakeOver::HeldByAnotherType {
+                        holder,
+                        holder_type,
+                    }
+                }
             },
         )
     }
@@ -962,7 +1013,12 @@ enum TakeOver {
     /// Saved; the short id of the record of an earlier boot it ended, if any.
     Saved(Option<ShortId>),
     /// A record of an earlier boot of another type holds the name; nothing was saved.
-    HeldByAnotherType(ShortId),
+    HeldByAnotherType {
+        /// The short id of that record.
+        holder: ShortId,
+        /// The name of that record's type; `None` when it cannot be named.
+        holder_type: Option<String>,
+    },
 }
 
 /// A saved record, and the record of an earlier boot whose name its save took over.
@@ -1008,6 +1064,8 @@ struct Saved {
 /// [`AgentStartError::NameHeldByAnotherType`] when a record of an earlier boot of another type
 /// holds it; [`AgentStartError::SavesUsedUp`] once every save was refused or found its name
 /// held; [`AgentStartError::Cancelled`] when `wanted` answered false before a read or a save.
+/// A stop after a save that took a name over is [`AgentStartError::StoppedAfterTakeOver`],
+/// with the stop inside.
 async fn draw_and_save<S, F, W, A, R>(
     store: &S,
     naming: &Naming<'_>,
@@ -1045,11 +1103,15 @@ where
         };
         let took_over_from = match saved {
             Ok(TakeOver::Saved(took_over_from)) => took_over_from,
-            Ok(TakeOver::HeldByAnotherType(holder)) => {
+            Ok(TakeOver::HeldByAnotherType {
+                holder,
+                holder_type,
+            }) => {
                 return Err(AgentStartError::NameHeldByAnotherType {
                     name,
                     holder,
                     type_name: naming.type_name.to_owned(),
+                    holder_type,
                 });
             }
             Err(SettingsError::AgentRecordTaken { field: "name", .. }) => {
@@ -1067,17 +1129,29 @@ where
             }) => continue,
             Err(err) => return Err(AgentStartError::Save(err)),
         };
-        if admitted(store, &record, admit).await? {
+        // The end of a record taken over is committed and final, so a stop from here on says so.
+        let after_take_over = |source: AgentStartError| match &took_over_from {
+            Some(from) => AgentStartError::StoppedAfterTakeOver {
+                name: name.clone(),
+                took_over_from: from.clone(),
+                source: Box::new(source),
+            },
+            None => source,
+        };
+        if admitted(store, &record, admit)
+            .await
+            .map_err(after_take_over)?
+        {
             return Ok(Saved {
                 record,
                 took_over_from,
             });
         }
         if naming.given.is_some() {
-            return Err(AgentStartError::NameTaken {
-                name,
+            return Err(after_take_over(AgentStartError::NameTaken {
+                name: name.clone(),
                 by: TakenBy::Board,
-            });
+            }));
         }
         refused.insert(name);
     }
@@ -5044,6 +5118,155 @@ mod tests {
         }
         assert_eq!(store.reads(), 0);
         assert!(store.saves().is_empty());
+    }
+
+    /// A refusal for a name held by a record of an earlier boot of another type names that type
+    /// and offers a launch of it only when the type can be named; with no type, it offers only
+    /// another name.
+    ///
+    /// Red: in `launch_hint`, change `String::new` to `|| ", or launch type ?".to_owned()`.
+    #[test]
+    fn a_name_held_by_another_type_offers_its_type_only_when_named() {
+        for (case, holder_type, want) in [
+            (
+                "named",
+                Some("builder"),
+                "which is of agent type builder, not coder. A launch takes over a name only for \
+                 the type its record had. Nothing was saved. Give another name, or launch type \
+                 builder.",
+            ),
+            (
+                "unnamed",
+                None,
+                "which is of another agent type, not coder. A launch takes over a name only for \
+                 the type its record had. Nothing was saved. Give another name.",
+            ),
+        ] {
+            let err = AgentStartError::NameHeldByAnotherType {
+                name: "ana".to_owned(),
+                holder: ShortId::parse("aaaaaa").expect("a short id"),
+                type_name: "coder".to_owned(),
+                holder_type: holder_type.map(str::to_owned),
+            };
+            let words = err.to_string();
+            assert!(words.ends_with(want), "{case}: {words}");
+        }
+    }
+
+    /// A stand-in store whose save of a given name to take over saves as the inner store does,
+    /// and answers that it ended the record `aaaaaa` of an earlier boot.
+    struct TookOverStore<A>(FakeStore<A>);
+
+    impl<A> RecordStore for TookOverStore<A>
+    where
+        A: Fn(usize, &NewAgentRecord) -> Option<SettingsError>,
+    {
+        async fn taken(&self) -> Result<Taken, SettingsError> {
+            self.0.taken().await
+        }
+
+        async fn save(&self, record: &NewAgentRecord) -> Result<(), SettingsError> {
+            self.0.save(record).await
+        }
+
+        async fn save_taking_over(
+            &self,
+            record: &NewAgentRecord,
+            _hosts: &Path,
+        ) -> Result<TakeOver, SettingsError> {
+            self.0.save(record).await?;
+            Ok(TakeOver::Saved(Some(
+                ShortId::parse("aaaaaa").expect("a short id"),
+            )))
+        }
+
+        async fn names_of(&self, name: &str) -> Result<Vec<String>, SettingsError> {
+            self.0.names_of(name).await
+        }
+
+        async fn remove_failed_start(&self, short_id: &ShortId) -> Result<(), SettingsError> {
+            self.0.remove_failed_start(short_id).await
+        }
+    }
+
+    /// A start that took its given name over in the save and is then refused says so: the stop
+    /// holds the name, the short id of the ended record and the refusal itself, and this
+    /// start's record is removed. Each refusal after the save: the board holds the name, a lock
+    /// could not be read, and the board's names could not be read.
+    ///
+    /// Red: in `draw_and_save`, change
+    /// `let after_take_over = |source: AgentStartError| match &took_over_from {` to
+    /// `let after_take_over = |source: AgentStartError| match &None::<ShortId> {`.
+    #[tokio::test]
+    async fn a_stop_after_a_name_was_taken_over_says_which_record_was_ended() {
+        type Read = fn(&[String]) -> Admission;
+        let held: Read = |_| Admission::Held {
+            name: "ana".to_owned(),
+        };
+        let unread: Read = |_| Admission::NotAdmitted {
+            name: None,
+            why: HolderUnknown::Io {
+                operation: "join lock read",
+                code: None,
+            },
+        };
+        for (case, read, names_fail) in [
+            ("held on the board", held, false),
+            ("a lock unread", unread, false),
+            ("the board's names unread", admit_all as Read, true),
+        ] {
+            let store = TookOverStore(FakeStore::new(|_, _: &NewAgentRecord| None));
+            store.0.names_fail.store(names_fail, Ordering::SeqCst);
+            let naming = Naming {
+                type_id: "type",
+                rule: "{type}",
+                type_name: "builder",
+                given: Some("ana"),
+                take_over: Some(Path::new("/hosts")),
+            };
+            let mut n = 0_u32;
+            let mut draw = || {
+                n += 1;
+                n
+            };
+            let admit = admit_sync(read);
+            let refused = draw_and_save(&store, &naming, fill_fake, &mut draw, &|| true, &*admit)
+                .await
+                .expect_err(case);
+            let AgentStartError::StoppedAfterTakeOver {
+                name,
+                took_over_from,
+                source,
+            } = &refused
+            else {
+                panic!("{case}: {refused:?}");
+            };
+            assert_eq!(
+                (name.as_str(), took_over_from.as_str()),
+                ("ana", "aaaaaa"),
+                "{case}"
+            );
+            let inner = match &**source {
+                AgentStartError::NameTaken {
+                    by: TakenBy::Board, ..
+                } => "held on the board",
+                AgentStartError::NotAdmitted { .. } => "a lock unread",
+                AgentStartError::Read(_) => "the board's names unread",
+                other => panic!("{case}: {other:?}"),
+            };
+            assert_eq!(inner, case);
+            assert!(
+                refused
+                    .to_string()
+                    .contains("this start took the name ana over from agent record aaaaaa"),
+                "{case}: {refused}"
+            );
+            assert_eq!(
+                store.0.removed(),
+                [store.0.saves()[0].short_id.clone()],
+                "{case}"
+            );
+        }
     }
 
     /// The real store. Its first read of what is taken waits, once read, until the other draw

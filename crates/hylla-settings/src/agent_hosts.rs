@@ -33,7 +33,10 @@
 //! [`SettingsDb::agent_record_save_taking_over`] uses the same proof of an earlier boot for
 //! the record that holds a launch's given name, and ends that record in the launch's own save,
 //! which frees the name. An end is final, so there a failed try of the host's lock counts as
-//! held: only a lock taken without waiting, or a missing lock file, lets it end the record.
+//! held: only the lock file the record stored, taken without waiting, or a missing lock file,
+//! lets it end the record.
+//! [`SettingsDb::agent_record_name_held_from_an_earlier_boot`] reads the same proof and writes
+//! nothing, so a saved start can tell such a record from one it may start as it is.
 //!
 //! The pass only marks records. It never removes a file or a folder: a gone host's folder
 //! stays until a cleanup can prove that what it removes is that host's and nothing else.
@@ -879,15 +882,17 @@ struct NameHolder {
 impl SettingsDb {
     /// Saves `agent` as [`Self::agent_record_save`] does. When the exact name is held by a
     /// record of an earlier boot, as the lost pass proves it, and its host's lock was taken
-    /// without waiting or its lock file is missing, that record is ended first, in the same transaction as the save: its state, its end
+    /// without waiting as the very file the record stored, or its lock file is missing, that
+    /// record is ended first, in the same transaction as the save: its state, its end
     /// time and `holds_name` change as a person's end changes them, and its row and short id
     /// stay. Its end time is `agent.started_at`: when the earlier boot ended is not known.
     /// `hosts` is the data root's agent hosts folder.
     ///
     /// Any other holder refuses the save as [`Self::agent_record_save`] does: a record of this
     /// boot, one with no stored boot id, one whose host's lock is held or could not be tried,
-    /// the save's own host, or any record when today's boot id cannot be read. So does a holder that the write no longer
-    /// finds as it was read: a second launch that read the same holder finds the name held by the
+    /// one whose lock file is not the file it stored, the save's own host, or any record when
+    /// today's boot id cannot be read. So does a holder that the write no longer finds as it was
+    /// read: a second launch that read the same holder finds the name held by the
     /// first launch's record. Nothing on the board is read or written: the name's duties and
     /// assignments go on under the name.
     ///
@@ -922,35 +927,17 @@ impl SettingsDb {
         let now = boot_now(boot);
         let own = agent.host.as_ref().map(|host| host.id.as_str());
         let mut ends: Option<(ShortId, String)> = None;
-        if let Some(holder) = self.name_holder(&agent.name).await?
-            && let Some((stored, host)) = earlier_boot(
-                holder.host_boot.as_deref(),
-                now.as_deref(),
-                holder.host.as_deref(),
-                holder.host_lock.as_deref(),
-            )
-            && own != Some(host)
+        if let Some((holder, stored)) = self
+            .holder_to_end(&agent.name, hosts, own, now.as_deref())
+            .await?
         {
-            let (root, id) = (hosts.to_path_buf(), host.to_owned());
-            // An end is final, so only a lock taken or a lock file absent frees the name: a
-            // failed try, or a host the runtime dropped unprobed, proves nothing.
-            let free = blocking(move || {
-                matches!(
-                    probe_published(&root, &id),
-                    Probe::Taken { .. } | Probe::Absent
-                )
-            })
-            .await
-            .unwrap_or(false);
-            if free {
-                if holder.type_id != agent.type_id {
-                    return Ok(NameSave::HeldByAnotherType {
-                        holder: holder.short_id,
-                        holder_type_id: holder.type_id,
-                    });
-                }
-                ends = Some((holder.short_id.clone(), stored.to_owned()));
+            if holder.type_id != agent.type_id {
+                return Ok(NameSave::HeldByAnotherType {
+                    holder: holder.short_id,
+                    holder_type_id: holder.type_id,
+                });
             }
+            ends = Some((holder.short_id, stored));
         }
         after_probe().await;
         let agent = agent.clone();
@@ -990,6 +977,82 @@ impl SettingsDb {
                 })
             })
             .await
+    }
+
+    /// The short id of the record that holds exactly `name` when a take-over of that name would
+    /// end it, as [`Self::agent_record_save_taking_over`] proves it: of an earlier boot, and its
+    /// host's lock free. `None` when no record holds the name, or the holder is not proven so.
+    /// It only reads: the lock it tries is let go before it answers, and nothing is written, so
+    /// the save that takes the name over proves it again.
+    ///
+    /// # Errors
+    /// The read of the holder fails.
+    pub async fn agent_record_name_held_from_an_earlier_boot(
+        &self,
+        name: &str,
+        hosts: &Path,
+    ) -> Result<Option<ShortId>, SettingsError> {
+        self.agent_record_name_held_from_an_earlier_boot_with(name, hosts, &SystemBoot)
+            .await
+    }
+
+    /// [`Self::agent_record_name_held_from_an_earlier_boot`], reading the current boot id from
+    /// `boot`.
+    pub(crate) async fn agent_record_name_held_from_an_earlier_boot_with(
+        &self,
+        name: &str,
+        hosts: &Path,
+        boot: &dyn BootIdentity,
+    ) -> Result<Option<ShortId>, SettingsError> {
+        let now = boot_now(boot);
+        Ok(self
+            .holder_to_end(name, hosts, None, now.as_deref())
+            .await?
+            .map(|(holder, _stored)| holder.short_id))
+    }
+
+    /// The record that holds exactly `name`, with its stored boot id, when a take-over may end
+    /// it: [`earlier_boot`] proves it of an earlier boot than `now`, its host is not `own`, and
+    /// its host's lock was taken without waiting, as the very file the record stored, or its
+    /// lock file is missing. The lock taken is let go before this answers.
+    async fn holder_to_end(
+        &self,
+        name: &str,
+        hosts: &Path,
+        own: Option<&str>,
+        now: Option<&str>,
+    ) -> Result<Option<(NameHolder, String)>, SettingsError> {
+        let Some(holder) = self.name_holder(name).await? else {
+            return Ok(None);
+        };
+        let Some((stored, host)) = earlier_boot(
+            holder.host_boot.as_deref(),
+            now,
+            holder.host.as_deref(),
+            holder.host_lock.as_deref(),
+        ) else {
+            return Ok(None);
+        };
+        if own == Some(host) {
+            return Ok(None);
+        }
+        let stored = stored.to_owned();
+        let recorded = holder
+            .host_lock
+            .as_deref()
+            .and_then(HostLockIdentity::parse);
+        let (root, id) = (hosts.to_path_buf(), host.to_owned());
+        // An end is final, so only the stored lock file taken, or a lock file absent, frees the
+        // name: a failed try, a lock file put back in its place, or a host the runtime dropped
+        // unprobed proves nothing.
+        let free = blocking(move || match probe_published(&root, &id) {
+            Probe::Taken { identity, .. } => recorded == Some(identity),
+            Probe::Absent => true,
+            Probe::Held | Probe::Failed(_) => false,
+        })
+        .await
+        .unwrap_or(false);
+        Ok(free.then_some((holder, stored)))
     }
 
     /// The record that holds exactly `name`, as a take-over reads it. One plain read: no
@@ -1845,10 +1908,15 @@ mod tests {
     /// calls of an earlier boot, whose host's lock is not held: that record is ended, keeps its
     /// row and short id, and frees the name for the new record, which gets a new short id, in
     /// one write. Every other holder refuses the save as a plain save does, and writes nothing.
-    /// No other table changes. Red: in `agent_record_save_taking_over_with`, change `if free {` to
-    /// `if true {` (the held case takes over), or let `Probe::Failed` count as free (an
-    /// unreadable lock file takes over), or change `earlier_boot(` there to return
-    /// `Some` for any stored boot (this boot, no boot and a malformed boot take over).
+    /// No other table changes. The read-only proof a saved start reads first,
+    /// [`SettingsDb::agent_record_name_held_from_an_earlier_boot`], names the holder in exactly
+    /// the cases the save takes over, and writes nothing. Red: in `holder_to_end`, change
+    /// `Ok(free.then_some((holder, stored)))` to `Ok(Some((holder, stored)))` (the held case
+    /// takes over), or let `Probe::Failed(_)` answer true (an unreadable lock file takes over),
+    /// or change `Probe::Taken { identity, .. } => recorded == Some(identity),` to
+    /// `Probe::Taken { .. } => true,` (a lock file put back in its place takes over), or change
+    /// `earlier_boot(` there to return `Some` for any stored boot (this boot, no boot and a
+    /// malformed boot take over).
     #[tokio::test]
     async fn a_launch_takes_over_a_name_only_from_a_record_of_an_earlier_boot() {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1858,6 +1926,7 @@ mod tests {
             EarlierBootWithTerminal,
             EarlierBootLockHeld,
             EarlierBootLockUnreadable,
+            EarlierBootLockFileReplaced,
             ThisBootLiving,
             ThisBootLostByLock,
             NoStoredBoot,
@@ -1877,6 +1946,7 @@ mod tests {
             (Holder::EarlierBootWithTerminal, Want::TakenOver),
             (Holder::EarlierBootLockHeld, Want::Refused),
             (Holder::EarlierBootLockUnreadable, Want::Refused),
+            (Holder::EarlierBootLockFileReplaced, Want::Refused),
             (Holder::ThisBootLiving, Want::Refused),
             (Holder::ThisBootLostByLock, Want::Refused),
             (Holder::NoStoredBoot, Want::Refused),
@@ -1896,6 +1966,7 @@ mod tests {
                 Holder::NoStoredBoot => mark(&old_host).map(|m| AgentHostMark { boot: None, ..m }),
                 _ => mark(&old_host),
             };
+            let stored_lock = old_mark.as_ref().map(|mark| mark.lock);
             let terminal = (holder == Holder::EarlierBootWithTerminal).then_some("term-1");
             let old = if holder == Holder::NameFree {
                 None
@@ -1921,6 +1992,18 @@ mod tests {
                     "control: the lock file cannot be opened"
                 );
             }
+            if holder == Holder::EarlierBootLockFileReplaced {
+                // Another file, made while the first still exists so it has another inode,
+                // is put in the lock file's place and is free.
+                let other = old_lock.with_extension("other");
+                std::fs::write(&other, b"").expect("another lock file");
+                std::fs::rename(&other, &old_lock).expect("put in the lock file's place");
+                assert_ne!(
+                    named_identity(&old_lock).expect("read").expect("a file"),
+                    stored_lock.expect("a mark"),
+                    "control: the file in place is not the one the record stored"
+                );
+            }
             if matches!(
                 holder,
                 Holder::EarlierBootMarkedLost | Holder::ThisBootLostByLock
@@ -1938,6 +2021,21 @@ mod tests {
             let new = launch_record(&type_id, "bbbbbb", "orch1", &own);
             let (records_before, others_before) =
                 (record_tables(&db).await, other_tables(&db).await);
+
+            let proven = db
+                .agent_record_name_held_from_an_earlier_boot_with("orch1", hosts.path(), today)
+                .await
+                .expect("the proof reads");
+            assert_eq!(
+                proven,
+                (want == Want::TakenOver).then(|| old.clone()).flatten(),
+                "{holder:?}"
+            );
+            assert_eq!(
+                (record_tables(&db).await, other_tables(&db).await),
+                (records_before.clone(), others_before.clone()),
+                "{holder:?}: the proof writes nothing"
+            );
 
             let saved = db
                 .agent_record_save_taking_over_with(&new, hosts.path(), today, || async {})

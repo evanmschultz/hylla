@@ -3,7 +3,10 @@
 //!
 //! A launch has two ways in. [`LaunchWho::Type`] draws a new record from a stored agent type.
 //! [`LaunchWho::Saved`] takes the starting record that holds a name, saved before by another
-//! step. Either way the name and the short id come from that one record, so the two never part.
+//! step; when the record that holds the name is of an earlier boot of this machine, in any state
+//! that holds a name, it starts a new record in its place, under the same name, type, folders
+//! and kept call, and ends the old one in the new one's save. Either way the name and the short
+//! id come from one record, so the two never part.
 //!
 //! The order, and what each stop leaves:
 //! 1. On a new start, a name the person gave is checked first. The start line is checked, with
@@ -46,6 +49,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use hylla_config::DataDirs;
@@ -111,7 +115,9 @@ pub enum LaunchWho {
         /// A name that is not a board name stops the launch before anything is saved.
         agent_name: Option<String>,
     },
-    /// The starting record that holds an agent name, saved before by another step.
+    /// The starting record that holds an agent name, saved before by another step; or, in place
+    /// of a record of an earlier boot of this machine that holds it, a new record of the same
+    /// name, type, folders and kept call.
     Saved {
         /// The agent's name, as its record holds it.
         name: String,
@@ -605,6 +611,10 @@ pub struct LaunchError {
     pub folder: Option<FolderLeft>,
     /// Why it stopped.
     pub source: LaunchFault,
+    /// The record of an earlier boot this launch took the name over from before it stopped;
+    /// `None` when it took over none, or when the caller was told of it in
+    /// [`Starting::took_over`] before the stop. That record stays ended: an end is final.
+    pub took_over: Option<Box<TookOver>>,
 }
 
 /// The exit status of a launch stopped by anything but a terminal signal.
@@ -638,6 +648,38 @@ impl LaunchError {
             }
             _ => None,
         }
+    }
+
+    /// The core's line for a launch that took a name over from a record of an earlier boot and
+    /// then stopped: that record stays ended, and the name is free when this launch left no
+    /// record of its own that holds it and the stop came after the board's check of the name.
+    /// A stop at that check (the board holds the name, or its holders could not be read) says
+    /// nothing of the name. `None` when it took over no name.
+    #[must_use]
+    pub fn took_over_line(&self) -> Option<String> {
+        let TookOver { name, from } = self.took_over.as_deref()?;
+        let free = matches!(
+            self.record,
+            RecordState::NoneSaved | RecordState::Removed | RecordState::MarkedEnded
+        ) && !matches!(self.source, LaunchFault::Draw(_));
+        Some(format!(
+            "this launch took over the name {name} from agent record {from}, of an earlier boot \
+             of this Mac, before it stopped: that record is ended and stays ended, and its \
+             conversation was lost.{}",
+            if free {
+                format!(" The name {name} is free now.")
+            } else {
+                String::new()
+            }
+        ))
+    }
+
+    /// This stop, carrying `took_over` when the launch took a name over before it.
+    fn after(mut self, took_over: Option<TookOver>) -> Self {
+        if let Some(took_over) = took_over {
+            self.took_over = Some(Box::new(took_over));
+        }
+        self
     }
 }
 
@@ -1442,22 +1484,33 @@ fn stop(step: LaunchStep, record: RecordState, source: LaunchFault) -> LaunchErr
         record,
         folder: None,
         source,
+        took_over: None,
     }
 }
 
 /// The starting record that holds `name`. A read that fails, no record, or a record that is
 /// not starting stops the launch and leaves the record as found.
 async fn saved_record(settings: &SettingsDb, name: &str) -> Result<AgentRecord, LaunchError> {
-    let as_found = |fault| stop(LaunchStep::Record, RecordState::LeftAsFound, fault);
+    let record = record_holding(settings, name).await?;
+    starting_only(record, name)
+}
+
+/// The record that holds `name`, in any state. A read that fails, or no record, stops the
+/// launch and leaves the record as found.
+async fn record_holding(settings: &SettingsDb, name: &str) -> Result<AgentRecord, LaunchError> {
     let found = settings
         .agent_record_holding_name(name)
         .await
         .map_err(|err| as_found(LaunchFault::ReadSaved(Box::new(err))))?;
-    let Some(record) = found else {
-        return Err(as_found(LaunchFault::NoSavedAgent {
+    found.ok_or_else(|| {
+        as_found(LaunchFault::NoSavedAgent {
             name: name.to_owned(),
-        }));
-    };
+        })
+    })
+}
+
+/// `record`, when it is starting; any other state stops the launch and leaves it as found.
+fn starting_only(record: AgentRecord, name: &str) -> Result<AgentRecord, LaunchError> {
     if record.state != AgentState::Starting {
         return Err(as_found(LaunchFault::NotStarting {
             name: name.to_owned(),
@@ -1465,6 +1518,40 @@ async fn saved_record(settings: &SettingsDb, name: &str) -> Result<AgentRecord, 
         }));
     }
     Ok(record)
+}
+
+/// A stop at the record step that left the record as found.
+fn as_found(fault: LaunchFault) -> LaunchError {
+    stop(LaunchStep::Record, RecordState::LeftAsFound, fault)
+}
+
+/// The record a saved start of a name starts from.
+enum SavedFound {
+    /// The starting record that holds the name, started as it is.
+    Starting(AgentRecord),
+    /// The record that holds the name is of an earlier boot of this machine, as the take-over
+    /// of a given name proves it, in any state that holds a name. A new agent starts under its
+    /// name, and the save of its record ends this one.
+    OfAnEarlierBoot(AgentRecord),
+}
+
+/// The record that holds `name`, and how a saved start uses it: a record proven of an earlier
+/// boot of this machine, with `hosts` the agent hosts folder, is taken over whatever its
+/// state; any other record must be starting. Every stop leaves the record as found.
+async fn saved_found(
+    settings: &SettingsDb,
+    hosts: &Path,
+    name: &str,
+) -> Result<SavedFound, LaunchError> {
+    let record = record_holding(settings, name).await?;
+    let earlier = settings
+        .agent_record_name_held_from_an_earlier_boot(name, hosts)
+        .await
+        .map_err(|err| as_found(LaunchFault::ReadSaved(Box::new(err))))?;
+    if earlier.as_ref() == Some(&record.agent.short_id) {
+        return Ok(SavedFound::OfAnEarlierBoot(record));
+    }
+    starting_only(record, name).map(SavedFound::Starting)
 }
 
 /// The preview of a filled `line` and its `program`. A `new_start` makes the short id at the
@@ -2142,15 +2229,28 @@ async fn launch_watched<W: SignalWatch>(
             Box::pin(saved_start(&context, &mut watch, prompt, &name)).await?
         }
     };
-    Box::pin(run_begun(&context, begun, starting, watch)).await
+    let took_over = begun.took_over.clone();
+    // A stop after the caller was told of the take-over does not tell it again.
+    let told = AtomicBool::new(false);
+    let starting: Box<dyn FnOnce(&Starting) + Send + '_> = Box::new(|start: &Starting| {
+        told.store(true, Ordering::SeqCst);
+        starting(start);
+    });
+    Box::pin(run_begun(&context, begun, starting, watch))
+        .await
+        .map_err(|err| {
+            if told.load(Ordering::SeqCst) {
+                err
+            } else {
+                err.after(took_over)
+            }
+        })
 }
 
 /// Checks a given `agent_name`, checks the line and finds the program, then draws and saves a
-/// new record of the type `type_name`, and only then takes the prompt. Every stop before the
-/// draw leaves no record of this launch saved, and leaves the prompt file unread. A failed draw
-/// says what it left, as [`draw_stop_record`] reads it. Every stop after the draw removes the
-/// record drawn: a signal that `watch` sees during or after the draw, a prompt file that is
-/// refused, and a signal seen after the prompt file.
+/// new record of the type `type_name`, and only then takes the prompt, as [`draw_start`] does.
+/// Every stop before the draw leaves no record of this launch saved, and leaves the prompt file
+/// unread.
 async fn new_start<W: SignalWatch>(
     context: &Context<'_>,
     watch: &mut Watch<'_, W>,
@@ -2179,6 +2279,47 @@ async fn new_start<W: SignalWatch>(
             LaunchFault::Signalled { signal },
         )));
     }
+    let drawing = Drawing {
+        name: agent_name,
+        start_folder: folder,
+        hylla_made_start_folder: false,
+        working_folder: None,
+        call: context.call,
+    };
+    draw_start(context, watch, prompt, line, &drawing).await
+}
+
+/// What [`draw_start`] saves on the new record, beside the short id it draws and the type of
+/// its line.
+struct Drawing<'a> {
+    /// The name given; `None` draws one by the type's naming rule.
+    name: Option<&'a str>,
+    /// The folder the agent starts in: an absolute path.
+    start_folder: &'a str,
+    /// Whether Hylla made the start folder.
+    hylla_made_start_folder: bool,
+    /// The folder the agent works in, when it has one.
+    working_folder: Option<&'a str>,
+    /// The call the start is made with, kept on the record.
+    call: &'a LaunchCall,
+}
+
+/// Claims this process as a host, draws and saves a new record of the type of the checked
+/// `line` with what `drawing` holds, keeps the call on it, and only then takes the prompt. A
+/// given name held by a record of an earlier boot of this machine is taken over in the save. A
+/// failed draw says what it left, as [`draw_stop_record`] reads it. Every stop after the draw
+/// removes the record drawn: a signal that `watch` sees during or after the draw, a call that
+/// could not be kept, a prompt file that is refused, and a signal seen after the prompt file.
+/// Every stop after a save that took a name over carries that fact in
+/// [`LaunchError::took_over`].
+async fn draw_start<W: SignalWatch>(
+    context: &Context<'_>,
+    watch: &mut Watch<'_, W>,
+    prompt: Option<PromptFrom>,
+    line: AgentTypeStartLine,
+    drawing: &Drawing<'_>,
+) -> Result<Begun, LaunchError> {
+    let none = |(step, fault): (LaunchStep, LaunchFault)| stop(step, RecordState::NoneSaved, fault);
     let host = AgentHost::claim(context.dirs.agent_hosts().path.as_std_path())
         .map(Arc::new)
         .map_err(|err| none((LaunchStep::Host, LaunchFault::HostClaim(err))))?;
@@ -2188,11 +2329,11 @@ async fn new_start<W: SignalWatch>(
         settings: context.settings.clone(),
         admission,
         type_id: line.agent_type.id.clone(),
-        name: agent_name.map(str::to_owned),
+        name: drawing.name.map(str::to_owned),
         terminal: None,
-        start_folder: folder.to_owned(),
-        hylla_made_start_folder: false,
-        working_folder: None,
+        start_folder: drawing.start_folder.to_owned(),
+        hylla_made_start_folder: drawing.hylla_made_start_folder,
+        working_folder: drawing.working_folder.map(str::to_owned),
         started_at: SystemTime::now(),
         host: Some(Arc::clone(&host)),
         take_over: Some(context.dirs.agent_hosts().path.into_std_path_buf()),
@@ -2200,49 +2341,59 @@ async fn new_start<W: SignalWatch>(
     let drawn = match watch.during(LaunchStep::Record, draw).await {
         Ok(drawn) => drawn,
         Err(err) => {
+            let (took_over, err) = took_over_apart(err);
             let record = draw_stop_record(&err);
             let fault = watch.fault(LaunchStep::Record, LaunchFault::Draw(Box::new(err)));
-            return Err(stop(LaunchStep::Record, record, fault));
+            return Err(stop(LaunchStep::Record, record, fault).after(took_over));
         }
     };
+    let took_over = drawn.took_over_from.clone().map(|from| TookOver {
+        name: drawn.name.clone(),
+        from,
+    });
+    let after = |err: LaunchError| err.after(took_over.clone());
     // Asked before the prompt file is taken, so a stop here leaves the file where it was.
     if let Some(signal) = watch.arrived(LaunchStep::Record) {
         let step = LaunchStep::Record;
-        return Err(signalled(context.settings, &drawn.short_id, None, step, signal).await);
+        return Err(after(
+            signalled(context.settings, &drawn.short_id, None, step, signal).await,
+        ));
     }
     // A new record keeps no call yet, so an empty call needs no write.
-    if !context.call.is_empty()
-        && let Err(fault) = keep_call(context.settings, &drawn.short_id, context.call, &line).await
+    if !drawing.call.is_empty()
+        && let Err(fault) = keep_call(context.settings, &drawn.short_id, drawing.call, &line).await
     {
         let step = LaunchStep::Record;
-        return Err(undone(context.settings, &drawn.short_id, None, step, fault).await);
+        return Err(after(
+            undone(context.settings, &drawn.short_id, None, step, fault).await,
+        ));
     }
     let prompt = match prompt_text(prompt, context.dirs) {
         Ok(prompt) => prompt,
         Err(fault) => {
             let step = LaunchStep::PromptFile;
-            return Err(undone(context.settings, &drawn.short_id, None, step, fault).await);
+            return Err(after(
+                undone(context.settings, &drawn.short_id, None, step, fault).await,
+            ));
         }
     };
     if let Some(signal) = watch.arrived(LaunchStep::PromptFile) {
         let step = LaunchStep::PromptFile;
-        return Err(signalled(context.settings, &drawn.short_id, None, step, signal).await);
+        return Err(after(
+            signalled(context.settings, &drawn.short_id, None, step, signal).await,
+        ));
     }
-    let took_over = drawn.took_over_from.map(|from| TookOver {
-        name: drawn.name.clone(),
-        from,
-    });
     Ok(Begun {
         short_id: drawn.short_id,
         name: drawn.name,
         type_id: line.agent_type.id,
         type_name: line.agent_type.declaration.name,
-        start_folder: folder.to_owned(),
-        working_folder: None,
+        start_folder: drawing.start_folder.to_owned(),
+        working_folder: drawing.working_folder.map(str::to_owned),
         prompt,
         uses_board_config: line.uses_board_config,
         host: Some(host),
-        call: context.call.clone(),
+        call: drawing.call.clone(),
         took_over,
     })
 }
@@ -2266,13 +2417,39 @@ async fn keep_call(
         .map_err(|err| LaunchFault::CallRecord(Box::new(err)))
 }
 
+/// The take-over a draw's error `err` carries, when the draw took a name over before it
+/// stopped, and the stop itself; `err` as it is, and `None`, for every other error.
+fn took_over_apart(err: AgentStartError) -> (Option<TookOver>, AgentStartError) {
+    match err {
+        AgentStartError::StoppedAfterTakeOver {
+            name,
+            took_over_from,
+            source,
+        } => (
+            Some(TookOver {
+                name,
+                from: took_over_from,
+            }),
+            *source,
+        ),
+        err => (None, err),
+    }
+}
+
 /// What a failed draw left of its record, as the draw's error `err` says it. Two errors may
 /// leave the record, and their own words say why. Two come only after the draw saved the record
-/// and removed it again. Every other error gives none saved: most come before any save or from
-/// a refused save, and the few that can follow a save the draw then removed are not told apart.
+/// and removed it again, and so does every stop after a save that took a name over. Every
+/// other error gives none saved: most come before any save or from a refused save, and the few
+/// that can follow a save the draw then removed are not told apart.
 fn draw_stop_record(err: &AgentStartError) -> RecordState {
-    use AgentStartError::{NameTaken, NotAdmitted, OwnerLost, RemoveRefusedStart};
+    use AgentStartError::{
+        NameTaken, NotAdmitted, OwnerLost, RemoveRefusedStart, StoppedAfterTakeOver,
+    };
     match err {
+        StoppedAfterTakeOver { source, .. } => match draw_stop_record(source) {
+            RecordState::NoneSaved => RecordState::Removed,
+            left => left,
+        },
         RemoveRefusedStart { .. } | OwnerLost => RecordState::NotConfirmed,
         NameTaken {
             by: TakenBy::Board, ..
@@ -2282,23 +2459,32 @@ fn draw_stop_record(err: &AgentStartError) -> RecordState {
     }
 }
 
-/// Reads the starting record that holds `name`, then checks its line, finds the program and
-/// takes the prompt. A stop at the read, for a missing home folder, for a first wrapper not
-/// on the search path, or for a kept call that no longer fits, leaves the record as found; every other stop removes it, a signal that
-/// `watch` sees after the read too. A signal it sees right before the prompt file is taken
-/// leaves the file unread.
+/// Reads the record that holds `name`. A record of an earlier boot of this machine is taken
+/// over: a new agent starts in its place, and the stops are those of [`taken_over_start`].
+/// A starting record is started as it is: this checks its line, finds the program and takes
+/// the prompt. There a stop at the read, for a missing home folder, for a first wrapper not on
+/// the search path, or for a kept call that no longer fits, leaves the record as found; every
+/// other stop removes it, a signal that `watch` sees after the read too. A signal it sees right
+/// before the prompt file is taken leaves the file unread.
 async fn saved_start<W: SignalWatch>(
     context: &Context<'_>,
     watch: &mut Watch<'_, W>,
     prompt: Option<PromptFrom>,
     name: &str,
 ) -> Result<Begun, LaunchError> {
-    let read = saved_record(context.settings, name);
-    let record = match watch.during(LaunchStep::Record, read).await {
-        Ok(record) => record,
+    let hosts = context.dirs.agent_hosts().path;
+    let read = saved_found(context.settings, hosts.as_std_path(), name);
+    let found = match watch.during(LaunchStep::Record, read).await {
+        Ok(found) => found,
         Err(mut err) => {
             err.source = watch.fault(LaunchStep::Record, err.source);
             return Err(err);
+        }
+    };
+    let record = match found {
+        SavedFound::Starting(record) => record,
+        SavedFound::OfAnEarlierBoot(record) => {
+            return Box::pin(taken_over_start(context, watch, prompt, record)).await;
         }
     };
     let short_id = record.agent.short_id.clone();
@@ -2366,6 +2552,51 @@ async fn saved_start<W: SignalWatch>(
     })
 }
 
+/// Starts a new agent in place of `record`, a record of an earlier boot of this machine that
+/// holds its name: under the same name, of the record's type, in its start and working
+/// folders, with the call it keeps under the ask's own, as a saved start of it would; with a
+/// new short id and a new host, as a new start. The record is ended in the new record's save,
+/// which proves the earlier boot again, and the caller is told so in [`Starting::took_over`].
+/// Every stop before that save leaves `record` as found, and the prompt file unread; from the
+/// save on, the stops are those of [`draw_start`].
+async fn taken_over_start<W: SignalWatch>(
+    context: &Context<'_>,
+    watch: &mut Watch<'_, W>,
+    prompt: Option<PromptFrom>,
+    record: AgentRecord,
+) -> Result<Begun, LaunchError> {
+    let as_found =
+        |(step, fault): (LaunchStep, LaunchFault)| stop(step, RecordState::LeftAsFound, fault);
+    if let Some(signal) = watch.arrived(LaunchStep::Record) {
+        return Err(as_found((
+            LaunchStep::Record,
+            LaunchFault::Signalled { signal },
+        )));
+    }
+    let saved = saved_call(context.settings, context.call, &record)
+        .await
+        .map_err(|fault| as_found((LaunchStep::Record, fault)))?;
+    let line = saved_line(context.settings, prompt.as_ref(), &record, &saved)
+        .await
+        .map_err(|fault| as_found((LaunchStep::Line, fault)))?;
+    context.check_program(&line).map_err(as_found)?;
+    if let Some(signal) = watch.arrived(LaunchStep::Program) {
+        return Err(as_found((
+            LaunchStep::Program,
+            LaunchFault::Signalled { signal },
+        )));
+    }
+    let agent = &record.agent;
+    let drawing = Drawing {
+        name: Some(&agent.name),
+        start_folder: agent.start_folder.as_str(),
+        hylla_made_start_folder: agent.hylla_made_start_folder,
+        working_folder: agent.working_folder.as_ref().map(AsRef::<str>::as_ref),
+        call: &saved.call,
+    };
+    draw_start(context, watch, prompt, line, &drawing).await
+}
+
 /// Removes the starting record `short_id` and the run `folder`, when there is one, and gives
 /// the stop at `step` with what was left.
 async fn undone(
@@ -2384,6 +2615,7 @@ async fn undone(
         record: remove_record(settings, short_id).await,
         folder,
         source,
+        took_over: None,
     }
 }
 
@@ -2482,6 +2714,7 @@ async fn mint_stop<W: SignalWatch>(
         record,
         folder,
         source: watch.fault(LaunchStep::Mint, LaunchFault::Mint(Box::new(err))),
+        took_over: None,
     }
 }
 
@@ -2600,6 +2833,7 @@ async fn run_child<W: SignalWatch>(
                 record: RecordState::LeftLiving { short_id },
                 folder: None,
                 source: LaunchFault::OwnerLost,
+                took_over: None,
             }),
         },
     }
@@ -2693,6 +2927,7 @@ async fn bind_failed<C: OwnedChild>(
         },
         folder: None,
         source: fault,
+        took_over: None,
     }
 }
 
@@ -2708,6 +2943,7 @@ fn wait_failed(short_id: &ShortId, cause: std::io::Error) -> LaunchError {
         },
         folder: None,
         source: LaunchFault::Wait { cause },
+        took_over: None,
     }
 }
 
@@ -3648,7 +3884,7 @@ mod tests {
 
     /// A saved name whose record is living is refused, and the record is left as found.
     ///
-    /// Red: in `saved_record`, change `if record.state != AgentState::Starting {` to
+    /// Red: in `starting_only`, change `if record.state != AgentState::Starting {` to
     /// `if false {`.
     #[tokio::test]
     async fn a_saved_name_that_is_living_is_refused() {
@@ -5580,7 +5816,7 @@ mod tests {
     /// mint, removes the record drawn, leaves the prompt file unread, byte for byte, and starts
     /// nothing. A signal found between steps hands over no line: the stop follows at once.
     ///
-    /// Red: in `new_start`, change `if let Some(signal) = watch.arrived(LaunchStep::Record) {`
+    /// Red: in `draw_start`, change `if let Some(signal) = watch.arrived(LaunchStep::Record) {`
     /// to `if let Some(signal) = None::<StopSignal> {`.
     #[tokio::test]
     async fn an_interrupt_after_the_draw_removes_the_record() {
@@ -5702,7 +5938,7 @@ mod tests {
     /// An interrupt found at the question after the prompt file, on a new start, removes the
     /// record drawn, and nothing is started. Its short id stays given.
     ///
-    /// Red: in `new_start`, change
+    /// Red: in `draw_start`, change
     /// `if let Some(signal) = watch.arrived(LaunchStep::PromptFile) {` to
     /// `if let Some(signal) = None::<StopSignal> {`.
     #[cfg(target_os = "macos")]
@@ -6029,7 +6265,7 @@ mod tests {
     /// step with the signal's fault: the record drawn is removed, so it holds no name, and
     /// nothing is started.
     ///
-    /// Red: in `new_start`, change
+    /// Red: in `draw_start`, change
     /// `let drawn = match watch.during(LaunchStep::Record, draw).await {` to
     /// `let drawn = match draw.await {`.
     #[tokio::test]
@@ -6090,7 +6326,7 @@ mod tests {
     /// not the draw's, and saves nothing: the type's rule has no counter, and its one name is
     /// held.
     ///
-    /// Red: in `new_start`, change
+    /// Red: in `draw_start`, change
     /// `let fault = watch.fault(LaunchStep::Record, LaunchFault::Draw(Box::new(err)));` to
     /// `let fault = LaunchFault::Draw(Box::new(err));`.
     #[tokio::test]
@@ -6914,7 +7150,7 @@ mod tests {
     /// A name the person gives is the agent's name: the record holds it, and the program gets
     /// it as `HYLLA_AGENT_NAME`.
     ///
-    /// Red: in `new_start`, change `name: agent_name.map(str::to_owned),` to `name: None,`.
+    /// Red: in `draw_start`, change `name: drawing.name.map(str::to_owned),` to `name: None,`.
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn a_given_name_is_the_agents_name() {
@@ -7032,43 +7268,85 @@ mod tests {
         /// earlier boot saved it, and its short id. No folder of that host is under the agent
         /// hosts folder, so its lock is not held.
         async fn save_of_an_earlier_boot(&self, type_name: &str, name: &str) -> ShortId {
-            let short_id = ShortId::parse("aaaaaa").expect("a short id");
-            let record = NewAgentRecord {
-                short_id: short_id.clone(),
-                name: name.to_owned(),
-                type_id: self.type_id(type_name).await,
-                terminal: None,
-                start_folder: self.temp.path().to_str().expect("utf8").into(),
-                hylla_made_start_folder: false,
-                working_folder: None,
-                started_at: SystemTime::now().into(),
-                host: Some(AgentHostMark {
-                    id: "1-2-3".to_owned(),
-                    lock: HostLockIdentity { dev: 1, ino: 2 },
-                    boot: Some(EARLIER_BOOT.to_owned()),
-                }),
-            };
-            self.settings
-                .agent_record_save(&record)
-                .await
-                .expect("the record is saved");
+            let short_id = self
+                .save_marked(
+                    type_name,
+                    name,
+                    Some(unclaimed_earlier_host()),
+                    self.temp.path(),
+                )
+                .await;
             self.settings
                 .agent_record_mark_living(&short_id)
                 .await
                 .expect("living");
             short_id
         }
+
+        /// Saves a starting record `aaaaaa` of the type `type_name` that holds `name`, starts
+        /// in `folder` and stores `host`, and its short id.
+        async fn save_marked(
+            &self,
+            type_name: &str,
+            name: &str,
+            host: Option<AgentHostMark>,
+            folder: &Path,
+        ) -> ShortId {
+            let short_id = ShortId::parse("aaaaaa").expect("a short id");
+            let record = NewAgentRecord {
+                short_id: short_id.clone(),
+                name: name.to_owned(),
+                type_id: self.type_id(type_name).await,
+                terminal: None,
+                start_folder: folder.to_str().expect("utf8").into(),
+                hylla_made_start_folder: false,
+                working_folder: None,
+                started_at: SystemTime::now().into(),
+                host,
+            };
+            self.settings
+                .agent_record_save(&record)
+                .await
+                .expect("the record is saved");
+            short_id
+        }
+    }
+
+    /// The mark of a host of an earlier boot with no folder under the agent hosts folder, so
+    /// its lock is not held.
+    fn unclaimed_earlier_host() -> AgentHostMark {
+        AgentHostMark {
+            id: "1-2-3".to_owned(),
+            lock: HostLockIdentity { dev: 1, ino: 2 },
+            boot: Some(EARLIER_BOOT.to_owned()),
+        }
+    }
+
+    /// Puts a stand-in for the program `word` in `folder` that writes its real working folder
+    /// and then each argument, one to a line, into the file `written`, then exits 0.
+    #[cfg(target_os = "macos")]
+    fn arguments_stand_in(folder: &Path, word: &str, written: &Path) {
+        let written = written.to_str().expect("utf8");
+        let script =
+            format!("#!/bin/sh\n{{ pwd -P; printf '%s\\n' \"$@\"; }} > '{written}'\nexit 0\n");
+        let program = folder.join(word);
+        std::fs::write(&program, script).expect("the stand-in");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("the stand-in's mode");
     }
 
     /// A given name held by a living record of an earlier boot is taken over: the caller is
     /// told which record before the start, that record is ended and kept under its short id,
     /// and the new start has a new short id. The `codex` line has no board entry, so no mint
     /// runs; the start folder is not there, so the start fails after the caller is told, and
-    /// the new record is removed while the old one stays ended.
+    /// the new record is removed while the old one stays ended. The caller was told of the
+    /// take-over at the start, so the stop does not carry it again.
     ///
-    /// Red: in `new_start`, change
+    /// Red: in `draw_start`, change
     /// `take_over: Some(context.dirs.agent_hosts().path.into_std_path_buf()),` to
-    /// `take_over: None,`: the draw then stops with the name taken.
+    /// `take_over: None,`: the draw then stops with the name taken. Also red: in
+    /// `launch_watched`, change `if told.load(Ordering::SeqCst) {` to `if false {`: the stop
+    /// says the take-over a second time.
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn a_given_name_held_by_a_record_of_an_earlier_boot_is_taken_over() {
@@ -7108,6 +7386,7 @@ mod tests {
             })
         );
         assert_ne!(starting.short_id, old, "a new short id");
+        assert_eq!(err.took_over, None, "told once, at the start");
         let ended = f.record(&old).await.expect("the old record is kept");
         assert_eq!(ended.state, AgentState::Ended);
         assert!(!ended.holds_name);
@@ -7118,12 +7397,13 @@ mod tests {
     }
 
     /// A given name held by a record of an earlier boot of another type is not taken over: the
-    /// draw stops in words that name the record and say why, nothing of this launch is saved,
-    /// and the record keeps its name and state.
+    /// draw stops in words that name the record, the type it has and why, nothing of this launch
+    /// is saved, and the record keeps its name and state.
     ///
     /// Red: in `draw_and_save` in `agent_start.rs`, change the
-    /// `Ok(TakeOver::HeldByAnotherType(holder)) => {` arm to
-    /// `Ok(TakeOver::HeldByAnotherType(_)) => None,`.
+    /// `Ok(TakeOver::HeldByAnotherType {` arm to answer `None`. Also red: in the
+    /// `save_taking_over` of `SettingsDb` there, change
+    /// `.map(|row| row.declaration.name);` to `.map(|_| String::new());`.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn a_given_name_held_by_a_record_of_an_earlier_boot_of_another_type_is_kept() {
@@ -7147,7 +7427,9 @@ mod tests {
         assert!(
             err.to_string().contains(
                 "the name ana is held by agent record aaaaaa of an earlier boot of this Mac, \
-                 which is of another agent type than coder"
+                 which is of agent type builder, not coder. A launch takes over a name only \
+                 for the type its record had. Nothing was saved. Give another name, or launch \
+                 type builder."
             ),
             "{err}"
         );
@@ -7159,40 +7441,474 @@ mod tests {
         assert_eq!(given.into_iter().collect::<Vec<_>>(), [old]);
     }
 
-    /// A saved start of a name held by a living record of an earlier boot is refused as before,
-    /// and leaves the record as found: only a new start takes a name over.
+    /// A saved start takes over the record that holds its name only when that record is proven of
+    /// an earlier boot by the same proof and the same lock rule as a new start's take-over, in
+    /// any state that holds a name. It then ends that record and starts a new agent under the
+    /// name with a new short id, of the record's type, in its start folder and with the call
+    /// it keeps, and tells the caller of the take-over; the program gets the kept model and
+    /// starts in the kept folder. Every other holder is left as found: one that is starting
+    /// starts under its own short id, and one that is not starting is refused as not starting.
     ///
-    /// Red: in `saved_record`, change `if record.state != AgentState::Starting {` to
-    /// `if false {`.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    /// Red: in `saved_found`, change
+    /// `if earlier.as_ref() == Some(&record.agent.short_id) {` to `if false {` (every case
+    /// that takes over is refused, or starts under the old short id), or to `if true {` (the
+    /// held, replaced, unreadable, this-boot and no-boot cases take over).
+    #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn a_saved_start_never_takes_a_name_over() {
+    async fn a_saved_start_takes_over_only_a_record_proven_of_an_earlier_boot() {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Holder {
+            EarlierBootLivingNoHostFolder,
+            EarlierBootStarting,
+            EarlierBootMarkedLost,
+            EarlierBootLockFree,
+            EarlierBootLockHeld,
+            EarlierBootLockFileReplaced,
+            EarlierBootLockUnreadable,
+            ThisBootLiving,
+            ThisBootStarting,
+            NoStoredBoot,
+        }
+        #[derive(Debug, PartialEq, Eq)]
+        enum Want {
+            TakenOver,
+            AsSaved,
+            NotStarting,
+        }
+        for (holder, want) in [
+            (Holder::EarlierBootLivingNoHostFolder, Want::TakenOver),
+            (Holder::EarlierBootStarting, Want::TakenOver),
+            (Holder::EarlierBootMarkedLost, Want::TakenOver),
+            (Holder::EarlierBootLockFree, Want::TakenOver),
+            (Holder::EarlierBootLockHeld, Want::NotStarting),
+            (Holder::EarlierBootLockFileReplaced, Want::NotStarting),
+            (Holder::EarlierBootLockUnreadable, Want::NotStarting),
+            (Holder::ThisBootLiving, Want::NotStarting),
+            (Holder::ThisBootStarting, Want::AsSaved),
+            (Holder::NoStoredBoot, Want::NotStarting),
+        ] {
+            let f = fixture().await;
+            f.add_type("coder", "codex", "{type}{n}").await;
+            let written = f.temp.path().join("written");
+            arguments_stand_in(&f.bin, "codex", &written);
+            let work = f.temp.path().join("work");
+            std::fs::create_dir_all(&work).expect("the kept start folder");
+            let hosts = f.dirs.agent_hosts().path.into_std_path_buf();
+            let claimed = match holder {
+                Holder::EarlierBootLivingNoHostFolder
+                | Holder::EarlierBootStarting
+                | Holder::EarlierBootMarkedLost
+                | Holder::NoStoredBoot => None,
+                _ => Some(AgentHost::claim(&hosts).expect("a host claim")),
+            };
+            let mark = match (holder, claimed.as_ref()) {
+                (Holder::NoStoredBoot, _) => Some(AgentHostMark {
+                    boot: None,
+                    ..unclaimed_earlier_host()
+                }),
+                (_, None) => Some(unclaimed_earlier_host()),
+                (Holder::ThisBootLiving | Holder::ThisBootStarting, Some(host)) => host.mark(),
+                (_, Some(host)) => host.mark().map(|mark| AgentHostMark {
+                    boot: Some(EARLIER_BOOT.to_owned()),
+                    ..mark
+                }),
+            };
+            let stored_lock = mark.as_ref().map(|mark| mark.lock);
+            let old = f.save_marked("coder", "ana", mark, &work).await;
+            let kept = KeptCall {
+                call: LaunchCall {
+                    model: Some("gpt-made-up-1".to_owned()),
+                    ..LaunchCall::default()
+                },
+                layout: None,
+            };
+            f.settings
+                .agent_record_set_launch_call(&old, &kept)
+                .await
+                .expect("a kept call");
+            if !matches!(
+                holder,
+                Holder::EarlierBootStarting | Holder::ThisBootStarting
+            ) {
+                f.settings
+                    .agent_record_mark_living(&old)
+                    .await
+                    .expect("living");
+            }
+            if holder == Holder::EarlierBootMarkedLost {
+                let pass = f
+                    .settings
+                    .agent_records_lost_pass(&hosts, None)
+                    .await
+                    .expect("the lost pass");
+                assert_eq!(
+                    pass.marked_lost,
+                    std::slice::from_ref(&old),
+                    "{holder:?}: {pass}"
+                );
+            }
+            // The claim stays held only where the case needs a live host.
+            let live = match holder {
+                Holder::EarlierBootLockHeld | Holder::ThisBootLiving => claimed,
+                _ => {
+                    drop(claimed);
+                    None
+                }
+            };
+            if let Some(mark) = stored_lock
+                && matches!(
+                    holder,
+                    Holder::EarlierBootLockFileReplaced | Holder::EarlierBootLockUnreadable
+                )
+            {
+                let lock = std::fs::read_dir(&hosts)
+                    .expect("the hosts folder")
+                    .map(|entry| entry.expect("an entry").path().join("lock"))
+                    .find(|path| {
+                        std::fs::metadata(path).is_ok_and(|meta| {
+                            use std::os::unix::fs::MetadataExt as _;
+                            (meta.dev(), meta.ino()) == (mark.dev, mark.ino)
+                        })
+                    })
+                    .expect("the stored lock file");
+                if holder == Holder::EarlierBootLockFileReplaced {
+                    // Made while the first still exists, so it has another inode.
+                    let other = lock.with_extension("other");
+                    std::fs::write(&other, b"").expect("another lock file");
+                    std::fs::rename(&other, &lock).expect("put in the lock file's place");
+                } else {
+                    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000))
+                        .expect("make the lock file unreadable");
+                    assert!(
+                        std::fs::File::open(&lock).is_err(),
+                        "control: the lock file cannot be opened"
+                    );
+                }
+            }
+            let before = f.record(&old).await.expect("the old record");
+            let who = LaunchWho::Saved {
+                name: "ana".to_owned(),
+            };
+            let (told, heard) = std::sync::mpsc::channel();
+            let calls = LaunchCalls {
+                starting: Box::new(move |starting| {
+                    // WHY ignored: the test reads it once; a closed channel fails it below.
+                    let _ = told.send(starting.clone());
+                }),
+                stopping: Box::new(|_| {}),
+                heard_before: Box::new(|| None),
+            };
+            let launched = launch_agent(f.ask(who, None), calls).await;
+            let why = format!("{holder:?}: {launched:?}");
+            match want {
+                Want::NotStarting => {
+                    let err = launched.expect_err(&why);
+                    assert_eq!(
+                        (err.step, &err.record),
+                        (LaunchStep::Record, &RecordState::LeftAsFound),
+                        "{why}"
+                    );
+                    assert!(
+                        matches!(&err.source, LaunchFault::NotStarting { name, .. } if name == "ana"),
+                        "{why}"
+                    );
+                    assert_eq!(err.took_over, None, "{why}");
+                    assert!(heard.try_recv().is_err(), "{why}: nothing started");
+                    let after = f.record(&old).await.expect("the record is kept");
+                    assert_eq!(
+                        (after.state, after.holds_name),
+                        (before.state, true),
+                        "{why}"
+                    );
+                    let given = f.settings.agent_short_ids_given().await.expect("ids");
+                    assert_eq!(
+                        given.into_iter().collect::<Vec<_>>(),
+                        std::slice::from_ref(&old),
+                        "{why}"
+                    );
+                }
+                Want::AsSaved => {
+                    let launched = launched.expect(&why);
+                    assert_eq!(launched.short_id, old, "{why}");
+                    let starting = heard.try_recv().expect("the caller is told");
+                    assert_eq!(starting.took_over, None, "{why}");
+                }
+                Want::TakenOver => {
+                    let launched = launched.expect(&why);
+                    assert_eq!(launched.end, ChildEnd::Exited(0), "{why}");
+                    let starting = heard.try_recv().expect("the caller is told");
+                    assert_eq!(
+                        starting.took_over,
+                        Some(TookOver {
+                            name: "ana".to_owned(),
+                            from: old.clone(),
+                        }),
+                        "{why}"
+                    );
+                    assert_ne!(starting.short_id, old, "{why}: a new short id");
+                    assert_eq!(starting.short_id, launched.short_id, "{why}");
+                    assert_eq!(
+                        (starting.name.as_str(), starting.type_name.as_str()),
+                        ("ana", "coder"),
+                        "{why}"
+                    );
+                    assert_eq!(starting.folder, work, "{why}");
+                    let ended = f.record(&old).await.expect("the old record is kept");
+                    assert_eq!(
+                        (ended.state, ended.holds_name),
+                        (AgentState::Ended, false),
+                        "{why}"
+                    );
+                    let new = f.record(&launched.short_id).await.expect("the new record");
+                    assert_eq!(new.agent.type_id, before.agent.type_id, "{why}");
+                    assert_eq!(new.agent.start_folder, before.agent.start_folder, "{why}");
+                    assert_eq!(
+                        f.settings
+                            .agent_record_launch_call(&launched.short_id)
+                            .await
+                            .expect("the call"),
+                        kept,
+                        "{why}"
+                    );
+                    let got = std::fs::read_to_string(&written).expect("the program wrote");
+                    let mut lines = got.lines();
+                    let real = std::fs::canonicalize(&work).expect("the real folder");
+                    assert_eq!(lines.next(), real.to_str(), "{why}");
+                    assert!(
+                        lines.any(|word| word == "--model=gpt-made-up-1"),
+                        "{why}: {got}"
+                    );
+                }
+            }
+            drop(live);
+        }
+    }
+
+    /// A saved start and a new start that give one name at once, while a record of an earlier
+    /// boot holds it, take it over once: one ends that record and starts, and the other does
+    /// not take it over. The program of the one that starts waits until the other has stopped,
+    /// so the name is still held when the other reads or saves. Which of the two wins, and
+    /// whether both read before either writes, is not chosen here: the store's own test of two
+    /// saves at once holds them at that point.
+    ///
+    /// Red: in `agent_record_save_taking_over_with` in hylla-settings, drop
+    /// `AND holds_name = 1` and the state guard from the end write, and change
+    /// `(changed == 1).then_some(short_id)` to `Some(short_id)`, with `first_clash` skipped:
+    /// both take over.
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_saved_and_a_new_start_at_once_take_the_name_over_once() {
         let f = fixture().await;
-        let old = f.save_of_an_earlier_boot("builder", "ana").await;
-        let who = LaunchWho::Saved {
-            name: "ana".to_owned(),
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let gate = f.temp.path().join("gate");
+        waiting_stand_in(&f.bin, "codex", &gate);
+        let old = f.save_of_an_earlier_boot("coder", "ana").await;
+        let stopped = Arc::new(tokio::sync::Notify::new());
+        let (told, heard) = std::sync::mpsc::channel();
+        let calls = || {
+            let told = told.clone();
+            LaunchCalls {
+                starting: Box::new(move |starting: &Starting| {
+                    // WHY ignored: the test reads every one below.
+                    let _ = told.send(starting.took_over.clone());
+                }),
+                stopping: Box::new(|_| {}),
+                heard_before: Box::new(|| None),
+            }
         };
-        let mut started = false;
-        let err = launch_agent(f.ask(who, None), noting(&mut started))
-            .await
-            .expect_err("not starting");
+        let run = |who: LaunchWho| {
+            let stopped = Arc::clone(&stopped);
+            let launch = launch_agent(f.ask(who, None), calls());
+            async move {
+                let launched = launch.await;
+                if launched.is_err() {
+                    stopped.notify_one();
+                }
+                launched
+            }
+        };
+        let saved = run(LaunchWho::Saved {
+            name: "ana".to_owned(),
+        });
+        let named = run(LaunchWho::Type {
+            name: "coder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: Some("ana".to_owned()),
+        });
+        let open = async {
+            stopped.notified().await;
+            std::fs::write(&gate, b"").expect("open the gate");
+        };
+        let (saved, named, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+            tokio::join!(saved, named, open)
+        })
+        .await
+        .expect("one launch stopped and the other ended");
+        let answers = [saved, named];
+        // The one that lost is refused at its save, or, as a saved start that read the
+        // winner's living record, as not starting.
+        for err in answers.iter().filter_map(|answer| answer.as_ref().err()) {
+            let lost = match &err.source {
+                LaunchFault::Draw(draw) => matches!(**draw, AgentStartError::NameTaken { .. }),
+                LaunchFault::NotStarting { .. } => true,
+                _ => false,
+            };
+            assert!(lost && err.took_over.is_none(), "{answers:?}");
+        }
+        drop(told);
+        let took: Vec<TookOver> = heard.iter().flatten().collect();
         assert_eq!(
-            (err.step, &err.record),
-            (LaunchStep::Record, &RecordState::LeftAsFound),
-            "{err}"
+            took,
+            [TookOver {
+                name: "ana".to_owned(),
+                from: old.clone(),
+            }],
+            "{answers:?}"
         );
-        assert!(
-            matches!(
-                &err.source,
-                LaunchFault::NotStarting { name, state: AgentState::Living } if name == "ana"
+        let ended = f.record(&old).await.expect("the old record is kept");
+        assert_eq!(ended.state, AgentState::Ended);
+    }
+
+    /// A new start that took a name over and then stopped carries the take-over in its stop,
+    /// and its line says the old record stays ended and the name is free: a refused prompt file,
+    /// and an interrupt right after the record. The old record stays ended, and the new one is
+    /// removed.
+    ///
+    /// Red: in `draw_start`, change
+    /// `let after = |err: LaunchError| err.after(took_over.clone());` to
+    /// `let after = |err: LaunchError| err;`.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_stop_after_a_take_over_says_the_old_record_stays_ended_and_the_name_is_free() {
+        for (case, prompt_mode, after) in [
+            ("a refused prompt file", Some(0o644), None),
+            (
+                "an interrupt after the record",
+                None,
+                Some(LaunchStep::Record),
             ),
-            "{err:?}"
+        ] {
+            let f = fixture().await;
+            f.add_type("coder", "codex", "{type}{n}").await;
+            let old = f.save_of_an_earlier_boot("coder", "ana").await;
+            let prompt = prompt_mode.map(|mode| {
+                let path = f.temp.path().join("prompt");
+                private_text(&path, b"hello", mode);
+                PromptFrom::File(path)
+            });
+            let who = LaunchWho::Type {
+                name: "coder".to_owned(),
+                start_folder: f.temp.path().to_path_buf(),
+                agent_name: Some("ana".to_owned()),
+            };
+            let signals = StandInSignals {
+                after,
+                during: None,
+                count: 0,
+            };
+            let err = launch_watched(f.ask(who, prompt), quiet(), signals)
+                .await
+                .expect_err(case);
+            assert_eq!(err.record, RecordState::Removed, "{case}: {err}");
+            assert_eq!(
+                err.took_over.as_deref(),
+                Some(&TookOver {
+                    name: "ana".to_owned(),
+                    from: old.clone(),
+                }),
+                "{case}"
+            );
+            assert_eq!(
+                err.took_over_line().as_deref(),
+                Some(
+                    "this launch took over the name ana from agent record aaaaaa, of an earlier \
+                     boot of this Mac, before it stopped: that record is ended and stays ended, \
+                     and its conversation was lost. The name ana is free now."
+                ),
+                "{case}"
+            );
+            let ended = f.record(&old).await.expect("the old record is kept");
+            assert_eq!(ended.state, AgentState::Ended, "{case}");
+            assert!(
+                f.settings
+                    .agent_record_holding_name("ana")
+                    .await
+                    .expect("read")
+                    .is_none(),
+                "{case}: the name is free"
+            );
+        }
+    }
+
+    /// A draw's stop that carries a take-over is taken apart into the take-over and the stop
+    /// inside, and what the stop left is read from the stop inside; every other stop carries
+    /// none. The line names no free name when the launch's own record may still hold it.
+    ///
+    /// Red: in `took_over_apart`, change the `StoppedAfterTakeOver` arm to answer
+    /// `(None, AgentStartError::Cancelled)`.
+    #[test]
+    fn a_draw_stopped_after_a_take_over_gives_the_take_over_apart() {
+        let from = || ShortId::parse("aaaaaa").expect("a short id");
+        let board = || AgentStartError::NameTaken {
+            name: "ana".to_owned(),
+            by: TakenBy::Board,
+        };
+        let wrapped = AgentStartError::StoppedAfterTakeOver {
+            name: "ana".to_owned(),
+            took_over_from: from(),
+            source: Box::new(board()),
+        };
+        let (took, inner) = took_over_apart(wrapped);
+        assert_eq!(
+            took,
+            Some(TookOver {
+                name: "ana".to_owned(),
+                from: from(),
+            })
         );
-        assert!(!started, "nothing started");
-        let kept = f.record(&old).await.expect("the record is kept");
-        assert_eq!((kept.state, kept.holds_name), (AgentState::Living, true));
-        let given = f.settings.agent_short_ids_given().await.expect("ids");
-        assert_eq!(given.into_iter().collect::<Vec<_>>(), [old]);
+        assert_eq!(draw_stop_record(&inner), RecordState::Removed);
+        // Every stop inside a take-over comes after the save, which the draw then removed.
+        let read = AgentStartError::StoppedAfterTakeOver {
+            name: "ana".to_owned(),
+            took_over_from: from(),
+            source: Box::new(AgentStartError::Read(SettingsError::AgentRecordNotFound {
+                short_id: "aaaaaa".to_owned(),
+            })),
+        };
+        assert_eq!(draw_stop_record(&read), RecordState::Removed);
+        let (took, inner) = took_over_apart(board());
+        assert_eq!(took, None);
+        assert!(
+            matches!(inner, AgentStartError::NameTaken { .. }),
+            "{inner:?}"
+        );
+
+        let mut err = stop(
+            LaunchStep::Record,
+            RecordState::NotRemoved { short_id: from() },
+            LaunchFault::Draw(Box::new(board())),
+        )
+        .after(Some(TookOver {
+            name: "ana".to_owned(),
+            from: from(),
+        }));
+        let line = err.took_over_line().expect("a line");
+        assert!(line.contains("stays ended"), "{line}");
+        assert!(!line.contains("free"), "{line}");
+        // The board holds the name, or its holders could not be read: the name is not free.
+        let unread = AgentStartError::NotAdmitted {
+            name: "ana".to_owned(),
+            spelling: None,
+            why: HolderUnknown::NotRegular,
+        };
+        for inner in [board(), unread] {
+            err.record = RecordState::Removed;
+            err.source = LaunchFault::Draw(Box::new(inner));
+            let line = err.took_over_line().expect("a line");
+            assert!(!line.contains("free"), "{line}");
+        }
+        err.took_over = None;
+        assert_eq!(err.took_over_line(), None);
     }
 
     /// The line a person reads for a name taken over says the old conversation was lost. Red:
@@ -7214,9 +7930,10 @@ mod tests {
     /// A prompt file refused on a new start comes after the draw, so the stop removes the record
     /// drawn and leaves the file. Its short id stays given.
     ///
-    /// Red: in `new_start`, change
-    /// `return Err(undone(context.settings, &drawn.short_id, None, step, fault).await);` to
-    /// `return Err(stop(step, RecordState::NoneSaved, fault));`.
+    /// Red: in `draw_start`, in the `Err(fault)` arm of
+    /// `let prompt = match prompt_text(prompt, context.dirs) {`, change
+    /// `undone(context.settings, &drawn.short_id, None, step, fault).await,` to
+    /// `stop(step, RecordState::NoneSaved, fault),`.
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn a_refused_prompt_file_on_a_new_start_removes_the_record_drawn() {
