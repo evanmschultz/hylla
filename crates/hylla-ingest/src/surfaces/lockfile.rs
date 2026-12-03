@@ -25,7 +25,7 @@ use hylla_deps::{
 };
 use hylla_model::{
     ArtifactRef, Edge, LOCKFILE_KIND_PREFIX, LocatorError, Node, NodeCore, NodeId, NodeIdBuilder,
-    Scope, Snapshot, SnapshotWindow,
+    PACKAGE_KIND_PREFIX, Scope, Snapshot, SnapshotWindow,
 };
 use ignore::WalkBuilder;
 use smol_str::SmolStr;
@@ -79,8 +79,8 @@ pub fn minted_kinds() -> Vec<String> {
     let mut kinds: Vec<String> = LOCKFILES
         .iter()
         .flat_map(|(_, tag)| {
-            let package =
-                dependency_parser(tag).map(|parser| format!("deps.Package.{}", parser.ecosystem()));
+            let package = dependency_parser(tag)
+                .map(|parser| format!("{PACKAGE_KIND_PREFIX}{}", parser.ecosystem()));
             std::iter::once(format!("build.Lockfile.{tag}")).chain(package)
         })
         .collect();
