@@ -39,8 +39,9 @@
 //!              deny any non-[dev-dependencies] edge enabling the `test-doubles` feature
 //!   tree-leaks fail on any `*.profraw` or nested `.hylla/` dir a run left in the source tree
 //!   test-apps-left
-//!              fail on any running test app (`app.hylla.test.*`, by `lsappinfo list`) whose
-//!              lock no live run holds; reports only, ends nothing; the last check of the
+//!              fail on a test app a test run launched (`app.hylla.test.bg-*` from its copy,
+//!              by `lsappinfo list`) that still runs after a 10 s settle and whose lock no
+//!              live run holds; reports only, ends nothing; the last check of the
 //!              tauri-suites and real-app jobs before tree-leaks (test_apps_left.rs)
 //!   exact-pins deny a dependency requirement that admits more than one version, in the
 //!              Cargo tree AND the package.json tree
