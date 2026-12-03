@@ -10,6 +10,8 @@
 import { Button } from "@/components/ui/button";
 import { Fold } from "@/components/ui/fold-bar";
 import { Kbd } from "@/components/ui/kbd";
+import { hoverPlace, hoverTakesEsc } from "@/features/flow/flowHover";
+import { HoverBox } from "@/features/flow/HoverBox";
 import { Graph } from "@cosmos.gl/graph";
 import {
   useCallback,
@@ -40,6 +42,7 @@ import {
   useGraphLayout,
 } from "./graphLayout";
 import { isPinnedLabel } from "./labelPin";
+import { createMapHover, type MapHoverPoint, mapHoverWords } from "./mapHover";
 import { motionMs } from "./motion";
 import { pointerReachesHost } from "./pointerReach";
 import {
@@ -97,6 +100,7 @@ import {
 import {
   type CosmosInput,
   foldedLeads,
+  hoverLinks,
   LABEL_BUDGET,
   type LabelSite,
   LIT_LABEL_BUDGET,
@@ -124,6 +128,8 @@ const FIT_PADDING = 0.12;
  * long as it lasts. */
 const FIT_DURATION_MS = 0;
 const FOCUS_DURATION_MS = 500;
+/** Room between the hover box and its point, as the flow keeps it. */
+const HOVER_GAP_PX = 8;
 /** The glide back to the ceiling after a pinch ends past it. */
 const CEILING_SNAP_MS = 650;
 /** Where typing goes: the graph's keys leave these alone. */
@@ -862,7 +868,7 @@ export function GraphCanvas({
     hud: false,
   });
   const hostRef = useRef<HTMLDivElement>(null);
-  const { keyFromFrame } = useGraphBar();
+  const { keyFromFrame, open: barBoxOpen } = useGraphBar();
   const keyFromFrameRef = useRef(keyFromFrame);
   keyFromFrameRef.current = keyFromFrame;
   const layout = useGraphLayout();
@@ -988,6 +994,55 @@ export function GraphCanvas({
     [graph, fold.hidden, selection, colors, pinned],
   );
   inputRef.current = input;
+
+  // The hover box: a mouse or a pen that rests on a point shows its whole
+  // name and kind beside it, and lights its chain's links while nothing is
+  // selected. Nothing moves: no point changes size or place, no label
+  // changes and the camera stays. The renderer finds the point under the
+  // pointer; this adds no read of its own while nothing is hovered.
+  const [hoverShown, setHoverShown] = useState<{
+    point: MapHoverPoint;
+    title: string;
+    detail: string;
+    /** The point's square on screen, in the canvas's own pixels. */
+    target: { left: number; top: number; right: number; bottom: number };
+    room: { w: number; h: number };
+  } | null>(null);
+  const [mapHover] = useState(() =>
+    createMapHover(
+      (point) => {
+        const cosmos = cosmosRef.current;
+        const host = hostRef.current;
+        const words =
+          point === null ? null : mapHoverWords(graphRef.current, point.id);
+        if (point === null || words === null || !cosmos?.isReady || !host) {
+          setHoverShown(null);
+          return;
+        }
+        const [x, y] = cosmos.spaceToScreenPosition([
+          point.position[0],
+          point.position[1],
+        ]);
+        const r = cosmos.spaceToScreenRadius(
+          (cosmos.getPointRadiusByIndex(point.index) ?? 0) / 2,
+        );
+        const radius = Number.isFinite(r) ? r : 0;
+        setHoverShown({
+          point,
+          ...words,
+          target: {
+            left: x - radius,
+            top: y - radius,
+            right: x + radius,
+            bottom: y + radius,
+          },
+          room: { w: host.clientWidth, h: host.clientHeight },
+        });
+      },
+      () => projectionReadyRef.current && settledRef.current,
+    ),
+  );
+  useEffect(() => () => mapHover.clear(), [mapHover]);
 
   const [readyGeneration, setReadyGeneration] = useState(0);
   const [layingOut, setLayingOut] = useState(true);
@@ -1150,6 +1205,8 @@ export function GraphCanvas({
     }
     setLayingOut(true);
     settledRef.current = false;
+    // The points move now: a box beside one would be left behind.
+    mapHover.clear();
     if (settleTimerRef.current !== null) {
       window.clearTimeout(settleTimerRef.current);
       settleTimerRef.current = null;
@@ -1179,7 +1236,7 @@ export function GraphCanvas({
       settleTimerRef.current = null;
       settleLayout();
     }, SETTLE_BUDGET_MS);
-  }, [settleLayout]);
+  }, [settleLayout, mapHover]);
   runLayoutRef.current = runLayout;
 
   const cancelCameraProbeFrames = useCallback(() => {
@@ -1219,6 +1276,14 @@ export function GraphCanvas({
         useGraphStore.getState().selection,
       );
     };
+    // The pointer the canvas saw last: the renderer finds the point under it
+    // a few frames later, when its own event is gone.
+    const lastPointer = { pointerType: "", buttons: 0 };
+    const notePointer = (event: PointerEvent): void => {
+      if (!event.isPrimary) return;
+      lastPointer.pointerType = event.pointerType;
+      lastPointer.buttons = event.buttons;
+    };
     try {
       cosmos = new Graph(host, {
         ...(background === null ? {} : { backgroundColor: background }),
@@ -1239,14 +1304,18 @@ export function GraphCanvas({
         onBackgroundClick: () => {
           applyStage(clickBackground(currentStage()));
         },
-        onPointMouseOver: (index) => {
+        onPointMouseOver: (index, position) => {
           const id = inputRef.current?.indexToId[index] ?? null;
           hoveredRef.current = id;
+          if (id !== null) mapHover.over({ id, index, position }, lastPointer);
         },
         onPointMouseOut: () => {
           hoveredRef.current = null;
+          mapHover.clear();
         },
         onZoomStart: (_event, userDriven) => {
+          // The hover box stands beside its point: a camera move ends it.
+          mapHover.clear();
           zoomStartLevelRef.current = cosmos.getZoomLevel();
           if (userDriven) stopSheetWait();
           const probe = probeRef.current;
@@ -1255,6 +1324,7 @@ export function GraphCanvas({
           probe.userDriven = true;
         },
         onZoom: (event, userDriven) => {
+          mapHover.clear();
           if (userDriven) placedRef.current = "moved";
           cameraRef.current = {
             x: event.transform.x,
@@ -1326,6 +1396,17 @@ export function GraphCanvas({
       capture: true,
     });
     host.addEventListener("pointerdown", stopSheetWait, { capture: true });
+    // A press ends the hover box, whatever it then does.
+    const endHover = (): void => mapHover.clear();
+    host.addEventListener("pointerdown", endHover, { capture: true });
+    // The renderer ends a hover on leave for a mouse alone; a pen that
+    // leaves takes its box with it too.
+    host.addEventListener("pointerleave", endHover);
+    for (const type of ["pointermove", "pointerdown", "pointerup"] as const)
+      host.addEventListener(type, notePointer, {
+        capture: true,
+        passive: true,
+      });
     host.addEventListener("wheel", stopSheetWait, {
       capture: true,
       passive: true,
@@ -1390,7 +1471,12 @@ export function GraphCanvas({
         capture: true,
       });
       host.removeEventListener("pointerdown", stopSheetWait, { capture: true });
+      host.removeEventListener("pointerdown", endHover, { capture: true });
+      host.removeEventListener("pointerleave", endHover);
+      for (const type of ["pointermove", "pointerdown", "pointerup"] as const)
+        host.removeEventListener(type, notePointer, { capture: true });
       host.removeEventListener("wheel", stopSheetWait, { capture: true });
+      mapHover.clear();
       if (sheetTimerRef.current !== null) {
         window.clearTimeout(sheetTimerRef.current);
         sheetTimerRef.current = null;
@@ -1432,7 +1518,7 @@ export function GraphCanvas({
         cosmos.destroy();
       }
     };
-  }, [cancelCameraProbeFrames, onReady, fitNow]);
+  }, [cancelCameraProbeFrames, onReady, fitNow, mapHover]);
 
   // Fold changes preserve point indices and reload only the projected arrays.
   useEffect(() => {
@@ -1451,6 +1537,61 @@ export function GraphCanvas({
     cosmos.setConfigPartial(linkFade(input.lit !== null));
     updateProjection(cosmos, input);
   }, [input, readyGeneration]);
+
+  // New data ends the hover box: its point may be gone or drawn otherwise.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each new input is new data.
+  useEffect(() => {
+    mapHover.clear();
+  }, [mapHover, input]);
+
+  // The shown box's chain is lit by its links alone, as a selection lights
+  // them, and only while nothing is selected; its end puts back the links
+  // of the picture as it stands.
+  const hoverLitRef = useRef(false);
+  const hoverId = hoverShown?.point.id ?? null;
+  useEffect(() => {
+    const cosmos = cosmosRef.current;
+    const current = inputRef.current;
+    if (!cosmos?.isReady || current === null) return;
+    if (hoverId !== null) {
+      const lit = hoverLinks(
+        graphRef.current,
+        current,
+        hoverId,
+        colorsRef.current,
+      );
+      if (lit === null) return;
+      hoverLitRef.current = true;
+      cosmos.setConfigPartial(linkFade(true));
+      cosmos.setLinkColors(lit.linkColors);
+      cosmos.setLinkWidths(lit.linkWidths);
+      cosmos.render(undefined, 0);
+      return;
+    }
+    if (!hoverLitRef.current) return;
+    hoverLitRef.current = false;
+    cosmos.setConfigPartial(linkFade(current.lit !== null));
+    cosmos.setLinkColors(current.linkColors);
+    cosmos.setLinkWidths(current.linkWidths);
+    cosmos.render(undefined, 0);
+  }, [hoverId]);
+
+  // Esc ends the hover box while the keys are on the canvas or on nothing,
+  // before the canvas's own keys step back; it is listened for only while a
+  // box shows. An open bar box takes Esc first, and a field, a dialog or
+  // another tab keeps its own.
+  const hoverOpen = hoverShown !== null && barBoxOpen === null;
+  useEffect(() => {
+    if (!hoverOpen) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (!hoverTakesEsc(event, hostRef.current)) return;
+      event.preventDefault();
+      mapHover.clear();
+    };
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () =>
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, [hoverOpen, mapHover]);
 
   // Every graph colour is read from the theme, so a theme changed under a live
   // renderer is read again: the canvas colour here, the point and link colours
@@ -2494,6 +2635,30 @@ export function GraphCanvas({
     </ToolButton>
   );
 
+  const hoverRef = useRef<HTMLDivElement>(null);
+  const [hoverSize, setHoverSize] = useState({ w: 0, h: 0 });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new box or new words change its size.
+  useLayoutEffect(() => {
+    const el = hoverRef.current;
+    if (el === null) return;
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    setHoverSize((s) => (s.w === w && s.h === h ? s : { w, h }));
+  }, [hoverShown]);
+  const hoverStyle =
+    hoverShown === null
+      ? undefined
+      : {
+          ...hoverPlace(
+            hoverShown.target,
+            hoverSize,
+            hoverShown.room,
+            HOVER_GAP_PX,
+          ),
+          // Above the names, below the panels.
+          zIndex: 6,
+        };
+
   return (
     <>
       <div
@@ -2535,6 +2700,14 @@ export function GraphCanvas({
           </span>
         ))}
       </div>
+      {hoverShown !== null && hoverStyle !== undefined && (
+        <HoverBox
+          ref={hoverRef}
+          name={hoverShown.title}
+          detail={hoverShown.detail}
+          style={hoverStyle}
+        />
+      )}
       {comparison && (
         <fieldset
           className="absolute left-3 top-3 z-20 flex min-w-0 gap-2"

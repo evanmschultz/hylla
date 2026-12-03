@@ -76,9 +76,10 @@ export function graphRendererConfig({ total }: { total: number }): GraphConfig {
     fitViewOnInit: false,
     enableZoom: true,
     enableDrag: false,
-    // Nothing happens on hover: no ring around the point under the pointer,
-    // and the canvas cursor stays "auto" (the library writes this value while
-    // the pointer is over a point; a pointing hand would be a reaction).
+    // Nothing moves on hover, and the point is not marked: no ring around
+    // the point under the pointer, and the canvas cursor stays "auto" (the
+    // library writes this value while the pointer is over a point). A
+    // resting pointer's box is GraphCanvas's own (mapHover.ts).
     renderHoveredPointRing: false,
     hoveredPointCursor: "auto",
   };
