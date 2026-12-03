@@ -218,7 +218,7 @@ pub fn run(
         again: wait.is_some().then_some(&clock),
     };
 
-    main_git.run(&["fetch", "--quiet", REMOTE])?;
+    main_git.fetch(REMOTE)?;
     // Origin's tip of the branch, read once, and that tip when the lane's HEAD is strictly ahead
     // of it.
     let remote = if mode == Mode::Hosted {
@@ -437,7 +437,7 @@ pub fn run(
         "CLOSED" => return Err(Refusal::PrClosed { number }.into()),
         _ => {
             // The base may have moved since the first proof: ask again on today's origin/main.
-            main_git.run(&["fetch", "--quiet", REMOTE])?;
+            main_git.fetch(REMOTE)?;
             main_ready(&main_git, &base)?;
             // A local proof judges H on the origin/main gate-proof reads in its own process, and
             // another session's fetch may move it meanwhile: the base it judged is the one read
@@ -1932,7 +1932,7 @@ fn verify(
             )));
         }
     };
-    main_git.run(&["fetch", "--quiet", REMOTE])?;
+    main_git.fetch(REMOTE)?;
     if !git.is_ancestor(head, base)? || !git.is_ancestor(&merge, base)? {
         return Err(Error::Failed(format!(
             "{base} does not hold {head} and the merge {merge} after pull request #{number}"

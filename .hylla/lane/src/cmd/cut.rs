@@ -69,7 +69,7 @@ pub fn run(cwd: &Utf8Path, args: &Args<'_>) -> Result<Done> {
         return finish(&main, b, &builder, &path, "already cut, checked");
     }
 
-    main.run(&["fetch", "--quiet", REMOTE])?;
+    main.fetch(REMOTE)?;
     let path = match args.slot {
         Some(slot) => {
             let lane = repo.lane(slot)?;
