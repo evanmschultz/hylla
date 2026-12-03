@@ -31,6 +31,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::SqliteError;
 use crate::board_embed_state::ScopeKey;
+use crate::window::{window_closed, window_open};
 
 /// What a refused program shows its user.
 const REFUSAL: &str =
@@ -67,7 +68,7 @@ const VECTOR_COLUMNS: [&str; 8] = [
 /// close or a summary vector costs no seek.
 fn open_content() -> String {
     format!(
-        "NEW.facet = '{}' AND NEW.snapshot_end IS NULL",
+        concat!("NEW.facet = '{}' AND ", window_open!("NEW.")),
         hylla_storage::EmbeddingFacet::Content.as_str()
     )
 }
@@ -99,7 +100,7 @@ fn triggers() -> [(&'static str, String); 2] {
     let raise = format!("SELECT RAISE(ABORT, '{REFUSAL}');");
     let changed = VECTOR_COLUMNS
         .iter()
-        .filter(|column| **column != "snapshot_end")
+        .filter(|column| **column != crate::window::END)
         .map(|column| format!("NEW.{column} IS NOT OLD.{column}"))
         .collect::<Vec<_>>()
         .join(" OR ");
@@ -119,11 +120,12 @@ END",
             "board_embed_guard_au",
             format!(
                 "CREATE TRIGGER board_embed_guard_au BEFORE UPDATE OF {columns} ON node_embeddings WHEN {open}
-    AND (OLD.snapshot_end IS NOT NULL OR {changed})
+    AND ({reopened} OR {changed})
     AND {unfenced} BEGIN
     {raise}
 END",
                 columns = VECTOR_COLUMNS.join(", "),
+                reopened = window_closed!("OLD."),
                 open = open_content(),
                 unfenced = unfenced()
             ),
@@ -238,6 +240,39 @@ mod tests {
         ))
         .expect("tables");
         conn
+    }
+
+    /// The open and closed tests come from the window home, and each stored
+    /// trigger keeps its text, so an existing file sees no changed definition.
+    #[test]
+    fn the_guard_triggers_keep_their_stored_text() {
+        let facet = hylla_storage::EmbeddingFacet::Content.as_str();
+        let open = format!("NEW.facet = '{facet}' AND NEW.snapshot_end IS NULL");
+        assert_eq!(open_content(), open);
+        let changed = [
+            "scope_kind",
+            "artifact_id",
+            "branch",
+            "node_id",
+            "facet",
+            "embedding",
+            "snapshot_start",
+        ]
+        .map(|column| format!("NEW.{column} IS NOT OLD.{column}"))
+        .join(" OR ");
+        let [_, (_, update)] = triggers();
+        assert_eq!(
+            update,
+            format!(
+                "CREATE TRIGGER board_embed_guard_au BEFORE UPDATE OF {columns} ON node_embeddings WHEN {open}
+    AND (OLD.snapshot_end IS NOT NULL OR {changed})
+    AND {unfenced} BEGIN
+    SELECT RAISE(ABORT, '{REFUSAL}');
+END",
+                columns = VECTOR_COLUMNS.join(", "),
+                unfenced = unfenced()
+            )
+        );
     }
 
     #[test]

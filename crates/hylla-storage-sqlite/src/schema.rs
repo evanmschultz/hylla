@@ -452,29 +452,32 @@ const WINDOWED_TABLES: [&str; 3] = ["nodes", "edges", "node_embeddings"];
 /// `INSERT OR REPLACE` would turn an ignore into a replace and re-date the
 /// snapshot. The probe has no conflict to resolve.
 pub(crate) fn snapshot_trigger_sql(table: &str) -> String {
-    let undated = |end: &str| {
+    use crate::window::{END, START};
+    // Each end names a snapshot only when it holds one: the start always, the
+    // end once the window is closed.
+    let start_named = format!("NEW.{START} IS NOT NULL");
+    let start = (START, start_named.as_str());
+    let end = (END, window_closed!("NEW."));
+    let undated = |(column, named): (&str, &str)| {
         format!(
-            "(NEW.{end} IS NOT NULL AND NOT EXISTS (
+            "({named} AND NOT EXISTS (
                  SELECT 1 FROM snapshots
                  WHERE scope_kind = NEW.scope_kind AND artifact_id = NEW.artifact_id
-                   AND branch = NEW.branch AND snapshot = NEW.{end}))"
+                   AND branch = NEW.branch AND snapshot = NEW.{column}))"
         )
     };
-    let record = |end: &str| {
+    let record = |bound: (&str, &str)| {
         format!(
             "INSERT INTO snapshots (scope_kind, artifact_id, branch, snapshot, created_at)
-                 SELECT NEW.scope_kind, NEW.artifact_id, NEW.branch, NEW.{end}, {now}
+                 SELECT NEW.scope_kind, NEW.artifact_id, NEW.branch, NEW.{column}, {now}
                  WHERE {undated};",
+            column = bound.0,
             now = hylla_sqlite::utc::SQL_NOW,
-            undated = undated(end),
+            undated = undated(bound),
         )
     };
-    let when = format!(
-        "{} OR {}",
-        undated("snapshot_start"),
-        undated("snapshot_end")
-    );
-    let body = format!("{}\n{}", record("snapshot_start"), record("snapshot_end"));
+    let when = format!("{} OR {}", undated(start), undated(end));
+    let body = format!("{}\n{}", record(start), record(end));
     format!(
         "CREATE TRIGGER IF NOT EXISTS {table}_snapshot_ai AFTER INSERT ON {table}
     WHEN {when} BEGIN
@@ -1566,26 +1569,34 @@ fn backfill_snapshot_times(tx: &Connection, upgraded_at: &str) -> Result<(), Sql
         if !present {
             continue;
         }
-        tx.execute(
-            &format!(
-                "INSERT INTO snapshots
+        tx.execute(&backfill_snapshot_times_sql(table), [seen.as_str()])?;
+    }
+    Ok(())
+}
+
+/// Dates, at `?1`, every snapshot a window of `table` names and
+/// `snapshots` lacks: each start, and each end of a closed window.
+fn backfill_snapshot_times_sql(table: &str) -> String {
+    format!(
+        concat!(
+            "INSERT INTO snapshots
                      (scope_kind, artifact_id, branch, snapshot, created_at, backfilled)
                  SELECT scope_kind, artifact_id, branch, snapshot, ?1, 1 FROM (
                      SELECT scope_kind, artifact_id, branch, snapshot_start AS snapshot
                          FROM {table}
                      UNION
                      SELECT scope_kind, artifact_id, branch, snapshot_end
-                         FROM {table} WHERE snapshot_end IS NOT NULL
+                         FROM {table} WHERE ",
+            window_closed!(),
+            "
                  ) AS named
                  WHERE NOT EXISTS (
                      SELECT 1 FROM snapshots AS s
                      WHERE s.scope_kind = named.scope_kind AND s.artifact_id = named.artifact_id
                        AND s.branch = named.branch AND s.snapshot = named.snapshot)"
-            ),
-            [seen.as_str()],
-        )?;
-    }
-    Ok(())
+        ),
+        table = table
+    )
 }
 
 /// The time given a snapshot made before times were recorded: one second
@@ -2189,6 +2200,78 @@ mod tests {
     use hylla_test_support::rows::{NodeRow, ScopeKey, Window};
 
     use super::*;
+
+    /// The snapshot-dating triggers as they were written before their closed
+    /// test came from the window home.
+    fn snapshot_trigger_sql_as_written(table: &str) -> String {
+        let undated = |end: &str| {
+            format!(
+                "(NEW.{end} IS NOT NULL AND NOT EXISTS (
+                 SELECT 1 FROM snapshots
+                 WHERE scope_kind = NEW.scope_kind AND artifact_id = NEW.artifact_id
+                   AND branch = NEW.branch AND snapshot = NEW.{end}))"
+            )
+        };
+        let record = |end: &str| {
+            format!(
+                "INSERT INTO snapshots (scope_kind, artifact_id, branch, snapshot, created_at)
+                 SELECT NEW.scope_kind, NEW.artifact_id, NEW.branch, NEW.{end}, {now}
+                 WHERE {undated};",
+                now = hylla_sqlite::utc::SQL_NOW,
+                undated = undated(end),
+            )
+        };
+        let when = format!(
+            "{} OR {}",
+            undated("snapshot_start"),
+            undated("snapshot_end")
+        );
+        let body = format!("{}\n{}", record("snapshot_start"), record("snapshot_end"));
+        format!(
+            "CREATE TRIGGER IF NOT EXISTS {table}_snapshot_ai AFTER INSERT ON {table}
+    WHEN {when} BEGIN
+{body}
+END;
+CREATE TRIGGER IF NOT EXISTS {table}_snapshot_au
+    AFTER UPDATE OF snapshot_start, snapshot_end ON {table}
+    WHEN {when} BEGIN
+{body}
+END;"
+        )
+    }
+
+    /// The dating triggers and the backfill take the closed test from the
+    /// window home and keep their text, so an existing file sees no changed
+    /// trigger.
+    #[test]
+    fn the_snapshot_dating_text_is_unchanged() {
+        for table in WINDOWED_TABLES {
+            assert_eq!(
+                snapshot_trigger_sql(table),
+                snapshot_trigger_sql_as_written(table),
+                "{table}"
+            );
+            assert_eq!(
+                backfill_snapshot_times_sql(table),
+                format!(
+                    "INSERT INTO snapshots
+                     (scope_kind, artifact_id, branch, snapshot, created_at, backfilled)
+                 SELECT scope_kind, artifact_id, branch, snapshot, ?1, 1 FROM (
+                     SELECT scope_kind, artifact_id, branch, snapshot_start AS snapshot
+                         FROM {table}
+                     UNION
+                     SELECT scope_kind, artifact_id, branch, snapshot_end
+                         FROM {table} WHERE snapshot_end IS NOT NULL
+                 ) AS named
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM snapshots AS s
+                     WHERE s.scope_kind = named.scope_kind AND s.artifact_id = named.artifact_id
+                       AND s.branch = named.branch AND s.snapshot = named.snapshot)"
+                ),
+                "{table}"
+            );
+        }
+    }
 
     /// Each full index's columns in order. Unnamed expression keys stay `None`,
     /// so the prefix check conservatively flags potentially repeated expressions.

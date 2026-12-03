@@ -49,7 +49,9 @@ pub use edge::{
     RE_EXPORTS_VERB,
 };
 pub use enrichment::{Enrichment, EnrichmentStatus};
-pub use ids::{NodeId, NodeIdBuilder, escape_name_segment, unescape_name_segment};
+pub use ids::{
+    DEP_PACKAGE_SEGMENT, NodeId, NodeIdBuilder, escape_name_segment, unescape_name_segment,
+};
 pub use locator::{HashHex, HashHexError, Locator, LocatorError};
 pub use never_ingested::{ENV_TEMPLATE_NAME, NEVER_INGESTED_NAME, is_never_ingested};
 pub use node::{
@@ -154,6 +156,14 @@ pub enum ModelError {
     /// they must be rejected by an explicit sign guard.
     #[error("snapshot band {band} must not be negative")]
     SnapshotBandNegative { band: i64 },
+
+    /// A snapshot equal to [`axes::OPEN`], the value that marks a window's
+    /// open end. No real snapshot takes it, so a stored end can always tell
+    /// "open" from "closed at a snapshot". Refused by
+    /// [`snapshot::Snapshot::working`] and by
+    /// [`snapshot::SnapshotWindow::validate`], the write-path gate.
+    #[error("snapshot {value} is reserved for the open end of a window")]
+    SnapshotReservedForOpen { value: i64 },
 
     /// [`snapshot::Snapshot::promote`] was called on an already-committed
     /// snapshot (nothing to collapse). A double-commit is a caller bug, not a

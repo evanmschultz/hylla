@@ -20,6 +20,7 @@ use crate::board_embed_state::{
     BoardEmbedClock, BoardEmbedFence, BoardEmbedPhase, BoardEmbedRefused, BoardEmbedResult,
     ScopeKey,
 };
+use crate::window::window_open;
 use crate::{SqliteError, SqliteStorage};
 
 /// One failed try of a piece, as the worker saw it.
@@ -117,6 +118,15 @@ fn wait_until(
     Ok(changed)
 }
 
+/// The open row of one node: its start, locator, kind, name and content.
+const OPEN_NODE_SQL: &str = concat!(
+    "SELECT snapshot_start, locator_json, CAST(kind AS BLOB), CAST(name AS BLOB), CAST(content AS BLOB)
+         FROM nodes
+         WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+           AND ",
+    window_open!()
+);
+
 /// Whether the open row of `node` is still at `version` with text of
 /// `fingerprint`, read and compared exactly as the vector write compares it.
 fn still_current(
@@ -126,12 +136,7 @@ fn still_current(
     version: Snapshot,
     fingerprint: &HashHex,
 ) -> Result<Current, SqliteError> {
-    let mut stmt = tx.prepare_cached(
-        "SELECT snapshot_start, locator_json, CAST(kind AS BLOB), CAST(name AS BLOB), CAST(content AS BLOB)
-         FROM nodes
-         WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-           AND snapshot_end IS NULL",
-    )?;
+    let mut stmt = tx.prepare_cached(OPEN_NODE_SQL)?;
     let mut rows = stmt.query((key.kind, &key.artifact, &key.branch, node.as_str()))?;
     let Some(row) = rows.next()? else {
         return Ok(Current::Moved);
@@ -541,6 +546,19 @@ impl SqliteStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The open-row read takes its open test from the window home and keeps
+    /// the text it had, so the statement cache sees the same text.
+    #[test]
+    fn the_open_node_read_keeps_its_text() {
+        assert_eq!(
+            OPEN_NODE_SQL,
+            "SELECT snapshot_start, locator_json, CAST(kind AS BLOB), CAST(name AS BLOB), CAST(content AS BLOB)
+         FROM nodes
+         WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+           AND snapshot_end IS NULL"
+        );
+    }
 
     fn plan(sql: &str) -> Vec<String> {
         let mut conn = Connection::open_in_memory().expect("open");

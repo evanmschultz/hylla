@@ -91,10 +91,17 @@ impl Snapshot {
     /// debug — e.g. `working(i64::MAX/SCALE, 775_808)` is a typed overflow, not
     /// a wrap).
     ///
+    /// The one value [`crate::axes::OPEN`] marks a window's open end, so the
+    /// top band's last working slot is `775_806`: `working(i64::MAX/SCALE,
+    /// 775_807)` would land on it and is refused. [`Snapshot::committed`] never
+    /// lands there, as `OPEN` is no multiple of `SCALE`.
+    ///
     /// # Errors
     /// [`ModelError::WorkingSeqOutOfRange`] if `seq < 1 || seq >= SCALE`;
     /// [`ModelError::SnapshotBandNegative`] if `base < 0`;
-    /// [`ModelError::SnapshotBandOverflow`] if `base * SCALE + seq` overflows.
+    /// [`ModelError::SnapshotBandOverflow`] if `base * SCALE + seq` overflows;
+    /// [`ModelError::SnapshotReservedForOpen`] if it equals
+    /// [`crate::axes::OPEN`].
     pub fn working(base: i64, seq: i64) -> Result<Self, ModelError> {
         if !(1..Self::SCALE).contains(&seq) {
             return Err(ModelError::WorkingSeqOutOfRange { seq });
@@ -106,6 +113,9 @@ impl Snapshot {
             .checked_mul(Self::SCALE)
             .and_then(|scaled| scaled.checked_add(seq))
             .ok_or(ModelError::SnapshotBandOverflow { band: base })?;
+        if value == crate::axes::OPEN {
+            return Err(ModelError::SnapshotReservedForOpen { value });
+        }
         Ok(Self(value))
     }
 
@@ -260,8 +270,9 @@ impl SnapshotWindow {
     }
 
     /// Validates a window at the WRITE boundary: `snapshot_start` must be
-    /// non-negative, and a closed window's `snapshot_end` must be strictly
-    /// forward of its start. The pub-field/struct-literal/serde-deserialize
+    /// non-negative, a closed window's `snapshot_end` must be strictly
+    /// forward of its start, and neither bound may be [`crate::axes::OPEN`],
+    /// the value that marks an open end. The pub-field/struct-literal/serde-deserialize
     /// construction paths bypass [`SnapshotWindow::open`]/[`SnapshotWindow::close`]
     /// entirely — this is the single check that rides [`crate::ChangeSet::validate`]
     /// (via [`crate::Node`]/[`crate::Edge`] `Validate`) into the storage
@@ -279,13 +290,21 @@ impl SnapshotWindow {
     ///
     /// # Errors
     /// [`ModelError::NegativeSnapshot`] if `snapshot_start < 0` (covers
-    /// `i64::MIN`); [`ModelError::NonForwardVersion`] if `snapshot_end` is
-    /// `Some` and not strictly forward of `snapshot_start`.
+    /// `i64::MIN`); [`ModelError::SnapshotReservedForOpen`] if either bound
+    /// is [`crate::axes::OPEN`]; [`ModelError::NonForwardVersion`] if
+    /// `snapshot_end` is `Some` and not strictly forward of `snapshot_start`.
     pub fn validate(&self) -> Result<(), ModelError> {
         if self.snapshot_start.value() < 0 {
             return Err(ModelError::NegativeSnapshot {
                 value: self.snapshot_start.value(),
             });
+        }
+        for bound in std::iter::once(self.snapshot_start).chain(self.snapshot_end) {
+            if bound.value() == crate::axes::OPEN {
+                return Err(ModelError::SnapshotReservedForOpen {
+                    value: bound.value(),
+                });
+            }
         }
         if let Some(end) = self.snapshot_end
             && !end.is_forward_from(self.snapshot_start)
@@ -649,17 +668,58 @@ mod tests {
     }
 
     #[test]
-    fn working_top_band_seq_overflow_boundary_is_checked() {
-        // Falsification F2: at base = i64::MAX/SCALE, base*SCALE = i64::MAX -
-        // 775_807, so seq 775_807 lands EXACTLY on i64::MAX (Ok) and 775_808
-        // overflows the checked_add (typed error, never a debug panic / release
-        // wrap). Both seqs are < SCALE so pass the seq-range guard.
+    fn working_top_band_stops_below_the_open_end() {
+        // At base = i64::MAX/SCALE, base*SCALE = i64::MAX - 775_807. Seq 775_806
+        // is the last real snapshot; 775_807 lands on the open-end marker and is
+        // refused; 775_808 overflows the checked_add (a typed error, never a
+        // debug panic or release wrap). Each seq is < SCALE, so each passes the
+        // seq-range guard.
         let top = i64::MAX / Snapshot::SCALE;
-        let exact = Snapshot::working(top, 775_807).expect("seq lands on i64::MAX");
-        assert_eq!(exact.value(), i64::MAX);
+        let last = Snapshot::working(top, 775_806).expect("the last working slot");
+        assert_eq!(last.value(), crate::axes::OPEN - 1);
+        assert_eq!(
+            Snapshot::working(top, 775_807).unwrap_err(),
+            ModelError::SnapshotReservedForOpen {
+                value: crate::axes::OPEN
+            }
+        );
         assert_eq!(
             Snapshot::working(top, 775_808).unwrap_err(),
             ModelError::SnapshotBandOverflow { band: top }
+        );
+    }
+
+    #[test]
+    fn committed_never_lands_on_the_open_end() {
+        assert_ne!(crate::axes::OPEN % Snapshot::SCALE, 0);
+        let top = Snapshot::committed(i64::MAX / Snapshot::SCALE).expect("top band");
+        assert!(top.value() < crate::axes::OPEN);
+    }
+
+    #[test]
+    fn window_validate_refuses_the_open_end_as_a_bound() {
+        let open = Snapshot::new(crate::axes::OPEN);
+        let cases = [
+            (
+                "closed at the open end",
+                raw_window(5, Some(crate::axes::OPEN)),
+            ),
+            ("open from the open end", SnapshotWindow::open(open)),
+        ];
+        for (name, window) in cases {
+            assert_eq!(
+                window.validate().unwrap_err(),
+                ModelError::SnapshotReservedForOpen {
+                    value: crate::axes::OPEN
+                },
+                "{name}"
+            );
+        }
+        assert!(
+            raw_window(5, Some(crate::axes::OPEN - 1))
+                .validate()
+                .is_ok(),
+            "one below the open end is a real close"
         );
     }
 
