@@ -321,7 +321,7 @@ describe("CodeFlowPane", () => {
     expect(boxNames()).toEqual(["fn_d", "fn_f", "fn_u"]);
   });
 
-  it("moves, reads and lays out nothing on hover", async () => {
+  it("moves, reads and lays out nothing on hover, and shows the hover box after the rest", async () => {
     const { asked } = await drawnAroundF();
     fireEvent.click(box("u"), { detail: 1 });
     const places = () =>
@@ -329,15 +329,24 @@ describe("CodeFlowPane", () => {
         (el) => el.getAttribute("style"),
       );
     const before = { places: places(), laid: laidOut.length };
+    const tip = () => document.querySelector('[role="tooltip"]');
     vi.useFakeTimers();
     try {
       for (const id of ["d", "f"]) {
-        fireEvent.pointerOver(box(id));
-        fireEvent.pointerEnter(box(id));
+        fireEvent.pointerOver(box(id), { pointerType: "mouse" });
+        fireEvent.pointerEnter(box(id), { pointerType: "mouse" });
         fireEvent.mouseOver(box(id));
         fireEvent.mouseEnter(box(id));
         act(() => vi.advanceTimersByTime(150));
       }
+      // The rest shows the hover box of the box under the pointer.
+      expect(tip()?.querySelector(".flow-hover-title")?.textContent).toBe(
+        "fn_f",
+      );
+      fireEvent.pointerLeave(
+        document.querySelector(".flow-surface") as HTMLElement,
+      );
+      expect(tip()).toBeNull();
     } finally {
       vi.useRealTimers();
     }
