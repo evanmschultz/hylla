@@ -168,6 +168,23 @@ export function oneEdgeAway(
   return [...found].map(([other, families]) => ({ id: other, families }));
 }
 
+/**
+ * When a drawn map builds its chain index: `"idle"` in an idle callback,
+ * `"now"` in a task of its own, `"after-settle"` once the layout settles.
+ * Without `requestIdleCallback` (Safari's engine, so the Mac app) a task of
+ * its own would land on the layout's first frames, so the build waits for the
+ * layout to rest unless it already does.
+ */
+export type ChainBuildTime = "idle" | "now" | "after-settle";
+
+export function chainBuildTime(
+  idleCallback: boolean,
+  settled: boolean,
+): ChainBuildTime {
+  if (idleCallback) return "idle";
+  return settled ? "now" : "after-settle";
+}
+
 /** A lit chain: 1 marks a node reached going up, or going down. */
 export interface Chain {
   readonly focus: number;
@@ -177,17 +194,18 @@ export interface Chain {
 
 /**
  * Marks in `seen` each node reachable from `focus` over `start`/`to`. `seen`
- * and `queue` hold one slot per node; `seen` is cleared first, so a caller may
- * hand the same arrays to every walk.
+ * and `queue` hold one slot per node. A `seen` handed in is cleared first, so
+ * a caller may hand the same arrays to every walk; a fresh one starts at zero.
  */
 function walk(
   focus: number,
   start: Int32Array,
   to: Int32Array,
-  seen: Uint8Array = new Uint8Array(start.length - 1),
+  reused?: Uint8Array,
   queue: Int32Array = new Int32Array(start.length - 1),
 ): Uint8Array {
-  seen.fill(0);
+  const seen =
+    reused === undefined ? new Uint8Array(start.length - 1) : reused.fill(0);
   let head = 0;
   let tail = 0;
   queue[tail++] = focus;

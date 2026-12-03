@@ -24,6 +24,7 @@ import {
 } from "react";
 import { ConceptPane } from "./ConceptPane";
 import {
+  chainBuildTime,
   chainIndexOf,
   dependencyLevels,
   drawnChainMembers,
@@ -966,6 +967,8 @@ export function GraphCanvas({
    * Points MOVE until then, so a pick taken earlier lands on whatever drifted
    * under the cursor — which is exactly what a user experiences too. */
   const settledRef = useRef(false);
+  // Run by the next settle: the chain index build that waits for the layout.
+  const afterSettleRef = useRef<(() => void) | null>(null);
   const pendingReadyRef = useRef<(() => void) | null>(null);
   // The renderer effect must not re-run when these identities change, so it
   // reaches them through refs rather than through its dependency array.
@@ -1207,6 +1210,9 @@ export function GraphCanvas({
       // Announced here, not at first paint: a consumer told "ready" over a
       // still-moving graph asks the user to click a target that is moving.
       settledRef.current = true;
+      const afterSettle = afterSettleRef.current;
+      afterSettleRef.current = null;
+      afterSettle?.();
       paintLabelsRef.current();
       const announce = pendingReadyRef.current;
       pendingReadyRef.current = null;
@@ -1613,19 +1619,35 @@ export function GraphCanvas({
   }, [hoverId]);
 
   // The chain index is built once per graph and a hover or a click reads it.
-  // Built once the map is drawn and the browser is idle, so neither the first
-  // paint nor the first hover waits on it; one that comes sooner builds it.
+  // Built after the map is drawn, off the first paint and the first hover; a
+  // hover that comes sooner builds it itself. The idle callback's timeout runs
+  // the build within a second even on a page that is never idle, which is
+  // still after the first frames. Without idle callbacks (the Mac app) the
+  // build waits for the layout to settle, so its one long task lands on a map
+  // at rest, not on the layout's first frames.
   useEffect(() => {
     if (readyGeneration === 0) return;
     const build = (): void => {
       chainIndexOf(graph);
     };
-    if (typeof window.requestIdleCallback === "function") {
-      const idle = window.requestIdleCallback(build);
+    const when = chainBuildTime(
+      typeof window.requestIdleCallback === "function",
+      settledRef.current,
+    );
+    if (when === "idle") {
+      const idle = window.requestIdleCallback(build, { timeout: 1000 });
       return () => window.cancelIdleCallback(idle);
     }
-    const timer = window.setTimeout(build, 0);
-    return () => window.clearTimeout(timer);
+    let timer: number | null = null;
+    const start = (): void => {
+      timer = window.setTimeout(build, 0);
+    };
+    if (when === "now") start();
+    else afterSettleRef.current = start;
+    return () => {
+      if (afterSettleRef.current === start) afterSettleRef.current = null;
+      if (timer !== null) window.clearTimeout(timer);
+    };
   }, [graph, readyGeneration]);
 
   // Esc ends the hover box while the keys are on the canvas or on nothing,

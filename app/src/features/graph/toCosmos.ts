@@ -753,9 +753,10 @@ interface HoverOutput {
 
 /**
  * Per input, two sets of hover outputs used in turn, and which one the next
- * hover writes. Cosmos keeps the arrays it is handed until the next
- * `setLinkColors`/`setLinkWidths` and `render`, and then holds the new ones
- * only, so the set handed one hover before is free to write again.
+ * hover writes. This rests on what `@cosmos.gl/graph` 3.3.0 does: it keeps
+ * only the newest arrays handed to `setLinkColors`/`setLinkWidths`, and on
+ * `render` copies them into its own buffers, so the set handed one hover
+ * before is free to write again. An upgrade of cosmos must check this again.
  */
 const hoverOutputs = new WeakMap<
   CosmosInput,
@@ -788,7 +789,9 @@ function nextHoverOutput(input: CosmosInput, count: number): HoverOutput {
  * The arrays are written again by the second hover after this one over the
  * same input: hand them to cosmos and render before then, or copy them. A
  * hover on every pointer rest would otherwise make new arrays the length of
- * every link, and their collection pauses the map.
+ * every link, and their collection pauses the map. This code then allocates
+ * under 1 KB per hover; cosmos itself still copies both arrays on each
+ * render, about 2.6 MB at 130,000 links.
  */
 export function hoverLinks(
   graph: HyllaGraph,
