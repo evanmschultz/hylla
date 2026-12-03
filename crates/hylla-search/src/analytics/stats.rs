@@ -42,8 +42,8 @@ pub struct GraphStats {
 /// `at` bounds BOTH aggregations to ONE snapshot (temporal correctness,
 /// RISKY): counts are AS OF the resolved pin, so a later-band row is excluded
 /// at an earlier pin and a GDD working-band row is never double-counted on top
-/// of the committed row it supersedes. `At(i64::MAX)` gives the
-/// HEAD/all-open-rows aggregate for an unbounded whole-store dashboard.
+/// of the committed row it supersedes. [`graph_stats_at_head`] counts the
+/// open rows instead.
 ///
 /// # Errors
 /// Either count's own [`StorageError`], unwrapped: the counts are the only
@@ -54,12 +54,37 @@ pub async fn graph_stats(
     scope: Option<Scope>,
     at: SnapshotPredicate,
 ) -> Result<GraphStats, StorageError> {
+    counts(storage, scope, Some(at)).await
+}
+
+/// [`GraphStats`] at HEAD: the open rows of `scope` (or of the whole store
+/// when `scope` is `None`), any open working-band row included.
+///
+/// It reads with no snapshot predicate, as every HEAD read does, so it never
+/// depends on how an open window's end is stored.
+///
+/// # Errors
+/// As [`graph_stats`].
+pub async fn graph_stats_at_head(
+    storage: &dyn Storage,
+    scope: Option<Scope>,
+) -> Result<GraphStats, StorageError> {
+    counts(storage, scope, None).await
+}
+
+/// The node and edge counts behind [`graph_stats`] and
+/// [`graph_stats_at_head`]; `snapshot` `None` reads HEAD.
+async fn counts(
+    storage: &dyn Storage,
+    scope: Option<Scope>,
+    snapshot: Option<SnapshotPredicate>,
+) -> Result<GraphStats, StorageError> {
     let mut stats = GraphStats::default();
 
     let node_counts = storage
         .node_counts(NodeQuery {
             scope: scope.clone(),
-            snapshot: Some(at),
+            snapshot,
             ..Default::default()
         })
         .await?;
@@ -71,7 +96,7 @@ pub async fn graph_stats(
     let edge_counts = storage
         .edge_counts(EdgeQuery {
             scope,
-            snapshot: Some(at),
+            snapshot,
             ..Default::default()
         })
         .await?;
@@ -310,14 +335,14 @@ mod tests {
     async fn drained_stats(
         storage: &dyn Storage,
         scope: Option<Scope>,
-        at: SnapshotPredicate,
+        at: Option<SnapshotPredicate>,
     ) -> GraphStats {
         use futures::TryStreamExt;
         let mut stats = GraphStats::default();
         let nodes: Vec<Node> = storage
             .nodes(NodeQuery {
                 scope: scope.clone(),
-                snapshot: Some(at),
+                snapshot: at,
                 ..Default::default()
             })
             .try_collect()
@@ -333,7 +358,7 @@ mod tests {
         let edges: Vec<Edge> = storage
             .edges(EdgeQuery {
                 scope,
-                snapshot: Some(at),
+                snapshot: at,
                 ..Default::default()
             })
             .try_collect()
@@ -519,23 +544,53 @@ mod tests {
         );
         assert_eq!(band2.edges_by_kind.get("contains").copied(), Some(1));
 
-        let head = SnapshotPredicate::At(Snapshot::new(i64::MAX));
         for scope in [
             Some(scope_a.clone()),
             Some(scope_dev.clone()),
             Some(scope_b.clone()),
             None,
         ] {
-            for at in [at_band(1), at_band(2), head] {
+            for at in [at_band(1), at_band(2)] {
                 assert_eq!(
                     graph_stats(&storage, scope.clone(), at)
                         .await
                         .expect("stats"),
-                    drained_stats(&storage, scope.clone(), at).await,
+                    drained_stats(&storage, scope.clone(), Some(at)).await,
                     "graph_stats at {at:?} over {scope:?}"
                 );
             }
+            assert_eq!(
+                graph_stats_at_head(&storage, scope.clone())
+                    .await
+                    .expect("stats at HEAD"),
+                drained_stats(&storage, scope.clone(), None).await,
+                "graph_stats_at_head over {scope:?}"
+            );
         }
+
+        // HEAD counts the open rows only: f1 and `calls` count once, as their
+        // band-2 rows, beside the band-2 type node.
+        let head = graph_stats_at_head(&storage, Some(scope_a.clone()))
+            .await
+            .expect("stats at HEAD");
+        assert_eq!(head.node_count, 4);
+        assert_eq!(head.edge_count, 3);
+        assert_eq!(
+            head.edges_by_confidence_tier.get("EXTRACTED").copied(),
+            Some(1)
+        );
+        assert_eq!(
+            head.edges_by_confidence_tier.get("INFERRED").copied(),
+            Some(1)
+        );
+        assert_eq!(
+            head.edges_by_confidence_tier.get("AMBIGUOUS").copied(),
+            Some(1)
+        );
+        let whole = graph_stats_at_head(&storage, None)
+            .await
+            .expect("stats at HEAD");
+        assert_eq!((whole.node_count, whole.edge_count), (8, 5));
         for scope in [scope_a, scope_dev, scope_b] {
             assert_eq!(
                 enrichment_coverage(&storage, scope.clone())

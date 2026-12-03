@@ -25,6 +25,7 @@ use hylla_model::{Scope, SnapshotPredicate};
 use rusqlite::{Connection, TransactionBehavior};
 
 use crate::conn::ReadSteps;
+use crate::window::window_closed;
 use crate::{SqliteError, scope_columns};
 
 /// The index's name. It does not begin `nodes_fts`, the Legacy index's
@@ -208,7 +209,14 @@ pub(crate) fn ensure_board_text(conn: &mut Connection) -> Result<(), SqliteError
 /// Whether a qualifying row of the scope closed after the pin: such a row was
 /// open at the pin and has left the index. Seeks `idx_nodes_closed` from the
 /// pin on, so it reads only what closed since.
-const OUTRUN_SQL: &str = "SELECT EXISTS(SELECT 1 FROM nodes WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND snapshot_end > ?4 AND kind IN ('work.card','work.comment','work.question','work.answer','work.outcome','work.attachment'))";
+///
+/// Only a closed row can have closed after the pin, so the check names the
+/// closed test itself rather than leaning on how the open end is stored.
+const OUTRUN_SQL: &str = concat!(
+    "SELECT EXISTS(SELECT 1 FROM nodes WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND ",
+    window_closed!(),
+    " AND snapshot_end > ?4 AND kind IN ('work.card','work.comment','work.question','work.answer','work.outcome','work.attachment'))"
+);
 
 /// What a pinned read of the Compact index must prove before it answers.
 #[derive(Debug, Clone)]
@@ -275,6 +283,65 @@ mod tests {
     #[test]
     fn the_outrun_check_names_every_kind_the_index_holds() {
         assert!(OUTRUN_SQL.contains(&format!("kind IN ({})", kind_list())));
+    }
+
+    /// An open card never counts as closed after a pin, whatever value its
+    /// open end is stored as, and the check seeks the closed rows' index.
+    #[tokio::test]
+    async fn an_open_board_row_is_never_outrun_and_the_check_seeks_the_closed_index() {
+        use hylla_model::{ArtifactRef, Snapshot};
+        use hylla_storage::Storage;
+        use hylla_test_support::fixtures::{make_changeset, make_node};
+
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("work.db");
+        hylla_test_support::board_format::create_compact_at(&path).expect("compact file");
+        let store = crate::SqliteStorage::open_local_as(&path, crate::StoreRole::Work)
+            .await
+            .expect("open store");
+        Storage::ensure_schema(&store).await.expect("schema");
+        let artifact = ArtifactRef::new("hylla.work", "main").expect("artifact");
+        let mut card = make_node(&artifact, "open-card", Snapshot::SCALE);
+        card.core.kind = "work.card".into();
+        card.core.content = Some(
+            serde_json::json!({
+                "uuid": "00000000-0000-4000-8000-000000000000",
+                "author": "writer",
+                "title": "a heading",
+                "body": "an open card",
+                "column": "todo",
+            })
+            .to_string(),
+        );
+        store
+            .apply(make_changeset(Scope::Artifact(artifact), vec![card]))
+            .await
+            .expect("apply");
+
+        let (outrun, plan) = store
+            .conn
+            .with_read(|conn| {
+                let mut outrun = Vec::new();
+                for pin in [0, Snapshot::SCALE, 2 * Snapshot::SCALE] {
+                    let params = rusqlite::params!["artifact", "hylla.work", "main", pin];
+                    outrun.push(conn.query_row(OUTRUN_SQL, params, |row| row.get::<_, bool>(0))?);
+                }
+                let plan = conn
+                    .prepare(&format!("EXPLAIN QUERY PLAN {OUTRUN_SQL}"))?
+                    .query_map(
+                        rusqlite::params!["artifact", "hylla.work", "main", 0],
+                        |row| row.get::<_, String>(3),
+                    )?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((outrun, plan))
+            })
+            .await
+            .expect("read");
+        assert_eq!(outrun, vec![false; 3], "an open row closed after no pin");
+        assert!(
+            plan.iter().any(|line| line.contains("idx_nodes_closed")),
+            "{plan:?}"
+        );
     }
 
     #[test]
