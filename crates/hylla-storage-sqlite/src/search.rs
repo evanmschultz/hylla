@@ -1425,7 +1425,7 @@ mod tests {
         assert_eq!(
             names(None).await,
             vec!["snaptok charliethree", "snaptok gammawip"],
-            "HEAD sees the latest committed window AND the live working overlay (DL-69 r3)"
+            "HEAD sees the latest committed window AND the live working overlay"
         );
         assert_eq!(
             names(Some(SnapshotPredicate::At(c3))).await,

@@ -1,5 +1,5 @@
-//! The board channel: whether `hylla serve` pushes board answers into the
-//! Claude Code session that asked, and how often it looks for them.
+//! The board channel: whether `hylla serve` pushes the board items addressed to
+//! a session into that Claude Code session, and how often it looks for them.
 //!
 //! Whether it runs, and for whom, is the serve's `--board-channel <author>`
 //! flag, never a stored row: `settings.db` is shared by every serve on a data

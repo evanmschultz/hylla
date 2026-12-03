@@ -243,6 +243,52 @@ async fn an_old_fence_cannot_release_or_publish_after_a_release_and_a_new_claim(
     }
 }
 
+#[tokio::test]
+async fn a_retained_writer_cannot_release_a_matching_lease_after_a_newer_stamp() {
+    use hylla_storage::WORK_FORMAT_COMPACT;
+
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let (store, path) = board(&dir, format).await;
+        let control = claim(&store, "owner", NOW).await;
+        assert!(
+            store
+                .board_embed_release(&scope(), &control)
+                .await
+                .expect("release on supported format")
+        );
+        let fence = claim(&store, "owner", NOW).await;
+        let conn = raw(&path);
+        let original: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("original stamp");
+        let newer = WORK_FORMAT_COMPACT + 1;
+        conn.pragma_update(None, "user_version", newer)
+            .expect("set newer stamp");
+        let release = store.board_embed_release(&scope(), &fence).await;
+        assert!(
+            matches!(release, Err(SqliteError::SchemaTooNew { found, supported })
+                if found == newer && supported == WORK_FORMAT_COMPACT),
+            "{format:?}: {release:?}"
+        );
+
+        // Restore only the stamp so public reads can inspect the lease.
+        conn.pragma_update(None, "user_version", original)
+            .expect("restore supported stamp");
+        for (now, live) in [
+            (fence.lease_until_ms - 1, true),
+            (fence.lease_until_ms, false),
+        ] {
+            let state = store.board_embed_state(&scope(), now).await.expect("state");
+            assert_eq!(
+                (state.owner.as_deref(), state.epoch, state.lease_live),
+                (Some("owner"), fence.epoch, live),
+                "{format:?}: lease at {now}"
+            );
+        }
+    }
+}
+
 /// The stored epoch is a non-negative integer that never wraps: a claim past
 /// its range, a fence past it, and a negative stored value are storage
 /// errors that write nothing.

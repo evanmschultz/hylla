@@ -18,7 +18,6 @@ use std::collections::HashMap;
 
 use hylla_model::{NodeId, Snapshot};
 use hylla_storage::Activation;
-use rusqlite::TransactionBehavior;
 use rusqlite::types::Value;
 
 use crate::search::parse_node_id;
@@ -47,6 +46,8 @@ impl SqliteStorage {
     /// # Errors
     /// [`SqliteError::Backend`] on a SQLite driver/transaction failure — the
     /// whole batch rolls back.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn record_activation(
         &self,
         ids: &[NodeId],
@@ -56,9 +57,10 @@ impl SqliteStorage {
             return Ok(());
         }
         let ids = ids.to_vec();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 for id in &ids {
                     tx.execute(
                         "INSERT INTO activation (node_id, usage_count, last_used_snapshot)

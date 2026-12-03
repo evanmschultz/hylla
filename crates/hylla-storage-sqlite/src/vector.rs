@@ -2070,6 +2070,7 @@ impl SqliteStorage {
 
         let this = self.clone();
         let scope = scope.clone();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
                 // Validation reads the schema, so it runs in the same operation.
@@ -2077,7 +2078,7 @@ impl SqliteStorage {
                 if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
                     return Ok(None);
                 }
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 // BEGIN IMMEDIATE may wait on another connection. Only the
                 // actual write-lock holder can admit publication safely.
                 if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
@@ -2580,6 +2581,7 @@ impl SqliteStorage {
 
         let this = self.clone();
         let (scope, node_id, embedding) = (scope.clone(), node_id.clone(), embedding.to_vec());
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
                 let (scope, node_id) = (&scope, &node_id);
@@ -2594,7 +2596,7 @@ impl SqliteStorage {
                 let (scope_kind, artifact_id, branch) = scope_columns(scope);
                 let stored = embedding_bytes(&embedding);
 
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 let artifact = match scope {
                     Scope::Artifact(artifact) => Some(artifact),
                     Scope::Corpus => None,

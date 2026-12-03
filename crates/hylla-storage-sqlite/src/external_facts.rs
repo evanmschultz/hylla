@@ -24,7 +24,6 @@
 //! job, Wt2c1/Wt2c2), never interpreted here.
 
 use hylla_storage::{DoiBinding, ExternalFact};
-use rusqlite::TransactionBehavior;
 
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
@@ -43,6 +42,8 @@ impl SqliteStorage {
     /// [`SqliteError::Time`] for a `retrieved_at` outside the years 0000 to
     /// 9999, with nothing written; [`SqliteError::Backend`] on a SQLite
     /// driver/transaction failure — the whole batch rolls back.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn record_external_facts(&self, facts: &[ExternalFact]) -> Result<(), SqliteError> {
         if facts.is_empty() {
             return Ok(());
@@ -58,9 +59,10 @@ impl SqliteStorage {
                 ))
             })
             .collect::<Result<Vec<_>, SqliteError>>()?;
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 for (fact, retrieved_at) in &facts {
                     tx.execute(
                         "INSERT INTO external_facts
@@ -120,6 +122,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// [`SqliteError::Backend`] on a SQLite driver failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn record_doi_binding(
         &self,
         doi: &str,
@@ -127,10 +131,12 @@ impl SqliteStorage {
         node_id: &hylla_model::NodeId,
     ) -> Result<(), SqliteError> {
         let (doi, scope, node_id) = (doi.to_owned(), scope.clone(), node_id.clone());
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
-                conn.execute(
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
+                tx.execute(
                     "INSERT INTO doi_nodes (doi, scope_kind, artifact_id, branch, node_id)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(doi, scope_kind, artifact_id, branch, node_id) DO NOTHING",
@@ -142,6 +148,7 @@ impl SqliteStorage {
                         node_id.as_str(),
                     ),
                 )?;
+                tx.commit()?;
                 Ok(())
             })
             .await

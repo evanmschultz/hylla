@@ -196,6 +196,11 @@ pub struct BoardEmbeddingPublication {
 
 impl BoardEmbeddingPublication {
     /// Settings exclusion, authoritative resolution and work commit share one blocking turn.
+    ///
+    /// # Errors
+    /// [`BoardEmbeddingPublicationError::Storage`](crate::BoardEmbeddingPublicationError::Storage)
+    /// holding [`SqliteError::SchemaTooNew`] for a work file stamp this build does
+    /// not know, read again under the write lock; nothing is written.
     pub async fn publish(
         self,
         participant: crate::BoardEmbeddingSettings,
@@ -217,7 +222,9 @@ impl BoardEmbeddingPublication {
                 if captured.declaration_digest() != self.declaration.as_str() {
                     return Err(Error::UnrelatedDeclaration);
                 }
-                self.storage.conn.begin_publication(work)?;
+                self.storage
+                    .conn
+                    .begin_publication(work, self.storage.role)?;
                 let value = self.storage.publish_accepted_body(
                     work,
                     &self.fence,
@@ -246,6 +253,10 @@ impl BoardEmbeddingPublication {
 impl SqliteStorage {
     /// Publishes only the durable attempt under its current lease and captured admission.
     /// This does not establish freshness against a separate settings database.
+    ///
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn publish_work_embedding_accepted_attempt(
         &self,
         fence: &WorkEmbeddingJobFence,
@@ -284,7 +295,7 @@ impl SqliteStorage {
         declaration: &WorkEmbeddingDeclarationId,
         now_ms: i64,
     ) -> Result<hylla_storage::WorkEmbeddingJobResult, SqliteError> {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (tx, _) = crate::schema::begin_checked_write(conn, self.role)?;
         let result =
             self.publish_accepted_body(&tx, fence, attempt_uuid, scope, declaration, now_ms)?;
         tx.commit()?;
@@ -411,6 +422,9 @@ impl SqliteStorage {
         })
     }
 
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn checkpoint_work_embedding_result(
         &self,
         fence: &WorkEmbeddingJobFence,
@@ -427,8 +441,9 @@ impl SqliteStorage {
         }
         let fence = fence.clone();
         let this = self.clone();
+        let role = self.role;
         self.conn.with_conn(move |conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
             check_fence(&tx, &fence, now_ms)?;
             this.prevalidate_embedding_outcomes(&tx, &batch.writes)?;
             if batch.writes.iter().any(|write| {
@@ -460,6 +475,9 @@ impl SqliteStorage {
         }).await
     }
 
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn work_embedding_result(
         &self,
         fence: &WorkEmbeddingJobFence,
@@ -470,9 +488,10 @@ impl SqliteStorage {
         validate_work_embedding_uuid(attempt_uuid)?;
         let fence = fence.clone();
         let attempt_uuid = attempt_uuid.to_owned();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 check_fence(&tx, &fence, now_ms)?;
                 let result = read_result(&tx, &fence.job_uuid, &attempt_uuid)?;
                 tx.commit()?;
@@ -482,6 +501,10 @@ impl SqliteStorage {
     }
 
     /// Drains recoverable attempts without requiring the worker to remember their identities.
+    ///
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn accepted_work_embedding_results(
         &self,
         fence: &WorkEmbeddingJobFence,
@@ -489,9 +512,10 @@ impl SqliteStorage {
     ) -> Result<Vec<hylla_storage::WorkEmbeddingJobResult>, SqliteError> {
         self.require_work_embedding_schema()?;
         let fence = fence.clone();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 check_fence(&tx, &fence, now_ms)?;
                 let attempts = {
                     let mut statement = tx.prepare(
@@ -517,6 +541,10 @@ impl SqliteStorage {
     }
 
     /// A published receipt covers only the admitted declaration and the current node anchor.
+    ///
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn work_embedding_coverage(
         &self,
         fence: &WorkEmbeddingJobFence,
@@ -526,9 +554,10 @@ impl SqliteStorage {
         self.require_work_embedding_schema()?;
         let fence = fence.clone();
         let key = key.clone();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 check_fence(&tx, &fence, now_ms)?;
                 let covered: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM work_embedding_coverage c
@@ -598,6 +627,10 @@ impl SqliteStorage {
     }
 
     /// Relinquishes only this live ownership token without losing recovery data or epoch history.
+    ///
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn release_work_embedding_job(
         &self,
         fence: &WorkEmbeddingJobFence,
@@ -605,9 +638,10 @@ impl SqliteStorage {
     ) -> Result<(), SqliteError> {
         self.require_work_embedding_schema()?;
         let fence = fence.clone();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 check_fence(&tx, &fence, now_ms)?;
                 let changed = tx.execute(
                     "UPDATE work_embedding_jobs SET owner_uuid=NULL,lease_until_ms=NULL
@@ -641,6 +675,9 @@ impl SqliteStorage {
         Ok(())
     }
 
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn claim_work_embedding_job(
         &self,
         job_uuid: &str,
@@ -653,8 +690,9 @@ impl SqliteStorage {
         lease.validate()?;
         let job_uuid = job_uuid.to_owned();
         let owner_uuid = owner_uuid.to_owned();
+        let role = self.role;
         self.conn.with_conn(move |conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
             let current: Option<(i64, Option<i64>)> = tx.query_row(
                 "SELECT fence_epoch,lease_until_ms FROM work_embedding_jobs WHERE uuid=? AND state='pending'",
                 [&job_uuid], |row| Ok((row.get(0)?, row.get(1)?)),
@@ -673,6 +711,9 @@ impl SqliteStorage {
         }).await
     }
 
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn renew_work_embedding_job(
         &self,
         fence: &WorkEmbeddingJobFence,
@@ -681,9 +722,10 @@ impl SqliteStorage {
         self.require_work_embedding_schema()?;
         lease.validate()?;
         let fence = fence.clone();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 check_fence(&tx, &fence, lease.now_ms)?;
                 if lease.lease_until_ms <= fence.lease_until_ms {
                     return Err(WorkEmbeddingJobError::InvalidLease.into());
@@ -706,6 +748,9 @@ impl SqliteStorage {
             .await
     }
 
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn validate_work_embedding_job_fence(
         &self,
         fence: &WorkEmbeddingJobFence,
@@ -713,9 +758,10 @@ impl SqliteStorage {
     ) -> Result<(), SqliteError> {
         self.require_work_embedding_schema()?;
         let fence = fence.clone();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 check_fence(&tx, &fence, now_ms)?;
                 tx.commit()?;
                 Ok(())
@@ -727,6 +773,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Refuses uninitialized Work stores, malformed scopes and database failures.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn admit_work_embedding_job(
         &self,
         scope: &ArtifactRef,
@@ -738,8 +786,9 @@ impl SqliteStorage {
         self.require_work_embedding_schema()?;
         let scope = scope.clone();
         let declaration = declaration.clone();
+        let role = self.role;
         self.conn.with_conn(move |conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
             let key = (scope.artifact_id.as_str(), scope.branch.as_str(), declaration.as_str());
             tx.execute(
                 "INSERT INTO work_embedding_jobs (artifact_id,branch,declaration_id) VALUES (?,?,?)

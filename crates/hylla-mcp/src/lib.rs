@@ -2082,8 +2082,8 @@ const NO_TRANSCRIPT_XXH64: &str = "ef46db3751d8e999";
 /// build unit) that owns process-level signal handling, not this library
 /// function.
 ///
-/// A declared board channel takes its "already seen" snapshot BEFORE the
-/// handshake, so an answer written while the client connects is still pushed.
+/// A declared board channel counts nothing as seen when it starts, so an item
+/// written while the client connects is still pushed.
 ///
 /// However the session ends, a live `audit.db` run it opened is closed with
 /// that ending — never left reading as running.

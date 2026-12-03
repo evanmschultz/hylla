@@ -13,7 +13,7 @@ use hylla_storage::{
     IngestFinalizeOutcome, SnapshotVersion,
 };
 use rusqlite::types::Value;
-use rusqlite::{Connection, Row, TransactionBehavior};
+use rusqlite::{Connection, Row};
 
 use crate::apply::{HeldScopeWrite, prevalidate_apply_batch_at, write_prevalidated_batch};
 use crate::conn::returned_rows;
@@ -115,6 +115,10 @@ impl SqliteStorage {
     /// logical request replays the first winner regardless of a retry's
     /// offered write digest or provider outcomes. A genuinely new request must
     /// pass every ordinary apply/vector validation before the first mutation.
+    ///
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn apply_ingest_candidate(
         &self,
         request: IngestCandidateApply,
@@ -125,13 +129,14 @@ impl SqliteStorage {
             ))
         })?;
         let this = self.clone();
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
                 let structural_validation = prevalidate_candidate_request(&request);
                 let vector_validation =
                     this.prevalidate_embedding_outcomes(conn, &request.embeddings);
 
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
 
                 if let Some(existing) = checkpoint_in_transaction(&tx, &request.artifact)? {
                     require_readable_payload_version(
@@ -254,6 +259,10 @@ impl SqliteStorage {
     /// commit. A failed exact-base predicate rolls back the preceding
     /// checkpoint-finalization update, while a lost commit acknowledgement is
     /// recovered by replaying the matching retained `Finalized` row.
+    ///
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn finalize_ingest_candidate(
         &self,
         request: IngestFinalize,
@@ -284,9 +293,10 @@ impl SqliteStorage {
             ));
         }
 
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 let Some(mut checkpoint) = checkpoint_in_transaction(&tx, &request.artifact)?
                 else {
                     return Err(corrupt(
@@ -523,6 +533,8 @@ impl SqliteStorage {
     ///
     /// Every refusal above precedes the first mutation statement: a refused
     /// abandon writes nothing and does not advance the epoch.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn abandon_ingest_candidate(
         &self,
         artifact: &ArtifactRef,
@@ -537,9 +549,10 @@ impl SqliteStorage {
         })?;
 
         let artifact = artifact.clone();
+        let role = self.role;
         self.conn.with_conn(move |conn| {
         let artifact = &artifact;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
 
         let Some(checkpoint) = checkpoint_in_transaction(&tx, artifact)? else {
             return Err(SqliteError::IngestNothingToAbandon {

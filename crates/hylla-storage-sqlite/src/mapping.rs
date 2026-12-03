@@ -19,7 +19,7 @@ use std::str::FromStr;
 
 use hylla_model::{ArtifactRef, ChangeSetError, NodeError, ReleaseStamp, Snapshot, VersionScheme};
 use hylla_storage::SnapshotVersion;
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::Connection;
 
 use crate::{
     SqliteError, SqliteStorage,
@@ -48,6 +48,8 @@ impl SqliteStorage {
     /// already carries this non-NULL `git_hash` at a DIFFERENT snapshot
     /// (injective hash->ordinal);
     /// [`SqliteError::Backend`] on a SQLite driver failure.
+    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// read again under the write lock; nothing is written.
     pub async fn record_snapshot_version(
         &self,
         r: &ArtifactRef,
@@ -62,9 +64,10 @@ impl SqliteStorage {
             SqliteError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
         })?;
         let (r, mapping) = (r.clone(), mapping.clone());
+        let role = self.role;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
                 reject_applied_checkpoint(&tx, &r, "record_snapshot_version")?;
                 let inserted =
                     record_snapshot_version_in_transaction(&tx, &r, mapping.snapshot, &mapping)?;
