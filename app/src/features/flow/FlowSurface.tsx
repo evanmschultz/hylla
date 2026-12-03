@@ -194,11 +194,17 @@ export interface FlowSurfaceProps {
    * A box to bring into view, by id: centred when any of it is out of view,
    * and given the keys when `focus` is set. Each new `seq` asks again; a
    * box this layout lacks waits for a layout that has it.
+   *
+   * With `edge`, the view is read at that moment and the camera takes the
+   * smallest move that shows the box whole, {@link FIT_PAD} in from the
+   * view's edge, at the same zoom; a box this layout lacks is let go, as the
+   * ask is about the drawing on screen.
    */
   readonly reveal?: {
     readonly id: string;
     readonly seq: number;
     readonly focus: boolean;
+    readonly edge?: boolean;
   } | null;
   /** Told each `reveal` done, by its `seq`, so the caller can let it go:
    * a surface drawn again later asks nothing again. */
@@ -300,6 +306,20 @@ interface ViewState {
   readonly cam: Camera;
   /** The part of the layout rendered now. */
   readonly win: Rect;
+}
+
+/**
+ * The smallest shift that brings the span [a0, a1] inside [pad, room - pad].
+ * A span too long for that margin shares what room is left equally on both
+ * sides; one longer than the room has its start put at pad.
+ */
+function edgeShift(a0: number, a1: number, room: number, pad: number): number {
+  const span = a1 - a0;
+  if (span > room) return pad - a0;
+  const lo = Math.min(pad, (room - span) / 2);
+  if (a0 < lo) return lo - a0;
+  if (a1 > room - lo) return room - lo - a1;
+  return 0;
 }
 
 const area = (r: Rect) => Math.max(0, r.x1 - r.x0) * Math.max(0, r.y1 - r.y0);
@@ -1495,10 +1515,24 @@ export function FlowSurface({
     }
   });
 
-  // Gives a box the keys, unless told not to, and centres it when any of it
-  // is out of view.
-  const goTo = (box: number, focus = true) => {
+  // The view's size as laid out now: a room opened beside the surface in
+  // this commit has not reached the observer yet.
+  const sizeNow = () => {
+    const pane = paneRef.current;
     const s = sizeRef.current;
+    if (pane === null || pane.clientWidth === 0 || pane.clientHeight === 0)
+      return s;
+    const now = { w: pane.clientWidth, h: pane.clientHeight };
+    if (s !== null && s.w === now.w && s.h === now.h) return s;
+    sizeRef.current = now;
+    setSize(now);
+    return now;
+  };
+
+  // Gives a box the keys, unless told not to, and when any of it is out of
+  // view centres it, or by `edge` moves it the least that shows it whole.
+  const goTo = (box: number, focus = true, edge = false) => {
+    const s = edge ? sizeNow() : sizeRef.current;
     const cam = camRef.current ?? viewRef.current?.cam;
     if (s !== null && cam !== undefined) {
       const x0 = layout.x[box] * cam.k + cam.x;
@@ -1506,12 +1540,18 @@ export function FlowSurface({
       const x1 = x0 + boxWidth[box] * cam.k;
       const y1 = y0 + boxHeight[box] * cam.k;
       if (x0 < 0 || y0 < 0 || x1 > s.w || y1 > s.h) {
+        // Only an axis the box leaves moves.
+        const dx = x0 < 0 || x1 > s.w ? edgeShift(x0, x1, s.w, FIT_PAD) : 0;
+        const dy = y0 < 0 || y1 > s.h ? edgeShift(y0, y1, s.h, FIT_PAD) : 0;
         move(
-          (c) => ({
-            ...c,
-            x: s.w / 2 - (layout.x[box] + boxWidth[box] / 2) * c.k,
-            y: s.h / 2 - (layout.y[box] + boxHeight[box] / 2) * c.k,
-          }),
+          (c) =>
+            edge
+              ? { ...c, x: c.x + dx, y: c.y + dy }
+              : {
+                  ...c,
+                  x: s.w / 2 - (layout.x[box] + boxWidth[box] / 2) * c.k,
+                  y: s.h / 2 - (layout.y[box] + boxHeight[box] / 2) * c.k,
+                },
           true,
         );
       }
@@ -1537,11 +1577,11 @@ export function FlowSurface({
   const revealed = useRef<number | null>(null);
   useLayoutEffect(() => {
     if (reveal == null || revealed.current === reveal.seq) return;
+    if ((camRef.current ?? viewRef.current) === null) return;
     const box = nodeIndex.get(reveal.id);
-    if (box === undefined || (camRef.current ?? viewRef.current) === null)
-      return;
+    if (box === undefined && reveal.edge !== true) return;
     revealed.current = reveal.seq;
-    goTo(box, reveal.focus);
+    if (box !== undefined) goTo(box, reveal.focus, reveal.edge === true);
     onRevealed?.(reveal.seq);
   });
 

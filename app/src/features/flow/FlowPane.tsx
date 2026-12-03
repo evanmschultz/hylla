@@ -26,6 +26,12 @@
  * draws the last whole layout again, when it is still current, without a
  * new one; so does a pin back to one of the last few chains.
  *
+ * A caller that opens a room beside the pane names it by `room`. When the
+ * room opens or changes, and the selected box is drawn, the box is brought
+ * whole into view by the smallest camera move, if any of it left the view;
+ * the keys stay where they are. A room that closes, a resize with the room
+ * as it was, or a pin's own box still to come moves nothing.
+ *
  * The header holds the caller's own choices, then the direction choice; a new
  * direction lays the same graph out again and keeps what is picked. A newer graph keeps the last drawing on
  * screen until its own layout is done, and keeps what is picked while the
@@ -44,6 +50,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -95,6 +102,8 @@ interface Reveal {
   readonly id: string;
   readonly seq: number;
   readonly focus: boolean;
+  /** The smallest move that shows it whole, not a centring. */
+  readonly edge: boolean;
 }
 
 /** The input drawn: the whole graph, or the pinned chain cut from it. */
@@ -137,6 +146,7 @@ export function FlowPane({
   onSelect,
   selected,
   choices,
+  room = null,
 }: {
   readonly flow: FlowState;
   readonly words: FlowPaneWords;
@@ -157,6 +167,9 @@ export function FlowPane({
   readonly selected?: string | null;
   /** The caller's own choices, shown in the header before the direction. */
   readonly choices?: ReactNode;
+  /** The room the caller gives a panel beside the pane, by a name of its
+   * own, or null when it has none. */
+  readonly room?: string | null;
 }): ReactElement {
   const [layouter] = useState(() => createLevelLayoutClient());
   useEffect(() => () => layouter.dispose(), [layouter]);
@@ -180,12 +193,14 @@ export function FlowPane({
     focus: boolean;
   } | null>(null);
   const [reveal, setReveal] = useState<Reveal | null>(null);
+  const revealRef = useRef(reveal);
+  revealRef.current = reveal;
   // Counts every reveal asked for, so each has a seq of its own even after
   // the one before was let go.
   const revealSeq = useRef(0);
-  const askReveal = useCallback((id: string, focus: boolean) => {
+  const askReveal = useCallback((id: string, focus: boolean, edge = false) => {
     revealSeq.current += 1;
-    setReveal({ id, focus, seq: revealSeq.current });
+    setReveal({ id, focus, edge, seq: revealSeq.current });
   }, []);
   // The ref is what each event steps from: a double click's two events come
   // before React draws again.
@@ -268,6 +283,8 @@ export function FlowPane({
     return sub;
   }, [input, links, pick.pinned]);
   const shown = shownSub?.input ?? null;
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
   // What is on screen decides, so the whole graph drawn while the chain lays
   // out, or after its layout failed, dims and pins as an unpinned one does.
   const filtered = drawn?.cut === true;
@@ -372,6 +389,26 @@ export function FlowPane({
     // The keys may have gone elsewhere while the drawing was laid out.
     if (id !== undefined) askReveal(id, want.focus && keysHere(true));
   }, [drawn, shown, pick, askReveal, keysHere]);
+
+  // A room opened or changed beside the pane keeps the selected box in view,
+  // before the frame is painted. The caller's selection is read, as the pick
+  // takes it only after this.
+  const roomWas = useRef(room);
+  useLayoutEffect(() => {
+    const was = roomWas.current;
+    roomWas.current = room;
+    if (room === null || room === was) return;
+    const id =
+      selectedRef.current === undefined
+        ? pickRef.current.selected
+        : selectedRef.current;
+    const on = drawnRef.current;
+    if (id === null || on === null || on.input !== shownRef.current) return;
+    if (!on.input.nodes.some((node) => node.id === id)) return;
+    // A pin's or an unpin's own box comes into view on its own.
+    if (revealAfter.current !== null || revealRef.current !== null) return;
+    askReveal(id, false, true);
+  }, [room, askReveal]);
 
   const drawnInput = drawn?.input ?? null;
   const drawnLinks = useMemo(
