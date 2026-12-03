@@ -2,7 +2,7 @@
 
 /**
  * Putting a card under another card and taking it out, from the card's own
- * actions (DL-665 item 3). The card, its menu and Hylla's own client run for
+ * actions. The card, its menu and Hylla's own client run for
  * real; only the desktop answers, through Tauri's own IPC mock.
  */
 
@@ -432,11 +432,18 @@ describe("the card's immediate sub-cards", () => {
       document.querySelector("select"),
     );
     const tree = screen.getByRole("list", { name: "Sub-cards of Card p" });
+    // Every row found in one pass: jsdom compiles each new selector, so a
+    // lookup per card id is slow over 200 rows.
+    const rows = new Map(
+      Array.from(
+        tree.querySelectorAll<HTMLElement>("[data-sub-card-row]"),
+        (row) => [row.dataset.subCardRow, row],
+      ),
+    );
+    expect(rows.size).toBe(kids.length);
     for (const [i, kid] of kids.entries()) {
       const where = `Column ${i % 14}`;
-      const row = tree.querySelector(
-        `[data-sub-card-row="${kid.id}"]`,
-      ) as HTMLElement;
+      const row = rows.get(kid.id) as HTMLElement;
       expect(row.querySelector("[data-card-state]")?.textContent).toBe(where);
       // Read by attribute: a role query per row costs seconds in jsdom. The
       // role queries below and in the tests above cover the same names.
@@ -614,7 +621,7 @@ describe("moving a sub-card from its row", () => {
 });
 
 describe("the opened card's top", () => {
-  // The board's own state chip, inside the card's one bar (DL-607).
+  // The board's own state chip, inside the card's one bar.
   const header = (title: string) =>
     screen
       .getByRole("region", { name: title })
