@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cliEnv, serveFolder, workWrite, workWrites } from "../e2e/work-writes";
-import { WebDriver } from "./webdriver";
+import { sizesLine, WebDriver } from "./webdriver";
 
 /**
  * WHAT THE PERSON WRITES ON THE REAL DESKTOP APP REACHES WHOM THEY PICK,
@@ -454,6 +454,8 @@ describe.skipIf(!declared)(
           ? true
           : null,
       );
+      // Several cases ask for a window size; this says what the screen has.
+      console.log(`real-app sizes at start: ${sizesLine(await wd.sizes())}`);
     }, 120_000);
 
     afterAll(async () => {
@@ -1632,13 +1634,20 @@ describe.skipIf(!declared)(
           );
           expect(retained).toBe(text);
           await shot(`send-long-definite-${width}x${height}`);
-          const reachable = await wd.run<boolean>(`
+          const reach = await wd.run<{ reachable: boolean }>(`
             const button = document.querySelector('[data-testid="kanban-comment-form"] button[type="submit"]');
             button.scrollIntoView({ block: 'center', behavior: 'instant' });
             const r = button.getBoundingClientRect();
-            return r.top >= 0 && r.bottom <= innerHeight && button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return { reachable: r.top >= 0 && r.bottom <= innerHeight && button.contains(hit),
+              send: { top: r.top, bottom: r.bottom, left: r.left, right: r.right },
+              page: { width: innerWidth, height: innerHeight },
+              onTop: hit === null ? null : hit.outerHTML.slice(0, 160) };
           `);
-          expect(reachable).toBe(true);
+          expect(
+            reach.reachable,
+            `Send reachable at ${width}x${height}: ${JSON.stringify(reach)}`,
+          ).toBe(true);
           await settled();
           await shot(`send-long-definite-reachable-${width}x${height}`);
           const targetRoom = await wd.run<{
@@ -2097,11 +2106,10 @@ describe.skipIf(!declared)(
       await shot("send-5a-respond-all-800x600");
       // A window a laptop gives it: the "To" row is held in sight.
       const was = await wd.size();
-      await wd.setSize(1280, 900);
       try {
-        await wd.until("the taller window", async () =>
-          (await wd.run<number>("return innerHeight;")) > 700 ? true : null,
-        );
+        // The case needs a page taller than 700: a screen with less room
+        // fails here, naming what it gave.
+        await wd.sizeTo(1280, 900, { width: 0, height: 701 });
         expect(await chips("kanban-comment-form")).toEqual(
           expect.arrayContaining([ORCH, BUILDER]),
         );
