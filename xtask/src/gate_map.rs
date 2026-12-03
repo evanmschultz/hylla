@@ -1179,10 +1179,46 @@ pub const VITEST_READS: &[(&str, &str)] = &[
     ),
     // The phone bundle the bundle check builds starts at this entry, which the check imports
     // nowhere: its page, `app/mobile.html`, and the Vite config are app files the whole suite
-    // runs for.
+    // runs for. The rows after it are what only the entry imports (`BUILT_FROM` holds them).
     (
         "app/src/mobile/MobileApp.test.tsx",
         "app/src/mobile/main.tsx",
+    ),
+    (
+        "app/src/mobile/MobileApp.test.tsx",
+        "app/src/mobile/MobileShell.tsx",
+    ),
+    (
+        "app/src/mobile/MobileApp.test.tsx",
+        "app/src/mobile/QuestionLinks.tsx",
+    ),
+    (
+        "app/src/mobile/MobileApp.test.tsx",
+        "app/src/mobile/selectionDrag.ts",
+    ),
+    (
+        "app/src/mobile/MobileApp.test.tsx",
+        "app/src/mobile/phoneInputs.css",
+    ),
+    (
+        "app/src/mobile/MobileApp.test.tsx",
+        "app/src/mobile/phoneLayers.css",
+    ),
+    (
+        "app/src/mobile/MobileApp.test.tsx",
+        "app/src/mobile/phoneSelect.css",
+    ),
+    (
+        "app/src/mobile/MobileApp.test.tsx",
+        "app/src/styles/globals.css",
+    ),
+    (
+        "app/src/mobile/MobileApp.test.tsx",
+        "app/src/styles/code-highlight.css",
+    ),
+    (
+        "app/src/mobile/MobileApp.test.tsx",
+        "app/src/styles/shadcn-tailwind.css",
     ),
     (
         "app/src/mobile/phoneInputs.test.ts",
@@ -4146,12 +4182,74 @@ const NOT_APP_READS: &[(&str, &str, &str)] = &[
 ];
 
 /// `(reader, entry, page)`: a build the reader runs starts at the entry, which the page the
-/// reader names by path loads, so no literal names the entry itself.
+/// reader names by path loads, so no literal names the entry itself. Every file the entry's imports
+/// reach and the reader's own imports do not needs a `VITEST_READS` row: `vitest related` follows
+/// only the reader's imports.
 const BUILT_FROM: &[(&str, &str, &str)] = &[(
     "app/src/mobile/MobileApp.test.tsx",
     "app/src/mobile/main.tsx",
     "app/mobile.html",
 )];
+
+/// The tracked app files `file` imports: `from`, `import`, `import(` and a style sheet's
+/// `@import`, each a double-quoted path relative to the file or under `@/` (`app/src/`), with
+/// the extensions Vite tries. A package import names no file of ours.
+fn app_imports(root: &Path, file: &str, tracked: &BTreeSet<String>) -> Vec<String> {
+    let Ok(src) = std::fs::read_to_string(root.join(file)) else {
+        return Vec::new();
+    };
+    let dir = file.rfind('/').map_or("", |i| &file[..=i]);
+    let mut out = Vec::new();
+    for line in src.lines() {
+        // A type-only import is gone before Vite builds or vitest follows a graph.
+        if ["import type ", "export type "]
+            .iter()
+            .any(|w| line.trim_start().starts_with(w))
+        {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('"').collect();
+        for k in (1..parts.len().saturating_sub(1)).step_by(2) {
+            let before = parts[..k].join("\"");
+            let before = before.trim_end();
+            if !["from", "import", "import("]
+                .iter()
+                .any(|w| before.ends_with(w))
+            {
+                continue;
+            }
+            let lit = parts[k];
+            let base = if let Some(rest) = lit.strip_prefix("@/") {
+                format!("app/src/{rest}")
+            } else if lit.starts_with("./") || lit.starts_with("../") {
+                match joined(dir, lit) {
+                    Some(b) => b,
+                    None => continue,
+                }
+            } else {
+                continue;
+            };
+            let found = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"]
+                .iter()
+                .map(|ext| format!("{base}{ext}"))
+                .find(|c| tracked.contains(c));
+            out.extend(found);
+        }
+    }
+    out
+}
+
+/// `start` and every tracked app file its imports reach, through [`app_imports`].
+fn import_closure(root: &Path, start: &str, tracked: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    let mut next = vec![start.to_owned()];
+    while let Some(f) = next.pop() {
+        if seen.insert(f.clone()) {
+            next.extend(app_imports(root, &f, tracked));
+        }
+    }
+    seen
+}
 
 /// What the app tests' folder walks and path reads, as the tree at `root` holds them, no longer
 /// match the map: a walker gone or not run by a file it walks, a test that lists a folder and is
@@ -4315,9 +4413,23 @@ fn app_read_problems(root: &Path, pkgs: &Packages, tracked: &BTreeSet<String>) -
             }
         }
     }
+    let mut built: BTreeSet<(String, String)> = BTreeSet::new();
     for (r, t, page) in BUILT_FROM {
         if !VITEST_READS.contains(&(*r, *t)) {
             out.push(format!("({r}, {t}) is no VITEST_READS row"));
+        }
+        let own = import_closure(root, r, tracked);
+        for f in import_closure(root, t, tracked) {
+            if own.contains(&f) {
+                continue;
+            }
+            if f != *t && !runs_app_test(&plan(pkgs, std::slice::from_ref(&f)), r) {
+                out.push(format!(
+                    "{f}: the build {r} runs from {t} imports it, and a change to it does not \
+                     run {r}: add a VITEST_READS row (xtask/src/gate_map.rs)"
+                ));
+            }
+            built.insert(((*r).to_owned(), f));
         }
         if !seen.contains(&((*r).to_owned(), (*page).to_owned())) {
             out.push(format!("{r} reads no {page}"));
@@ -4330,7 +4442,7 @@ fn app_read_problems(root: &Path, pkgs: &Packages, tracked: &BTreeSet<String>) -
     for (r, t) in VITEST_READS
         .iter()
         .copied()
-        .filter(|(r, t)| !BUILT_FROM.iter().any(|(br, bt, _)| br == r && bt == t))
+        .filter(|(r, t)| !built.contains(&((*r).to_owned(), (*t).to_owned())))
         .chain(NOT_APP_READS.iter().map(|(r, t, _)| (*r, *t)))
     {
         if !seen.contains(&(r.to_owned(), t.to_owned())) {
@@ -5788,7 +5900,7 @@ GATE_FLAKES=/owned/flakes
     }
 
     /// The suites one `|` term of a real-app filter selects, and where they sit. A program is
-    /// `binary(x)`, `binary(=x)` or `test(=x)`; modules of `it` are
+    /// `binary(x)` or `binary(=x)`; modules of `it` are
     /// `binary(=it) & test(/^x::/)` or `binary(=it) & test(/^prefix(a|b)::/)`. Either may start
     /// with `package(=hylla-app) & `.
     fn real_app_suite(term: &str) -> Option<(Layout, Vec<String>)> {
@@ -5805,10 +5917,10 @@ GATE_FLAKES=/owned/flakes
             return module_names(pattern).map(|s| (Layout::Module, s));
         }
         let first = term.split(" & ").next()?;
-        // A bare `test(x)` is nextest's contains match on test names, not a suite name.
+        // `test(…)` matches test names, never a suite: a bare `test(x)` is any test whose name
+        // holds x, and `test(=x)` the one test named x.
         let suite = first
-            .strip_prefix("binary(")
-            .or_else(|| first.strip_prefix("test(="))?
+            .strip_prefix("binary(")?
             .strip_suffix(')')?
             // `=` asks nextest for an exact name; the suite is the same.
             .trim_start_matches('=');
@@ -5872,7 +5984,6 @@ GATE_FLAKES=/owned/flakes
         for (term, layout, suites) in [
             ("binary(real_app_x)", Layout::Program, one("real_app_x")),
             ("binary(=real_app_x)", Layout::Program, one("real_app_x")),
-            ("test(=real_app_x)", Layout::Program, one("real_app_x")),
             (
                 "binary(=it) & test(/^real_app_x::/)",
                 Layout::Module,
@@ -5908,6 +6019,7 @@ GATE_FLAKES=/owned/flakes
         for term in [
             "binary(=it)",
             "test(real_app_x)",
+            "test(=real_app_x)",
             "binary(=it) & test(real_app_x)",
             "kind(lib)",
             "package(=hylla-mobile) & binary(=it) & test(/^real_app_x::/)",
@@ -6011,7 +6123,6 @@ GATE_FLAKES=/owned/flakes
         for filter in [
             "binary(real_app_x) & not test(=t)",
             "binary(real_app_x) & test(=t)",
-            "test(=real_app_x)",
             "binary(=it) & test(/^real_app_x::/) & not test(=real_app_x::t)",
         ] {
             assert!(!runs_whole(filter, "real_app_x"), "{filter}");
@@ -6056,13 +6167,8 @@ GATE_FLAKES=/owned/flakes
         let skipped = "real_app_quit_at_once_keeps_a_burst_of_stored_writes";
         let filter =
             format!("package(=hylla-app) & test(=real_app_board_specs) & not test(={skipped})");
-        let problem = find_board_specs_term(&filter).err();
-        assert!(
-            problem
-                .as_deref()
-                .is_some_and(|p| p.contains("no `binary(real_app_board_specs)`")),
-            "{filter}: {problem:?}"
-        );
+        // `test(=x)` is the one test named x: no suite's term at all.
+        assert_eq!(real_app_suite(&filter), None, "{filter}");
         for filter in [
             format!("binary(real_app_board_specs) & not test(={skipped})"),
             format!("package(=hylla-app) & binary(=real_app_board_specs) & not test(={skipped})"),
@@ -6669,6 +6775,13 @@ GATE_FLAKES=/owned/flakes
             let mut reads: Vec<(String, String, bool)> =
                 ci_job::tests::out_of_tree_reads(&root, &dirs)
                     .into_iter()
+                    .inspect(|r| {
+                        assert!(
+                            r.resolved,
+                            "{}: a path from CARGO_MANIFEST_DIR the scan cannot follow",
+                            r.at
+                        );
+                    })
                     .map(|r| (r.at, r.target, r.compiled))
                     .collect();
             // A read that resolves to a directory joins the rest of its path at run time; the
@@ -8061,6 +8174,78 @@ GATE_FLAKES=/owned/flakes
             let flagged = p
                 .iter()
                 .any(|m| m.starts_with(&format!("{test}:1: reads {target}")));
+            assert_eq!(flagged, *bad, "{case}: {p:?}");
+        }
+    }
+
+    /// A file the built entry imports and its reader's own imports do not reach runs the reader:
+    /// one no row routes is named, through a folder, `@/` or a style sheet's `@import`.
+    #[test]
+    fn a_file_only_the_built_entry_imports_runs_its_reader() {
+        let pkgs = real();
+        let (reader, entry, page) = BUILT_FROM[0];
+        let both = "app/src/mobile/Both.tsx";
+        let sheet = "app/src/mobile/a.css";
+        // (case, the entry's source, the file it reaches, whether that file is a problem)
+        let cases: &[(&str, &str, &str, bool)] = &[
+            (
+                "a file in the entry's folder",
+                "import \"./NewPart\";",
+                "app/src/mobile/NewPart.tsx",
+                true,
+            ),
+            (
+                "a file under @/",
+                "import { x } from \"@/lib/newPart\";",
+                "app/src/lib/newPart.ts",
+                true,
+            ),
+            (
+                "a style sheet another style sheet imports",
+                "import \"./a.css\";",
+                "app/src/mobile/b.css",
+                true,
+            ),
+            (
+                "a file a VITEST_READS row routes",
+                "import { MobileShell } from \"./MobileShell\";",
+                "app/src/mobile/MobileShell.tsx",
+                false,
+            ),
+            (
+                "a file the reader imports too",
+                "import \"./Both\";",
+                both,
+                false,
+            ),
+            (
+                "a type-only import",
+                "import type { X } from \"./Types\";",
+                "app/src/mobile/Types.ts",
+                false,
+            ),
+        ];
+        for (case, imports, target, bad) in cases {
+            let d = tempfile::tempdir().unwrap();
+            let put = |f: &str, s: &str| {
+                let p = d.path().join(f);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, s).unwrap();
+            };
+            put(entry, &format!("{imports}\n"));
+            put(reader, "import \"./Both\";\n");
+            put(sheet, "@import \"./b.css\";\n");
+            put(page, "");
+            put(both, "");
+            put(target, "");
+            let tracked: BTreeSet<String> = [reader, entry, page, both, sheet, target]
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let p = app_read_problems(d.path(), &pkgs, &tracked);
+            let flagged = p
+                .iter()
+                .any(|m| m.starts_with(&format!("{target}: the build {reader}")));
             assert_eq!(flagged, *bad, "{case}: {p:?}");
         }
     }
