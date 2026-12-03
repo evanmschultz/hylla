@@ -899,8 +899,9 @@ impl SqliteStorage {
             // projection-free path, and the embedding queue refuses.
             self.conn
                 .with_conn(move |conn| {
-                    // Before any DDL, as the schema open reads it: a stamp a
-                    // newer build wrote since then is refused untouched.
+                    // The stamp is read once here, before the set-up steps, and a
+                    // stamp this build does not know stops the set-up. A stamp
+                    // written after this read is not seen by the steps.
                     read_board_format(conn, role)?;
                     ensure_compact_work_schema(conn)
                 })

@@ -900,8 +900,8 @@ pub enum StorageError {
     /// The store's schema version is newer than this build reads: a newer
     /// build wrote it. Nothing was read or written.
     #[error(
-        "the graph database is at schema version {found}, newer than the {supported} this build \
-         reads; nothing was read or written — open it with a newer Hylla"
+        "the graph database is at schema version {found}, which this build does not read (the \
+         newest it reads is {supported}); nothing was read or written — open it with a newer Hylla"
     )]
     SchemaTooNew {
         /// The version stamped on the store.
