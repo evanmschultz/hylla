@@ -1,11 +1,12 @@
-//! Gate: the normative docs (the constitution's §1, §4 and §10 detail files and
-//! the plan) state the founding ingest model as the developer ruled it,
-//! credit where it comes from, and carry none of the wording it superseded.
+//! Gate: the normative docs (the constitution's detail files on what Hylla is,
+//! on how work is run and on the crate table, and the plan) state the founding
+//! ingest model as the developer ruled it, credit where it comes from, and carry
+//! none of the wording it superseded.
 //!
 //! WHY: the constitution summarizes rulings, and a summary loses clauses silently
-//! while every other gate stays green. Each clause below is pinned to the record
-//! that owns it, so a rewrite that drops one, or restores a superseded one, fails
-//! here by name.
+//! while every other gate stays green. Each clause below carries a label that
+//! names its requirement, so a rewrite that drops one, or restores a superseded
+//! one, fails here by name.
 //!
 //! Matching runs on whitespace-collapsed text: a re-wrap of a paragraph must
 //! not read as a deleted clause, and a clause split across lines must match.
@@ -17,12 +18,12 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-/// The constitution's §1 (what Hylla is), where the founding model is stated.
+/// The constitution's section on what Hylla is, where the founding model is stated.
 const ARCH: &str = "docs/constitution/architecture.md";
-/// The constitution's §4 (how work is run), which holds the scope-fork rule.
+/// The constitution's section on how work is run, which holds the scope-fork rule.
 const PREAMBLE: &str = "docs/constitution/preamble.md";
 const PLAN: &str = "docs/MVP_EXECUTION_PLAN.md";
-/// The constitution's §10 crate table.
+/// The constitution's crate table.
 const CRATES: &str = "docs/constitution/crates.md";
 
 /// Every file a clause may name; a clause naming another file is a gate defect
@@ -30,157 +31,169 @@ const CRATES: &str = "docs/constitution/crates.md";
 const FILES: [&str; 4] = [ARCH, PREAMBLE, PLAN, CRATES];
 
 /// One pinned sentence fragment: `text` must (or must not) occur in `file`,
-/// and `record` names the ruling that decides it.
+/// and `label` names the requirement it pins.
 struct Clause {
     file: &'static str,
-    record: &'static str,
+    label: &'static str,
     text: &'static str,
 }
 
-const fn c(file: &'static str, record: &'static str, text: &'static str) -> Clause {
-    Clause { file, record, text }
+const fn c(file: &'static str, label: &'static str, text: &'static str) -> Clause {
+    Clause { file, label, text }
 }
 
 const REQUIRED: &[Clause] = &[
-    // §1 foundation bullet.
+    // The foundation bullet of what Hylla is.
     c(
         ARCH,
-        "DL-348 items 1-10",
-        "(DL-345, DL-346, DL-348 items 1-10). THESE ARE THE FOUNDATION",
+        "ingest-model-is-the-foundation",
+        "BRANCH-TRUE AND SUMMARY-EMBEDDED. THESE ARE THE FOUNDATION",
     ),
     c(
         ARCH,
-        "DL-348 credit",
+        "credit-fenec-python-parser",
         "the developer's own 2023 fenec/python_parser work",
     ),
     c(
         ARCH,
-        "DL-348 credit",
+        "credit-code-craft-hcgs",
         "Code-Craft / HCGS (Sounthiraraj et al., Cisco, arXiv:2504.08975)",
     ),
     c(
         ARCH,
-        "DL-348 item 1",
+        "no-language-server-no-ingest",
         "A code language whose server is not on the system is NOT ingested",
     ),
     c(
         ARCH,
-        "DL-348 item 1",
+        "static-resolution-never-a-fallback",
         "static resolution is NEVER a fallback",
     ),
     c(
         ARCH,
-        "DL-348 item 2",
+        "level-is-dependency-level",
         "LEVEL MEANS DEPENDENCY LEVEL, never nesting",
     ),
     c(
         ARCH,
-        "DL-348 item 2",
+        "artifact-is-the-top-level",
         "level n is ALWAYS the artifact itself",
     ),
     c(
         ARCH,
-        "DL-348 item 3",
+        "change-re-summarises-above",
         "A change re-summarises everything above it",
     ),
     c(
         ARCH,
-        "DL-348 item 4",
+        "path-ids-relative-to-artifact-root",
         "Path ids are relative to the ARTIFACT root",
     ),
     c(
         ARCH,
-        "DL-348 item 5",
+        "ingest-reads-one-declared-branch",
         "Ingest reads ONE DECLARED branch, default `main`",
     ),
     c(
         ARCH,
-        "DL-348 item 6",
+        "embedding-units-declared-per-language",
         "EMBEDDING UNITS ARE PER-LANGUAGE DECLARED RULES",
     ),
-    c(ARCH, "DL-348 item 7", "CONTENT IS STORED ONCE"),
-    c(ARCH, "DL-348 item 8", "Vector search is EXACT by default"),
+    c(ARCH, "content-stored-once", "CONTENT IS STORED ONCE"),
     c(
         ARCH,
-        "DL-348 item 9",
-        "including a graphify head-to-head (DL-348 item 9)",
+        "vector-search-exact-by-default",
+        "Vector search is EXACT by default",
     ),
     c(
         ARCH,
-        "DL-348 item 10",
-        "no one may mark them done or skip them (DL-348 item 10)",
+        "retrieval-benchmarked-against-graphify",
+        "Every retrieval claim is benchmarked against known-good baselines, including a graphify head-to-head",
     ),
     c(
         ARCH,
-        "DL-348 item 11",
-        "Only the developer defers or drops a ruled requirement, project-wide (DL-348 item 11)",
-    ),
-    // §1 GDD merge, EMBEDDINGS and persistence bullets.
-    c(
-        ARCH,
-        "DL-348 item 3",
-        "a dependant of a changed node re-summarises (DL-348 item 3)",
+        "foundation-tests-never-skipped",
+        "stay red until the founding behaviour exists, and no one may mark them done or skip them",
     ),
     c(
         ARCH,
-        "DL-348 item 6",
+        "only-the-developer-drops-scope",
+        "Only the developer defers or drops a ruled requirement, project-wide",
+    ),
+    // The GDD merge, EMBEDDINGS and persistence bullets.
+    c(
+        ARCH,
+        "merge-re-summarises-dependants",
+        "a dependant of a changed node re-summarises",
+    ),
+    c(
+        ARCH,
+        "function-unit-embeds-content",
         "a FUNCTION-LEVEL unit embeds its CONTENT",
     ),
     c(
         ARCH,
-        "DL-348 item 6",
+        "container-embeds-only-summary",
         "a CONTAINER (module, crate, package and above) embeds ONLY its summary",
     ),
     c(
         ARCH,
-        "DL-348 item 6",
-        "declared mode and the language's declared unit rule (DL-328, DL-348 item 6)",
+        "code-embeds-by-declared-unit-rule",
+        "code embeds by declared mode and the language's declared unit rule",
     ),
-    c(ARCH, "DL-348 item 18", "Persistence split — FOUR databases"),
-    c(ARCH, "DL-348 item 18", "`work.db` (the WORK graph"),
-    // §4.
+    c(ARCH, "four-databases", "Persistence split — FOUR databases"),
+    c(
+        ARCH,
+        "work-db-holds-the-work-graph",
+        "`work.db` (the WORK graph",
+    ),
+    // How work is run.
     c(
         PREAMBLE,
-        "DL-348 item 11",
+        "scope-fork-is-never-orch-ruled",
         "A fork touching the SCOPE of a ruled requirement is NEVER the orchestrator's to rule",
     ),
-    // §10's crate table.
+    // The crate table.
     c(
         CRATES,
-        "DL-348 item 2",
-        "`level` IS DEPENDENCY LEVEL, NEVER NESTING (DL-348 item 2)",
+        "crate-table-level-is-dependency-level",
+        "`level` IS DEPENDENCY LEVEL, NEVER NESTING",
     ),
     c(
         CRATES,
-        "DL-348 item 3",
+        "crate-table-change-re-summarises-dependants",
         "A CHANGE RE-SUMMARISES EVERY DEPENDANT UP TO THE ARTIFACT",
     ),
-    c(CRATES, "DL-348 item 18", "hylla-work,\"work.db store"),
+    c(
+        CRATES,
+        "crate-table-work-db-store",
+        "hylla-work,\"work.db store",
+    ),
     // MVP_EXECUTION_PLAN.
     c(
         PLAN,
-        "DL-348 items 1-10",
-        "### Track F — the founding ingest model (DL-345, DL-346, DL-348 items 1-10)",
+        "plan-track-f-founding-ingest-model",
+        "### Track F — the founding ingest model",
     ),
     c(
         PLAN,
-        "DL-348 credit",
+        "plan-credit-fenec-python-parser",
         "the developer's own 2023 fenec/python_parser work",
     ),
     c(
         PLAN,
-        "DL-348 credit",
+        "plan-credit-code-craft-hcgs",
         "Code-Craft / HCGS (Sounthiraraj et al., Cisco, arXiv:2504.08975)",
     ),
     c(
         PLAN,
-        "DL-348 item 1",
-        "static resolution NEVER a fallback (DL-348 item 1)",
+        "plan-static-resolution-never-a-fallback",
+        "with static resolution NEVER a fallback",
     ),
     c(
         PLAN,
-        "DL-348 item 6",
-        "code embeds by the language's declared unit rule (DL-348 item 6)",
+        "plan-code-embeds-by-declared-unit-rule",
+        "code embeds by the language's declared unit rule",
     ),
 ];
 
@@ -188,59 +201,59 @@ const REQUIRED: &[Clause] = &[
 const FORBIDDEN: &[Clause] = &[
     c(
         ARCH,
-        "DL-348 item 6 supersedes DL-328 for functions",
+        "superseded-code-embeds-only-its-summary",
         "In FULL mode CODE embeds its SUMMARY, never its raw content",
     ),
     c(
         ARCH,
-        "DL-348 item 3",
+        "superseded-carry-over-of-unchanged-summaries",
         "carrying over unchanged nodes' summaries by path id + content hash;",
     ),
     c(
         ARCH,
-        "DL-348 item 2",
+        "superseded-level-is-presentation",
         "`level` MUST remain agent-facing presentation",
     ),
     c(
         ARCH,
-        "DL-348 items 1-3",
+        "superseded-dependency-set-containment-imports",
         "The dependency set is {containment, imports}",
     ),
     c(
         ARCH,
-        "DL-348 item 4",
+        "superseded-path-ids-relative-to-project-root",
         "Path ids are relative to the project root",
     ),
     c(
         ARCH,
-        "DL-348 item 18",
+        "superseded-work-db-as-third-db",
         "(third db, distinct from corpus + settings)",
     ),
-    // The §10 table's superseded wording, wherever the table lives.
+    // The crate table's superseded wording, wherever the table lives.
     c(
         CRATES,
-        "DL-348 item 2",
+        "superseded-crate-table-level-is-presentation",
         "`level` MUST remain agent-facing presentation",
     ),
     c(
         CRATES,
-        "DL-348 items 1-3",
+        "superseded-crate-table-dependency-set-containment-imports",
         "The dependency set is {containment, imports}",
     ),
     c(
         CRATES,
-        "DL-348 item 18",
+        "superseded-crate-table-work-db-as-third-db",
         "(third db, distinct from corpus + settings)",
     ),
     c(
         PLAN,
-        "DL-348 item 1",
+        "superseded-plan-resolution-ladder",
         "LSP > tree-sitter-heuristic > LLM-last-resort",
     ),
     c(
         PLAN,
-        "DL-348 item 6",
-        "code embeds by declared mode (DL-328): summary in full mode",
+        "superseded-plan-code-embeds-by-declared-mode",
+        ": summary in full mode",
     ),
 ];
 
@@ -258,7 +271,7 @@ pub fn check(workspace_root: &Path) -> Result<()> {
         return Ok(());
     }
     eprintln!(
-        "\x1b[31mdoc-foundation: the docs have drifted from the founding ingest model ({} problem(s)):\x1b[0m",
+        "\x1b[31mdoc-foundation: the docs have drifted from the foundation clauses ({} problem(s)):\x1b[0m",
         problems.len()
     );
     for p in &problems {
@@ -295,11 +308,11 @@ fn problems(docs: &BTreeMap<&'static str, String>) -> Vec<String> {
         match docs.get(cl.file) {
             None => out.push(format!(
                 "{}: not loaded, cannot check [{}]",
-                cl.file, cl.record
+                cl.file, cl.label
             )),
             Some(doc) if !doc.contains(cl.text) => out.push(format!(
                 "{}: missing required clause [{}]: {:?}",
-                cl.file, cl.record, cl.text
+                cl.file, cl.label, cl.text
             )),
             Some(_) => {}
         }
@@ -308,11 +321,11 @@ fn problems(docs: &BTreeMap<&'static str, String>) -> Vec<String> {
         match docs.get(cl.file) {
             None => out.push(format!(
                 "{}: not loaded, cannot check [{}]",
-                cl.file, cl.record
+                cl.file, cl.label
             )),
             Some(doc) if doc.contains(cl.text) => out.push(format!(
                 "{}: carries superseded clause [{}]: {:?}",
-                cl.file, cl.record, cl.text
+                cl.file, cl.label, cl.text
             )),
             Some(_) => {}
         }
@@ -354,6 +367,7 @@ mod tests {
             let out = problems(&docs);
             assert!(
                 out.iter().any(|p| p.contains("missing required clause")
+                    && p.contains(&format!("[{}]", cl.label))
                     && p.contains(&format!("{:?}", cl.text))),
                 "deleting {:?} from {} went unnoticed: {out:#?}",
                 cl.text,
@@ -387,7 +401,7 @@ mod tests {
     #[test]
     fn clause_texts_are_normalized_and_wrapping_is_invisible() {
         for cl in REQUIRED.iter().chain(FORBIDDEN) {
-            assert!(!cl.text.is_empty(), "empty clause for {}", cl.record);
+            assert!(!cl.text.is_empty(), "empty clause for {}", cl.label);
             assert_eq!(
                 normalize(cl.text),
                 cl.text,
@@ -397,6 +411,55 @@ mod tests {
         }
         let wrapped = normalize("Path ids are relative\n  to the ARTIFACT root");
         assert!(wrapped.contains("Path ids are relative to the ARTIFACT root"));
+    }
+
+    /// Whether `s` carries a pointer the docs rule forbids, by the rule's own pattern:
+    /// `SPEC\.md|HYLLA\.md|SPEC (INV|DES|REQ)|INV-[0-9]+|§|DL-[0-9]+`.
+    fn old_citation(s: &str) -> bool {
+        let numbered = |prefix: &str| {
+            s.match_indices(prefix).any(|(i, _)| {
+                s[i + prefix.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_ascii_digit())
+            })
+        };
+        [
+            "SPEC.md", "HYLLA.md", "SPEC INV", "SPEC DES", "SPEC REQ", "§",
+        ]
+        .iter()
+        .any(|p| s.contains(p))
+            || numbered("INV-")
+            || numbered("DL-")
+    }
+
+    /// The docs must lose every old citation, so a pinned clause that carried one would
+    /// turn the gate red on the first clean-up: no clause and no label may carry one.
+    #[test]
+    fn no_clause_and_no_label_carries_an_old_citation() {
+        for (case, s, want) in [
+            ("decision number", "(DL-348 item 2)", true),
+            ("invariant", "INV-001", true),
+            ("spec invariant", "SPEC DES-120", true),
+            ("section sign", "§1", true),
+            ("spec file", "SPEC.md", true),
+            ("plain words", "DL number or heading", false),
+        ] {
+            assert_eq!(old_citation(s), want, "matcher case {case}: {s:?}");
+        }
+        for cl in REQUIRED.iter().chain(FORBIDDEN) {
+            assert!(!old_citation(cl.text), "clause text cites: {:?}", cl.text);
+            assert!(!old_citation(cl.label), "label cites: {:?}", cl.label);
+        }
+    }
+
+    /// A label names one requirement, so a failure message points at one clause.
+    #[test]
+    fn every_label_is_unique() {
+        let mut seen = std::collections::BTreeSet::new();
+        for cl in REQUIRED.iter().chain(FORBIDDEN) {
+            assert!(seen.insert(cl.label), "label used twice: {}", cl.label);
+        }
     }
 
     #[test]
