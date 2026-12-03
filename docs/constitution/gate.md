@@ -1158,12 +1158,14 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   `hylla_test_support` comes from the archive as it is, and a missing one fails its test. Every
   other run asks cargo, which rebuilds a stand-in only when an input changed. Its own test build
   does not make one: cargo builds a package's binaries only for that package's own tests, with
-  that run's features, and the desktop app is a workspace of its own. So each job whose tests
-  cargo builds first runs `cargo xtask stand-ins` (`xtask/src/stand_ins.rs`), which builds every
-  stand-in with the very command a test asks cargo for, and no test compiles one inside its time
-  limit: `mac-crates` in a step before its tests, `ci-job tauri-suites` before the app's tests
-  (with `--manifest-path app/src-tauri/Cargo.toml`, into that crate's own build folder), and
-  `ci-job test` after its test build. `mac-crates` runs its tests as `gate_map::TEST_PARTITIONS` hashed partitions one
+  that run's features, and the desktop app is a workspace of its own. So three jobs whose tests
+  cargo builds first run `cargo xtask stand-ins` (`xtask/src/stand_ins.rs`), which builds every
+  stand-in with the very command a test asks cargo for, and no test of theirs compiles one inside
+  its time limit: `mac-crates` in a step before its tests, `ci-job tauri-suites` before the app's
+  tests (with `--manifest-path app/src-tauri/Cargo.toml`, into that crate's own build folder), and
+  `ci-job test` after its test build. A plain cargo run in a lane, `cargo xtask check-mine` and the
+  coverage and timing jobs run no such step: there the first test that needs a stand-in builds it,
+  once for each build folder. `mac-crates` runs its tests as `gate_map::TEST_PARTITIONS` hashed partitions one
   after another, each with nextest's whole run ceiling. The tests of the crates with macOS code
   (`mac-crates`) run on a pull request or a push to main only when a changed file holds
   macOS-specific code
