@@ -44,7 +44,9 @@ whose one line names the holder (`<command> pid <pid> since <UTC time>`). A seco
 same lane prints `<lane>: another lane command holds this lane (lane <command>, pid <pid>, since
 <time>); waiting` and tries again every 2 s for 60 s. Then `sync` skips the lane with
 `another lane command holds this lane (...); still held after 60 s` (exit 3), and the other
-commands fail with the same words (exit 1). A lock file nobody holds is simply taken. The lock ends
+commands fail with the same words (exit 1). A lock file nobody holds is simply taken.
+`cargo xtask check-mine` holds it for its whole run, so a sync skips that lane and a commit there
+waits and refuses until the check ends. The lock ends
 with its process, so a merge `--keep-conflict` leaves open is guarded by the next rule: a sync
 aborts only a merge its own `git merge` started; a merge or other operation another process
 started, or git's `You have not concluded your merge`, is named as busy and left as it is. After
