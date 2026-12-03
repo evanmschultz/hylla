@@ -3146,126 +3146,473 @@ mod tests {
         );
     }
 
-    /// What the nested-move stand-in runs in a process of its own.
-    const NESTED_MOVE_ENV: &str = "HYLLA_TEST_NESTED_MOVE_STAND_IN";
+    /// The deep card writes, by name: each runs in a stand-in process of its own.
+    ///
+    /// - `nested_move`: a person moves a card with a card under it into "Waiting on you"; it
+    ///   moves alone, right after the queue read.
+    /// - `enter_running`: a person moves a ticket into the queue's declared column, and the
+    ///   free card under it enters with it, in the same write.
+    /// - `finish_done`: a session moves its own card into a releasing column, which finishes
+    ///   its duty and frees the duty that waited on it. Only a session's move speaks for a
+    ///   session, so this one calls the board's move that the MCP server's tool calls, on a
+    ///   thread with a worker's stack; the tool handler's own frames above it are not counted.
+    /// - `done_over_ipc`: a person moves that same card into the releasing column, which stops
+    ///   the session's duty and frees the one waiting on it.
+    /// - `edit_links`: a person edits a card's title and text with a link to another card.
+    /// - `answer`: a person answers a question on a board card.
+    const STACK_CASES: [&str; 6] = [
+        "nested_move",
+        "enter_running",
+        "finish_done",
+        "done_over_ipc",
+        "edit_links",
+        "answer",
+    ];
 
-    /// A person's move of a nested card into "Waiting on you", over Tauri's IPC, fits the
-    /// stack of a worker of the app's own runtime in this build. The move runs in a process
-    /// of its own, since a stack overflow aborts the whole process.
+    /// The case a stand-in runs.
+    const STACK_CASE_ENV: &str = "HYLLA_TEST_STACK_CASE";
+    /// The folder the parent made for a stand-in's stores, so it goes however the child ends.
+    const STACK_ROOT_ENV: &str = "HYLLA_TEST_STACK_ROOT";
+
+    /// The stack each worker of the app's runtime gets: tokio's default.
+    const WORKER_STACK: usize = 2 * 1024 * 1024;
+
+    /// The line a stand-in prints, with its case, once its write has landed, so a run that
+    /// matched no test cannot pass.
+    const LANDED: &str = "stack case landed:";
+
+    /// How long one stand-in may run. One takes a few seconds; a hung one is killed at this
+    /// deadline, since the app's test profile ends no test on its own.
+    const STAND_IN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(90);
+
+    /// Each deep card write a person or a session makes fits the stack of a worker of the
+    /// app's own runtime in this build. Each case runs in a process of its own, since a stack
+    /// overflow aborts the whole process.
     #[test]
-    fn a_nested_cards_move_over_ipc_fits_a_worker_stack() {
+    fn each_deep_card_write_fits_a_worker_stack() {
+        for case in STACK_CASES {
+            let ran = run_stand_in(case);
+            assert!(ran.landed(case), "{case}: the write did not finish: {ran}");
+        }
+    }
+
+    /// What one stand-in did.
+    struct StandInRun {
+        status: std::process::ExitStatus,
+        timed_out: bool,
+        stdout: String,
+        stderr: String,
+    }
+
+    impl StandInRun {
+        fn landed(&self, case: &str) -> bool {
+            !self.timed_out
+                && self.status.success()
+                // At a line's end: a libtest that runs one test at a time prints the test's
+                // name with no line break before the test's own output.
+                && self
+                    .stdout
+                    .lines()
+                    .any(|l| l.ends_with(&format!("{LANDED} {case}")))
+        }
+    }
+
+    impl std::fmt::Display for StandInRun {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let killed = if self.timed_out {
+                " (killed at the deadline)"
+            } else {
+                ""
+            };
+            write!(
+                f,
+                "{:?}{killed}\n{}\n{}",
+                self.status, self.stdout, self.stderr
+            )
+        }
+    }
+
+    /// Runs the stand-in for `case` in a process of its own and waits for it until
+    /// [`STAND_IN_DEADLINE`], when it is killed. The child is reaped and its folder removed on
+    /// every path.
+    fn run_stand_in(case: &str) -> StandInRun {
+        use std::io::Read as _;
+
         let name = module_path!()
             .split_once("::")
-            .map(|(_, rest)| format!("{rest}::nested_move_stand_in"))
+            .map(|(_, rest)| format!("{rest}::stack_case_stand_in"))
             .expect("a crate-qualified module path");
-        let out = std::process::Command::new(std::env::current_exe().expect("this binary"))
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut command = std::process::Command::new(std::env::current_exe().expect("this binary"));
+        command
             .args([name.as_str(), "--exact", "--ignored", "--nocapture"])
-            .env(NESTED_MOVE_ENV, "1")
+            .env(STACK_CASE_ENV, case)
+            .env(STACK_ROOT_ENV, root.path())
             // The stack the app's workers get, not one a runner's setting widened.
             .env_remove("RUST_MIN_STACK")
             .stdin(std::process::Stdio::null())
-            .output()
-            .expect("the stand-in starts");
-        let said = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success() && said.contains(MOVED),
-            "the move did not finish: {:?}\n{said}\n{}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr)
-        );
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = command.spawn().expect("the stand-in starts");
+        let pipes: [Box<dyn std::io::Read + Send>; 2] = [
+            Box::new(child.stdout.take().expect("piped stdout")),
+            Box::new(child.stderr.take().expect("piped stderr")),
+        ];
+        // Each pipe is read to its end on a thread of its own, so a full pipe never stalls
+        // the child, and its end is the sign the child is gone.
+        let (sent, ends) = std::sync::mpsc::channel();
+        for (which, mut pipe) in pipes.into_iter().enumerate() {
+            let sent = sent.clone();
+            std::thread::spawn(move || {
+                let mut said = Vec::new();
+                let _ = pipe.read_to_end(&mut said);
+                let _ = sent.send((which, said));
+            });
+        }
+        drop(sent);
+        let deadline = std::time::Instant::now() + STAND_IN_DEADLINE;
+        let mut said = [Vec::new(), Vec::new()];
+        let mut timed_out = false;
+        for _ in 0..said.len() {
+            match ends.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+                Ok((which, bytes)) => said[which] = bytes,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    timed_out = true;
+                    break;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        if timed_out {
+            // Not yet reaped, so the handle still names this test's own child.
+            let _ = child.kill();
+        }
+        let status = child.wait().expect("the stand-in is reaped");
+        if timed_out {
+            // The killed child's pipes close, so what it said before the deadline reaches the
+            // report; the wait is bounded in case something it started still holds a pipe.
+            while let Ok((which, bytes)) = ends.recv_timeout(std::time::Duration::from_secs(5)) {
+                said[which] = bytes;
+            }
+        }
+        let [stdout, stderr] = said.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        StandInRun {
+            status,
+            timed_out,
+            stdout,
+            stderr,
+        }
     }
 
-    /// The line the stand-in prints once its move has landed, so a run that matched no
-    /// test cannot pass.
-    const MOVED: &str = "nested move landed";
-
-    /// Not a test: the move the test above runs in a process of its own. Ignored so a
-    /// normal run reports it skipped.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-    #[ignore = "run by a_nested_cards_move_over_ipc_fits_a_worker_stack in a process of its own"]
-    async fn nested_move_stand_in() {
-        use tauri::Manager as _;
-
-        assert!(
-            std::env::var_os(NESTED_MOVE_ENV).is_some(),
-            "run only by a_nested_cards_move_over_ipc_fits_a_worker_stack"
+    /// Not a test: the write `each_deep_card_write_fits_a_worker_stack` runs in a process of
+    /// its own. Ignored so a normal run reports it skipped; with no case named, as in a bulk run
+    /// of ignored tests, it runs nothing.
+    #[test]
+    #[ignore = "run by each_deep_card_write_fits_a_worker_stack in a process of its own"]
+    fn stack_case_stand_in() {
+        let Ok(case) = std::env::var(STACK_CASE_ENV) else {
+            return;
+        };
+        let root = std::path::PathBuf::from(
+            std::env::var_os(STACK_ROOT_ENV).expect("the parent names the folder"),
         );
-        let root = tempfile::tempdir().expect("tempdir");
-        let app = tauri::test::mock_builder()
-            .invoke_handler(tauri::generate_handler![hylla_card_move])
+        run_stack_case(&case, &root);
+        println!("{LANDED} {case}");
+    }
+
+    /// The IPC commands the stand-in calls.
+    fn stack_case_app() -> tauri::App<tauri::test::MockRuntime> {
+        tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![
+                hylla_card_move,
+                hylla_card_edit,
+                crate::hylla::hylla_card_answer
+            ])
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
-            .expect("the mock app builds");
-        let (state, _storage) = crate::hylla::test_state(root.path()).await;
-        // A parent, a child under it and a grandchild under that, as the board makes them.
-        let columns = hylla_fe_api::DeclaredColumns::new(["ready", "blocked"]).expect("columns");
-        let maker = Author::new("orchestrator").expect("author");
-        let board = hylla_work::Board::new(state.work(), state.settings());
-        let mut above: Option<hylla_model::NodeId> = None;
-        let mut child = None;
-        for (key, column) in [
-            ("parent", "ready"),
-            ("child", "ready"),
-            ("grandchild", "blocked"),
-        ] {
-            let card = state
-                .work()
-                .create_card(
-                    hylla_fe_api::NewCard {
-                        key: format!("nested-{key}"),
-                        author: maker.clone(),
-                        title: format!("Nested {key}"),
-                        column: column.to_owned(),
-                        body: "A nested card.".to_owned(),
-                        to: Vec::new(),
-                    },
-                    &columns,
-                )
-                .await
-                .expect("a card");
-            let card = match &above {
-                Some(parent) => board
-                    .reparent(&card, &maker, Some(parent))
-                    .await
-                    .expect("nested"),
-                None => card,
-            };
-            if key == "child" {
-                child = Some(card.clone());
-            }
-            above = Some(card.id);
-        }
-        let child: hylla_work::WorkNode = child.expect("the child");
-        let version = state
-            .work()
-            .node(&child.id)
-            .await
-            .expect("the child")
-            .uuid
-            .to_string();
-        app.manage(state);
-        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
-            .build()
-            .expect("the main window");
-        let request = serde_json::json!({ "request": {
-            "card_id": child.id.as_str(),
-            "card_version": version,
-            "column": "waiting_on_human",
-        }});
-        let moved = tauri::test::get_ipc_response(
-            &window,
+            .expect("the mock app builds")
+    }
+
+    /// Calls `cmd` over Tauri's IPC with `request`, as the front end does.
+    fn invoke(
+        window: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+        cmd: &str,
+        request: serde_json::Value,
+    ) -> serde_json::Value {
+        tauri::test::get_ipc_response(
+            window,
             tauri::webview::InvokeRequest {
-                cmd: "hylla_card_move".to_owned(),
+                cmd: cmd.to_owned(),
                 callback: tauri::ipc::CallbackFn(0),
                 error: tauri::ipc::CallbackFn(1),
                 url: "tauri://localhost".parse().expect("the app origin"),
-                body: tauri::ipc::InvokeBody::Json(request),
+                body: tauri::ipc::InvokeBody::Json(serde_json::json!({ "request": request })),
                 headers: Default::default(),
                 invoke_key: tauri::test::INVOKE_KEY.to_owned(),
             },
         )
-        .map(|r| r.deserialize::<serde_json::Value>().expect("a json answer"));
-        let moved = moved.expect("the move lands");
-        assert_eq!(moved["column"], serde_json::json!("waiting_on_human"));
-        println!("{MOVED}");
+        .map(|r| r.deserialize::<serde_json::Value>().expect("a json answer"))
+        .unwrap_or_else(|refused| panic!("{cmd} refused: {refused}"))
+    }
+
+    /// A card in `column` made by `author`, under `parent` when given.
+    async fn stack_card(
+        state: &HyllaState,
+        key: &str,
+        author: &str,
+        column: &str,
+        parent: Option<&hylla_work::WorkNode>,
+    ) -> hylla_work::WorkNode {
+        let declared = hylla_work::board_columns(state.settings())
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let limits = hylla_work::WorkLimits::resolve(state.cascade()).expect("limits");
+        state
+            .work()
+            .create_card_referencing(
+                hylla_work::NewCard {
+                    key: format!("stack-{key}"),
+                    author: Author::new(author).expect("author"),
+                    title: format!("Stack {key}"),
+                    column: column.to_owned(),
+                    body: "A card.".to_owned(),
+                    to: Vec::new(),
+                },
+                &declared,
+                &limits,
+                Vec::new(),
+                &[],
+                parent.map(|p| &p.id),
+            )
+            .await
+            .expect("a card")
+    }
+
+    /// The version of `card` a screen shows now.
+    async fn shown_version(state: &HyllaState, card: &hylla_work::WorkNode) -> String {
+        state
+            .work()
+            .node(&card.id)
+            .await
+            .expect("the card")
+            .uuid
+            .to_string()
+    }
+
+    /// A duty for `who` on `card`, waiting on `blocked_by`; started when `started`.
+    async fn stack_duty(
+        state: &HyllaState,
+        card: &hylla_work::WorkNode,
+        who: &str,
+        blocked_by: Vec<hylla_model::NodeId>,
+        started: bool,
+    ) -> hylla_work::Assignment {
+        let settings = state.settings();
+        let queue = settings
+            .board_queue()
+            .await
+            .expect("read")
+            .expect("the app declares its queue");
+        let names = settings.board_names().await.expect("names");
+        let sight = hylla_work::Sight::new(hylla_work::Reader::Agent, Default::default());
+        let columns = hylla_work::board_columns(settings).await.expect("columns");
+        let settled = hylla_work::board_settled(settings).await.expect("settled");
+        let rules = hylla_work::QueueRules {
+            queue: &queue,
+            sight: &sight,
+            names: &names,
+            columns: &columns,
+            settled: &settled,
+        };
+        let state_of = |means| {
+            queue
+                .states
+                .iter()
+                .find(|s| s.means == means)
+                .expect("declared")
+                .name
+                .clone()
+        };
+        let limits = hylla_work::WorkLimits::resolve(state.cascade()).expect("limits");
+        let row = state
+            .work()
+            .assignment_set(
+                hylla_work::AssignmentSet {
+                    card: card.id.clone(),
+                    duty: None,
+                    owner: Some("orch".to_owned()),
+                    assignee: Some(who.to_owned()),
+                    rank: Some(1),
+                    state: state_of(hylla_settings::QueueStateMeans::Waiting),
+                    blocked_by,
+                    scope: "scope".to_owned(),
+                    author: Author::new("orch").expect("author"),
+                },
+                None,
+                rules,
+                &[who.to_owned()],
+                &limits,
+            )
+            .await
+            .expect("the duty");
+        if !started {
+            return row;
+        }
+        state
+            .work()
+            .assignment_report(
+                who,
+                &row.id,
+                row.version,
+                &state_of(hylla_settings::QueueStateMeans::Active),
+                None,
+                rules,
+                &limits,
+            )
+            .await
+            .expect("started")
+    }
+
+    /// Seeds `case` in fresh stores under `root` and runs its write: over IPC on the app's
+    /// runtime, or for `finish_done` on a thread with a worker's stack.
+    fn run_stack_case(case: &str, root: &std::path::Path) {
+        use tauri::Manager as _;
+
+        let app = stack_case_app();
+        let (state, _storage) = tauri::async_runtime::block_on(crate::hylla::test_state(root));
+        let developer = crate::hylla::DEVELOPER;
+        // What each case checks after its write: a card's column, and the card whose waiting
+        // duty the write freed.
+        let (cmd, request, check, freed) = tauri::async_runtime::block_on(async {
+            match case {
+                "nested_move" => {
+                    let parent = stack_card(&state, "parent", "orchestrator", "ready", None).await;
+                    let child =
+                        stack_card(&state, "child", "orchestrator", "ready", Some(&parent)).await;
+                    stack_card(
+                        &state,
+                        "grandchild",
+                        "orchestrator",
+                        "blocked",
+                        Some(&child),
+                    )
+                    .await;
+                    let request = serde_json::json!({
+                        "card_id": child.id.as_str(),
+                        "card_version": shown_version(&state, &child).await,
+                        "column": "waiting_on_human",
+                    });
+                    (
+                        "hylla_card_move",
+                        request,
+                        Some((child, "waiting_on_human")),
+                        None,
+                    )
+                }
+                "enter_running" => {
+                    let ticket =
+                        stack_card(&state, "ticket", "orchestrator", "backlog", None).await;
+                    let under =
+                        stack_card(&state, "under", "orchestrator", "backlog", Some(&ticket)).await;
+                    stack_duty(&state, &under, "b-an1", Vec::new(), false).await;
+                    let request = serde_json::json!({
+                        "card_id": ticket.id.as_str(),
+                        "card_version": shown_version(&state, &ticket).await,
+                        "column": "running",
+                    });
+                    // The free card under the ticket entered with it.
+                    ("hylla_card_move", request, Some((under, "running")), None)
+                }
+                "finish_done" | "done_over_ipc" => {
+                    let a = stack_card(&state, "a", "orchestrator", "ready", None).await;
+                    let b = stack_card(&state, "b", "orchestrator", "ready", None).await;
+                    let r1 = stack_duty(&state, &a, "b-an1", Vec::new(), true).await;
+                    let waiting = stack_duty(&state, &b, "b-an2", vec![r1.id.clone()], false).await;
+                    // Not yet handed over, so the check after the write sees what it freed.
+                    assert!(waiting.record.offer.is_none(), "{waiting:?}");
+                    if case == "finish_done" {
+                        return ("", serde_json::Value::Null, Some((a, "done")), Some(b));
+                    }
+                    let request = serde_json::json!({
+                        "card_id": a.id.as_str(),
+                        "card_version": shown_version(&state, &a).await,
+                        "column": "done",
+                    });
+                    ("hylla_card_move", request, Some((a, "done")), Some(b))
+                }
+                "edit_links" => {
+                    let own = stack_card(&state, "own", developer, "ready", None).await;
+                    let other = stack_card(&state, "other", "orchestrator", "ready", None).await;
+                    let request = serde_json::json!({
+                        "card_id": own.id.as_str(),
+                        "card_version": shown_version(&state, &own).await,
+                        "title": "Stack own, edited",
+                        "body": "Edited, with a link to the other card.",
+                        "links": [{
+                            "key": "other",
+                            "target": { "kind": "card", "id": other.id.as_str() },
+                        }],
+                    });
+                    ("hylla_card_edit", request, None, None)
+                }
+                "answer" => {
+                    let (card_id, question_id) =
+                        crate::hylla::seed_board_question(state.work(), "stack-answer").await;
+                    let request = serde_json::json!({
+                        "card_id": card_id,
+                        "question_id": question_id,
+                        "text": "This one.",
+                    });
+                    ("hylla_card_answer", request, None, None)
+                }
+                other => panic!("no stack case {other}"),
+            }
+        });
+        app.manage(state);
+        app.manage(crate::modules::workspace::WorkspaceRegistry::default());
+        let state = app.state::<HyllaState>();
+        if case == "finish_done" {
+            let (card, _) = check.as_ref().expect("the card");
+            let me = Author::new("b-an1").expect("author");
+            let board = hylla_work::Board::new(state.work(), state.settings());
+            let moved = std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(WORKER_STACK)
+                    .spawn_scoped(scope, || {
+                        tauri::async_runtime::block_on(board.place_outcome_speaking(
+                            card,
+                            &me,
+                            Some(&me),
+                            "done",
+                            None,
+                        ))
+                    })
+                    .expect("the move's thread")
+                    .join()
+                    .expect("the move's thread ends")
+            })
+            .expect("the session's move lands");
+            assert_eq!(moved.finished.len(), 1, "its duty finished: {moved:?}");
+            assert_eq!(moved.queue_push_failed, None, "{moved:?}");
+        } else {
+            let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+                .build()
+                .expect("the main window");
+            invoke(&window, cmd, request);
+        }
+        if let Some((card, column)) = check {
+            let now =
+                tauri::async_runtime::block_on(state.work().node(&card.id)).expect("the card");
+            assert_eq!(now.column.as_deref(), Some(column), "{case}");
+        }
+        if let Some(waiting) = freed {
+            // The release runs after the move's own write and its failure is only reported
+            // beside it, so the freed duty itself is read.
+            let row = tauri::async_runtime::block_on(state.work().assignment(&waiting.id, None))
+                .expect("read")
+                .expect("the waiting duty");
+            assert!(row.record.offer.is_some(), "{case}: handed over: {row:?}");
+        }
     }
 }
