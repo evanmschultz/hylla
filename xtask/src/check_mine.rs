@@ -14,8 +14,9 @@
 //! ([`How::Locked`]): it needs lint's `RUSTDOCFLAGS`, which the service's sealed environment does
 //! not carry.
 //! Each hosted job, or part of one, that this command does not run is one `LEFT` line with the
-//! reason. It never runs the Tauri suites, the real-app, WebDriver or browser suites, a whole vitest
-//! suite, the macOS job as such, mutation, coverage or a whole-workspace round.
+//! reason. It runs a reached Tauri crate's clippy, as `tauri-suites` words it, and never the Tauri
+//! suites' tests, the real-app, WebDriver or browser suites, a whole vitest suite, the macOS job as
+//! such, mutation, coverage or a whole-workspace round.
 
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -28,7 +29,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 
 use crate::ci_job::{self, StepView};
-use crate::gate_map::{self, Graph, Packages, Plan, Vitest};
+use crate::gate_map::{self, Graph, Packages, Plan, Tier, Vitest};
 use crate::{dep_hygiene, doc_counts, doc_foundation, licences, no_fonts};
 use xtask::heavy_run;
 
@@ -54,6 +55,11 @@ const LINUX_ONLY: [&str; 3] = [
     r#"target_os="linux""#,
     r#"not(target_os="macos")"#,
     r#"not(target_vendor="apple")"#,
+];
+/// Each Tauri crate's graph and the gate map's tier for its clippy, which `tauri-suites` runs.
+const TAURI_CLIPPY: [(Graph, Tier); 2] = [
+    (Graph::Desktop, Tier::TauriClippy),
+    (Graph::Mobile, Tier::MobileClippy),
 ];
 /// What opens a cfg predicate in Rust source or a manifest's target table.
 const CFG_OPENERS: [&str; 3] = ["cfg(", "cfg_attr(", "cfg!("];
@@ -660,12 +666,42 @@ pub fn derive(
         }
     }
     if on("tauri-suites") {
+        let mut not_here: Vec<String> = Vec::new();
+        for (graph, tier) in TAURI_CLIPPY {
+            let Some((_, manifest)) = gate_map::GRAPHS.iter().find(|(g, _)| *g == graph) else {
+                continue;
+            };
+            // The whole gate selected: the crates the changed paths are in, as the workspace
+            // clippy above takes only theirs.
+            let reached = if everything.is_some() {
+                changed
+                    .iter()
+                    .filter_map(|c| pkgs.owner(c))
+                    .any(|i| pkgs.0[i].graph == graph)
+            } else {
+                p.decisions.iter().any(|(t, r)| *t == tier && r.is_ok())
+            };
+            if reached {
+                let mut argv = words(&["cargo"]);
+                argv.extend(words(&ci_job::tauri_clippy_args(manifest)));
+                checks.push(Check {
+                    name: format!("clippy-{}", graph_name(manifest)),
+                    how: How::Heavy(argv),
+                });
+            } else {
+                not_here.push(format!("the clippy of {manifest}"));
+            }
+        }
+        not_here.push("the two Tauri crates' tests, which launch the apps".to_owned());
+        not_here.push("the tree-leaks check".to_owned());
         leave(
             &mut left,
             "tauri-suites",
-            "the two Tauri crates' clippy and tests: GitHub's macOS runner runs them (mac-tauri); \
-             their rustdoc: only the nightly's docs job builds it"
-                .to_owned(),
+            format!(
+                "{}: GitHub's macOS runner runs them (mac-tauri); their rustdoc: only the \
+                 nightly's docs job builds it",
+                not_here.join(", ")
+            ),
         );
     }
     if on("e2e") {
@@ -1926,6 +1962,158 @@ mod tests {
             if let Some(i) = first_heavy {
                 assert!(d.checks[i..].iter().all(|c| c.how.is_heavy()), "{what}");
             }
+        }
+    }
+
+    /// The fixture and the two Tauri crates: the desktop one depends on `b`.
+    fn tauri_pkgs() -> Packages {
+        let mut p = pkgs();
+        for (name, dir, graph, deps) in [
+            (
+                "hylla-app",
+                "app/src-tauri/",
+                Graph::Desktop,
+                &["crates/b/"][..],
+            ),
+            ("hylla-mobile", "mobile/src-tauri/", Graph::Mobile, &[][..]),
+        ] {
+            p.0.push(Package {
+                graph,
+                ..pkg(name, dir, deps)
+            });
+        }
+        p
+    }
+
+    #[test]
+    fn a_change_that_reaches_a_tauri_crate_runs_its_clippy_here() {
+        const APP: &str = "clippy-app-src-tauri";
+        const MOBILE: &str = "clippy-mobile-src-tauri";
+        // What, the changed paths, whether the plan selects every job, the Tauri clippies planned.
+        let cases: &[(&str, &[&str], bool, &[&str])] = &[
+            (
+                "a test file of the desktop crate",
+                &["app/src-tauri/tests/x.rs"],
+                false,
+                &[APP],
+            ),
+            (
+                "a phone source file, which the desktop's shipped-command lock reads",
+                &["mobile/src-tauri/src/x.rs"],
+                false,
+                &[APP, MOBILE],
+            ),
+            ("a docs file", &["docs/notes.md"], false, &[]),
+            (
+                "a workspace crate the desktop crate depends on",
+                &["crates/a/src/lib.rs"],
+                false,
+                &[APP],
+            ),
+            (
+                "every job selected: the Tauri crates a changed path is in",
+                &["xtask/src/gate_map.rs", "app/src-tauri/src/lib.rs"],
+                true,
+                &[APP],
+            ),
+        ];
+        let pkgs = tauri_pkgs();
+        for (what, changed, everything, want) in cases {
+            let d = derived_with(&pkgs, changed, None, &[], |_| {});
+            assert_eq!(
+                d.everything.is_some(),
+                *everything,
+                "{what}: {:?}",
+                d.everything
+            );
+            let got: Vec<&str> = d
+                .checks
+                .iter()
+                .map(|c| c.name.as_str())
+                .filter(|n| n.starts_with("clippy-"))
+                .collect();
+            assert_eq!(got, *want, "{what}");
+            let tauri_left = d.left.iter().find(|(j, _)| j == "tauri-suites");
+            if want.is_empty() {
+                assert!(tauri_left.is_none(), "{what}: {:?}", d.left);
+                continue;
+            }
+            let (_, why) = tauri_left.unwrap_or_else(|| panic!("{what}: {:?}", d.left));
+            assert!(
+                why.contains("the two Tauri crates' tests, which launch the apps"),
+                "{what}: {why}"
+            );
+            for (graph, _) in TAURI_CLIPPY {
+                let (_, manifest) = gate_map::GRAPHS.iter().find(|(g, _)| *g == graph).unwrap();
+                let name = format!("clippy-{}", graph_name(manifest));
+                assert_eq!(
+                    why.contains(&format!("the clippy of {manifest}")),
+                    !want.contains(&name.as_str()),
+                    "{what}: {why}"
+                );
+            }
+        }
+    }
+
+    /// The words are the `tauri-suites` job's own, sent through the run service.
+    #[test]
+    fn a_tauri_clippy_sends_the_jobs_words_through_the_service() {
+        let d = derived_with(
+            &tauri_pkgs(),
+            &["app/src-tauri/tests/x.rs"],
+            None,
+            &[],
+            |_| {},
+        );
+        assert_eq!(
+            heavy_of(&d, "clippy-app-src-tauri"),
+            Some(
+                strings(&[
+                    "cargo",
+                    "clippy",
+                    "--locked",
+                    "--manifest-path",
+                    "app/src-tauri/Cargo.toml",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                ])
+                .as_slice()
+            )
+        );
+        assert!(matches!(
+            d.checks
+                .iter()
+                .find(|c| c.name == "clippy-app-src-tauri")
+                .map(|c| &c.how),
+            Some(How::Heavy(_))
+        ));
+        let (_, steps) = ci_job::job_steps("tauri-suites", &root())
+            .into_iter()
+            .find(|(l, _)| l.starts_with("cargo clippy ") && l.contains("app/src-tauri/Cargo.toml"))
+            .expect("tauri-suites runs the app crate's clippy");
+        let StepView::Cmd { args, .. } = steps else {
+            panic!("tauri-suites' clippy is a command");
+        };
+        assert_eq!(
+            heavy_of(&d, "clippy-app-src-tauri").map(|a| &a[1..]),
+            Some(args.as_slice())
+        );
+    }
+
+    /// Every Tauri manifest the jobs build has its clippy tier here.
+    #[test]
+    fn each_tauri_manifest_has_a_clippy_tier() {
+        for (manifest, _) in ci_job::TAURI_MANIFESTS {
+            let graph = gate_map::GRAPHS
+                .iter()
+                .find(|(_, m)| m == manifest)
+                .map(|(g, _)| *g);
+            assert!(
+                graph.is_some_and(|g| TAURI_CLIPPY.iter().any(|(t, _)| *t == g)),
+                "{manifest} has no clippy tier in TAURI_CLIPPY"
+            );
         }
     }
 
