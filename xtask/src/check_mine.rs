@@ -9,7 +9,8 @@
 //! ([`ci_job::job_steps`]), so neither the map nor a job's commands are copied here.
 //!
 //! Light checks run here: in process, or as a plain command. Every heavy one (clippy, nextest, a
-//! vitest folder run) goes through the run service client, one at a time, each under a new key.
+//! vitest run of folders and named test files) goes through the run service client, one at a
+//! time, each under a new key.
 //! Each hosted job, or part of one, that this command does not run is one `LEFT` line with the
 //! reason. It never runs the Tauri suites, the real-app, WebDriver or browser suites, a whole vitest
 //! suite, the macOS job as such, mutation, coverage or a whole-workspace round.
@@ -224,27 +225,36 @@ pub fn nextest_argv(names: &[String]) -> Vec<String> {
     a
 }
 
-/// The folders, relative to `project`, whose test files a related run of `files` stands for, and
-/// the files no such folder holds: outside the project, or at its top.
+/// The paths, relative to `project`, a run standing for a related run of `files` takes: a test
+/// file itself (a walker or a reader the plan names), and the folder of any other file, whose
+/// tests stand for the ones that import it; and the files no such path holds: outside the
+/// project, or at its top.
 fn vitest_folders(project: &str, files: &BTreeSet<String>) -> (Vec<String>, Vec<String>) {
     let prefix = format!("{project}/");
-    let mut folders: BTreeSet<String> = BTreeSet::new();
+    let mut paths: BTreeSet<String> = BTreeSet::new();
     let mut outside = Vec::new();
     for f in files {
-        match f
-            .strip_prefix(&prefix)
-            .and_then(|rest| rest.rsplit_once('/'))
-        {
-            Some((dir, _)) => {
-                folders.insert(format!("{dir}/"));
+        match f.strip_prefix(&prefix) {
+            Some(rest) if rest.contains(".test.") => {
+                paths.insert(rest.to_owned());
             }
+            Some(rest) => match rest.rsplit_once('/') {
+                Some((dir, _)) => {
+                    paths.insert(format!("{dir}/"));
+                }
+                None => outside.push(f.clone()),
+            },
             None => outside.push(f.clone()),
         }
     }
-    // A folder inside another adds nothing: vitest's filter already matches it.
-    let kept: Vec<String> = folders
+    // A path inside a kept folder adds nothing: vitest's filter already matches it.
+    let kept: Vec<String> = paths
         .iter()
-        .filter(|d| !folders.iter().any(|o| o != *d && d.starts_with(o.as_str())))
+        .filter(|d| {
+            !paths
+                .iter()
+                .any(|o| o != *d && o.ends_with('/') && d.starts_with(o.as_str()))
+        })
         .cloned()
         .collect();
     (kept, outside)
@@ -558,7 +568,7 @@ pub fn derive(
                     }
                     let mut why = format!(
                         "{project}: the tests in other folders that import a changed file \
-                         (`vitest related`; the run service takes folders only)"
+                         (`vitest related`; the run service runs `vitest run` only)"
                     );
                     if !outside.is_empty() {
                         why.push_str(&format!(", and every test of {}", outside.join(" ")));
@@ -2402,6 +2412,35 @@ mod tests {
             vitest_folders("app", &files),
             (Vec::new(), strings(&["app/top.ts"]))
         );
+    }
+
+    /// A named test file runs alone, not its folder; one inside a folder that runs adds nothing.
+    #[test]
+    fn a_named_test_file_runs_alone_and_another_file_runs_its_folder() {
+        let files: BTreeSet<String> = [
+            "app/src/a/x.tsx",
+            "app/src/a/y.test.ts",
+            "app/src/b/walker.test.ts",
+            "app/src/b/c/z.test-support.ts",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        assert_eq!(
+            vitest_folders("app", &files),
+            (
+                strings(&["src/a/", "src/b/c/", "src/b/walker.test.ts"]),
+                Vec::new()
+            )
+        );
+        let d = derived(&["app/src/features/kanban/BoardColumns.tsx"], None);
+        let run = heavy_of(&d, "vitest-app").expect("a vitest-app run");
+        assert!(run.contains(&"src/features/kanban/".to_owned()), "{run:?}");
+        assert!(
+            run.contains(&"src/styles/hardPx.test.ts".to_owned()),
+            "{run:?}"
+        );
+        assert!(!run.contains(&"src/styles/".to_owned()), "{run:?}");
     }
 
     #[test]

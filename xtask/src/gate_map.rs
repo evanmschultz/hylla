@@ -257,15 +257,14 @@ const E2E_WALKERS: &[&str] = &[
     AXE_CHAINS_TEST,
     E2E_EVIDENCE_TEST,
 ];
-/// The app tests that walk app/src (or build it, as the phone bundle check does) and hold every
-/// file there to a rule. No test imports what they read, so the `app/src/` rule names them.
+/// The app tests that walk app/src and hold every file there to a rule. No test imports what they
+/// read, so the `app/src/` rule names them.
 const APP_SRC_WALKERS: &[&str] = &[
     "app/src/components/ui/touch-size.test.ts",
     "app/src/features/graph/noHoverTitle.test.ts",
     "app/src/lib/deviceWords.test.ts",
     "app/src/lib/storageNames.test.ts",
     "app/src/lib/windowForward.test.ts",
-    "app/src/mobile/MobileApp.test.tsx",
     "app/src/modules/settings/fontSettings.test.ts",
     "app/src/modules/settings/phoneTerminalFontSize.test.ts",
     "app/src/modules/settings/zoomLevel.test.ts",
@@ -1113,10 +1112,10 @@ pub const READS: &[(&str, &str)] = &[
     ),
 ];
 
-/// `(reader, file)`: files an app vitest file reads by path from outside its own folder, which
-/// no import makes `vitest related` see. A change to one runs the reader: a test file runs alone,
+/// `(reader, file)`: files an app vitest file reads by path, which no import makes
+/// `vitest related` see. A change to one runs the reader: a test file runs alone,
 /// a test-support file runs every test that imports it. A folder an app test walks is a
-/// [`RULES`] entry instead. `every_read_of_an_app_test_outside_its_folder_is_routed` holds this to
+/// [`RULES`] entry instead. `every_read_of_an_app_test_is_routed` holds this to
 /// the source.
 pub const VITEST_READS: &[(&str, &str)] = &[
     // The seeded workflow event names, byte-equal to the Rust golden.
@@ -1162,6 +1161,83 @@ pub const VITEST_READS: &[(&str, &str)] = &[
     (
         "app/src/styles/readable.test.ts",
         "app/src/mobile/phoneSelect.css",
+    ),
+    // Files a test reads by path from its own folder: a style sheet, or source it holds to a rule.
+    (
+        "app/src/features/flow/FlowSurface.test.tsx",
+        "app/src/features/flow/flow.css",
+    ),
+    (
+        "app/src/features/flow/FlowSurface.test.tsx",
+        "app/src/features/flow/FlowSurface.tsx",
+    ),
+    (
+        "app/src/features/flow/FlowSurface.test.tsx",
+        "app/src/features/flow/flowDraw.ts",
+    ),
+    (
+        "app/src/features/flow/FlowSurface.test.tsx",
+        "app/src/features/flow/FlowStepList.tsx",
+    ),
+    (
+        "app/src/features/flow/flowColors.test.ts",
+        "app/src/features/flow/flow.css",
+    ),
+    (
+        "app/src/mobile/phoneInputs.test.ts",
+        "app/src/mobile/phoneInputs.css",
+    ),
+    (
+        "app/src/mobile/phoneInputs.test.ts",
+        "app/src/mobile/main.tsx",
+    ),
+    (
+        "app/src/mobile/phoneInputs.test.ts",
+        "app/src/mobile/phoneLayers.css",
+    ),
+    (
+        "app/src/mobile/phoneSelect.test.ts",
+        "app/src/mobile/phoneSelect.css",
+    ),
+    (
+        "app/src/mobile/phoneSelect.test.ts",
+        "app/src/mobile/main.tsx",
+    ),
+    (
+        "app/src/modules/markdown/MarkdownPreviewPane.test.ts",
+        "app/src/modules/markdown/MarkdownPreviewPane.tsx",
+    ),
+    (
+        "app/src/modules/markdown/MarkdownPreviewPane.test.ts",
+        "app/src/modules/markdown/MarkdownText.tsx",
+    ),
+    (
+        "app/src/modules/preview/PreviewPane.test.ts",
+        "app/src/modules/preview/PreviewPane.tsx",
+    ),
+    (
+        "app/src/modules/terminal/block/blockFont.test.ts",
+        "app/src/modules/terminal/block/block.css",
+    ),
+    (
+        "app/src/styles/readable.test.ts",
+        "app/src/styles/globals.css",
+    ),
+    (
+        "app/src/styles/shadcnVendored.test.ts",
+        "app/src/styles/globals.css",
+    ),
+    (
+        "app/src/styles/shadcnVendored.test.ts",
+        "app/src/styles/shadcn-tailwind.css",
+    ),
+    (
+        "app/src/styles/shadcnVendored.test.ts",
+        "app/src/styles/shadcn-tailwind.LICENSE.md",
+    ),
+    (
+        "app/tests/page-server-watch.test.ts",
+        "app/tests/page-server-watch.ts",
     ),
 ];
 
@@ -7334,8 +7410,6 @@ GATE_FLAKES=/owned/flakes
         ("app/src/lib/deviceWords.test.ts", "app/src/", TS),
         ("app/src/lib/storageNames.test.ts", "app/src/", TS),
         ("app/src/lib/windowForward.test.ts", "app/src/", TS),
-        // It builds the phone bundle out of app/src.
-        ("app/src/mobile/MobileApp.test.tsx", "app/src/", TS_CSS),
         (
             "app/src/modules/settings/fontSettings.test.ts",
             "app/src/",
@@ -7379,6 +7453,10 @@ GATE_FLAKES=/owned/flakes
 
     /// The app tests that list a folder of their own making, and walk no app source.
     const NOT_WALKS: &[(&str, &str)] = &[
+        (
+            "app/src/mobile/MobileApp.test.tsx",
+            "lists the assets folder of the phone bundle its own build writes",
+        ),
         (
             "app/tests/page-server.test.ts",
             "lists the report and failure folders its runs write",
@@ -7517,7 +7595,7 @@ GATE_FLAKES=/owned/flakes
         }
     }
 
-    /// Literals in app tests that name a file outside the test's folder and are no read of it.
+    /// Literals in app tests that name a file and are no read of it.
     const NOT_APP_READS: &[(&str, &str, &str)] = &[
         (
             "app/src/features/kanban/KanbanCardDetail.asides.test.tsx",
@@ -7546,12 +7624,13 @@ GATE_FLAKES=/owned/flakes
         Some(parts.join("/"))
     }
 
-    /// Every tracked file an app test names by path outside its own folder, and does not import
-    /// from inside app/, runs that test: by `VITEST_READS`, a rule, or the whole app suite. A
-    /// path is a double-quoted literal, relative to the test's folder (`../`) or to the root.
+    /// Every tracked file an app test names by path, and does not import from inside app/, runs
+    /// that test: by `VITEST_READS`, a rule, or the whole app suite. A path is a double-quoted
+    /// literal: a bare file name in the test's own folder, or a path relative to that folder
+    /// (`./`, `../`) or to the root.
     /// Every `VITEST_READS` and `NOT_APP_READS` row is a literal the scan sees.
     #[test]
-    fn every_read_of_an_app_test_outside_its_folder_is_routed() {
+    fn every_read_of_an_app_test_is_routed() {
         let pkgs = real();
         let tracked: BTreeSet<String> = ci_job::git(&root(), &["ls-files"])
             .unwrap()
@@ -7583,10 +7662,12 @@ GATE_FLAKES=/owned/flakes
                         }
                     } else if roots.iter().any(|r| lit.starts_with(r)) {
                         lit.to_owned()
+                    } else if !lit.is_empty() && !lit.contains('/') {
+                        format!("{dir}{lit}")
                     } else {
                         continue;
                     };
-                    if !tracked.contains(&target) || target.starts_with(dir) {
+                    if !tracked.contains(&target) || target == *f {
                         continue;
                     }
                     let before = parts[..k].join("\"");
@@ -7623,11 +7704,11 @@ GATE_FLAKES=/owned/flakes
         }
     }
 
-    /// A file an app test reads by path from outside its folder, a file an app test walks, or a
-    /// phone source file the desktop's shipped-command lock reads runs its reader; a neighbour
-    /// none of them reads does not.
+    /// A file an app test reads by path, in its own folder or another, a file an app test walks,
+    /// or a phone source file the desktop's shipped-command lock reads runs its reader; a
+    /// neighbour none of them reads does not.
     #[test]
-    fn a_file_read_from_outside_its_readers_folder_runs_the_reader() {
+    fn a_file_an_app_test_reads_runs_the_reader() {
         let pkgs = real();
         let client = "app/src/lib/hylla/client.test.ts";
         let notices = "app/src/modules/notices/notices.test.ts";
@@ -7636,11 +7717,13 @@ GATE_FLAKES=/owned/flakes
         let store = "app/src/mobile/phoneStore.test.ts";
         let flow = "app/src/features/flow/flowColors.test.ts";
         let readable = "app/src/styles/readable.test.ts";
+        let shadcn = "app/src/styles/shadcnVendored.test.ts";
         let touch = APP_SRC_WALKERS[0];
         // (changed file, the app tests it runs, the app tests it does not, whether it reaches the
         // desktop crate when that is what the case is about). A workspace crate reaches the desktop
         // through its dependents already.
-        let cases: &[(&str, &[&str], &[&str], Option<bool>)] = &[
+        type Case<'a> = (&'a str, &'a [&'a str], &'a [&'a str], Option<bool>);
+        let cases: &[Case] = &[
             (
                 "crates/hylla-workflow/src/event.rs",
                 &[client],
@@ -7682,8 +7765,8 @@ GATE_FLAKES=/owned/flakes
             ("mobile/src-tauri/build.rs", &[], &[unlock], Some(false)),
             (
                 "app/src/styles/globals.css",
-                &[flow, touch],
-                &[readable],
+                &[flow, readable, shadcn, touch],
+                &[client],
                 None,
             ),
             (

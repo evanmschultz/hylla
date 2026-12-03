@@ -444,8 +444,8 @@ and runs only what it selects.
 - **How it selects:** `RULES` maps path shapes to tiers. A path inside a Rust package selects it
   and every package that depends on it through a path dependency, in all three Cargo graphs
   (`cargo metadata`). `READS` adds the files a package's tests read from outside it, and
-  `VITEST_READS` the files an app test reads by path from outside its folder (a Rust file, a
-  seed, a shared style sheet): a change to one runs that test, or every test that imports the
+  `VITEST_READS` the files an app test reads by path, in its own folder or another (a Rust file,
+  a seed, a style sheet): a change to one runs that test, or every test that imports the
   test-support file that reads it. A phone source file (`mobile/src-tauri/src/*.rs`) also selects
   the desktop crate, whose shipped-command lock reads every one. A front-end
   file the Tauri crates' vitest contract specs import, at any depth, selects that crate, and so does
@@ -537,10 +537,12 @@ and runs only what it selects.
   under `app/tests/`, `e2e/` and `real-app/` too, also runs `app/tests/signal-sites.test.ts` and
   `screenshot-paths.test.ts`, and one under `app/tests/e2e/` `axe-chains.test.ts` and
   `e2e-failure-evidence.test.ts`: they read every script there, and no test imports what they
-  read. Any file under `app/src/` runs the app/src walkers (`APP_SRC_WALKERS` in
-  `xtask/src/gate_map.rs`: touch size, device words, storage names, fonts, zoom, the settings
-  index, hard px, rem font sizes, safe area, type sizes, pills, class strings, licences, hover
-  titles, window focus, and the phone bundle build). xtask's tests fail when a test that lists a
+  read. Any file under `app/src/` but five JSON files with rules of their own, which no walker
+  reads, runs the app/src walkers (`APP_SRC_WALKERS` in `xtask/src/gate_map.rs`: touch size,
+  device words, storage names, fonts, the phone terminal font size, zoom, the settings index,
+  hard px, rem font sizes, safe area, type sizes, pills, class strings, licences, hover titles and
+  window focus). `cargo xtask check-mine` runs those walker files by name, not their folders.
+  xtask's tests fail when a test that lists a
   folder is not named, or a rule that can match a walked file does not name its walker.
 - **Coverage never runs on a push:** it reruns every Rust test instrumented, so the
   push gate would run them twice. It runs in `cargo xtask ci`, the before-a-release run.

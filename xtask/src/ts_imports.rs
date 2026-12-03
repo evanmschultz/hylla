@@ -331,53 +331,53 @@ pub fn tree_problems(root: &Path) -> Vec<String> {
         }
         Err(e) => out.push(format!("the contract walk: {e:#}")),
     }
-    let native = match real_app_reads(root) {
-        Ok(n) => n,
-        Err(e) => {
-            out.push(format!("the native scan: {e:#}"));
-            return out;
-        }
-    };
-    for f in NATIVE_CONTROLS {
-        if !native.contains(*f) {
-            out.push(format!("{f} is not in the native scan"));
-        }
-    }
-    for f in NOT_NATIVE_CONTROLS {
-        if native.contains(*f) {
-            out.push(format!("{f} is in the native scan"));
-        }
-    }
-    let found = native.iter().filter(|f| f.starts_with(FRONT_END)).count();
-    if found < 100 {
-        out.push(format!("only {found} front-end files found native"));
-    }
-    // The positive control: every front-end file `git grep` finds importing Tauri, apart from
-    // vitest specs and the named non-code files, is in the scan. This filter does not use the
-    // scan's own rules, so a wrong extension list or spec filter in the scan is named here.
-    match ci_job::git(root, &["grep", "-l", "-F", "@tauri-apps/", "--", FRONT_END]) {
-        Ok(Some(grep)) => {
-            let imports: Vec<&str> = grep
-                .lines()
-                .filter(|f| {
-                    !f.contains(".test.") && !NOT_CODE_EXTENSIONS.iter().any(|e| f.ends_with(e))
-                })
-                .collect();
-            if imports.len() < 100 {
-                out.push(format!(
-                    "only {} front-end files import Tauri",
-                    imports.len()
-                ));
+    match real_app_reads(root) {
+        Ok(native) => {
+            for f in NATIVE_CONTROLS {
+                if !native.contains(*f) {
+                    out.push(format!("{f} is not in the native scan"));
+                }
             }
-            out.extend(
-                imports
-                    .into_iter()
-                    .filter(|f| !native.contains(*f))
-                    .map(|f| format!("{f} imports Tauri and is not in the native scan")),
-            );
+            for f in NOT_NATIVE_CONTROLS {
+                if native.contains(*f) {
+                    out.push(format!("{f} is in the native scan"));
+                }
+            }
+            let found = native.iter().filter(|f| f.starts_with(FRONT_END)).count();
+            if found < 100 {
+                out.push(format!("only {found} front-end files found native"));
+            }
+            // The positive control: every front-end file `git grep` finds importing Tauri, apart
+            // from vitest specs and the named non-code files, is in the scan. This filter does not
+            // use the scan's own rules, so a wrong extension list or spec filter in the scan is
+            // named here.
+            match ci_job::git(root, &["grep", "-l", "-F", "@tauri-apps/", "--", FRONT_END]) {
+                Ok(Some(grep)) => {
+                    let imports: Vec<&str> = grep
+                        .lines()
+                        .filter(|f| {
+                            !f.contains(".test.")
+                                && !NOT_CODE_EXTENSIONS.iter().any(|e| f.ends_with(e))
+                        })
+                        .collect();
+                    if imports.len() < 100 {
+                        out.push(format!(
+                            "only {} front-end files import Tauri",
+                            imports.len()
+                        ));
+                    }
+                    out.extend(
+                        imports
+                            .into_iter()
+                            .filter(|f| !native.contains(*f))
+                            .map(|f| format!("{f} imports Tauri and is not in the native scan")),
+                    );
+                }
+                Ok(None) => out.push("`git grep` for Tauri imports failed".to_owned()),
+                Err(e) => out.push(format!("`git grep` for Tauri imports: {e:#}")),
+            }
         }
-        Ok(None) => out.push("`git grep` for Tauri imports failed".to_owned()),
-        Err(e) => out.push(format!("`git grep` for Tauri imports: {e:#}")),
+        Err(e) => out.push(format!("the native scan: {e:#}")),
     }
     // A new kind of front-end file must be named as code, which the scan reads, or as not code.
     match ci_job::git(root, &["ls-files", "--", FRONT_END]) {
@@ -490,7 +490,13 @@ mod tests {
     fn an_empty_tree_fails_every_scan() {
         let d = tempfile::tempdir().unwrap();
         let p = tree_problems(d.path());
-        assert!(!p.is_empty());
+        for scan in [
+            "the contract walk: ",
+            "the native scan: ",
+            "`git ls-files` of the front end",
+        ] {
+            assert!(p.iter().any(|l| l.starts_with(scan)), "{scan}: {p:?}");
+        }
     }
 
     /// The base side reads the text at a revision: here HEAD, against the scan of the tree.
