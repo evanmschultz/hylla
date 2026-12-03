@@ -53,14 +53,21 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
         self.bind_model(generation).await
     }
 
-    /// Claims the lease. The caller has readied the model first.
+    /// Claims the lease. The caller has readied the model first. Only a
+    /// claim answered with a fence clears the unanswered mark: a claim an
+    /// earlier, dropped turn sent may have written this owner's lease, and
+    /// a later stop must still give it up.
     async fn claim(&mut self) -> Step<Fence> {
         self.claim_unanswered = true;
         let claimed = self.store.claim(&self.owner, self.settings.lease_ms).await;
-        self.claim_unanswered = false;
         let Some(fence) = claimed.map_err(port)? else {
-            return Err(Turn::NoLease);
+            let state = self.store.state().await.map_err(port)?;
+            return Err(Turn::NoLease {
+                owner: state.owner,
+                lease_until_ms: state.lease_until_ms,
+            });
         };
+        self.claim_unanswered = false;
         self.fence = Some(fence.clone());
         Ok(fence)
     }

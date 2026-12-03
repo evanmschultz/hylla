@@ -32,6 +32,9 @@ pub enum Phase {
 /// The store's row for the board, as the worker needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreState {
+    /// Who holds the lease, and when it ends on the store's clock.
+    pub owner: Option<String>,
+    pub lease_until_ms: Option<i64>,
     pub generation: Option<String>,
     pub vectors_valid: bool,
     pub phase: Phase,
