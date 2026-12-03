@@ -10224,102 +10224,120 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// A use in the same file often has no edge: a constant, a type, a macro,
-    /// an import or a module variable is read with no call, and a call has
-    /// no edge where no server placed it. Each row edits what a unit names
-    /// and finds that unit restated, and an attribute or a decorator added
-    /// above a container restates what it holds. The last rows must not
-    /// spread: a comment a blank line above the first item, an item whose
-    /// name no other node spells, and a name another file spells.
+    /// A use in the same file that no edge carries reaches nothing (card
+    /// 7aee5793-16d3-4d8a-845d-aef9c115e398: the missing same-file edge): each row
+    /// edits what a unit reads, names or holds, and that unit keeps its
+    /// summary. An attribute or a decorator above a container is the
+    /// container's own text, not that of a method a blank line below its
+    /// header. The last rows must not spread either: a comment a blank line
+    /// above the first item, an item whose name no other node spells, and a
+    /// name another file spells.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_same_file_use_is_restated_with_what_it_names() {
+    async fn a_same_file_use_with_no_edge_is_not_restated() {
         const LIB: &str = "rust/src/lib.rs";
         const LONE_FN: &str = "\n\npub fn lone() -> u32 {\n    7\n}\n";
-        let rust =
-            |case, server, before: &str, after: &str, owed: Vec<(&'static str, &'static str)>| {
-                Reingest {
-                    case,
+        let rust = |case,
                     server,
-                    calls: &[],
-                    tree: vec![
-                        (OWN_BYTES_TREE[0].0, OWN_BYTES_TREE[0].1.to_owned()),
-                        (LIB, format!("{before}{LONE_FN}")),
-                    ],
-                    edits: vec![(LIB, format!("{after}{LONE_FN}"))],
-                    owed,
-                    kept: vec![(LIB, "pub fn lone")],
-                    untouched: vec![],
-                }
-            };
-        let other = |case, file: &'static str, before: &str, after: &str, owed, kept| Reingest {
+                    before: &str,
+                    after: &str,
+                    owed: Vec<(&'static str, &'static str)>,
+                    kept: Vec<(&'static str, &'static str)>| {
+            Reingest {
+                case,
+                server,
+                calls: &[],
+                tree: vec![
+                    (OWN_BYTES_TREE[0].0, OWN_BYTES_TREE[0].1.to_owned()),
+                    (LIB, format!("{before}{LONE_FN}")),
+                ],
+                edits: vec![(LIB, format!("{after}{LONE_FN}"))],
+                owed,
+                kept: kept.into_iter().chain([(LIB, "pub fn lone")]).collect(),
+                untouched: vec![],
+            }
+        };
+        let other = |case, file: &'static str, before: &str, after: &str, kept| Reingest {
             case,
             server: false,
             calls: &[],
             tree: vec![(file, before.to_owned())],
             edits: vec![(file, after.to_owned())],
-            owed,
+            owed: vec![],
             kept,
             untouched: vec![],
         };
         let rows = [
+            // No edge carries a same-file read (card 7aee5793-16d3-4d8a-845d-aef9c115e398).
             rust(
-                "a const a function reads",
+                "a const changed and a same-file fn that reads it",
                 true,
                 "pub const MAX_RETRIES: u32 = 3;\n\npub fn fetch() -> u32 {\n    MAX_RETRIES\n}",
                 "pub const MAX_RETRIES: u32 = 5;\n\npub fn fetch() -> u32 {\n    MAX_RETRIES\n}",
+                vec![(LIB, "pub const MAX_RETRIES")],
                 vec![(LIB, "pub fn fetch")],
             ),
+            // No edge carries a macro expansion (card 7aee5793-16d3-4d8a-845d-aef9c115e398).
             rust(
-                "a macro_rules body a function expands",
+                "a macro_rules body changed and a same-file fn that expands it",
                 true,
                 "macro_rules! double {\n    ($x:expr) => {\n        $x * 2\n    };\n}\n\npub fn twice() -> u32 {\n    double!(4)\n}",
                 "macro_rules! double {\n    ($x:expr) => {\n        $x * 3\n    };\n}\n\npub fn twice() -> u32 {\n    double!(4)\n}",
+                vec![],
                 vec![(LIB, "pub fn twice")],
             ),
+            // No edge carries an import's use (card 7aee5793-16d3-4d8a-845d-aef9c115e398).
             rust(
-                "an import a struct field names",
+                "an import swapped and a same-file field that names it",
                 true,
                 "use std::sync::Mutex;\n\npub struct Db {\n    lock: Mutex<u32>,\n}",
                 "use parking_lot::Mutex;\n\npub struct Db {\n    lock: Mutex<u32>,\n}",
+                vec![],
                 vec![(LIB, "lock: Mutex")],
             ),
+            // No server placed the call, so no edge carries it (card 7aee5793-16d3-4d8a-845d-aef9c115e398).
             rust(
-                "a callee's body, no server declared for the language",
+                "a callee's body changed, no server declared for the language",
                 false,
                 "pub fn helper() -> u32 {\n    1\n}\n\npub fn caller() -> u32 {\n    helper() + 1\n}",
                 "pub fn helper() -> u32 {\n    2\n}\n\npub fn caller() -> u32 {\n    helper() + 1\n}",
-                vec![(LIB, "pub fn helper"), (LIB, "helper() + 1")],
+                vec![(LIB, "pub fn helper")],
+                vec![(LIB, "helper() + 1")],
             ),
+            // The attribute is the impl's own text, not its method's: the
+            // method sits a blank line below the header.
             rust(
                 "an attribute added above an impl",
                 true,
-                "pub trait Store {\n    fn get(&self) -> u32;\n}\n\npub struct Db;\n\nimpl Store for Db {\n    fn get(&self) -> u32 {\n        1\n    }\n}",
-                "pub trait Store {\n    fn get(&self) -> u32;\n}\n\npub struct Db;\n\n#[async_trait]\nimpl Store for Db {\n    fn get(&self) -> u32 {\n        1\n    }\n}",
+                "pub trait Store {\n    fn get(&self) -> u32;\n}\n\npub struct Db;\n\nimpl Store for Db {\n\n    fn get(&self) -> u32 {\n        1\n    }\n}",
+                "pub trait Store {\n    fn get(&self) -> u32;\n}\n\npub struct Db;\n\n#[async_trait]\nimpl Store for Db {\n\n    fn get(&self) -> u32 {\n        1\n    }\n}",
+                vec![],
                 vec![(LIB, "        1\n")],
             ),
+            // No edge carries a same-file type use (card 7aee5793-16d3-4d8a-845d-aef9c115e398).
             other(
-                "an interface a function takes",
+                "an interface changed and a same-file function that takes it",
                 "m.ts",
                 "export interface Opts {\n  retries: number;\n}\n\nexport function run(o: Opts): number {\n  return o.retries;\n}\n\nexport function lone(): number {\n  return 7;\n}\n",
                 "export interface Opts {\n  retries: number;\n  timeout: number;\n}\n\nexport function run(o: Opts): number {\n  return o.retries;\n}\n\nexport function lone(): number {\n  return 7;\n}\n",
-                vec![("m.ts", "function run")],
-                vec![("m.ts", "function lone")],
+                vec![("m.ts", "function run"), ("m.ts", "function lone")],
             ),
+            // No edge carries a module variable read (card 7aee5793-16d3-4d8a-845d-aef9c115e398).
             other(
-                "a module variable a function reads",
+                "a module variable changed and a same-file function that reads it",
                 "m.py",
                 "RETRIES = 3\n\n\ndef fetch():\n    return RETRIES\n\n\ndef lone():\n    return 7\n",
                 "RETRIES = 5\n\n\ndef fetch():\n    return RETRIES\n\n\ndef lone():\n    return 7\n",
-                vec![("m.py", "def fetch")],
-                vec![("m.py", "def lone")],
+                vec![("m.py", "def fetch"), ("m.py", "def lone")],
             ),
+            // The decorated class's text is its own, not that of a method a
+            // blank line below its header. Adding a decorator would wrap the
+            // class in a new node, which gives what it holds new ids.
             other(
-                "a decorator added above a class",
+                "a decorator above a class edited",
                 "m.py",
-                "class Point:\n    x: int = 0\n\n    def norm(self):\n        return self.x\n\n\ndef lone():\n    return 7\n",
                 "@dataclass\nclass Point:\n    x: int = 0\n\n    def norm(self):\n        return self.x\n\n\ndef lone():\n    return 7\n",
-                vec![("m.py", "def norm")],
-                vec![("m.py", "def lone")],
+                "@dataclass(frozen=True)\nclass Point:\n    x: int = 0\n\n    def norm(self):\n        return self.x\n\n\ndef lone():\n    return 7\n",
+                vec![("m.py", "def norm"), ("m.py", "def lone")],
             ),
             Reingest {
                 case: "a comment at the top of a file, a blank line below it",
@@ -10391,13 +10409,15 @@ mod tests {
     }
 
     /// `use serde_json::to_string` becomes `use toml::to_string` above an
-    /// unchanged `save`: the function it calls lies outside the graph (an
-    /// ignored `vendor` folder), and now in another file. No byte of `save`
-    /// moved, yet what it calls did: it owes a new summary, and `lone` does
-    /// not. The calls pass sets each node's external calls before the
-    /// carry-over reads them.
+    /// unchanged `save`, a blank line between: the function it calls lies
+    /// outside the graph (an ignored `vendor` folder), and now in another
+    /// file. A call out of the graph is not a summary input, so `save` keeps
+    /// its summary; its row holds the new external calls all the same,
+    /// because the keep step compares whole rows. `lone` is untouched. The
+    /// calls pass sets each node's external calls before the carry-over
+    /// reads them.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_changed_external_callee_restates_its_caller() {
+    async fn a_changed_external_callee_rewrites_its_caller_s_row_and_keeps_its_summary() {
         let lib = |krate: &str| {
             format!(
                 "pub mod c;\n\nuse {krate}::to_string;\n\npub fn save() -> String {{\n    to_string()\n}}\n"
@@ -10448,8 +10468,16 @@ mod tests {
             "{:?}",
             save.core.external_calls
         );
-        assert_eq!(save.version.snapshot_start, at(2), "save owes a new row");
-        assert_eq!(save.enrichment, None, "save's summary named the old callee");
+        assert_eq!(
+            save.version.snapshot_start,
+            at(2),
+            "save's row holds its new external calls"
+        );
+        assert_eq!(
+            save.enrichment.map(|e| e.summary),
+            Some("about pub fn save".to_owned()),
+            "a call out of the graph is not a summary input"
+        );
         let lone = storage
             .get_node(&scope, &first["pub fn lone"].core.id)
             .await

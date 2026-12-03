@@ -1,26 +1,26 @@
 //! Summary carry-over across a re-ingest.
 //!
-//! A node that depends on nothing that changed KEEPS its summary; a node whose
-//! own bytes changed, or any of whose dependencies changed, owes a new one all
-//! the way up to the artifact. Without this, every re-ingest
-//! re-spends the whole corpus's tokens.
+//! The rule is the developer's: an item owes a new row and summary when its
+//! own text changed (with the block above it), or a child's or an edge
+//! target's summary is owed. Nothing else. A summary is written from exactly
+//! the item's own text, its direct children's summaries and the summaries of
+//! its dependency-edge targets, so those three are all that can make it
+//! stale. A node that owes nothing keeps its summary; without this, every
+//! re-ingest re-spends the whole corpus's tokens.
 //!
-//! "Changed" is a node that is new, whose own bytes changed (its kind, name,
-//! text, file, own span hash or calls out of the graph), whose surrounding
-//! text changed (all text directly above it back to a blank line, the raw
-//! bytes of a range no piece of its own holds, the head of each container
-//! that holds it), whose own dependencies are not the ones it had (a summary
-//! built from a callee that is gone describes a call that is not there), or
-//! that spells, in the same file, the name of something that changed there
-//! (a constant, a type, a macro, an import, a callee no edge reaches). A
-//! node that only moved in its file, or whose file changed elsewhere, says
-//! what it said before, so it seeds nothing; the keep step still writes its
-//! row with its new place, because it compares whole rows. When unsure it
-//! seeds: a missed seed is a stale summary, an extra one only costs time.
-//! Only the files whose raw bytes changed are read around their nodes.
-//! "Depends on" is [`Edge::is_dependency_ordering`] plus containment: a
-//! container's summary accumulates from its children, which is what carries
-//! staleness up to the artifact node.
+//! A node is a seed when it is new or its own text changed
+//! ([`own_text_changed`]): its kind, name, content, file or own span hash, or
+//! the block directly above it back to the nearest blank line, in any syntax.
+//! A container's own text is its whole span: its span hash covers its header
+//! and every piece it holds. A node is a seed too when its dependency targets
+//! are not the ones it had: a summary built from a callee that is gone
+//! describes a call that is not there.
+//!
+//! From the seeds, staleness goes to each node whose summary accumulates a
+//! stale one: [`Edge::is_dependency_ordering`] (a node whose dependency
+//! changed is restated) and containment, up from a child to its container
+//! and on to the artifact node. It never goes down from a container to what
+//! it holds, and never along a use no edge carries.
 //!
 //! The same set is what the unchanged-row keep must restate: a dependant owes
 //! a new generation, and with it a new row id, whether or not it held a
@@ -33,13 +33,11 @@ use std::num::NonZeroU32;
 use camino::Utf8Path;
 use hylla_llm::EmbedOutcome;
 use hylla_llm::fallback::{FallbackAction, FallbackEvent, FallbackField};
-use hylla_model::node::SOURCE_FILE_KIND;
 use hylla_model::{
     Edge, EdgeFamily, EnrichmentStatus, HashHex, Locator, Node, NodeCore, NodeId, Snapshot,
 };
 use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
 
-use crate::builder::code::INTERSTITIAL_KIND;
 use crate::embedding::{ContentEmbeddingRuntime, ContentFallback, EmbeddingLowerError};
 
 /// What the carry-over decided, for the ingest report.
@@ -91,32 +89,28 @@ fn dependencies<'a>(
     out
 }
 
-/// Whether what `after` says differs from what `before` said.
+/// Whether the own text of `after` differs from that of `before`.
 ///
-/// First what the node holds itself: its kind, its name, its text, its file,
-/// the hash of its own span, and the calls it makes out of the graph (a
-/// callee outside it has no node whose change would reach this one). The span
-/// hash covers the node's own normalized bytes and no offset, so a node moved
-/// by an edit above it reads as unchanged. Its place and its file's hashes are
-/// left out: they change with any edit to the file, and a node seeded by them
-/// would restate every node that depends on it. A node with no locator, such
-/// as a source file whose text is its content, is compared by that content.
+/// First what the node holds itself: its kind, its name, its content, its
+/// file and the hash of its own span. The span hash covers the node's own
+/// normalized bytes and no offset, so a node moved by an edit above it reads
+/// as unchanged. Its place and its file's hashes are left out: they change
+/// with any edit to the file. A container holds no content, so its span hash
+/// is its own text: its header and every piece it holds. A node with no
+/// locator, such as a source file whose text is its content, is compared by
+/// that content.
 ///
-/// Then what its file says around it, read from the pieces that tile the file
-/// on each side ([`FileText`]): its leading block, all text directly above it
-/// back to the nearest blank line, whatever the syntax (the developer's
-/// ruling: editing only the doc comment changes the item, and attributes and
-/// decorators say what it is too); the raw bytes of its range when it holds
-/// no content and no piece of its own tiles it (a markdown section, a marker),
-/// which its normalized span hash reads past; and the head of each container
-/// that holds it, out to the outermost ([`Side::head`]: the container's
-/// leading block and its header, so an attribute added above an impl, a
-/// decorator above a class, a `#[cfg]` on an enclosing module, an impl's
-/// bounds or a class's base all reach each member). Where the pieces do not
-/// hold its file's text (a markdown file, a file that is not UTF-8), any
-/// change to the file's raw bytes seeds it: a missed seed is a stale summary,
-/// an extra one only costs time.
-fn own_bytes_changed<'a>(
+/// Then the text its file holds around it, read from the pieces that tile
+/// the file on each side ([`FileText`]): the block directly above it back to
+/// the nearest blank line, whatever the syntax (the developer's ruling:
+/// editing only the doc comment changes the item, and attributes and
+/// decorators say what it is too), and the raw bytes of its range when it
+/// holds no content and no piece of its own tiles it (a markdown section, a
+/// marker), which its normalized span hash reads past. Where the pieces do
+/// not hold its file's text (a markdown file, a file that is not UTF-8), any
+/// change to the file's raw bytes seeds it: a missed seed is a stale
+/// summary, an extra one only costs time.
+fn own_text_changed<'a>(
     before: &'a NodeCore,
     before_side: &'a Side<'a>,
     after: &'a NodeCore,
@@ -131,7 +125,6 @@ fn own_bytes_changed<'a>(
     if before.kind != after.kind
         || before.name != after.name
         || before.content != after.content
-        || before.external_calls != after.external_calls
         || span(before) != span(after)
     {
         return true;
@@ -167,7 +160,7 @@ fn own_bytes_changed<'a>(
         return true;
     }
     let untiled = |side: &Side<'_>, core: &NodeCore| !side.tiled.contains(&core.id);
-    if before.content.is_none()
+    before.content.is_none()
         && (untiled(before_side, before) || untiled(after_side, after))
         && !same.bytes(
             (was.file_path.as_path(), old),
@@ -175,67 +168,21 @@ fn own_bytes_changed<'a>(
             (is.file_path.as_path(), new),
             new_range,
         )
-    {
-        return true;
-    }
-    let (old_holders, new_holders) = (
-        before_side.holders(&before.id),
-        after_side.holders(&after.id),
-    );
-    old_holders.len() != new_holders.len()
-        || old_holders
-            .iter()
-            .zip(&new_holders)
-            .any(|(old, new)| head_changed(before_side, old, after_side, new, same))
-}
-
-/// Whether the head of the container `after` ([`Side::head`]) differs from
-/// that of `before`.
-fn head_changed<'a>(
-    before_side: &'a Side<'a>,
-    before: &'a NodeCore,
-    after_side: &'a Side<'a>,
-    after: &'a NodeCore,
-    same: &mut SameBytes<'a>,
-) -> bool {
-    match (before_side.head(before), after_side.head(after)) {
-        (None, None) => false,
-        (Some((old_file, old_text, old_head)), Some((new_file, new_text, new_head))) => !same
-            .bytes(
-                (old_file, old_text),
-                old_head,
-                (new_file, new_text),
-                new_head,
-            ),
-        _ => true,
-    }
 }
 
 /// One side's nodes in the files whose raw bytes changed, as the files they
-/// tile: what [`own_bytes_changed`] and [`seed_by_name`] read around a
-/// node. A file whose raw bytes are the same on both sides has no node here:
-/// none of its nodes can have changed around it.
+/// tile: what [`own_text_changed`] reads around a node. A file whose raw
+/// bytes are the same on both sides has no node here: none of its nodes can
+/// have changed around it.
 struct Side<'a> {
     /// Each file's pieces: the located nodes holding the exact text of their
     /// range. A file's text is stitched from them on first use, so only the
     /// files a changed node sits in are ever stitched.
     pieces: HashMap<&'a Utf8Path, (Vec<Piece<'a>>, OnceCell<FileText>)>,
-    /// Each node's direct container, when that container is no file holder:
-    /// the node whose header the node reads.
-    container: HashMap<&'a NodeId, &'a NodeCore>,
-    /// Each container's items, by where each starts, in order, and its
-    /// header once read.
-    items: HashMap<&'a NodeId, Items>,
     /// The nodes whose bytes their own pieces tile: a change inside one
     /// reaches it through its pieces.
     tiled: HashSet<&'a NodeId>,
-    /// Each container's members, the inverse of `container`.
-    members: HashMap<&'a NodeId, Vec<&'a NodeCore>>,
 }
-
-/// A container's items, by where each starts, in order, and its header once
-/// read.
-type Items = (Vec<u64>, OnceCell<Option<(usize, usize)>>);
 
 /// One piece of a file: its range, its id (the tie-break between two pieces
 /// of one range) and its text.
@@ -248,7 +195,7 @@ impl<'a> Side<'a> {
         edges: &'a [Edge],
         files: &HashSet<&'a Utf8Path>,
     ) -> Self {
-        let mut by_id: HashMap<&'a NodeId, &'a NodeCore> = HashMap::new();
+        let mut in_side: HashSet<&'a NodeId> = HashSet::new();
         let mut pieces: HashMap<&'a Utf8Path, (Vec<Piece<'a>>, OnceCell<FileText>)> =
             HashMap::new();
         let in_files = |node: &&'a Node| {
@@ -258,7 +205,7 @@ impl<'a> Side<'a> {
                 .is_some_and(|at| files.contains(at.file_path.as_path()))
         };
         for node in nodes.filter(in_files) {
-            by_id.insert(&node.core.id, &node.core);
+            in_side.insert(&node.core.id);
             let (Some(at), Some(text)) = (node.core.locator.as_ref(), node.core.content.as_deref())
             else {
                 continue;
@@ -274,101 +221,18 @@ impl<'a> Side<'a> {
                 ));
             }
         }
-        let mut container: HashMap<&'a NodeId, &'a NodeCore> = HashMap::new();
-        let mut items: HashMap<&'a NodeId, Items> = HashMap::new();
-        let mut tiled = HashSet::new();
-        for edge in edges
+        let tiled = edges
             .iter()
-            .filter(|e| e.edge_family == EdgeFamily::Contains)
-        {
-            if edge.span.is_none() {
-                continue;
-            }
-            let (Some(&holder), Some(&item)) = (by_id.get(&edge.from), by_id.get(&edge.to)) else {
-                if by_id.contains_key(&edge.from) {
-                    tiled.insert(&edge.from);
-                }
-                continue;
-            };
-            tiled.insert(&edge.from);
-            let (Some(outer), Some(inner)) = (holder.locator.as_ref(), item.locator.as_ref())
-            else {
-                continue;
-            };
-            if holder.kind == SOURCE_FILE_KIND
-                || outer.file_path != inner.file_path
-                || inner.start_byte < outer.start_byte
-            {
-                continue;
-            }
-            // A node held twice reads the header of the lesser id, on each
-            // side alike.
-            container
-                .entry(&item.id)
-                .and_modify(|held| {
-                    if holder.id < held.id {
-                        *held = holder;
-                    }
-                })
-                .or_insert(holder);
-            if item.kind != INTERSTITIAL_KIND {
-                items
-                    .entry(&holder.id)
-                    .or_default()
-                    .0
-                    .push(inner.start_byte);
-            }
-        }
-        for (starts, _) in items.values_mut() {
-            starts.sort_unstable();
-        }
-        let mut members: HashMap<&'a NodeId, Vec<&'a NodeCore>> = HashMap::new();
-        for (&item, holder) in &container {
-            if let Some(&item) = by_id.get(item) {
-                members.entry(&holder.id).or_default().push(item);
-            }
-        }
-        Self {
-            pieces,
-            container,
-            items,
-            tiled,
-            members,
-        }
+            .filter(|e| e.edge_family == EdgeFamily::Contains && e.span.is_some())
+            .filter_map(|e| in_side.get(&e.from).copied())
+            .collect();
+        Self { pieces, tiled }
     }
 
     /// `file`'s text as its pieces hold it, stitched once.
     fn text(&self, file: &Utf8Path) -> Option<&FileText> {
         let (pieces, text) = self.pieces.get(file)?;
         Some(text.get_or_init(|| FileText::stitch(pieces)))
-    }
-
-    /// The containers holding `id`, the direct one first, out to the
-    /// outermost one that is no file holder.
-    fn holders(&self, id: &NodeId) -> Vec<&'a NodeCore> {
-        let mut out: Vec<&'a NodeCore> = Vec::new();
-        let mut at = id;
-        while let Some(&holder) = self.container.get(at) {
-            // Two nodes holding each other over one range would loop.
-            if out.iter().any(|seen| seen.id == holder.id) {
-                break;
-            }
-            out.push(holder);
-            at = &holder.id;
-        }
-        out
-    }
-
-    /// The head of the container `holder`: its leading block, from where
-    /// that begins (so the attributes and decorators above it count), to the
-    /// end of its header ([`FileText::header`]). Its file, the file's text,
-    /// and the head's range in it.
-    fn head(&self, holder: &'a NodeCore) -> Option<(&'a Utf8Path, &FileText, (usize, usize))> {
-        let at = holder.locator.as_ref()?;
-        let text = self.text(&at.file_path)?;
-        let (starts, header) = self.items.get(&holder.id)?;
-        let (start, end) = (*header.get_or_init(|| text.header(at, starts)))?;
-        Some((at.file_path.as_path(), text, (text.block_start(start), end)))
     }
 }
 
@@ -431,40 +295,6 @@ impl FileText {
         let start = usize::try_from(at.start_byte).ok()?;
         let end = usize::try_from(at.end_byte).ok()?;
         (self.whole && start <= end && end <= self.text.len()).then_some((start, end))
-    }
-
-    /// The header of a container at `at` whose items start at `starts`, in
-    /// order: from its start to the first item that begins a line of its
-    /// own, cut at the last blank line above that item when one lies inside,
-    /// so the item's leading block stays out. An item sharing a line with
-    /// the text before it, such as a trait bound, is part of the header.
-    /// With no item on a line of its own, the whole container is its header.
-    /// Each byte is read once.
-    fn header(&self, at: &Locator, starts: &[u64]) -> Option<(usize, usize)> {
-        let (start, end) = self.range(at)?;
-        let bytes = self.text.as_bytes();
-        let mut scanned = start;
-        let mut line: Option<usize> = None;
-        for &item in starts {
-            let item = usize::try_from(item).ok()?;
-            if item < scanned || item > end {
-                continue;
-            }
-            if let Some(newline) = bytes[scanned..item].iter().rposition(|&b| b == b'\n') {
-                line = Some(scanned + newline + 1);
-            }
-            scanned = item;
-            if let Some(line) = line
-                && self
-                    .text
-                    .get(line..item)
-                    .is_some_and(|lead| lead.trim().is_empty())
-            {
-                let cut = self.block_start(item);
-                return Some((start, if cut > start { cut } else { item }));
-            }
-        }
-        Some((start, end))
     }
 
     /// Where the leading block of an item starting at `start` begins: just
@@ -549,393 +379,6 @@ fn changed_files<'a>(
         .collect()
 }
 
-/// Whether `core` is an item of its file: no run between items and no file
-/// holder.
-fn is_item(core: &NodeCore) -> bool {
-    core.kind != INTERSTITIAL_KIND && core.kind != SOURCE_FILE_KIND
-}
-
-/// The run between two items that opens a container: its header, which
-/// the container's own name stands for.
-fn opens_container(side: &Side<'_>, core: &NodeCore) -> bool {
-    let start = |core: &NodeCore| core.locator.as_ref().map(|at| at.start_byte);
-    side.container
-        .get(&core.id)
-        .is_some_and(|holder| start(holder) == start(core))
-}
-
-/// Each identifier of `text` and where it starts: a maximal run of ASCII
-/// letters, digits and `_` that does not start with a digit, two bytes or
-/// longer. A non-ASCII byte parts two runs, so every cut falls on a
-/// character boundary.
-fn identifiers(text: &str) -> impl Iterator<Item = (usize, &str)> {
-    let bytes = text.as_bytes();
-    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    let mut at = 0;
-    std::iter::from_fn(move || {
-        loop {
-            while at < bytes.len() && !word(bytes[at]) {
-                at += 1;
-            }
-            if at == bytes.len() {
-                return None;
-            }
-            let start = at;
-            while at < bytes.len() && word(bytes[at]) {
-                at += 1;
-            }
-            if at - start >= 2 && !bytes[start].is_ascii_digit() {
-                return Some((start, &text[start..at]));
-            }
-        }
-    })
-}
-
-/// The identifier a use of the item named `name` spells: the name itself,
-/// or its last path segment (`Mutex` of `std::sync::Mutex`).
-fn name_identifier(name: &str) -> Option<&str> {
-    identifiers(name).last().map(|(_, word)| word)
-}
-
-/// Whether `line` is only a comment, by the markers most languages use. A
-/// comment names nothing another item reads, so its words seed nothing.
-fn is_comment(line: &str) -> bool {
-    let line = line.trim_start();
-    ["//", "/*", "*", "--", "<!--", "# "]
-        .iter()
-        .any(|marker| line.starts_with(marker))
-        || line == "#"
-}
-
-/// Seeds, in each file whose raw bytes changed, every node that names what
-/// changed there. A use in the same file often has no edge: a constant, a
-/// static, a type, a field, a macro, an import or a module variable is read
-/// with no call, and a call has no edge where no server placed it. So the
-/// names of what changed are looked for in the rest of the file:
-///
-/// - the name (its last path segment) of each seeded item that holds its
-///   own text, of each container whose head changed or that is new, and of
-///   each such item the previous side held and the candidate does not;
-/// - the name of each container that gained or lost an item (an enum's
-///   variant), looked for in items and leading blocks only: another
-///   container of that name holds what it held;
-/// - each identifier on a line that changed in the runs between items
-///   (imports, module variables, statements), comparing the old and the new
-///   lines of the file's runs as two multisets, a comment line left out. A
-///   container's header run is left out too: the container's name stands
-///   for it.
-///
-/// A node holding one of those identifiers as a whole word in its own text
-/// or its leading block is a seed; a container holding one in its head
-/// ([`Side::head`]) is a seed with every node it holds, transitively. Each
-/// node seeded so adds its own name in turn, as an edge would carry its
-/// change to what reads it. The over-seeding accepted: a common name (`new`,
-/// `id`) that changes seeds each node of its file that spells it, and a
-/// name used before the first blank line of a one-line file seeds every item
-/// after it there. Another file is never read: its uses reach it by edges.
-///
-/// Each changed file's text is cut into identifiers once, each identifier
-/// is looked for once and each node is reached once by its leading block,
-/// so the cost is linear in the bytes and nodes of the changed files.
-fn seed_by_name<'a>(
-    previous: &'a HashMap<NodeId, Node>,
-    nodes: &'a [Node],
-    index: &HashMap<&'a NodeId, usize>,
-    files: &HashSet<&'a Utf8Path>,
-    (before, after): (&'a Side<'a>, &'a Side<'a>),
-    same: &mut SameBytes<'a>,
-    stale: &mut [bool],
-) {
-    type InFile<'a> = (Vec<&'a Node>, Vec<usize>);
-    let mut by_file: HashMap<&'a Utf8Path, InFile<'a>> = HashMap::new();
-    let in_files = |node: &'a Node| {
-        node.core
-            .locator
-            .as_ref()
-            .map(|at| at.file_path.as_path())
-            .filter(|file| files.contains(file))
-    };
-    for node in previous.values() {
-        if let Some(file) = in_files(node) {
-            by_file.entry(file).or_default().0.push(node);
-        }
-    }
-    for (i, node) in nodes.iter().enumerate() {
-        if let Some(file) = in_files(node) {
-            by_file.entry(file).or_default().1.push(i);
-        }
-    }
-    for (file, (old, new)) in by_file {
-        // Where the pieces do not hold the text, the file's raw hash
-        // seeded every node of it.
-        let Some(text) = after.text(file).filter(|text| text.whole) else {
-            continue;
-        };
-        // Each name to look for, and whether a container's head that spells
-        // it makes the container a seed with all it holds.
-        let mut names: Vec<(&'a str, bool)> = Vec::new();
-        let container = |side: &Side<'_>, core: &NodeCore| side.members.contains_key(&core.id);
-        let items_of = |side: &Side<'a>, id: &NodeId| -> BTreeSet<&'a NodeId> {
-            side.members
-                .get(id)
-                .into_iter()
-                .flatten()
-                .filter(|member| is_item(member))
-                .map(|member| &member.id)
-                .collect()
-        };
-        for &i in &new {
-            let core = &nodes[i].core;
-            if !stale[i] || !is_item(core) {
-                continue;
-            }
-            let full = core.content.is_some()
-                || (container(after, core)
-                    && previous
-                        .get(&core.id)
-                        .is_none_or(|prev| head_changed(before, &prev.core, after, core, same)));
-            // A container that gained or lost an item (an enum's variant)
-            // says something new to what spells its name, but not to every
-            // other container of that name: what each holds is unchanged.
-            let held = container(after, core)
-                && previous.get(&core.id).is_some_and(|prev| {
-                    items_of(before, &prev.core.id) != items_of(after, &core.id)
-                });
-            if full || held {
-                names.extend(name_identifier(&core.name).map(|name| (name, full)));
-            }
-        }
-        let mut lines: HashMap<&'a str, i64> = HashMap::new();
-        for prev in &old {
-            let core = &prev.core;
-            let gone = !index.contains_key(&core.id);
-            if gone && is_item(core) && (core.content.is_some() || container(before, core)) {
-                names.extend(name_identifier(&core.name).map(|name| (name, true)));
-            }
-        }
-        let runs = old
-            .iter()
-            .map(|prev| (&prev.core, before, -1))
-            .chain(new.iter().map(|&i| (&nodes[i].core, after, 1)));
-        for (core, side, count) in runs {
-            if core.kind != INTERSTITIAL_KIND || opens_container(side, core) {
-                continue;
-            }
-            for line in core.content.as_deref().unwrap_or_default().split('\n') {
-                *lines.entry(line.trim_end()).or_default() += count;
-            }
-        }
-        for (line, count) in lines {
-            if count != 0 && !is_comment(line) {
-                names.extend(identifiers(line).map(|(_, word)| (word, true)));
-            }
-        }
-        if names.is_empty() {
-            continue;
-        }
-        let mut seeds = ByName::of(text, nodes, &new, after, index, stale);
-        seeds.todo = names;
-        seeds.run();
-    }
-}
-
-/// The search [`seed_by_name`] runs in one changed file.
-struct ByName<'a, 's> {
-    text: &'a FileText,
-    nodes: &'a [Node],
-    after: &'a Side<'a>,
-    index: &'s HashMap<&'a NodeId, usize>,
-    stale: &'s mut [bool],
-    /// The identifiers still to look for, and those looked for, each with
-    /// whether a container's head that spells it closes the container.
-    todo: Vec<(&'a str, bool)>,
-    seen: HashSet<(&'a str, bool)>,
-    /// Where each identifier of the file's text starts.
-    at: HashMap<&'a str, Vec<usize>>,
-    /// The file's pieces (start, end, node), by start.
-    pieces: Vec<(usize, usize, usize)>,
-    /// The items a leading block belongs to (start, node), by start, and
-    /// for each the next one not yet reached ([`Self::next`]).
-    items: Vec<(usize, usize)>,
-    next: Vec<usize>,
-    /// The containers whose members are all seeds.
-    closed: HashSet<usize>,
-}
-
-impl<'a, 's> ByName<'a, 's> {
-    fn of(
-        text: &'a FileText,
-        nodes: &'a [Node],
-        in_file: &[usize],
-        after: &'a Side<'a>,
-        index: &'s HashMap<&'a NodeId, usize>,
-        stale: &'s mut [bool],
-    ) -> Self {
-        let mut at: HashMap<&'a str, Vec<usize>> = HashMap::new();
-        for (start, word) in identifiers(&text.text) {
-            at.entry(word).or_default().push(start);
-        }
-        let mut pieces = Vec::new();
-        let mut items = Vec::new();
-        for &i in in_file {
-            let core = &nodes[i].core;
-            let Some((start, end)) = core.locator.as_ref().and_then(|l| {
-                Some((
-                    usize::try_from(l.start_byte).ok()?,
-                    usize::try_from(l.end_byte).ok()?,
-                ))
-            }) else {
-                continue;
-            };
-            let holds_text = core
-                .content
-                .as_deref()
-                .is_some_and(|content| start < end && content.len() == end - start);
-            if holds_text {
-                pieces.push((start, end, i));
-            }
-            if is_item(core) && (holds_text || after.members.contains_key(&core.id)) {
-                items.push((start, i));
-            }
-        }
-        pieces.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
-        items.sort_unstable();
-        let next = (0..=items.len()).collect();
-        Self {
-            text,
-            nodes,
-            after,
-            index,
-            stale,
-            todo: Vec::new(),
-            seen: HashSet::new(),
-            at,
-            pieces,
-            items,
-            next,
-            closed: HashSet::new(),
-        }
-    }
-
-    fn run(&mut self) {
-        while let Some((word, full)) = self.todo.pop() {
-            if self.seen.contains(&(word, true)) || !self.seen.insert((word, full)) {
-                continue;
-            }
-            self.look(word, full);
-        }
-    }
-
-    /// Seeds each node that holds `word` where it is spelt; when `full`, a
-    /// container whose head spells it is a seed with all it holds.
-    fn look(&mut self, word: &'a str, full: bool) {
-        let (nodes, after) = (self.nodes, self.after);
-        for h in self.at.get(word).cloned().unwrap_or_default() {
-            let end = h + word.len();
-            // The pieces holding it, and the containers whose head does.
-            let last = self.pieces.partition_point(|piece| piece.0 <= h);
-            let first_start = last.checked_sub(1).map(|k| self.pieces[k].0);
-            let mut k = last;
-            while k > 0 && Some(self.pieces[k - 1].0) == first_start {
-                k -= 1;
-                let (_, stop, i) = self.pieces[k];
-                if end > stop {
-                    continue;
-                }
-                let core = &nodes[i].core;
-                if is_item(core) {
-                    self.seed(i);
-                }
-                let holders = if full {
-                    after.holders(&core.id)
-                } else {
-                    Vec::new()
-                };
-                for holder in holders {
-                    if let Some((_, _, (from, to))) = after.head(holder)
-                        && from <= h
-                        && end <= to
-                        && let Some(&c) = self.index.get(&holder.id)
-                    {
-                        self.close(c);
-                    }
-                }
-            }
-            // The items whose leading block holds it: those that start after
-            // it and before the next blank line.
-            let blank = self.text.blank_ends.partition_point(|&e| e <= h);
-            let until = self
-                .text
-                .blank_ends
-                .get(blank)
-                .copied()
-                .unwrap_or(usize::MAX);
-            let mut j = self.next_from(self.items.partition_point(|item| item.0 < end));
-            while j < self.items.len() && self.items[j].0 < until {
-                self.next[j] = j + 1;
-                let i = self.items[j].1;
-                if full && after.members.contains_key(&nodes[i].core.id) {
-                    self.close(i);
-                } else {
-                    self.seed(i);
-                }
-                j = self.next_from(j + 1);
-            }
-        }
-    }
-
-    /// The first item from `j` on that no leading block has reached yet.
-    fn next_from(&mut self, mut j: usize) -> usize {
-        let mut root = j;
-        while self.next[root] != root {
-            root = self.next[root];
-        }
-        while j != root {
-            let up = self.next[j];
-            self.next[j] = root;
-            j = up;
-        }
-        root
-    }
-
-    /// Seeds node `i`; an item that holds its own text or a container adds
-    /// its name to look for.
-    fn seed(&mut self, i: usize) {
-        if self.stale[i] {
-            return;
-        }
-        self.stale[i] = true;
-        let core = &self.nodes[i].core;
-        if is_item(core) && (core.content.is_some() || self.after.members.contains_key(&core.id)) {
-            self.todo
-                .extend(name_identifier(&core.name).map(|name| (name, true)));
-        }
-    }
-
-    /// Seeds container `c` and every node it holds, transitively.
-    fn close(&mut self, c: usize) {
-        let (nodes, after) = (self.nodes, self.after);
-        let mut open = vec![c];
-        while let Some(c) = open.pop() {
-            if !self.closed.insert(c) {
-                continue;
-            }
-            self.todo
-                .extend(name_identifier(&nodes[c].core.name).map(|name| (name, true)));
-            self.seed(c);
-            for member in after.members.get(&nodes[c].core.id).into_iter().flatten() {
-                if let Some(&m) = self.index.get(&member.id) {
-                    if after.members.contains_key(&member.id) {
-                        open.push(m);
-                    } else {
-                        self.seed(m);
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// Every candidate node that owes a new generation: new, changed, depending on
 /// other nodes than before, or depending — transitively — on one that is.
 #[must_use]
@@ -965,20 +408,11 @@ pub fn restated(
         stale.push(match previous.get(&n.core.id) {
             None => true,
             Some(prev) => {
-                own_bytes_changed(&prev.core, &side_before, &n.core, &side_after, &mut same)
+                own_text_changed(&prev.core, &side_before, &n.core, &side_after, &mut same)
                     || before.get(&n.core.id) != after.get(&n.core.id)
             }
         });
     }
-    seed_by_name(
-        previous,
-        nodes,
-        &index,
-        &files,
-        (&side_before, &side_after),
-        &mut same,
-        &mut stale,
-    );
 
     // dependants[i] = the candidate nodes whose summary accumulates node i.
     let mut dependants: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
@@ -1715,12 +1149,13 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// A node whose calls out of the graph changed says something new though
-    /// no byte of it moved: `use serde_json::to_string` became `use
-    /// toml::to_string` above an unchanged `save`. Its caller owes a new
-    /// summary with it.
+    /// A node's calls out of the graph are not its own text, nor a child's
+    /// or an edge target's summary: `use serde_json::to_string` became `use
+    /// toml::to_string` above an unchanged `save`, a blank line between, and
+    /// neither `save` nor its caller owes a new summary. The keep step still
+    /// writes `save`'s row, because it compares whole rows.
     #[test]
-    fn a_node_whose_external_calls_changed_owes_a_new_summary() {
+    fn a_node_whose_external_calls_changed_keeps_its_summary() {
         let call = |path: &str| ExternalCall {
             name: "to_string".into(),
             detail: String::new(),
@@ -1733,16 +1168,16 @@ mod tests {
         before.core.external_calls = vec![call("serde_json/src/ser.rs")];
         let previous = previous_of(vec![before, summarized("caller", "fn caller() { save() }")]);
         let edges = vec![edge("caller", "save", EdgeFamily::DependsOn, Some("calls"))];
-        for (case, path, owed) in [
-            ("its callee moved to another crate", "toml/src/ser.rs", true),
-            ("its callee stayed", "serde_json/src/ser.rs", false),
+        for (case, path) in [
+            ("its callee moved to another crate", "toml/src/ser.rs"),
+            ("its callee stayed", "serde_json/src/ser.rs"),
         ] {
             let mut save = node("save", body);
             save.core.external_calls = vec![call(path)];
             let candidate = vec![save, node("caller", "fn caller() { save() }")];
             let stale = restated(&previous, &edges, &candidate, &edges);
-            assert_eq!(stale.contains(&id("save")), owed, "{case}: save");
-            assert_eq!(stale.contains(&id("caller")), owed, "{case}: caller");
+            assert!(!stale.contains(&id("save")), "{case}: save");
+            assert!(!stale.contains(&id("caller")), "{case}: caller");
         }
     }
 
@@ -1794,11 +1229,14 @@ mod tests {
         contains
     }
 
-    /// What a method says depends on the header of the impl, class or trait
-    /// that holds it: each item in a container whose header changed owes a
-    /// new summary, and so does each node that depends on one.
+    /// A container's header is its own text, not its members': a changed
+    /// header makes the container owe a new summary through the piece that
+    /// holds the header, which it contains. `a` starts on the line below the
+    /// header, so the header is in the block above `a` and `a` owes too. `b`,
+    /// a blank line below `a`, owes nothing: its summary is not written from
+    /// its container's header. Nor does `user`, which calls `b`.
     #[test]
-    fn a_changed_container_header_restates_each_item_in_it() {
+    fn a_changed_container_header_restates_the_container_not_what_it_holds() {
         let rows = [
             (
                 "a bound changed",
@@ -1816,11 +1254,16 @@ mod tests {
             ("unchanged", "impl Foo {", "impl Foo {", false),
         ];
         let mut wrong = Vec::new();
-        for (case, before, after, owed) in rows {
+        for (case, before, after, changed) in rows {
             let (prior, prior_edges) = in_container(before);
             let (candidate, edges) = in_container(after);
             let stale = restated(&previous_of(prior), &prior_edges, &candidate, &edges);
-            for name in ["a", "b", "user"] {
+            for (name, owed) in [
+                ("container", changed),
+                ("a", changed),
+                ("b", false),
+                ("user", false),
+            ] {
                 if stale.contains(&id(name)) != owed {
                     wrong.push(format!("{case}: {name} owes {}", !owed));
                 }
@@ -1968,7 +1411,7 @@ mod tests {
 
     /// Rows through the shipped parser: (file, before, after, the text of
     /// the item, whether it and the node that calls it owe a new summary).
-    const PARSED_ROWS: [(&str, &str, &str, &str, bool); 9] = [
+    const PARSED_ROWS: [(&str, &str, &str, &str, bool); 11] = [
         (
             "lib.rs",
             "/// Old\n#[must_use]\npub fn f() -> i32 {\n    1\n}\n",
@@ -1990,12 +1433,21 @@ mod tests {
             "pub fn f",
             false,
         ),
+        // A container's header is its own text: the impl owes, and a method
+        // a blank line below the header does not.
+        (
+            "lib.rs",
+            "impl<T: Clone> Foo<T> {\n    fn a() {}\n\n    fn b() {}\n}\n",
+            "impl<T: Copy> Foo<T> {\n    fn a() {}\n\n    fn b() {}\n}\n",
+            "impl<T: Copy>",
+            true,
+        ),
         (
             "lib.rs",
             "impl<T: Clone> Foo<T> {\n    fn a() {}\n\n    fn b() {}\n}\n",
             "impl<T: Copy> Foo<T> {\n    fn a() {}\n\n    fn b() {}\n}\n",
             "fn b",
-            true,
+            false,
         ),
         (
             "m.py",
@@ -2008,8 +1460,15 @@ mod tests {
             "m.py",
             "class A(B):\n    x = 1\n\n    def m(self):\n        pass\n",
             "class A(C):\n    x = 1\n\n    def m(self):\n        pass\n",
-            "def m",
+            "class A(C)",
             true,
+        ),
+        (
+            "m.py",
+            "class A(B):\n    x = 1\n\n    def m(self):\n        pass\n",
+            "class A(C):\n    x = 1\n\n    def m(self):\n        pass\n",
+            "def m",
+            false,
         ),
         (
             "schema.sql",
@@ -2063,7 +1522,7 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// `pub fn lone`: a function that spells nothing the rows change.
+    /// `pub fn lone`: a function that nothing the rows change reaches.
     const LONE: &str = "\n\npub fn lone() -> u32 {\n    7\n}\n";
 
     /// (case, file, before, after, owing, keeping), as [`same_file_rows`]
@@ -2079,142 +1538,166 @@ mod tests {
 
     /// Rows through the shipped parser with no edge but containment: (case,
     /// file, before, after, text inside each node that must owe a new
-    /// summary, text inside each node that must keep its own). A same-file
-    /// use has no edge, so the name of what changed carries it; an attribute
-    /// above a container reaches all it holds.
+    /// summary, text inside each node that must keep its own). A node owes
+    /// by its own text, the block above it and its children; a use in the
+    /// same file that no edge carries reaches nothing.
     fn same_file_rows() -> Vec<SameFileRow> {
-        let rust = |case, before: &str, after: &str, owed, kept| {
+        let rust = |case, before: &str, after: &str, owed, kept: Vec<&'static str>| {
             (
                 case,
                 "lib.rs",
                 format!("{before}{LONE}"),
                 format!("{after}{LONE}"),
                 owed,
-                kept,
+                kept.into_iter().chain(["fn lone"]).collect(),
             )
         };
-        let lone = vec!["fn lone"];
         vec![
+            // No edge carries a same-file read (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the reader keeps.
             rust(
-                "a const read by a function",
+                "a const changed and a same-file fn that reads it",
                 "pub const MAX_RETRIES: u32 = 3;\n\npub fn fetch() -> u32 {\n    MAX_RETRIES\n}",
                 "pub const MAX_RETRIES: u32 = 5;\n\npub fn fetch() -> u32 {\n    MAX_RETRIES\n}",
+                vec!["pub const MAX_RETRIES"],
                 vec!["fn fetch"],
-                lone.clone(),
             ),
+            // No edge carries a same-file read (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the reader keeps.
             rust(
-                "a static read by a function",
+                "a static changed and a same-file fn that reads it",
                 "pub static LIMIT: u32 = 3;\n\npub fn fetch() -> u32 {\n    LIMIT\n}",
                 "pub static LIMIT: u32 = 5;\n\npub fn fetch() -> u32 {\n    LIMIT\n}",
+                vec!["pub static LIMIT"],
                 vec!["fn fetch"],
-                lone.clone(),
             ),
+            // No edge carries a same-file type use (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the fn keeps.
             rust(
-                "a type alias a function returns",
+                "a type alias changed and a same-file fn that returns it",
                 "pub type Count = u32;\n\npub fn fetch() -> Count {\n    1\n}",
                 "pub type Count = u64;\n\npub fn fetch() -> Count {\n    1\n}",
+                vec!["pub type Count"],
                 vec!["fn fetch"],
-                lone.clone(),
             ),
+            // No edge carries a field read (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the method keeps; the
+            // struct owes through the field it contains.
             rust(
-                "a struct field its impl reads",
+                "a struct field changed and a same-file method that reads it",
                 "pub struct Db {\n    lock: u32,\n}\n\nimpl Db {\n    pub fn get(&self) -> u32 {\n        self.lock\n    }\n}",
                 "pub struct Db {\n    lock: u64,\n}\n\nimpl Db {\n    pub fn get(&self) -> u32 {\n        self.lock\n    }\n}",
+                vec!["lock: u64", "pub struct Db"],
                 vec!["self.lock"],
-                lone.clone(),
             ),
+            // No edge carries a macro expansion (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the fn keeps.
             rust(
-                "a macro_rules body a function expands",
+                "a macro_rules body changed and a same-file fn that expands it",
                 "macro_rules! double {\n    ($x:expr) => {\n        $x * 2\n    };\n}\n\npub fn twice() -> u32 {\n    double!(4)\n}",
                 "macro_rules! double {\n    ($x:expr) => {\n        $x * 3\n    };\n}\n\npub fn twice() -> u32 {\n    double!(4)\n}",
+                vec!["macro_rules! double"],
                 vec!["fn twice"],
-                lone.clone(),
             ),
+            // No edge carries a same-file match (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the fn keeps; the
+            // enum owes through the variant it contains.
             rust(
-                "an enum variant added, matched by a _ arm",
+                "an enum variant added and a same-file fn that matches the enum",
                 "pub enum Shape {\n    Square,\n}\n\npub fn sides(s: Shape) -> u32 {\n    match s {\n        Shape::Square => 4,\n        _ => 0,\n    }\n}",
                 "pub enum Shape {\n    Square,\n    Circle,\n}\n\npub fn sides(s: Shape) -> u32 {\n    match s {\n        Shape::Square => 4,\n        _ => 0,\n    }\n}",
+                vec!["pub enum Shape"],
                 vec!["fn sides"],
-                lone.clone(),
             ),
+            // Here no edge but containment (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the trait owes
+            // through its method, and the implementor and the caller keep.
             rust(
-                "a trait's default method an implementor calls",
+                "a trait's default method changed, an implementor and a caller in the file",
                 "pub trait Shape {\n    fn describe(&self) -> u32 {\n        1\n    }\n}\n\npub struct Square;\n\nimpl Shape for Square {\n    fn describe(&self) -> u32 {\n        2\n    }\n}\n\nimpl Square {\n    pub fn label(&self) -> u32 {\n        self.describe() + 1\n    }\n}",
                 "pub trait Shape {\n    fn describe(&self) -> u32 {\n        3\n    }\n}\n\npub struct Square;\n\nimpl Shape for Square {\n    fn describe(&self) -> u32 {\n        2\n    }\n}\n\nimpl Square {\n    pub fn label(&self) -> u32 {\n        self.describe() + 1\n    }\n}",
+                vec!["        3\n", "pub trait Shape"],
                 vec!["        2\n", "self.describe() + 1"],
-                lone.clone(),
             ),
+            // No edge carries an import's use (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the field keeps;
+            // the file owes through the import it contains.
             rust(
-                "an import a struct field names",
+                "an import swapped and a same-file field that names it",
                 "use std::sync::Mutex;\n\npub struct Db {\n    lock: Mutex<u32>,\n}",
                 "use parking_lot::Mutex;\n\npub struct Db {\n    lock: Mutex<u32>,\n}",
+                vec!["use parking_lot::Mutex"],
                 vec!["lock: Mutex"],
-                lone.clone(),
             ),
+            // No server placed the call, so no edge carries it (card 7aee5793-16d3-4d8a-845d-aef9c115e398):
+            // the caller keeps.
             rust(
-                "a callee's body, no edge to its caller",
+                "a callee's body changed, no edge to its caller",
                 "pub fn helper() -> u32 {\n    1\n}\n\npub fn caller() -> u32 {\n    helper() + 1\n}",
                 "pub fn helper() -> u32 {\n    2\n}\n\npub fn caller() -> u32 {\n    helper() + 1\n}",
+                vec!["pub fn helper"],
                 vec!["helper() + 1"],
-                lone.clone(),
             ),
+            // The block above the impl is the impl's own text, not its
+            // method's: the method sits a blank line below the header.
             rust(
                 "an attribute added above an impl",
-                "pub trait Store {\n    fn get(&self) -> u32;\n}\n\npub struct Db;\n\nimpl Store for Db {\n    fn get(&self) -> u32 {\n        1\n    }\n}",
-                "pub trait Store {\n    fn get(&self) -> u32;\n}\n\npub struct Db;\n\n#[async_trait]\nimpl Store for Db {\n    fn get(&self) -> u32 {\n        1\n    }\n}",
+                "pub trait Store {\n    fn get(&self) -> u32;\n}\n\npub struct Db;\n\nimpl Store for Db {\n\n    fn get(&self) -> u32 {\n        1\n    }\n}",
+                "pub trait Store {\n    fn get(&self) -> u32;\n}\n\npub struct Db;\n\n#[async_trait]\nimpl Store for Db {\n\n    fn get(&self) -> u32 {\n        1\n    }\n}",
+                vec!["impl Store for Db"],
                 vec!["        1\n"],
-                lone.clone(),
             ),
+            // The block above the module is the module's own text, not that of
+            // a method a blank line below the module's first line.
             rust(
                 "a cfg added above an enclosing module",
                 "mod inner {\n    pub struct Db;\n\n    impl Db {\n        pub fn get(&self) -> u32 {\n            1\n        }\n    }\n}",
                 "#[cfg(test)]\nmod inner {\n    pub struct Db;\n\n    impl Db {\n        pub fn get(&self) -> u32 {\n            1\n        }\n    }\n}",
+                vec!["mod inner"],
                 vec!["            1\n"],
-                lone.clone(),
             ),
             rust(
                 "a comment at the top, a blank line below it",
                 "pub fn helper() -> u32 {\n    1\n}",
                 "// Licence: helper and lone.\n\npub fn helper() -> u32 {\n    1\n}",
                 vec![],
-                vec!["fn helper", "fn lone"],
+                vec!["fn helper"],
             ),
             rust(
                 "an item whose name no other node spells",
                 "pub fn helper() -> u32 {\n    1\n}",
                 "pub fn helper() -> u32 {\n    2\n}",
                 vec!["fn helper"],
-                lone.clone(),
+                vec![],
             ),
+            // No edge carries a same-file type use (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the function
+            // keeps.
             (
-                "an interface a function takes",
+                "an interface changed and a same-file function that takes it",
                 "m.ts",
                 "export interface Opts {\n  retries: number;\n}\n\nexport function run(o: Opts): number {\n  return o.retries;\n}\n\nexport function lone(): number {\n  return 7;\n}\n".to_owned(),
                 "export interface Opts {\n  retries: number;\n  timeout: number;\n}\n\nexport function run(o: Opts): number {\n  return o.retries;\n}\n\nexport function lone(): number {\n  return 7;\n}\n".to_owned(),
-                vec!["function run"],
-                vec!["function lone"],
+                vec!["interface Opts"],
+                vec!["function run", "function lone"],
             ),
+            // No edge carries a module variable read (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the
+            // function keeps.
             (
-                "a module variable a function reads",
+                "a module variable changed and a same-file function that reads it",
                 "m.py",
                 "RETRIES = 3\n\n\ndef fetch():\n    return RETRIES\n\n\ndef lone():\n    return 7\n".to_owned(),
                 "RETRIES = 5\n\n\ndef fetch():\n    return RETRIES\n\n\ndef lone():\n    return 7\n".to_owned(),
-                vec!["def fetch"],
-                vec!["def lone"],
+                vec!["RETRIES = 5"],
+                vec!["def fetch", "def lone"],
             ),
+            // The decorated class's text is its own, not that of a method a
+            // blank line below its header. Adding a decorator would wrap the
+            // class in a new node, which gives what it holds new ids.
             (
-                "a decorator added above a class",
+                "a decorator above a class edited",
                 "m.py",
-                "class Point:\n    x: int = 0\n\n    def norm(self):\n        return self.x\n\n\ndef lone():\n    return 7\n".to_owned(),
                 "@dataclass\nclass Point:\n    x: int = 0\n\n    def norm(self):\n        return self.x\n\n\ndef lone():\n    return 7\n".to_owned(),
-                vec!["def norm"],
-                vec!["def lone"],
+                "@dataclass(frozen=True)\nclass Point:\n    x: int = 0\n\n    def norm(self):\n        return self.x\n\n\ndef lone():\n    return 7\n".to_owned(),
+                vec!["class Point"],
+                vec!["def norm", "def lone"],
             ),
         ]
     }
 
     #[test]
-    fn a_same_file_use_owes_what_it_names_and_nothing_else() {
+    fn a_same_file_use_with_no_edge_restates_only_what_changed() {
         let mut wrong = Vec::new();
         for (case, name, before, after, owed, kept) in same_file_rows() {
             let (prior, prior_edges, _) = parsed(name, &before);
