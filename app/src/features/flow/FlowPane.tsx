@@ -155,6 +155,7 @@ export function FlowPane({
   choices,
   room = null,
   onGoInChange,
+  stripAction,
 }: {
   readonly flow: FlowState;
   readonly words: FlowPaneWords;
@@ -181,6 +182,9 @@ export function FlowPane({
   /** Told the way in to the selected box, or null when no box is selected
    * or the selected box is the one the flow is already in. */
   readonly onGoInChange?: (goIn: GoIn | null) => void;
+  /** What the strip under a narrow drawing holds after the selected box's
+   * title, for that box, by its id. */
+  readonly stripAction?: (id: string) => ReactNode;
 }): ReactElement {
   const [layouter] = useState(() => createLevelLayoutClient());
   useEffect(() => () => layouter.dispose(), [layouter]);
@@ -620,6 +624,7 @@ export function FlowPane({
               onBackgroundClick={() => act({ kind: "background" })}
               onNodeHover={setHovered}
               onHoverEnd={() => setHovered(null)}
+              stripAction={stripAction}
             />
           </div>
         )}

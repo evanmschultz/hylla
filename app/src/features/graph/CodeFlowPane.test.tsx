@@ -7,8 +7,11 @@ import type {
   CodeFlowNode,
   CodeFlowQuery,
   HyllaClient,
+  NodeDetail,
+  NodeSource,
   Scope,
 } from "@/lib/hylla";
+import { setSourceOpener } from "@/modules/editor/lib/sourceOpener";
 import {
   act,
   cleanup,
@@ -35,6 +38,7 @@ import {
 } from "../flow/layout/levelLayout";
 import { CodeFlowPane, NO_CALLS, NO_SCOPE, PICK_A_NODE } from "./CodeFlowPane";
 import { useGraphStore } from "./store";
+import { NO_SOURCE_WORDS } from "./useOpenNodeSource";
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -52,6 +56,9 @@ vi.mock("../flow/layout/levelLayoutClient", () => ({
   }),
 }));
 
+/** The width the drawing's view is measured at; a narrow one shows the strip. */
+let viewWidth = 1200;
+
 const realGetContext = HTMLCanvasElement.prototype.getContext;
 beforeAll(() => {
   vi.stubGlobal("requestAnimationFrame", () => 0);
@@ -65,7 +72,7 @@ beforeAll(() => {
           [
             {
               target,
-              contentRect: { width: 1200, height: 800 },
+              contentRect: { width: viewWidth, height: 800 },
             } as unknown as ResizeObserverEntry,
           ],
           this as unknown as ResizeObserver,
@@ -613,5 +620,200 @@ describe("CodeFlowPane", () => {
         "3 nodes · 2 edges More callers lie past the hops shown. More callees lie past the hops shown.",
       ),
     );
+  });
+});
+
+describe("the strip's Open source button", () => {
+  const LOCATOR = {
+    file_path: "src/f.rs",
+    start_byte: 0,
+    end_byte: 10,
+    start_line: 2,
+    start_col: 0,
+    end_line: 5,
+    end_col: 1,
+    region_hash: "ea797be75ac87c05",
+    file_raw_hash: "ea797be75ac87c05",
+    file_norm_hash: "eff696b098387009",
+  };
+  const FOUND: NodeSource = {
+    kind: "found",
+    absolute_path: "/work/f.rs",
+    start_line: 2,
+    end_line: 5,
+  };
+
+  /** The detail of node `id`: part of a file or of none. */
+  const detailOf = (id: string, file: boolean) =>
+    ({
+      node: {
+        core: {
+          id,
+          scope: SCOPE,
+          kind: "code.function_item",
+          name: `fn_${id}`,
+          locator: file ? LOCATOR : null,
+          content: null,
+        },
+        version: { snapshot_start: 1, snapshot_end: null },
+        enrichment: null,
+      },
+      incoming: [],
+      outgoing: [],
+    }) as unknown as NodeDetail;
+
+  /** A flow client whose nodes in `files` are part of a file, and whose
+   * source read answers `answer`. */
+  function sourcedClient(
+    files: Record<string, boolean>,
+    answer: NodeSource | Error,
+  ) {
+    const fake = fakeClient();
+    const nodeSource = vi.fn((_scope: Scope, _id: string) =>
+      answer instanceof Error
+        ? Promise.reject(answer)
+        : Promise.resolve(answer),
+    );
+    const client = {
+      ...(fake.client as object),
+      nodeDetail: (_scope: Scope, id: string) =>
+        Promise.resolve(detailOf(id, files[id] === true)),
+      nodeSource,
+    } as unknown as HyllaClient;
+    return { ...fake, client, nodeSource };
+  }
+
+  /** The pane drawn around f, with f selected, on a surface that shows the strip. */
+  async function drawn(
+    files: Record<string, boolean>,
+    answer: NodeSource | Error = FOUND,
+  ) {
+    useGraphStore.setState({ selection: "f" });
+    const fake = sourcedClient(files, answer);
+    show(fake.client);
+    await fake.answer(around("f", ["u"], ["d"]));
+    await waitFor(() => expect(boxNames()).toEqual(["fn_d", "fn_f", "fn_u"]));
+    await act(async () => {});
+    return fake;
+  }
+
+  /** The strip under the drawing, or null when none shows. */
+  const strip = () => document.querySelector<HTMLElement>(".flow-strip-row");
+  const sourceButton = () =>
+    screen.queryByRole("button", { name: "Open source" });
+
+  const open = vi.fn();
+  beforeEach(() => {
+    viewWidth = 390;
+    open.mockReset();
+    setSourceOpener(open);
+  });
+  afterEach(() => {
+    viewWidth = 1200;
+    setSourceOpener(null);
+    vi.unstubAllEnvs();
+  });
+
+  it("is offered right after the selected box's whole name, at a finger's size", async () => {
+    await drawn({ f: true });
+    const button = sourceButton();
+    if (button === null) throw new Error("no Open source button");
+    expect(strip()?.contains(button)).toBe(true);
+    expect(button.tagName).toBe("BUTTON");
+    expect(button.getAttribute("type")).toBe("button");
+    const name = button.previousElementSibling;
+    expect(name?.classList.contains("flow-strip")).toBe(true);
+    expect(name?.textContent).toBe("Selected: fn_f");
+    expect(button.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(["h-(--touch-target)", "min-w-(--touch-target)"]),
+    );
+  });
+
+  it("is not offered for a node with no file, with nothing selected, on the phone build, or with no editor", async () => {
+    const cases: {
+      name: string;
+      files: Record<string, boolean>;
+      before?: () => void;
+      after?: () => Promise<void>;
+    }[] = [
+      { name: "a node with no file", files: { f: false } },
+      {
+        name: "nothing selected",
+        files: { f: true },
+        after: () => act(async () => useGraphStore.getState().select(null)),
+      },
+      {
+        name: "the phone build",
+        files: { f: true },
+        before: () => vi.stubEnv("MODE", "mobile"),
+      },
+      {
+        name: "no editor",
+        files: { f: true },
+        before: () => setSourceOpener(null),
+      },
+    ];
+    for (const { name, files, before, after } of cases) {
+      before?.();
+      await drawn(files);
+      await after?.();
+      if (name === "a node with no file")
+        expect(strip()?.textContent, name).toBe("Selected: fn_f");
+      expect(sourceButton(), name).toBeNull();
+      cleanup();
+      vi.unstubAllEnvs();
+      setSourceOpener(open);
+    }
+  });
+
+  it("opens the selected box's source as the info box does, and only that box's", async () => {
+    const { nodeSource } = await drawn({ f: true, d: true });
+    await act(async () => {
+      fireEvent.click(sourceButton() as HTMLElement);
+    });
+    expect(nodeSource.mock.calls).toEqual([[SCOPE, "f"]]);
+    expect(open.mock.calls).toEqual([["/work/f.rs", 2, 5]]);
+    fireEvent.click(box("d"), { detail: 1 });
+    await act(async () => {});
+    await act(async () => {
+      fireEvent.click(sourceButton() as HTMLElement);
+    });
+    expect(nodeSource.mock.calls).toEqual([
+      [SCOPE, "f"],
+      [SCOPE, "d"],
+    ]);
+    expect(within(strip() as HTMLElement).queryByRole("status")).toBeNull();
+  });
+
+  it("says why an open failed in the info box's words, and turns the button off when the node has no source", async () => {
+    const cases: {
+      answer: NodeSource | Error;
+      words: string;
+      off: boolean;
+    }[] = [
+      {
+        answer: { kind: "no_source", reason: "no_root" },
+        words: NO_SOURCE_WORDS.no_root,
+        off: true,
+      },
+      {
+        answer: new Error("the core is gone"),
+        words: "Can't open the source: the core is gone",
+        off: false,
+      },
+    ];
+    for (const { answer, words, off } of cases) {
+      await drawn({ f: true }, answer);
+      const button = sourceButton() as HTMLButtonElement;
+      await act(async () => {
+        fireEvent.click(button);
+      });
+      expect(open).not.toHaveBeenCalled();
+      expect(
+        within(strip() as HTMLElement).getByRole("status").textContent,
+      ).toBe(words);
+      expect(button.disabled, words).toBe(off);
+      cleanup();
+    }
   });
 });
