@@ -888,8 +888,10 @@ fn the_install_script_and_tooling_routes_ask_for_their_own_proof_and_say_so() {
 }
 
 /// One run as the stub's `run list` prints it.
-fn run_json(id: u64, status: &str, head: &str, event: &str) -> String {
-    format!(r#"{{"databaseId":{id},"status":"{status}","headSha":"{head}","event":"{event}"}}"#)
+fn run_json(id: u64, status: &str, head: &str, branch: &str, event: &str) -> String {
+    format!(
+        r#"{{"databaseId":{id},"status":"{status}","headSha":"{head}","headBranch":"{branch}","event":"{event}"}}"#
+    )
 }
 
 /// The `run cancel` calls the stub gh saw.
@@ -904,7 +906,8 @@ fn cancels(l: &Land) -> Vec<String> {
 fn a_landing_with_no_hosted_verdict_cancels_its_pull_requests_hosted_runs_still_going() {
     let other = "2".repeat(40);
     // Each case: its name, the flag, the runs `run list` gives as (id, status, head, event)
-    // with `None` for the landed head, the knob that fails a call, the runs cancelled, and the
+    // with `None` for the landed head on the lane's branch, `Some("other")` for another commit and
+    // `Some("other branch")` for the landed head on another branch, the knob that fails a call, the runs cancelled, and the
     // words of the one hosted-gate line after the merge (`None`: no such line).
     type Case = (
         &'static str,
@@ -956,6 +959,19 @@ fn a_landing_with_no_hosted_verdict_cancels_its_pull_requests_hosted_runs_still_
             None,
             vec![],
             None,
+        ),
+        (
+            "tooling, the same head on another branch and on the lane's",
+            "--tooling",
+            vec![
+                (12, "queued", Some("other branch"), "pull_request"),
+                (13, "queued", None, "pull_request"),
+            ],
+            None,
+            vec![13],
+            Some(
+                "hosted gate: cancelled run 13 of H: its pull request is merged, so the run proves nothing more",
+            ),
         ),
         (
             "tooling, the runs cannot be read",
@@ -1015,8 +1031,12 @@ fn a_landing_with_no_hosted_verdict_cancels_its_pull_requests_hosted_runs_still_
         let runs: Vec<String> = runs
             .iter()
             .map(|(id, status, head, event)| {
-                let head = head.map_or(h.as_str(), |_| other.as_str());
-                run_json(*id, status, head, event)
+                let (head, branch) = match head {
+                    None => (h.as_str(), "feat-l"),
+                    Some("other branch") => (h.as_str(), "feat-x"),
+                    Some(_) => (other.as_str(), "feat-l"),
+                };
+                run_json(*id, status, head, branch, event)
             })
             .collect();
         l.knob("runs", &format!("[{}]", runs.join(",")));
@@ -1036,7 +1056,7 @@ fn a_landing_with_no_hosted_verdict_cancels_its_pull_requests_hosted_runs_still_
             vec![]
         } else {
             vec![format!(
-                "run list --workflow=hosted-gate.yml --event=pull_request --commit={h} --limit=100 --json=databaseId,status,headSha,event"
+                "run list --workflow=hosted-gate.yml --event=pull_request --commit={h} --limit=100 --json=databaseId,status,headSha,headBranch,event"
             )]
         };
         assert_eq!(lists, want_lists, "{name}");
@@ -1073,13 +1093,16 @@ fn a_second_tooling_run_after_a_lost_reply_cancels_no_completed_run() {
     l.proof(&format!("gate-proof: tooling {h} 2 path(s)"), 0);
     l.knob(
         "runs",
-        &format!("[{}]", run_json(7, "queued", &h, "pull_request")),
+        &format!("[{}]", run_json(7, "queued", &h, "feat-l", "pull_request")),
     );
     assert_eq!(code(&l.land(&["--as", "orch", "--tooling"])), 0);
     assert_eq!(cancels(&l), vec!["run cancel 7".to_owned()]);
     l.knob(
         "runs",
-        &format!("[{}]", run_json(7, "completed", &h, "pull_request")),
+        &format!(
+            "[{}]",
+            run_json(7, "completed", &h, "feat-l", "pull_request")
+        ),
     );
     let out = l.land(&["--as", "orch", "--tooling"]);
     assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));

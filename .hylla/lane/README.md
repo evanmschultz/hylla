@@ -231,9 +231,10 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
      later. Print `landed H as M (#N)`.
   7. First, with `--docs-only`, `--install-script` or `--tooling`, after every merge this run
      made or found: read the pull request runs of the hosted gate for H (`gh run list
-     --workflow=hosted-gate.yml --event=pull_request --commit=H`) and cancel each one of H that
-     has not completed (`gh run cancel <id>`), with one line each: `hosted gate: cancelled run
-     <id> of H: its pull request is merged, so the run proves nothing more`. Such a run only holds
+     --workflow=hosted-gate.yml --event=pull_request --commit=H`) and cancel each one of H from
+     the lane's branch that has not completed (`gh run cancel <id>`), with one line each:
+     `hosted gate: cancelled run <id> of H: its pull request is merged, so the run proves nothing
+     more`. Such a run only holds
      GitHub's runners. A completed run is never asked to cancel, so a second run does no harm. A
      failed read or cancel prints why (`hosted gate: the runs of H could not be read, so none was
      cancelled: ...`, `hosted gate: run <id> of H not cancelled: ...; it runs on and proves
