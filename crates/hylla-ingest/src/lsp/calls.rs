@@ -627,7 +627,7 @@ fn plan_calls(
     )?;
     // A function expression bound to a name (`const f = () => …`) is found as
     // a callee at that name, and asked about there where its server places it.
-    symbols::admit_bound_names(&mut by_language, names, symbols::named_inside(nodes, names));
+    symbols::admit_bound_names(&mut by_language, symbols::named_inside(nodes, names));
     if let Some(language) = by_language
         .keys()
         .find(|language| !units.declares_call_hierarchy(language))
@@ -1411,13 +1411,16 @@ mod tests {
                 ],
             ),
         );
-        let mut by_language = symbols::ByLanguage::from([("tsx".to_owned(), tsx)]);
         let at = |name: &str| MAIN_TSX.find(name).expect("name") as u64;
         let names = HashMap::from([
             (unit("Main"), at("Main")),
             (unit("panel"), at("panel")),
             (unit("walk"), at("walk")),
         ]);
+        for symbol in tsx.files.values_mut().flat_map(|(_, file)| file) {
+            symbol.binding = symbols::binding_of(&names, &symbol.id, symbol.start);
+        }
+        let mut by_language = symbols::ByLanguage::from([("tsx".to_owned(), tsx)]);
         let declaration = |text: &str, name: &str| {
             let start = MAIN_TSX.find(text).expect("declaration");
             symbols::NamedSpan {
@@ -1429,7 +1432,6 @@ mod tests {
         };
         symbols::admit_bound_names(
             &mut by_language,
-            &names,
             [
                 declaration("const panel = (id: string) => id;", "panel"),
                 declaration(
