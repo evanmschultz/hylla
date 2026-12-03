@@ -266,10 +266,11 @@ mod tests {
 
     #[test]
     fn declared_transport_performs_handshake_and_surfaces_board_refusal() {
-        let script = "import json,sys\nfor line in sys.stdin:\n q=json.loads(line)\n if 'id' not in q: continue\n if q['method']=='initialize':\n  result={'protocolVersion':'2025-11-25','capabilities':{},'serverInfo':{'name':'fixture','version':'1'}}\n else:\n  assert q['method']=='tools/call'\n  assert q['params']=={'name':'hylla_card_get','arguments':{'card_id':'selection','include_threads':False}}\n  result={'isError':True,'content':[{'type':'text','text':'board access denied'}]}\n print(json.dumps({'jsonrpc':'2.0','id':q['id'],'result':result}),flush=True)\n";
         let command = UpstreamCommand {
-            command: "/usr/bin/python3".into(),
-            args: vec!["-I".into(), "-u".into(), "-c".into(), script.into()],
+            command: hylla_test_support::build_refusing_board_mcp()
+                .to_string_lossy()
+                .into_owned(),
+            args: Vec::new(),
             env: Vec::new(),
         };
         let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));

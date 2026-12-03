@@ -246,22 +246,25 @@ async fn real_app_pastes_the_clipboard_into_a_terminal() {
 
 /// Records what a program that asked for bracketed paste receives: it writes
 /// `<out>.ready` once the terminal is in that mode, then every byte until two
-/// pastes have ended.
-const PASTE_RECORDER: &str = r#"import os, sys, termios, tty
-out = sys.argv[1]
-saved = termios.tcgetattr(0)
-tty.setraw(0)
-os.write(1, b"\x1b[?2004h")
-open(out + ".ready", "w").close()
-got = b""
-try:
-    while got.count(b"\x1b[201~") < 2:
-        got += os.read(0, 4096)
-finally:
-    os.write(1, b"\x1b[?2004l")
-    termios.tcsetattr(0, termios.TCSADRAIN, saved)
-with open(out, "wb") as f:
-    f.write(got)
+/// pastes have ended, and only then `<out>`, whole. One byte per read, so it
+/// stops at the second paste's end however the bytes arrive.
+const PASTE_RECORDER: &str = r#"out=$1
+saved=$(stty -g)
+stty raw -echo
+printf '\033[?2004h'
+: > "$out.ready"
+esc=$(printf '\033')
+got="$out.part"
+: > "$got"
+while :; do
+  case $(cat "$got") in
+    *"$esc[201~"*"$esc[201~"*) break ;;
+  esac
+  dd bs=1 count=1 2>/dev/null >> "$got"
+done
+printf '\033[?2004l'
+stty "$saved"
+mv "$got" "$out"
 "#;
 
 /// A 2x1 PNG, red then blue: a picture, not an icon.
@@ -291,7 +294,7 @@ async fn real_app_pastes_a_copied_file_by_name_and_a_copied_picture_empty() {
     let work = std::fs::canonicalize(data.path()).expect("resolved data dir");
     let out = work.join("pasted.bin");
     let ready = work.join("pasted.bin.ready");
-    let recorder = work.join("recorder.py");
+    let recorder = work.join("recorder.sh");
     std::fs::write(&recorder, PASTE_RECORDER).expect("recorder");
     let picture = work.join("known-picture.png");
     std::fs::write(&picture, PICTURE_PNG).expect("picture");
@@ -318,7 +321,7 @@ async fn real_app_pastes_a_copied_file_by_name_and_a_copied_picture_empty() {
     println!("terminal: {opened}");
     // The test's own directory, never whatever the new terminal opened in.
     let start = serde_json::to_string(&format!(
-        "cd '{}' && python3 '{}' '{}'",
+        "cd '{}' && sh '{}' '{}'",
         work.display(),
         recorder.display(),
         out.display()

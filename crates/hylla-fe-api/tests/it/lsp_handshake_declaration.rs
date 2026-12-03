@@ -7,10 +7,10 @@
 //! satisfies neither arm — the recorded `initialize` params are the oracle, not
 //! the declaration that produced them.
 //!
-//! The stub is a script, not a real server: the question here is whether a
-//! declaration survives the settings row, the translator and the session
-//! spawner, and a real server would answer that no better while making the
-//! suite depend on one being installed.
+//! The stub is `hylla_test_support`'s `recording_lsp_server`, not a real
+//! server: the question here is whether a declaration survives the settings
+//! row, the translator and the session spawner, and a real server would answer
+//! that no better while making the suite depend on one being installed.
 use std::time::Duration;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -20,51 +20,6 @@ use hylla_ingest::{
 };
 use hylla_settings::{LspCandidate, LspDeclaration, LspProjects, LspWorkspace, SettingsDb};
 use serde_json::{Value, json};
-
-/// Records the `initialize` params it is sent, answers the handshake, and
-/// leaves on `exit`. Written per test run so the suite carries no fixture that
-/// could drift from what the spawner does.
-const STUB: &str = r#"
-import json, sys
-
-dump = sys.argv[1]
-
-
-def read():
-    length = 0
-    while True:
-        line = sys.stdin.buffer.readline()
-        if not line:
-            return None
-        line = line.strip()
-        if not line:
-            break
-        if line.lower().startswith(b"content-length:"):
-            length = int(line.split(b":")[1])
-    return json.loads(sys.stdin.buffer.read(length))
-
-
-def write(msg):
-    body = json.dumps(msg).encode()
-    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
-    sys.stdout.buffer.flush()
-
-
-while True:
-    msg = read()
-    if msg is None:
-        break
-    method = msg.get("method")
-    if method == "initialize":
-        with open(dump, "a") as fh:
-            fh.write(json.dumps(msg.get("params")) + "\n")
-        write({"jsonrpc": "2.0", "id": msg["id"],
-               "result": {"capabilities": {}}})
-    elif method == "shutdown":
-        write({"jsonrpc": "2.0", "id": msg["id"], "result": None})
-    elif method == "exit":
-        break
-"#;
 
 fn utf8(path: &std::path::Path) -> Utf8PathBuf {
     Utf8Path::from_path(path).expect("utf8 tempdir").to_owned()
@@ -122,8 +77,7 @@ async fn handshake_params_with(
     project_dirs: &[&str],
 ) -> Vec<Value> {
     let dir = tempfile::TempDir::new().expect("tempdir");
-    let stub = dir.path().join("stub_lsp.py");
-    std::fs::write(&stub, STUB).expect("write stub");
+    let stub = hylla_test_support::build_recording_lsp_server();
     let dump = dir.path().join("initialize.json");
 
     let db = SettingsDb::open_in_memory().await.expect("open settings");
@@ -138,12 +92,8 @@ async fn handshake_params_with(
                 experimental_capabilities: experimental,
                 workspace,
                 ..LspCandidate::new(
-                    "python3",
-                    vec![
-                        "-B".to_owned(),
-                        stub.to_string_lossy().into_owned(),
-                        dump.to_string_lossy().into_owned(),
-                    ],
+                    stub.to_string_lossy().into_owned(),
+                    vec![dump.to_string_lossy().into_owned()],
                 )
             }],
             None,
