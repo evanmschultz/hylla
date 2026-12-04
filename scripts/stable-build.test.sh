@@ -291,11 +291,30 @@ t_h_a_bundle_without_the_session_daemon_is_refused() (
   want_out "the bundle carries no hylla-sessions"
 )
 
-t_i_the_default_checkout_is_the_stable_lane_beside_the_main_checkout() (
-  local got main
-  got="$(default_checkout)" || fail "no default checkout"
-  main="$(dirname -- "$(git -C "$HERE" rev-parse --path-format=absolute --git-common-dir)")"
-  test "$got" = "$(dirname -- "$main")/lanes/wt-stabledda8" || fail "default checkout: $got"
+# A repository whose git common folder is <root>/main/.git: the layout of a plain clone in main.
+t_i_the_default_checkout_with_the_common_folder_inside_the_main_checkout() (
+  local got
+  setup
+  mkdir -p "$CASE/root"
+  mv "$CO" "$CASE/root/main" || fail "cannot lay out root/main"
+  got="$(default_checkout "$CASE/root/main")" || fail "no default checkout"
+  test "$got" = "$CASE/root/lanes/wt-stabledda8" || fail "default checkout: $got"
+)
+
+# This repository's layout: the common folder is <root> itself (a bare repository), the main
+# checkout is <root>/main and the lanes are <root>/lanes/<name>.
+t_i_the_default_checkout_with_the_common_folder_at_the_root() (
+  local got
+  setup
+  mkdir -p "$CASE/root"
+  git clone -q --bare "$CO" "$CASE/root/bare.git" || fail "cannot make the bare repository"
+  mv "$CASE/root/bare.git"/* "$CASE/root"/ || fail "cannot lay out root"
+  rmdir "$CASE/root/bare.git" || fail "cannot lay out root"
+  git -C "$CASE/root" worktree add -q --detach "$CASE/root/main" "$SHA" || fail "cannot add root/main"
+  test "$(git -C "$CASE/root/main" rev-parse --path-format=absolute --git-common-dir)" = "$CASE/root" \
+    || fail "the layout's common folder is not the root"
+  got="$(default_checkout "$CASE/root/main")" || fail "no default checkout"
+  test "$got" = "$CASE/root/lanes/wt-stabledda8" || fail "default checkout: $got"
 )
 
 FAILS=0
