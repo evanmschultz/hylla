@@ -139,6 +139,51 @@ impl GitRepo {
         .to_string()
     }
 
+    /// Gives the repository an `origin` remote at `url`, the address its
+    /// repository id is read from.
+    ///
+    /// # Panics
+    /// When the config cannot be read or written.
+    pub fn set_origin(&self, url: &str) {
+        let config = self.root.join(".git/config");
+        let mut text = std::fs::read_to_string(&config).expect("read the config");
+        text.push_str(&format!("[remote \"origin\"]\n\turl = {url}\n"));
+        std::fs::write(&config, text).expect("write the config");
+    }
+
+    /// A linked worktree of this repository at `root`, on `branch`, laid
+    /// out as `git worktree add` lays it out: an admin folder under
+    /// `.git/worktrees/<name>` and a `.git` file in `root` pointing at it.
+    /// Its index and work tree hold exactly `files`, as a clean checkout
+    /// would. `branch` must already have a tip.
+    ///
+    /// # Panics
+    /// When `root` has no file name or a write fails.
+    pub fn add_worktree(&self, root: &Path, branch: &str, files: &[(&str, &[u8])]) -> Self {
+        let name = root.file_name().expect("the worktree's folder name");
+        let admin = self.root.join(".git/worktrees").join(name);
+        std::fs::create_dir_all(&admin).expect("the worktree's git folder");
+        std::fs::write(admin.join("commondir"), "../..\n").expect("its commondir");
+        std::fs::write(admin.join("HEAD"), format!("ref: refs/heads/{branch}\n"))
+            .expect("its HEAD");
+        std::fs::write(
+            admin.join("gitdir"),
+            format!("{}\n", root.join(".git").display()),
+        )
+        .expect("its gitdir");
+        std::fs::create_dir_all(root).expect("the worktree");
+        std::fs::write(root.join(".git"), format!("gitdir: {}\n", admin.display()))
+            .expect("the worktree's .git file");
+        let lane = Self {
+            root: root.to_path_buf(),
+        };
+        lane.stage(files);
+        for (path, bytes) in files {
+            lane.write_file(path, bytes);
+        }
+        lane
+    }
+
     /// Removes `branch`.
     ///
     /// # Panics

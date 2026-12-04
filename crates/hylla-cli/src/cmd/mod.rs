@@ -267,6 +267,41 @@ mod tests {
         Cli::command().debug_assert();
     }
 
+    /// The branch is the checkout's: `ingest repo` has no flag that names one,
+    /// and its help says so.
+    #[test]
+    fn ingest_repo_takes_no_branch_flag_and_its_help_says_why() {
+        let error = Cli::try_parse_from([
+            "hylla",
+            "ingest",
+            "repo",
+            "/tmp/repo",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
+            "--branch",
+            "dev",
+        ])
+        .expect_err("--branch is no flag of ingest repo");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::UnknownArgument,
+            "{error}"
+        );
+        let mut command = Cli::command();
+        let help = command
+            .find_subcommand_mut("ingest")
+            .and_then(|ingest| ingest.find_subcommand_mut("repo"))
+            .expect("ingest repo")
+            .render_long_help()
+            .to_string();
+        assert!(
+            help.contains("The branch is always the one the checkout has checked out"),
+            "{help}"
+        );
+    }
+
     #[test]
     fn parses_ingest_repo_with_all_flags() {
         let cli = Cli::parse_from([
@@ -277,8 +312,6 @@ mod tests {
             "/tmp/repo",
             "--artifact-id",
             "github.com/me/foo",
-            "--branch",
-            "dev",
             "--release-version",
             "1.2.3",
             "--release-label",
@@ -297,8 +330,7 @@ mod tests {
                 action: ingest::IngestAction::Repo(args),
             } => {
                 assert_eq!(args.repo, "/tmp/repo");
-                assert_eq!(args.artifact_id, "github.com/me/foo");
-                assert_eq!(args.branch, "dev");
+                assert_eq!(args.artifact_id.as_deref(), Some("github.com/me/foo"));
                 assert_eq!(args.release_version.as_deref(), Some("1.2.3"));
                 assert_eq!(args.release_label.as_deref(), Some("rc.1"));
                 assert!(args.allow_dirty);

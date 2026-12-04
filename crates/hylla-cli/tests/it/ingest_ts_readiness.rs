@@ -210,8 +210,6 @@ impl World {
                 "default",
                 "--artifact-id",
                 "github.com/hylla-io/ts-readiness-fixture",
-                "--branch",
-                "main",
                 "--allow-dirty",
             ])
             .output()

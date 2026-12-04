@@ -10,6 +10,7 @@ mod builder_doc;
 mod embedding_pipeline;
 mod embedding_rule_provenance;
 mod evict_inventory_doc_route;
+mod lane_worktree;
 mod lockfile_reingest;
 mod ni_path_ids_root_relative;
 mod pipeline;

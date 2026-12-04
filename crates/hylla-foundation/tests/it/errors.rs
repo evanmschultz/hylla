@@ -93,8 +93,6 @@ async fn cli_ingest_missing_server_error_reaches_user_with_install_hint() {
         "embeddings",
         "--artifact-id",
         ARTIFACT_ID,
-        "--branch",
-        BRANCH,
         "--type",
         ARTIFACT_TYPE,
         "--prompt-profile",

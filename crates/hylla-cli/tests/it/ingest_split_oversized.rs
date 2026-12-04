@@ -203,8 +203,7 @@ async fn ingest_declaring(
         IngestArgs {
             repo: world.repo.clone(),
             mode,
-            artifact_id: artifact.to_owned(),
-            branch: "main".to_owned(),
+            artifact_id: Some(artifact.to_owned()),
             release_version: None,
             release_label: None,
             allow_dirty: false,

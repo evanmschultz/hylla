@@ -45,8 +45,6 @@ fn ingest(data_dir: &Path, repo: &Path, embed_base_url: &str, artifact: &str) {
             "embeddings",
             "--artifact-id",
             artifact,
-            "--branch",
-            "main",
             "--type",
             "docs",
             "--prompt-profile",

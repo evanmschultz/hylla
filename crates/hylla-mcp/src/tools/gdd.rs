@@ -14805,7 +14805,7 @@ mod tests {
             .run_ingest(crate::tools::ingest::IngestParams {
                 repo: repo.path().to_str().unwrap().to_string(),
                 artifact_id: artifact.artifact_id.to_string(),
-                branch: "main".into(),
+                sent_branch: None,
                 version: "0.0.1".into(),
                 blob_root: Some(blobs.path().to_str().unwrap().to_string()),
                 mode: crate::tools::ingest::IngestMode::Embeddings,
