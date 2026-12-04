@@ -12,6 +12,7 @@ use hylla_settings::{
     BoardNames, BoardQueue, BoardSettled, QueueStateMeans, shipped_board_queue,
     shipped_board_settled,
 };
+use hylla_test_support::rows::open_sql;
 use hylla_work::{
     Assignment, AssignmentError, AssignmentSet, Author, BoardColumns, DeclaredColumns, NewCard,
     QueueRules, Reader, Sight, WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNode,
@@ -614,11 +615,12 @@ async fn a_duty_on_a_deleted_card_can_still_be_closed() {
 fn open_edge_rows(dir: &tempfile::TempDir, id: &NodeId) -> Vec<(String, String, String)> {
     let plain = rusqlite::Connection::open(dir.path().join("work.db")).expect("plain connection");
     let mut read = plain
-        .prepare(
+        .prepare(&format!(
             "SELECT from_id, to_id, relation_kind FROM edges
-             WHERE snapshot_end IS NULL AND (from_id = ?1 OR to_id = ?1)
+             WHERE {open} AND (from_id = ?1 OR to_id = ?1)
              ORDER BY from_id, to_id, relation_kind",
-        )
+            open = open_sql("")
+        ))
         .expect("query");
     read.query_map([id.as_str()], |row| {
         Ok((row.get(0)?, row.get(1)?, row.get(2)?))

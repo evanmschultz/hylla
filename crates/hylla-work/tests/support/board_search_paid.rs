@@ -12,6 +12,7 @@ use hylla_llm::{
     EmbeddingHookError, EmbeddingRequestObserver, EmbeddingRequestOutcome, EmbeddingRequestReport,
     TokenCounter,
 };
+use hylla_test_support::rows::end_from_stored;
 use serde::{Deserialize, Serialize};
 
 const CARDS: usize = 3_000;
@@ -378,7 +379,7 @@ fn stored_vectors(path: &Path, inputs: &Inputs) -> BTreeMap<String, String> {
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, Vec<u8>>(2)?,
-                row.get::<_, Option<i64>>(3)?,
+                end_from_stored(row.get::<_, Option<i64>>(3)?),
             ))
         })
         .expect("embedding scan");

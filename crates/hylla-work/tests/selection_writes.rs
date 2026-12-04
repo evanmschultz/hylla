@@ -20,6 +20,7 @@ use big_board::{
 use camino::Utf8Path;
 use hylla_model::Snapshot;
 use hylla_settings::SettingsDb;
+use hylla_test_support::rows::open_sql;
 use hylla_work::write_counter::logical_bytes_written;
 use hylla_work::{Author, Board};
 
@@ -41,10 +42,13 @@ fn assert_default_connection_spills(path: &Utf8Path, pin: Snapshot) -> u64 {
     let before = logical_bytes_written();
     let (edges, bytes): (i64, i64) = plain
         .query_row(
-            "WITH e AS MATERIALIZED (SELECT from_id, to_id, relation_kind FROM edges
+            &format!(
+                "WITH e AS MATERIALIZED (SELECT from_id, to_id, relation_kind FROM edges
                  WHERE scope_kind = 'artifact' AND artifact_id = 'hylla.work' AND branch = 'main'
-                 AND snapshot_start <= ?1 AND (snapshot_end IS NULL OR snapshot_end > ?1))
+                 AND snapshot_start <= ?1 AND ({open} OR snapshot_end > ?1))
              SELECT count(*), sum(length(from_id) + length(to_id) + length(relation_kind)) FROM e",
+                open = open_sql("")
+            ),
             [pin.value()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )

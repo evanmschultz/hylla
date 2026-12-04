@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::settings_rows;
+use hylla_test_support::rows::open_sql;
 
 /// The key variable the declared provider names. Nothing in a test
 /// environment sets it; the child is started without it, or with a dummy
@@ -241,7 +242,10 @@ pub fn open_card_vectors(data_dir: &Path, key: &str) -> i64 {
         return 0;
     };
     conn.query_row(
-        "SELECT count(node_id) FROM node_embeddings WHERE node_id = ?1 AND snapshot_end IS NULL",
+        &format!(
+            "SELECT count(node_id) FROM node_embeddings WHERE node_id = ?1 AND {open}",
+            open = open_sql("")
+        ),
         [format!("hylla.work@main/card/{key}")],
         |row| row.get(0),
     )

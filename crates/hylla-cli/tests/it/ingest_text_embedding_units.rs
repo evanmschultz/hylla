@@ -11,6 +11,7 @@ use std::process::Command;
 
 use hylla_model::UnitClass;
 use hylla_settings::SettingsDb;
+use hylla_test_support::rows::open_sql;
 
 const TEXT: &str =
     "first line of notes\nsecond line, longer than the first\n\nthird after a blank\n";
@@ -90,8 +91,11 @@ where
 fn node_kinds(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<String, i64> {
     pairs(
         conn,
-        "SELECT kind, count(node_id) FROM nodes \
-         WHERE artifact_id = ?1 AND snapshot_end IS NULL GROUP BY kind",
+        &format!(
+            "SELECT kind, count(node_id) FROM nodes \
+         WHERE artifact_id = ?1 AND {open} GROUP BY kind",
+            open = open_sql("")
+        ),
         artifact,
     )
 }
@@ -100,11 +104,15 @@ fn node_kinds(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<String, i
 fn embedded_kinds(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<String, i64> {
     pairs(
         conn,
-        "SELECT n.kind, count(e.node_id) FROM node_embeddings e \
+        &format!(
+            "SELECT n.kind, count(e.node_id) FROM node_embeddings e \
          JOIN nodes n ON n.scope_kind = e.scope_kind AND n.artifact_id = e.artifact_id \
-           AND n.branch = e.branch AND n.node_id = e.node_id AND n.snapshot_end IS NULL \
-         WHERE e.artifact_id = ?1 AND e.snapshot_end IS NULL AND e.facet = 'content' \
+           AND n.branch = e.branch AND n.node_id = e.node_id AND {open_n} \
+         WHERE e.artifact_id = ?1 AND {open_e} AND e.facet = 'content' \
          GROUP BY n.kind",
+            open_n = open_sql("n."),
+            open_e = open_sql("e.")
+        ),
         artifact,
     )
 }
@@ -114,8 +122,11 @@ fn embedded_kinds(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<Strin
 fn stored_contents(conn: &rusqlite::Connection, artifact: &str) -> Vec<(String, Option<String>)> {
     pairs(
         conn,
-        "SELECT kind, content FROM nodes WHERE artifact_id = ?1 AND snapshot_end IS NULL \
+        &format!(
+            "SELECT kind, content FROM nodes WHERE artifact_id = ?1 AND {open} \
          ORDER BY json_extract(locator_json, '$.start_byte')",
+            open = open_sql("")
+        ),
         artifact,
     )
 }
@@ -211,8 +222,11 @@ async fn redeclaring_line_as_a_unit_embeds_lines() {
     // A blank line has no text to embed whatever its class.
     let lines: i64 = conn
         .query_row(
-            "SELECT count(node_id) FROM nodes WHERE artifact_id = ?1 AND kind = 'code.line' \
-             AND snapshot_end IS NULL AND trim(content) != ''",
+            &format!(
+                "SELECT count(node_id) FROM nodes WHERE artifact_id = ?1 AND kind = 'code.line' \
+             AND {open} AND trim(content) != ''",
+                open = open_sql("")
+            ),
             [artifact],
             |row| row.get(0),
         )

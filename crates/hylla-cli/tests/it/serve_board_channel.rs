@@ -32,6 +32,7 @@ use crate::common;
 use crate::settings_rows;
 
 use common::{ServeIo, response_ceiling, send_line};
+use hylla_test_support::rows::open_sql;
 
 const CHANNEL_METHOD: &str = "notifications/claude/channel";
 const SENT_AGAIN: &str = "(sent again: not yet acknowledged)";
@@ -2730,12 +2731,12 @@ async fn diagnostic_receipt(fixture: &Fixture, item: &str, who: &str, stage: Rec
     let started = Instant::now();
     loop {
         let found: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM edges e JOIN nodes n ON n.node_id = e.from_id
+            &format!("SELECT EXISTS(SELECT 1 FROM edges e JOIN nodes n ON n.node_id = e.from_id
              AND n.scope_kind = e.scope_kind AND n.artifact_id = e.artifact_id AND n.branch = e.branch
              WHERE e.to_id = ?1 AND e.relation_kind = 'receipt_of'
-             AND e.snapshot_end IS NULL AND n.snapshot_end IS NULL
+             AND {open_e} AND {open_n}
              AND json_extract(n.content, '$.receipt.to') = ?2
-             AND json_extract(n.content, '$.receipt.stage') = ?3)",
+             AND json_extract(n.content, '$.receipt.stage') = ?3)", open_e = open_sql("e."), open_n = open_sql("n.")),
             rusqlite::params![item, who, stage.as_str()], |row| row.get(0),
         ).expect("read receipt without schema initialization");
         if found {
@@ -2874,10 +2875,16 @@ async fn diagnostic_card_and_claim_latency_with_zero_and_eight_idle_serves() {
                     rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
                 )
                 .expect("read-only measured card verification");
-                let (kind, content): (String, String) = conn.query_row(
-                    "SELECT kind, content FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
-                    [id], |row| Ok((row.get(0)?, row.get(1)?)),
-                ).expect("measured card persisted");
+                let (kind, content): (String, String) = conn
+                    .query_row(
+                        &format!(
+                            "SELECT kind, content FROM nodes WHERE node_id = ?1 AND {open}",
+                            open = open_sql("")
+                        ),
+                        [id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .expect("measured card persisted");
                 let row: Value = serde_json::from_str(&content).expect("stored payload");
                 assert_eq!(kind, WorkNodeKind::Card.as_str());
                 assert_eq!(row["body"], "Fixture-owned diagnostic write");

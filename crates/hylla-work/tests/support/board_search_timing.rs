@@ -12,6 +12,7 @@ use hylla_test_support::fixture_server::{
 };
 
 use super::*;
+use hylla_test_support::rows::end_from_stored;
 
 const CARDS: usize = 30;
 const PIECES: usize = CARDS * 5;
@@ -283,7 +284,12 @@ fn verify_embedding_rows(dir: &tempfile::TempDir, manifest: &Manifest, populated
         .expect("embedding rows");
     let rows: Vec<(String, String, Vec<u8>, Option<i64>)> = statement
         .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                end_from_stored(row.get(3)?),
+            ))
         })
         .expect("read durable embeddings")
         .collect::<Result<_, _>>()
