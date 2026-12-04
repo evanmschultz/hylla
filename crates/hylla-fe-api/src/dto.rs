@@ -605,7 +605,7 @@ pub struct IngestRequest {
     pub repo: Utf8PathBuf,
     /// The artifact identity to ingest this repo state under. Each field left
     /// out is decided by the core from the checkout:
-    /// [`hylla_ingest::checkout_artifact`]. `null` reads as left out.
+    /// [`hylla_ingest::checkout_artifact()`]. `null` reads as left out.
     #[serde(default, deserialize_with = "null_as_default")]
     pub artifact: IngestArtifact,
     /// Caller-supplied RELEASE identity for this ingest as a bare
