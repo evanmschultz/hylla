@@ -350,7 +350,6 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
             callee_at(&new_nodes.items).file_raw_hash,
             "the edited callee must not retain its old file-byte identity"
         );
-        // A dependent's file-byte identity can survive while its row UUID changes.
     }
     let new_caller = storage
         .node_windows(&scope, &caller_id)
@@ -369,17 +368,24 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
         .expect("open callee")
         .uuid;
     assert_ne!(
-        old_caller, new_caller,
-        "caller UUID changes at snapshot two"
-    );
-    assert_ne!(
         old_callee, new_callee,
         "callee UUID changes at snapshot two"
     );
-    for (id, old_uuid, new_uuid) in [
-        (&caller_id, &old_caller, &new_caller),
-        (&callee_id, &old_callee, &new_callee),
-    ] {
+    // A full restatement writes every row again. An update writes a new row
+    // only where a summary is at stake, and the caller holds none: it keeps
+    // its row and its call.
+    let full = matches!(route, RetainedCallerRoute::Full);
+    let mut restated = vec![(&callee_id, &old_callee, &new_callee)];
+    if full {
+        assert_ne!(
+            old_caller, new_caller,
+            "caller UUID changes at snapshot two"
+        );
+        restated.push((&caller_id, &old_caller, &new_caller));
+    } else {
+        assert_eq!(old_caller, new_caller, "the caller keeps its row");
+    }
+    for (id, old_uuid, new_uuid) in restated {
         let windows = storage
             .node_windows(&scope, id)
             .await
@@ -402,12 +408,17 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
         .iter()
         .find(|edge| edge.uuid == old_edge_uuid)
         .expect("old call generation");
-    assert_eq!(old.end.as_ref().map(|end| end.snapshot), Some(s2));
-    let replacement = calls
-        .iter()
-        .find(|edge| edge.start.snapshot == s2 && edge.end.is_none())
-        .expect("replacement call generation");
-    assert_ne!(replacement.uuid, old_edge_uuid);
+    if full {
+        assert_eq!(old.end.as_ref().map(|end| end.snapshot), Some(s2));
+        let replacement = calls
+            .iter()
+            .find(|edge| edge.start.snapshot == s2 && edge.end.is_none())
+            .expect("replacement call generation");
+        assert_ne!(replacement.uuid, old_edge_uuid);
+    } else {
+        assert!(old.end.is_none(), "the kept caller's call stays open");
+        assert_eq!(calls.len(), 1, "no second call generation: {calls:?}");
+    }
     for endpoint in [&caller_id, &callee_id] {
         let windows = storage
             .node_windows(&scope, endpoint)

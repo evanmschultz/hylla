@@ -1855,6 +1855,7 @@ impl EnrichmentFixture {
                 expected_content_fingerprint: self.parent.core.content_fingerprint(),
                 expected_prior_enrichment: prior,
                 children,
+                dependencies: BTreeMap::new(),
             },
         }
     }
@@ -2288,6 +2289,7 @@ where
                     expected_content_fingerprint: fingerprint,
                     expected_prior_enrichment: None,
                     children: BTreeMap::new(),
+                    dependencies: BTreeMap::new(),
                 },
             },
         )
@@ -2643,6 +2645,7 @@ async fn enrichment_submit_working_stamped_payload_is_a_clobber_casdrift_through
                     expected_content_fingerprint,
                     expected_prior_enrichment: None,
                     children: BTreeMap::new(),
+                    dependencies: BTreeMap::new(),
                 },
             },
         )
