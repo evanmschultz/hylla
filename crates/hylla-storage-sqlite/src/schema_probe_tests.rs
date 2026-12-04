@@ -4,10 +4,13 @@
 
 use std::num::NonZeroU32;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hylla_sqlite::upgrade::Probe;
+use hylla_sqlite::upgrade::{Probe, UpgradeLeave};
 use hylla_storage::BoardFormat;
 
+use crate::schema::{AskLeave, UpgradeGuard};
 use crate::{SqliteError, SqliteStorage, StoreRole};
 
 /// One file shape the open must take without a write lock.
@@ -850,5 +853,349 @@ fn the_receipt_looks_read_every_name_their_batches_make_and_drop() {
         let (found_made, found_dropped) = crate::schema::guarded_object_names(sql);
         assert_eq!(found_made, made, "{name}");
         assert_eq!(found_dropped, dropped, "{name}");
+    }
+}
+
+/// What the stand-in guard says when it refuses a leave.
+const REFUSAL: &str = "the test guard refuses the leave";
+
+/// A stand-in for the upgrade guard: it counts each ask for leave, then lends
+/// the real guard's leave or refuses.
+struct SpyGuard {
+    asked: AtomicUsize,
+    refuses: bool,
+}
+
+impl SpyGuard {
+    fn new(refuses: bool) -> Arc<Self> {
+        Arc::new(Self {
+            asked: AtomicUsize::new(0),
+            refuses,
+        })
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+}
+
+impl AskLeave for SpyGuard {
+    fn ask_leave(
+        &self,
+        conn: &mut rusqlite::Connection,
+        probe: &dyn Fn(&rusqlite::Connection) -> Result<Probe<&'static str>, SqliteError>,
+        steps: &mut dyn FnMut(&mut rusqlite::Connection, &UpgradeLeave) -> Result<(), SqliteError>,
+    ) -> Result<(), SqliteError> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        if self.refuses {
+            return Err(SqliteError::CorruptRow(REFUSAL.to_owned()));
+        }
+        UpgradeGuard.ask_leave(conn, probe, steps)
+    }
+}
+
+/// What a door must leave as it was: every object's name and text, as a
+/// second connection reads them, with that connection's count of commits.
+#[derive(Debug, PartialEq, Eq)]
+struct FileState {
+    master: Vec<(String, Option<String>)>,
+    data_version: i64,
+}
+
+fn file_state(watcher: &rusqlite::Connection) -> FileState {
+    let mut stmt = watcher
+        .prepare("SELECT name, sql FROM sqlite_master ORDER BY type, name")
+        .expect("master");
+    let master = stmt
+        .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("master rows")
+        .collect::<Result<_, _>>()
+        .expect("master rows");
+    let data_version = watcher
+        .query_row("PRAGMA data_version", (), |row| row.get(0))
+        .expect("data_version");
+    FileState {
+        master,
+        data_version,
+    }
+}
+
+/// How a door case's file starts.
+enum Start {
+    /// Stamped Lean and nothing else, as test support makes it.
+    Stamped,
+    /// Opened once by this build, then changed by the statement, if any.
+    Opened(Option<&'static str>),
+}
+
+/// One Lean file shape and whether the Lean door owes it a write.
+struct LeanCase {
+    name: &'static str,
+    start: Start,
+    owes: bool,
+}
+
+const LEAN_CASES: [LeanCase; 4] = [
+    LeanCase {
+        name: "a current Lean file",
+        start: Start::Opened(None),
+        owes: false,
+    },
+    LeanCase {
+        name: "a Lean file just stamped",
+        start: Start::Stamped,
+        owes: true,
+    },
+    LeanCase {
+        name: "a Lean file missing one of its own objects",
+        start: Start::Opened(Some("DROP INDEX idx_gone_seq")),
+        owes: true,
+    },
+    LeanCase {
+        name: "a Lean file missing a keyword-index trigger",
+        start: Start::Opened(Some("DROP TRIGGER board_text_ai")),
+        owes: true,
+    },
+];
+
+async fn make_lean(path: &Path, start: &Start) {
+    hylla_test_support::board_format::create_lean_at(path).expect("lean file");
+    if let Start::Opened(older) = start {
+        SqliteStorage::open_local_as(path, StoreRole::Work)
+            .await
+            .expect("open")
+            .ensure_schema()
+            .await
+            .expect("first open");
+        if let Some(sql) = older {
+            rusqlite::Connection::open(path)
+                .expect("raw")
+                .execute_batch(sql)
+                .expect("an older shape");
+        }
+    }
+}
+
+/// Runs the Lean door on the file at `path` behind `guard`.
+async fn lean_door(path: &Path, guard: &Arc<SpyGuard>) -> Result<(), SqliteError> {
+    let store = SqliteStorage::open_local_as(path, StoreRole::Work)
+        .await
+        .expect("open");
+    let guard = Arc::clone(guard);
+    store
+        .conn
+        .with_conn(move |conn| crate::schema::lean_door(conn, &*guard))
+        .await
+}
+
+async fn lean_probe(path: &Path) -> Probe<&'static str> {
+    SqliteStorage::open_local_as(path, StoreRole::Work)
+        .await
+        .expect("open")
+        .conn
+        .with_conn(|conn| crate::schema::lean_probe(conn))
+        .await
+        .expect("lean probe")
+}
+
+/// The Lean door asks the guard for leave exactly when it owes the file a
+/// write. A current file is read alone: no leave is asked, and the door
+/// passes while a rival holds the write lock and leaves the file as it was.
+#[tokio::test]
+async fn the_lean_door_asks_for_leave_exactly_when_it_owes_a_write() {
+    for case in &LEAN_CASES {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("work.db");
+        make_lean(&path, &case.start).await;
+        let watcher = rusqlite::Connection::open(&path).expect("watcher");
+        let before = file_state(&watcher);
+        let rival = (!case.owes).then(|| rival_holding_the_write_lock(&path));
+        let guard = SpyGuard::new(false);
+        let ran = lean_door(&path, &guard).await;
+        drop(rival);
+        assert!(ran.is_ok(), "{}: {ran:?}", case.name);
+        assert_eq!(guard.asked(), usize::from(case.owes), "{}", case.name);
+        if case.owes {
+            assert_eq!(lean_probe(&path).await, Probe::Current, "{}", case.name);
+        } else {
+            assert_eq!(file_state(&watcher), before, "{}", case.name);
+        }
+    }
+}
+
+/// A guard that refuses the leave stops the Lean door: its error is the
+/// refusal, and the file is left as it was.
+#[tokio::test]
+async fn a_refused_leave_stops_the_lean_door_and_leaves_the_file_as_it_was() {
+    for case in LEAN_CASES.iter().filter(|case| case.owes) {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("work.db");
+        make_lean(&path, &case.start).await;
+        let watcher = rusqlite::Connection::open(&path).expect("watcher");
+        let before = file_state(&watcher);
+        let guard = SpyGuard::new(true);
+        let refused = lean_door(&path, &guard).await;
+        assert!(
+            matches!(&refused, Err(SqliteError::CorruptRow(text)) if text == REFUSAL),
+            "{}: {refused:?}",
+            case.name
+        );
+        assert_eq!(guard.asked(), 1, "{}", case.name);
+        assert_eq!(file_state(&watcher), before, "{}", case.name);
+    }
+}
+
+/// One vector file shape: the shape this build made, a statement that makes
+/// it older, the width the door's handle is configured at, and whether the
+/// vector door owes it a write.
+struct VectorCase {
+    name: &'static str,
+    made: &'static Shape,
+    older: Option<&'static str>,
+    dim: Option<u32>,
+    owes: bool,
+}
+
+const VECTOR_CASES: [VectorCase; 6] = [
+    VectorCase {
+        name: "a current corpus file with vectors",
+        made: &CURRENT_SHAPES[1],
+        older: None,
+        dim: Some(4),
+        owes: false,
+    },
+    VectorCase {
+        name: "a current corpus file with no vectors",
+        made: &CURRENT_SHAPES[0],
+        older: None,
+        dim: None,
+        owes: false,
+    },
+    VectorCase {
+        name: "a current compact board file with vectors",
+        made: &CURRENT_SHAPES[5],
+        older: None,
+        dim: Some(4),
+        owes: false,
+    },
+    VectorCase {
+        name: "a corpus file given its first width",
+        made: &CURRENT_SHAPES[0],
+        older: None,
+        dim: Some(4),
+        owes: true,
+    },
+    VectorCase {
+        name: "a corpus file missing a vector snapshot trigger",
+        made: &CURRENT_SHAPES[1],
+        older: Some("DROP TRIGGER node_embeddings_snapshot_ai"),
+        dim: Some(4),
+        owes: true,
+    },
+    VectorCase {
+        name: "a corpus file with an old snapshot column name",
+        made: &CURRENT_SHAPES[0],
+        older: Some("ALTER TABLE nodes RENAME COLUMN snapshot_start TO version_start"),
+        dim: None,
+        owes: true,
+    },
+];
+
+async fn make_vector_file(path: &Path, case: &VectorCase) {
+    make_current(path, case.made).await;
+    if let Some(sql) = case.older {
+        rusqlite::Connection::open(path)
+            .expect("raw")
+            .execute_batch(sql)
+            .expect("an older shape");
+    }
+}
+
+async fn vector_store(path: &Path, case: &VectorCase) -> SqliteStorage {
+    let store = SqliteStorage::open_local_as(path, case.made.role)
+        .await
+        .expect("open");
+    if let Some(dim) = case.dim {
+        store
+            .configure_embedding_dim(NonZeroU32::new(dim).expect("width"))
+            .expect("width");
+    }
+    store
+}
+
+/// Runs the vector door on the file at `path` behind `guard`.
+async fn vector_door(
+    path: &Path,
+    case: &VectorCase,
+    guard: &Arc<SpyGuard>,
+) -> Result<(), SqliteError> {
+    let store = vector_store(path, case).await;
+    let door = store.clone();
+    let guard = Arc::clone(guard);
+    store
+        .conn
+        .with_conn(move |conn| door.vector_schema_door(conn, &*guard))
+        .await
+}
+
+async fn vector_probe(path: &Path, case: &VectorCase) -> Probe<&'static str> {
+    let store = vector_store(path, case).await;
+    let probing = store.clone();
+    store
+        .conn
+        .with_conn(move |conn| probing.vector_schema_probe(conn))
+        .await
+        .expect("vector probe")
+}
+
+/// The vector door asks the guard for leave exactly when it owes the file a
+/// write. A current file is read alone: no leave is asked, and the door
+/// passes while a rival holds the write lock and leaves the file as it was.
+#[tokio::test]
+async fn the_vector_door_asks_for_leave_exactly_when_it_owes_a_write() {
+    for case in &VECTOR_CASES {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("store.db");
+        make_vector_file(&path, case).await;
+        let watcher = rusqlite::Connection::open(&path).expect("watcher");
+        let before = file_state(&watcher);
+        let rival = (!case.owes).then(|| rival_holding_the_write_lock(&path));
+        let guard = SpyGuard::new(false);
+        let ran = vector_door(&path, case, &guard).await;
+        drop(rival);
+        assert!(ran.is_ok(), "{}: {ran:?}", case.name);
+        assert_eq!(guard.asked(), usize::from(case.owes), "{}", case.name);
+        if case.owes {
+            assert_eq!(
+                vector_probe(&path, case).await,
+                Probe::Current,
+                "{}",
+                case.name
+            );
+        } else {
+            assert_eq!(file_state(&watcher), before, "{}", case.name);
+        }
+    }
+}
+
+/// A guard that refuses the leave stops the vector door: its error is the
+/// refusal, and the file is left as it was.
+#[tokio::test]
+async fn a_refused_leave_stops_the_vector_door_and_leaves_the_file_as_it_was() {
+    for case in VECTOR_CASES.iter().filter(|case| case.owes) {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("store.db");
+        make_vector_file(&path, case).await;
+        let watcher = rusqlite::Connection::open(&path).expect("watcher");
+        let before = file_state(&watcher);
+        let guard = SpyGuard::new(true);
+        let refused = vector_door(&path, case, &guard).await;
+        assert!(
+            matches!(&refused, Err(SqliteError::CorruptRow(text)) if text == REFUSAL),
+            "{}: {refused:?}",
+            case.name
+        );
+        assert_eq!(guard.asked(), 1, "{}", case.name);
+        assert_eq!(file_state(&watcher), before, "{}", case.name);
     }
 }

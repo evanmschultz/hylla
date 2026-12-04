@@ -332,7 +332,7 @@ const run = async (name, args) => { step = name; return call(name, args); };
   out.again = await run('hylla_trust_revoke', { path: out.trusted.folder });
   out.after = await run('hylla_attachment_trust', { attachmentId: id });
   out.ingest = await refused(call('hylla_ingest_start', { request: { repo: loose + '/absent',
-    artifact: { artifact_id: 'realapp/absent', branch: 'main' }, version: '0.0.1',
+    artifact: { artifact_id: 'realapp/absent' }, version: '0.0.1',
     artifact_type: 'code', prompt_profile: 'default', ignore: [] } }));
   done({ ok: true, out });
 })().catch((e) => done({ ok: false, step, error: words(e), out }));

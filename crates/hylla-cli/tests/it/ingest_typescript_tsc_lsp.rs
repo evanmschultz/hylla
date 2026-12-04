@@ -89,8 +89,6 @@ async fn typescript_ingest_readies_the_shipped_tsc_server() {
             "embeddings",
             "--artifact-id",
             "github.com/hylla-io/tsc-lsp-fixture",
-            "--branch",
-            "main",
             "--type",
             "code",
             "--prompt-profile",

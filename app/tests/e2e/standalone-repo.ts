@@ -66,10 +66,13 @@ function libSource(factor: number): string {
  */
 export const INGEST_BUDGET_MS = 120_000;
 
-/** What one `POST /ingest` of a standalone tree declares. */
+/**
+ * What one `POST /ingest` of a standalone tree declares. The tree is no git
+ * checkout, so it is stored under `main`; no field names the branch.
+ */
 export interface StandaloneIngest {
   readonly repo: string;
-  readonly artifact: { readonly artifact_id: string; readonly branch: string };
+  readonly artifact: { readonly artifact_id: string };
   readonly version: string;
 }
 
@@ -113,7 +116,12 @@ export async function ingestStandalone(
   );
   try {
     const res = await request.post(`${BACKEND_URL}/ingest`, {
-      data: { ...CODE_DECLARATION, ...declared },
+      data: {
+        ...CODE_DECLARATION,
+        repo: declared.repo,
+        artifact: { artifact_id: declared.artifact.artifact_id },
+        version: declared.version,
+      },
       timeout: INGEST_BUDGET_MS,
     });
     postMs = performance.now() - monotonicStart;

@@ -13,7 +13,7 @@ fn scope() -> ArtifactRef {
 }
 
 async fn open(path: &std::path::Path) -> SqliteStorage {
-    let store = SqliteStorage::open_local(path)
+    let store = SqliteStorage::open_local_as(path, hylla_storage_sqlite::StoreRole::Work)
         .await
         .expect("open actual store");
     store
@@ -109,6 +109,7 @@ async fn declaration_scope_and_actual_store_are_distinct_keys() {
 
 #[tokio::test]
 async fn admission_refuses_non_work_handle_then_accepts_initialized_control() {
+    // Corpus role on purpose until its role is ruled: card e1baca34-58f9-4f38-adb7-635f66a2a117.
     let store = SqliteStorage::open_in_memory().await.expect("open");
     store.ensure_schema().await.expect("corpus-only schema");
     let scope = scope();
@@ -224,7 +225,9 @@ const OWNER_B: &str = "22222222-2222-4222-8222-222222222222";
 
 #[tokio::test]
 async fn every_fence_operation_refuses_an_uninitialized_work_handle() {
-    let store = SqliteStorage::open_in_memory().await.unwrap();
+    let store = SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+        .await
+        .unwrap();
     store.ensure_schema().await.unwrap();
     let fence = hylla_storage::WorkEmbeddingJobFence {
         job_uuid: OWNER_A.into(),

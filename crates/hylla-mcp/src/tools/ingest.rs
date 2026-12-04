@@ -65,9 +65,13 @@ use crate::prompt_profile::{ProfileResolveError, SUMMARIZE_ACTION};
 /// Every `hylla_ingest` failure mode.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum IngestToolError {
-    /// `ArtifactRef::new` rejected an empty `artifact_id`/`branch`.
+    /// `ArtifactRef::new` rejected an empty `artifact_id`.
     #[error(transparent)]
     InvalidArtifactRef(#[from] hylla_model::ModelError),
+    /// The checkout at `repo` named no branch (a detached `HEAD`, a `HEAD`
+    /// on a tag), git would not open it, or the call sent another branch.
+    #[error(transparent)]
+    CheckoutArtifact(hylla_ingest::CheckoutArtifactError),
     /// The underlying `hylla-ingest` pipeline failed (walk, forward-only
     /// guard, per-file build, or the batch apply/artifact-upsert).
     ///
@@ -260,6 +264,15 @@ impl From<IngestToolError> for rmcp::ErrorData {
         // names which. A store or taxonomy fault under the same gate is not.
         match &err {
             IngestToolError::PromptProfile(inner) if inner.is_declaration_refusal() => {
+                return rmcp::ErrorData::invalid_params(message, None);
+            }
+            // The caller fixes these: check a branch out, or leave out a
+            // branch an older agent sent. A git folder it cannot read is not.
+            IngestToolError::CheckoutArtifact(
+                hylla_ingest::CheckoutArtifactError::DetachedHead { .. }
+                | hylla_ingest::CheckoutArtifactError::NotOnABranch { .. }
+                | hylla_ingest::CheckoutArtifactError::SentBranchDiffers { .. },
+            ) => {
                 return rmcp::ErrorData::invalid_params(message, None);
             }
             IngestToolError::RequestTraceDeclaration
@@ -1168,10 +1181,16 @@ pub struct IngestParams {
     /// Filesystem path to the repo root to ingest.
     pub repo: String,
     /// Stable artifact identifier (e.g. a repo URL) — part of the
-    /// identity-triple foundation key every node/edge is scoped to.
+    /// identity-triple foundation key every node/edge is scoped to. The branch
+    /// is always the one the checkout at `repo` has checked out, `main` for a
+    /// folder outside git; no argument names it.
     pub artifact_id: String,
-    /// The branch/edition/revision line this ingest pins to.
-    pub branch: String,
+    /// The `branch` an older agent still sends. It never names the branch:
+    /// [`hylla_ingest::artifact_for_ingest`] ignores it when it is the
+    /// checkout's and refuses the ingest when it is not. Not in the schema.
+    #[serde(default, rename = "branch")]
+    #[schemars(skip)]
+    pub sent_branch: Option<String>,
     /// Caller-supplied RELEASE identity for this ingest as a bare
     /// `major.minor.patch` semver STRING (matching the CLI's `--release-version`
     /// UX), encoded as a decimal number via the shared [`Version::parse_semver`] and recorded
@@ -2055,7 +2074,9 @@ impl HyllaServer {
         description = "Privileged: ingests an artifact into the graph (full tier only). \
                        WARNING: ingestion runs language servers, which EXECUTE code from the \
                        ingested source. Ingest only trusted code. \
-                       Every call names artifact_type and prompt_profile. A text file Hylla has \
+                       Every call names artifact_type and prompt_profile. The branch is always \
+                       the one the checkout at repo has checked out (main for a folder \
+                       outside git); no argument names it. A text file Hylla has \
                        no parser for is split as plain text, at blank lines then line breaks, \
                        and named in plain_text. A file that is not UTF-8, a private key or a \
                        certificate is not read and is named in not_read. Any other file Hylla \
@@ -2115,7 +2136,21 @@ impl HyllaServer {
             (runtime, _) => runtime,
         };
 
-        let artifact = ArtifactRef::new(&params.artifact_id, &params.branch)?;
+        // The core reads the branch from the checkout and checks a branch an
+        // older agent still sends; nothing is decided here.
+        let repo_root = camino::Utf8Path::new(&params.repo);
+        let artifact = hylla_ingest::artifact_for_ingest(
+            &hylla_ingest::GitCheckout,
+            repo_root,
+            Some(&params.artifact_id),
+            params.sent_branch.as_deref(),
+        )
+        .map_err(|error| match error {
+            hylla_ingest::CheckoutArtifactError::Invalid(invalid) => {
+                IngestToolError::InvalidArtifactRef(invalid)
+            }
+            other => IngestToolError::CheckoutArtifact(other),
+        })?;
 
         // Encode the release identity FIRST — before ANY ingest write —
         // through the shared semver→`Version` encoding (the exact path
@@ -2857,7 +2892,7 @@ mod tests {
                 .expect("utf8 tempdir")
                 .to_string(),
             artifact_id: "github.com/hylla-io/mcp-split-per-ingest".into(),
-            branch: "main".into(),
+            sent_branch: None,
             version: "0.0.1".into(),
             blob_root: Some(
                 Utf8PathBuf::from_path_buf(blobs.path().to_path_buf())
@@ -3124,7 +3159,7 @@ mod tests {
                     .expect("utf8 tempdir")
                     .to_string(),
                 artifact_id: "github.com/hylla-io/mcp-blob-root".into(),
-                branch: "main".into(),
+                sent_branch: None,
                 version: "0.0.1".into(),
                 blob_root,
                 mode: IngestMode::Embeddings,
@@ -3727,7 +3762,7 @@ mod tests {
             .run_ingest(IngestParams {
                 repo: repo_path,
                 artifact_id: "github.com/hylla-io/mcp-ingest-fixture".into(),
-                branch: "main".into(),
+                sent_branch: None,
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -3782,7 +3817,7 @@ mod tests {
             .run_ingest(IngestParams {
                 repo: repo_path,
                 artifact_id: "github.com/hylla-io/mcp-embedding-fixture".into(),
-                branch: "main".into(),
+                sent_branch: None,
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -3899,7 +3934,7 @@ mod tests {
             .run_ingest(IngestParams {
                 repo: repo_path,
                 artifact_id: "github.com/hylla-io/mcp-zero-eligible-fixture".into(),
-                branch: "main".into(),
+                sent_branch: None,
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -3980,7 +4015,7 @@ mod tests {
             .run_ingest(IngestParams {
                 repo: repo_path,
                 artifact_id: artifact_id.into(),
-                branch: "main".into(),
+                sent_branch: None,
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -4101,7 +4136,7 @@ mod tests {
             .run_ingest(IngestParams {
                 repo: repo_path.clone(),
                 artifact_id: artifact_id.into(),
-                branch: "main".into(),
+                sent_branch: None,
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -4246,7 +4281,7 @@ mod tests {
             .run_ingest(IngestParams {
                 repo: papers_dir,
                 artifact_id: "github.com/hylla-io/mcp-pdf-wiring-fixture".into(),
-                branch: "main".into(),
+                sent_branch: None,
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -4299,7 +4334,7 @@ mod tests {
         let mk = |version: &str| IngestParams {
             repo: repo_path.clone(),
             artifact_id: "github.com/hylla-io/mcp-ingest-band".into(),
-            branch: "main".into(),
+            sent_branch: None,
             version: version.into(),
             blob_root: Some(blob_root.clone()),
             mode: IngestMode::Embeddings,
@@ -4383,7 +4418,7 @@ mod tests {
             .run_ingest(IngestParams {
                 repo: repo_path,
                 artifact_id: "github.com/hylla-io/mcp-gdd-e2e".into(),
-                branch: "main".into(),
+                sent_branch: None,
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -4464,7 +4499,9 @@ mod tests {
     /// trait method reddens this until it is forwarded.
     #[tokio::test]
     async fn the_ingest_adapter_forwards_durable_embedding_jobs() {
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+            .await
+            .unwrap();
         storage
             .configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
             .unwrap();
@@ -4517,7 +4554,7 @@ mod tests {
         let params = |version: &str| IngestParams {
             repo: repo_path.clone(),
             artifact_id: "github.com/hylla-io/mcp-edit-session".into(),
-            branch: "main".into(),
+            sent_branch: None,
             version: version.into(),
             blob_root: Some(blob_root.clone()),
             mode: IngestMode::Embeddings,
@@ -4635,7 +4672,7 @@ mod tests {
             .run_ingest(IngestParams {
                 repo: repo_path,
                 artifact_id: "github.com/hylla-io/mcp-encoding".into(),
-                branch: "main".into(),
+                sent_branch: None,
                 version: "1.2.3".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -4683,7 +4720,7 @@ mod tests {
             .run_ingest(IngestParams {
                 repo: repo_path,
                 artifact_id: "github.com/hylla-io/mcp-bad-encoding".into(),
-                branch: "main".into(),
+                sent_branch: None,
                 version: "1.2.3-rc.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -4742,7 +4779,7 @@ mod tests {
                 .run_ingest(IngestParams {
                     repo: repo_path.clone(),
                     artifact_id: "github.com/hylla-io/mcp-mixed-order".into(),
-                    branch: "main".into(),
+                    sent_branch: None,
                     version: v.into(),
                     blob_root: Some(blob_root.clone()),
                     mode: IngestMode::Embeddings,
@@ -4823,7 +4860,7 @@ mod tests {
             .run_ingest(IngestParams {
                 repo: repo_path.clone(),
                 artifact_id: artifact_id.into(),
-                branch: "main".into(),
+                sent_branch: None,
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Embeddings,
@@ -5121,7 +5158,6 @@ mod tests {
         let params: IngestParams = serde_json::from_value(serde_json::json!({
             "repo": repo_path,
             "artifact_id": artifact_id,
-            "branch": "main",
             "version": "0.0.1",
             "blob_root": blob_root,
             "artifact_type": "code",
@@ -5155,6 +5191,59 @@ mod tests {
         );
     }
 
+    /// An older agent may still send `branch`. The one the checkout has is
+    /// ignored; any other is refused as the caller's to fix, and nothing is
+    /// stored under it.
+    #[tokio::test]
+    async fn a_sent_branch_the_checkout_has_is_ignored_and_another_is_refused() {
+        let (server, storage, blob_dir) = server_with_storage().await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let artifact_id = "github.com/hylla-io/mcp-sent-branch-fixture";
+        // (the branch sent, whether it is stored); a folder outside git is on `main`.
+        for (sent, stored) in [("dev", false), ("main", true)] {
+            let params: IngestParams = serde_json::from_value(serde_json::json!({
+                "repo": repo_path,
+                "artifact_id": artifact_id,
+                "branch": sent,
+                "version": "0.0.1",
+                "blob_root": blob_root,
+                "mode": "structural",
+                "artifact_type": "code",
+                "prompt_profile": "default",
+            }))
+            .expect("an old payload with a branch still parses");
+            let artifact = ArtifactRef::new(artifact_id, sent).expect("artifact ref");
+            let got = server.run_ingest(params).await;
+            if stored {
+                got.unwrap_or_else(|e| panic!("{sent}: {e}"));
+                assert!(
+                    !published_nodes(&storage, &artifact).await.is_empty(),
+                    "{sent}"
+                );
+                continue;
+            }
+            let wire: rmcp::ErrorData = got.expect_err(sent).into();
+            for want in [sent, "leave the branch out"] {
+                assert!(
+                    wire.message.contains(want),
+                    "{want:?} not in {}",
+                    wire.message
+                );
+            }
+            assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS, "{sent}");
+            assert!(
+                published_nodes(&storage, &artifact).await.is_empty(),
+                "{sent}"
+            );
+        }
+    }
+
     /// The guard: the refusal is scoped to `full` alone, so the tiers that
     /// legitimately do less still run.
     ///
@@ -5181,7 +5270,7 @@ mod tests {
             .run_ingest(IngestParams {
                 repo: repo_path.clone(),
                 artifact_id: artifact_id.into(),
-                branch: "main".into(),
+                sent_branch: None,
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root.clone()),
                 mode: IngestMode::Embeddings,
@@ -5209,7 +5298,7 @@ mod tests {
             .run_ingest(IngestParams {
                 repo: repo_path,
                 artifact_id: structural_id.into(),
-                branch: "main".into(),
+                sent_branch: None,
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
                 mode: IngestMode::Structural,
@@ -5317,7 +5406,6 @@ mod tests {
         serde_json::from_value(serde_json::json!({
             "repo": repo,
             "artifact_id": artifact_id,
-            "branch": "main",
             "version": "0.0.1",
             "blob_root": blob_root,
             "mode": "embeddings",
@@ -5453,7 +5541,7 @@ mod tests {
     #[test]
     fn a_call_missing_the_type_or_prompt_set_is_refused() {
         let base = serde_json::json!({
-            "repo": "/r", "artifact_id": "a", "branch": "main", "version": "0.0.1",
+            "repo": "/r", "artifact_id": "a", "version": "0.0.1",
             "artifact_type": "code", "prompt_profile": "default",
         });
         serde_json::from_value::<IngestParams>(base.clone()).expect("both declared");

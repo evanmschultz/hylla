@@ -2690,7 +2690,6 @@ mod tests {
             serde_json::from_value(serde_json::json!({
                 "repo": "/nonexistent/hylla-mcp-unembeddable",
                 "artifact_id": "github.com/hylla-io/unembeddable",
-                "branch": "main",
                 "version": "0.0.1",
                 "mode": mode,
                 "artifact_type": "docs",

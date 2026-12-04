@@ -87,8 +87,6 @@ async fn declared_initialize_timeout_is_the_bound_that_fires() {
             "embeddings",
             "--artifact-id",
             "github.com/hylla-io/session-bounds-fixture",
-            "--branch",
-            "main",
             "--type",
             "code",
             "--prompt-profile",
