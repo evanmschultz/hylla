@@ -1579,7 +1579,10 @@ mod tests {
         Attaching::new([
             ("rust".to_owned(), kinds(&["attribute_item"])),
             ("python".to_owned(), kinds(&["decorated_definition"])),
-            ("typescript".to_owned(), kinds(&["decorator", "export_statement"])),
+            (
+                "typescript".to_owned(),
+                kinds(&["decorator", "export_statement"]),
+            ),
         ])
     }
 
