@@ -3289,7 +3289,9 @@ dependencies = [
 name = "hylla-sqlite"
 version = "0.0.19"
 dependencies = [
+ "libc",
  "rusqlite",
+ "sha2 0.11.0",
  "tempfile",
  "thiserror",
  "time",
