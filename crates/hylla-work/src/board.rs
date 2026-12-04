@@ -2464,9 +2464,11 @@ mod tests {
     use crate::NewCard;
 
     async fn stores() -> (WorkGraph, SettingsDb) {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open work.db");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("open work.db");
         let work = WorkGraph::from_storage(Arc::new(storage))
             .await
             .expect("schema");

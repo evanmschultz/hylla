@@ -8575,9 +8575,11 @@ mod tests {
     /// the delete is refused.
     #[tokio::test]
     async fn a_first_draft_saved_inside_a_delete_never_outlives_its_card() {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
             .await
             .expect("schema");
@@ -8661,9 +8663,11 @@ mod tests {
     /// check is driven directly: a future caller must meet it, not bypass it.
     #[tokio::test]
     async fn advance_refuses_an_illegal_link_and_writes_nothing() {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
             .await
             .expect("schema");
@@ -8706,9 +8710,11 @@ mod tests {
     /// card, oldest first: each closed where the next opens, the last one HEAD.
     #[tokio::test]
     async fn history_reads_every_version_with_the_last_at_head() {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
             .await
             .expect("schema");
@@ -8869,9 +8875,11 @@ mod tests {
     /// it is the card's open question until answered, and one arrival asks once.
     #[tokio::test]
     async fn a_card_asks_about_itself_once_per_arrival_until_answered() {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
             .await
             .expect("schema");
@@ -8981,9 +8989,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_dot_or_control_key_is_refused() {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
             .await
             .expect("schema");

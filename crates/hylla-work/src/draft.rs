@@ -645,9 +645,11 @@ mod tests {
 
     /// A work graph in memory with one board card, and the declared limits.
     async fn graph_with_card() -> (WorkGraph, NodeId, WorkLimits) {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("open");
         let work = WorkGraph::from_storage(std::sync::Arc::new(storage))
             .await
             .expect("schema");
