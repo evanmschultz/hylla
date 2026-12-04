@@ -1,7 +1,11 @@
 //! `imports` edges from each language server's go-to-definition.
 //!
 //! Every use of an imported name the parser resolved definitely is put to the
-//! server, and the definition it names decides the target. A definition outside
+//! server, and the definition it names decides the target. A definition in
+//! the file holding the use (`use super::Foo;` in an inline `mod tests`) is
+//! a `references` edge from the using unit to the declared unit instead, under
+//! [`LSP_SAME_FILE_REFERENCES_PROVENANCE`]: the file holds both, so no
+//! file-to-file edge is made. A definition outside
 //! the ingested tree — the standard library, an uningested dependency — gets no
 //! node and no edge: it is not in the graph, so nothing is fabricated to stand
 //! in for it.
@@ -35,8 +39,18 @@ use crate::lsp::session::{SessionOutput, SessionScope};
 use crate::lsp::symbols::{self, Ask, ContainmentDepth, OnRefusal, SymbolError};
 use crate::parser::FileFacts;
 
-/// Provenance of every edge this pass builds.
+/// Provenance of every `imports` edge this pass builds.
 pub const LSP_IMPORTS_PROVENANCE: &str = "lsp.definition@0.1.0";
+
+/// Provenance of the `references` edges this pass builds from a use to a
+/// declaration of the file holding the use. Their own origin tells them from
+/// the declared-bodies pass's `references` edges, which carry
+/// [`LSP_IMPORTS_PROVENANCE`]'s string.
+pub const LSP_SAME_FILE_REFERENCES_PROVENANCE: &str = "lsp.definition.same_file@0.1.0";
+
+/// The verb of those edges: a dependency verb, so the using unit waits on the
+/// declaration's summary.
+pub const SAME_FILE_REFERENCES_VERB: &str = "references";
 
 /// The pass's name in its progress lines and failures.
 const PASS: &str = "imports";
@@ -94,7 +108,8 @@ pub enum ImportEdgeError {
 /// The pass's result.
 #[derive(Debug, Default)]
 pub struct ImportEdges {
-    /// One `imports` edge per distinct (from, to) pair.
+    /// One `imports` edge per distinct (from, to) pair across files, then one
+    /// same-file `references` edge per distinct (from, to) pair of units.
     pub edges: Vec<Edge>,
     /// Root-relative paths of definitions the server placed outside the
     /// ingested tree, with how many uses reached each: an uningested
@@ -388,6 +403,7 @@ pub(crate) fn fold(
 ) -> Result<ImportEdges, ImportEdgeError> {
     let index = &plan.index;
     let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
+    let mut same_file: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
     let mut external: BTreeMap<String, usize> = BTreeMap::new();
     let mut unresolved: Vec<UnresolvedImport> = Vec::new();
     for answer in answers {
@@ -424,8 +440,16 @@ pub(crate) fn fold(
                 *external.entry(definition.path.clone()).or_default() += 1;
                 continue;
             };
-            // A definition in the file that asked is not a cross-file edge.
+            // A definition in the file that asked is no `imports` edge: the
+            // file holds what it names. A unit it names is a `references` edge.
             if target.file_id == definition.from_file {
+                let declared = plan
+                    .plans
+                    .get(&answer.language)
+                    .and_then(|language| language.declared.get(path));
+                if let Some(to) = same_file_target(target, declared, &definition) {
+                    same_file.insert((definition.from, to));
+                }
                 continue;
             }
             let byte = target
@@ -453,10 +477,43 @@ pub(crate) fn fold(
         edges: pairs
             .into_iter()
             .map(|(from, to)| imports_edge(from, to, &scope, version))
+            .chain(
+                same_file
+                    .into_iter()
+                    .map(|(from, to)| same_file_references_edge(from, to, &scope, version)),
+            )
             .collect(),
         external,
         unresolved,
     })
+}
+
+/// The unit a definition inside the asking file names, when that is an edge of
+/// its own: the answer stands on one of the file's `declared` names, the use
+/// sits in a unit, and the named unit is neither that unit nor one holding it.
+///
+/// A unit holding the use already holds it by containment, and a dependency on
+/// it would make the container wait on its own member's summary. An answer on
+/// no declaration's name is the import itself, and a position outside the
+/// file's bytes names nothing: neither is an edge.
+fn same_file_target(
+    file: &FileIndex,
+    declared: Option<&HashSet<u64>>,
+    definition: &Definition,
+) -> Option<NodeId> {
+    let byte = file
+        .document
+        .byte_offset(definition.line, definition.character)
+        .ok()? as u64;
+    if !declared.is_some_and(|names| names.contains(&byte)) {
+        return None;
+    }
+    let from = file.units.iter().find(|u| u.id == definition.from)?;
+    let to = bound_or_innermost(&file.units, byte)?;
+    // A split keeps each child inside the piece that holds its first byte, so
+    // a shallower unit holding that byte is one of its containers.
+    let holds_from = to.depth < from.depth && to.start <= from.start && from.start < to.end;
+    (to.id != from.id && !holds_from).then(|| to.id.clone())
 }
 
 /// Runs on the blocking pool: gate, then every definition query of one
@@ -694,6 +751,14 @@ pub(crate) fn imports_edge(from: NodeId, to: NodeId, scope: &Scope, version: Sna
         version: SnapshotWindow::open(version),
         // A span places a piece inside the bytes it tiles; an import is not containment.
         span: None,
+    }
+}
+
+fn same_file_references_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
+    Edge {
+        relation_kind: Some(SAME_FILE_REFERENCES_VERB.into()),
+        algo_provenance: LSP_SAME_FILE_REFERENCES_PROVENANCE.into(),
+        ..imports_edge(from, to, scope, version)
     }
 }
 
@@ -1287,5 +1352,244 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    /// A value use of a name imported by `use super::Foo;` in an inline module
+    /// is asked about. The parser reads no occurrence in a type position, and
+    /// reads a name only a glob brings in as a binding of its own file, so
+    /// neither is asked: no edge comes of them.
+    #[tokio::test]
+    async fn a_named_import_in_an_inline_module_is_asked_and_a_glob_member_is_not() {
+        let src = "pub struct Foo;\npub const LIMIT: u32 = 3;\n\nmod named {\n    \
+                   use super::Foo;\n\n    fn typed() {\n        let _t: Foo;\n    }\n\n    \
+                   fn valued() {\n        let _v = Foo;\n    }\n}\n\nmod glob {\n    \
+                   use super::*;\n\n    fn counts() {\n        let _l = LIMIT;\n    }\n}\n";
+        let (_dir, documents, built) = symbols::built_one("lib.rs", src).await;
+        let (_, facts) = crate::parser::FileParser::new()
+            .parse_with_facts(Utf8Path::new("lib.rs"), src.as_bytes(), |_| None)
+            .expect("parse");
+        let facts = facts.expect("rust has facts");
+        let names: HashMap<NodeId, u64> = built.name_starts.iter().cloned().collect();
+        let artifact = ArtifactRef::new("example/symbols", "main").expect("artifact");
+        let plan = plan(
+            &HashSet::from(["rust".to_owned()]),
+            &crate::testing::shipped_embedding_units(),
+            &documents,
+            &names,
+            std::slice::from_ref(&facts),
+            &artifact,
+            &built.nodes,
+            &ContainmentDepth::of(&built.edges),
+        )
+        .expect("plan");
+        let name_of = |id: &NodeId| {
+            built
+                .nodes
+                .iter()
+                .find(|n| &n.core.id == id)
+                .map_or_else(|| id.to_string(), |n| n.core.name.to_string())
+        };
+        let asked: Vec<(String, String)> = plan
+            .plans
+            .get("rust")
+            .map(|p| {
+                p.queries
+                    .iter()
+                    .map(|q| (q.name.clone(), name_of(&q.from)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let occurrences: Vec<(&str, &Resolution)> = facts
+            .scopes
+            .as_ref()
+            .map(|s| {
+                s.occurrences
+                    .iter()
+                    .map(|o| (o.name.as_str(), &o.resolution))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            asked,
+            [("Foo".to_owned(), "valued".to_owned())],
+            "the parser read these occurrences: {occurrences:?}"
+        );
+    }
+
+    /// One file of `len` bytes on a single line, so a byte is its character,
+    /// and a second file `src/b.rs` holding the unit `g` named at byte 3.
+    ///
+    /// `src/lib.rs` holds `Foo` (named at 11), `outer` (named at 103) with
+    /// `inner` (named at 123) inside it, and `builds` (named at 253) inside
+    /// a module that is no unit and is named at 243. Byte 5 is no name.
+    fn two_files() -> ImportsPlan {
+        let line = Arc::new(Document::new("x".repeat(400)));
+        let units = vec![
+            unit("src/lib.rs/Foo", 0, 20, 1),
+            unit("src/lib.rs/outer", 100, 200, 1),
+            unit("src/lib.rs/outer/inner", 120, 180, 2),
+            unit("src/lib.rs/tests/builds", 250, 300, 2),
+        ];
+        let b_units = vec![unit("src/b.rs/g", 0, 10, 1)];
+        let index = BTreeMap::from([
+            (
+                Utf8PathBuf::from("src/lib.rs"),
+                FileIndex {
+                    document: Arc::clone(&line),
+                    file_id: unit("src/lib.rs", 0, 400, 0).id,
+                    units,
+                },
+            ),
+            (
+                Utf8PathBuf::from("src/b.rs"),
+                FileIndex {
+                    document: line,
+                    file_id: unit("src/b.rs", 0, 400, 0).id,
+                    units: b_units,
+                },
+            ),
+        ]);
+        let declared = HashMap::from([
+            (
+                Utf8PathBuf::from("src/lib.rs"),
+                HashSet::from([11, 103, 123, 243, 253]),
+            ),
+            (Utf8PathBuf::from("src/b.rs"), HashSet::from([3])),
+        ]);
+        ImportsPlan {
+            plans: BTreeMap::from([(
+                "rust".to_owned(),
+                Plan {
+                    queries: Vec::new(),
+                    declared,
+                },
+            )]),
+            index,
+        }
+    }
+
+    fn id_of(segment: &str) -> NodeId {
+        unit(segment, 0, 1, 0).id
+    }
+
+    /// A definition the server gave a use in `from`, at `character` of
+    /// `path`'s line `line`.
+    fn answered(from: &str, path: &str, line: u32, character: u32) -> Definition {
+        Definition {
+            from: id_of(from),
+            from_file: id_of("src/lib.rs"),
+            path: format!("/root/{path}"),
+            line,
+            character,
+        }
+    }
+
+    /// Every edge `fold` makes of `found`, as (from, to, verb, provenance).
+    fn folded(found: Vec<Definition>) -> BTreeSet<(NodeId, NodeId, String, String)> {
+        let artifact = ArtifactRef::new("example/imports", "main").expect("artifact");
+        let answers = vec![SessionOutput {
+            language: "rust".to_owned(),
+            command: "rust-analyzer".to_owned(),
+            install_hint: None,
+            query_bounds: None,
+            output: Ok((found, Vec::new())),
+        }];
+        let edges = fold(
+            &two_files(),
+            answers,
+            Utf8Path::new("/root"),
+            &artifact,
+            Snapshot::new(1),
+        )
+        .expect("fold");
+        assert!(edges.external.is_empty() && edges.unresolved.is_empty());
+        edges
+            .edges
+            .into_iter()
+            .map(|edge| {
+                assert_eq!(edge.edge_family, EdgeFamily::DependsOn);
+                (
+                    edge.from,
+                    edge.to,
+                    edge.relation_kind
+                        .map(|v| v.to_string())
+                        .unwrap_or_default(),
+                    edge.algo_provenance.to_string(),
+                )
+            })
+            .collect()
+    }
+
+    /// A use in `builds` the server places on `Foo`'s name in the same file
+    /// is one `references` edge from unit to unit, under its own origin; the
+    /// same answer twice is still one edge, and there is no file-to-file edge.
+    #[test]
+    fn a_same_file_definition_is_one_references_edge_between_units() {
+        let at_foo = || answered("src/lib.rs/tests/builds", "src/lib.rs", 0, 11);
+        assert_eq!(
+            folded(vec![at_foo(), at_foo()]),
+            BTreeSet::from([(
+                id_of("src/lib.rs/tests/builds"),
+                id_of("src/lib.rs/Foo"),
+                "references".to_owned(),
+                "lsp.definition.same_file@0.1.0".to_owned(),
+            )])
+        );
+    }
+
+    /// A same-file answer makes no edge when it names nothing apart from the
+    /// unit that uses it.
+    #[test]
+    fn same_file_answers_that_name_no_other_unit_make_no_edge() {
+        let cases = [
+            (
+                "the using unit itself",
+                answered("src/lib.rs/tests/builds", "src/lib.rs", 0, 253),
+            ),
+            (
+                "a unit holding the use",
+                answered("src/lib.rs/outer/inner", "src/lib.rs", 0, 103),
+            ),
+            (
+                "a use outside every unit",
+                answered("src/lib.rs", "src/lib.rs", 0, 11),
+            ),
+            (
+                "no declaration's name",
+                answered("src/lib.rs/tests/builds", "src/lib.rs", 0, 5),
+            ),
+            (
+                "a declaration outside every unit",
+                answered("src/lib.rs/tests/builds", "src/lib.rs", 0, 243),
+            ),
+            (
+                "a position outside the file's bytes",
+                answered("src/lib.rs/tests/builds", "src/lib.rs", 3, 0),
+            ),
+        ];
+        for (case, definition) in cases {
+            assert_eq!(folded(vec![definition]), BTreeSet::new(), "{case}");
+        }
+    }
+
+    /// An answer in another file is still an `imports` edge from file to file
+    /// and from unit to unit, beside the same-file edges.
+    #[test]
+    fn an_answer_in_another_file_is_unchanged_by_same_file_edges() {
+        let imports = |from: &str, to: &str| {
+            (
+                id_of(from),
+                id_of(to),
+                "imports".to_owned(),
+                LSP_IMPORTS_PROVENANCE.to_owned(),
+            )
+        };
+        assert_eq!(
+            folded(vec![answered("src/lib.rs/outer/inner", "src/b.rs", 0, 3)]),
+            BTreeSet::from([
+                imports("src/lib.rs", "src/b.rs"),
+                imports("src/lib.rs/outer/inner", "src/b.rs/g"),
+            ])
+        );
     }
 }
