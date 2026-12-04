@@ -69,7 +69,7 @@ pub use board_embedding_settings::{BoardEmbeddingPublicationError, BoardEmbeddin
 pub use board_text::BOARD_TEXT_KINDS;
 pub use work_embedding_jobs::BoardEmbeddingPublication;
 mod work_notices;
-pub use lean_write::LeanItemState;
+pub use lean_write::{LeanItem, LeanItemState};
 pub use work_notices::WorkNoticeRow;
 mod work_changes;
 mod work_receipts;

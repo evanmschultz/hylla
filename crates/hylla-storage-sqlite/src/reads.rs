@@ -54,11 +54,15 @@ use crate::{SqliteError, SqliteStorage, scope_columns};
 /// may legally contain U+0000 — a tier-2 node's `name` is its whole source
 /// expression — and a BLOB is read by length. See
 /// [`crate::text::blob_text`], the only thing permitted to read those positions.
-const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
+pub(crate) const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
      CAST(kind AS BLOB) AS kind, CAST(name AS BLOB) AS name, \
      locator_json, snapshot_start, snapshot_end, enrichment_json, \
      CAST(content AS BLOB) AS content, veracity, embedding_rejected, external_calls_json, \
      split_label_json, structural_only";
+
+/// How many columns [`NODE_COLUMNS`] selects: where a statement that reads
+/// more after them finds its next column.
+pub(crate) const NODE_COLUMNS_WIDTH: usize = 16;
 
 fn node_pairs_sql() -> String {
     format!(
@@ -3230,7 +3234,7 @@ fn check_card_place(
 }
 
 /// Reconstructs a [`Node`] from one row of a `NODE_COLUMNS`-shaped `SELECT`.
-fn row_to_node(row: &Row<'_>) -> Result<Node, SqliteError> {
+pub(crate) fn row_to_node(row: &Row<'_>) -> Result<Node, SqliteError> {
     let scope_kind: String = row.get(0)?;
     let artifact_id: String = row.get(1)?;
     let branch: String = row.get(2)?;
