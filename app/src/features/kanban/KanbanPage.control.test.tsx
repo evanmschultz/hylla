@@ -181,7 +181,7 @@ beforeEach(() => {
         return {
           at_seq: 1,
           cards: [],
-          matched: 0,
+          matched: { exactly: 0 },
           truncated: false,
           next_cursor: null,
           modes: ["keyword"],

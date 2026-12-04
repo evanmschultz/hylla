@@ -120,6 +120,7 @@ fn stats(path: &Utf8PathBuf, format: BoardFormat) -> BoardStats {
     match format {
         BoardFormat::Legacy => BoardStats::read_merged(path),
         // A Compact file keeps no full-text index to merge.
+        BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
         BoardFormat::Compact => BoardStats::read(path),
     }
 }

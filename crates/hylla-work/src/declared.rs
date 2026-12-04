@@ -59,8 +59,9 @@ pub struct BoardSearchAnswer {
     pub at_seq: i64,
     /// This page's cards, best first.
     pub cards: Vec<CardHit>,
-    /// Every card that matched, across all pages.
-    pub matched: usize,
+    /// How many cards matched, across all pages: every one, or a floor when a
+    /// paged keyword search stopped reading once its page was sure.
+    pub matched: crate::MatchCount,
     /// `true` when more matches follow this page.
     pub truncated: bool,
     /// Pass as `cursor` for the next page.
@@ -901,7 +902,7 @@ mod cascade_search_cost {
                 .await
                 .expect("a search over the stored card vectors");
             assert_eq!(warmup.report.not_embedded_yet, 0);
-            assert_eq!(warmup.matched, CARDS);
+            assert_eq!(warmup.matched, crate::MatchCount::Exactly(CARDS));
             let mut historical = Vec::with_capacity(statuses + CARDS);
             // Operational noise must not replace the real card-vector warmup.
             // These status-shaped rows are synthetic, including the current cards.
@@ -1018,7 +1019,7 @@ mod cascade_search_cost {
                             calls.lock().unwrap().len() - before_http,
                             usize::from(mode != SearchMode::Keyword)
                         );
-                        assert_eq!(answer.matched, CARDS);
+                        assert_eq!(answer.matched, crate::MatchCount::Exactly(CARDS));
                         assert!(!answer.truncated);
                         assert!(answer.next_cursor.is_none());
                         assert_eq!(answer.filtered.embedded_now, 0);

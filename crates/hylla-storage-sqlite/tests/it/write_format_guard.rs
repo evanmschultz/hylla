@@ -3,7 +3,9 @@
 //! the writer refuses with the stamp it found and the newest stamp the work
 //! role reads, and every row of the file stays as it was. Each writer runs
 //! twice on a fresh file: once on the stamp this build wrote, where it must
-//! succeed, and once after a second connection stamps the file newer.
+//! succeed, and once after a second connection stamps the file newer. A file
+//! stamped Lean under the handle is refused the same way, as no Lean write is
+//! built yet.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -12,7 +14,7 @@ use crate::board_embed_support::*;
 use hylla_model::ChangeSet;
 use hylla_storage::{
     ArtifactMeta, CasExpectation, CasIntent, EmbeddingFacet, ExternalFact, SnapshotVersion,
-    WORK_FORMAT_COMPACT, WorkEmbeddingAcceptedBatch, WorkEmbeddingCoverageKey,
+    WORK_FORMAT_LEAN, WorkEmbeddingAcceptedBatch, WorkEmbeddingCoverageKey,
     WorkEmbeddingDeclarationId, WorkEmbeddingJobFence, WorkEmbeddingJobLease, WorkReceiptStage,
     WorkReceiptStamp, traits::InitializeContentExpected,
 };
@@ -25,7 +27,7 @@ use hylla_test_support::fixtures::make_node;
 use rusqlite::Connection;
 
 /// A stamp no build has written yet.
-const NEWER: i64 = WORK_FORMAT_COMPACT + 1;
+const NEWER: i64 = WORK_FORMAT_LEAN + 1;
 const LEGACY: &[BoardFormat] = &[BoardFormat::Legacy];
 const COMPACT: &[BoardFormat] = &[BoardFormat::Compact];
 
@@ -722,21 +724,30 @@ async fn run(writer: Writer, store: &SqliteStorage, path: &Path, newer: &dyn Fn(
     }
 }
 
-#[tokio::test]
-async fn every_board_writer_refuses_a_file_stamped_newer_while_its_handle_stays_open() {
+/// Runs every writer on each format it writes: with `control`, once on the
+/// stamp this build wrote, where it must succeed; then once after a second
+/// connection stamps the file `restamp`, where it must fail as `refused`
+/// says, keep that stamp and leave every row as it was.
+async fn every_writer_refuses_a_restamp(
+    restamp: i64,
+    control: bool,
+    refused: fn(&SqliteError) -> bool,
+) {
     let mut wrong = Vec::new();
     for (writer, formats) in CASES {
         for format in formats.iter().copied() {
             let case = format!("{writer:?} on {format:?}");
 
-            let dir = tempfile::tempdir().expect("dir");
-            let (store, path) = board(&dir, format).await;
-            let control = run(*writer, &store, &path, &|| {}).await;
-            if !matches!(control, Outcome::Wrote) {
-                wrong.push(format!(
-                    "{case}, control on a known stamp: {}",
-                    control.describe()
-                ));
+            if control {
+                let dir = tempfile::tempdir().expect("dir");
+                let (store, path) = board(&dir, format).await;
+                let control = run(*writer, &store, &path, &|| {}).await;
+                if !matches!(control, Outcome::Wrote) {
+                    wrong.push(format!(
+                        "{case}, control on a known stamp: {}",
+                        control.describe()
+                    ));
+                }
             }
 
             let dir = tempfile::tempdir().expect("dir");
@@ -745,22 +756,18 @@ async fn every_board_writer_refuses_a_file_stamped_newer_while_its_handle_stays_
             let newer = || {
                 let conn = raw(&path);
                 *before.borrow_mut() = Some(every_row(&conn));
-                conn.pragma_update(None, "user_version", NEWER)
-                    .expect("stamp newer");
+                conn.pragma_update(None, "user_version", restamp)
+                    .expect("restamp");
             };
-            let refused = run(*writer, &store, &path, &newer).await;
+            let outcome = run(*writer, &store, &path, &newer).await;
             let as_stamped = before.borrow_mut().take().expect("the call was made");
-            if !matches!(
-                refused,
-                Outcome::Failed(SqliteError::SchemaTooNew { found: NEWER, supported })
-                    if supported == WORK_FORMAT_COMPACT
-            ) {
-                wrong.push(format!("{case}, newer stamp: {}", refused.describe()));
+            if !matches!(&outcome, Outcome::Failed(error) if refused(error)) {
+                wrong.push(format!("{case}, stamp {restamp}: {}", outcome.describe()));
             }
             if every_row(&raw(&path)) != as_stamped {
-                wrong.push(format!("{case}, newer stamp: a row changed"));
+                wrong.push(format!("{case}, stamp {restamp}: a row changed"));
             }
-            assert_eq!(stamp(&path), NEWER, "{case}: the stamp is kept");
+            assert_eq!(stamp(&path), restamp, "{case}: the stamp is kept");
         }
     }
     assert!(
@@ -769,4 +776,21 @@ async fn every_board_writer_refuses_a_file_stamped_newer_while_its_handle_stays_
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+#[tokio::test]
+async fn every_board_writer_refuses_a_file_stamped_newer_while_its_handle_stays_open() {
+    every_writer_refuses_a_restamp(NEWER, true, |error| {
+        matches!(error, SqliteError::SchemaTooNew { found: NEWER, supported }
+            if *supported == WORK_FORMAT_LEAN)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn every_board_writer_refuses_a_file_stamped_lean_while_its_handle_stays_open() {
+    every_writer_refuses_a_restamp(WORK_FORMAT_LEAN, false, |error| {
+        matches!(error, SqliteError::NotBuiltForLean { .. })
+    })
+    .await;
 }

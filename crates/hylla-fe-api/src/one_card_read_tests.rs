@@ -123,9 +123,12 @@ struct Opened {
 async fn open_on_a_board_of(cards: usize, others: &str) -> Opened {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(
-        SqliteStorage::open_local(dir.path().join("work.db"))
-            .await
-            .unwrap(),
+        SqliteStorage::open_local_as(
+            dir.path().join("work.db"),
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .unwrap(),
     );
     Storage::ensure_schema(store.as_ref()).await.unwrap();
     // The spy does not pass the work schema call on.
@@ -301,9 +304,12 @@ const EXPECTED_COST: [(&str, Opened); 3] = [
 async fn open_beside_decisions(pending: usize) -> Taken {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(
-        SqliteStorage::open_local(dir.path().join("work.db"))
-            .await
-            .unwrap(),
+        SqliteStorage::open_local_as(
+            dir.path().join("work.db"),
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .unwrap(),
     );
     Storage::ensure_schema(store.as_ref()).await.unwrap();
     // The spy does not pass the work schema call on.

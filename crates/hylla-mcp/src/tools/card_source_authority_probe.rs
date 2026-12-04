@@ -2020,7 +2020,11 @@ async fn private_era_search_for_hidden_text_replies_as_for_a_word_never_used() {
         serde_json::to_value(&output).expect("json")
     };
     let never = reply(NEVER_USED, false).await;
-    assert_eq!(never["matched"], 0, "{never}");
+    assert_eq!(
+        never["matched"],
+        serde_json::json!({"exactly": 0}),
+        "{never}"
+    );
     assert!(
         never["filtered"].get("metadata_only_hits").is_none(),
         "{never}"
@@ -2085,7 +2089,11 @@ async fn private_era_search_person_report_counts_a_marked_line_and_an_agents_rep
 
     assert_eq!(report_of(&rig, DROPPED, &[]).await.metadata_only_hits, 1);
     let reply = serde_json::to_value(search(&server, DROPPED).await).expect("json");
-    assert_eq!(reply["matched"], 0, "{reply}");
+    assert_eq!(
+        reply["matched"],
+        serde_json::json!({"exactly": 0}),
+        "{reply}"
+    );
     assert!(
         reply["filtered"].get("metadata_only_hits").is_none(),
         "{reply}"
@@ -2141,7 +2149,11 @@ async fn private_era_search_control_plain_comment_in_the_fixed_words_keeps_score
 
     // The name is in the comment's stored `to` and not in its words.
     let counted = search(&server, ADDRESSEE).await;
-    assert_eq!(counted.matched, 0, "{counted:?}");
+    assert_eq!(
+        counted.matched,
+        crate::tools::board_search::MatchCountDto::Exactly(0),
+        "{counted:?}"
+    );
     assert_eq!(report_of(&rig, ADDRESSEE, &[]).await.metadata_only_hits, 1);
 }
 
@@ -4951,6 +4963,7 @@ async fn card_ack_answers_alike_on_both_formats() {
             .await;
         match format {
             BoardFormat::Legacy => assert!(stored.is_ok(), "{format}: {stored:?}"),
+            BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
             BoardFormat::Compact => assert!(
                 matches!(
                     stored,

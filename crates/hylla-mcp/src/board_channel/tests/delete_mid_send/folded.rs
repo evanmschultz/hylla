@@ -87,6 +87,7 @@ async fn a_card_deleted_inside_the_write_of_a_folded_queue_leaves_the_serve_runn
         let mid = delete(Arc::clone(&s.work), owed.cards[1].id.clone());
         let hook = match format {
             BoardFormat::Legacy => &faulty.at_high_water,
+            BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
             BoardFormat::Compact => &faulty.before_receipt_stamp,
         };
         *hook.lock().expect("hook") = Some(mid);

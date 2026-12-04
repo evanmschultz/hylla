@@ -107,8 +107,9 @@ pub use queue_rows::{QueueCursor, QueueRow, QueueRows};
 pub use receipt_write::ReceiptWrite;
 pub use search::{
     BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
-    EntriesFound, EntryAsk, EntryPage, EntryPageError, EntryShown, EntryWords, MatchField,
-    MatchReason, MatchVia, MixedWeights, SearchMode, SearchRows, SearchStep, SearchSteps,
+    EntriesFound, EntryAsk, EntryPage, EntryPageError, EntryShown, EntryWords, MatchCount,
+    MatchField, MatchReason, MatchVia, MixedWeights, SearchMode, SearchRows, SearchStep,
+    SearchSteps,
 };
 pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
 pub use sight::{Place, Reader, Sight, SightHead, Subject};
@@ -2959,6 +2960,13 @@ pub async fn open_sqlite_at(
     Ok(storage)
 }
 
+/// The refusal of `feature` on a Lean board file, whose reads and writes are
+/// not built yet. A graph over a Lean file is refused at open, so a later
+/// arm that names it is never taken.
+pub(crate) fn lean_not_built(feature: &'static str) -> WorkError {
+    WorkError::Storage(StorageError::NotBuiltForLean { feature })
+}
+
 fn addressed_route(row: &Node) -> Result<hylla_storage::WorkAddressedRoute, WorkError> {
     let node = decode(row)?;
     let mut recipients: BTreeSet<String> = node.to.into_iter().collect();
@@ -3287,6 +3295,16 @@ impl WorkGraph {
         storage: Arc<SqliteStorage>,
         dim: NonZeroU32,
     ) -> Result<Self, WorkError> {
+        // Read, not written: this handle runs no schema open, yet its store
+        // must know the format before its first board read or write. A Lean
+        // file is refused before its vector index is looked at.
+        let format = storage
+            .load_board_format()
+            .await
+            .map_err(StorageError::from)?;
+        if format == BoardFormat::Lean {
+            return Err(lean_not_built("the board graph"));
+        }
         let stored = storage
             .stored_vector_width()
             .await
@@ -3302,12 +3320,6 @@ impl WorkGraph {
         }
         storage
             .configure_embedding_dim(dim)
-            .map_err(StorageError::from)?;
-        // Read, not written: this handle runs no schema open, yet its store
-        // must know the format before its first board read or write.
-        let format = storage
-            .load_board_format()
-            .await
             .map_err(StorageError::from)?;
         Ok(Self {
             format,
@@ -3380,6 +3392,11 @@ impl WorkGraph {
         let format = storage
             .board_format()
             .ok_or(StorageError::BoardFormatUnreported)?;
+        // No board read or write is built for a Lean file yet, so the graph
+        // refuses it before any set-up step.
+        if format == BoardFormat::Lean {
+            return Err(lean_not_built("the board graph"));
+        }
         match storage.ensure_work_receipt_schema().await {
             Ok(()) | Err(StorageError::WorkReceiptProjectionUnsupported) => {}
             Err(error) => return Err(error.into()),
@@ -3408,6 +3425,7 @@ impl WorkGraph {
             // Its receipt and route shapes (P7, P8) are made current here
             // when they land; a Compact file keeps no Legacy projection.
             BoardFormat::Compact => {}
+            BoardFormat::Lean => return Err(lean_not_built("the board graph")),
         }
         Ok(graph)
     }
@@ -6988,6 +7006,7 @@ impl WorkGraph {
                 .await?
             }
             BoardFormat::Compact => Vec::new(),
+            BoardFormat::Lean => return Err(lean_not_built("the open questions read")),
         };
         let outgoing = edges_at(open.clone(), false, Vec::new()).await?;
         let mut named: Vec<NodeId> = receipts.iter().map(|edge| edge.from.clone()).collect();
@@ -8556,9 +8575,11 @@ mod tests {
     /// the delete is refused.
     #[tokio::test]
     async fn a_first_draft_saved_inside_a_delete_never_outlives_its_card() {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
             .await
             .expect("schema");
@@ -8642,9 +8663,11 @@ mod tests {
     /// check is driven directly: a future caller must meet it, not bypass it.
     #[tokio::test]
     async fn advance_refuses_an_illegal_link_and_writes_nothing() {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
             .await
             .expect("schema");
@@ -8687,9 +8710,11 @@ mod tests {
     /// card, oldest first: each closed where the next opens, the last one HEAD.
     #[tokio::test]
     async fn history_reads_every_version_with_the_last_at_head() {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
             .await
             .expect("schema");
@@ -8850,9 +8875,11 @@ mod tests {
     /// it is the card's open question until answered, and one arrival asks once.
     #[tokio::test]
     async fn a_card_asks_about_itself_once_per_arrival_until_answered() {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
             .await
             .expect("schema");
@@ -8962,9 +8989,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_dot_or_control_key_is_refused() {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
             .await
             .expect("schema");

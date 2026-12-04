@@ -49,7 +49,7 @@ use std::collections::BTreeSet;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use hylla_sqlite::upgrade::{Probe, UpgradeLeave};
-use hylla_storage::{BoardFormat, WORK_FORMAT_COMPACT};
+use hylla_storage::{BoardFormat, WORK_FORMAT_COMPACT, WORK_FORMAT_LEAN};
 
 use crate::window::{window_closed, window_open};
 use crate::{SqliteError, SqliteStorage, StoreRole};
@@ -471,11 +471,15 @@ pub const CORPUS_SCHEMA_VERSION: i64 = 4;
 // A Compact board file must read as newer than every corpus version, so each
 // build that predates Compact refuses it before writing.
 const _: () = assert!(WORK_FORMAT_COMPACT > CORPUS_SCHEMA_VERSION);
+// A Lean board file must read as newer than Compact, so a build that knows
+// only Compact refuses it before writing.
+const _: () = assert!(WORK_FORMAT_LEAN > WORK_FORMAT_COMPACT);
 
 /// [`SqliteStorage::board_format`] before any schema open read the stamp.
 pub(crate) const FORMAT_UNREAD: u8 = 0;
 const FORMAT_LEGACY: u8 = 1;
 const FORMAT_COMPACT: u8 = 2;
+const FORMAT_LEAN: u8 = 3;
 
 /// The tables version 2 gives a uuid per row, each with its rebuild scratch
 /// name and full shape.
@@ -814,7 +818,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, or a
-    /// Compact file outside the board role, before anything is written; a
+    /// Compact or Lean file outside the board role, before anything is
+    /// written; a
     /// vector width the file cannot serve; [`SqliteError::Backend`] if a
     /// statement fails.
     pub async fn ensure_schema(&self) -> Result<(), SqliteError> {
@@ -822,8 +827,16 @@ impl SqliteStorage {
         self.conn
             .with_conn(move |conn| {
                 // Before any other look: a newer build's file, or a Compact
-                // file outside the board role, is refused untouched.
+                // or Lean file outside the board role, is refused untouched.
                 let found = read_board_format(conn, this.role)?;
+                if found == BoardFormat::Lean {
+                    // A Lean file gets its own tables and nothing below: no
+                    // Legacy table, rebuild, snapshot trigger, vector set-up,
+                    // sweep or stamp. Its door looks before it writes.
+                    ensure_lean_schema(conn)?;
+                    this.record_board_format(found);
+                    return Ok(());
+                }
                 #[cfg(test)]
                 let steps_would_write = this.steps_would_write(conn)?;
                 let mut stepped = None;
@@ -1037,7 +1050,7 @@ impl SqliteStorage {
             (
                 "schema stamp",
                 look(move |conn| {
-                    Ok(format == BoardFormat::Compact
+                    Ok(format != BoardFormat::Legacy
                         || read_schema_version(conn, role)? == CORPUS_SCHEMA_VERSION)
                 }),
             ),
@@ -1045,13 +1058,14 @@ impl SqliteStorage {
     }
 
     /// The schema version stamped on this file: 0 before this build first
-    /// opened it, [`CORPUS_SCHEMA_VERSION`] after, or
-    /// [`WORK_FORMAT_COMPACT`] for a Compact board file.
+    /// opened it, [`CORPUS_SCHEMA_VERSION`] after,
+    /// [`WORK_FORMAT_COMPACT`] for a Compact board file, or
+    /// [`WORK_FORMAT_LEAN`] for a Lean one.
     ///
     /// # Errors
     /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, or a
-    /// Compact file outside the board role; [`SqliteError::Backend`] on a
-    /// driver failure.
+    /// Compact or Lean file outside the board role; [`SqliteError::Backend`]
+    /// on a driver failure.
     pub async fn schema_version(&self) -> Result<i64, SqliteError> {
         let role = self.role;
         self.conn
@@ -1060,7 +1074,7 @@ impl SqliteStorage {
     }
 
     /// The board format the last schema open found: the one answer every
-    /// Legacy-or-Compact choice in this adapter and above it consults.
+    /// choice between the formats in this adapter and above it consults.
     /// `None` until [`ensure_schema`](Self::ensure_schema) or
     /// [`load_board_format`](Self::load_board_format) has read the stamp. A
     /// corpus file is always [`BoardFormat::Legacy`].
@@ -1069,6 +1083,7 @@ impl SqliteStorage {
         match self.board_format.load(std::sync::atomic::Ordering::Acquire) {
             FORMAT_LEGACY => Some(BoardFormat::Legacy),
             FORMAT_COMPACT => Some(BoardFormat::Compact),
+            FORMAT_LEAN => Some(BoardFormat::Lean),
             _ => None,
         }
     }
@@ -1093,6 +1108,7 @@ impl SqliteStorage {
         let stored = match format {
             BoardFormat::Legacy => FORMAT_LEGACY,
             BoardFormat::Compact => FORMAT_COMPACT,
+            BoardFormat::Lean => FORMAT_LEAN,
         };
         self.board_format
             .store(stored, std::sync::atomic::Ordering::Release);
@@ -1102,10 +1118,22 @@ impl SqliteStorage {
         self.board_format() == Some(BoardFormat::Compact)
     }
 
-    /// Refuses `feature` on a Compact file, which has no storage for it yet.
+    /// Refuses `feature` on a Compact file, which has no storage for it yet,
+    /// and on a Lean file, whose own path for it is not built.
     pub(crate) fn refuse_on_compact(&self, feature: &'static str) -> Result<(), SqliteError> {
+        self.refuse_on_lean(feature)?;
         if self.is_compact() {
             return Err(SqliteError::NotBuiltForCompact { feature });
+        }
+        Ok(())
+    }
+
+    /// Refuses `feature` on a Lean file, whose own path for it is not built:
+    /// a read that picks between the Legacy and Compact paths never reads a
+    /// Lean file as either.
+    pub(crate) fn refuse_on_lean(&self, feature: &'static str) -> Result<(), SqliteError> {
+        if self.board_format() == Some(BoardFormat::Lean) {
+            return Err(SqliteError::NotBuiltForLean { feature });
         }
         Ok(())
     }
@@ -1116,13 +1144,15 @@ impl SqliteStorage {
         match self.board_format() {
             Some(BoardFormat::Compact) => Ok(()),
             Some(BoardFormat::Legacy) => Err(SqliteError::CompactOnly { feature }),
+            Some(BoardFormat::Lean) => Err(SqliteError::NotBuiltForLean { feature }),
             None => Err(SqliteError::BoardFormatUnread),
         }
     }
 
     /// Refuses a Legacy projection read or write on a Compact file, as a store
-    /// without the projection answers.
+    /// without the projection answers, and on a Lean file as not built for it.
     pub(crate) fn refuse_projection_on_compact(&self) -> Result<(), SqliteError> {
+        self.refuse_on_lean("the board's receipt projection")?;
         if self.is_compact() {
             return Err(SqliteError::NoWorkProjectionOnCompact);
         }
@@ -1131,8 +1161,17 @@ impl SqliteStorage {
 }
 
 impl SqliteStorage {
+    /// Makes the board's receipt objects: on a Compact file its receipt
+    /// table, on a Legacy one the receipt and addressed projections.
+    ///
+    /// # Errors
+    /// [`SqliteError::NotBuiltForLean`] on a Lean file, read from the stamp,
+    /// before any write; [`SqliteError::SchemaTooNew`] for a stamp this build
+    /// does not know; storage failure.
     pub async fn ensure_work_receipt_schema(&self) -> Result<(), SqliteError> {
+        const FEATURE: &str = "the board's receipt schema";
         let role = self.role;
+        self.refuse_on_lean(FEATURE)?;
         if self.is_compact() {
             // The projection flag stays unset: every board read takes its
             // projection-free path, and the embedding queue refuses.
@@ -1141,7 +1180,7 @@ impl SqliteStorage {
                     // The stamp is read once here, before the set-up steps, and a
                     // stamp this build does not know stops the set-up. A stamp
                     // written after this read is not seen by the steps.
-                    read_board_format(conn, role)?;
+                    refuse_lean(read_board_format(conn, role)?, FEATURE)?;
                     ensure_compact_work_schema(conn)
                 })
                 .await?;
@@ -1151,7 +1190,7 @@ impl SqliteStorage {
         }
         self.conn
             .with_conn(move |conn| {
-                read_board_format(conn, role)?;
+                refuse_lean(read_board_format(conn, role)?, FEATURE)?;
                 ensure_work_receipt_projection(conn)?;
                 crate::work_embedding_jobs::ensure_schema(conn)?;
                 crate::board_embed_queue::ensure_board_embed_queue(conn)
@@ -1467,10 +1506,185 @@ fn compact_receipt_schema_sql() -> String {
     )
 }
 
+/// The tables a Lean board file holds beside the ones it shares with
+/// Compact, every statement `IF NOT EXISTS` so a second open changes nothing.
+///
+/// - `nodes`: one row per card, comment, question, answer, assignment and
+///   attachment, edited in place. `row` is an explicit rowid, so a full
+///   `VACUUM` never renumbers what `board_text` keys on. `snapshot_start` is
+///   the write that made the row, and `snapshot_end` is always NULL: an old
+///   version lives in `board_change`, never as a closed row. `changed_seq`
+///   is the last write that touched the row, indexed for the reads of what
+///   changed since a write; `maker` is who made it. The other columns are
+///   the Legacy row's, so one row decoder serves both shapes.
+/// - `edges`: open links only, one row per link. A removed link is deleted
+///   and leaves a `gone` row.
+/// - `board_place`: where a card sits. A move, pin or archive updates this
+///   row alone. `saved_rank` is a base-62 key between its two neighbours, or
+///   NULL once the card's next activity ends a saved order.
+/// - `board_clock`: the next write number, one row. Kept apart from
+///   `work_change_floor`, which a deleted receipt raises.
+/// - `board_change`: one row per change a person may want to see or undo,
+///   keyed by write number. `patch` turns the newer text into the older one;
+///   `whole` marks a row that holds the older text whole; `text_hash` is the
+///   first 8 bytes of the SHA-256 of the text the row rebuilds.
+/// - `gone`: a trace of each deleted item or removed link, so a reader of
+///   what changed since a write sees removals too.
+const LEAN_TABLES_SQL: &str = concat!(
+    "CREATE TABLE IF NOT EXISTS nodes (
+    row INTEGER PRIMARY KEY,
+    scope_kind TEXT NOT NULL,
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    file_path TEXT,
+    locator_json TEXT,
+    snapshot_start INTEGER NOT NULL,
+    snapshot_end INTEGER CHECK (snapshot_end IS NULL),
+    enrichment_json TEXT,
+    enrichment_status TEXT,
+    review_due INTEGER,
+    review_pass INTEGER,
+    content TEXT,
+    veracity REAL,
+    embedding_rejected INTEGER NOT NULL DEFAULT 0,
+    external_calls_json TEXT,
+    split_label_json TEXT,
+    structural_only INTEGER NOT NULL DEFAULT 0 CHECK (structural_only IN (0, 1)),
+    changed_seq INTEGER NOT NULL,
+    maker TEXT NOT NULL CHECK (length(maker) > 0),
+    uuid TEXT NOT NULL UNIQUE ",
+    hylla_sqlite::uuid_v4_default!(),
+    ",
+    UNIQUE (scope_kind, artifact_id, branch, node_id)
+);
+CREATE INDEX IF NOT EXISTS idx_nodes_changed_seq ON nodes (changed_seq);
+CREATE TABLE IF NOT EXISTS edges (
+    scope_kind TEXT NOT NULL,
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    from_id TEXT NOT NULL,
+    to_id TEXT NOT NULL,
+    edge_family TEXT NOT NULL,
+    relation_kind TEXT NOT NULL DEFAULT '',
+    algo_provenance TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    confidence_tier TEXT NOT NULL,
+    veracity REAL,
+    snapshot_start INTEGER NOT NULL,
+    snapshot_end INTEGER CHECK (snapshot_end IS NULL),
+    span_ordinal INTEGER,
+    span_start INTEGER,
+    span_end INTEGER,
+    uuid TEXT NOT NULL UNIQUE ",
+    hylla_sqlite::uuid_v4_default!(),
+    ",
+    CHECK (",
+    edge_span_rule!(),
+    "),
+    PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind)
+);
+CREATE TABLE IF NOT EXISTS board_place (
+    card TEXT NOT NULL PRIMARY KEY,
+    column TEXT NOT NULL CHECK (length(column) > 0),
+    saved_rank TEXT CHECK (saved_rank IS NULL OR (length(saved_rank) > 0 AND saved_rank NOT GLOB '*[^0-9A-Za-z]*')),
+    pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+    archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+    colour TEXT,
+    parent TEXT
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS board_clock (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    last INTEGER NOT NULL CHECK (last >= 0)
+);
+CREATE TRIGGER IF NOT EXISTS board_clock_never_falls BEFORE UPDATE ON board_clock
+WHEN NEW.last < OLD.last
+BEGIN SELECT RAISE(ABORT, 'the board clock never falls'); END;
+CREATE TABLE IF NOT EXISTS board_change (
+    seq INTEGER PRIMARY KEY,
+    item TEXT NOT NULL,
+    at TEXT NOT NULL CHECK (length(at) = 24),
+    author TEXT NOT NULL CHECK (length(author) > 0),
+    field TEXT NOT NULL CHECK (field IN ('text', 'title', 'column', 'pin', 'archive', 'colour', 'kind', 'parent', 'owner', 'link', 'settle', 'delete')),
+    old_value TEXT,
+    old_written_seq INTEGER,
+    patch BLOB,
+    whole INTEGER NOT NULL DEFAULT 0 CHECK (whole IN (0, 1)),
+    text_hash BLOB CHECK (text_hash IS NULL OR length(text_hash) = 8),
+    to_list TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_board_change_item ON board_change (item, seq);
+CREATE TABLE IF NOT EXISTS gone (
+    id TEXT NOT NULL PRIMARY KEY,
+    seq INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    card TEXT,
+    column TEXT
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_gone_seq ON gone (seq);"
+);
+
+/// Every object [`LEAN_TABLES_SQL`], the receipt table and the notices table
+/// make, by name: a file holding them all takes no lock at open.
+const LEAN_OWN_OBJECTS: [&str; 19] = [
+    "nodes",
+    "idx_nodes_changed_seq",
+    "edges",
+    "board_place",
+    "board_clock",
+    "board_clock_never_falls",
+    "board_change",
+    "idx_board_change_item",
+    "gone",
+    "idx_gone_seq",
+    "work_receipts",
+    "idx_work_receipts_recipient",
+    "idx_work_receipts_seq",
+    "idx_work_receipts_recipient_seq",
+    "work_receipts_first_wins",
+    "work_change_floor",
+    "work_change_floor_never_falls",
+    "work_receipts_removed_raise_floor",
+    "work_notices",
+];
+
+/// Makes a Lean file's tables: its own (`LEAN_TABLES_SQL`), the receipt
+/// table, change floor and notices table it shares with Compact, then the
+/// keyword index and embedding queue, whose triggers sit on its `nodes`. No
+/// Legacy object is made: no corpus table, `snapshots`, snapshot trigger,
+/// `nodes_fts` or receipt projection. A file that holds every object of
+/// its own takes no lock; otherwise one immediate transaction makes them, so
+/// a file whose `nodes` is not Lean-shaped fails the index on `changed_seq`
+/// and is left as it was.
+pub(crate) fn ensure_lean_schema(conn: &mut Connection) -> Result<(), SqliteError> {
+    if !lean_objects_present(conn)? {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(LEAN_TABLES_SQL)?;
+        tx.execute_batch(&compact_receipt_schema_sql())?;
+        crate::work_notices::ensure_schema(&tx)?;
+        tx.commit()?;
+    }
+    crate::board_text::ensure_board_text(conn)?;
+    crate::board_embed_queue::ensure_board_embed_queue(conn)
+}
+
+fn lean_objects_present(conn: &Connection) -> Result<bool, SqliteError> {
+    let mut stmt = conn.prepare("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1)")?;
+    for name in LEAN_OWN_OBJECTS {
+        if !stmt.query_row([name], |row| row.get::<_, bool>(0))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The keyword index the file's format keeps. A Legacy file gets today's
 /// external-content index, repaired or rebuilt as before. A Compact file keeps
 /// no Legacy index at all, so nothing here creates, drops or rebuilds one;
-/// its plain-text index (P5) is created here when it lands.
+/// its plain-text index is created here. A Lean file's index is part of its
+/// tables, so this door makes them as its open does.
 pub(crate) fn ensure_search_schema_for(
     conn: &mut Connection,
     format: BoardFormat,
@@ -1481,6 +1695,7 @@ pub(crate) fn ensure_search_schema_for(
             crate::board_text::ensure_board_text(conn)?;
             crate::board_embed_queue::ensure_board_embed_queue(conn)
         }
+        BoardFormat::Lean => ensure_lean_schema(conn),
     }
 }
 
@@ -1492,34 +1707,52 @@ fn keyword_index_current(conn: &Connection, format: BoardFormat) -> Result<bool,
         BoardFormat::Compact => {
             Ok(crate::board_text::current(conn)? && crate::board_embed_queue::current(conn)?)
         }
+        BoardFormat::Lean => Ok(lean_objects_present(conn)?
+            && crate::board_text::current(conn)?
+            && crate::board_embed_queue::current(conn)?),
     }
 }
 
 /// Opens an immediate transaction and reads the file's stamp inside it, so
 /// the format check and the writes it permits share one write lock. Every
 /// write after the open starts here: a stamp a newer build wrote since the
-/// open is refused before the first statement.
+/// open is refused before the first statement, and so is a Lean file, as
+/// every write here is shaped for a Legacy or Compact one.
 ///
 /// # Errors
 /// [`SqliteError::SchemaTooNew`] for a stamp this build does not know in
-/// `role`, with the transaction rolled back; [`SqliteError::Backend`] when
-/// the lock or the read fails.
+/// `role`, and [`SqliteError::NotBuiltForLean`] for a Lean file, each with
+/// the transaction rolled back; [`SqliteError::Backend`] when the lock or
+/// the read fails.
 pub(crate) fn begin_checked_write(
     conn: &mut Connection,
     role: StoreRole,
 ) -> Result<(rusqlite::Transaction<'_>, BoardFormat), SqliteError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let format = read_board_format(&tx, role)?;
+    let format = refuse_lean(read_board_format(&tx, role)?, "a board write")?;
     Ok((tx, format))
+}
+
+/// `format`, or [`SqliteError::NotBuiltForLean`] naming `feature` when it is
+/// Lean: for a door whose every step is shaped for a Legacy or Compact file.
+pub(crate) fn refuse_lean(
+    format: BoardFormat,
+    feature: &'static str,
+) -> Result<BoardFormat, SqliteError> {
+    if format == BoardFormat::Lean {
+        return Err(SqliteError::NotBuiltForLean { feature });
+    }
+    Ok(format)
 }
 
 /// Reads `PRAGMA user_version` and decides the file's format, refusing a
 /// stamp this build cannot read before any DDL.
 ///
 /// At or below [`CORPUS_SCHEMA_VERSION`]: Legacy, in either role. Exactly
-/// [`WORK_FORMAT_COMPACT`] in the work role: Compact. Anything else, and
-/// Compact in the corpus role, is [`SqliteError::SchemaTooNew`], naming the
-/// newest stamp the role reads: [`WORK_FORMAT_COMPACT`] in the work role,
+/// [`WORK_FORMAT_COMPACT`] in the work role: Compact. Exactly
+/// [`WORK_FORMAT_LEAN`] in the work role: Lean. Anything else, and Compact or
+/// Lean in the corpus role, is [`SqliteError::SchemaTooNew`], naming the
+/// newest stamp the role reads: [`WORK_FORMAT_LEAN`] in the work role,
 /// [`CORPUS_SCHEMA_VERSION`] in the corpus role.
 pub(crate) fn read_board_format(
     conn: &Connection,
@@ -1535,9 +1768,10 @@ fn format_of_stamp(found: i64, role: StoreRole) -> Result<BoardFormat, SqliteErr
     }
     match role {
         StoreRole::Work if found == WORK_FORMAT_COMPACT => Ok(BoardFormat::Compact),
+        StoreRole::Work if found == WORK_FORMAT_LEAN => Ok(BoardFormat::Lean),
         StoreRole::Work => Err(SqliteError::SchemaTooNew {
             found,
-            supported: WORK_FORMAT_COMPACT,
+            supported: WORK_FORMAT_LEAN,
         }),
         StoreRole::Corpus => Err(SqliteError::SchemaTooNew {
             found,
@@ -1578,15 +1812,17 @@ fn read_schema_version(conn: &Connection, role: StoreRole) -> Result<i64, Sqlite
 /// again under the write lock, so two handles opening one legacy file cannot
 /// both run them.
 ///
-/// A file another handle stamped Compact meanwhile keeps that stamp.
+/// A file another handle stamped Compact or Lean meanwhile keeps that stamp:
+/// every stamp this build reads above the corpus version is a board format's,
+/// and is never lowered.
 fn stamp_schema_version(conn: &mut Connection, role: StoreRole) -> Result<(), SqliteError> {
     let found = read_schema_version(conn, role)?;
-    if found == CORPUS_SCHEMA_VERSION || found == WORK_FORMAT_COMPACT {
+    if found >= CORPUS_SCHEMA_VERSION {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let found = read_schema_version(&tx, role)?;
-    if found == CORPUS_SCHEMA_VERSION || found == WORK_FORMAT_COMPACT {
+    if found >= CORPUS_SCHEMA_VERSION {
         return Ok(tx.commit()?);
     }
     if found < 1 {
@@ -4847,6 +5083,94 @@ END;"
         );
     }
 
+    /// Each stamp read in each role: the format it opens as, or the refusal
+    /// naming the newest stamp the role reads.
+    #[test]
+    fn each_stamp_opens_as_its_format_or_is_refused() {
+        use crate::StoreRole::{Corpus, Work};
+        let too_new = |found, supported| Err((found, supported));
+        type Opens = Result<BoardFormat, (i64, i64)>;
+        let cases: [(&str, i64, crate::StoreRole, Opens); 10] = [
+            ("fresh board", 0, Work, Ok(BoardFormat::Legacy)),
+            (
+                "legacy board",
+                CORPUS_SCHEMA_VERSION,
+                Work,
+                Ok(BoardFormat::Legacy),
+            ),
+            (
+                "compact board",
+                WORK_FORMAT_COMPACT,
+                Work,
+                Ok(BoardFormat::Compact),
+            ),
+            ("lean board", WORK_FORMAT_LEAN, Work, Ok(BoardFormat::Lean)),
+            (
+                "past the corpus",
+                CORPUS_SCHEMA_VERSION + 1,
+                Work,
+                too_new(CORPUS_SCHEMA_VERSION + 1, WORK_FORMAT_LEAN),
+            ),
+            (
+                "past lean",
+                WORK_FORMAT_LEAN + 1,
+                Work,
+                too_new(WORK_FORMAT_LEAN + 1, WORK_FORMAT_LEAN),
+            ),
+            (
+                "corpus",
+                CORPUS_SCHEMA_VERSION,
+                Corpus,
+                Ok(BoardFormat::Legacy),
+            ),
+            (
+                "compact as corpus",
+                WORK_FORMAT_COMPACT,
+                Corpus,
+                too_new(WORK_FORMAT_COMPACT, CORPUS_SCHEMA_VERSION),
+            ),
+            (
+                "lean as corpus",
+                WORK_FORMAT_LEAN,
+                Corpus,
+                too_new(WORK_FORMAT_LEAN, CORPUS_SCHEMA_VERSION),
+            ),
+            (
+                "past lean as corpus",
+                WORK_FORMAT_LEAN + 1,
+                Corpus,
+                too_new(WORK_FORMAT_LEAN + 1, CORPUS_SCHEMA_VERSION),
+            ),
+        ];
+        for (name, found, role, want) in cases {
+            let got = match format_of_stamp(found, role) {
+                Ok(format) => Ok(format),
+                Err(SqliteError::SchemaTooNew { found, supported }) => Err((found, supported)),
+                Err(other) => panic!("{name}: {other:?}"),
+            };
+            assert_eq!(got, want, "{name}");
+        }
+    }
+
+    /// The stamp step never lowers a board format's stamp: a Compact or Lean
+    /// file keeps its stamp and gets no table.
+    #[test]
+    fn the_stamp_step_keeps_each_board_format_stamp() {
+        for stamp in [WORK_FORMAT_COMPACT, WORK_FORMAT_LEAN] {
+            let mut conn = rusqlite::Connection::open_in_memory().expect("conn");
+            conn.pragma_update(None, "user_version", stamp)
+                .expect("stamp");
+            stamp_schema_version(&mut conn, crate::StoreRole::Work).expect("stamp step");
+            let after: i64 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .expect("read");
+            let objects: i64 = conn
+                .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
+                .expect("count");
+            assert_eq!((after, objects), (stamp, 0), "{stamp}");
+        }
+    }
+
     /// A fresh file is stamped at the current version on its first open.
     #[tokio::test]
     async fn a_fresh_file_is_stamped_at_the_current_version() {
@@ -5972,5 +6296,38 @@ END;"
             )
             .expect("keyword hit");
         assert_eq!(found, "n2");
+    }
+
+    /// `LEAN_OWN_OBJECTS` names every object a fresh Lean open makes, less
+    /// those of the keyword index and the embedding queue, which have their
+    /// own presence checks: a file that lacks any one of them is set up again.
+    #[tokio::test]
+    async fn the_lean_object_list_names_every_object_a_lean_open_makes() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("work.db");
+        hylla_test_support::board_format::create_lean_at(&path).expect("lean file");
+        let storage = SqliteStorage::open_local_as(&path, crate::StoreRole::Work)
+            .await
+            .expect("open");
+        storage.ensure_schema().await.expect("schema");
+        assert_eq!(storage.board_format(), Some(BoardFormat::Lean));
+        drop(storage);
+
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        let mut made: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master ORDER BY name")
+            .expect("prepare")
+            .query_map((), |row| row.get(0))
+            .expect("rows")
+            .collect::<Result<_, _>>()
+            .expect("row");
+        made.retain(|name: &String| {
+            !["sqlite_", "board_text", "board_embed_", "idx_board_embed_"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+        });
+        let mut listed: Vec<String> = LEAN_OWN_OBJECTS.iter().map(|n| (*n).to_owned()).collect();
+        listed.sort();
+        assert_eq!(made, listed);
     }
 }

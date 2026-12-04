@@ -4008,7 +4008,9 @@ mod tests {
 
     async fn empty_work() -> WorkGraph {
         WorkGraph::from_storage(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("work"),
+            SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+                .await
+                .expect("work"),
         ))
         .await
         .expect("work schema")
@@ -5597,9 +5599,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let open = || async {
             WorkGraph::from_storage(Arc::new(
-                SqliteStorage::open_local(dir.path().join("work.db"))
-                    .await
-                    .expect("work"),
+                SqliteStorage::open_local_as(
+                    dir.path().join("work.db"),
+                    hylla_storage_sqlite::StoreRole::Work,
+                )
+                .await
+                .expect("work"),
             ))
             .await
             .expect("work schema")
@@ -6056,9 +6061,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let open = || async {
             WorkGraph::from_storage(Arc::new(
-                SqliteStorage::open_local(dir.path().join("work.db"))
-                    .await
-                    .expect("work"),
+                SqliteStorage::open_local_as(
+                    dir.path().join("work.db"),
+                    hylla_storage_sqlite::StoreRole::Work,
+                )
+                .await
+                .expect("work"),
             ))
             .await
             .expect("work schema")
@@ -6371,7 +6379,11 @@ mod tests {
         settings.seed_default_harness_profiles().await.unwrap();
         settings.vocab_column_declare("todo", 1000).await.unwrap();
         settings.vocab_column_declare("done", 1010).await.unwrap();
-        let store = Arc::new(SqliteStorage::open_in_memory().await.unwrap());
+        let store = Arc::new(
+            SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+                .await
+                .unwrap(),
+        );
         let work = WorkGraph::from_storage(store.clone()).await.unwrap();
         let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
         let card = work
@@ -6546,7 +6558,11 @@ mod tests {
         let to = hylla_settings::shipped_board_recipients()
             .expect("shipped recipients")
             .default;
-        let store = Arc::new(SqliteStorage::open_in_memory().await.expect("work"));
+        let store = Arc::new(
+            SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+                .await
+                .expect("work"),
+        );
         let work = WorkGraph::from_storage(store.clone())
             .await
             .expect("work schema");
@@ -7155,7 +7171,11 @@ mod tests {
         );
         // Two handles on one store: the router owns its graph, the test reads
         // what the routes wrote through the other.
-        let store = Arc::new(SqliteStorage::open_in_memory().await.expect("work"));
+        let store = Arc::new(
+            SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+                .await
+                .expect("work"),
+        );
         let work = WorkGraph::from_storage(store.clone())
             .await
             .expect("work schema");
@@ -7366,7 +7386,11 @@ mod tests {
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
             SqliteStorage::open_in_memory().await.expect("corpus"),
         )));
-        let store = Arc::new(SqliteStorage::open_in_memory().await.expect("work"));
+        let store = Arc::new(
+            SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+                .await
+                .expect("work"),
+        );
         let work = WorkGraph::from_storage(store.clone())
             .await
             .expect("work schema");

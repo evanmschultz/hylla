@@ -1092,7 +1092,9 @@ mod tests {
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         let emitter = EventEmitter::new(settings.clone(), 16);
         let work = WorkGraph::from_storage(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("open"),
+            SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+                .await
+                .expect("open"),
         ))
         .await
         .expect("work schema");

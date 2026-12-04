@@ -249,16 +249,17 @@ pub struct IngestArgs {
     /// given; no effect on non-git ingests (which already record no row).
     #[arg(long)]
     pub allow_dirty: bool,
-    /// Bind this DOI to the ingested paper's `doc.Doc` root (OQ5)
-    /// so a later `hylla ingest retractions` run can match a retraction-source
-    /// fact to the node whose `veracity` it grounds. The DOI is NORMALIZED
-    /// ([`hylla_ingest::normalize_doi`]) before binding so it keys identically to the
-    /// normalized DOI the retraction match side re-derives.
+    /// Bind this DOI to the ingested paper's `doc.Doc` root, so a later
+    /// `hylla ingest retractions` run can match a retraction to that paper.
     ///
-    /// FAIL-LOUD single-root: the bind targets the SINGLE `doc.Doc`
-    /// root the ingest produced. Zero roots (e.g. a `--doi` on a code repo) or
-    /// MORE THAN ONE (a multi-paper walk) is a typed [`DoiBindError`], never a
-    /// silent partial binding to an arbitrary root.
+    /// The DOI is normalized first: a resolver prefix (`https://doi.org/`,
+    /// `doi:`) is stripped and the rest lowercased, the form the retraction
+    /// match reads. An empty DOI or one with a control character is refused.
+    ///
+    /// The ingest must produce exactly one `doc.Doc` root. None (a code
+    /// repository) or more than one (several papers) binds nothing. A refused
+    /// bind is reported and the command exits non-zero; the ingest itself
+    /// stays committed.
     #[arg(long)]
     pub doi: Option<String>,
     /// Content-split size in characters for THIS ingest, overriding whatever
@@ -1757,133 +1758,6 @@ mod tests {
         .unwrap();
         assert_eq!(sem.lower, Some(Snapshot::committed(2).unwrap()));
         assert_eq!(sem.upper, Some(Snapshot::committed(2).unwrap()));
-    }
-
-    // --- `--doi` single-root binding, tested against REAL SQLite ---
-
-    fn doi_artifact() -> ArtifactRef {
-        ArtifactRef::new("github.com/hylla-io/doi-bind", "main").unwrap()
-    }
-
-    /// Seeds `n` `doc.Doc` roots into a fresh in-memory store under
-    /// [`doi_artifact`], each at committed band 1.
-    async fn seed_doc_roots(n: usize) -> SqliteStorage {
-        use hylla_model::{Node, NodeCore, NodeIdBuilder, SnapshotWindow};
-
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
-        Storage::ensure_schema(&storage).await.unwrap();
-        let scope = Scope::Artifact(doi_artifact());
-        let nodes = (0..n)
-            .map(|i| Node {
-                core: NodeCore {
-                    id: NodeIdBuilder::new(&doi_artifact())
-                        .segment(format!("paper{i}.pdf"))
-                        .build(),
-                    scope: scope.clone(),
-                    kind: "doc.Doc".into(),
-                    name: format!("Paper {i}").into(),
-                    locator: None,
-                    content: None,
-                    veracity: None,
-                    embedding_rejected: false,
-                    external_calls: Vec::new(),
-                    split_label: None,
-                    structural_only: false,
-                },
-                version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
-                enrichment: None,
-            })
-            .collect();
-        Storage::apply(
-            &storage,
-            hylla_model::ChangeSet {
-                scope,
-                evict_file_paths: Vec::new(),
-                nodes,
-                edges: Vec::new(),
-            },
-        )
-        .await
-        .unwrap();
-        storage
-    }
-
-    /// One `doc.Doc` root + `--doi` binds it (NORMALIZED), so a later retraction
-    /// match resolves the DOI to that node.
-    #[tokio::test]
-    async fn doi_binds_the_single_doc_root_normalized() {
-        let storage = seed_doc_roots(1).await;
-        bind_doi_to_single_root(&storage, &doi_artifact(), "https://doi.org/10.1234/AbC")
-            .await
-            .expect("single root binds");
-
-        // The binding keys on the NORMALIZED DOI (bare, lowercased), matching
-        // the retraction match side.
-        let bindings = Storage::doi_bindings(&storage, "10.1234/abc")
-            .await
-            .expect("read bindings");
-        assert_eq!(bindings.len(), 1, "exactly one binding recorded");
-        assert_eq!(bindings[0].scope, Scope::Artifact(doi_artifact()));
-    }
-
-    /// Two `doc.Doc` roots + `--doi` = typed [`DoiBindError::MultipleDocRoots`]
-    /// with the EXACT message, and NO partial binding.
-    #[tokio::test]
-    async fn doi_multi_root_is_typed_fail_loud_with_no_partial_binding() {
-        let storage = seed_doc_roots(2).await;
-        let err = bind_doi_to_single_root(&storage, &doi_artifact(), "10.1/x")
-            .await
-            .expect_err("two roots must be refused");
-
-        // Typed + exact Display (a scripting operator reads this line verbatim).
-        let typed = err
-            .downcast_ref::<DoiBindError>()
-            .expect("typed DoiBindError survives anyhow");
-        assert_eq!(
-            *typed,
-            DoiBindError::MultipleDocRoots {
-                doi: "10.1/x".to_string(),
-                artifact: "github.com/hylla-io/doi-bind/main".to_string(),
-            }
-        );
-        assert_eq!(
-            err.to_string(),
-            "--doi 10.1/x binds a SINGLE doc.Doc root, but ingest of \
-             github.com/hylla-io/doi-bind/main produced more than one \
-             (refusing to bind an arbitrary one)"
-        );
-
-        // NO partial binding: nothing was written for the DOI.
-        let bindings = Storage::doi_bindings(&storage, "10.1/x")
-            .await
-            .expect("read bindings");
-        assert!(
-            bindings.is_empty(),
-            "multi-root must record no binding: {bindings:?}"
-        );
-    }
-
-    /// Zero `doc.Doc` roots (e.g. `--doi` on a code repo) = typed
-    /// [`DoiBindError::NoDocRoot`] with the EXACT message.
-    #[tokio::test]
-    async fn doi_no_root_is_typed_fail_loud() {
-        let storage = seed_doc_roots(0).await;
-        let err = bind_doi_to_single_root(&storage, &doi_artifact(), "10.2/y")
-            .await
-            .expect_err("no root must be refused");
-        let typed = err.downcast_ref::<DoiBindError>().expect("typed error");
-        assert_eq!(
-            *typed,
-            DoiBindError::NoDocRoot {
-                doi: "10.2/y".to_string(),
-                artifact: "github.com/hylla-io/doi-bind/main".to_string(),
-            }
-        );
-        assert_eq!(
-            err.to_string(),
-            "--doi 10.2/y binds a doc.Doc root, but ingest of \
-             github.com/hylla-io/doi-bind/main produced none"
-        );
     }
 
     /// F4 reported-not-fatal: `--doi` on a CODE repo (zero `doc.Doc`

@@ -114,6 +114,7 @@ async fn two_cards_deleted_inside_the_receipt_write_leave_the_third_recorded() {
         let gone = delete_each(Arc::clone(&s.work), two);
         let hook = match format {
             BoardFormat::Legacy => &faulty.at_high_water,
+            BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
             BoardFormat::Compact => &faulty.before_receipt_stamp,
         };
         *hook.lock().expect("hook") = Some(gone);

@@ -968,16 +968,18 @@ pub const REGISTRY: &[ToolSpec] = &[
                   given columns and any of the given states (active, archived, waiting); omit \
                   both for every card. A query matches by keyword (any word in a card's title, \
                   text, comments, questions, answers, outcomes or file names, never in the \
-                  lines of its history such as a move, ranked by \
-                  relevance; the last word, with nothing after it, also matches words it \
-                  begins), vector (nearest meaning, only cards at or above the model's declared \
-                  similarity threshold) or mixed (both, fused by the declared keyword and vector \
-                  weights). Each card says why it matched: its 3 best-scoring reasons, with \
-                  more_reasons counting the rest; all_reasons true returns every reason. Every \
-                  match is returned unless limit \
-                  pages them; filtered counts what was left out, except a keyword hit only on a \
-                  row's stored metadata (such as its author, recipients or ids), which is neither returned nor \
-                  counted.",
+                  lines of its history such as a move, ranked by relevance; the last word, with \
+                  nothing after it, also matches words it begins), vector (nearest meaning, only \
+                  cards at or above the model's declared similarity threshold) or mixed (both, \
+                  fused by the declared keyword and vector weights). Each card says why it \
+                  matched: its 3 best-scoring reasons, with more_reasons counting the rest; \
+                  all_reasons true returns every reason. Every match is returned unless limit \
+                  pages them. A keyword search with a limit reads its hits best first and stops \
+                  once its page is sure, so matched is then at_least n with more to follow, and \
+                  not_matched counts only the cards whose every hit it read; otherwise matched \
+                  is exactly n. filtered counts what was left out, except a keyword hit only on \
+                  a row's stored metadata (such as its author, recipients or ids), which is \
+                  neither returned nor counted.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,

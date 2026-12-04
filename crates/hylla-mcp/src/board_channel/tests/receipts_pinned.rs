@@ -170,6 +170,7 @@ async fn pages_once(format: BoardFormat, limit: Option<u32>) {
         (BoardFormat::Legacy, None) => usize::MAX,
         (BoardFormat::Compact, Some(limit)) => hooked_page * limit as usize,
         (BoardFormat::Compact, None) => 0,
+        (BoardFormat::Lean, _) => unreachable!("no board suite runs over Lean"),
     };
     let x_went = seen.contains_key(&items.x.to_string());
     assert_eq!(

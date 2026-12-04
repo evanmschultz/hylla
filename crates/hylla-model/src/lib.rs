@@ -41,7 +41,7 @@ pub use axes::{
     SnapshotPair, TailRule, VersionPair, VersionPoint, VersionPredicate,
 };
 pub use blob::{BlobError, BlobRef};
-pub use changeset::{ChangeSet, ChangeSetError};
+pub use changeset::{ChangeSet, ChangeSetError, INGEST_OWNED_OUTBOUND_KINDS};
 pub use cursor::Cursor;
 pub use drift::{DriftFinding, DriftKind};
 pub use edge::{

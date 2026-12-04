@@ -921,6 +921,24 @@ impl Storage for StorageAdapter {
         self.0.keyword_terms_at(scope, words, prefix, at).await
     }
 
+    async fn keyword_hits_of(
+        &self,
+        q: SearchQuery,
+        rows: &[hylla_model::NodeId],
+    ) -> Result<Vec<SearchHit>, StorageError> {
+        self.0.keyword_hits_of(q, rows).await
+    }
+
+    async fn keyword_terms_of(
+        &self,
+        scope: &Scope,
+        words: &[String],
+        rows: &[hylla_model::NodeId],
+        at: hylla_model::Snapshot,
+    ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
+        self.0.keyword_terms_of(scope, words, rows, at).await
+    }
+
     async fn work_entry_hits(
         &self,
         scope: &Scope,
@@ -2379,9 +2397,8 @@ async fn resolve_doc_loader_in(
 /// naturally have on hand — the full path to `libpdfium.dylib`/`.so`/`.dll`
 /// itself) may name the library file directly. When the configured path is
 /// an existing file, this resolves to its parent directory; otherwise the
-/// configured path is assumed to already be a directory. Mirrors
-/// `hylla-cli`'s `cmd::ingest::pdfium_lib_dir` — see that sibling for the
-/// full rationale.
+/// configured path is assumed to already be a directory. The same rule as
+/// [`hylla_ingest_host::pdfium_lib_dir`].
 fn pdfium_lib_dir(configured: &str) -> camino::Utf8PathBuf {
     let path = camino::Utf8Path::new(configured);
     if path.is_file() {
