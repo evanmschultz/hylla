@@ -9,10 +9,16 @@
 //! builds both, so no caller's id can reach another's trace. A Lean file
 //! has no embedding table, so a deleted row has no embedding window to
 //! retire.
+//!
+//! A place's parent is another card, never the card itself, and never a card
+//! that sits below it at any depth: the write walks the stored parents up
+//! from the new one, a bounded number of steps. An update never changes an
+//! item's kind.
 
 use hylla_model::{Edge, EdgeFamily, Node, NodeId, Scope, Snapshot, Validate};
 use hylla_storage::{
-    LeanBoardWrite, LeanBoardWritten, LeanChange, LeanOp, LeanPlace, LeanTrace, lean_link_trace_id,
+    LeanBoardWrite, LeanBoardWritten, LeanChange, LeanChangeField, LeanOp, LeanPlace, LeanTrace,
+    lean_link_trace_id,
 };
 use rusqlite::{Connection, OptionalExtension};
 
@@ -70,6 +76,14 @@ const ITEM_KIND_SQL: &str = "SELECT kind FROM nodes
 /// Whether a place row names an item as its parent.
 const PARENT_OF_SQL: &str = "SELECT EXISTS(SELECT 1 FROM board_place WHERE parent = ?1)";
 
+/// A card's parent in its place row; no row, or a NULL parent, is none.
+const PARENT_SQL: &str = "SELECT parent FROM board_place WHERE card = ?1";
+
+/// How many parents the walk from a new parent up to the top reads before it
+/// refuses: a deeper chain is no board a person makes, and a file whose
+/// stored parents loop, as no write here makes, ends the walk.
+const PARENT_WALK_LIMIT: usize = 1_000;
+
 /// Whether a link still names an item, from either end.
 const LINKED_SQL: &str = "SELECT EXISTS(SELECT 1 FROM edges
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND (from_id = ?4 OR to_id = ?4))";
@@ -123,6 +137,14 @@ const APPEND_CHANGE_SQL: &str = "INSERT INTO board_change
              text_hash, to_list)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
 
+/// What a writer reads of one item before it writes: its `changed_seq`, its
+/// place row, and how many of its text change rows the file holds.
+const ITEM_STATE_SQL: &str = "SELECT n.changed_seq, p.column, p.saved_rank, p.pinned, p.archived,
+            p.colour, p.parent,
+            (SELECT count(*) FROM board_change c WHERE c.item = n.node_id AND c.field = ?5)
+       FROM nodes n LEFT JOIN board_place p ON p.card = n.node_id
+      WHERE n.scope_kind = ?1 AND n.artifact_id = ?2 AND n.branch = ?3 AND n.node_id = ?4";
+
 /// The shortest RFC 3339 time: `YYYY-MM-DDTHH:MM:SSZ`.
 const SHORTEST_TIME: usize = 20;
 
@@ -145,7 +167,92 @@ impl ScopeKey {
     }
 }
 
+/// One item of a Lean file as its writer reads it before a write: the
+/// number the write must name as `expected`, the card's place, and the count
+/// a text change needs to know whether it stores the older text whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeanItemState {
+    /// The item's `changed_seq`: the last write that touched its row.
+    pub changed_seq: Snapshot,
+    /// Its place row; `None` for an item that is not a placed card.
+    pub place: Option<LeanPlace>,
+    /// How many `text` change rows the file holds for it.
+    pub text_changes: u64,
+}
+
 impl SqliteStorage {
+    /// The write state of `id` in a Lean file, `None` when it has no row:
+    /// what a writer reads before it builds its [`LeanBoardWrite`]. The
+    /// write checks the number again under its lock, so a read that went
+    /// stale is refused there as drift.
+    ///
+    /// # Errors
+    /// [`SqliteError::LeanOnly`] or [`SqliteError::BoardFormatUnread`]
+    /// before any statement; [`SqliteError::CorruptRow`] for a stored parent
+    /// that is no node id; [`SqliteError::Backend`] on a SQLite failure.
+    pub async fn lean_item_state(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+    ) -> Result<Option<LeanItemState>, SqliteError> {
+        self.require_lean("a Lean item's write state")?;
+        let key = ScopeKey::of(scope);
+        let id = id.clone();
+        self.conn
+            .with_read(move |conn| {
+                let found = conn
+                    .prepare_cached(ITEM_STATE_SQL)?
+                    .query_row(
+                        (
+                            key.kind,
+                            key.artifact_id.as_str(),
+                            key.branch.as_str(),
+                            id.as_str(),
+                            LeanChangeField::Text.as_str(),
+                        ),
+                        |row| {
+                            Ok((
+                                row.get::<_, i64>(0)?,
+                                row.get::<_, Option<String>>(1)?,
+                                row.get::<_, Option<String>>(2)?,
+                                row.get::<_, Option<bool>>(3)?,
+                                row.get::<_, Option<bool>>(4)?,
+                                row.get::<_, Option<String>>(5)?,
+                                row.get::<_, Option<String>>(6)?,
+                                row.get::<_, i64>(7)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+                let Some((changed, column, saved_rank, pinned, archived, colour, parent, texts)) =
+                    found
+                else {
+                    return Ok(None);
+                };
+                let place = match column {
+                    Some(column) => Some(LeanPlace {
+                        card: id.clone(),
+                        column,
+                        saved_rank,
+                        pinned: pinned.unwrap_or(false),
+                        archived: archived.unwrap_or(false),
+                        colour,
+                        parent: parent
+                            .as_deref()
+                            .map(crate::reads::parse_node_id)
+                            .transpose()?,
+                    }),
+                    None => None,
+                };
+                Ok(Some(LeanItemState {
+                    changed_seq: Snapshot::new(changed),
+                    place,
+                    text_changes: u64::try_from(texts).unwrap_or(0),
+                }))
+            })
+            .await
+    }
+
     /// Backs [`hylla_storage::Storage::lean_board_write`]. One `BEGIN
     /// IMMEDIATE` transaction reads the stamp, raises the board clock to the
     /// next committed band, applies each operation in order at that number,
@@ -500,6 +607,17 @@ fn update_node(
     expected: Snapshot,
 ) -> Result<(), SqliteError> {
     require_changed_seq(tx, key, &node.core.id, Some(expected))?;
+    // The id is made from the kind, and a place row is kept for a card
+    // alone, so an item keeps the kind it was made with.
+    let stored = item_kind(tx, key, &node.core.id)?;
+    if stored.as_deref() != Some(node.core.kind.as_str()) {
+        return Err(invalid(format!(
+            "item {} is a {}; an update never changes its kind to {}",
+            node.core.id,
+            stored.unwrap_or_default(),
+            node.core.kind
+        )));
+    }
     let row = node_row(key.kind, &key.artifact_id, &key.branch, node)?;
     // The identity (0-3) and the payload (4-7, 10-19); the window (8, 9) stays.
     let mut params: Vec<rusqlite::types::Value> = row[..8].to_vec();
@@ -581,7 +699,7 @@ fn put_place(
         )));
     }
     if let Some(parent) = &place.parent {
-        require_item(tx, key, parent, "the parent")?;
+        require_parent(tx, key, &place.card, parent)?;
     }
     tx.prepare_cached(STAMP_NODE_SQL)?.execute((
         key.kind,
@@ -600,6 +718,46 @@ fn put_place(
         place.parent.as_ref().map(NodeId::as_str),
     ))?;
     Ok(())
+}
+
+/// Refuses `parent` for `card` unless it is another card with a row and
+/// the chain of parents above it never reaches `card`.
+fn require_parent(
+    tx: &Connection,
+    key: &ScopeKey,
+    card: &NodeId,
+    parent: &NodeId,
+) -> Result<(), SqliteError> {
+    require_item(tx, key, parent, "the parent")?;
+    if parent == card {
+        return Err(invalid(format!("card {card} cannot be its own parent")));
+    }
+    let kind = item_kind(tx, key, parent)?;
+    if kind.as_deref() != Some(CARD_KIND) {
+        return Err(invalid(format!(
+            "the parent {parent} is a {}, not a card",
+            kind.unwrap_or_default()
+        )));
+    }
+    let mut above: String = parent.as_str().to_owned();
+    for _ in 0..PARENT_WALK_LIMIT {
+        let next: Option<Option<String>> = tx
+            .prepare_cached(PARENT_SQL)?
+            .query_row([above.as_str()], |row| row.get(0))
+            .optional()?;
+        let Some(next) = next.flatten() else {
+            return Ok(());
+        };
+        if next == card.as_str() {
+            return Err(invalid(format!(
+                "putting card {card} under {parent} makes a loop: {parent} sits below it"
+            )));
+        }
+        above = next;
+    }
+    Err(invalid(format!(
+        "the parents above {parent} pass {PARENT_WALK_LIMIT} cards or loop; card {card} is not put under it"
+    )))
 }
 
 fn make_edge(

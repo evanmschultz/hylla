@@ -1618,10 +1618,14 @@ pub(crate) fn compact_receipt_schema_sql() -> String {
 ///   changed since a write; `maker` is who made it. The other columns are
 ///   the Legacy row's, so one row decoder serves both shapes.
 /// - `edges`: open links only, one row per link. A removed link is deleted
-///   and leaves a `gone` row.
+///   and leaves a `gone` row. `idx_edges_to` serves the "is it still
+///   linked" read of a removal from the link's target end; the key serves
+///   the source end.
 /// - `board_place`: where a card sits. A move, pin or archive updates this
 ///   row alone. `saved_rank` is a base-62 key between its two neighbours, or
 ///   NULL once the card's next activity ends a saved order.
+///   `idx_board_place_parent` serves the "is it still a parent" read of a
+///   removal.
 /// - `board_clock`: one row, `last`, the newest write number given out. It
 ///   is made with the table at 0, and the next write takes the committed
 ///   band after it. Its triggers refuse a fall, a second row (an
@@ -1699,6 +1703,7 @@ CREATE TABLE IF NOT EXISTS edges (
     "),
     PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind)
 );
+CREATE INDEX IF NOT EXISTS idx_edges_to ON edges (scope_kind, artifact_id, branch, to_id);
 CREATE TABLE IF NOT EXISTS board_place (
     card TEXT NOT NULL PRIMARY KEY,
     column TEXT NOT NULL CHECK (length(column) > 0),
@@ -1708,6 +1713,7 @@ CREATE TABLE IF NOT EXISTS board_place (
     colour TEXT,
     parent TEXT
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_board_place_parent ON board_place (parent);
 CREATE TABLE IF NOT EXISTS board_clock (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     last INTEGER NOT NULL CHECK (last >= 0 AND last % 1000000 = 0)
@@ -1748,11 +1754,13 @@ CREATE INDEX IF NOT EXISTS idx_gone_seq ON gone (seq);"
 
 /// Every object [`LEAN_TABLES_SQL`], the receipt table and the notices table
 /// make, by name: a file holding them all takes no lock at open.
-const LEAN_OWN_OBJECTS: [&str; 21] = [
+const LEAN_OWN_OBJECTS: [&str; 23] = [
     "nodes",
     "idx_nodes_changed_seq",
     "edges",
+    "idx_edges_to",
     "board_place",
+    "idx_board_place_parent",
     "board_clock",
     "board_clock_never_falls",
     "board_clock_one_row",
