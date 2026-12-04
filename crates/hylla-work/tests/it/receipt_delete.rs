@@ -110,6 +110,7 @@ async fn assert_receipts_held(work: &WorkGraph, items: &[NodeId], receipts: &[No
                 assert!(work.node(id).await.is_ok(), "control: {id} is open");
             }
         }
+        BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
         BoardFormat::Compact => assert_eq!(
             table_rows(work, items).await.len(),
             2,
@@ -131,6 +132,7 @@ async fn assert_receipts_gone(
                 assert!(work.node(id).await.is_err(), "{id} closes with its item");
             }
         }
+        BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
         BoardFormat::Compact => {
             let left = table_rows(work, items).await;
             assert!(left.is_empty(), "rows outlive their items: {left:?}");

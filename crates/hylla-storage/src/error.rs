@@ -920,6 +920,15 @@ pub enum StorageError {
         feature: &'static str,
     },
 
+    /// `feature` has no Lean-format path yet, and the board file is Lean
+    /// ([`crate::BoardFormat::Lean`]). Nothing was read or written. Lean
+    /// files are made only by tests until their reads and writes are built.
+    #[error("{feature} is not built for a Lean board file yet; nothing was read or written")]
+    NotBuiltForLean {
+        /// What the caller asked for.
+        feature: &'static str,
+    },
+
     /// A keyword read pinned at write `pin` of a Compact board file found a
     /// row of card text closed since the pin. The Compact index holds open
     /// rows only, so it can no longer answer at that pin; the caller reads

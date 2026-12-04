@@ -1394,6 +1394,11 @@ const OPENERS_WITHOUT_THE_FORMAT_CHECK: &[(&str, &str, &str)] = &[
         "open-time set-up after the open read the stamp",
     ),
     (
+        "schema.rs",
+        "ensure_lean_schema",
+        "a Lean file's open-time set-up after the open read the stamp",
+    ),
+    (
         "search.rs",
         "ensure_search_schema_ungated",
         "open-time set-up after the open read the stamp",

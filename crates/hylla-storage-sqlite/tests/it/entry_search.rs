@@ -339,6 +339,7 @@ async fn a_word_held_only_by_metadata_is_a_hit_only_where_the_text_cannot_rule_i
         let found = hits(&store, &["zebrawriter"], None, 0, 50).await;
         match format {
             // The Compact index holds the text alone.
+            BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
             BoardFormat::Compact => assert!(found.is_empty(), "{found:?}"),
             // The Legacy index holds the stored JSON. A row whose own text is
             // plain ASCII and lacks the word is dropped in the statement; any
@@ -348,6 +349,7 @@ async fn a_word_held_only_by_metadata_is_a_hit_only_where_the_text_cannot_rule_i
         for prefix in ["au", "bo"] {
             let found = hits(&store, &[], Some(prefix), 0, 50).await;
             match format {
+                BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
                 BoardFormat::Compact => assert!(found.is_empty(), "{prefix}: {found:?}"),
                 BoardFormat::Legacy => {
                     assert_eq!(found, [on_a("comment/u")], "{prefix}: a stored key alone");

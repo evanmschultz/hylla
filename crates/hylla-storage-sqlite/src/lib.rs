@@ -101,7 +101,7 @@ use crate::conn::Conn;
 pub use contention::WriteContention;
 pub use distance::vector_score;
 pub use hylla_sqlite::contention::RetrySnapshot;
-pub use hylla_storage::{BoardFormat, WORK_FORMAT_COMPACT};
+pub use hylla_storage::{BoardFormat, WORK_FORMAT_COMPACT, WORK_FORMAT_LEAN};
 pub use journal_mode::JournalModeKept;
 pub use vector::{EmbeddingSweepWarning, RefusedEmbeddingRow};
 
@@ -682,6 +682,15 @@ pub enum SqliteError {
     /// [`hylla_storage::StorageError::NotBuiltForCompact`].
     #[error("{feature} is not built for a Compact board file yet; nothing was read or written")]
     NotBuiltForCompact {
+        /// What the caller asked for.
+        feature: &'static str,
+    },
+
+    /// `feature` has no Lean-format path yet and this board file is Lean.
+    /// Nothing was read or written. Mirrors
+    /// [`hylla_storage::StorageError::NotBuiltForLean`].
+    #[error("{feature} is not built for a Lean board file yet; nothing was read or written")]
+    NotBuiltForLean {
         /// What the caller asked for.
         feature: &'static str,
     },
@@ -1282,6 +1291,9 @@ impl From<SqliteError> for hylla_storage::StorageError {
             SqliteError::NotBuiltForCompact { feature } => {
                 hylla_storage::StorageError::NotBuiltForCompact { feature }
             }
+            SqliteError::NotBuiltForLean { feature } => {
+                hylla_storage::StorageError::NotBuiltForLean { feature }
+            }
             SqliteError::NoWorkProjectionOnCompact => {
                 hylla_storage::StorageError::WorkReceiptProjectionUnsupported
             }
@@ -1523,7 +1535,8 @@ impl SqliteStorage {
 
 /// Which database file an opener holds. The two share one schema and one
 /// stamp line; only the board file may carry the Compact stamp
-/// ([`hylla_storage::WORK_FORMAT_COMPACT`]), so a corpus open refuses it.
+/// ([`hylla_storage::WORK_FORMAT_COMPACT`]) or the Lean stamp
+/// ([`hylla_storage::WORK_FORMAT_LEAN`]), so a corpus open refuses both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreRole {
     /// The code corpus, `hylla.db`, and any store not named the board file.
@@ -1701,7 +1714,7 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, or a
-    /// Compact file outside the board role;
+    /// Compact or Lean file outside the board role;
     /// [`SqliteError::WriteAheadLogRefused`] when SQLite keeps another mode;
     /// contention errors under the declared policy.
     pub async fn use_write_ahead_log(&self) -> Result<(), SqliteError> {

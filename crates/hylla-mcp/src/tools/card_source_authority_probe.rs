@@ -4963,6 +4963,7 @@ async fn card_ack_answers_alike_on_both_formats() {
             .await;
         match format {
             BoardFormat::Legacy => assert!(stored.is_ok(), "{format}: {stored:?}"),
+            BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
             BoardFormat::Compact => assert!(
                 matches!(
                     stored,

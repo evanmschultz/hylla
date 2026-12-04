@@ -1,15 +1,16 @@
-//! The two stored shapes of the board file (`work.db`), and the stamp that
-//! tells them apart.
+//! The stored shapes of the board file (`work.db`), and the stamp that tells
+//! them apart.
 //!
 //! The board file and the code corpus share one schema line, stamped in
-//! `PRAGMA user_version`. A board file converted to the Compact shape carries
-//! [`WORK_FORMAT_COMPACT`] instead: a number above every corpus version, so a
-//! build that predates Compact refuses the file at open, before it writes.
+//! `PRAGMA user_version`. A board file in the Compact shape carries
+//! [`WORK_FORMAT_COMPACT`], and one in the Lean shape [`WORK_FORMAT_LEAN`]:
+//! numbers above every corpus version, so a build that predates a shape
+//! refuses its file at open, before it writes.
 //!
 //! **Where the format is decided.** The adapter reads the stamp when it opens
 //! the file's schema and reports it through
 //! [`Storage::board_format`](crate::Storage::board_format). Every later choice
-//! between the Legacy and the Compact path consults that one answer.
+//! between the shapes consults that one answer.
 //!
 //! **The rule for wrappers.** A Compact-only storage method has a default that
 //! refuses. A wrapper around a store must forward
@@ -23,6 +24,12 @@
 /// meeting it; the adapter asserts the gap at compile time.
 pub const WORK_FORMAT_COMPACT: i64 = 100;
 
+/// The `user_version` a Lean board file carries: the newest stamp the work
+/// role reads. Above [`WORK_FORMAT_COMPACT`], so a build that knows only
+/// Compact refuses a Lean file at open; the adapter asserts the order at
+/// compile time.
+pub const WORK_FORMAT_LEAN: i64 = 101;
+
 /// The stored shape of a board file, decided from its stamp at open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BoardFormat {
@@ -32,6 +39,12 @@ pub enum BoardFormat {
     /// Stamped [`WORK_FORMAT_COMPACT`]: written only by an explicit creation
     /// or conversion step, never by an ordinary open.
     Compact,
+    /// Stamped [`WORK_FORMAT_LEAN`]: one current row per item, with its
+    /// history in a change table. Made only by an explicit creation step,
+    /// never by an ordinary open. Its open makes the Lean tables. Every write,
+    /// every read that picks its path by format, and the board graph refuse
+    /// it until its own path is built.
+    Lean,
 }
 
 impl std::fmt::Display for BoardFormat {
@@ -39,6 +52,7 @@ impl std::fmt::Display for BoardFormat {
         f.write_str(match self {
             Self::Legacy => "legacy",
             Self::Compact => "compact",
+            Self::Lean => "lean",
         })
     }
 }

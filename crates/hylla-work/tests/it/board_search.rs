@@ -255,6 +255,7 @@ async fn a_word_found_only_in_stored_metadata_on(format: BoardFormat) {
     assert!(page.cards.is_empty(), "{:?}", keys(&page));
     let metadata_hits = match format {
         BoardFormat::Legacy => 1,
+        BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
         BoardFormat::Compact => 0,
     };
     assert_eq!(page.report.metadata_only_hits, metadata_hits);

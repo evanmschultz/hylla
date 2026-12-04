@@ -283,6 +283,7 @@ impl WorkGraph {
     fn compact_notices(&self) -> Result<Option<&SqliteStorage>, WorkError> {
         match self.format {
             BoardFormat::Legacy => Ok(None),
+            BoardFormat::Lean => Err(crate::lean_not_built(BELL_NOTICES)),
             BoardFormat::Compact => {
                 self.file
                     .as_deref()
