@@ -50,7 +50,7 @@ pub fn resolve_doc_loader(cascade: &Cascade) -> Result<Option<PdfiumDocLoader>, 
 ///
 /// # Errors
 /// The gate caps could not be read, or the library did not bind.
-pub fn bind_doc_loader(lib_path: &str, gate: &Cascade) -> Result<PdfiumDocLoader, DocLoaderError> {
+fn bind_doc_loader(lib_path: &str, gate: &Cascade) -> Result<PdfiumDocLoader, DocLoaderError> {
     let declared = hylla_config::resolve_pdf_gate_caps(gate).map_err(DocLoaderError::GateCaps)?;
     let caps = hylla_doc::PdfGateCaps::from_declared(&declared).map_err(DocLoaderError::Caps)?;
     PdfiumDocLoader::bind_at(&pdfium_lib_dir(lib_path), caps).map_err(|source| {

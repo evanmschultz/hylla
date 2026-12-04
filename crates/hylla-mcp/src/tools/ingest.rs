@@ -2366,9 +2366,8 @@ async fn resolve_doc_loader_in(
 /// naturally have on hand — the full path to `libpdfium.dylib`/`.so`/`.dll`
 /// itself) may name the library file directly. When the configured path is
 /// an existing file, this resolves to its parent directory; otherwise the
-/// configured path is assumed to already be a directory. Mirrors
-/// `hylla-cli`'s `cmd::ingest::pdfium_lib_dir` — see that sibling for the
-/// full rationale.
+/// configured path is assumed to already be a directory. The same rule as
+/// [`hylla_ingest_host::pdfium_lib_dir`].
 fn pdfium_lib_dir(configured: &str) -> camino::Utf8PathBuf {
     let path = camino::Utf8Path::new(configured);
     if path.is_file() {
