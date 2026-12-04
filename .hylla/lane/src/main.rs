@@ -34,7 +34,12 @@ commits over the pushed head, the branch has an open pull request and the pushed
 run passed or has no verdict yet, it refuses and pushes nothing, as it does when the pushed \
 head's pull request was closed: --pushed-head lands the pushed head and leaves \
 the newer commits unpushed in the lane, --push-head pushes the lane's head and so cancels that \
-run; a refused run is worth nothing, so then the lane's head is pushed with no flag. It never deletes \
+run; a refused run is worth nothing, so then the lane's head is pushed with no flag. Right before \
+the merge, --hosted refuses when origin/main holds commits the head lacks that meet the head's own \
+change: under xtask/ or .github/, or in a crate the head's change reaches, as the main checkout's \
+xtask says (cargo run --locked --quiet --package xtask -- gate-overlap); merge main into the lane \
+with lane sync, then --push-head pushes the lane's head for a new gate run. --tooling refuses the \
+same way when main moved under xtask/ or a tool folder the change changes too. It never deletes \
 a branch, never forces a push and never passes --admin or --auto. After the merge it syncs every \
 other lane as lane sync --all does and, when the merge changed .hylla/constitutions.json, runs the rules \
 install (cargo run --locked --quiet --package xtask -- constitution install --root <checkout>, \
@@ -51,7 +56,7 @@ no hosted gate verdict yet (no run, its gate check queued or running, or its run
 again) or --wait ran out, and \
 merged nothing; 77 refused by a rule, land --hosted's refused pushed head and a lane ahead of a \
 pushed head whose run may still land (no job of it failed or timed out yet) included, with \
-nothing pushed.";
+nothing pushed, and a head main moved past where the two changes meet, with nothing merged.";
 
 #[derive(Parser)]
 #[command(name = TOOL, version = version(), about = ABOUT)]
@@ -178,7 +183,9 @@ enum Command {
         install_script: bool,
         /// Land a tooling change with no gate round, once lint and the tool's own tests pass on
         /// the exact commit. Tooling is xtask/, .claude/hooks/, .hylla/lane/, .hylla/build-clean/,
-        /// .hylla/launcher/ and scripts/ other than the install script.
+        /// .hylla/launcher/ and scripts/ other than the install script. Refuses (77) right before
+        /// the merge when origin/main moved since the commit under xtask/ or under a tool folder
+        /// the change changes too.
         #[arg(long, conflicts_with = "hosted")]
         tooling: bool,
         /// Land on the hosted gate: push, open the pull request, then land only when the hosted
@@ -191,13 +198,19 @@ enum Command {
         /// head holds real commits over origin's tip and the tip's open pull request has a run
         /// that passed or has no verdict yet, nothing is pushed and the landing refuses (77); a
         /// tip whose run was refused, or whose run in flight already has a job that concluded
-        /// failure or timed_out, is replaced by a push of the lane's head.
+        /// failure or timed_out, is replaced by a push of the lane's head. Right before the merge,
+        /// a head that lacks commits of origin/main which meet its own change (under xtask/ or
+        /// .github/, or in a crate its change reaches, as xtask gate-overlap says) refuses (77):
+        /// merge main into the lane with lane sync, then --push-head pushes the lane's head; a
+        /// green tip under clean merges of such a main is replaced by the lane's head only with
+        /// --push-head.
         #[arg(long)]
         hosted: bool,
         /// With --hosted: push the lane's head and judge it in place of origin's tip when the tip
-        /// was refused, its pull request was closed, or the lane holds real commits over it. The
-        /// push starts a new hosted run, which cancels the tip's run. A tip that passes and is
-        /// behind only clean merges of main still lands with nothing pushed.
+        /// was refused, its pull request was closed, main moved since it where the two changes
+        /// meet, or the lane holds real commits over it. The push starts a new hosted run, which
+        /// cancels the tip's run. A tip that passes, is behind only clean merges of main and meets
+        /// no newer main still lands with nothing pushed.
         #[arg(
             long,
             requires = "hosted",

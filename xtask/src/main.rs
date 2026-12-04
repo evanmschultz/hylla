@@ -120,6 +120,10 @@
 //!              `--hosted` a passing `gate` check of the hosted gate's pull request run on the
 //!              exact commit; exit 0 lands, 1 does not, 3 the hosted gate has no verdict yet
 //!              (gate_proof.rs)
+//!   gate-overlap --main <path>... --branch <path>...: one line on whether what main changed since
+//!              a pull request's head meets the pull request's own change where the hosted gate
+//!              judges them: `none`, or `overlap` and the crates or parts both reach; `lane land
+//!              --hosted` refuses to merge on such an overlap (gate_overlap.rs)
 //!   stand-ins  [--manifest-path app/src-tauri/Cargo.toml]: build the stand-in programs
 //!              hylla-test-support starts for other crates' tests, with the very cargo build
 //!              the first such test would run, so none compiles inside its time limit
@@ -157,6 +161,7 @@ mod foundation;
 mod gate_checkout;
 mod gate_flakes;
 mod gate_map;
+mod gate_overlap;
 mod gate_proof;
 mod gate_run;
 mod gate_stamp;
@@ -307,6 +312,10 @@ fn main() -> Result<()> {
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         )?),
+        Some("gate-overlap") => gate_overlap::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         // The run's own exit code is the program's, so it leaves through `exit`, not `Result`.
         Some("heavy-run") => std::process::exit(xtask::heavy_run::run(
             &workspace_root()?,
@@ -332,6 +341,7 @@ fn main() -> Result<()> {
                  [--heavy <tiers|all>] [--base <rev>] | accept --run <digest> [--base <rev>] \
                  [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]\
                  |gate-proof [--docs-only|--install-script|--tooling] <commit> | gate-proof --hosted <host/owner/name> <commit>\
+                 |gate-overlap --main <path>... --branch <path>...\
                  |heavy-run --holder <name> [--wait] -- <program> [args...] | heavy-run --status\
                  |check-mine [--base <rev>] [--list] [--only <check>[,<check>...]]... [--fail-fast]\
                  |nightly-timer <install [--holder <operator>]|remove|status>>",
