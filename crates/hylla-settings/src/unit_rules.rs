@@ -417,7 +417,8 @@ impl SettingsDb {
     }
 
     /// Declares the syntax kinds whose bytes belong to `language`'s items,
-    /// replacing any earlier declaration; an empty list removes it.
+    /// replacing any earlier declaration; an empty list removes it. The row
+    /// holds each kind once, sorted, as the seed writes it.
     ///
     /// # Errors
     /// Serialization, timestamp, or driver failures.
@@ -427,6 +428,7 @@ impl SettingsDb {
         kinds: &[String],
     ) -> Result<(), SettingsError> {
         let key = attaches_key(&language.to_ascii_lowercase());
+        let kinds: BTreeSet<&String> = kinds.iter().collect();
         if kinds.is_empty() {
             return self.setting_delete(&key).await.map(|_| ());
         }
@@ -1875,7 +1877,7 @@ mod tests {
         for (language, kinds) in [
             ("rust", vec!["attribute_item"]),
             ("python", vec!["decorated_definition"]),
-            ("typescript", vec!["export_statement"]),
+            ("typescript", vec!["decorator", "export_statement"]),
             ("go", vec![]),
         ] {
             assert_eq!(
@@ -1899,15 +1901,20 @@ mod tests {
         );
     }
 
-    /// A declared list replaces the attaching kinds, and an empty one removes
-    /// them, so the language's items take in no block of their own kind.
+    /// A declared list replaces the attaching kinds, each held once and
+    /// sorted, and an empty one removes them, so the language's items take in
+    /// no block of their own kind.
     #[tokio::test]
     async fn attaching_kinds_are_replaced_and_removed() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         db.seed_default_unit_rules().await.expect("seed");
         db.unit_attaches_set(
             "rust",
-            &["attribute_item".into(), "macro_invocation".into()],
+            &[
+                "macro_invocation".into(),
+                "attribute_item".into(),
+                "macro_invocation".into(),
+            ],
         )
         .await
         .expect("set");

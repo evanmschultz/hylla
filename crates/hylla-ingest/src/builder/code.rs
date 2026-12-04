@@ -1348,7 +1348,7 @@ mod item_identity_tests {
     }
 
     fn parse(path: &str, src: &str) -> ParsedFile {
-        FileParser::new()
+        crate::testing::shipped_parser()
             .parse_bytes(Utf8Path::new(path), src.as_bytes())
             .expect("parse")
     }
@@ -1393,6 +1393,48 @@ mod item_identity_tests {
                 .filter(|(kind, _)| kind != "code.attribute_item")
                 .collect();
             assert_eq!(after, expected, "{path}");
+        }
+    }
+
+    /// A store cut while a decorated Python definition was a node of its own
+    /// holds the definition under it (`m.py/g/g`). The definition now takes
+    /// the decorator's bytes and sits under the file (`m.py/g`), and what it
+    /// holds moves with it: the one change the developer accepted. After it,
+    /// removing or adding the decorator keeps every id.
+    #[tokio::test]
+    async fn a_decorated_python_definition_moves_up_once_and_then_keeps_its_ids() {
+        let decorated = "@cache\ndef g():\n    class Inner:\n        pass\n";
+        let plain = "def g():\n    class Inner:\n        pass\n";
+        let pair = |kind: &str, path: &str| {
+            (
+                format!("code.{kind}"),
+                format!("github.com/me/items@main/{path}"),
+            )
+        };
+        let outline = FileParser::new()
+            .parse_outline_only(Utf8Path::new("m.py"), decorated.as_bytes())
+            .expect("parse");
+        let (before, after) = ingest_twice(&outline, &parse("m.py", decorated)).await;
+        assert_eq!(
+            before,
+            [
+                pair("class_definition", "m.py/g/g/Inner"),
+                pair("decorated_definition", "m.py/g"),
+                pair("function_definition", "m.py/g/g"),
+            ],
+            "the store cut before"
+        );
+        assert_eq!(
+            after,
+            [
+                pair("class_definition", "m.py/g/Inner"),
+                pair("function_definition", "m.py/g"),
+            ],
+            "the one change accepted"
+        );
+        for (from, to) in [(decorated, plain), (plain, decorated)] {
+            let (before, after) = ingest_twice(&parse("m.py", from), &parse("m.py", to)).await;
+            assert_eq!(after, before, "{from:?} to {to:?}");
         }
     }
 

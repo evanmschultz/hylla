@@ -1133,7 +1133,8 @@ pub(crate) fn innermost(symbols: &[Symbol], byte: u64) -> Option<&Symbol> {
         .min_by_key(|s| (std::cmp::Reverse(s.depth), s.end - s.start))
 }
 
-/// One file `path` holding `src`, as the parser and builder make it, with
+/// One file `path` holding `src`, as the parser a freshly seeded store
+/// declares and the builder make it, with
 /// the documents a pass reads it through; the folder lives as long as the
 /// returned guard.
 #[cfg(test)]
@@ -1149,7 +1150,7 @@ pub(crate) async fn built_one(
     let dir = tempfile::TempDir::new().expect("tempdir");
     let root = Utf8Path::from_path(dir.path()).expect("utf8").to_owned();
     std::fs::write(root.join(path), src).expect("write");
-    let parsed = crate::parser::FileParser::new()
+    let parsed = crate::testing::shipped_parser()
         .parse_bytes(Utf8Path::new(path), src.as_bytes())
         .expect("parse");
     let artifact = ArtifactRef::new("example/symbols", "main").expect("artifact");

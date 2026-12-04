@@ -1108,7 +1108,8 @@ impl EmbeddingUnits {
     }
 
     /// The syntax kinds each declared language attaches to its items.
-    pub(crate) fn attaching(&self) -> crate::parser::Attaching {
+    #[must_use]
+    pub fn attaching(&self) -> crate::parser::Attaching {
         crate::parser::Attaching::of_rules(self.rules.values())
     }
 

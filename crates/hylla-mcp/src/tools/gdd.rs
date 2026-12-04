@@ -2704,9 +2704,10 @@ impl HyllaServer {
         // by the attaching kinds the store's unit rules declare. Read before
         // `reserve`, so a failed read leaves nothing pinned.
         let attaching = match self.trust() {
-            Some(gate) => gate.unit_attaching().await.map_err(GddToolError::Trust)?,
-            None => hylla_ingest::parser::Attaching::shipped(),
-        };
+            Some(gate) => gate.unit_attaching().await,
+            None => hylla_ingest_host::shipped_attaching(),
+        }
+        .map_err(GddToolError::Trust)?;
 
         // bage addresses files on disk, so it is handed the resolved path; the
         // graph keeps the relative one, and the fold below puts it back.

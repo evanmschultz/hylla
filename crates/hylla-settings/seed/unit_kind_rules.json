@@ -747,8 +747,8 @@
       "why": "only `export … from` forwards names from another module; `export default \"x\"` and `export { local }` export this module's own. The source after `from` is where the names come from, so it is placed only for `export *`, which names nothing else"
     },
     "attaches": {
-      "kinds": ["export_statement"],
-      "why": "an `export` holding a declaration, with any decorators written before it, belongs to that declaration: it is embedded, hashed and edited with it. An export holding no declaration holds no item and stays as it is"
+      "kinds": ["decorator", "export_statement"],
+      "why": "an `export` holding a declaration, with any decorators written before it, belongs to that declaration: it is embedded, hashed and edited with it. An export holding no declaration holds no item and stays as it is. A class member's decorators are the grammar's siblings of the member, not its children: they belong to the member they are written on, as a class's decorators belong to the class"
     },
     "why": {
       "unit": "functions, methods, signatures, enums and type aliases are the function-level units a summary describes",
@@ -832,8 +832,8 @@
       "why": "only `export … from` forwards names from another module; `export default \"x\"` and `export { local }` export this module's own. The source after `from` is where the names come from, so it is placed only for `export *`, which names nothing else"
     },
     "attaches": {
-      "kinds": ["export_statement"],
-      "why": "an `export` holding a declaration, with any decorators written before it, belongs to that declaration: it is embedded, hashed and edited with it. An export holding no declaration holds no item and stays as it is"
+      "kinds": ["decorator", "export_statement"],
+      "why": "an `export` holding a declaration, with any decorators written before it, belongs to that declaration: it is embedded, hashed and edited with it. An export holding no declaration holds no item and stays as it is. A class member's decorators are the grammar's siblings of the member, not its children: they belong to the member they are written on, as a class's decorators belong to the class"
     },
     "why": {
       "unit": "functions, methods, signatures, enums and type aliases are the function-level units a summary describes",

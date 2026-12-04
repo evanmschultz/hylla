@@ -283,8 +283,8 @@ async fn a_container_is_grounded_on_its_own_pieces_in_order() {
     let impl_block = context(&store, &id("lib.rs/Square-2")).await;
     assert_eq!(
         impl_block.own_content.as_deref(),
-        Some("impl Square {\n\n\n\n}"),
-        "an impl's header is its own text; its methods' bodies and their indentation are not"
+        Some("impl Square {\n    \n\n    \n}"),
+        "an impl's header is its own text; its methods' bodies are not"
     );
 
     let strukt = context(&store, &id("lib.rs/Square")).await;
@@ -297,7 +297,7 @@ async fn a_container_is_grounded_on_its_own_pieces_in_order() {
     let function = context(&store, &id("lib.rs/Square-2/area")).await;
     assert_eq!(
         function.own_content.as_deref(),
-        Some("    pub fn area(&self) -> f64 {\n        self.side * self.side\n    }")
+        Some("pub fn area(&self) -> f64 {\n        self.side * self.side\n    }")
     );
     assert_eq!(function.own_content, function.node.core.content);
 

@@ -282,12 +282,11 @@ impl TrustGate {
 
     /// Every language's declared attaching kinds: the unit-rule declaration
     /// ingest cuts items by, so a GDD re-parse cuts the same spans ingest
-    /// stored. Delegates to [`hylla_settings::SettingsDb::unit_rules_all`].
+    /// stored. Delegates to [`hylla_ingest_host::declared_attaching`].
     pub(crate) async fn unit_attaching(
         &self,
     ) -> Result<hylla_ingest::parser::Attaching, hylla_settings::SettingsError> {
-        let rules = self.db.unit_rules_all().await?;
-        Ok(hylla_ingest::parser::Attaching::of_rules(&rules))
+        hylla_ingest_host::declared_attaching(&self.db).await
     }
 
     /// Every language's declared `requires_server`: the unit-rule
