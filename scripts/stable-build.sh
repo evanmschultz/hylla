@@ -10,8 +10,10 @@
 #
 #   cargo xtask heavy-run --holder <orch> --wait -- bash scripts/stable-build.sh --as <orch> --commit <sha>
 #
-# The checkout defaults to wt-stabledda8 in the lanes folder beside the main checkout: the main
-# checkout is the folder that holds the git common folder of this script's repository.
+# The checkout defaults to wt-stabledda8 in the lanes folder of the repository's root, the folder
+# above the main checkout (see default_checkout). The script moves no checkout to a commit: it
+# refuses unless HEAD already is --commit, so orch first runs
+# `git -C <stable checkout> checkout --detach <commit>`.
 #
 # Steps, each a stop when it fails, in this order:
 #   1. The checkout is a folder and the top of a git work tree; HEAD is the named commit; the tree
@@ -52,12 +54,21 @@ usage() {
   exit 64
 }
 
-# The stable checkout beside the main checkout, in its lanes folder.
+# The stable checkout in the lanes folder of the repository's root. Starts in the folder given, by
+# default this script's own. The root is the folder above the main checkout: the git common folder
+# is <root>/main/.git in a plain clone (named .git, inside the main checkout), and is <root> itself
+# in this repository's layout (a bare repository, the main checkout at <root>/main).
 default_checkout() {
-  local here common
-  here="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)" || return 1
+  local here common root
+  here="${1:-$(dirname -- "${BASH_SOURCE[0]}")}"
+  here="$(cd -P -- "$here" && pwd -P)" || return 1
   common="$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)" || return 1
-  printf '%s/lanes/%s\n' "$(dirname -- "$(dirname -- "$common")")" "$STABLE_LANE"
+  if test "$(basename -- "$common")" = .git; then
+    root="$(dirname -- "$(dirname -- "$common")")"
+  else
+    root="$common"
+  fi
+  printf '%s/lanes/%s\n' "$root" "$STABLE_LANE"
 }
 
 # Prints the build volumes by real path, one a line.
