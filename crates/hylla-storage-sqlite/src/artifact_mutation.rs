@@ -9,7 +9,7 @@
 use hylla_model::{ArtifactRef, ChangeSetError, NodeError, Snapshot};
 use rusqlite::Connection;
 
-use crate::window::window_closed;
+use crate::window::{not_open_end, window_closed};
 use crate::{SqliteError, SqliteStorage};
 
 impl SqliteStorage {
@@ -178,6 +178,8 @@ pub(crate) fn reject_unpublished_committed_state(
                   WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                     AND ",
         window_closed!(),
+        " AND ",
+        not_open_end!(),
         "
                     AND (snapshot_end < ?3 OR snapshot_end % ?3 = 0)
                  UNION ALL
@@ -189,6 +191,8 @@ pub(crate) fn reject_unpublished_committed_state(
                   WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                     AND ",
         window_closed!(),
+        " AND ",
+        not_open_end!(),
         "
                     AND (snapshot_end < ?3 OR snapshot_end % ?3 = 0)
                  UNION ALL
@@ -222,6 +226,8 @@ pub(crate) fn reject_unpublished_committed_state(
                       WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                         AND ",
             window_closed!(),
+            " AND ",
+            not_open_end!(),
             "
                         AND (snapshot_end < ?3 OR snapshot_end % ?3 = 0)
                  )"

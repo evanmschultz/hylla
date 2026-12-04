@@ -98,6 +98,8 @@ pub struct DesktopLink {
     commands: mpsc::UnboundedSender<Command>,
     inbound: mpsc::UnboundedReceiver<Inbound>,
     records: mpsc::UnboundedReceiver<SeenRecord>,
+    /// How many records the desktop read and ignored after a close, before it let the socket go.
+    drained: mpsc::UnboundedReceiver<usize>,
     /// The phone's address and this desktop's, as the phone's own stream names them.
     ends: Option<(SocketAddr, SocketAddr)>,
 }
@@ -193,6 +195,16 @@ impl DesktopLink {
             .await
             .expect("phone record reached the responder within the bound")
             .expect("responder connection alive")
+    }
+
+    /// How many records the phone wrote that the desktop read after the link closed, before it let
+    /// the socket go. Waits for the desktop to let it go: the phone's own close or the end of its
+    /// stream.
+    pub async fn drained(&mut self) -> usize {
+        tokio::time::timeout(WAIT, self.drained.recv())
+            .await
+            .expect("the desktop let the socket go within the bound")
+            .expect("the link closed")
     }
 
     /// Like [`Self::next`], for a test that must tell a socket that ended from one still up.
@@ -520,6 +532,7 @@ async fn serve(
     let (commands_tx, mut commands) = mpsc::unbounded_channel();
     let (inbound_tx, inbound) = mpsc::unbounded_channel();
     let (records_tx, records) = mpsc::unbounded_channel();
+    let (drained_tx, drained) = mpsc::unbounded_channel();
     let mode = session.mode();
     let label = session.device_label().map(str::to_owned);
     let handshake_hash = *session.handshake_hash();
@@ -546,6 +559,7 @@ async fn serve(
             commands: commands_tx,
             inbound,
             records,
+            drained,
             ends,
         },
     });
@@ -566,6 +580,10 @@ async fn serve(
                     let close = codec.seal_close(code, &reason).expect("seal close");
                     let _ = ws.send(Message::binary(close)).await;
                     let _ = ws.close(Some(bare_normal_close())).await;
+                    // The link ends for the test now; the socket stays until the phone is done.
+                    drop((inbound_tx, records_tx));
+                    // The test may already have finished with this link.
+                    let _ = drained_tx.send(settle(&mut ws).await);
                     return;
                 }
                 Some(Command::StopReading(ack)) => {
@@ -620,6 +638,9 @@ async fn serve(
                             reading = false;
                         } else {
                             let _ = ws.close(Some(bare_normal_close())).await;
+                            drop((inbound_tx, records_tx));
+                            // The test may already have finished with this link.
+                            let _ = drained_tx.send(settle(&mut ws).await);
                             return;
                         }
                     }
@@ -641,6 +662,26 @@ async fn next_binary(ws: &mut WebSocketStream<TcpStream>) -> Option<Vec<u8>> {
             _ => return None,
         }
     }
+}
+
+/// Reads to the phone's own close, the end of the stream or an error, bounded, and ignores what it
+/// reads, as the real desktop does before it lets a socket go. A socket let go with bytes it never
+/// read is reset, and the phone's next write then fails before it can read the close. Returns how
+/// many records it read.
+async fn settle(ws: &mut WebSocketStream<TcpStream>) -> usize {
+    let mut records = 0;
+    let drain = async {
+        while let Some(Ok(message)) = ws.next().await {
+            match message {
+                Message::Close(_) => break,
+                Message::Binary(_) => records += 1,
+                _ => {}
+            }
+        }
+    };
+    // A phone that never closes is let go at the bound.
+    let _ = tokio::time::timeout(WAIT, drain).await;
+    records
 }
 
 fn bare_normal_close() -> CloseFrame {

@@ -139,6 +139,7 @@ impl WorkGraph {
                         .await?;
                 }
                 BoardFormat::Compact => found.hits.extend(on_offered),
+                BoardFormat::Lean => return Err(crate::lean_not_built("the entry search")),
             }
             if walk.ended {
                 break;

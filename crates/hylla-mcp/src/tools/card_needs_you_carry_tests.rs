@@ -19,9 +19,11 @@ const LONG: usize = 60_000;
 /// the person wrote in `backlog` with a body of [`LONG`] characters. Returns
 /// the serve, that body, and the name of a column that asks the person.
 pub(super) async fn served_with_the_persons_long_card() -> (HyllaServer, String, String) {
-    let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-        .await
-        .expect("work store");
+    let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+        hylla_storage_sqlite::StoreRole::Work,
+    )
+    .await
+    .expect("work store");
     let work = WorkGraph::from_storage(Arc::new(storage))
         .await
         .expect("graph");

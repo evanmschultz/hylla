@@ -23,9 +23,11 @@ fn limits() -> WorkLimits {
 }
 
 async fn board() -> (WorkGraph, SettingsDb) {
-    let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-        .await
-        .expect("work store");
+    let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+        hylla_storage_sqlite::StoreRole::Work,
+    )
+    .await
+    .expect("work store");
     let work = WorkGraph::from_storage(std::sync::Arc::new(storage))
         .await
         .expect("graph");

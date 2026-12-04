@@ -37,7 +37,7 @@ const CARD_OPEN_ROWS: u64 = 0;
 /// open gives them.
 async fn counted_store(dir: &std::path::Path) -> (WorkGraph, Arc<CallCount>, Arc<SqliteStorage>) {
     let store = Arc::new(
-        SqliteStorage::open_local(dir.join("work.db"))
+        SqliteStorage::open_local_as(dir.join("work.db"), hylla_storage_sqlite::StoreRole::Work)
             .await
             .expect("work.db"),
     );

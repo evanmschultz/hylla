@@ -55,6 +55,7 @@ use hylla_storage::{
     PromoteWorking, StorageError, VectorIndex, WorkingClose, WorkingSetOp,
 };
 use hylla_storage_sqlite::{SqliteError, SqliteStorage};
+use hylla_test_support::rows::end_from_stored;
 
 const DIM: usize = 8;
 const REGION_A: &str = "ef46db3751d8e999";
@@ -298,7 +299,7 @@ async fn stored_windows(path: &std::path::Path) -> Vec<StoredWindow> {
                 row.get(6)?,
             ),
             start: row.get(4)?,
-            end: row.get(5)?,
+            end: end_from_stored(row.get(5)?),
         })
     })
     .expect("embedding window rows")

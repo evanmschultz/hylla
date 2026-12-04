@@ -812,6 +812,9 @@ where
     language_containers: LanguageContainers,
     session_pool: Arc<LspSessionPool>,
     embedding_units: EmbeddingUnits,
+    /// The attaching kinds the host declared apart from its unit declaration;
+    /// `None` takes the ones `embedding_units` declares.
+    attaching: Option<crate::parser::Attaching>,
     plan_gate: Option<Arc<dyn PlanGate>>,
     call_ignore: CallIgnore,
     artifact_type: Option<ArtifactTypeCover>,
@@ -891,6 +894,7 @@ where
             language_containers: LanguageContainers::default(),
             session_pool: LspSessionPool::new(),
             embedding_units: EmbeddingUnits::default(),
+            attaching: None,
             plan_gate: None,
             call_ignore: CallIgnore::none(),
             artifact_type: None,
@@ -993,10 +997,33 @@ where
     /// The caller's per-language unit declaration. With content embedding
     /// enabled, only parser nodes whose kind it declares `unit` get a content
     /// vector, and a parser kind it does not classify fails the ingest before
-    /// any provider call; without this call nothing is declared.
+    /// any provider call; without this call nothing is declared. Its attaching
+    /// kinds decide which blocks are part of their items, unless
+    /// [`Self::with_attaching`] declared them apart.
     #[must_use]
     pub fn with_embedding_units(mut self, units: EmbeddingUnits) -> Self {
         self.embedding_units = units;
+        self.rebuild_parser()
+    }
+
+    /// The attaching kinds this ingest cuts items by, apart from the unit
+    /// declaration: a host that holds no settings.db declares no units but
+    /// still cuts items by the shipped kinds, as the GDD re-parse of the same
+    /// store does. Without this call the unit declaration's kinds apply.
+    #[must_use]
+    pub fn with_attaching(mut self, attaching: crate::parser::Attaching) -> Self {
+        self.attaching = Some(attaching);
+        self.rebuild_parser()
+    }
+
+    /// Rebuilds the parser on the attaching kinds now declared, whichever of
+    /// [`Self::with_embedding_units`] and [`Self::with_attaching`] came last.
+    fn rebuild_parser(mut self) -> Self {
+        let attaching = self
+            .attaching
+            .clone()
+            .unwrap_or_else(|| self.embedding_units.attaching());
+        self.parser = Arc::new(FileParser::with_attaching(attaching));
         self
     }
 
@@ -2818,10 +2845,15 @@ where
         // reads is the complete one, and before the request digest, so a
         // checkpoint authenticates the summaries it would replay.
         let phase = PhaseClock::start(timings, &artifact, "carryover");
-        let restated =
-            crate::carryover::restated(&reader.nodes, &prior_edges, &cs.nodes, &cs.edges);
-        let carried = crate::carryover::carry(&reader.nodes, &mut cs.nodes, &restated);
-        phase.finish(restated.len());
+        let owed = crate::carryover::owed(
+            &reader.nodes,
+            &prior_edges,
+            &cs.nodes,
+            &cs.edges,
+            same_candidate_checkpoint.is_some(),
+        );
+        let carried = crate::carryover::carry(&reader.nodes, &mut cs.nodes, &owed.summaries);
+        phase.finish(owed.summaries.len());
         if carried.summaries_carried > 0 || carried.summaries_invalidated > 0 {
             tracing::info!(
                 artifact = %artifact,
@@ -2862,14 +2894,16 @@ where
             }
             _ => None,
         };
-        // On the carry-over's own set, so every node owing a new summary also
-        // gets a new generation; before the embedding plan is final and before
-        // the digest, so neither covers a row left open.
+        // On the carry-over's rows, so every node that changed, and every one
+        // whose summary is owed, gets a new generation. A node owing a first
+        // summary is not named, so it keeps its row unless its file is restated
+        // or its row differs. Before the embedding plan is final and before the
+        // digest, so neither covers a row left open.
         let phase = PhaseClock::start(timings, &artifact, "unchanged");
         let keeps = kept_against
             .as_ref()
             .is_some_and(|base| base.keeps_vectors_under(&declaration));
-        let mut restated = restated;
+        let mut restated = owed.rows;
         // A kept row keeps its open vector, so a row whose kind is never
         // embedded is kept only when it holds none. The store is asked about
         // those rows alone, as they stood at the base, so a retry of this
@@ -2886,7 +2920,13 @@ where
             }
         }
         let unchanged = if keeps {
-            crate::unchanged::keep_unchanged(&mut cs, &reader.nodes, &prior_edges, &restated)
+            crate::unchanged::keep_unchanged(
+                &mut cs,
+                &reader.nodes,
+                &prior_edges,
+                &restated,
+                version,
+            )
         } else {
             if !reader.nodes.is_empty() {
                 tracing::info!(
@@ -9554,8 +9594,9 @@ mod tests {
 
     /// A crate one directory below the ingest root, ingested three times by one
     /// warm server. Unchanged bytes write no row. A change to `shapes.rs`
-    /// restates its own rows, the artifact, and the rows of `lib.rs`, which
-    /// depends on it through the calls into it the server finds.
+    /// restates its own rows. `lib.rs` depends on it through the calls into
+    /// it the server finds, but no row holds a summary, so none is at stake
+    /// and `lib.rs` keeps its rows.
     #[tokio::test(flavor = "multi_thread")]
     async fn unchanged_rows_are_kept_and_a_one_file_change_writes_only_what_depends_on_it() {
         let dir = TempDir::new().expect("tempdir");
@@ -9686,11 +9727,9 @@ mod tests {
                 .count()
         );
 
-        // One file changed. Its rows are written, and so are the rows of the
-        // crate root that holds the module above it — a dependant of the
-        // change, restated with its whole file — and
-        // the artifact above both. Every row of a file holding no dependant
-        // keeps the window it opened at snapshot 1.
+        // One file changed. Its rows are written, and the artifact's may be.
+        // Every other row keeps the window it opened at snapshot 1, the rows
+        // of the dependant `lib.rs` too: none of them holds a summary.
         commit(&edited_shapes);
         let third = ingest(3).await;
         assert_eq!(
@@ -9711,33 +9750,32 @@ mod tests {
         let stray: Vec<&str> = rewritten
             .iter()
             .filter(|n| {
-                !under(n, "rust/src/shapes.rs")
-                    && !under(n, "rust/src/lib.rs")
-                    && n.core.id.as_str() != artifact.to_string()
+                !under(n, "rust/src/shapes.rs") && n.core.id.as_str() != artifact.to_string()
             })
             .map(|n| n.core.id.as_str())
             .collect();
         assert!(
             stray.is_empty(),
-            "rows depending on nothing that changed were rewritten: {stray:?}"
+            "rows outside the changed file were rewritten: {stray:?}"
         );
         assert_eq!(
             u64::try_from(rewritten.len()).expect("fits"),
             third.nodes_written,
             "the report counts exactly the rows the store opened"
         );
-        let extra_rows: Vec<&Node> = open
-            .iter()
-            .filter(|n| under(n, "rust/src/extra.rs"))
-            .collect();
-        assert!(!extra_rows.is_empty());
-        assert!(
-            extra_rows
+        for file in ["rust/src/extra.rs", "rust/src/lib.rs"] {
+            let rows: Vec<&Node> = open
                 .iter()
-                .all(|n| n.version.snapshot_start == Snapshot::committed(1).unwrap()),
-            "a file holding no dependant of the change was rewritten"
-        );
-        assert_eq!(third.unchanged.files, first.files_ingested - 2, "{third:?}");
+                .filter(|n| under(n, file) && !under(n, "rust/src/shapes.rs"))
+                .collect();
+            assert!(!rows.is_empty(), "{file} has rows");
+            assert!(
+                rows.iter()
+                    .all(|n| n.version.snapshot_start == Snapshot::committed(1).unwrap()),
+                "{file} holds no summary and no change, yet was rewritten"
+            );
+        }
+        assert_eq!(third.unchanged.files, first.files_ingested - 1, "{third:?}");
     }
 
     /// Writes `summary` onto `id`'s open row the way enrichment does: one CAS
@@ -9791,6 +9829,7 @@ mod tests {
                         expected_content_fingerprint: node.core.content_fingerprint(),
                         expected_prior_enrichment: node.enrichment.clone(),
                         children,
+                        dependencies: BTreeMap::new(),
                     },
                 },
                 crate::testing::expected_vector(),
@@ -9874,14 +9913,30 @@ mod tests {
         );
     }
 
-    /// `f` and `k` call `g`, each from a file of its own; `lone` calls nothing.
-    /// `g` changes and no byte of `f`, `k` or `lone` does. `f`, summarised,
-    /// and `k`, never summarised, are both dependants of a change: each is
-    /// written again with a new row, `f` without the summary it no
-    /// longer earns, so it is offered for one again. `lone`
-    /// and its file are kept.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_dependant_of_a_changed_node_is_restated_and_owes_a_new_summary() {
+    /// The id of the unit `name` of the tree [`ingest_a_callee_edit`] reads.
+    fn dependant_unit(artifact: &ArtifactRef, name: &str) -> NodeId {
+        let file = match name {
+            "f" => "a",
+            "g" => "b",
+            "k" => "c",
+            _ => "d",
+        };
+        hylla_model::NodeIdBuilder::new(artifact)
+            .segment(format!("rust/src/{file}.rs"))
+            .segment(name)
+            .build()
+    }
+
+    /// `f` and `k` call `g`, each from a file of its own; `lone` calls
+    /// nothing. Ingests the tree at snapshot 1, summarises each unit of
+    /// `summarised` as enrichment does, changes only `g`'s body and ingests
+    /// again at snapshot 2: structural when `structural`, else with content
+    /// vectors. Returns the store, the artifact and the second report.
+    async fn ingest_a_callee_edit(
+        structural: bool,
+        summarised: &[&str],
+        replay_after_summary_of: Option<&str>,
+    ) -> (SqliteStorage, ArtifactRef, IngestReport) {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
         let mut fixture = [
@@ -9915,7 +9970,6 @@ mod tests {
         let bounds = session_bounds(std::time::Duration::from_secs(60));
         let pool = crate::LspSessionPool::new();
         let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-            .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
                 server
@@ -9925,17 +9979,10 @@ mod tests {
                     .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
             )
             .with_session_pool(pool.clone());
-        let unit = |name: &str| {
-            let file = match name {
-                "f" => "a",
-                "g" => "b",
-                "k" => "c",
-                _ => "d",
-            };
-            hylla_model::NodeIdBuilder::new(&artifact)
-                .segment(format!("rust/src/{file}.rs"))
-                .segment(name)
-                .build()
+        let pipeline = if structural {
+            pipeline.with_structural_only()
+        } else {
+            pipeline.with_content_embedding(crate::testing::content_embedding_runtime())
         };
 
         // `commit_files` writes no index, so git reports the tree dirty.
@@ -9956,7 +10003,10 @@ mod tests {
                 "the fixture needs {caller} -> g: {calls:?}"
             );
         }
-        summarize(&storage, &scope, &unit("f"), "f returns g").await;
+        for name in summarised {
+            let summary = format!("{name} returns g");
+            summarize(&storage, &scope, &dependant_unit(&artifact, name), &summary).await;
+        }
 
         fixture[3].1 = "pub fn g() -> i32 {\n    2\n}\n";
         commit_files(&root, &fixture);
@@ -9974,17 +10024,63 @@ mod tests {
             1,
             "the warm server follows the new head: the second ingest started none"
         );
-
-        let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
-        for name in ["f", "k"] {
-            let open = storage.get_node(&scope, &unit(name)).await.expect("open");
-            assert_eq!(
-                open.version.snapshot_start,
-                at(2),
-                "`{name}` depends on the changed `g`: it owes a new row"
-            );
+        if let Some(name) = replay_after_summary_of {
+            let summary = format!("{name} returns the new g");
+            summarize(&storage, &scope, &dependant_unit(&artifact, name), &summary).await;
+            let replayed = pipeline
+                .ingest_allow_dirty(
+                    &root,
+                    artifact.clone(),
+                    Snapshot::committed(2).unwrap(),
+                    true,
+                )
+                .await
+                .expect("an exact retry of the finalized candidate replays it");
+            assert_eq!(replayed.nodes_written, second.nodes_written, "{replayed:?}");
         }
+        (storage, artifact, second)
+    }
+
+    /// The open rows the second ingest of [`ingest_a_callee_edit`] wrote, by
+    /// id, and whether any open row lies outside `files`.
+    async fn rows_written_again(
+        storage: &SqliteStorage,
+        scope: &Scope,
+        files: &[&str],
+    ) -> (Vec<String>, Vec<String>) {
+        let again = Snapshot::committed(2).unwrap();
+        let mut inside = Vec::new();
+        let mut outside = Vec::new();
+        for node in node_rows(storage, scope, None).await {
+            if node.version.snapshot_start != again {
+                continue;
+            }
+            let id = node.core.id.to_string();
+            if files.iter().any(|file| id.contains(file)) {
+                inside.push(id);
+            } else {
+                outside.push(id);
+            }
+        }
+        (inside, outside)
+    }
+
+    /// The developer's ruling: a new row only where a summary is at stake.
+    /// `g` changes and no byte of `f`, `k` or `lone` does. `f` held a
+    /// summary that described the old `g`: it is written again with a new
+    /// row and no summary, so the feed offers it again. `k` held none: it
+    /// keeps its row and its call, and the feed offers it as before. Nothing
+    /// outside the files of `g` and `f` is written, so nothing else is
+    /// embedded again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_summarised_dependant_is_restated_and_an_unsummarised_one_keeps_its_row() {
+        let (storage, artifact, second) = ingest_a_callee_edit(false, &["f"], None).await;
+        let scope = Scope::Artifact(artifact.clone());
+        let unit = |name: &str| dependant_unit(&artifact, name);
+        let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
+
         let f = storage.get_node(&scope, &unit("f")).await.expect("f");
+        assert_eq!(f.version.snapshot_start, at(2), "f's summary is at stake");
         assert_eq!(f.enrichment, None, "f's summary described the old g");
         let history = all_committed_rows(&storage, &scope).await;
         assert!(
@@ -9993,13 +10089,251 @@ mod tests {
                 && n.enrichment.is_some()),
             "the summarised row closed at the change, summary and all"
         );
-        let lone = storage.get_node(&scope, &unit("lone")).await.expect("lone");
+        let g = storage.get_node(&scope, &unit("g")).await.expect("g");
         assert_eq!(
-            lone.version.snapshot_start,
-            at(1),
-            "nothing lone needs changed"
+            (g.version.snapshot_start, g.enrichment),
+            (at(2), None),
+            "g changed"
         );
-        assert!(second.unchanged.files >= 1, "d.rs is kept: {second:?}");
+        for name in ["k", "lone"] {
+            let open = storage.get_node(&scope, &unit(name)).await.expect("open");
+            assert_eq!(
+                (open.version.snapshot_start, open.enrichment),
+                (at(1), None),
+                "`{name}` holds no summary: it keeps its row"
+            );
+        }
+        let calls: BTreeSet<(String, String)> =
+            call_edges(&storage, &artifact).await.into_iter().collect();
+        assert_eq!(
+            calls,
+            [("f", "g"), ("k", "g")]
+                .map(|(a, b)| (a.to_owned(), b.to_owned()))
+                .into(),
+            "every call is still open"
+        );
+        let (inside, outside) =
+            rows_written_again(&storage, &scope, &["rust/src/a.rs", "rust/src/b.rs"]).await;
+        assert!(!inside.is_empty(), "the two files are written");
+        assert!(outside.is_empty(), "written outside them: {outside:?}");
+        assert!(
+            second.unchanged.files >= 2,
+            "c.rs and d.rs are kept: {second:?}"
+        );
+    }
+
+    /// A structural re-ingest with no summary anywhere: `g`'s body changes,
+    /// and only `g`'s file is written again. Its callers keep their rows and
+    /// their calls.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_structural_re_ingest_of_a_body_edit_writes_only_the_edited_file() {
+        let (storage, artifact, second) = ingest_a_callee_edit(true, &[], None).await;
+        let scope = Scope::Artifact(artifact.clone());
+        let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
+        for name in ["f", "k", "lone"] {
+            let open = storage
+                .get_node(&scope, &dependant_unit(&artifact, name))
+                .await
+                .expect("open");
+            assert_eq!(open.version.snapshot_start, at(1), "`{name}` keeps its row");
+        }
+        let calls: BTreeSet<(String, String)> =
+            call_edges(&storage, &artifact).await.into_iter().collect();
+        assert_eq!(
+            calls,
+            [("f", "g"), ("k", "g")]
+                .map(|(a, b)| (a.to_owned(), b.to_owned()))
+                .into(),
+            "every call is still open"
+        );
+        let (inside, outside) = rows_written_again(&storage, &scope, &["rust/src/b.rs"]).await;
+        assert!(
+            inside.contains(&dependant_unit(&artifact, "g").to_string()),
+            "g is written: {inside:?}"
+        );
+        assert!(outside.is_empty(), "written outside b.rs: {outside:?}");
+        assert!(second.unchanged.nodes > 0, "{second:?}");
+    }
+
+    /// The developer's words: "a node that doesn't change may have different
+    /// edges per version". No byte changes between the ingests: only what the
+    /// server answers for `k` does. `k` keeps its row and its call to `g`.
+    /// The call it no longer makes closes, and nothing else of its file is
+    /// written. A retry of that candidate replays it. When the call comes back,
+    /// only that call opens.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unchanged_node_keeps_its_row_when_only_one_outbound_edge_changes() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        commit_files(
+            &root,
+            &[
+                (
+                    "rust/Cargo.toml",
+                    "[package]\nname = \"edges\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+                ),
+                ("rust/src/lib.rs", "pub mod b;\npub mod c;\npub mod d;\n"),
+                ("rust/src/b.rs", "pub fn g() -> i32 {\n    1\n}\n"),
+                (
+                    "rust/src/c.rs",
+                    "pub fn k() -> i32 {\n    crate::b::g() + crate::d::lone()\n}\n\npub fn sibling() -> i32 {\n    2\n}\n",
+                ),
+                ("rust/src/d.rs", "pub fn lone() -> i32 {\n    7\n}\n"),
+            ],
+        );
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/edges", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (_blobs, blob_dir) = blob_store();
+        let blob_root = utf8_root(&blob_dir);
+        let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
+        let unit = |file: &str, name: &str| {
+            hylla_model::NodeIdBuilder::new(&artifact)
+                .segment(format!("rust/src/{file}.rs"))
+                .segment(name)
+                .build()
+        };
+        // Each ingest asks a server of its own, so each may answer
+        // differently for bytes that did not change.
+        let ingest = |snapshot: i64, answer: &'static [(&'static str, &'static str)]| {
+            let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(
+                storage.clone(),
+                None,
+                FsBlobStore::new(blob_root.clone()),
+            )
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(
+                warm_rust_server(&[&calls(answer)])
+                    .in_workspace_root(workspace.clone())
+                    .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
+                    // Closed at release: the next ingest starts its own.
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+            )
+            .with_structural_only();
+            let root = root.clone();
+            let artifact = artifact.clone();
+            async move {
+                pipeline
+                    // `commit_files` writes no index, so git reports the tree dirty.
+                    .ingest_allow_dirty(&root, artifact, at(snapshot), true)
+                    .await
+                    .expect("ingest")
+            }
+        };
+        // Every row ever written, closed history included.
+        let history = || async {
+            let nodes = all_committed_rows(&storage, &scope).await;
+            let mut edges = Vec::new();
+            let mut rows = storage.edges(hylla_model::EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(hylla_model::SnapshotPredicate::AtOrAfter(
+                    Snapshot::committed(0).expect("band zero"),
+                )),
+                ..Default::default()
+            });
+            while let Some(edge) = rows.next().await {
+                edges.push(edge.expect("edge row"));
+            }
+            (nodes, edges)
+        };
+        let both: &'static [(&'static str, &'static str)] = &[("k", "g"), ("k", "lone")];
+        let one: &'static [(&'static str, &'static str)] = &[("k", "g")];
+        let k = unit("c", "k");
+        let dropped = |edge: &hylla_model::Edge| edge.from == k && edge.to == unit("d", "lone");
+
+        ingest(1, both).await;
+        let (nodes_before, edges_before) = history().await;
+        assert!(
+            edges_before.iter().any(dropped)
+                && edges_before
+                    .iter()
+                    .any(|e| e.from == k && e.to == unit("b", "g")),
+            "the fixture needs k -> g and k -> lone: {edges_before:?}"
+        );
+
+        let second = ingest(2, one).await;
+        for (file, name) in [("c", "k"), ("c", "sibling"), ("b", "g"), ("d", "lone")] {
+            let open = storage
+                .get_node(&scope, &unit(file, name))
+                .await
+                .expect("open");
+            assert_eq!(open.version.snapshot_start, at(1), "`{name}` keeps its row");
+        }
+        let (nodes_after, edges_after) = history().await;
+        assert_eq!(
+            nodes_after.len(),
+            nodes_before.len(),
+            "a node row was written: {second:?}"
+        );
+        assert_eq!(second.nodes_written, 0, "{second:?}");
+        assert_eq!(
+            edges_after.len(),
+            edges_before.len(),
+            "the dropped call closes in place; no edge row is added"
+        );
+        assert_eq!(
+            second.windows_closed, 1,
+            "only the dropped call closes: {second:?}"
+        );
+        for edge in &edges_after {
+            let expected = if dropped(edge) {
+                hylla_model::SnapshotWindow::open(at(1))
+                    .close(at(2))
+                    .expect("forward")
+            } else {
+                hylla_model::SnapshotWindow::open(at(1))
+            };
+            assert_eq!(edge.version, expected, "{edge:?}");
+        }
+
+        let replayed = ingest(2, one).await;
+        assert_eq!(
+            replayed.nodes_written, 0,
+            "a retry replays the candidate: {replayed:?}"
+        );
+
+        let third = ingest(3, both).await;
+        assert_eq!(third.nodes_written, 0, "{third:?}");
+        assert_eq!(third.windows_closed, 0, "{third:?}");
+        let (nodes_last, edges_last) = history().await;
+        assert_eq!(
+            nodes_last.len(),
+            nodes_before.len(),
+            "a node row was written"
+        );
+        assert_eq!(
+            edges_last.len(),
+            edges_before.len() + 1,
+            "only the call that came back opens"
+        );
+        let reopened: Vec<&hylla_model::Edge> = edges_last
+            .iter()
+            .filter(|e| dropped(e) && e.version.is_open())
+            .collect();
+        assert_eq!(reopened.len(), 1, "{edges_last:?}");
+        assert_eq!(reopened[0].version.snapshot_start, at(3));
+    }
+
+    /// A retry of the finalized candidate after a summary landed in place on
+    /// `k`, the caller whose row the first attempt kept, replays the
+    /// candidate: it reads the first attempt's choice from the row's window,
+    /// so it writes what that attempt wrote and its digest matches. `k`'s
+    /// summary was grounded in the new `g` and stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_retry_after_a_summary_lands_on_a_kept_dependant_replays() {
+        let (storage, artifact, _second) = ingest_a_callee_edit(false, &[], Some("k")).await;
+        let scope = Scope::Artifact(artifact.clone());
+        let k = storage
+            .get_node(&scope, &dependant_unit(&artifact, "k"))
+            .await
+            .expect("k");
+        assert_eq!(k.version.snapshot_start, Snapshot::committed(1).unwrap());
+        assert_eq!(
+            k.enrichment.map(|e| e.summary),
+            Some("k returns the new g".to_owned()),
+            "the summary written after the first attempt stays"
+        );
     }
 
     /// The tree the own-bytes rows ingest: `lib.rs` declares `shared`,

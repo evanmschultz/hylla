@@ -125,6 +125,7 @@ where
         &mk_fresh_store,
     )
     .await;
+    a_closed_edge_of_a_node_left_out_closes_only_that_edge_through_the_port(&mk_fresh_store).await;
     samestart_preclosed_restatement_counts_windows_closed_through_the_port(&mk_fresh_store).await;
     eviction_preclosed_restatement_no_overlap_through_the_port(&mk_fresh_store).await;
     eviction_preclosed_restatement_edge_no_overlap_through_the_port(&mk_fresh_store).await;
@@ -1855,6 +1856,7 @@ impl EnrichmentFixture {
                 expected_content_fingerprint: self.parent.core.content_fingerprint(),
                 expected_prior_enrichment: prior,
                 children,
+                dependencies: BTreeMap::new(),
             },
         }
     }
@@ -2288,6 +2290,7 @@ where
                     expected_content_fingerprint: fingerprint,
                     expected_prior_enrichment: None,
                     children: BTreeMap::new(),
+                    dependencies: BTreeMap::new(),
                 },
             },
         )
@@ -2643,6 +2646,7 @@ async fn enrichment_submit_working_stamped_payload_is_a_clobber_casdrift_through
                     expected_content_fingerprint,
                     expected_prior_enrichment: None,
                     children: BTreeMap::new(),
+                    dependencies: BTreeMap::new(),
                 },
             },
         )
@@ -7700,6 +7704,118 @@ async fn eviction_reingest_readded_node_drops_outbound_edge_closes_it_through_th
         survivor.from == ext.core.id && survivor.to == kept.core.id,
         "the one surviving open edge must be the INBOUND ext->kept, got {survivor:?}"
     );
+}
+
+/// Port invariant: a batch that carries one open edge of a node it does not
+/// restate CLOSED, from that edge's own open start, closes that edge in place
+/// and nothing else. The node keeps its row, its other edge stays open, and an
+/// edge the batch adds opens. Evicting a path the node is not under changes
+/// none of that: the node is not restated, so none of its edges is retired.
+/// This is how a re-ingest writes an edge change of a node whose bytes did not
+/// change. Both backends.
+async fn a_closed_edge_of_a_node_left_out_closes_only_that_edge_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    for evicting in [false, true] {
+        let store = mk().await;
+        let store: &dyn Storage = &store;
+        store.ensure_schema().await.expect("ensure_schema");
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let c2 = Snapshot::committed(2).expect("c2");
+        let c3 = Snapshot::committed(3).expect("c3");
+        let from = make_node(&artifact, "ec-from", c2.value());
+        let gone = make_node(&artifact, "ec-gone", c2.value());
+        let stays = make_node(&artifact, "ec-stays", c2.value());
+        let added = make_node(&artifact, "ec-added", c2.value());
+        // Located at src/lib.rs, which the evicting case evicts.
+        let other = make_located_node(&artifact, "ec-other", c2.value(), REGION_HEX);
+        let calls = |to: &Node, start: Snapshot| Edge {
+            from: from.core.id.clone(),
+            to: to.core.id.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("calls".into()),
+            scope: scope.clone(),
+            algo_provenance: "lsp@0.1.0".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(start),
+        };
+        let mut seed = make_changeset(
+            scope.clone(),
+            vec![
+                from.clone(),
+                gone.clone(),
+                stays.clone(),
+                added.clone(),
+                other,
+            ],
+        );
+        seed.edges = vec![calls(&gone, c2), calls(&stays, c2)];
+        store.apply(seed).await.expect("seed");
+
+        let mut closed = calls(&gone, c2);
+        closed.version = SnapshotWindow::open(c2).close(c3).expect("forward");
+        let mut batch = make_changeset(scope.clone(), Vec::new());
+        batch.edges = vec![closed.clone(), calls(&added, c3)];
+        if evicting {
+            batch.evict_file_paths.push("src/lib.rs".into());
+        }
+        let report = store.apply(batch).await.expect("the batch applies");
+        assert_eq!(
+            report.windows_closed,
+            1 + u64::from(evicting),
+            "evicting {evicting}: the edge, and the evicted node when evicting"
+        );
+
+        let kept = store
+            .get_node(&scope, &from.core.id)
+            .await
+            .expect("the node keeps its row");
+        assert_eq!(
+            kept.version,
+            SnapshotWindow::open(c2),
+            "evicting {evicting}"
+        );
+        let mut open: Vec<(NodeId, Snapshot)> = store
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .map(|row| row.expect("edge"))
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .filter(|edge| edge.from == from.core.id)
+            .map(|edge| (edge.to, edge.version.snapshot_start))
+            .collect();
+        open.sort();
+        let mut expected = vec![(stays.core.id.clone(), c2), (added.core.id.clone(), c3)];
+        expected.sort();
+        assert_eq!(open, expected, "evicting {evicting}");
+        let history: Vec<Edge> = store
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::AtOrAfter(c2)),
+                ..Default::default()
+            })
+            .map(|row| row.expect("edge"))
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .filter(|edge| edge.to == gone.core.id)
+            .collect();
+        assert_eq!(
+            history,
+            [closed.clone()],
+            "evicting {evicting}: one row, closed in place"
+        );
+    }
 }
 
 /// EXACT production per-file holder shape, replicated from hylla-ingest's

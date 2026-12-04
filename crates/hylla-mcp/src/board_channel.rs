@@ -2512,13 +2512,18 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         for file in [false, true] {
             let storage = if file {
-                hylla_storage_sqlite::SqliteStorage::open_local(dir.path().join("custom.db"))
-                    .await
-                    .expect("file storage")
+                hylla_storage_sqlite::SqliteStorage::open_local_as(
+                    dir.path().join("custom.db"),
+                    hylla_storage_sqlite::StoreRole::Work,
+                )
+                .await
+                .expect("file storage")
             } else {
-                hylla_storage_sqlite::SqliteStorage::open_in_memory()
-                    .await
-                    .expect("memory storage")
+                hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+                    hylla_storage_sqlite::StoreRole::Work,
+                )
+                .await
+                .expect("memory storage")
             };
             let work = Arc::new(
                 WorkGraph::from_storage(Arc::new(storage))

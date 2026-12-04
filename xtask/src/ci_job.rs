@@ -1012,9 +1012,12 @@ fn e2e_config_problems(root: &Path) -> Vec<String> {
     }
     for config in E2E_SETUP_CONFIGS {
         let Ok(source) = read(config) else {
-            out.push(format!(
-                "app/{config}: the e2e job runs it, and it cannot be read"
-            ));
+            // A config that is gone is named once, by the loop above.
+            if root.join("app").join(config).is_file() {
+                out.push(format!(
+                    "app/{config}: the e2e job runs it, and it cannot be read"
+                ));
+            }
             continue;
         };
         let path = root.join("app").join(config);
@@ -1308,10 +1311,12 @@ fn e2e_parity(root: &Path) -> Result<()> {
 pub(crate) const FRONT_END_SCANS: &str = "front-end scans";
 
 /// The gate map's front-end scans hold their controls on the tree
-/// ([`crate::ts_imports::tree_problems`]). xtask's tests read the same tree, and they do not run
-/// for a front-end change; this step does.
+/// ([`crate::ts_imports::tree_problems`]), and its app-test tables hold the app tests' folder
+/// walks and path reads ([`gate_map::app_test_problems`]). xtask's tests read the same tree, and
+/// they do not run for a front-end change; this step does.
 fn front_end_scans(root: &Path) -> Result<()> {
-    let problems = crate::ts_imports::tree_problems(root);
+    let mut problems = crate::ts_imports::tree_problems(root);
+    problems.extend(gate_map::app_test_problems(root));
     if !problems.is_empty() {
         bail!("{FRONT_END_SCANS}:\n{}", problems.join("\n"));
     }
@@ -1803,8 +1808,10 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
         "lint" => {
             let mut out = first_steps();
             out.extend([
+                // Independent, and ahead of the parity check, which stops the job when it is red:
+                // neither hides the other's finding.
+                independent(task(FRONT_END_SCANS, front_end_scans)),
                 task("e2e parity", e2e_parity),
-                task(FRONT_END_SCANS, front_end_scans),
                 // With the advisory ignores: `deps-security` is the tier an ignore silences, and an
                 // ignore no date governs is the one nobody re-reads.
                 task("advisory ignores", advisory_ignores::check),
@@ -8426,11 +8433,20 @@ pub(crate) mod tests {
     fn the_front_end_scans_hold_and_lint_asks_them() {
         front_end_scans(&root()).unwrap();
         let lint = steps(job("lint").unwrap(), &root());
-        assert!(
-            lint.iter()
-                .any(|step| matches!(step.action, Action::Task(check)
-            if std::ptr::fn_addr_eq(check, front_end_scans as fn(&Path) -> Result<()>)))
-        );
+        let at = lint.iter().position(|step| {
+            matches!(step.action, Action::Task(check)
+            if std::ptr::fn_addr_eq(check, front_end_scans as fn(&Path) -> Result<()>))
+        });
+        let at = at.expect("lint asks the front-end scans");
+        assert_eq!(lint[at].label, FRONT_END_SCANS);
+        // No red step before the scans stops the job ahead of them.
+        for step in &lint[..=at] {
+            assert!(
+                step.independent,
+                "{} stops lint before the scans",
+                step.label
+            );
+        }
     }
 
     /// `ci-job changed` hands the plan's e2e specs to the e2e job: a spec-only change narrows it,
@@ -11200,6 +11216,9 @@ pub(crate) mod tests {
         pub(crate) target: String,
         /// Through `include_str!` and kin, so the bytes are part of the build.
         pub(crate) compiled: bool,
+        /// False for a path from `CARGO_MANIFEST_DIR` the scan cannot follow: a `.join(` on the
+        /// result of a call around it. Its `target` is the part read before that call.
+        pub(crate) resolved: bool,
     }
 
     /// String literal contents in `src`, in order. Skips char literals like `'"'`; enough for
@@ -11242,9 +11261,62 @@ pub(crate) mod tests {
         }
     }
 
+    /// What encloses an `env!("CARGO_MANIFEST_DIR")`, from the source just before its `env!(`:
+    /// whether it is a `concat!`'s first argument, and how many `Path::new(` or `PathBuf::from(`
+    /// calls wrap that. Their brackets, and only theirs, close before the path's first `.join(`.
+    fn manifest_dir_wrappers(before_env: &str) -> (bool, usize) {
+        let mut s = before_env.trim_end();
+        let in_concat = match s.strip_suffix("concat!(") {
+            Some(rest) => {
+                s = rest.trim_end();
+                true
+            }
+            None => false,
+        };
+        let mut wrappers = 0;
+        while let Some(rest) = ["Path::new(", "PathBuf::from("]
+            .iter()
+            .find_map(|w| s.strip_suffix(w))
+        {
+            wrappers += 1;
+            s = rest.trim_end();
+        }
+        (in_concat, wrappers)
+    }
+
+    /// The calls that test a string's text against their literal argument and read no file.
+    const TEXT_TESTS: [&str; 9] = [
+        ".starts_with(",
+        ".ends_with(",
+        ".strip_prefix(",
+        ".strip_suffix(",
+        ".contains(",
+        ".find(",
+        ".rfind(",
+        ".trim_start_matches(",
+        ".trim_end_matches(",
+    ];
+
+    /// Whether the literal `lit`, whose opening quote is at `pos` in `src`, is only tested as
+    /// text: the argument of a [`TEXT_TESTS`] call, a side of `==` or `!=`, or a match pattern
+    /// (followed by `=>` or `|`). The scan reads the tokens beside the literal only, so a text
+    /// test that binds the literal to a name first is still taken for a read.
+    fn tested_as_text(src: &str, pos: usize, lit: &str) -> bool {
+        let before = src[..pos].trim_end();
+        let after = src.get(pos + lit.len() + 2..).unwrap_or("").trim_start();
+        TEXT_TESTS.iter().any(|c| before.ends_with(c))
+            || ["==", "!="]
+                .iter()
+                .any(|op| before.ends_with(op) || after.starts_with(op))
+            || after.starts_with("=>")
+            || (after.starts_with('|') && !after.starts_with("||"))
+    }
+
     /// Reads that leave their crate: `include_str!`/`include_bytes!`/`include!` literals resolved
-    /// against the file, `env!("CARGO_MANIFEST_DIR")` joined with the statement's literals, and
-    /// any other `../` literal resolved against the crate (a test's cwd).
+    /// against the file, `env!("CARGO_MANIFEST_DIR")` joined with the literals of its `.join(`
+    /// chain or its `concat!`, and any other `../` literal resolved against the crate (a test's cwd)
+    /// unless it is only [tested as text](tested_as_text).
+    /// A `.join(` on a call around that path comes back unresolved, never as a guessed target.
     pub(crate) fn out_of_tree_reads(
         root: &Path,
         crate_dirs: &BTreeSet<String>,
@@ -11262,6 +11334,7 @@ pub(crate) mod tests {
                 let line_of = |pos: usize| src[..pos].matches('\n').count() + 1;
                 let mut consumed = BTreeSet::new();
                 let mut candidates: Vec<(usize, PathBuf, bool)> = Vec::new();
+                let mut unresolved: Vec<(usize, PathBuf)> = Vec::new();
                 for (k, (pos, lit)) in lits.iter().enumerate() {
                     let before = &src[..*pos];
                     let t = before.trim_end();
@@ -11273,20 +11346,63 @@ pub(crate) mod tests {
                         candidates.push((*pos, file_dir.join(lit), true));
                     } else if lit == "CARGO_MANIFEST_DIR" && t.ends_with("env!(") {
                         consumed.insert(k);
-                        let stmt_end = src[*pos..].find(';').map_or(src.len(), |e| pos + e);
+                        let (mut in_concat, wrappers) =
+                            manifest_dir_wrappers(t.strip_suffix("env!(").unwrap_or(t));
+                        // Closed before the first `.join(` only: the `concat!`'s and its wrappers'.
+                        let mut outer = usize::from(in_concat) + wrappers;
+                        // A `concat!` joins its pieces as text, with no separator.
+                        let mut text = crate_rel.to_string_lossy().into_owned();
                         let mut joined = crate_rel.to_path_buf();
+                        let mut end = pos + lit.len() + 2;
+                        // The brackets that close before the next piece: `env!`'s first, then a
+                        // `.join(`'s own.
+                        let mut open = 1;
+                        let mut resolved = true;
                         for (m, (p2, seg)) in lits.iter().enumerate().skip(k + 1) {
-                            if *p2 >= stmt_end {
+                            let gap: String = src[end..*p2]
+                                .chars()
+                                .filter(|c| !c.is_whitespace())
+                                .collect();
+                            let rest = gap.trim_start_matches(')');
+                            let closes = gap.len() - rest.len();
+                            if in_concat && rest == "," && closes == open {
+                                text.push_str(seg);
+                                open = 0;
+                            } else if rest == ".join(" {
+                                // Another bracket closed first: the join is on the result of a
+                                // call around the path, which the scan cannot follow.
+                                if closes != open + outer {
+                                    consumed.insert(m);
+                                    resolved = false;
+                                    break;
+                                }
+                                if in_concat {
+                                    joined = PathBuf::from(&text);
+                                    in_concat = false;
+                                }
+                                joined.push(seg.trim_start_matches('/'));
+                                (open, outer) = (1, 0);
+                            } else {
                                 break;
                             }
                             consumed.insert(m);
-                            joined.push(seg.trim_start_matches('/'));
+                            end = p2 + seg.len() + 2;
                         }
-                        candidates.push((*pos, joined, false));
+                        if in_concat {
+                            joined = PathBuf::from(&text);
+                        }
+                        if resolved {
+                            candidates.push((*pos, joined, false));
+                        } else {
+                            unresolved.push((*pos, joined));
+                        }
                     }
                 }
                 for (k, (pos, lit)) in lits.iter().enumerate() {
-                    if !consumed.contains(&k) && lit.starts_with("../") {
+                    if !consumed.contains(&k)
+                        && lit.starts_with("../")
+                        && !tested_as_text(&src, *pos, lit)
+                    {
                         candidates.push((*pos, crate_rel.join(lit), false));
                     }
                 }
@@ -11299,8 +11415,17 @@ pub(crate) mod tests {
                             at: format!("{}:{}", file_rel.display(), line_of(pos)),
                             target: norm.to_string_lossy().replace('\\', "/"),
                             compiled,
+                            resolved: true,
                         });
                     }
+                }
+                for (pos, path) in unresolved {
+                    out.push(OutOfTreeRead {
+                        at: format!("{}:{}", file_rel.display(), line_of(pos)),
+                        target: path.to_string_lossy().replace('\\', "/"),
+                        compiled: false,
+                        resolved: false,
+                    });
                 }
             }
         }
@@ -11318,6 +11443,11 @@ pub(crate) mod tests {
             .map(|(m, _)| m.trim_end_matches("Cargo.toml").to_owned())
             .collect();
         let reads = out_of_tree_reads(&root(), &dirs);
+        let unresolved: Vec<&OutOfTreeRead> = reads.iter().filter(|r| !r.resolved).collect();
+        assert!(
+            unresolved.is_empty(),
+            "paths from CARGO_MANIFEST_DIR the scan cannot follow: {unresolved:#?}"
+        );
         // Positive control: the scan sees an include the desktop compiles in.
         assert!(
             reads
@@ -11335,6 +11465,151 @@ pub(crate) mod tests {
                 r.at,
                 r.target
             );
+        }
+    }
+
+    /// A path built from `CARGO_MANIFEST_DIR` takes the literals of its `.join(` chain and no
+    /// others: a tail expression with no `;` ends where the chain ends, never at the next `;`.
+    #[test]
+    fn a_manifest_dir_path_takes_only_its_join_chain() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            (
+                "a tail expression, then a statement that names a folder",
+                "fn root() -> PathBuf {\n    Path::new(env!(\"CARGO_MANIFEST_DIR\"))\n        .join(\"../..\")\n        .canonicalize()\n        .expect(\"repository root\")\n}\nfn f() { g(\"crates\"); }\n",
+                &[""],
+            ),
+            (
+                "one statement",
+                "let p = Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../b/seed.json\");",
+                &["crates/b/seed.json"],
+            ),
+            (
+                "a chain a variable ends",
+                "let p = Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../b\").join(name).join(\"x.json\");",
+                &["crates/b"],
+            ),
+            (
+                "a message after the path",
+                "read(Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../b/x.json\")).expect(\"the x\");",
+                &["crates/b/x.json"],
+            ),
+            (
+                "a concat! of the crate's folder, then a join",
+                "let p = Path::new(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../b\")).join(\"x.json\");",
+                &["crates/b/x.json"],
+            ),
+            (
+                "an argument after a concat! path",
+                "open(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../b\"), \"../changed\");",
+                &["crates/b", "crates/changed"],
+            ),
+            (
+                "a concat! joins its pieces with no folder between",
+                "let p = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../b/x\", \".json\");",
+                &["crates/b/x.json"],
+            ),
+            (
+                "a PathBuf::from of the crate's folder, then a join",
+                "let p = PathBuf::from(env!(\"CARGO_MANIFEST_DIR\")).join(\"../b\").join(\"x.json\");",
+                &["crates/b/x.json"],
+            ),
+            (
+                "a join on the result of a call around the path",
+                "let p = wrap(Path::new(env!(\"CARGO_MANIFEST_DIR\"))).join(\"../b/x.json\");",
+                &["unresolved crates/a"],
+            ),
+            (
+                "an argument after the crate's own folder",
+                "open(Path::new(env!(\"CARGO_MANIFEST_DIR\")), \"../changed\");",
+                &["crates/changed"],
+            ),
+        ];
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("crates/a/src")).unwrap();
+        let dirs = BTreeSet::from(["crates/a/".to_owned()]);
+        for (name, src, want) in cases {
+            std::fs::write(tmp.path().join("crates/a/src/lib.rs"), src).unwrap();
+            let got: Vec<String> = out_of_tree_reads(tmp.path(), &dirs)
+                .into_iter()
+                .map(|r| {
+                    if r.resolved {
+                        r.target
+                    } else {
+                        format!("unresolved {}", r.target)
+                    }
+                })
+                .collect();
+            assert_eq!(got, *want, "{name}");
+        }
+    }
+
+    /// A `../` literal that is only tested as text (an argument of `starts_with` and kin, a side
+    /// of `==` or `!=`, a match pattern) is no read; a `../` literal handed to a read beside it
+    /// still is.
+    #[test]
+    fn a_relative_literal_tested_as_text_is_no_read() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            (
+                "a starts_with in a match guard",
+                "match f { \"script\" if s == \"..\" || s.starts_with(\"../\") => {} _ => {} }",
+                &[],
+            ),
+            (
+                "the other text tests",
+                "let a = s.ends_with(\"../b\") || m.contains(\"../b\") || s.strip_prefix(\"../b\").is_some();",
+                &[],
+            ),
+            (
+                "either side of == and !=",
+                "if p == \"../b/x.json\" || \"../b\" != p {}",
+                &[],
+            ),
+            (
+                "a match pattern",
+                "let n = match p { \"../b\" | \"../c\" => 1, _ => 0 };",
+                &[],
+            ),
+            (
+                "a text test beside a read",
+                "if s.starts_with(\"../\") { std::fs::read(\"../b/x.json\").unwrap(); }",
+                &["crates/b/x.json"],
+            ),
+            (
+                "a read through std::fs",
+                "let s = std::fs::read_to_string(\"../b/x.json\");",
+                &["crates/b/x.json"],
+            ),
+            (
+                "a File::open",
+                "let f = File::open(\"../b/x.json\");",
+                &["crates/b/x.json"],
+            ),
+            (
+                "a folder walk",
+                "let d = std::fs::read_dir(\"../b\");",
+                &["crates/b"],
+            ),
+            (
+                "a Path the source joins and reads",
+                "let p = Path::new(\"../b\").join(\"x.json\");",
+                &["crates/b"],
+            ),
+            (
+                "an include_str!",
+                "const X: &str = include_str!(\"../../b/x.json\");",
+                &["crates/b/x.json"],
+            ),
+        ];
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("crates/a/src")).unwrap();
+        let dirs = BTreeSet::from(["crates/a/".to_owned()]);
+        for (name, src, want) in cases {
+            std::fs::write(tmp.path().join("crates/a/src/lib.rs"), src).unwrap();
+            let got: Vec<String> = out_of_tree_reads(tmp.path(), &dirs)
+                .into_iter()
+                .map(|r| r.target)
+                .collect();
+            assert_eq!(got, *want, "{name}");
         }
     }
 

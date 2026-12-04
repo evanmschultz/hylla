@@ -144,9 +144,9 @@ async fn now(s: &Stores, card: &WorkNode) -> WorkNode {
 
 #[tokio::test]
 async fn retained_writer_checks_live_format_before_move_and_pin() {
-    use hylla_storage::{StorageError, WORK_FORMAT_COMPACT};
+    use hylla_storage::{StorageError, WORK_FORMAT_LEAN};
 
-    let newer = WORK_FORMAT_COMPACT + 1;
+    let newer = WORK_FORMAT_LEAN + 1;
     for upgrade in [false, true] {
         let s = stores().await;
         let board = Board::new(&s.work, &s.settings);
@@ -171,7 +171,7 @@ async fn retained_writer_checks_live_format_before_move_and_pin() {
                 assert!(
                     matches!(&error, BoardControlError::Work(work)
                     if matches!(work.as_ref(), WorkError::Storage(StorageError::SchemaTooNew { found, supported })
-                        if *found == newer && *supported == WORK_FORMAT_COMPACT)),
+                        if *found == newer && *supported == WORK_FORMAT_LEAN)),
                     "{error}"
                 );
             }

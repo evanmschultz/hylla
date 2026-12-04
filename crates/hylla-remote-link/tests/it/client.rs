@@ -511,6 +511,50 @@ async fn a_healthy_close_under_the_same_bound_seals_and_completes_its_handshake(
     );
 }
 
+/// A desktop that closes must read what the phone writes after its close until the phone is done:
+/// a socket let go with bytes it never read is reset, and the reset can reach the phone before it
+/// reads the close. A phone write is held across the close, so it reaches the desktop only after
+/// the desktop sent its close, and the desktop must be seen to read it.
+#[tokio::test]
+async fn a_desktop_close_reads_what_the_phone_writes_after_it_before_the_socket_goes() {
+    let (mut client, mut seen, _desktop) = client_with(paced_bounds(HOUR_MS)).await;
+    returns(client.send(b"one paced frame"))
+        .await
+        .expect("paced frame");
+    assert_eq!(
+        seen.link.next().await,
+        Some(Inbound::Frame(b"one paced frame".to_vec())),
+        "the desktop read everything before the hold"
+    );
+    let writes = seen.link.phone_writes();
+    writes.hold();
+    let closed = {
+        let mut recv = std::pin::pin!(client.recv());
+        tokio::select! {
+            record = &mut recv => panic!("setup: the desktop produced {record:?}"),
+            () = writes.entered() => {}
+        }
+
+        seen.link.close(DESKTOP_CLOSE_CODE, DESKTOP_CLOSE_REASON);
+        assert_eq!(seen.link.next().await, None, "the desktop ended the link");
+        writes.release();
+        returns(recv).await
+    };
+
+    assert_eq!(
+        closed.expect("the phone read the desktop's close"),
+        Inbound::Close {
+            code: DESKTOP_CLOSE_CODE,
+            reason: DESKTOP_CLOSE_REASON.to_owned(),
+        }
+    );
+    drop(client);
+    assert!(
+        seen.link.drained().await >= 1,
+        "the desktop read the phone's held write after its close"
+    );
+}
+
 /// ChaCha20-Poly1305 tag: ciphertext length is plaintext length plus this.
 const TAG: usize = 16;
 /// The declared bounds' paced record (777) and smallest bucket (61), on the wire.

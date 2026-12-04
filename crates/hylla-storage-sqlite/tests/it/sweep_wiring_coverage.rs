@@ -761,7 +761,8 @@ fn parse_source(path: &Path, src: &str) -> (Vec<Fun>, Vec<StrConst>) {
             names,
             calls,
             opens_tx: find_at(code, b"transaction_with_behavior", k, end).is_some()
-                || find_at(code, b"begin_checked_write", k, end).is_some(),
+                || find_at(code, b"begin_checked_write", k, end).is_some()
+                || find_at(code, b"begin_lean_write", k, end).is_some(),
             commit_at: find_at(code, b".commit()", k, end),
             sweep_at: find_at(code, b"sweep_orphan_embedding_windows", k, end),
         });
@@ -1232,6 +1233,7 @@ fn every_committed_node_window_closer_is_swept_before_its_commit() {
     let mut offenders = Vec::new();
     let mut owners_checked: Vec<String> = Vec::new();
     let mut owners_enforced: Vec<String> = Vec::new();
+    let mut lean_owners_seen: BTreeSet<(String, String)> = BTreeSet::new();
     for (idx, owner) in funs.iter().enumerate() {
         let Some(commit_at) = owner.commit_at else {
             continue;
@@ -1258,6 +1260,14 @@ fn every_committed_node_window_closer_is_swept_before_its_commit() {
             .iter()
             .any(|r| funs[*r].literals.iter().any(|l| working_inplace_advance(l)))
         {
+            continue;
+        }
+        if let Some((_, _, why)) = LEAN_OWNERS_WITHOUT_EMBEDDINGS
+            .iter()
+            .find(|(file, name, _)| owner.file == *file && owner.name == *name)
+        {
+            eprintln!("owner {} {} is not swept: {why}", owner.file, owner.name);
+            lean_owners_seen.insert((owner.file.clone(), owner.name.clone()));
             continue;
         }
         owners_enforced.push(format!("{}:{} {}", owner.file, owner.line, owner.name));
@@ -1325,7 +1335,26 @@ fn every_committed_node_window_closer_is_swept_before_its_commit() {
         "unswept committed node-window closers:\n{}",
         offenders.join("\n")
     );
+    let listed: BTreeSet<(String, String)> = LEAN_OWNERS_WITHOUT_EMBEDDINGS
+        .iter()
+        .map(|(file, name, _)| ((*file).to_owned(), (*name).to_owned()))
+        .collect();
+    assert_eq!(
+        lean_owners_seen, listed,
+        "each Lean owner excused from the sweep must still own a transaction that deletes item rows"
+    );
 }
+
+/// The owners whose transaction deletes item rows of a Lean board file, which
+/// the sweep never runs for, with the reason. The key is (file basename,
+/// function name), as for the sweep owners above, and each must still be such
+/// an owner, so the list cannot outlive the code it excuses.
+const LEAN_OWNERS_WITHOUT_EMBEDDINGS: &[(&str, &str, &str)] = &[(
+    "lean_write.rs",
+    "lean_board_write",
+    "a Lean file has no node_embeddings table: its open makes none and its vector set-up \
+     refuses, so a deleted item row has no embedding window to retire",
+)];
 
 /// Every function in `src` that opens a transaction on its own and is not
 /// [`begin_checked_write`], with the reason it may: the one form, the open's
@@ -1337,6 +1366,11 @@ const OPENERS_WITHOUT_THE_FORMAT_CHECK: &[(&str, &str, &str)] = &[
         "schema.rs",
         "begin_checked_write",
         "the check: the transaction it reads the stamp in",
+    ),
+    (
+        "schema.rs",
+        "begin_lean_write",
+        "the Lean write's check: the transaction it reads the stamp in, handed out on a Lean file only",
     ),
     (
         "contention.rs",
@@ -1352,6 +1386,11 @@ const OPENERS_WITHOUT_THE_FORMAT_CHECK: &[(&str, &str, &str)] = &[
         "board_embedding_settings.rs",
         "capture",
         "a read of the settings file",
+    ),
+    (
+        "schema.rs",
+        "probe_in_one_read",
+        "the opens' probes: a read transaction that writes nothing",
     ),
     (
         "schema.rs",
@@ -1387,6 +1426,11 @@ const OPENERS_WITHOUT_THE_FORMAT_CHECK: &[(&str, &str, &str)] = &[
         "schema.rs",
         "ensure_work_receipt_projection",
         "open-time set-up after the open read the stamp",
+    ),
+    (
+        "schema.rs",
+        "ensure_lean_schema",
+        "a Lean file's open-time set-up after the open read the stamp",
     ),
     (
         "search.rs",

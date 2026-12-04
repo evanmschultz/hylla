@@ -22,9 +22,17 @@
 //! and on to the artifact node. It never goes down from a container to what
 //! it holds, and never along a use no edge carries.
 //!
-//! The same set is what the unchanged-row keep must restate: a dependant owes
-//! a new generation, and with it a new row id, whether or not it held a
-//! summary.
+//! The developer's ruling decides which of those nodes get a new row: only
+//! those where a summary is at stake. A node whose own text changed
+//! is written anyway, its row differing from the open one. A node owed only
+//! through what it depends on, its dependency targets changed included, gets a
+//! new generation when its open row holds a summary, which the new row
+//! drops. One that holds none keeps its row and only its edges change; with
+//! no summary on it the feed offers it already. A
+//! summary submit anchors the generation of each direct dependency at the pin
+//! its context was read at, so a submit whose pin is older than a dependency's
+//! change is refused. A submit that reads its context at HEAD anchors HEAD, so
+//! the guard covers only a pinned read.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -379,7 +387,7 @@ fn changed_files<'a>(
         .collect()
 }
 
-/// Every candidate node that owes a new generation: new, changed, depending on
+/// Every candidate node that owes a new summary: new, changed, depending on
 /// other nodes than before, or depending — transitively — on one that is.
 #[must_use]
 pub fn restated(
@@ -388,6 +396,40 @@ pub fn restated(
     nodes: &[Node],
     edges: &[Edge],
 ) -> HashSet<NodeId> {
+    owed(previous, previous_edges, nodes, edges, false).summaries
+}
+
+/// What a re-ingest owes, as [`owed`] finds it.
+#[derive(Debug, Default)]
+pub(crate) struct Owed {
+    /// Every node that owes a new summary: [`restated`]'s answer.
+    pub(crate) summaries: HashSet<NodeId>,
+    /// The nodes that owe a new row though their row may read as unchanged:
+    /// each node that is new or whose own text changed, and each owing node
+    /// whose previous row holds a summary.
+    pub(crate) rows: HashSet<NodeId>,
+}
+
+/// The summaries and the rows a re-ingest owes.
+///
+/// A node owed only through what it depends on, whose previous row holds no
+/// summary, is in `summaries` and not in `rows`: a new row only where a
+/// summary is at stake.
+///
+/// `replay` is true for a retry of a candidate whose first attempt applied.
+/// That attempt closed the base row of each node it gave a new row, and left
+/// open each one it kept. A summary may have landed in place on a kept row
+/// since, grounded in the candidate, so a replay reads the first attempt's
+/// choice from the row's window, not from its summary, and carries that
+/// summary forward: the retry writes what the first attempt wrote, and its
+/// digest matches.
+pub(crate) fn owed(
+    previous: &HashMap<NodeId, Node>,
+    previous_edges: &[Edge],
+    nodes: &[Node],
+    edges: &[Edge],
+    replay: bool,
+) -> Owed {
     let index: HashMap<&NodeId, usize> = nodes
         .iter()
         .enumerate()
@@ -404,14 +446,20 @@ pub fn restated(
     let side_after = Side::of(nodes.iter(), edges, &files);
     let mut same = SameBytes::default();
     let mut stale: Vec<bool> = Vec::with_capacity(nodes.len());
+    // The seeds whose own text changed: their row differs, so each owes a
+    // new one whatever it holds.
+    let mut own: Vec<bool> = Vec::with_capacity(nodes.len());
     for n in nodes {
-        stale.push(match previous.get(&n.core.id) {
-            None => true,
-            Some(prev) => {
-                own_text_changed(&prev.core, &side_before, &n.core, &side_after, &mut same)
-                    || before.get(&n.core.id) != after.get(&n.core.id)
-            }
-        });
+        // A seed: the node itself changed, or what it depends on did.
+        let (text, targets) = match previous.get(&n.core.id) {
+            None => (true, false),
+            Some(prev) => (
+                own_text_changed(&prev.core, &side_before, &n.core, &side_after, &mut same),
+                before.get(&n.core.id) != after.get(&n.core.id),
+            ),
+        };
+        own.push(text);
+        stale.push(text || targets);
     }
 
     // dependants[i] = the candidate nodes whose summary accumulates node i.
@@ -437,12 +485,31 @@ pub fn restated(
             }
         }
     }
-    nodes
-        .iter()
-        .zip(stale)
-        .filter(|(_, stale)| *stale)
-        .map(|(node, _)| node.core.id.clone())
-        .collect()
+    let mut owed = Owed::default();
+    for ((node, stale), own) in nodes.iter().zip(stale).zip(own) {
+        if !stale {
+            continue;
+        }
+        let at_stake = previous.get(&node.core.id).is_some_and(|prev| {
+            if replay {
+                !prev.version.is_open()
+            } else {
+                prev.enrichment.is_some()
+            }
+        });
+        if own || at_stake {
+            owed.rows.insert(node.core.id.clone());
+        } else if replay {
+            continue;
+        }
+        // A node owed only through changed dependency targets and holding no
+        // summary gets no new row. A summary read before this re-ingest can
+        // still be submitted for it, because the submit check compares
+        // generations and not the set of dependencies. This rare race is
+        // accepted for the MVP (card a4c2b209-de95-494e-9c04-d3597e0330d3).
+        owed.summaries.insert(node.core.id.clone());
+    }
+    owed
 }
 
 /// Copies each previous summary onto its candidate node, except onto the
@@ -774,6 +841,208 @@ mod tests {
                 summaries_invalidated: 3,
             }
         );
+    }
+
+    /// A new row only where a summary is at stake. `callee` changed and holds
+    /// no summary: it is a seed and owes a new row. Of its callers, both owe a
+    /// summary; the one whose row holds a summary owes a new row, and the one
+    /// whose row holds none keeps it.
+    #[test]
+    fn a_dependant_owes_a_new_row_only_where_a_summary_is_at_stake() {
+        let previous = previous_of(vec![
+            node("callee", "old"),
+            summarized("summarised", "summarised body"),
+            node("bare", "bare body"),
+            node("unrelated", "unrelated body"),
+        ]);
+        let candidate = vec![
+            node("callee", "new"),
+            node("summarised", "summarised body"),
+            node("bare", "bare body"),
+            node("unrelated", "unrelated body"),
+        ];
+        let edges = vec![
+            edge("summarised", "callee", EdgeFamily::DependsOn, Some("calls")),
+            edge("bare", "callee", EdgeFamily::DependsOn, Some("calls")),
+        ];
+        let owed = owed(&previous, &edges, &candidate, &edges, false);
+        let mut wrong = Vec::new();
+        for (name, summary, row) in [
+            ("callee", true, true),
+            ("summarised", true, true),
+            ("bare", true, false),
+            ("unrelated", false, false),
+        ] {
+            if owed.summaries.contains(&id(name)) != summary {
+                wrong.push(format!("{name} owes a summary: {}", !summary));
+            }
+            if owed.rows.contains(&id(name)) != row {
+                wrong.push(format!("{name} owes a row: {}", !row));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A node whose dependency targets changed owes a new summary, though its
+    /// own text did not change: one built from a callee that is gone
+    /// describes a call that is not there. Its row is the same, so it owes a
+    /// new row only where a summary is at stake, as a dependant does.
+    #[test]
+    fn a_changed_dependency_target_owes_a_new_row_only_where_a_summary_is_at_stake() {
+        let previous = previous_of(vec![
+            node("target", "target body"),
+            summarized("summarised", "summarised body"),
+            node("bare", "bare body"),
+        ]);
+        let candidate = vec![
+            node("target", "target body"),
+            node("summarised", "summarised body"),
+            node("bare", "bare body"),
+        ];
+        let before = vec![
+            edge("summarised", "target", EdgeFamily::DependsOn, Some("calls")),
+            edge("bare", "target", EdgeFamily::DependsOn, Some("calls")),
+        ];
+        let owed = owed(&previous, &before, &candidate, &[], false);
+        let mut wrong = Vec::new();
+        for (name, summary, row) in [
+            ("target", false, false),
+            ("summarised", true, true),
+            ("bare", true, false),
+        ] {
+            if owed.summaries.contains(&id(name)) != summary {
+                wrong.push(format!("{name} owes a summary: {}", !summary));
+            }
+            if owed.rows.contains(&id(name)) != row {
+                wrong.push(format!("{name} owes a row: {}", !row));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A replay of an applied candidate makes the first attempt's choice
+    /// again. That attempt closed the base rows of `callee` and of
+    /// `replaced`, and kept the rows of `kept` and `bare`. A summary
+    /// landed on `kept` since, grounded in the candidate: the replay keeps
+    /// the row and carries the summary, as it would read the same rows.
+    #[test]
+    fn a_replay_reads_the_first_attempts_row_choice_from_the_window() {
+        let closed = |mut n: Node| {
+            n.version = window()
+                .close(Snapshot::committed(PIN + 1).expect("committed candidate"))
+                .expect("close at the candidate");
+            n
+        };
+        let previous = previous_of(vec![
+            closed(node("callee", "old")),
+            closed(summarized("replaced", "replaced body")),
+            summarized("kept", "kept body"),
+            node("bare", "bare body"),
+        ]);
+        let mut candidate = vec![
+            node("callee", "new"),
+            node("replaced", "replaced body"),
+            node("kept", "kept body"),
+            node("bare", "bare body"),
+        ];
+        let edges: Vec<Edge> = ["replaced", "kept", "bare"]
+            .into_iter()
+            .map(|caller| edge(caller, "callee", EdgeFamily::DependsOn, Some("calls")))
+            .collect();
+        let owed = owed(&previous, &edges, &candidate, &edges, true);
+        let mut wrong = Vec::new();
+        for (name, summary, row) in [
+            ("callee", true, true),
+            ("replaced", true, true),
+            ("kept", false, false),
+            ("bare", false, false),
+        ] {
+            if owed.summaries.contains(&id(name)) != summary {
+                wrong.push(format!("{name} owes a summary: {}", !summary));
+            }
+            if owed.rows.contains(&id(name)) != row {
+                wrong.push(format!("{name} owes a row: {}", !row));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        let _carried = carry(&previous, &mut candidate, &owed.summaries);
+        assert_eq!(
+            summary_of(&candidate, "kept").as_deref(),
+            Some("summary of kept"),
+            "the summary written after the first attempt is carried"
+        );
+        assert_eq!(summary_of(&candidate, "replaced"), None);
+    }
+
+    /// A replay of a candidate whose only change was a node's dependency
+    /// targets writes the rows its first attempt wrote. That attempt closed
+    /// the row of `summarised`, whose summary was at stake, and kept the row
+    /// of `bare`, which held none. A summary landed on `bare` since,
+    /// grounded in the candidate: the replay owes it none and carries it.
+    #[test]
+    fn a_replay_of_a_targets_only_change_writes_the_same_rows() {
+        let base = vec![
+            node("target", "target body"),
+            summarized("summarised", "summarised body"),
+            node("bare", "bare body"),
+        ];
+        let candidate = || {
+            vec![
+                node("target", "target body"),
+                node("summarised", "summarised body"),
+                node("bare", "bare body"),
+            ]
+        };
+        let before = vec![
+            edge("summarised", "target", EdgeFamily::DependsOn, Some("calls")),
+            edge("bare", "target", EdgeFamily::DependsOn, Some("calls")),
+        ];
+        let first = owed(
+            &previous_of(base.clone()),
+            &before,
+            &candidate(),
+            &[],
+            false,
+        );
+
+        let applied = previous_of(
+            base.into_iter()
+                .map(|mut n| {
+                    if first.rows.contains(&n.core.id) {
+                        n.version = window()
+                            .close(Snapshot::committed(PIN + 1).expect("committed candidate"))
+                            .expect("close at the candidate");
+                    } else if n.core.id == id("bare") {
+                        n = summarized("bare", "bare body");
+                    }
+                    n
+                })
+                .collect(),
+        );
+        let mut nodes = candidate();
+        let replay = owed(&applied, &before, &nodes, &[], true);
+        assert_eq!(replay.rows, first.rows, "the replay writes the same rows");
+        let mut wrong = Vec::new();
+        for (name, summary, row) in [
+            ("target", false, false),
+            ("summarised", true, true),
+            ("bare", false, false),
+        ] {
+            if replay.summaries.contains(&id(name)) != summary {
+                wrong.push(format!("{name} owes a summary: {}", !summary));
+            }
+            if replay.rows.contains(&id(name)) != row {
+                wrong.push(format!("{name} owes a row: {}", !row));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        let _carried = carry(&applied, &mut nodes, &replay.summaries);
+        assert_eq!(
+            summary_of(&nodes, "bare").as_deref(),
+            Some("summary of bare"),
+            "the summary written after the first attempt is carried"
+        );
+        assert_eq!(summary_of(&nodes, "summarised"), None);
     }
 
     /// `cites` shares the family but carries no ordering, so a change on the
@@ -1335,12 +1604,13 @@ mod tests {
         assert!(!stale.contains(&id("steady")), "no byte of it changed");
     }
 
-    /// `src` parsed as `name` by the shipped parser and laid out as the code
-    /// builder lays it out: the file holder, each block (one holding others
-    /// keeps no content), each run between blocks, and a spanned `contains`
-    /// edge to each piece.
+    /// `src` parsed as `name` by the parser a freshly seeded store declares
+    /// (its items hold their doc comments, attributes and decorators) and laid
+    /// out as the code builder lays it out: the file holder, each block (one
+    /// holding others keeps no content), each run between blocks, and a
+    /// spanned `contains` edge to each piece.
     fn parsed(name: &str, src: &str) -> (Vec<Node>, Vec<Edge>, crate::parser::ParsedFile) {
-        let parsed = crate::parser::FileParser::new()
+        let parsed = crate::testing::shipped_parser()
             .parse_bytes(Utf8Path::new(name), src.as_bytes())
             .expect("parse");
         let positions = crate::builder::ids::nest(&parsed.blocks);
@@ -1522,6 +1792,48 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// A doc comment or an attribute is inside its item's span, so an edit of
+    /// only that changes the item's own bytes: the item owes, its file holder
+    /// owes through it, and the item beside it keeps. The run between them
+    /// holds no summary, so it is left out.
+    #[test]
+    fn a_doc_or_attribute_edit_restates_exactly_its_item_by_its_own_bytes() {
+        let rows = [
+            (
+                "a doc comment edited",
+                "/// Old.\npub fn f() {}\n\npub fn g() {}\n",
+                "/// New.\npub fn f() {}\n\npub fn g() {}\n",
+            ),
+            (
+                "an attribute edited",
+                "#[inline]\npub fn f() {}\n\npub fn g() {}\n",
+                "#[inline(always)]\npub fn f() {}\n\npub fn g() {}\n",
+            ),
+        ];
+        for (case, before, after) in rows {
+            let (prior, prior_edges, _) = parsed("lib.rs", before);
+            let (candidate, edges, _) = parsed("lib.rs", after);
+            let hash = |nodes: &[Node], src: &str| {
+                let item = holding(nodes, src, "pub fn f");
+                let at = item.core.locator.as_ref().expect("located");
+                (item.core.id.clone(), at.region_hash.clone())
+            };
+            let (f, old_hash) = hash(&prior, before);
+            let (f_now, new_hash) = hash(&candidate, after);
+            assert_eq!(f, f_now, "{case}: f keeps its id");
+            assert_ne!(old_hash, new_hash, "{case}: f's own span hash changed");
+            let mut stale = restated(&previous_of(prior), &prior_edges, &candidate, &edges);
+            stale.retain(|owing| {
+                candidate.iter().any(|n| {
+                    &n.core.id == owing
+                        && n.core.kind.as_str() != crate::builder::code::INTERSTITIAL_KIND
+                })
+            });
+            let expected: HashSet<NodeId> = [f, id("lib.rs")].into();
+            assert_eq!(stale, expected, "{case}");
+        }
+    }
+
     /// `pub fn lone`: a function that nothing the rows change reaches.
     const LONE: &str = "\n\npub fn lone() -> u32 {\n    7\n}\n";
 
@@ -1630,8 +1942,8 @@ mod tests {
                 vec!["pub fn helper"],
                 vec!["helper() + 1"],
             ),
-            // The block above the impl is the impl's own text, not its
-            // method's: the method sits a blank line below the header.
+            // The attribute is the impl's own text, not its method's: the
+            // method sits a blank line below the header.
             rust(
                 "an attribute added above an impl",
                 "pub trait Store {\n    fn get(&self) -> u32;\n}\n\npub struct Db;\n\nimpl Store for Db {\n\n    fn get(&self) -> u32 {\n        1\n    }\n}",
@@ -1639,8 +1951,8 @@ mod tests {
                 vec!["impl Store for Db"],
                 vec!["        1\n"],
             ),
-            // The block above the module is the module's own text, not that of
-            // a method a blank line below the module's first line.
+            // The cfg is the module's own text, not that of a method a blank
+            // line below the module's first line.
             rust(
                 "a cfg added above an enclosing module",
                 "mod inner {\n    pub struct Db;\n\n    impl Db {\n        pub fn get(&self) -> u32 {\n            1\n        }\n    }\n}",
@@ -1682,9 +1994,8 @@ mod tests {
                 vec!["RETRIES = 5"],
                 vec!["def fetch", "def lone"],
             ),
-            // The decorated class's text is its own, not that of a method a
-            // blank line below its header. Adding a decorator would wrap the
-            // class in a new node, which gives what it holds new ids.
+            // The decorator is the class's own text, not that of a method a
+            // blank line below its header.
             (
                 "a decorator above a class edited",
                 "m.py",

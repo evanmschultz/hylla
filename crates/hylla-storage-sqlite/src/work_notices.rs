@@ -41,12 +41,18 @@ pub struct WorkNoticeRow {
 /// read mark and a clear find a row by key, and the list reads every row.
 /// `uuid` is the row's own uuid and its version.
 pub(crate) fn ensure_schema(conn: &Connection) -> Result<(), SqliteError> {
-    conn.execute_batch(concat!(
-        "CREATE TABLE IF NOT EXISTS work_notices (
+    conn.execute_batch(TABLE_SQL)?;
+    Ok(())
+}
+
+/// The notices table of [`ensure_schema`], `IF NOT EXISTS` so a second
+/// open changes nothing.
+pub(crate) const TABLE_SQL: &str = concat!(
+    "CREATE TABLE IF NOT EXISTS work_notices (
             key         BLOB    NOT NULL PRIMARY KEY CHECK (length(key) = 16),
             uuid        TEXT    NOT NULL ",
-        hylla_sqlite::uuid_v4_default!(),
-        ",
+    hylla_sqlite::uuid_v4_default!(),
+    ",
             at          TEXT    NOT NULL,
             source      INTEGER NOT NULL CHECK (source IN (0, 1)),
             kind        INTEGER NOT NULL CHECK (kind BETWEEN 0 AND 5),
@@ -60,9 +66,7 @@ pub(crate) fn ensure_schema(conn: &Connection) -> Result<(), SqliteError> {
             origin      TEXT,
             read        INTEGER NOT NULL CHECK (read IN (0, 1))
         ) WITHOUT ROWID;"
-    ))?;
-    Ok(())
-}
+);
 
 const COLUMNS: &str = "key, uuid, at, source, kind, agent, tab_id, leaf_id, session, \
                        shell_pid, title, question_id, origin, read";
@@ -88,6 +92,7 @@ fn row_of(row: &rusqlite::Row<'_>) -> Result<WorkNoticeRow, SqliteError> {
 
 impl SqliteStorage {
     fn refuse_notices_unless_compact(&self) -> Result<(), SqliteError> {
+        self.refuse_on_lean("the board notices")?;
         if self.is_compact() {
             Ok(())
         } else {
@@ -99,8 +104,9 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// [`SqliteError::WorkNoticeExists`] for a key a row already holds, which
-    /// is left as it was; [`SqliteError::WorkNoticesNeedCompact`] on any file
-    /// not known to be Compact; storage failure.
+    /// is left as it was; [`SqliteError::WorkNoticesNeedCompact`] on a Legacy
+    /// file or one whose format was never read; [`SqliteError::NotBuiltForLean`]
+    /// on a Lean file; storage failure.
     /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
     /// read again under the write lock; nothing is written.
     pub async fn work_notice_insert(&self, row: &WorkNoticeRow) -> Result<(), SqliteError> {
@@ -145,8 +151,8 @@ impl SqliteStorage {
     /// Every kept notice, in no set order.
     ///
     /// # Errors
-    /// [`SqliteError::WorkNoticesNeedCompact`] on any file not known to be
-    /// Compact; a row of the wrong type; storage failure.
+    /// [`SqliteError::WorkNoticesNeedCompact`] on a Legacy file or one whose
+    /// format was never read; [`SqliteError::NotBuiltForLean`] on a Lean file; a row of the wrong type; storage failure.
     pub async fn work_notices_all(&self) -> Result<Vec<WorkNoticeRow>, SqliteError> {
         self.refuse_notices_unless_compact()?;
         let steps = self.conn.read_steps();
@@ -170,8 +176,8 @@ impl SqliteStorage {
     /// many rows it marked.
     ///
     /// # Errors
-    /// [`SqliteError::WorkNoticesNeedCompact`] on any file not known to be
-    /// Compact; storage failure.
+    /// [`SqliteError::WorkNoticesNeedCompact`] on a Legacy file or one whose
+    /// format was never read; [`SqliteError::NotBuiltForLean`] on a Lean file; storage failure.
     /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
     /// read again under the write lock; nothing is written.
     pub async fn work_notices_mark_read(
@@ -206,8 +212,8 @@ impl SqliteStorage {
     /// over. Returns how many rows it deleted.
     ///
     /// # Errors
-    /// [`SqliteError::WorkNoticesNeedCompact`] on any file not known to be
-    /// Compact; storage failure.
+    /// [`SqliteError::WorkNoticesNeedCompact`] on a Legacy file or one whose
+    /// format was never read; [`SqliteError::NotBuiltForLean`] on a Lean file; storage failure.
     /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
     /// read again under the write lock; nothing is written.
     pub async fn work_notices_delete(&self, keys: &[[u8; 16]]) -> Result<usize, SqliteError> {

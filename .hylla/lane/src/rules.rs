@@ -237,6 +237,30 @@ pub enum Refusal {
     )]
     BaseMoved,
     #[error(
+        "main has moved in {moved} since {head}, and gate never ran that with this change; merge main into the lane (lane sync --as <your name> --lane {lane}), then run lane land --hosted --push-head, which pushes the lane's head, and land when gate is green on it."
+    )]
+    MainMovedInReach {
+        head: String,
+        moved: String,
+        lane: String,
+    },
+    #[error(
+        "main has moved in {moved} since {head}, and gate never ran that with this change; the lane's head {local} holds main, so run lane land --hosted --push-head, which pushes it, and land when gate is green on it."
+    )]
+    MainMovedLaneHolds {
+        head: String,
+        moved: String,
+        local: String,
+    },
+    #[error(
+        "main has moved in {moved} since {head}, which is xtask or a tool this change changes too; merge main into the lane (lane sync --as <your name> --lane {lane}), run lint and the tool's own tests on the new head, then run lane land --tooling again."
+    )]
+    MainMovedUnderTool {
+        head: String,
+        moved: String,
+        lane: String,
+    },
+    #[error(
         "The main checkout {why}; it runs the proof, so put it on main at or behind origin/main with no tracked change and no untracked file under xtask, .hylla/launcher, crates or .cargo, then run lane land again."
     )]
     MainNotReady { why: String },
@@ -244,6 +268,43 @@ pub enum Refusal {
         "The gate's round runs, and the install script waits for a running round to end; run lane land --install-script again after it."
     )]
     InstallScriptWaits,
+    #[error("A batch lands two or more lanes; for one lane, run lane land --hosted in that lane.")]
+    BatchOfOne,
+    #[error("{lane} cannot go in a batch: {why}; nothing was pushed or opened.")]
+    BatchLaneNotReady { lane: String, why: String },
+    #[error(
+        "pull request #{number} conflicts with {other} in {files}; nothing was pushed or opened: leave one of them out of the batch, or land them one at a time."
+    )]
+    BatchConflict {
+        number: u64,
+        other: String,
+        files: String,
+    },
+    #[error(
+        "batch pull request #{number} for {numbers} has no passing hosted gate ({reason}); nothing landed; run the failed job again on GitHub if it failed before our code ran, or drop the batch with: {drop}, then land them one at a time to find the one at fault."
+    )]
+    BatchRed {
+        number: u64,
+        numbers: String,
+        reason: String,
+        drop: String,
+    },
+    #[error(
+        "batch pull request #{number} for {numbers} was closed while its branch is still on origin; nothing landed; remove the branch with: {drop}, then run this command again."
+    )]
+    BatchClosed {
+        number: u64,
+        numbers: String,
+        drop: String,
+    },
+    #[error(
+        "origin's batch branch {branch} does not hold this batch: {why}; nothing landed; remove it with: {drop}, then run this command again."
+    )]
+    BatchBranchForeign {
+        branch: String,
+        why: String,
+        drop: String,
+    },
 }
 
 impl Refusal {
@@ -300,8 +361,17 @@ impl Refusal {
             Self::PrClosed { .. } => "PrClosed",
             Self::PrSeveral { .. } => "PrSeveral",
             Self::BaseMoved => "BaseMoved",
+            Self::MainMovedInReach { .. } => "MainMovedInReach",
+            Self::MainMovedLaneHolds { .. } => "MainMovedLaneHolds",
+            Self::MainMovedUnderTool { .. } => "MainMovedUnderTool",
             Self::MainNotReady { .. } => "MainNotReady",
             Self::InstallScriptWaits => "InstallScriptWaits",
+            Self::BatchOfOne => "BatchOfOne",
+            Self::BatchLaneNotReady { .. } => "BatchLaneNotReady",
+            Self::BatchConflict { .. } => "BatchConflict",
+            Self::BatchRed { .. } => "BatchRed",
+            Self::BatchClosed { .. } => "BatchClosed",
+            Self::BatchBranchForeign { .. } => "BatchBranchForeign",
         }
     }
 }
@@ -495,8 +565,49 @@ mod tests {
                 count: 2,
             },
             Refusal::BaseMoved,
+            Refusal::MainMovedInReach {
+                head: "h".into(),
+                moved: "hylla-mcp".into(),
+                lane: "/a".into(),
+            },
+            Refusal::MainMovedLaneHolds {
+                head: "h".into(),
+                moved: "xtask/".into(),
+                local: "l".into(),
+            },
+            Refusal::MainMovedUnderTool {
+                head: "h".into(),
+                moved: "xtask/".into(),
+                lane: "/a".into(),
+            },
             Refusal::MainNotReady { why: "w".into() },
             Refusal::InstallScriptWaits,
+            Refusal::BatchOfOne,
+            Refusal::BatchLaneNotReady {
+                lane: "/a".into(),
+                why: "w".into(),
+            },
+            Refusal::BatchConflict {
+                number: 2,
+                other: "#1".into(),
+                files: "c.txt".into(),
+            },
+            Refusal::BatchRed {
+                number: 3,
+                numbers: "#1 #2".into(),
+                reason: "r".into(),
+                drop: "d".into(),
+            },
+            Refusal::BatchClosed {
+                number: 3,
+                numbers: "#1 #2".into(),
+                drop: "d".into(),
+            },
+            Refusal::BatchBranchForeign {
+                branch: "batch-0123456ab".into(),
+                why: "w".into(),
+                drop: "d".into(),
+            },
         ]
     }
 

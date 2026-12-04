@@ -48,7 +48,8 @@ use std::collections::BTreeSet;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
-use hylla_storage::{BoardFormat, WORK_FORMAT_COMPACT};
+use hylla_sqlite::upgrade::{Probe, UpgradeLeave};
+use hylla_storage::{BoardFormat, WORK_FORMAT_COMPACT, WORK_FORMAT_LEAN};
 
 use crate::window::{window_closed, window_open};
 use crate::{SqliteError, SqliteStorage, StoreRole};
@@ -72,6 +73,82 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Sqli
     Ok(table_columns(conn, table)?
         .iter()
         .any(|name| name == column))
+}
+
+/// One look of [`SqliteStorage::schema_looks`]: `true` when its step would
+/// write nothing on this file.
+pub(crate) type SchemaLook<'a> = Box<dyn Fn(&Connection) -> Result<bool, SqliteError> + 'a>;
+
+fn look<'a>(current: impl Fn(&Connection) -> Result<bool, SqliteError> + 'a) -> SchemaLook<'a> {
+    Box::new(current)
+}
+
+/// Whether `table` has every column of `wanted`.
+fn columns_present<'a>(
+    conn: &Connection,
+    table: &str,
+    wanted: impl IntoIterator<Item = &'a str>,
+) -> Result<bool, SqliteError> {
+    let present = table_columns(conn, table)?;
+    Ok(wanted
+        .into_iter()
+        .all(|column| present.iter().any(|name| name == column)))
+}
+
+/// Whether running `sql` would write nothing: every object it makes with
+/// `IF NOT EXISTS` is present by name, and every object it drops with
+/// `IF EXISTS` is absent. Such a statement never rewrites an object it
+/// finds, so the name decides.
+///
+/// # Errors
+/// [`SqliteError::Backend`] if the read fails.
+pub(crate) fn objects_current(conn: &Connection, sql: &str) -> Result<bool, SqliteError> {
+    let (made, dropped) = guarded_object_names(sql);
+    for name in made {
+        if !object_present(conn, name)? {
+            return Ok(false);
+        }
+    }
+    for name in dropped {
+        if object_present(conn, name)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn object_present(conn: &Connection, name: &str) -> Result<bool, SqliteError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1)",
+        [name],
+        |row| row.get(0),
+    )?)
+}
+
+/// The names `sql` makes with `IF NOT EXISTS` and the names it drops with
+/// `IF EXISTS`, read from its words. `--` comments are left out.
+pub(crate) fn guarded_object_names(sql: &str) -> (Vec<&str>, Vec<&str>) {
+    let words: Vec<&str> = sql
+        .lines()
+        .map(|line| line.split("--").next().unwrap_or_default())
+        .flat_map(|line| line.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_')))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let is = |at: usize, word: &str| {
+        words
+            .get(at)
+            .is_some_and(|found| found.eq_ignore_ascii_case(word))
+    };
+    let mut made = Vec::new();
+    let mut dropped = Vec::new();
+    for at in 0..words.len() {
+        if is(at, "IF") && is(at + 1, "NOT") && is(at + 2, "EXISTS") {
+            made.extend(words.get(at + 3).copied());
+        } else if is(at, "DROP") && is(at + 2, "IF") && is(at + 3, "EXISTS") {
+            dropped.extend(words.get(at + 4).copied());
+        }
+    }
+    (made, dropped)
 }
 
 /// One piece placement is all three span values or none.
@@ -394,11 +471,15 @@ pub const CORPUS_SCHEMA_VERSION: i64 = 4;
 // A Compact board file must read as newer than every corpus version, so each
 // build that predates Compact refuses it before writing.
 const _: () = assert!(WORK_FORMAT_COMPACT > CORPUS_SCHEMA_VERSION);
+// A Lean board file must read as newer than Compact, so a build that knows
+// only Compact refuses it before writing.
+const _: () = assert!(WORK_FORMAT_LEAN > WORK_FORMAT_COMPACT);
 
 /// [`SqliteStorage::board_format`] before any schema open read the stamp.
 pub(crate) const FORMAT_UNREAD: u8 = 0;
 const FORMAT_LEGACY: u8 = 1;
 const FORMAT_COMPACT: u8 = 2;
+const FORMAT_LEAN: u8 = 3;
 
 /// The tables version 2 gives a uuid per row, each with its rebuild scratch
 /// name and full shape.
@@ -723,96 +804,258 @@ CREATE INDEX IF NOT EXISTS idx_nodes_open
 );
 
 impl SqliteStorage {
-    /// Idempotently creates every table/index/trigger this adapter needs —
-    /// core (`artifacts`/`nodes`/`edges`), FTS5 keyword search (`nodes_fts` +
-    /// its sync triggers, `crate::search`), and the vector index
-    /// (`crate::vector`). Safe to call on an already-initialized database
-    /// (every statement across all three is `IF NOT EXISTS`), and this is
-    /// the ONE method any caller of this adapter should ever call: it is
-    /// what [`hylla_storage::Storage::ensure_schema`]'s trait impl delegates
-    /// to.
+    /// Brings the file to this build's schema: the core tables, the keyword
+    /// index and, at a configured width, the vector index. This is the one
+    /// schema door: [`hylla_storage::Storage::ensure_schema`] calls it, so a
+    /// call by dot syntax and one through the trait do the same.
     ///
-    /// Deliberately NOT split into "core schema only" here — an earlier
-    /// version of this method created only the three base tables, leaving
-    /// `nodes_fts`/the vector index uncreated for any caller that reached
-    /// this inherent method directly (rather than through
-    /// `<SqliteStorage as Storage>::ensure_schema`, which additionally ran
-    /// [`SqliteStorage::ensure_search_schema`]/[`SqliteStorage::ensure_vector_schema`]).
-    /// Because Rust resolves `some_sqlite_storage.ensure_schema()` to this
-    /// inherent method in preference to the trait method of the same name
-    /// (inherent methods always win method-resolution over trait methods,
-    /// regardless of which traits are in scope), every such call site
-    /// silently got a database with no `nodes_fts` table — `hylla_search`
-    /// then failed with `no such table: nodes_fts` the first time anything
-    /// tried to search a CLI-created database. Rather than trust every
-    /// present and future call site to remember "always go through the
-    /// trait", this method now performs the full DDL itself, making the two
-    /// entry points equivalent and the historical footgun structurally
-    /// impossible.
+    /// A change of the stored format goes through
+    /// [`hylla_sqlite::upgrade::guarded`]. The open first reads, in one read
+    /// transaction, whether any step is due ([`Self::schema_probe`]). A file
+    /// already in this build's shape is opened by reads alone and takes no
+    /// write lock. Only a due file runs the steps, and each step looks again
+    /// before it writes.
     ///
     /// # Errors
-    /// Returns [`SqliteError::Backend`] if any underlying `execute_batch`
-    /// call fails (malformed SQL, IO failure).
+    /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, or a
+    /// Compact or Lean file outside the board role, before anything is
+    /// written; a
+    /// vector width the file cannot serve; [`SqliteError::Backend`] if a
+    /// statement fails.
     pub async fn ensure_schema(&self) -> Result<(), SqliteError> {
         let this = self.clone();
         self.conn
             .with_conn(move |conn| {
-                // Before any DDL: a newer build's file, or a Compact file
-                // outside the board role, is refused untouched.
-                let format = read_board_format(conn, this.role)?;
-                // This build's indexes and triggers name the snapshot columns
-                // by their current names, so an older file is renamed first.
-                ensure_snapshot_column_names(conn)?;
-                conn.execute_batch(SCHEMA_SQL)?;
-                ensure_enrichment_columns(conn)?;
-                ensure_snapshot_version_scheme_column(conn)?;
-                ensure_ingest_checkpoint_publication_columns(conn)?;
-                ensure_veracity_columns(conn)?;
-                ensure_edge_span_columns(conn)?;
-                ensure_embedding_rejected_column(conn)?;
-                ensure_external_calls_column(conn)?;
-                ensure_split_label_columns(conn)?;
-                ensure_structural_only_columns(conn)?;
-                // The rebuilds run after every additive column, so a legacy
-                // table already carries each column the full shape declares.
-                ensure_nodes_uuid(conn)?;
-                ensure_edge_span_check(conn)?;
-                ensure_external_facts_time(conn)?;
-                // Rebuilds replace the graph tables, so create their seek indexes after them.
-                conn.execute_batch(HIGH_WATER_INDEX_SQL)?;
-                conn.execute_batch(OPEN_NODE_INDEX_SQL)?;
-                ensure_open_edge_into_index(conn)?;
-                conn.execute_batch(ENRICHMENT_INDEX_SQL)?;
-                ensure_search_schema_for(conn, format)?;
-                this.ensure_vector_schema_ungated(conn)?;
-                for table in ["nodes", "edges"] {
-                    conn.execute_batch(&snapshot_trigger_sql(table))?;
+                // Before any other look: a newer build's file, or a Compact
+                // or Lean file outside the board role, is refused untouched.
+                let found = read_board_format(conn, this.role)?;
+                if found == BoardFormat::Lean {
+                    // A Lean file gets its own tables and nothing below: no
+                    // Legacy table, rebuild, snapshot trigger, vector set-up,
+                    // sweep or stamp. Its door looks before it writes.
+                    ensure_lean_schema(conn)?;
+                    this.record_board_format(found);
+                    return Ok(());
                 }
-                // A Compact file keeps its stamp; only a Legacy file is
-                // brought up to the corpus version.
-                if format == BoardFormat::Legacy {
-                    stamp_schema_version(conn, this.role)?;
-                }
-                this.record_board_format(format);
+                #[cfg(test)]
+                let steps_would_write = this.steps_would_write(conn)?;
+                let mut stepped = None;
+                hylla_sqlite::upgrade::guarded(
+                    &mut *conn,
+                    |conn| this.schema_probe(conn),
+                    |conn, _due, leave| {
+                        stepped = Some(this.schema_steps(conn, leave)?);
+                        Ok(())
+                    },
+                )?;
+                #[cfg(test)]
+                this.check_schema_probe(conn, steps_would_write, stepped.is_some())?;
+                this.record_board_format(stepped.unwrap_or(found));
                 // A write sweeps only what it closed, so an orphan an older
                 // build left is retired here, once per open. After the stamp,
-                // so its closes never take an upgrade's backfill time. A row it
-                // cannot repair, or any error that stops it, does not stop the
-                // open; it is held as a warning.
+                // so its closes never take an upgrade's backfill time. It
+                // repairs rows, not the format, so it runs at every open and
+                // takes the write lock only when it has a row to retire. A row
+                // it cannot repair, or any error that stops it, does not stop
+                // the open; it is held as a warning.
                 this.record_embedding_sweep_warning(crate::vector::embedding_sweep_at_open(conn)?);
                 Ok(())
             })
             .await
     }
 
+    /// The schema steps, in order. Each looks before it writes, so a step the
+    /// file no longer owes writes nothing. [`Self::schema_looks`] holds the
+    /// same look for each step, and a step added here needs its look there.
+    fn schema_steps(
+        &self,
+        conn: &mut Connection,
+        _leave: &UpgradeLeave,
+    ) -> Result<BoardFormat, SqliteError> {
+        let format = read_board_format(conn, self.role)?;
+        // A file stamped Lean since the open's first read gets no Legacy
+        // object: the steps stop before their first statement.
+        refuse_lean(format, "the Legacy schema steps")?;
+        // This build's indexes and triggers name the snapshot columns by
+        // their current names, so an older file is renamed first.
+        ensure_snapshot_column_names(conn)?;
+        conn.execute_batch(SCHEMA_SQL)?;
+        ensure_enrichment_columns(conn)?;
+        ensure_snapshot_version_scheme_column(conn)?;
+        ensure_ingest_checkpoint_publication_columns(conn)?;
+        ensure_veracity_columns(conn)?;
+        ensure_edge_span_columns(conn)?;
+        ensure_embedding_rejected_column(conn)?;
+        ensure_external_calls_column(conn)?;
+        ensure_split_label_columns(conn)?;
+        ensure_structural_only_columns(conn)?;
+        // The rebuilds run after every additive column, so a legacy table
+        // already carries each column the full shape declares.
+        ensure_nodes_uuid(conn)?;
+        ensure_edge_span_check(conn)?;
+        ensure_external_facts_time(conn)?;
+        // Rebuilds replace the graph tables, so create their seek indexes after them.
+        conn.execute_batch(HIGH_WATER_INDEX_SQL)?;
+        conn.execute_batch(OPEN_NODE_INDEX_SQL)?;
+        ensure_open_edge_into_index(conn)?;
+        conn.execute_batch(ENRICHMENT_INDEX_SQL)?;
+        ensure_search_schema_for(conn, format)?;
+        self.ensure_vector_schema_ungated(conn)?;
+        for table in ["nodes", "edges"] {
+            conn.execute_batch(&snapshot_trigger_sql(table))?;
+        }
+        // A Compact file keeps its stamp; only a Legacy file is brought up
+        // to the corpus version.
+        if format == BoardFormat::Legacy {
+            stamp_schema_version(conn, self.role)?;
+        }
+        Ok(format)
+    }
+
+    /// Whether the open owes the file a schema step: the first step whose
+    /// look finds something missing or old, or [`Probe::Current`]. Every
+    /// look only reads, inside one deferred transaction, so all of them see
+    /// one committed state and none takes the write lock.
+    ///
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a stamp this build cannot read; a
+    /// vector width the steps would refuse, refused here the same way;
+    /// [`SqliteError::Backend`] if a read fails.
+    pub(crate) fn schema_probe(
+        &self,
+        conn: &Connection,
+    ) -> Result<Probe<&'static str>, SqliteError> {
+        probe_in_one_read(conn, |read| {
+            first_due(read, self.schema_looks(read_board_format(read, self.role)?))
+        })
+    }
+
+    /// Each step of [`Self::schema_steps`] that can write, in its order, with
+    /// the look that answers `true` when the step would write nothing. A look
+    /// reads exactly what its step reads before it decides to write.
+    pub(crate) fn schema_looks(&self, format: BoardFormat) -> Vec<(&'static str, SchemaLook<'_>)> {
+        let role = self.role;
+        vec![
+            (
+                "snapshot column names",
+                look(|conn| Ok(snapshot_column_renames(conn)?.is_empty())),
+            ),
+            (
+                "core tables",
+                look(|conn| objects_current(conn, SCHEMA_SQL)),
+            ),
+            (
+                "enrichment columns",
+                look(|conn| {
+                    columns_present(
+                        conn,
+                        "nodes",
+                        ENRICHMENT_COLUMNS.iter().map(|(name, _, _)| *name),
+                    )
+                }),
+            ),
+            (
+                "snapshot_versions scheme column",
+                look(|conn| has_column(conn, "snapshot_versions", "scheme")),
+            ),
+            (
+                "checkpoint publication columns",
+                look(|conn| {
+                    columns_present(
+                        conn,
+                        "ingest_checkpoints",
+                        INGEST_CHECKPOINT_PUBLICATION_COLUMNS
+                            .iter()
+                            .map(|(name, _)| *name),
+                    )
+                }),
+            ),
+            (
+                "veracity columns",
+                look(|conn| {
+                    Ok(has_column(conn, "nodes", "veracity")?
+                        && has_column(conn, "edges", "veracity")?)
+                }),
+            ),
+            (
+                "edge span columns",
+                look(|conn| columns_present(conn, "edges", EDGE_SPAN_COLUMNS.iter().copied())),
+            ),
+            (
+                "embedding_rejected column",
+                look(|conn| has_column(conn, "nodes", "embedding_rejected")),
+            ),
+            (
+                "external_calls_json column",
+                look(|conn| has_column(conn, "nodes", "external_calls_json")),
+            ),
+            (
+                "split_label_json columns",
+                look(|conn| {
+                    Ok(has_column(conn, "nodes", "split_label_json")?
+                        && has_column(conn, "artifacts", "split_label_json")?)
+                }),
+            ),
+            (
+                "structural_only columns",
+                look(|conn| {
+                    Ok(has_column(conn, "nodes", "structural_only")?
+                        && has_column(conn, "artifacts", "structural_only")?)
+                }),
+            ),
+            ("nodes uuid", look(|conn| has_column(conn, "nodes", "uuid"))),
+            ("edges span check", look(edges_checked)),
+            (
+                "external_facts time",
+                look(|conn| has_column(conn, "external_facts", "uuid")),
+            ),
+            (
+                "high-water indexes",
+                look(|conn| objects_current(conn, HIGH_WATER_INDEX_SQL)),
+            ),
+            (
+                "open node index",
+                look(|conn| objects_current(conn, OPEN_NODE_INDEX_SQL)),
+            ),
+            ("open edge index", look(open_edge_into_index_current)),
+            (
+                "enrichment indexes",
+                look(|conn| objects_current(conn, ENRICHMENT_INDEX_SQL)),
+            ),
+            (
+                "keyword index",
+                look(move |conn| keyword_index_current(conn, format)),
+            ),
+            (
+                "vector index",
+                look(|conn| self.vector_schema_current(conn)),
+            ),
+            (
+                "snapshot triggers",
+                look(|conn| {
+                    Ok(objects_current(conn, &snapshot_trigger_sql("nodes"))?
+                        && objects_current(conn, &snapshot_trigger_sql("edges"))?)
+                }),
+            ),
+            (
+                "schema stamp",
+                look(move |conn| {
+                    Ok(format != BoardFormat::Legacy
+                        || read_schema_version(conn, role)? == CORPUS_SCHEMA_VERSION)
+                }),
+            ),
+        ]
+    }
+
     /// The schema version stamped on this file: 0 before this build first
-    /// opened it, [`CORPUS_SCHEMA_VERSION`] after, or
-    /// [`WORK_FORMAT_COMPACT`] for a Compact board file.
+    /// opened it, [`CORPUS_SCHEMA_VERSION`] after,
+    /// [`WORK_FORMAT_COMPACT`] for a Compact board file, or
+    /// [`WORK_FORMAT_LEAN`] for a Lean one.
     ///
     /// # Errors
     /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, or a
-    /// Compact file outside the board role; [`SqliteError::Backend`] on a
-    /// driver failure.
+    /// Compact or Lean file outside the board role; [`SqliteError::Backend`]
+    /// on a driver failure.
     pub async fn schema_version(&self) -> Result<i64, SqliteError> {
         let role = self.role;
         self.conn
@@ -821,7 +1064,7 @@ impl SqliteStorage {
     }
 
     /// The board format the last schema open found: the one answer every
-    /// Legacy-or-Compact choice in this adapter and above it consults.
+    /// choice between the formats in this adapter and above it consults.
     /// `None` until [`ensure_schema`](Self::ensure_schema) or
     /// [`load_board_format`](Self::load_board_format) has read the stamp. A
     /// corpus file is always [`BoardFormat::Legacy`].
@@ -830,6 +1073,7 @@ impl SqliteStorage {
         match self.board_format.load(std::sync::atomic::Ordering::Acquire) {
             FORMAT_LEGACY => Some(BoardFormat::Legacy),
             FORMAT_COMPACT => Some(BoardFormat::Compact),
+            FORMAT_LEAN => Some(BoardFormat::Lean),
             _ => None,
         }
     }
@@ -854,6 +1098,7 @@ impl SqliteStorage {
         let stored = match format {
             BoardFormat::Legacy => FORMAT_LEGACY,
             BoardFormat::Compact => FORMAT_COMPACT,
+            BoardFormat::Lean => FORMAT_LEAN,
         };
         self.board_format
             .store(stored, std::sync::atomic::Ordering::Release);
@@ -863,12 +1108,36 @@ impl SqliteStorage {
         self.board_format() == Some(BoardFormat::Compact)
     }
 
-    /// Refuses `feature` on a Compact file, which has no storage for it yet.
+    /// Refuses `feature` on a Compact file, which has no storage for it yet,
+    /// and on a Lean file, whose own path for it is not built.
     pub(crate) fn refuse_on_compact(&self, feature: &'static str) -> Result<(), SqliteError> {
+        self.refuse_on_lean(feature)?;
         if self.is_compact() {
             return Err(SqliteError::NotBuiltForCompact { feature });
         }
         Ok(())
+    }
+
+    /// Refuses `feature` on a Lean file, whose own path for it is not built:
+    /// a read that picks between the Legacy and Compact paths never reads a
+    /// Lean file as either.
+    pub(crate) fn refuse_on_lean(&self, feature: &'static str) -> Result<(), SqliteError> {
+        if self.board_format() == Some(BoardFormat::Lean) {
+            return Err(SqliteError::NotBuiltForLean { feature });
+        }
+        Ok(())
+    }
+
+    /// Refuses `feature` unless this file is Lean. A store whose format no
+    /// schema open has read is refused too, never taken as either format.
+    pub(crate) fn require_lean(&self, feature: &'static str) -> Result<(), SqliteError> {
+        match self.board_format() {
+            Some(BoardFormat::Lean) => Ok(()),
+            Some(BoardFormat::Legacy | BoardFormat::Compact) => {
+                Err(SqliteError::LeanOnly { feature })
+            }
+            None => Err(SqliteError::BoardFormatUnread),
+        }
     }
 
     /// Refuses `feature` unless this file is Compact. A store whose format no
@@ -877,13 +1146,15 @@ impl SqliteStorage {
         match self.board_format() {
             Some(BoardFormat::Compact) => Ok(()),
             Some(BoardFormat::Legacy) => Err(SqliteError::CompactOnly { feature }),
+            Some(BoardFormat::Lean) => Err(SqliteError::NotBuiltForLean { feature }),
             None => Err(SqliteError::BoardFormatUnread),
         }
     }
 
     /// Refuses a Legacy projection read or write on a Compact file, as a store
-    /// without the projection answers.
+    /// without the projection answers, and on a Lean file as not built for it.
     pub(crate) fn refuse_projection_on_compact(&self) -> Result<(), SqliteError> {
+        self.refuse_on_lean("the board's receipt projection")?;
         if self.is_compact() {
             return Err(SqliteError::NoWorkProjectionOnCompact);
         }
@@ -892,38 +1163,146 @@ impl SqliteStorage {
 }
 
 impl SqliteStorage {
+    /// Makes the board's receipt objects: on a Compact file its receipt
+    /// table, on a Legacy one the receipt and addressed projections.
+    ///
+    /// # Errors
+    /// [`SqliteError::NotBuiltForLean`] on a Lean file, read from the stamp,
+    /// before any write; [`SqliteError::SchemaTooNew`] for a stamp this build
+    /// does not know; storage failure.
     pub async fn ensure_work_receipt_schema(&self) -> Result<(), SqliteError> {
+        const FEATURE: &str = "the board's receipt schema";
         let role = self.role;
-        if self.is_compact() {
-            // The projection flag stays unset: every board read takes its
-            // projection-free path, and the embedding queue refuses.
-            self.conn
-                .with_conn(move |conn| {
-                    // The stamp is read once here, before the set-up steps, and a
-                    // stamp this build does not know stops the set-up. A stamp
-                    // written after this read is not seen by the steps.
-                    read_board_format(conn, role)?;
-                    ensure_compact_work_schema(conn)
-                })
-                .await?;
-            self.work_board_read_indexes
-                .store(true, std::sync::atomic::Ordering::Release);
-            return Ok(());
-        }
+        self.refuse_on_lean(FEATURE)?;
+        let format = if self.is_compact() {
+            BoardFormat::Compact
+        } else {
+            BoardFormat::Legacy
+        };
         self.conn
             .with_conn(move |conn| {
-                read_board_format(conn, role)?;
-                ensure_work_receipt_projection(conn)?;
-                crate::work_embedding_jobs::ensure_schema(conn)?;
-                crate::board_embed_queue::ensure_board_embed_queue(conn)
+                // The stamp is read once here, before the set-up steps, and a
+                // stamp this build does not know stops the set-up. A stamp
+                // written after this read is not seen by the steps.
+                refuse_lean(read_board_format(conn, role)?, FEATURE)?;
+                #[cfg(test)]
+                let checked = check::before_receipt_steps(conn, format)?;
+                hylla_sqlite::upgrade::guarded(
+                    &mut *conn,
+                    |conn| receipt_probe(conn, format),
+                    |conn, _due, leave| receipt_steps(conn, format, leave),
+                )?;
+                #[cfg(test)]
+                check::after_receipt_steps(conn, format, checked)?;
+                Ok(())
             })
             .await?;
         self.work_board_read_indexes
             .store(true, std::sync::atomic::Ordering::Release);
-        self.work_projection_schema
-            .store(true, std::sync::atomic::Ordering::Release);
+        // On a Compact file the projection flag stays unset: every board read
+        // takes its projection-free path, and the embedding queue refuses.
+        if format == BoardFormat::Legacy {
+            self.work_projection_schema
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         Ok(())
     }
+}
+
+/// The receipt door's steps, in order: on a Compact file its receipt table
+/// and notices table, on a Legacy one the receipt and addressed projections,
+/// the embedding jobs and the embedding queue. Each looks before it writes,
+/// so a step the file no longer owes writes nothing. [`receipt_looks`] holds
+/// the same look for each step, and a step added here needs its look there.
+pub(crate) fn receipt_steps(
+    conn: &mut Connection,
+    format: BoardFormat,
+    _leave: &UpgradeLeave,
+) -> Result<(), SqliteError> {
+    // Apart from the projection check: a file that lacks only these indexes
+    // keeps its projections valid. The dropped name is a shape nothing reads,
+    // which every card write would otherwise go on paying for.
+    ensure_work_board_read_indexes(conn)?;
+    if format == BoardFormat::Compact {
+        // The bell's notices table and the receipt table are a Compact file's
+        // alone; no Legacy projection is made here.
+        conn.execute_batch(&compact_receipt_schema_sql())?;
+        crate::work_notices::ensure_schema(conn)?;
+    } else {
+        ensure_work_receipt_projection(conn)?;
+        crate::work_embedding_jobs::ensure_schema(conn)?;
+        crate::board_embed_queue::ensure_board_embed_queue(conn)?;
+    }
+    Ok(())
+}
+
+/// Whether the receipt door owes the file a step: the first step whose look
+/// finds something missing or old, or [`Probe::Current`]. Every look only
+/// reads, inside one deferred transaction, so none takes the write lock.
+///
+/// # Errors
+/// [`SqliteError::Backend`] if a read fails.
+pub(crate) fn receipt_probe(
+    conn: &Connection,
+    format: BoardFormat,
+) -> Result<Probe<&'static str>, SqliteError> {
+    probe_in_one_read(conn, |read| first_due(read, receipt_looks(format)))
+}
+
+/// Each step of [`receipt_steps`] for `format`, in its order, with the look
+/// that answers `true` when the step would write nothing.
+pub(crate) fn receipt_looks(format: BoardFormat) -> Vec<(&'static str, SchemaLook<'static>)> {
+    let mut looks = vec![(
+        "board read indexes",
+        look(|conn| objects_current(conn, &work_board_read_indexes_sql())),
+    )];
+    if format == BoardFormat::Compact {
+        looks.push((
+            "compact receipt tables",
+            look(|conn| objects_current(conn, &compact_receipt_schema_sql())),
+        ));
+        looks.push((
+            "notices table",
+            look(|conn| objects_current(conn, crate::work_notices::TABLE_SQL)),
+        ));
+    } else {
+        looks.push(("receipt projections", look(work_receipt_projection_current)));
+        looks.push((
+            "embedding jobs",
+            look(crate::work_embedding_jobs::schema_current),
+        ));
+        looks.push(("embedding queue", look(crate::board_embed_queue::current)));
+    }
+    looks
+}
+
+/// The first step whose look finds it due. A look runs only when every step
+/// before it is done, so it may read what those steps make.
+fn first_due(
+    conn: &Connection,
+    looks: Vec<(&'static str, SchemaLook<'_>)>,
+) -> Result<Option<&'static str>, SqliteError> {
+    for (step, current) in looks {
+        if !current(conn)? {
+            return Ok(Some(step));
+        }
+    }
+    Ok(None)
+}
+
+/// Runs `first_due` inside one deferred read transaction, so every look sees
+/// one committed state and none takes the write lock. A failed look keeps its
+/// own error even when the rollback fails too.
+fn probe_in_one_read(
+    conn: &Connection,
+    first_due: impl FnOnce(&Connection) -> Result<Option<&'static str>, SqliteError>,
+) -> Result<Probe<&'static str>, SqliteError> {
+    let read = conn.unchecked_transaction()?;
+    let due = first_due(&read);
+    let rolled_back = read.rollback();
+    let due = due?;
+    rolled_back?;
+    Ok(due.map_or(Probe::Current, Probe::Due))
 }
 
 /// The column a stored card row holds a place in: its own, or for a run's card the one
@@ -953,7 +1332,14 @@ pub(crate) const WORK_QUESTION_IS_REQUEST: &str = "CASE WHEN json_valid(content)
 /// schema: `idx_edges_into` is shared with every corpus edge write, and only the work
 /// graph asks these.
 fn ensure_work_board_read_indexes(conn: &Connection) -> Result<(), SqliteError> {
-    conn.execute_batch(&format!(
+    conn.execute_batch(&work_board_read_indexes_sql())?;
+    Ok(())
+}
+
+/// The read indexes of [`ensure_work_board_read_indexes`], every statement
+/// `IF NOT EXISTS` or `IF EXISTS`, so a second open changes nothing.
+pub(crate) fn work_board_read_indexes_sql() -> String {
+    format!(
         "DROP INDEX IF EXISTS idx_work_card_place;
          CREATE INDEX IF NOT EXISTS idx_work_card_open_place ON nodes
          (scope_kind, artifact_id, branch, {WORK_CARD_PLACE}, {WORK_LIVE_END}, node_id, snapshot_start, snapshot_end)
@@ -970,8 +1356,7 @@ fn ensure_work_board_read_indexes(conn: &Connection) -> Result<(), SqliteError> 
          CREATE INDEX IF NOT EXISTS idx_work_requests ON nodes
          (scope_kind, artifact_id, branch, node_id, snapshot_start, snapshot_end)
          WHERE kind='work.question' AND {WORK_QUESTION_IS_REQUEST};"
-    ))?;
-    Ok(())
+    )
 }
 
 /// The `nodes` columns the work projections read: the scope and identity they key on,
@@ -1072,30 +1457,32 @@ fn work_projection_triggers() -> Vec<(String, String)> {
     triggers
 }
 
-fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteError> {
-    // Apart from the check below: a file that lacks only these indexes keeps its
-    // projections valid. The dropped name is a shape nothing reads, which every card
-    // write would otherwise go on paying for.
-    ensure_work_board_read_indexes(conn)?;
+/// Whether [`ensure_work_receipt_projection`] would write nothing: both
+/// recipient indexes present and every projection trigger as written.
+fn work_receipt_projection_current(conn: &Connection) -> Result<bool, SqliteError> {
     let indexed: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_work_receipt_recipient') AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_work_addressed_recipient')",
         [], |row| row.get(0),
     )?;
-    let triggers = work_projection_triggers();
     // A trigger that is missing, or that an older build wrote with another
-    // definition, sends the file down the repair below. An older build's open
-    // checks trigger names only, so it keeps these definitions and the repair runs
-    // once per file, not at every open of either build.
+    // definition, sends the file down the repair. An older build's open checks
+    // trigger names only, so it keeps these definitions and the repair runs once
+    // per file, not at every open of either build.
     let mut current = indexed;
-    for (name, wanted) in &triggers {
+    for (name, wanted) in &work_projection_triggers() {
         if !current {
             break;
         }
         current = trigger_sql(conn, name)?.as_deref() == Some(wanted.as_str());
     }
-    if current {
+    Ok(current)
+}
+
+fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteError> {
+    if work_receipt_projection_current(conn)? {
         return Ok(());
     }
+    let triggers = work_projection_triggers();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS work_receipt_projection_state (
@@ -1151,15 +1538,6 @@ fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteErr
     Ok(())
 }
 
-/// The board objects a Compact file holds beside the graph tables. The board read indexes serve
-/// both shapes; the bell's notices table and, once they land, the routes filled by trigger are a
-/// Compact file's alone, and no Legacy projection is made here.
-fn ensure_compact_work_schema(conn: &mut Connection) -> Result<(), SqliteError> {
-    ensure_work_board_read_indexes(conn)?;
-    conn.execute_batch(&compact_receipt_schema_sql())?;
-    crate::work_notices::ensure_schema(conn)
-}
-
 /// The Compact receipt table and the change floor, every statement
 /// `IF NOT EXISTS` so a second open changes nothing.
 ///
@@ -1187,7 +1565,7 @@ fn ensure_compact_work_schema(conn: &mut Connection) -> Result<(), SqliteError> 
 ///
 /// No name here may match a Legacy receipt object: `work_receipt_*`,
 /// `idx_work_receipt_recipient`.
-fn compact_receipt_schema_sql() -> String {
+pub(crate) fn compact_receipt_schema_sql() -> String {
     let scale = hylla_model::Snapshot::SCALE;
     let uuid = hylla_sqlite::uuid_v4_default!();
     format!(
@@ -1228,10 +1606,215 @@ fn compact_receipt_schema_sql() -> String {
     )
 }
 
+/// The tables a Lean board file holds beside the ones it shares with
+/// Compact, every statement `IF NOT EXISTS` so a second open changes nothing.
+///
+/// - `nodes`: one row per card, comment, question, answer, assignment and
+///   attachment, edited in place. `row` is an explicit rowid, so a full
+///   `VACUUM` never renumbers what `board_text` keys on. `snapshot_start` is
+///   the write that made the row, and `snapshot_end` is always NULL: an old
+///   version lives in `board_change`, never as a closed row. `changed_seq`
+///   is the last write that touched the row, indexed for the reads of what
+///   changed since a write; `maker` is who made it. The other columns are
+///   the Legacy row's, so one row decoder serves both shapes.
+/// - `edges`: open links only, one row per link. A removed link is deleted
+///   and leaves a `gone` row. `idx_edges_to` serves the "is it still
+///   linked" read of a removal from the link's target end; the key serves
+///   the source end.
+/// - `board_place`: where a card sits. A move, pin or archive updates this
+///   row alone. `saved_rank` is a base-62 key between its two neighbours, or
+///   NULL once the card's next activity ends a saved order.
+///   `idx_board_place_parent` serves the "is it still a parent" read of a
+///   removal.
+/// - `board_clock`: one row, `last`, the newest write number given out. It
+///   is made with the table at 0, and the next write takes the committed
+///   band after it. Its triggers refuse a fall, a second row (an
+///   `INSERT OR REPLACE` too: a BEFORE INSERT trigger runs before the
+///   conflict is resolved) and a delete; its CHECK keeps it a committed
+///   number, a multiple of `Snapshot::SCALE`, so a converter that seeds it
+///   from a working value rounds that value up to the next committed band.
+///   Kept apart from
+///   `work_change_floor`, which a deleted receipt raises.
+/// - `board_change`: one row per item and field a write changes that a
+///   person may want to see or undo, keyed by (write number, item, field):
+///   one write, one number, as many rows as it changes fields. `patch`
+///   turns the newer text into the older one; `whole` marks a row that holds
+///   the older text whole; `text_hash` is the first 8 bytes of the SHA-256 of the text the
+///   row rebuilds. `field` names come from `hylla_storage::LeanChangeField`
+///   alone: a list in a CHECK would cost a rebuild of the whole table to
+///   change. `at` is RFC 3339 text, at least its 20-character UTC form.
+/// - `gone`: a trace of each deleted item or removed link, so a reader of
+///   what changed since a write sees removals too. An item's trace is kept
+///   under its node id, a link's under `hylla_storage::lean_link_trace_id`,
+///   which no node id can equal.
+const LEAN_TABLES_SQL: &str = concat!(
+    "CREATE TABLE IF NOT EXISTS nodes (
+    row INTEGER PRIMARY KEY,
+    scope_kind TEXT NOT NULL,
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    file_path TEXT,
+    locator_json TEXT,
+    snapshot_start INTEGER NOT NULL,
+    snapshot_end INTEGER CHECK (snapshot_end IS NULL),
+    enrichment_json TEXT,
+    enrichment_status TEXT,
+    review_due INTEGER,
+    review_pass INTEGER,
+    content TEXT,
+    veracity REAL,
+    embedding_rejected INTEGER NOT NULL DEFAULT 0,
+    external_calls_json TEXT,
+    split_label_json TEXT,
+    structural_only INTEGER NOT NULL DEFAULT 0 CHECK (structural_only IN (0, 1)),
+    changed_seq INTEGER NOT NULL,
+    maker TEXT NOT NULL CHECK (length(maker) > 0),
+    uuid TEXT NOT NULL UNIQUE ",
+    hylla_sqlite::uuid_v4_default!(),
+    ",
+    UNIQUE (scope_kind, artifact_id, branch, node_id)
+);
+CREATE INDEX IF NOT EXISTS idx_nodes_changed_seq ON nodes (changed_seq);
+CREATE TABLE IF NOT EXISTS edges (
+    scope_kind TEXT NOT NULL,
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    from_id TEXT NOT NULL,
+    to_id TEXT NOT NULL,
+    edge_family TEXT NOT NULL,
+    relation_kind TEXT NOT NULL DEFAULT '',
+    algo_provenance TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    confidence_tier TEXT NOT NULL,
+    veracity REAL,
+    snapshot_start INTEGER NOT NULL,
+    snapshot_end INTEGER CHECK (snapshot_end IS NULL),
+    span_ordinal INTEGER,
+    span_start INTEGER,
+    span_end INTEGER,
+    uuid TEXT NOT NULL UNIQUE ",
+    hylla_sqlite::uuid_v4_default!(),
+    ",
+    CHECK (",
+    edge_span_rule!(),
+    "),
+    PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind)
+);
+CREATE INDEX IF NOT EXISTS idx_edges_to ON edges (scope_kind, artifact_id, branch, to_id);
+CREATE TABLE IF NOT EXISTS board_place (
+    card TEXT NOT NULL PRIMARY KEY,
+    column TEXT NOT NULL CHECK (length(column) > 0),
+    saved_rank TEXT CHECK (saved_rank IS NULL OR (length(saved_rank) > 0 AND saved_rank NOT GLOB '*[^0-9A-Za-z]*')),
+    pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+    archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+    colour TEXT,
+    parent TEXT
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_board_place_parent ON board_place (parent);
+CREATE TABLE IF NOT EXISTS board_clock (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    last INTEGER NOT NULL CHECK (last >= 0 AND last % 1000000 = 0)
+);
+INSERT INTO board_clock (id, last) SELECT 1, 0 WHERE NOT EXISTS (SELECT 1 FROM board_clock);
+CREATE TRIGGER IF NOT EXISTS board_clock_never_falls BEFORE UPDATE ON board_clock
+WHEN NEW.last < OLD.last
+BEGIN SELECT RAISE(ABORT, 'the board clock never falls'); END;
+CREATE TRIGGER IF NOT EXISTS board_clock_one_row BEFORE INSERT ON board_clock
+WHEN EXISTS (SELECT 1 FROM board_clock)
+BEGIN SELECT RAISE(ABORT, 'the board clock has one row'); END;
+CREATE TRIGGER IF NOT EXISTS board_clock_kept BEFORE DELETE ON board_clock
+BEGIN SELECT RAISE(ABORT, 'the board clock row is never deleted'); END;
+CREATE TABLE IF NOT EXISTS board_change (
+    seq INTEGER NOT NULL,
+    item TEXT NOT NULL,
+    at TEXT NOT NULL CHECK (length(at) >= 20),
+    author TEXT NOT NULL CHECK (length(author) > 0),
+    field TEXT NOT NULL CHECK (length(field) > 0),
+    old_value TEXT,
+    old_written_seq INTEGER,
+    patch BLOB,
+    whole INTEGER NOT NULL DEFAULT 0 CHECK (whole IN (0, 1)),
+    text_hash BLOB CHECK (text_hash IS NULL OR length(text_hash) = 8),
+    to_list TEXT,
+    PRIMARY KEY (seq, item, field)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_board_change_item ON board_change (item, seq);
+CREATE TABLE IF NOT EXISTS gone (
+    id TEXT NOT NULL PRIMARY KEY,
+    seq INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    card TEXT,
+    column TEXT
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_gone_seq ON gone (seq);"
+);
+
+/// Every object [`LEAN_TABLES_SQL`], the receipt table and the notices table
+/// make, by name: a file holding them all takes no lock at open.
+const LEAN_OWN_OBJECTS: [&str; 23] = [
+    "nodes",
+    "idx_nodes_changed_seq",
+    "edges",
+    "idx_edges_to",
+    "board_place",
+    "idx_board_place_parent",
+    "board_clock",
+    "board_clock_never_falls",
+    "board_clock_one_row",
+    "board_clock_kept",
+    "board_change",
+    "idx_board_change_item",
+    "gone",
+    "idx_gone_seq",
+    "work_receipts",
+    "idx_work_receipts_recipient",
+    "idx_work_receipts_seq",
+    "idx_work_receipts_recipient_seq",
+    "work_receipts_first_wins",
+    "work_change_floor",
+    "work_change_floor_never_falls",
+    "work_receipts_removed_raise_floor",
+    "work_notices",
+];
+
+/// Makes a Lean file's tables: its own (`LEAN_TABLES_SQL`), the receipt
+/// table, change floor and notices table it shares with Compact, then the
+/// keyword index and embedding queue, whose triggers sit on its `nodes`. No
+/// Legacy object is made: no corpus table, `snapshots`, snapshot trigger,
+/// `nodes_fts` or receipt projection. A file that holds every object of
+/// its own takes no lock; otherwise one immediate transaction makes them, so
+/// a file whose `nodes` is not Lean-shaped fails the index on `changed_seq`
+/// and is left as it was.
+pub(crate) fn ensure_lean_schema(conn: &mut Connection) -> Result<(), SqliteError> {
+    if !lean_objects_present(conn)? {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(LEAN_TABLES_SQL)?;
+        tx.execute_batch(&compact_receipt_schema_sql())?;
+        crate::work_notices::ensure_schema(&tx)?;
+        tx.commit()?;
+    }
+    crate::board_text::ensure_board_text(conn)?;
+    crate::board_embed_queue::ensure_board_embed_queue(conn)
+}
+
+fn lean_objects_present(conn: &Connection) -> Result<bool, SqliteError> {
+    let mut stmt = conn.prepare("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1)")?;
+    for name in LEAN_OWN_OBJECTS {
+        if !stmt.query_row([name], |row| row.get::<_, bool>(0))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The keyword index the file's format keeps. A Legacy file gets today's
 /// external-content index, repaired or rebuilt as before. A Compact file keeps
 /// no Legacy index at all, so nothing here creates, drops or rebuilds one;
-/// its plain-text index (P5) is created here when it lands.
+/// its plain-text index is created here. A Lean file's index is part of its
+/// tables, so this door makes them as its open does.
 pub(crate) fn ensure_search_schema_for(
     conn: &mut Connection,
     format: BoardFormat,
@@ -1242,34 +1825,88 @@ pub(crate) fn ensure_search_schema_for(
             crate::board_text::ensure_board_text(conn)?;
             crate::board_embed_queue::ensure_board_embed_queue(conn)
         }
+        BoardFormat::Lean => ensure_lean_schema(conn),
+    }
+}
+
+/// Whether [`ensure_search_schema_for`] would write nothing on a file of
+/// `format`.
+fn keyword_index_current(conn: &Connection, format: BoardFormat) -> Result<bool, SqliteError> {
+    match format {
+        BoardFormat::Legacy => crate::search::search_schema_current(conn),
+        BoardFormat::Compact => {
+            Ok(crate::board_text::current(conn)? && crate::board_embed_queue::current(conn)?)
+        }
+        BoardFormat::Lean => Ok(lean_objects_present(conn)?
+            && crate::board_text::current(conn)?
+            && crate::board_embed_queue::current(conn)?),
     }
 }
 
 /// Opens an immediate transaction and reads the file's stamp inside it, so
 /// the format check and the writes it permits share one write lock. Every
 /// write after the open starts here: a stamp a newer build wrote since the
-/// open is refused before the first statement.
+/// open is refused before the first statement, and so is a Lean file, as
+/// every write here is shaped for a Legacy or Compact one. The Lean write
+/// opens through [`begin_lean_write`] instead.
 ///
 /// # Errors
 /// [`SqliteError::SchemaTooNew`] for a stamp this build does not know in
-/// `role`, with the transaction rolled back; [`SqliteError::Backend`] when
-/// the lock or the read fails.
+/// `role`, and [`SqliteError::NotBuiltForLean`] for a Lean file, each with
+/// the transaction rolled back; [`SqliteError::Backend`] when the lock or
+/// the read fails.
 pub(crate) fn begin_checked_write(
     conn: &mut Connection,
     role: StoreRole,
 ) -> Result<(rusqlite::Transaction<'_>, BoardFormat), SqliteError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let format = read_board_format(&tx, role)?;
+    let format = refuse_lean(read_board_format(&tx, role)?, "a board write")?;
     Ok((tx, format))
+}
+
+/// Opens an immediate transaction and reads the file's stamp inside it, as
+/// [`begin_checked_write`] does, for the Lean write alone: the transaction is
+/// handed out only on a Lean file, so a Lean write never lands in a Legacy
+/// or Compact one, even one restamped since the open.
+///
+/// # Errors
+/// [`SqliteError::LeanOnly`] for a Legacy or Compact file and
+/// [`SqliteError::SchemaTooNew`] for a stamp this build does not know in
+/// `role`, each with the transaction rolled back; [`SqliteError::Backend`]
+/// when the lock or the read fails.
+pub(crate) fn begin_lean_write(
+    conn: &mut Connection,
+    role: StoreRole,
+) -> Result<rusqlite::Transaction<'_>, SqliteError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    match read_board_format(&tx, role)? {
+        BoardFormat::Lean => Ok(tx),
+        BoardFormat::Legacy | BoardFormat::Compact => Err(SqliteError::LeanOnly {
+            feature: "a Lean board write",
+        }),
+    }
+}
+
+/// `format`, or [`SqliteError::NotBuiltForLean`] naming `feature` when it is
+/// Lean: for a door whose every step is shaped for a Legacy or Compact file.
+pub(crate) fn refuse_lean(
+    format: BoardFormat,
+    feature: &'static str,
+) -> Result<BoardFormat, SqliteError> {
+    if format == BoardFormat::Lean {
+        return Err(SqliteError::NotBuiltForLean { feature });
+    }
+    Ok(format)
 }
 
 /// Reads `PRAGMA user_version` and decides the file's format, refusing a
 /// stamp this build cannot read before any DDL.
 ///
 /// At or below [`CORPUS_SCHEMA_VERSION`]: Legacy, in either role. Exactly
-/// [`WORK_FORMAT_COMPACT`] in the work role: Compact. Anything else, and
-/// Compact in the corpus role, is [`SqliteError::SchemaTooNew`], naming the
-/// newest stamp the role reads: [`WORK_FORMAT_COMPACT`] in the work role,
+/// [`WORK_FORMAT_COMPACT`] in the work role: Compact. Exactly
+/// [`WORK_FORMAT_LEAN`] in the work role: Lean. Anything else, and Compact or
+/// Lean in the corpus role, is [`SqliteError::SchemaTooNew`], naming the
+/// newest stamp the role reads: [`WORK_FORMAT_LEAN`] in the work role,
 /// [`CORPUS_SCHEMA_VERSION`] in the corpus role.
 pub(crate) fn read_board_format(
     conn: &Connection,
@@ -1285,9 +1922,10 @@ fn format_of_stamp(found: i64, role: StoreRole) -> Result<BoardFormat, SqliteErr
     }
     match role {
         StoreRole::Work if found == WORK_FORMAT_COMPACT => Ok(BoardFormat::Compact),
+        StoreRole::Work if found == WORK_FORMAT_LEAN => Ok(BoardFormat::Lean),
         StoreRole::Work => Err(SqliteError::SchemaTooNew {
             found,
-            supported: WORK_FORMAT_COMPACT,
+            supported: WORK_FORMAT_LEAN,
         }),
         StoreRole::Corpus => Err(SqliteError::SchemaTooNew {
             found,
@@ -1328,15 +1966,17 @@ fn read_schema_version(conn: &Connection, role: StoreRole) -> Result<i64, Sqlite
 /// again under the write lock, so two handles opening one legacy file cannot
 /// both run them.
 ///
-/// A file another handle stamped Compact meanwhile keeps that stamp.
+/// A file another handle stamped Compact or Lean meanwhile keeps that stamp:
+/// every stamp this build reads above the corpus version is a board format's,
+/// and is never lowered.
 fn stamp_schema_version(conn: &mut Connection, role: StoreRole) -> Result<(), SqliteError> {
     let found = read_schema_version(conn, role)?;
-    if found == CORPUS_SCHEMA_VERSION || found == WORK_FORMAT_COMPACT {
+    if found >= CORPUS_SCHEMA_VERSION {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let found = read_schema_version(&tx, role)?;
-    if found == CORPUS_SCHEMA_VERSION || found == WORK_FORMAT_COMPACT {
+    if found >= CORPUS_SCHEMA_VERSION {
         return Ok(tx.commit()?);
     }
     if found < 1 {
@@ -2215,9 +2855,128 @@ fn ensure_enrichment_columns(conn: &Connection) -> Result<(), SqliteError> {
     Ok(())
 }
 
+/// Holds the receipt door's probe to what its steps do, at every open a test
+/// makes.
+#[cfg(test)]
+mod check {
+    use hylla_sqlite::upgrade::Probe;
+    use hylla_storage::BoardFormat;
+    use rusqlite::Connection;
+
+    use super::{receipt_probe, receipt_steps};
+    use crate::SqliteError;
+
+    /// What the probe and the steps said of the file before the door ran.
+    pub(super) struct Before {
+        due: bool,
+        would_write: bool,
+    }
+
+    /// Runs the receipt steps with every write refused, and reads the probe.
+    /// A failure that is not a refused write fails the open here, so the
+    /// check never turns itself off.
+    pub(super) fn before_receipt_steps(
+        conn: &mut Connection,
+        format: BoardFormat,
+    ) -> Result<Before, SqliteError> {
+        let due = receipt_probe(conn, format)? != Probe::Current;
+        conn.pragma_update(None, "query_only", true)?;
+        let ran = hylla_sqlite::upgrade::guarded(
+            &mut *conn,
+            |_| Ok(Probe::Due(())),
+            |conn, (), leave| receipt_steps(conn, format, leave),
+        );
+        conn.pragma_update(None, "query_only", false)?;
+        let would_write = match ran {
+            Ok(()) => false,
+            Err(SqliteError::Backend(error))
+                if error
+                    .code()
+                    .is_some_and(|code| code.primary == rusqlite::ffi::SQLITE_READONLY) =>
+            {
+                true
+            }
+            Err(other) => return Err(other),
+        };
+        Ok(Before { due, would_write })
+    }
+
+    /// The probe answers due exactly when a step would write, and current
+    /// once the door ran.
+    pub(super) fn after_receipt_steps(
+        conn: &Connection,
+        format: BoardFormat,
+        before: Before,
+    ) -> Result<(), SqliteError> {
+        assert_eq!(
+            before.due, before.would_write,
+            "{format:?}: the receipt probe found a step due: {}; a step would write: {}",
+            before.due, before.would_write
+        );
+        assert_eq!(
+            receipt_probe(conn, format)?,
+            Probe::Current,
+            "{format:?}: the receipt door left a step due"
+        );
+        Ok(())
+    }
+}
+
+/// Holds the schema probe to what the steps do, at every open a test makes.
+#[cfg(test)]
+impl SqliteStorage {
+    /// Runs the schema steps with every write refused and says whether one
+    /// tried to write. `None` for any other failure, which the open meets
+    /// itself.
+    fn steps_would_write(&self, conn: &mut Connection) -> Result<Option<bool>, SqliteError> {
+        conn.pragma_update(None, "query_only", true)?;
+        let ran = hylla_sqlite::upgrade::guarded(
+            &mut *conn,
+            |_| Ok(Probe::Due(())),
+            |conn, (), leave| self.schema_steps(conn, leave).map(drop),
+        );
+        conn.pragma_update(None, "query_only", false)?;
+        Ok(match ran {
+            Ok(()) => Some(false),
+            Err(SqliteError::Backend(error))
+                if error
+                    .code()
+                    .is_some_and(|code| code.primary == rusqlite::ffi::SQLITE_READONLY) =>
+            {
+                Some(true)
+            }
+            Err(_) => None,
+        })
+    }
+
+    /// The probe answers due exactly when a step would write, and current
+    /// once the steps ran.
+    fn check_schema_probe(
+        &self,
+        conn: &Connection,
+        steps_would_write: Option<bool>,
+        stepped: bool,
+    ) -> Result<(), SqliteError> {
+        if let Some(would_write) = steps_would_write {
+            assert_eq!(
+                stepped, would_write,
+                "the schema probe ran the steps: {stepped}; a step would write: {would_write}"
+            );
+        }
+        if stepped {
+            assert_eq!(
+                self.schema_probe(conn)?,
+                Probe::Current,
+                "the steps left a step due"
+            );
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use hylla_test_support::rows::{NodeRow, ScopeKey, Window};
+    use hylla_test_support::rows::{NodeRow, ScopeKey, Window, open_sql};
 
     use super::*;
 
@@ -4545,6 +5304,94 @@ END;"
         );
     }
 
+    /// Each stamp read in each role: the format it opens as, or the refusal
+    /// naming the newest stamp the role reads.
+    #[test]
+    fn each_stamp_opens_as_its_format_or_is_refused() {
+        use crate::StoreRole::{Corpus, Work};
+        let too_new = |found, supported| Err((found, supported));
+        type Opens = Result<BoardFormat, (i64, i64)>;
+        let cases: [(&str, i64, crate::StoreRole, Opens); 10] = [
+            ("fresh board", 0, Work, Ok(BoardFormat::Legacy)),
+            (
+                "legacy board",
+                CORPUS_SCHEMA_VERSION,
+                Work,
+                Ok(BoardFormat::Legacy),
+            ),
+            (
+                "compact board",
+                WORK_FORMAT_COMPACT,
+                Work,
+                Ok(BoardFormat::Compact),
+            ),
+            ("lean board", WORK_FORMAT_LEAN, Work, Ok(BoardFormat::Lean)),
+            (
+                "past the corpus",
+                CORPUS_SCHEMA_VERSION + 1,
+                Work,
+                too_new(CORPUS_SCHEMA_VERSION + 1, WORK_FORMAT_LEAN),
+            ),
+            (
+                "past lean",
+                WORK_FORMAT_LEAN + 1,
+                Work,
+                too_new(WORK_FORMAT_LEAN + 1, WORK_FORMAT_LEAN),
+            ),
+            (
+                "corpus",
+                CORPUS_SCHEMA_VERSION,
+                Corpus,
+                Ok(BoardFormat::Legacy),
+            ),
+            (
+                "compact as corpus",
+                WORK_FORMAT_COMPACT,
+                Corpus,
+                too_new(WORK_FORMAT_COMPACT, CORPUS_SCHEMA_VERSION),
+            ),
+            (
+                "lean as corpus",
+                WORK_FORMAT_LEAN,
+                Corpus,
+                too_new(WORK_FORMAT_LEAN, CORPUS_SCHEMA_VERSION),
+            ),
+            (
+                "past lean as corpus",
+                WORK_FORMAT_LEAN + 1,
+                Corpus,
+                too_new(WORK_FORMAT_LEAN + 1, CORPUS_SCHEMA_VERSION),
+            ),
+        ];
+        for (name, found, role, want) in cases {
+            let got = match format_of_stamp(found, role) {
+                Ok(format) => Ok(format),
+                Err(SqliteError::SchemaTooNew { found, supported }) => Err((found, supported)),
+                Err(other) => panic!("{name}: {other:?}"),
+            };
+            assert_eq!(got, want, "{name}");
+        }
+    }
+
+    /// The stamp step never lowers a board format's stamp: a Compact or Lean
+    /// file keeps its stamp and gets no table.
+    #[test]
+    fn the_stamp_step_keeps_each_board_format_stamp() {
+        for stamp in [WORK_FORMAT_COMPACT, WORK_FORMAT_LEAN] {
+            let mut conn = rusqlite::Connection::open_in_memory().expect("conn");
+            conn.pragma_update(None, "user_version", stamp)
+                .expect("stamp");
+            stamp_schema_version(&mut conn, crate::StoreRole::Work).expect("stamp step");
+            let after: i64 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .expect("read");
+            let objects: i64 = conn
+                .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
+                .expect("count");
+            assert_eq!((after, objects), (stamp, 0), "{stamp}");
+        }
+    }
+
     /// A fresh file is stamped at the current version on its first open.
     #[tokio::test]
     async fn a_fresh_file_is_stamped_at_the_current_version() {
@@ -5435,9 +6282,11 @@ END;"
             "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
                  snapshot_start, snapshot_end, content)
              VALUES ('artifact', 'github.com/me/foo', 'main', 'a', 'code.Function', 'a',
-                     1000000, 2000000, 'old body'),
-                    ('artifact', 'github.com/me/foo', 'main', 'a', 'code.Function', 'a',
-                     2000000, NULL, 'new body');
+                     1000000, 2000000, 'old body');
+             INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
+                 snapshot_start, content)
+             VALUES ('artifact', 'github.com/me/foo', 'main', 'a', 'code.Function', 'a',
+                     2000000, 'new body');
              INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
                  relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start)
              VALUES ('artifact', 'github.com/me/foo', 'main', 'a', 'b', 'calls', '',
@@ -5647,7 +6496,10 @@ END;"
             "{columns:?}"
         );
         let kept: Vec<(String, i64)> = conn
-            .prepare("SELECT node_id, snapshot_start FROM nodes WHERE snapshot_end IS NULL ORDER BY node_id")
+            .prepare(&format!(
+                "SELECT node_id, snapshot_start FROM nodes WHERE {open} ORDER BY node_id",
+                open = open_sql("")
+            ))
             .expect("prepare")
             .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))
             .expect("rows")
@@ -5670,5 +6522,73 @@ END;"
             )
             .expect("keyword hit");
         assert_eq!(found, "n2");
+    }
+
+    /// `LEAN_OWN_OBJECTS` names every object a fresh Lean open makes, less
+    /// those of the keyword index and the embedding queue, which have their
+    /// own presence checks: a file that lacks any one of them is set up again.
+    #[tokio::test]
+    async fn the_lean_object_list_names_every_object_a_lean_open_makes() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("work.db");
+        hylla_test_support::board_format::create_lean_at(&path).expect("lean file");
+        let storage = SqliteStorage::open_local_as(&path, crate::StoreRole::Work)
+            .await
+            .expect("open");
+        storage.ensure_schema().await.expect("schema");
+        assert_eq!(storage.board_format(), Some(BoardFormat::Lean));
+        drop(storage);
+
+        let conn = rusqlite::Connection::open(&path).expect("plain open");
+        let mut made: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master ORDER BY name")
+            .expect("prepare")
+            .query_map((), |row| row.get(0))
+            .expect("rows")
+            .collect::<Result<_, _>>()
+            .expect("row");
+        made.retain(|name: &String| {
+            !["sqlite_", "board_text", "board_embed_", "idx_board_embed_"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+        });
+        let mut listed: Vec<String> = LEAN_OWN_OBJECTS.iter().map(|n| (*n).to_owned()).collect();
+        listed.sort();
+        assert_eq!(made, listed);
+    }
+
+    /// The board clock's CHECK keeps it a committed number: its multiple is
+    /// the snapshot scale, written out in the table's text.
+    #[test]
+    fn the_board_clock_check_holds_the_snapshot_scale() {
+        let rule = format!("last % {} = 0", hylla_model::Snapshot::SCALE);
+        assert!(LEAN_TABLES_SQL.contains(&rule), "{rule}");
+    }
+
+    /// A file stamped Lean after the open's first read gets nothing from the
+    /// Legacy schema steps: they refuse before their first statement.
+    #[tokio::test]
+    async fn the_schema_steps_refuse_a_file_stamped_lean_before_any_statement() {
+        let dir = tempfile::tempdir().expect("dir");
+        let storage =
+            SqliteStorage::open_local_as(&dir.path().join("work.db"), crate::StoreRole::Work)
+                .await
+                .expect("open");
+        let mut conn = rusqlite::Connection::open_in_memory().expect("raw");
+        conn.execute_batch(&format!("PRAGMA user_version = {WORK_FORMAT_LEAN}"))
+            .expect("stamp");
+        let refused = hylla_sqlite::upgrade::guarded(
+            &mut conn,
+            |_| Ok::<_, SqliteError>(Probe::Due(())),
+            |conn, (), leave| storage.schema_steps(conn, leave).map(drop),
+        );
+        assert!(
+            matches!(refused, Err(SqliteError::NotBuiltForLean { .. })),
+            "{refused:?}"
+        );
+        let objects: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_master", (), |row| row.get(0))
+            .expect("count");
+        assert_eq!(objects, 0, "no object was made");
     }
 }

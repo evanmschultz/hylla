@@ -49,6 +49,7 @@ use hylla_storage::{
     WorkingSetOp,
 };
 use hylla_storage_sqlite::SqliteStorage;
+use hylla_test_support::rows::{end_from_stored, open_sql};
 
 const DIM: usize = 8;
 const REGION_A: &str = "ef46db3751d8e999";
@@ -173,10 +174,13 @@ async fn embedding_rows(path: &std::path::Path, cols: ScopeCols<'_>, id: &NodeId
     second_conn(path)
         .await
         .query_row(
-            "SELECT count(node_id), \
-             sum(CASE WHEN snapshot_end IS NULL THEN 1 ELSE 0 END) \
+            &format!(
+                "SELECT count(node_id), \
+             sum(CASE WHEN {open} THEN 1 ELSE 0 END) \
              FROM node_embeddings \
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4",
+                open = open_sql("")
+            ),
             (cols.kind, cols.artifact_id, cols.branch, id.as_str()),
             |row| Ok((row.get(0)?, row.get::<_, Option<i64>>(1)?.unwrap_or(0))),
         )
@@ -193,7 +197,7 @@ async fn node_close(path: &std::path::Path, cols: ScopeCols<'_>, id: &NodeId) ->
             "SELECT snapshot_end FROM nodes \
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4",
             (cols.kind, cols.artifact_id, cols.branch, id.as_str()),
-            |row| row.get(0),
+            |row| row.get(0).map(end_from_stored),
         )
         .expect("version_end")
 }
@@ -202,9 +206,12 @@ async fn open_node_rows(path: &std::path::Path, cols: ScopeCols<'_>, id: &NodeId
     second_conn(path)
         .await
         .query_row(
-            "SELECT count(node_id) FROM nodes \
+            &format!(
+                "SELECT count(node_id) FROM nodes \
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 \
-               AND node_id = ?4 AND snapshot_end IS NULL",
+               AND node_id = ?4 AND {open}",
+                open = open_sql("")
+            ),
             (cols.kind, cols.artifact_id, cols.branch, id.as_str()),
             |row| row.get(0),
         )
@@ -258,10 +265,13 @@ async fn seed_orphan_close(
 ) {
     let closed = rows_written(
         conn,
-        "UPDATE nodes SET snapshot_end = ?5 \
+        &format!(
+            "UPDATE nodes SET snapshot_end = ?5 \
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 \
-               AND node_id = ?4 AND snapshot_end IS NULL \
+               AND node_id = ?4 AND {open} \
              RETURNING 1",
+            open = open_sql("")
+        ),
         (
             cols.kind,
             cols.artifact_id,
@@ -284,10 +294,13 @@ async fn seed_embedding_close(
 ) {
     let closed = rows_written(
         conn,
-        "UPDATE node_embeddings SET snapshot_end = ?5 \
+        &format!(
+            "UPDATE node_embeddings SET snapshot_end = ?5 \
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 \
-               AND node_id = ?4 AND snapshot_end IS NULL \
+               AND node_id = ?4 AND {open} \
              RETURNING 1",
+            open = open_sql("")
+        ),
         (
             cols.kind,
             cols.artifact_id,

@@ -19,6 +19,7 @@ use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFA
 use hylla_model::{NodeId, Snapshot};
 use hylla_settings::SettingsDb;
 use hylla_test_support::board_format::{BoardFormat, DEFAULT_BOARD_FORMAT, prepare_board_file};
+use hylla_test_support::rows::open_sql;
 use hylla_work::{
     Author, DeclaredColumns, NewCard, NewWorkNode, ReceiptStage, WorkEdgeKind, WorkGraph,
     WorkNodeKind, board_columns,
@@ -693,17 +694,19 @@ impl BoardStats {
             entry.0 += pages;
             entry.1 += payload;
         }
-        let kinds = grouped(
-            "SELECT kind, count(*), sum(snapshot_end IS NULL), sum(length(content)) \
+        let kinds = grouped(&format!(
+            "SELECT kind, count(*), sum({open}), sum(length(content)) \
              FROM nodes GROUP BY kind",
-        )
+            open = open_sql("")
+        ))
         .into_iter()
         .map(|(kind, rows, open, content)| (kind, (rows, open, content)))
         .collect();
-        let relations = grouped(
-            "SELECT relation_kind, count(*), sum(snapshot_end IS NULL), 0 \
+        let relations = grouped(&format!(
+            "SELECT relation_kind, count(*), sum({open}), 0 \
              FROM edges GROUP BY relation_kind",
-        )
+            open = open_sql("")
+        ))
         .into_iter()
         .map(|(relation, rows, open, _)| (relation, (rows, open)))
         .collect();

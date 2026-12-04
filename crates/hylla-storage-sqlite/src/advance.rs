@@ -61,7 +61,7 @@ use rusqlite::Connection;
 use crate::apply::is_gdd_working_band;
 use crate::edge_rows;
 use crate::node_rows;
-use crate::window::{window_closed, window_open};
+use crate::window::{not_open_end, window_closed, window_open};
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
@@ -291,12 +291,16 @@ pub(crate) fn artifact_head_committed_band(
                   WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                     AND ",
         window_closed!(),
+        " AND ",
+        not_open_end!(),
         " AND snapshot_end % ?1 = 0
                  UNION ALL
                  SELECT MAX(snapshot_end / ?1) FROM edges
                   WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                     AND ",
         window_closed!(),
+        " AND ",
+        not_open_end!(),
         " AND snapshot_end % ?1 = 0
                  UNION ALL
                  SELECT MAX(snapshot / ?1) FROM snapshot_versions
@@ -1502,6 +1506,7 @@ mod tests {
     use hylla_storage::{
         WorkingAdvance, WorkingAdvanceConflict, WorkingClose, WorkingOpen, WorkingSetOp,
     };
+    use hylla_test_support::rows::{end_from_stored, open_sql};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -1628,8 +1633,11 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT snapshot_start, name, content FROM nodes
-                 WHERE node_id = ?1 AND snapshot_end IS NULL",
+                &format!(
+                    "SELECT snapshot_start, name, content FROM nodes
+                 WHERE node_id = ?1 AND {open}",
+                    open = open_sql("")
+                ),
                 [id],
             )
             .await
@@ -1676,11 +1684,14 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT
+                &format!(
+                    "SELECT
                      COUNT(*),
-                     COUNT(*) FILTER (WHERE snapshot_end IS NULL),
+                     COUNT(*) FILTER (WHERE {open}),
                      COUNT(*) FILTER (WHERE snapshot_start % 1000000 != 0)
                  FROM nodes WHERE node_id = ?1",
+                    open = open_sql("")
+                ),
                 [id],
             )
             .await
@@ -2654,7 +2665,7 @@ mod tests {
             .await
             .expect("version_end query");
         let row = rows.next().await.expect("row").expect("one row");
-        row.get(0).expect("version_end")
+        end_from_stored(row.get(0).expect("version_end"))
     }
 
     /// A mixed fold — 2 in-place advances + 1 CLOSE — commits in ONE
@@ -3217,7 +3228,7 @@ mod tests {
         while let Some(row) = rows.next().await.expect("row") {
             out.push((
                 row.get(0).expect("version_start"),
-                row.get(1).expect("version_end"),
+                end_from_stored(row.get(1).expect("version_end")),
             ));
         }
         out

@@ -394,6 +394,7 @@ async fn intersection_reingest_keeps_siblings_exact_after_an_edit() {
         &file_nodes,
         &edit,
         &post,
+        &crate::rust_attaching(),
         Snapshot::new(2),
     )
     .expect("intersection changeset");
@@ -550,6 +551,7 @@ async fn qa_deleting_struct_closes_window_at_head_with_no_duplicate_spans() {
         &file_nodes,
         &edit,
         &post,
+        &crate::rust_attaching(),
         Snapshot::new(2),
     )
     .expect("intersection fold");
@@ -666,6 +668,7 @@ async fn qa_two_same_kind_same_name_survivors_fail_loud() {
         &[file_node, method],
         &edit,
         &post,
+        &crate::rust_attaching(),
         Snapshot::new(2),
     )
     .unwrap_err();
@@ -748,6 +751,7 @@ async fn qa_cross_scope_deletion_must_not_refresh_onto_the_other_scopes_decl() {
         &[file_node, method, free],
         &edit,
         &post,
+        &crate::rust_attaching(),
         Snapshot::new(2),
     )
     .expect("scope-aware fold resolves the cross-scope deletion, no loud arm needed");
@@ -889,6 +893,7 @@ async fn enclosing_node_stays_editable_after_an_inner_edit() {
         &file_nodes,
         &applied.result,
         &applied.post_bytes,
+        &crate::rust_attaching(),
         Snapshot::new(2),
     )
     .expect("intersection fold with an enclosing ancestor succeeds");

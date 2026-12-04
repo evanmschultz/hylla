@@ -8,6 +8,7 @@ use hylla_model::NodeId;
 use hylla_settings::{
     DecidedRequest, SettingsChangeSet, SettingsDb, SettingsDecision, SettingsError, ShownChange,
 };
+use hylla_test_support::rows::open_sql;
 use hylla_work::settings_request::{DecisionsAhead, decide, decided_column, decision_words};
 use hylla_work::{
     AskedChange, Author, CardBoardRead, CardPlace, DeclaredColumns, NewCard, NewQuestion,
@@ -1048,6 +1049,136 @@ async fn automatic_provenance_on_a_delayed_settings_answer_pins_before_settlemen
     );
 }
 
+/// A settling answer keeps the words its question showed with their mark,
+/// in the same write that moves the card: words the person last wrote while
+/// the card was theirs alone are read back to the person, and an agent reads
+/// the card's words now.
+#[tokio::test]
+async fn a_settling_answer_keeps_marked_words_an_agent_never_reads() {
+    use futures::TryStreamExt;
+    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope};
+    use hylla_work::{
+        BoardChange, CardChange, ChangeLine, NewWorkNode, Reader, Sight, WorkEdgeKind, WorkNodeKind,
+    };
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "settled-marked-words").await;
+    // A settings question is asked on purpose; the forged cause makes it the
+    // card's own, which is the question whose answer keeps the card's words.
+    let source = w
+        .work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "marked-source".into(),
+                author: who("orch"),
+                body: "source".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::CausedBy, card.id.clone())],
+        )
+        .await
+        .unwrap();
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
+    let mut edges: Vec<_> = w
+        .work
+        .storage()
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            from: Some(source.id),
+            ..EdgeQuery::default()
+        })
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(edges.len(), 1);
+    edges[0].from = question.id.clone();
+    w.work
+        .storage()
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            nodes: Vec::new(),
+            edges,
+            evict_file_paths: Vec::new(),
+        })
+        .await
+        .unwrap();
+    hylla_work::settings_request::record(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Approve,
+        None,
+    )
+    .await
+    .unwrap();
+    let columns = hylla_work::board_columns(&w.settings).await.unwrap();
+    let edited = w
+        .work
+        .change_card(
+            &w.work.node(&card.id).await.unwrap(),
+            CardChange {
+                title: Some("Person's choice".into()),
+                body: Some("Person's body".into()),
+                ..CardChange::default()
+            },
+            Vec::new(),
+            ChangeLine {
+                author: who("developer"),
+                body: hylla_work::PRIVATE_TITLE_AND_TEXT_WORDS.to_owned(),
+                change: BoardChange::Edited {
+                    title: true,
+                    body: true,
+                },
+                to: Vec::new(),
+            },
+            &columns.declared().unwrap(),
+        )
+        .await
+        .unwrap();
+    hylla_work::settings_request::finish_decided(&w.work, &w.settings, &who("developer"))
+        .await
+        .unwrap();
+    let answer = w.work.answer_id_of(&question.id).await.unwrap();
+    let row = w.work.storage().get_node(&scope, &answer).await.unwrap();
+    let payload: serde_json::Value =
+        serde_json::from_str(row.core.content.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        payload["question_words"],
+        serde_json::json!({
+            "title": "Person's choice",
+            "body": "Person's body",
+            "column": edited.column.clone().unwrap(),
+            "private": true,
+        }),
+        "the settling answer keeps the words with their mark"
+    );
+    let after = w.work.head().await.unwrap();
+    let now = after.node(&card.id).unwrap();
+    assert_ne!(now.body, edited.body, "the settling write set the outcome");
+    for (reader, sight, want) in [
+        (
+            "person",
+            Sight::person(),
+            (edited.title.clone(), edited.body.clone()),
+        ),
+        (
+            "agent",
+            Sight::new(Reader::Agent, std::collections::BTreeSet::new()),
+            (now.title.clone(), now.body.clone()),
+        ),
+    ] {
+        assert_eq!(
+            after
+                .card_question_words(&sight, &question, &card.id)
+                .await
+                .unwrap(),
+            want,
+            "{reader}"
+        );
+    }
+}
+
 /// One agent's work on its own card, in a column work is handed out from, held
 /// by `blocker`.
 async fn held_work(
@@ -1201,8 +1332,11 @@ async fn a_bad_row_elsewhere_keeps_no_decision_from_its_card() {
     let plain = rusqlite::Connection::open(&w.work_db).expect("plain connection");
     let changed = plain
         .execute(
-            "UPDATE nodes SET content = json_remove(content, '$.assignment.at') \
-             WHERE node_id = ?1 AND snapshot_end IS NULL",
+            &format!(
+                "UPDATE nodes SET content = json_remove(content, '$.assignment.at') \
+             WHERE node_id = ?1 AND {open}",
+                open = open_sql("")
+            ),
             [bad.id.as_str()],
         )
         .expect("write the row");
@@ -2551,13 +2685,16 @@ fn add_on_edge(w: &World, request: &NodeId, card: &NodeId) {
     let plain = rusqlite::Connection::open(&w.work_db).expect("plain connection");
     let added = plain
         .execute(
-            "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, \
+            &format!(
+                "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, \
              relation_kind, algo_provenance, confidence, confidence_tier, veracity, \
              snapshot_start, snapshot_end, span_ordinal, span_start, span_end) \
              SELECT scope_kind, artifact_id, branch, from_id, ?2, edge_family, relation_kind, \
              algo_provenance, confidence, confidence_tier, veracity, snapshot_start, \
              snapshot_end, span_ordinal, span_start, span_end FROM edges \
-             WHERE from_id = ?1 AND relation_kind = 'on' AND snapshot_end IS NULL",
+             WHERE from_id = ?1 AND relation_kind = 'on' AND {open}",
+                open = open_sql("")
+            ),
             [request.as_str(), card.as_str()],
         )
         .expect("write the edge");
@@ -2570,13 +2707,19 @@ fn set_on_edge(w: &World, request: &NodeId, card: Option<&NodeId>) {
     let plain = rusqlite::Connection::open(&w.work_db).expect("plain connection");
     let changed = match card {
         Some(card) => plain.execute(
-            "UPDATE edges SET to_id = ?2 \
-             WHERE from_id = ?1 AND relation_kind = 'on' AND snapshot_end IS NULL",
+            &format!(
+                "UPDATE edges SET to_id = ?2 \
+             WHERE from_id = ?1 AND relation_kind = 'on' AND {open}",
+                open = open_sql("")
+            ),
             [request.as_str(), card.as_str()],
         ),
         None => plain.execute(
-            "DELETE FROM edges \
-             WHERE from_id = ?1 AND relation_kind = 'on' AND snapshot_end IS NULL",
+            &format!(
+                "DELETE FROM edges \
+             WHERE from_id = ?1 AND relation_kind = 'on' AND {open}",
+                open = open_sql("")
+            ),
             [request.as_str()],
         ),
     }

@@ -24,72 +24,103 @@ use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNode, WorkNod
 
 use crate::dto::KanbanBoard;
 
+/// How an answered question's words are prepared, for each shape of answer:
+/// one an older build wrote, which kept no words, needs the card's history,
+/// read in one batch that de-duplicates its pairs and is reused; one that kept
+/// its words needs no read at all.
 #[tokio::test]
 async fn question_history_preparation_batches_deduplicates_and_reuses_pairs() {
-    let dir = tempfile::tempdir().unwrap();
-    let (work, spy) = counted_work(dir.path()).await;
-    let settings = seeded_settings().await;
-    let columns = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
-    let card = work
-        .create_card(
-            hylla_work::NewCard {
-                key: "prepared-pair".into(),
-                author: author("orchestrator"),
-                title: "Before".into(),
-                column: "todo".into(),
-                body: "Before body".into(),
-                to: Vec::new(),
-            },
-            &columns,
-        )
-        .await
-        .unwrap();
-    let mut cascade = hylla_config::Cascade::new();
-    cascade.push(hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
-    let limits = hylla_work::WorkLimits::resolve(&cascade).unwrap();
-    let question = work
-        .ask_about_card(&card, author("orchestrator"), &limits, None)
-        .await
-        .unwrap();
-    work.answer(&question, author("developer"), "yes")
-        .await
-        .unwrap();
-    hylla_work::Board::new(&work, &settings)
-        .edit(
-            &card,
-            &author("orchestrator"),
-            None,
-            Some("After body".into()),
-            &limits,
-        )
-        .await
-        .unwrap();
-    let mut head = work.head().await.unwrap();
-    let pair = (question.id.clone(), card.id.clone());
-    spy.take();
-    spy.history_pairs.store(0, Ordering::SeqCst);
-    head.prepare_question_words(&hylla_work::Sight::person(), &[pair.clone(), pair.clone()])
-        .await
-        .unwrap();
-    assert_eq!(spy.take(), (1, 0), "one batch, no point reads");
-    assert_eq!(
-        spy.history_pairs.load(Ordering::SeqCst),
-        1,
-        "duplicate pair read once"
-    );
-    assert_eq!(
-        head.card_question_words(&hylla_work::Sight::person(), &question, &card.id)
+    for (case, keeps_words, batch, pairs) in [
+        ("an older build's answer", false, (1, 0), 1),
+        ("an answer that kept its words", true, (0, 0), 0),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, spy) = counted_work(dir.path()).await;
+        let settings = seeded_settings().await;
+        let columns = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "prepared-pair".into(),
+                    author: author("orchestrator"),
+                    title: "Before".into(),
+                    column: "todo".into(),
+                    body: "Before body".into(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
             .await
-            .unwrap()
-            .1,
-        "Before body"
-    );
-    assert_eq!(spy.take(), (0, 0), "projection uses prepared history");
-    head.prepare_question_words(&hylla_work::Sight::person(), &[pair])
-        .await
-        .unwrap();
-    assert_eq!(spy.take(), (0, 0), "same pin needs no second preparation");
-    assert_eq!(spy.history_pairs.load(Ordering::SeqCst), 1);
+            .unwrap();
+        let mut cascade = hylla_config::Cascade::new();
+        cascade
+            .push(hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+        let limits = hylla_work::WorkLimits::resolve(&cascade).unwrap();
+        let question = work
+            .ask_about_card(&card, author("orchestrator"), &limits, None)
+            .await
+            .unwrap();
+        if keeps_words {
+            work.answer(&question, author("developer"), "yes")
+                .await
+                .unwrap();
+        } else {
+            // The row an older build wrote: an answer with no words kept.
+            work.create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Answer,
+                    key: "older-answer".into(),
+                    author: author("developer"),
+                    body: "yes".into(),
+                    to: Vec::new(),
+                },
+                &[(WorkEdgeKind::Answers, question.id.clone())],
+            )
+            .await
+            .unwrap();
+        }
+        hylla_work::Board::new(&work, &settings)
+            .edit(
+                &card,
+                &author("orchestrator"),
+                None,
+                Some("After body".into()),
+                &limits,
+            )
+            .await
+            .unwrap();
+        let mut head = work.head().await.unwrap();
+        let pair = (question.id.clone(), card.id.clone());
+        spy.take();
+        spy.history_pairs.store(0, Ordering::SeqCst);
+        head.prepare_question_words(&hylla_work::Sight::person(), &[pair.clone(), pair.clone()])
+            .await
+            .unwrap();
+        assert_eq!(spy.take(), batch, "{case}: batches, no point reads");
+        assert_eq!(
+            spy.history_pairs.load(Ordering::SeqCst),
+            pairs,
+            "{case}: a duplicate pair is read at most once"
+        );
+        assert_eq!(
+            head.card_question_words(&hylla_work::Sight::person(), &question, &card.id)
+                .await
+                .unwrap()
+                .1,
+            "Before body",
+            "{case}"
+        );
+        assert_eq!(spy.take(), (0, 0), "{case}: the words come prepared");
+        head.prepare_question_words(&hylla_work::Sight::person(), &[pair])
+            .await
+            .unwrap();
+        assert_eq!(
+            spy.take(),
+            (0, 0),
+            "{case}: same pin needs no second preparation"
+        );
+        assert_eq!(spy.history_pairs.load(Ordering::SeqCst), pairs, "{case}");
+    }
 }
 
 #[path = "phone_check_measure.rs"]
@@ -464,6 +495,22 @@ impl Storage for CallCount {
     ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
         self.inner.keyword_terms_at(scope, words, prefix, at).await
     }
+    async fn keyword_hits_of(
+        &self,
+        q: SearchQuery,
+        rows: &[NodeId],
+    ) -> Result<Vec<SearchHit>, StorageError> {
+        self.inner.keyword_hits_of(q, rows).await
+    }
+    async fn keyword_terms_of(
+        &self,
+        scope: &Scope,
+        words: &[String],
+        rows: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
+        self.inner.keyword_terms_of(scope, words, rows, at).await
+    }
     async fn work_entry_hits(
         &self,
         scope: &Scope,
@@ -797,7 +844,12 @@ async fn answered_automatic_preparation_cost_is_measured_interleaved() {
         c
     })
     .unwrap();
-    for (changed, (dir, work, spy)) in [0, 10, 100].into_iter().zip(seeded_boards(500, 3).await) {
+    // The last fixture answers its edited cards the way an older build did.
+    let shapes = [(0, false), (10, false), (100, false), (10, true)];
+    for ((changed, older), (dir, work, spy)) in shapes
+        .into_iter()
+        .zip(seeded_boards(500, shapes.len()).await)
+    {
         let settings = seeded_settings().await;
         let head = work.head().await.unwrap();
         for (i, id) in head
@@ -824,9 +876,25 @@ async fn answered_automatic_preparation_cost_is_measured_interleaved() {
                     .await
                     .unwrap();
             }
-            work.answer(&question, author("developer"), "yes")
+            if older && i < changed {
+                // The row an older build wrote: an answer with no words kept.
+                work.create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Answer,
+                        key: format!("older-answer-{i}"),
+                        author: author("developer"),
+                        body: "yes".into(),
+                        to: Vec::new(),
+                    },
+                    &[(WorkEdgeKind::Answers, question.id.clone())],
+                )
                 .await
                 .unwrap();
+            } else {
+                work.answer(&question, author("developer"), "yes")
+                    .await
+                    .unwrap();
+            }
             if i < changed {
                 hylla_work::Board::new(&work, &settings)
                     .edit(
@@ -843,12 +911,13 @@ async fn answered_automatic_preparation_cost_is_measured_interleaved() {
         crate::work_board::kanban_board(&work, &settings, None, None)
             .await
             .unwrap();
-        fixtures.push((dir, work, spy, settings, changed, Vec::new()));
+        fixtures.push((dir, work, spy, settings, changed, older, Vec::new()));
     }
+    let count = fixtures.len();
     for round in 0..9 {
-        for offset in 0..3 {
-            let index = (round + offset) % 3;
-            let (_, work, spy, settings, changed, samples) = &mut fixtures[index];
+        for offset in 0..count {
+            let index = (round + offset) % count;
+            let (_, work, spy, settings, _, older, samples) = &mut fixtures[index];
             spy.take();
             let start = Instant::now();
             let board = crate::work_board::kanban_board(work, settings, None, None)
@@ -857,16 +926,18 @@ async fn answered_automatic_preparation_cost_is_measured_interleaved() {
             let elapsed = start.elapsed().as_secs_f64() * 1000.0;
             let (calls, drains) = spy.take();
             assert_eq!(board.free_cards.len(), 490);
-            // The mark, the open settings requests, and the batch of answered
-            // questions' history: the graph already holds the board itself.
-            assert_eq!((calls, drains), (2 + usize::from(*changed > 0), 0));
+            // The mark and the open settings requests. An answer keeps its
+            // question's words, so the read makes no history read; only an
+            // answer an older build wrote, with no words kept, makes the one
+            // batch read of history.
+            assert_eq!((calls, drains), (2 + usize::from(*older), 0));
             samples.push(elapsed);
         }
     }
-    for (_, _, _, _, changed, samples) in &mut fixtures {
+    for (_, _, _, _, changed, older, samples) in &mut fixtures {
         samples.sort_by(f64::total_cmp);
         eprintln!(
-            "ANSWER_MATCHED answered=200 changed={changed} samples={} mean_ms={:.3} median_ms={:.3} min_ms={:.3} max_ms={:.3}",
+            "ANSWER_MATCHED answered=200 changed={changed} older={older} samples={} mean_ms={:.3} median_ms={:.3} min_ms={:.3} max_ms={:.3}",
             samples.len(),
             samples.iter().sum::<f64>() / samples.len() as f64,
             samples[samples.len() / 2],
@@ -1160,7 +1231,7 @@ async fn a_delete_between_the_node_and_edge_reads_is_not_half_seen() {
     let gone = target.clone();
     spy.before_next_edges(Box::pin(async move {
         let other = WorkGraph::from_storage(Arc::new(
-            SqliteStorage::open_local(path)
+            SqliteStorage::open_local_as(path, hylla_storage_sqlite::StoreRole::Work)
                 .await
                 .expect("second handle"),
         ))
@@ -1240,9 +1311,12 @@ async fn the_mark_moves_on_every_change_and_only_then() {
 
     // Another handle on the same file: another process writing.
     let other = WorkGraph::from_storage(Arc::new(
-        SqliteStorage::open_local(dir.path().join("work.db"))
-            .await
-            .unwrap(),
+        SqliteStorage::open_local_as(
+            dir.path().join("work.db"),
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .unwrap(),
     ))
     .await
     .unwrap();

@@ -17,6 +17,7 @@ use hylla_storage::{
     WorkingSetOp,
 };
 use hylla_storage_sqlite::SqliteStorage;
+use hylla_test_support::rows::open_sql;
 
 const DIM: usize = 8;
 const REGION_A: &str = "ef46db3751d8e999";
@@ -84,9 +85,12 @@ async fn raw_embedding_counts(path: &std::path::Path) -> (i64, i64) {
     rusqlite::Connection::open(path)
         .expect("second connection")
         .query_row(
-            "SELECT count(node_id), \
-             (SELECT count(node_id) FROM node_embeddings WHERE snapshot_end IS NULL) \
+            &format!(
+                "SELECT count(node_id), \
+             (SELECT count(node_id) FROM node_embeddings WHERE {open}) \
              FROM node_embeddings",
+                open = open_sql("")
+            ),
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -97,7 +101,10 @@ async fn open_node_rows(path: &std::path::Path, id: &NodeId) -> i64 {
     rusqlite::Connection::open(path)
         .expect("second connection")
         .query_row(
-            "SELECT count(node_id) FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
+            &format!(
+                "SELECT count(node_id) FROM nodes WHERE node_id = ?1 AND {open}",
+                open = open_sql("")
+            ),
             [id.as_str()],
             |row| row.get(0),
         )

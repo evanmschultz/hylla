@@ -45,8 +45,8 @@ use crate::cursor::{ResumeKey, ResumeKind};
 use crate::page::build_page;
 use crate::schema::{WORK_CARD_PLACE, WORK_LIVE_END, WORK_QUESTION_IS_REQUEST};
 use crate::window::{
-    EDGE_IDENTITY, NODE_IDENTITY, push_snapshot_predicate, window_closed, window_open,
-    without_start_seek,
+    EDGE_IDENTITY, NODE_IDENTITY, end_from_stored, not_open_end, open_end, push_snapshot_predicate,
+    window_closed, window_open, without_start_seek,
 };
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
@@ -267,7 +267,7 @@ impl SqliteStorage {
                 while let Some(row) = rows.next()? {
                     let start: i64 = row.get(0)?;
                     let end: Option<i64> = row.get(1)?;
-                    for v in [Some(start), end].into_iter().flatten() {
+                    for v in [Some(start), end_from_stored(end)].into_iter().flatten() {
                         if Snapshot::new(v).band() == band {
                             let seq = Snapshot::new(v).seq();
                             max = Some(max.map_or(seq, |m| m.max(seq)));
@@ -354,6 +354,8 @@ impl SqliteStorage {
                          AND ((snapshot_start >= ?1 AND snapshot_start % ?1 != 0)
                               OR (",
             window_closed!(),
+            " AND ",
+            not_open_end!(),
             "
                                    AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0)))
                    + (SELECT COUNT(*) FROM edges
@@ -361,6 +363,8 @@ impl SqliteStorage {
                          AND ((snapshot_start >= ?1 AND snapshot_start % ?1 != 0)
                               OR (",
             window_closed!(),
+            " AND ",
+            not_open_end!(),
             "
                                    AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0))) AS row_count,
                      (SELECT MAX(v) FROM (
@@ -372,6 +376,8 @@ impl SqliteStorage {
                            WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                              AND ",
             window_closed!(),
+            " AND ",
+            not_open_end!(),
             "
                              AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
                           UNION ALL
@@ -383,6 +389,8 @@ impl SqliteStorage {
                            WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                              AND ",
             window_closed!(),
+            " AND ",
+            not_open_end!(),
             "
                              AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
                      )) AS max_working"
@@ -543,11 +551,12 @@ impl SqliteStorage {
     /// successor is exactly the snapshot an open-window marker cannot see.
     ///
     /// # Errors
+    /// [`SqliteError::NotBuiltForLean`] on a Lean file;
     /// [`SqliteError::Backend`] on a driver/transport failure.
     pub async fn high_water(&self, scope: &Scope) -> Result<Snapshot, SqliteError> {
         let scope = scope.clone();
         let counter = Arc::clone(&self.reader_high_water_queries);
-        let format = self.high_water_format();
+        let format = self.high_water_format()?;
         self.conn
             .with_read(move |conn| {
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
@@ -567,8 +576,13 @@ impl SqliteStorage {
     /// schema open read yet reads the Legacy mark, which leaves out receipt
     /// numbers. Every board opener reads the format first, and the board graph
     /// refuses a store that reports none.
-    pub(crate) fn high_water_format(&self) -> BoardFormat {
-        self.board_format().unwrap_or(BoardFormat::Legacy)
+    ///
+    /// # Errors
+    /// [`SqliteError::NotBuiltForLean`] on a Lean file, whose mark is not
+    /// built.
+    pub(crate) fn high_water_format(&self) -> Result<BoardFormat, SqliteError> {
+        self.refuse_on_lean("the high-water mark")?;
+        Ok(self.board_format().unwrap_or(BoardFormat::Legacy))
     }
 
     /// Whether a board read may name the board read indexes: the work schema
@@ -1633,6 +1647,7 @@ impl SqliteStorage {
     }
 
     /// Receipt payload validity belongs to the Work decoder, including foreign owners.
+    /// A Lean file yields only [`SqliteError::NotBuiltForLean`].
     pub fn work_receipt_edges_at(
         &self,
         scope: &Scope,
@@ -1640,6 +1655,9 @@ impl SqliteStorage {
         recipients: &[String],
         at: Snapshot,
     ) -> BoxStream<'static, Result<Edge, SqliteError>> {
+        if let Err(refused) = self.refuse_on_lean("the receipt edge read") {
+            return refused_stream(refused);
+        }
         if ids.is_empty() {
             return Box::pin(futures::stream::empty());
         }
@@ -1996,12 +2014,42 @@ impl SqliteStorage {
     }
 }
 
-pub(crate) const HIGH_WATER_SQL: [&str; 2] = [
-    "SELECT COALESCE(MAX(COALESCE(snapshot_end, snapshot_start)), 0) FROM nodes
-     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
-    "SELECT COALESCE(MAX(COALESCE(snapshot_end, snapshot_start)), 0) FROM edges
-     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
-];
+/// The high-water aggregate of one table, as SQL text.
+///
+/// The inner arm, `reached`, is one endpoint seek of the table's high-water
+/// index, and leaves out a row whose end is the open end: that end is no
+/// snapshot any row reached. It bounds the endpoint with `<`, not `<>`: a
+/// range on the index's last column keeps the aggregate a seek to one entry,
+/// where `<>` walks every window of the scope. The outer arm counts a row with
+/// the open end at its start. Such a row counts only when it starts above
+/// `reached`, and every other row that starts there ends below its own start,
+/// which no writer makes. So the arm seeks the start index above `reached` and
+/// stops at the first open-end row from the top. The unary `+`
+/// keeps the planner off the closed rows' index, whose open-end entries it would
+/// walk one by one.
+macro_rules! high_water_sql {
+    ($table:literal) => {
+        concat!(
+            "SELECT MAX(reached, COALESCE((SELECT MAX(snapshot_start) FROM ",
+            $table,
+            "
+     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+       AND snapshot_start > reached AND +snapshot_end = ",
+            open_end!(),
+            "), 0)) FROM (
+     SELECT COALESCE(MAX(COALESCE(snapshot_end, snapshot_start)), 0) AS reached FROM ",
+            $table,
+            "
+     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+       AND COALESCE(snapshot_end, snapshot_start) < ",
+            open_end!(),
+            "
+)"
+        )
+    };
+}
+
+pub(crate) const HIGH_WATER_SQL: [&str; 2] = [high_water_sql!("nodes"), high_water_sql!("edges")];
 
 /// What a Compact board file adds to the high-water mark: the greatest receipt
 /// change number and the floor of numbers handed to rows since removed. A
@@ -3239,7 +3287,7 @@ fn row_to_node(row: &Row<'_>) -> Result<Node, SqliteError> {
         },
         version: SnapshotWindow {
             snapshot_start: Snapshot::new(snapshot_start),
-            snapshot_end: snapshot_end.map(Snapshot::new),
+            snapshot_end: end_from_stored(snapshot_end).map(Snapshot::new),
         },
         enrichment,
     })
@@ -3325,7 +3373,7 @@ fn row_to_edge(row: &Row<'_>) -> Result<Edge, SqliteError> {
         veracity: veracity.map(|v| v as f32),
         version: SnapshotWindow {
             snapshot_start: Snapshot::new(snapshot_start),
-            snapshot_end: snapshot_end.map(Snapshot::new),
+            snapshot_end: end_from_stored(snapshot_end).map(Snapshot::new),
         },
         span,
     };
@@ -3399,6 +3447,7 @@ fn row_to_graph_edge(row: &Row<'_>) -> Result<GraphEdgeRow, SqliteError> {
 
 #[cfg(test)]
 mod tests {
+    use hylla_test_support::rows::open_sql;
     use std::num::NonZeroU32;
 
     use futures::StreamExt;
@@ -5848,10 +5897,16 @@ mod tests {
                  SELECT {scoped},{from},{to},'depends_on','{relation}','fixture',1,'EXTRACTED',1000000 FROM {table};"
             )
         };
+        // An open row ("NULL") leaves its end out, so the table's default gives
+        // the open end.
         let node = |id: &str, kind: &str, start: &str, end: &str, content: &str, table: &str| {
+            let (end_column, end_value) = match end {
+                "NULL" => (String::new(), String::new()),
+                end => (",snapshot_end".to_owned(), format!(",{end}")),
+            };
             format!(
-                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,snapshot_end,content)
-                 SELECT {scoped},{id},'{kind}','n',{start},{end},{content} FROM {table};"
+                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start{end_column},content)
+                 SELECT {scoped},{id},'{kind}','n',{start}{end_value},{content} FROM {table};"
             )
         };
         let card_id = format!("'{root}/card/open-'||c");
@@ -7001,14 +7056,17 @@ mod tests {
                     let double =
                         "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,snapshot_end,content)
                          SELECT scope_kind,artifact_id,branch,node_id,kind,name,?2,?3,?4 FROM nodes WHERE node_id = ?1 AND snapshot_start = ?5";
+                    let double_open =
+                        "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
+                         SELECT scope_kind,artifact_id,branch,node_id,kind,name,?2,?3 FROM nodes WHERE node_id = ?1 AND snapshot_start = ?4";
                     let first = committed(1);
                     if let Some(closed_to) = closed_to {
                         conn.execute(
                             double,
-                            (&owned, closed_from, Some(closed_to), "{\"column\":\"gone\"}", first),
+                            (&owned, closed_from, closed_to, "{\"column\":\"gone\"}", first),
                         )?;
                     }
-                    conn.execute(double, (&owned, open_from, None::<i64>, &content, first))?;
+                    conn.execute(double_open, (&owned, open_from, &content, first))?;
                     Ok(())
                 })
                 .await
@@ -7571,27 +7629,27 @@ mod tests {
         let scope = Scope::Artifact(ArtifactRef::new("history-board", "main").expect("scope"));
         storage.conn.with_conn(|conn| {
             conn.execute_batch(
-                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
-                 VALUES ('artifact','history-board','main','history-board@main/card','work.card','card',1000000,'{\"column\":\"backlog\"}');
+                &format!("INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
+                 VALUES ('artifact','history-board','main','history-board@main/card','work.card','card',1000000,'{{\"column\":\"backlog\"}}');
                  WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1000)
                  INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
-                 SELECT 'artifact','history-board','main','question-'||n,'work.question','q',1000000,'{}' FROM seq;
+                 SELECT 'artifact','history-board','main','question-'||n,'work.question','q',1000000,'{{}}' FROM seq;
                  WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1000)
                  INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
-                 SELECT 'artifact','history-board','main','answer-'||n,'work.answer','a',1000000,'{}' FROM seq;
+                 SELECT 'artifact','history-board','main','answer-'||n,'work.answer','a',1000000,'{{}}' FROM seq;
                  WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<54000)
                  INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
-                 SELECT 'artifact','history-board','main','noise-'||n,CASE WHEN n<=25000 THEN 'work.receipt' ELSE 'work.notice' END,'noise',1000000,'{}' FROM seq;
+                 SELECT 'artifact','history-board','main','noise-'||n,CASE WHEN n<=25000 THEN 'work.receipt' ELSE 'work.notice' END,'noise',1000000,'{{}}' FROM seq;
                  INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,snapshot_end,content)
                  SELECT scope_kind,artifact_id,branch,node_id,kind,name,0,1000000,content FROM nodes;
                  INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,snapshot_start)
-                 SELECT scope_kind,artifact_id,branch,node_id,'history-board@main/card','depends_on','on','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.question' AND snapshot_end IS NULL;
+                 SELECT scope_kind,artifact_id,branch,node_id,'history-board@main/card','depends_on','on','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.question' AND {open};
                  INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,snapshot_start)
-                 SELECT scope_kind,artifact_id,branch,node_id,replace(node_id,'answer-','question-'),'depends_on','answers','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.answer' AND snapshot_end IS NULL;
+                 SELECT scope_kind,artifact_id,branch,node_id,replace(node_id,'answer-','question-'),'depends_on','answers','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.answer' AND {open};
                  INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,snapshot_start)
-                 SELECT scope_kind,artifact_id,branch,node_id,'history-board@main/card','depends_on','receipt_of','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.receipt' AND snapshot_end IS NULL;
+                 SELECT scope_kind,artifact_id,branch,node_id,'history-board@main/card','depends_on','receipt_of','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.receipt' AND {open};
                  INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,snapshot_start,snapshot_end)
-                 SELECT scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,0,1000000 FROM edges;"
+                 SELECT scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,0,1000000 FROM edges;", open = open_sql(""))
             )?;
             Ok(())
         }).await.expect("owned history fixture");
@@ -7916,11 +7974,21 @@ mod tests {
                      INSERT OR IGNORE INTO edges
                      (scope_kind, artifact_id, branch, from_id, to_id, edge_family, algo_provenance,
                       confidence, confidence_tier, snapshot_start, snapshot_end)
-                     SELECT 'artifact', 'history', 'main', 'a', 'b', 'depends_on', 'test', 1, 'extracted', n, 20000+n FROM seq;"
+                     SELECT 'artifact', 'history', 'main', 'a', 'b', 'depends_on', 'test', 1, 'extracted', n, 20000+n FROM seq;
+                     WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < {count})
+                     INSERT OR IGNORE INTO nodes
+                     (scope_kind, artifact_id, branch, node_id, kind, name, snapshot_start, snapshot_end)
+                     SELECT 'artifact', 'history', 'main', 'open' || n, 'code.Function', 'n', 30000+n, {open} FROM seq;
+                     WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < {count})
+                     INSERT OR IGNORE INTO edges
+                     (scope_kind, artifact_id, branch, from_id, to_id, edge_family, algo_provenance,
+                      confidence, confidence_tier, snapshot_start, snapshot_end)
+                     SELECT 'artifact', 'history', 'main', 'open' || n, 'b', 'depends_on', 'test', 1, 'extracted', 30000+n, {open} FROM seq;",
+                    open = hylla_model::axes::OPEN
                 ))?;
                 let measured = measure(conn)?;
-                assert_eq!(measured[0].0, 10000 + count);
-                assert_eq!(measured[1].0, 20000 + count);
+                assert_eq!(measured[0].0, 30000 + count, "an open-end node counts at its start");
+                assert_eq!(measured[1].0, 30000 + count, "an open-end edge counts at its start");
                 eprintln!("high_water history={count} (endpoint,VmStep,FullscanStep)={measured:?}");
                 costs.push(measured);
             }
@@ -10990,9 +11058,9 @@ mod tests {
                         )?;
                         let (sk, aid, br, nid) = wkey;
                         tx.execute(
-                            "UPDATE nodes SET snapshot_end = ?5
+                            &format!("UPDATE nodes SET snapshot_end = ?5
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                       AND node_id = ?4 AND snapshot_end IS NULL",
+                       AND node_id = ?4 AND {open}", open = open_sql("")),
                             (sk.as_str(), aid.as_str(), br.as_str(), nid.as_str(), next),
                         )?;
                         paused_tx.send(()).expect("announce pause");
@@ -11001,11 +11069,11 @@ mod tests {
                             .expect("resume");
                         tx.execute(
                             "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
-                         file_path, locator_json, snapshot_start, snapshot_end, enrichment_json,
+                         file_path, locator_json, snapshot_start, enrichment_json,
                          enrichment_status, review_due, review_pass, content, veracity,
                          embedding_rejected)
                      SELECT scope_kind, artifact_id, branch, node_id, kind, name,
-                         file_path, locator_json, ?5, NULL, enrichment_json,
+                         file_path, locator_json, ?5, enrichment_json,
                          enrichment_status, review_due, review_pass, content, veracity,
                          embedding_rejected
                      FROM nodes

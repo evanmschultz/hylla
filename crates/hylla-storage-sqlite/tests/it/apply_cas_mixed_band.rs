@@ -21,6 +21,7 @@ use hylla_storage::{
     CasExpectation, CasIntent, EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, VectorIndex,
 };
 use hylla_storage_sqlite::SqliteStorage;
+use hylla_test_support::rows::{end_from_stored, open_sql};
 
 const DIM: usize = 8;
 const REGION_A: &str = "ef46db3751d8e999";
@@ -110,10 +111,12 @@ async fn embedding_windows(path: &std::path::Path, id: &NodeId) -> Vec<(i64, Opt
              WHERE node_id = ?1 ORDER BY snapshot_start",
         )
         .expect("embedding window query");
-    stmt.query_map([id.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))
-        .expect("embedding window rows")
-        .collect::<Result<Vec<_>, _>>()
-        .expect("window row")
+    stmt.query_map([id.as_str()], |row| {
+        Ok((row.get(0)?, end_from_stored(row.get(1)?)))
+    })
+    .expect("embedding window rows")
+    .collect::<Result<Vec<_>, _>>()
+    .expect("window row")
 }
 
 async fn total_embedding_rows(path: &std::path::Path) -> i64 {
@@ -127,7 +130,10 @@ async fn total_embedding_rows(path: &std::path::Path) -> i64 {
 async fn open_node_rows(path: &std::path::Path, id: &NodeId) -> i64 {
     second_conn(path)
         .query_row(
-            "SELECT count(node_id) FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
+            &format!(
+                "SELECT count(node_id) FROM nodes WHERE node_id = ?1 AND {open}",
+                open = open_sql("")
+            ),
             [id.as_str()],
             |row| row.get(0),
         )

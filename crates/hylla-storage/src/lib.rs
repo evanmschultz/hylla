@@ -14,6 +14,7 @@
 pub mod blob;
 pub mod board_format;
 pub mod error;
+pub mod lean_write;
 pub mod traits;
 mod work_embedding_job;
 
@@ -25,13 +26,17 @@ pub use work_embedding_job::{
 };
 
 pub use blob::BlobStore;
-pub use board_format::{BoardFormat, WORK_FORMAT_COMPACT};
+pub use board_format::{BoardFormat, WORK_FORMAT_COMPACT, WORK_FORMAT_LEAN};
 pub use error::{
     CasDriftCause, ClobberRemedy, IngestDigestError, REMEDY_MARKER, StorageError, WindowBound,
     WorkingAdvanceConflict, WorkingEdgeConflict,
 };
 /// Re-exported beside [`EmbeddingWrite`], whose target identity it completes.
 pub use hylla_model::EmbeddingFacet;
+pub use lean_write::{
+    LeanBoardWrite, LeanBoardWritten, LeanChange, LeanChangeField, LeanOp, LeanPlace, LeanTrace,
+    lean_link_trace_id,
+};
 pub use traits::{
     AbandonReport, Activation, ArtifactMeta, CasExpectation, CasIntent, ConceptRefineWrite,
     DoiBinding, EdgeLabelCount, EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite,

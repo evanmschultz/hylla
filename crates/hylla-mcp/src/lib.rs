@@ -280,6 +280,15 @@ impl TrustGate {
         self.db.lsp_get(language).await.map(|_| ())
     }
 
+    /// Every language's declared attaching kinds: the unit-rule declaration
+    /// ingest cuts items by, so a GDD re-parse cuts the same spans ingest
+    /// stored. Delegates to [`hylla_ingest_host::declared_attaching`].
+    pub(crate) async fn unit_attaching(
+        &self,
+    ) -> Result<hylla_ingest::parser::Attaching, hylla_settings::SettingsError> {
+        hylla_ingest_host::declared_attaching(&self.db).await
+    }
+
     /// Every language's declared `requires_server`: the unit-rule
     /// declaration ingest reads, so the GDD `lsp_gate` asks for a server
     /// exactly where ingest does. Delegates to

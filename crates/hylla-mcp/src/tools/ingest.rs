@@ -46,6 +46,7 @@ use hylla_ingest::{
 };
 use hylla_ingest_host::{
     UnitDeclarationError, declared_embedding_units, declared_language_servers, declared_skip_list,
+    shipped_attaching,
 };
 use hylla_model::release::{ReleaseStamp, SemverParseError, Version};
 use hylla_model::{
@@ -867,6 +868,14 @@ impl Storage for StorageAdapter {
             .await
     }
 
+    async fn lean_board_write(
+        &self,
+        scope: &Scope,
+        write: &hylla_storage::LeanBoardWrite,
+    ) -> Result<hylla_storage::LeanBoardWritten, StorageError> {
+        self.0.lean_board_write(scope, write).await
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         self.0.nodes(q)
     }
@@ -918,6 +927,24 @@ impl Storage for StorageAdapter {
         at: hylla_model::Snapshot,
     ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
         self.0.keyword_terms_at(scope, words, prefix, at).await
+    }
+
+    async fn keyword_hits_of(
+        &self,
+        q: SearchQuery,
+        rows: &[hylla_model::NodeId],
+    ) -> Result<Vec<SearchHit>, StorageError> {
+        self.0.keyword_hits_of(q, rows).await
+    }
+
+    async fn keyword_terms_of(
+        &self,
+        scope: &Scope,
+        words: &[String],
+        rows: &[hylla_model::NodeId],
+        at: hylla_model::Snapshot,
+    ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
+        self.0.keyword_terms_of(scope, words, rows, at).await
     }
 
     async fn work_entry_hits(
@@ -2159,6 +2186,15 @@ impl HyllaServer {
                 .map_err(IngestToolError::UnitDeclarations)?,
             None => EmbeddingUnits::default(),
         };
+        // Items are cut by the unit declaration's attaching kinds. A server
+        // built without settings.db declares no units but still cuts items by
+        // the shipped kinds, as its GDD re-parse of the same store does.
+        let attaching = match &self.settings {
+            Some(_) => None,
+            None => {
+                Some(shipped_attaching().map_err(|e| IngestToolError::UnitDeclarations(e.into()))?)
+            }
+        };
         // A server built without settings.db holds no row, so the shipped
         // definition applies — the list every host applies to an absent row.
         let skip_list = match &self.settings {
@@ -2176,6 +2212,9 @@ impl HyllaServer {
                 .with_call_ignore(call_ignore)
                 .with_skip_list(skip_list),
         );
+        if let Some(attaching) = attaching {
+            pipeline = pipeline.with_attaching(attaching);
+        }
         // Withholding the embedder AND declaring structural-only is what makes
         // `structural` structural: eligible content publishes vector-less under
         // a label on every node and the artifact, never unlabelled.
@@ -2366,9 +2405,8 @@ async fn resolve_doc_loader_in(
 /// naturally have on hand — the full path to `libpdfium.dylib`/`.so`/`.dll`
 /// itself) may name the library file directly. When the configured path is
 /// an existing file, this resolves to its parent directory; otherwise the
-/// configured path is assumed to already be a directory. Mirrors
-/// `hylla-cli`'s `cmd::ingest::pdfium_lib_dir` — see that sibling for the
-/// full rationale.
+/// configured path is assumed to already be a directory. The same rule as
+/// [`hylla_ingest_host::pdfium_lib_dir`].
 fn pdfium_lib_dir(configured: &str) -> camino::Utf8PathBuf {
     let path = camino::Utf8Path::new(configured);
     if path.is_file() {

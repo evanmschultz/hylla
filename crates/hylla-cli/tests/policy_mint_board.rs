@@ -23,6 +23,7 @@ mod common;
 mod settings_rows;
 
 use common::{ServeIo, response_ceiling, send_line};
+use hylla_test_support::rows::open_sql;
 
 const ARTIFACT: &str = "github.com/hylla-io/board-policy-fixture";
 const BRANCH: &str = "main";
@@ -1709,8 +1710,11 @@ async fn the_holders_close_and_repair_pass_the_orchestrator_seal_and_stop_where_
     let plain = rusqlite::Connection::open(fixture.data_dir().join("work.db")).expect("connection");
     let broken = plain
         .execute(
-            "UPDATE nodes SET content = json_remove(content, '$.assignment.at') \
-             WHERE node_id = ?1 AND snapshot_end IS NULL",
+            &format!(
+                "UPDATE nodes SET content = json_remove(content, '$.assignment.at') \
+             WHERE node_id = ?1 AND {open}",
+                open = open_sql("")
+            ),
             [row_id.as_str()],
         )
         .expect("break the row");

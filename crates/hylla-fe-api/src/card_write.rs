@@ -994,7 +994,9 @@ mod tests {
     use crate::work_board::{attachment_trust, declared_columns, kanban_card};
 
     async fn work() -> WorkGraph {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+            .await
+            .expect("open");
         WorkGraph::from_storage(std::sync::Arc::new(storage))
             .await
             .expect("schema")

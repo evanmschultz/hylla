@@ -20,6 +20,7 @@ mod draft;
 mod embed;
 mod ended_holder;
 mod head;
+mod lean_writes;
 /// The change record's codec: a backward line patch from a new text to its old one.
 pub mod line_patch;
 mod link;
@@ -107,8 +108,9 @@ pub use queue_rows::{QueueCursor, QueueRow, QueueRows};
 pub use receipt_write::ReceiptWrite;
 pub use search::{
     BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
-    EntriesFound, EntryAsk, EntryPage, EntryPageError, EntryShown, EntryWords, MatchField,
-    MatchReason, MatchVia, MixedWeights, SearchMode, SearchRows, SearchStep, SearchSteps,
+    EntriesFound, EntryAsk, EntryPage, EntryPageError, EntryShown, EntryWords, MatchCount,
+    MatchField, MatchReason, MatchVia, MixedWeights, SearchMode, SearchRows, SearchStep,
+    SearchSteps,
 };
 pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
 pub use sight::{Place, Reader, Sight, SightHead, Subject};
@@ -830,6 +832,23 @@ pub struct WorkNode {
     pub assignment: Option<AssignmentRecord>,
     /// What happened, on a queue event node; `None` on every other kind.
     pub queue_event: Option<QueueEvent>,
+    /// On the answer to a question a card raised about itself, the words that
+    /// question showed when the answer landed; `None` on every other node and
+    /// on an answer written before they were kept.
+    pub(crate) question_words: Option<AnsweredWords>,
+}
+
+/// What an automatic question showed when its answer landed, kept on the
+/// answer so a later read of the question needs no history of its card: the
+/// card's question words then, the column the card stood in, and whether
+/// those words were last put there while that column was the person's alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AnsweredWords {
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) column: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) private: bool,
 }
 
 impl WorkNode {
@@ -869,6 +888,7 @@ impl WorkNode {
             draft: None,
             assignment: None,
             queue_event: None,
+            question_words: None,
         }
     }
 
@@ -1830,6 +1850,21 @@ pub enum WorkError {
         /// style or text, a column's order, or the node going.
         what: String,
     },
+    /// A write to a Lean board anchored on a number the item no longer has:
+    /// another write touched it first. `expected` is the `changed_seq` the
+    /// writer gave (`None`: the item must not exist yet), `found` the one
+    /// stored (`None`: no such item). Nothing was written; read it again.
+    #[error(
+        "board item {item} changed since it was read (expected {expected:?}, found {found:?}); nothing was written, read it again"
+    )]
+    LeanDrift {
+        /// The item.
+        item: String,
+        /// The number the writer gave.
+        expected: Option<i64>,
+        /// The number stored.
+        found: Option<i64>,
+    },
     /// A version this node never had. What the caller sent is wrong, so no read
     /// of the board makes it right. Nothing was written.
     #[error("{version:?} is no version this node ever had")]
@@ -2328,6 +2363,8 @@ struct Payload {
     assignment: Option<AssignmentRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     queue_event: Option<QueueEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    question_words: Option<AnsweredWords>,
 }
 
 impl Payload {
@@ -2364,6 +2401,7 @@ impl Payload {
             draft: node.draft.clone(),
             assignment: node.assignment.clone(),
             queue_event: node.queue_event.clone(),
+            question_words: node.question_words.clone(),
         }
     }
 }
@@ -2837,6 +2875,9 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
             )));
         }
     }
+    if payload.question_words.is_some() && kind != WorkNodeKind::Answer {
+        return Err(corrupt(format!("{kind:?} node carries a question's words")));
+    }
     match (&payload.draft, kind == WorkNodeKind::Draft) {
         (Some(record), true) => record.check().map_err(|e| corrupt(e.to_string()))?,
         (None, false) => {}
@@ -2893,6 +2934,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         draft: payload.draft,
         assignment: payload.assignment,
         queue_event: payload.queue_event,
+        question_words: payload.question_words,
     })
 }
 
@@ -2932,6 +2974,13 @@ pub async fn open_sqlite_at(
         .await
         .map_err(StorageError::from)?;
     Ok(storage)
+}
+
+/// The refusal of `feature` on a Lean board file, whose reads and writes are
+/// not built yet. The ordinary open refuses a Lean file. A graph opened for
+/// Lean writes returns this for each action not built on Lean yet.
+pub(crate) fn lean_not_built(feature: &'static str) -> WorkError {
+    WorkError::Storage(StorageError::NotBuiltForLean { feature })
 }
 
 fn addressed_route(row: &Node) -> Result<hylla_storage::WorkAddressedRoute, WorkError> {
@@ -3262,6 +3311,16 @@ impl WorkGraph {
         storage: Arc<SqliteStorage>,
         dim: NonZeroU32,
     ) -> Result<Self, WorkError> {
+        // Read, not written: this handle runs no schema open, yet its store
+        // must know the format before its first board read or write. A Lean
+        // file is refused before its vector index is looked at.
+        let format = storage
+            .load_board_format()
+            .await
+            .map_err(StorageError::from)?;
+        if format == BoardFormat::Lean {
+            return Err(lean_not_built("the board graph"));
+        }
         let stored = storage
             .stored_vector_width()
             .await
@@ -3277,12 +3336,6 @@ impl WorkGraph {
         }
         storage
             .configure_embedding_dim(dim)
-            .map_err(StorageError::from)?;
-        // Read, not written: this handle runs no schema open, yet its store
-        // must know the format before its first board read or write.
-        let format = storage
-            .load_board_format()
-            .await
             .map_err(StorageError::from)?;
         Ok(Self {
             format,
@@ -3355,6 +3408,12 @@ impl WorkGraph {
         let format = storage
             .board_format()
             .ok_or(StorageError::BoardFormatUnreported)?;
+        // The graph's reads and writes are not built for a Lean file yet, so
+        // it refuses one here. The schema open above has already made the
+        // Lean tables; no step after it runs.
+        if format == BoardFormat::Lean {
+            return Err(lean_not_built("the board graph"));
+        }
         match storage.ensure_work_receipt_schema().await {
             Ok(()) | Err(StorageError::WorkReceiptProjectionUnsupported) => {}
             Err(error) => return Err(error.into()),
@@ -3383,6 +3442,7 @@ impl WorkGraph {
             // Its receipt and route shapes (P7, P8) are made current here
             // when they land; a Compact file keeps no Legacy projection.
             BoardFormat::Compact => {}
+            BoardFormat::Lean => return Err(lean_not_built("the board graph")),
         }
         Ok(graph)
     }
@@ -4677,7 +4737,11 @@ impl WorkGraph {
             _ => {}
         }
         let mut on_card = None;
+        let mut causes = Vec::new();
         for edge in self.edges_from(&question.id).await? {
+            if edge.kind == WorkEdgeKind::CausedBy {
+                causes.push(edge.to.clone());
+            }
             if edge.kind == WorkEdgeKind::On {
                 let card = self.read_node(&edge.to).await?;
                 if card.column.is_none() {
@@ -4708,6 +4772,15 @@ impl WorkGraph {
         fresh.to = to;
         fresh.settings_approval = decision;
         fresh.links = resolved.links;
+        if let Some(card) = on_card
+            .as_mut()
+            .filter(|card| causes.as_slice() == std::slice::from_ref(&card.id))
+        {
+            let (shown, words) = self.answered_words(&card.id).await?;
+            fresh.question_words = Some(words);
+            // A settling write is anchored on the version the words came from.
+            *card = shown;
+        }
         Self::mark_entry(
             &mut fresh,
             EntryMeta {
@@ -4732,6 +4805,9 @@ impl WorkGraph {
                 )
                 .await;
         }
+        // This write has no guard on the card's version: a card edit that lands after the
+        // HEAD recheck and before this write leaves the question with the words of a moment
+        // earlier; the private mark still matches its words; card 3a0739d2-f5b0-46d5-957c-bde191c3b769.
         let created = self
             .insert_with(fresh, &key, &edges, resolved.riders, None)
             .await
@@ -4863,6 +4939,49 @@ impl WorkGraph {
                 answer: answer_id,
             }),
             Err(other) => Err(other),
+        }
+    }
+
+    /// The words the question `card` raised about itself shows as its answer
+    /// lands, with the card version they were read from. The words and their
+    /// private mark are read at one pin, so the mark is always the one those
+    /// very words carry and an agent never reads the person's words unmarked.
+    /// The card must still be that version at HEAD after the read; one that
+    /// changed meanwhile is read once more at a new pin, and one that changed
+    /// again refuses as `WorkError::Drift`, as a settling answer's card
+    /// does. Nothing here is silent: an answer that cannot keep its words
+    /// does not land.
+    ///
+    /// # Errors
+    /// `WorkError::Drift`, `WorkError::NotABoardCard`, `WorkError::EmptyTitle`,
+    /// a malformed row or line, or storage failure.
+    async fn answered_words(&self, card: &NodeId) -> Result<(WorkNode, AnsweredWords), WorkError> {
+        let mut again = true;
+        loop {
+            let at = self.high_water().await?;
+            let shown = decode(&self.storage.get_node_at(&self.scope, card, at).await?)?;
+            let column = shown
+                .column
+                .clone()
+                .ok_or_else(|| WorkError::NotABoardCard { id: card.clone() })?;
+            let (title, body) = card_question_text(shown.title.as_deref(), &shown.body)?;
+            let private =
+                head::private_era_text_at(self.storage.as_ref(), &self.scope, card, at).await?;
+            let now = self.read_node(card).await?;
+            if now.uuid == shown.uuid {
+                return Ok((
+                    shown,
+                    AnsweredWords {
+                        title,
+                        body,
+                        column,
+                        private,
+                    },
+                ));
+            }
+            if !std::mem::take(&mut again) {
+                return Err(WorkError::drift(&shown, Some(&now)));
+            }
         }
     }
 
@@ -5009,6 +5128,12 @@ impl WorkGraph {
         self.identify(&mut fresh).await?;
         for rider in &mut riders {
             self.identify(&mut rider.node).await?;
+        }
+        // Every create of an item ends here, so this is where a Lean board
+        // takes its own write: one write number, no column node and no
+        // version row. A card's column was checked before it came here.
+        if self.format == BoardFormat::Lean {
+            return self.lean_insert(fresh, key, links, &riders, &under).await;
         }
         let guard = match guard {
             Some((guard, author)) => Some((guard, self.identified(author.clone()).await?)),
@@ -6904,6 +7029,7 @@ impl WorkGraph {
                 .await?
             }
             BoardFormat::Compact => Vec::new(),
+            BoardFormat::Lean => return Err(lean_not_built("the open questions read")),
         };
         let outgoing = edges_at(open.clone(), false, Vec::new()).await?;
         let mut named: Vec<NodeId> = receipts.iter().map(|edge| edge.from.clone()).collect();
@@ -6997,7 +7123,10 @@ impl WorkGraph {
         let kind = self.read_node(id).await?.kind;
         // Every edit asks who made its card, so this read must cost one card's
         // versions, never every version of every node of its kind. No upper pin:
-        // the history is every committed version there is.
+        // the history is every committed version there is. The pin bounds a
+        // version's start only, so it equals the stored open end
+        // (`hylla_model::axes::OPEN`) without meaning it: no start reaches it,
+        // and each version's end, NULL or the open end, reads as HEAD.
         let rows: Vec<Node> = self
             .storage
             .node_versions_by_ids_at(
@@ -7864,6 +7993,17 @@ impl WorkGraph {
 mod tests {
     use super::*;
 
+    /// A payload names no unknown-field refusal, so a build reads a row a
+    /// newer build wrote with a field it does not know, as an older build
+    /// reads an answer's `question_words`.
+    #[test]
+    fn a_payload_with_a_field_this_build_does_not_know_still_reads() {
+        let row = r#"{"uuid":"00000000-0000-0000-0000-000000000001","author":"orch","body":"yes","a_later_field":{"title":"t","body":"b","column":"todo"}}"#;
+        let payload: Payload = serde_json::from_str(row).expect("unknown field ignored");
+        assert_eq!(payload.body, "yes");
+        assert!(payload.question_words.is_none());
+    }
+
     #[tokio::test]
     async fn addressed_compaction_preserves_only_semantic_step_bodies() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -8458,9 +8598,11 @@ mod tests {
     /// the delete is refused.
     #[tokio::test]
     async fn a_first_draft_saved_inside_a_delete_never_outlives_its_card() {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
             .await
             .expect("schema");
@@ -8544,9 +8686,11 @@ mod tests {
     /// check is driven directly: a future caller must meet it, not bypass it.
     #[tokio::test]
     async fn advance_refuses_an_illegal_link_and_writes_nothing() {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
             .await
             .expect("schema");
@@ -8583,6 +8727,53 @@ mod tests {
         );
         assert_eq!(work.history(&card.id).await.expect("history").len(), 1);
         assert!(work.edges_from(&card.id).await.expect("edges").is_empty());
+    }
+
+    /// The history's pin of the largest number reads every version of one
+    /// card, oldest first: each closed where the next opens, the last one HEAD.
+    #[tokio::test]
+    async fn history_reads_every_version_with_the_last_at_head() {
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("open");
+        let work = WorkGraph::from_storage(Arc::new(storage))
+            .await
+            .expect("schema");
+        let mut current = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Card,
+                    key: "c".to_owned(),
+                    author: Author::new("t").expect("author"),
+                    body: "first".to_owned(),
+                    to: Vec::new(),
+                },
+                &[],
+            )
+            .await
+            .expect("card");
+        for body in ["second", "third"] {
+            current = work
+                .advance(&current, &[], |n| body.clone_into(&mut n.body))
+                .await
+                .expect("edit");
+        }
+
+        let history = work.history(&current.id).await.expect("history");
+        let bodies: Vec<&str> = history.iter().map(|v| v.node.body.as_str()).collect();
+        assert_eq!(bodies, ["first", "second", "third"]);
+        for (index, pair) in history.windows(2).enumerate() {
+            assert_eq!(
+                pair[0].window.snapshot_end,
+                Some(pair[1].window.snapshot_start),
+                "version {index} closes where the next opens"
+            );
+        }
+        let head = work.node_version(&current.id).await.expect("head");
+        assert_eq!(history.last().map(|v| v.window), Some(head.window));
+        assert!(head.window.is_open(), "the last version is HEAD");
     }
 
     fn path_ref(p: &str) -> Result<CorpusRef, WorkError> {
@@ -8707,9 +8898,11 @@ mod tests {
     /// it is the card's open question until answered, and one arrival asks once.
     #[tokio::test]
     async fn a_card_asks_about_itself_once_per_arrival_until_answered() {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
             .await
             .expect("schema");
@@ -8819,9 +9012,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_dot_or_control_key_is_refused() {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
             .await
             .expect("schema");

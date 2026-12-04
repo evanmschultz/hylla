@@ -279,6 +279,10 @@ pub struct UnitRules {
     /// `None` when the language re-exports nothing a server can place, or its
     /// rule is not declared: no re-export of it is then asked about.
     re_exports: Option<ReExportRule>,
+    /// The syntax kinds whose bytes belong to the item they sit on or hold (a
+    /// Rust attribute, a Python decorated definition): such a block is part of
+    /// its item, never a node of its own.
+    attaches: BTreeSet<String>,
 }
 
 impl UnitRules {
@@ -308,7 +312,20 @@ impl UnitRules {
             classes,
             call_hierarchy: BTreeSet::new(),
             re_exports: None,
+            attaches: BTreeSet::new(),
         })
+    }
+
+    /// Declares the kinds whose bytes belong to their item, replacing any held.
+    #[must_use]
+    pub fn with_attaches(mut self, kinds: impl IntoIterator<Item = String>) -> Self {
+        self.attaches = kinds.into_iter().collect();
+        self
+    }
+
+    /// The kinds whose bytes belong to their item.
+    pub fn attaches(&self) -> &BTreeSet<String> {
+        &self.attaches
     }
 
     /// Declares where this language re-exports, replacing any rule held.
@@ -533,6 +550,19 @@ mod tests {
                 kind: "impl_item".into(),
             })
         );
+    }
+
+    #[test]
+    fn attaching_kinds_are_declared_apart_from_the_class() {
+        let held = rules().with_attaches(["attribute_item".to_string()]);
+        assert_eq!(
+            held.attaches()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["attribute_item"]
+        );
+        assert!(rules().attaches().is_empty(), "none held by default");
     }
 
     #[test]

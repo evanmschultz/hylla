@@ -5,10 +5,12 @@
 use std::path::Path;
 
 use hylla_model::{ArtifactRef, Scope, SearchQuery, Snapshot};
-use hylla_storage::{BoardFormat, Storage, StorageError, WORK_FORMAT_COMPACT};
+use hylla_storage::{BoardFormat, Storage, StorageError, WORK_FORMAT_COMPACT, WORK_FORMAT_LEAN};
 use hylla_storage_sqlite::schema::CORPUS_SCHEMA_VERSION;
 use hylla_storage_sqlite::{SqliteError, SqliteStorage, StoreRole, WorkNoticeRow, WriteContention};
-use hylla_test_support::board_format::create_compact_at;
+use hylla_test_support::board_format::{
+    BoardFileError, create_compact_at, create_lean_at, prepare_board_file,
+};
 
 async fn open(path: &Path, role: StoreRole) -> SqliteStorage {
     let store = SqliteStorage::open_local_as(path, role)
@@ -145,39 +147,62 @@ async fn a_compact_board_file_opens_compact_keeps_its_stamp_and_gets_no_legacy_o
     assert_eq!(raw.board_format(), Some(BoardFormat::Compact));
 }
 
-#[tokio::test]
-async fn a_corpus_open_of_a_compact_file_is_refused_before_any_ddl() {
-    let dir = tempfile::tempdir().expect("dir");
-    let path = dir.path().join("hylla.db");
-    create_compact_at(&path).expect("compact file");
-    let bytes = std::fs::read(&path).expect("bytes");
+type Maker = fn(&Path) -> Result<(), BoardFileError>;
 
-    let store = SqliteStorage::open_local(&path).await.expect("open");
-    assert_eq!(store.role(), StoreRole::Corpus);
-    let refused = Storage::ensure_schema(&store).await;
-    assert!(
-        matches!(
-            refused,
-            Err(StorageError::SchemaTooNew { found, supported })
-                if found == WORK_FORMAT_COMPACT && supported == CORPUS_SCHEMA_VERSION
-        ),
-        "{refused:?}"
-    );
-    assert!(matches!(
-        store.schema_version().await,
-        Err(SqliteError::SchemaTooNew { .. })
-    ));
-    assert!(matches!(
-        store.ensure_search_schema().await,
-        Err(SqliteError::SchemaTooNew { .. })
-    ));
-    assert_eq!(store.board_format(), None);
-    drop(store);
-    assert_eq!(
-        std::fs::read(&path).expect("bytes"),
-        bytes,
-        "file unchanged"
-    );
+/// A Compact and a Lean file are each refused by the corpus role at every
+/// door that reads the stamp, before any DDL.
+#[tokio::test]
+async fn a_corpus_open_of_a_compact_or_lean_file_is_refused_before_any_ddl() {
+    let cases: [(&str, Maker, i64); 2] = [
+        ("compact", create_compact_at, WORK_FORMAT_COMPACT),
+        ("lean", create_lean_at, WORK_FORMAT_LEAN),
+    ];
+    for (name, make, made) in cases {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("hylla.db");
+        make(&path).expect("board file");
+        let bytes = std::fs::read(&path).expect("bytes");
+
+        let store = SqliteStorage::open_local(&path).await.expect("open");
+        assert_eq!(store.role(), StoreRole::Corpus);
+        let refused = Storage::ensure_schema(&store).await;
+        assert!(
+            matches!(
+                refused,
+                Err(StorageError::SchemaTooNew { found, supported })
+                    if found == made && supported == CORPUS_SCHEMA_VERSION
+            ),
+            "{name}: {refused:?}"
+        );
+        assert!(
+            matches!(
+                store.schema_version().await,
+                Err(SqliteError::SchemaTooNew { .. })
+            ),
+            "{name}"
+        );
+        assert!(
+            matches!(
+                store.ensure_search_schema().await,
+                Err(SqliteError::SchemaTooNew { .. })
+            ),
+            "{name}"
+        );
+        assert!(
+            matches!(
+                store.load_board_format().await,
+                Err(SqliteError::SchemaTooNew { .. })
+            ),
+            "{name}"
+        );
+        assert_eq!(store.board_format(), None, "{name}");
+        drop(store);
+        assert_eq!(
+            std::fs::read(&path).expect("bytes"),
+            bytes,
+            "{name}: file unchanged"
+        );
+    }
 }
 
 #[tokio::test]
@@ -185,7 +210,8 @@ async fn a_work_open_refuses_every_other_stamp_above_the_corpus_version() {
     for found in [
         CORPUS_SCHEMA_VERSION + 1,
         WORK_FORMAT_COMPACT - 1,
-        WORK_FORMAT_COMPACT + 1,
+        WORK_FORMAT_LEAN + 1,
+        i64::from(i32::MAX),
     ] {
         let dir = tempfile::tempdir().expect("dir");
         let path = dir.path().join("work.db");
@@ -195,7 +221,7 @@ async fn a_work_open_refuses_every_other_stamp_above_the_corpus_version() {
         let refused = Storage::ensure_schema(&store).await;
         assert!(
             matches!(refused, Err(StorageError::SchemaTooNew { found: f, supported })
-                if f == found && supported == WORK_FORMAT_COMPACT),
+                if f == found && supported == WORK_FORMAT_LEAN),
             "{found}: {refused:?}"
         );
         drop(store);
@@ -489,4 +515,322 @@ async fn a_corpus_file_reports_legacy_and_stays_at_the_corpus_version() {
         CORPUS_SCHEMA_VERSION
     );
     assert_eq!(stamp(&path), CORPUS_SCHEMA_VERSION);
+}
+
+/// Every table a Lean file holds after its open, less the stored parts of
+/// the keyword index, which SQLite names after it.
+const LEAN_TABLES: [&str; 12] = [
+    "board_change",
+    "board_clock",
+    "board_embed_queue",
+    "board_embed_state",
+    "board_place",
+    "board_text",
+    "edges",
+    "gone",
+    "nodes",
+    "work_change_floor",
+    "work_notices",
+    "work_receipts",
+];
+
+/// Every trigger a Lean file holds after its open: the keyword index's and
+/// the embedding queue's on `nodes`, the receipt and floor guards, and the
+/// write clock's guards. No Legacy snapshot or projection trigger.
+const LEAN_TRIGGERS: [&str; 12] = [
+    "board_clock_kept",
+    "board_clock_never_falls",
+    "board_clock_one_row",
+    "board_embed_queue_ad",
+    "board_embed_queue_ai",
+    "board_embed_queue_au",
+    "board_text_ad",
+    "board_text_ai",
+    "board_text_au",
+    "work_change_floor_never_falls",
+    "work_receipts_first_wins",
+    "work_receipts_removed_raise_floor",
+];
+
+/// The tables only a Lean file has.
+const LEAN_ONLY: [&str; 4] = ["board_change", "board_clock", "board_place", "gone"];
+
+fn names_of(path: &Path, kind: &str) -> Vec<String> {
+    master(path)
+        .into_iter()
+        .filter(|(t, name, _)| t == kind && !(t == "table" && name.starts_with("board_text_")))
+        .map(|(_, name, _)| name)
+        .collect()
+}
+
+fn columns(path: &Path, table: &str) -> Vec<String> {
+    let conn = rusqlite::Connection::open(path).expect("raw");
+    let mut stmt = conn
+        .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+        .expect("prepare");
+    stmt.query_map([], |row| row.get(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows")
+}
+
+fn auto_vacuum(path: &Path) -> i64 {
+    rusqlite::Connection::open(path)
+        .expect("raw")
+        .query_row("PRAGMA auto_vacuum", [], |row| row.get(0))
+        .expect("auto_vacuum")
+}
+
+/// A Lean file opens as Lean in the work role: its stamp stays 101, it gets
+/// exactly the Lean tables and triggers and no Legacy object, and a second
+/// open changes nothing.
+#[tokio::test]
+async fn a_lean_board_file_opens_lean_keeps_its_stamp_and_gets_only_the_lean_tables() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("work.db");
+    create_lean_at(&path).expect("lean file");
+
+    let store = open(&path, StoreRole::Work).await;
+    assert_eq!(store.board_format(), None, "unread before the schema open");
+    Storage::ensure_schema(&store).await.expect("schema");
+    assert_eq!(store.board_format(), Some(BoardFormat::Lean));
+    assert_eq!(Storage::board_format(&store), Some(BoardFormat::Lean));
+    assert_eq!(
+        store.schema_version().await.expect("version"),
+        WORK_FORMAT_LEAN
+    );
+    drop(store);
+    assert_eq!(stamp(&path), WORK_FORMAT_LEAN);
+    assert_eq!(auto_vacuum(&path), 2, "incremental, as made");
+    assert_eq!(names_of(&path, "table"), LEAN_TABLES);
+    assert_eq!(names_of(&path, "trigger"), LEAN_TRIGGERS);
+    assert_eq!(legacy_objects(&path), Vec::<String>::new());
+    let node_columns = columns(&path, "nodes");
+    for column in ["row", "changed_seq", "maker", "snapshot_start", "content"] {
+        assert!(
+            node_columns.iter().any(|c| c == column),
+            "nodes has {column}: {node_columns:?}"
+        );
+    }
+
+    let before = master(&path);
+    let again = open(&path, StoreRole::Work).await;
+    Storage::ensure_schema(&again).await.expect("reopen");
+    drop(again);
+    assert_eq!(master(&path), before, "a second open changes nothing");
+    assert_eq!(stamp(&path), WORK_FORMAT_LEAN);
+
+    let raw = open(&path, StoreRole::Work).await;
+    assert_eq!(
+        raw.load_board_format().await.expect("load"),
+        BoardFormat::Lean
+    );
+    assert_eq!(raw.board_format(), Some(BoardFormat::Lean));
+}
+
+/// What one door of a Lean file came back with.
+fn door_outcome<T>(result: Result<T, SqliteError>) -> String {
+    match result {
+        Ok(_) => "ok".to_owned(),
+        Err(SqliteError::NotBuiltForLean { .. }) => "not built for lean".to_owned(),
+        Err(error) => format!("{error:?}"),
+    }
+}
+
+/// Every door that reads or sets up a board file's schema, on a Lean file
+/// already opened: each answers as listed, none restamps the file, and none
+/// adds or changes a schema object. A fresh handle runs each door, so no
+/// door leans on another's format read.
+#[tokio::test]
+async fn no_door_restamps_a_lean_file_or_gives_it_a_legacy_object() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("work.db");
+    create_lean_at(&path).expect("lean file");
+    let first = open(&path, StoreRole::Work).await;
+    Storage::ensure_schema(&first).await.expect("schema");
+    drop(first);
+    let opened = master(&path);
+
+    let doors = [
+        "ensure_schema",
+        "ensure_work_receipt_schema",
+        "ensure_search_schema",
+        "ensure_vector_schema",
+        "load_board_format",
+        "schema_version",
+    ];
+    for door in doors {
+        for warmed in [false, true] {
+            let store = open(&path, StoreRole::Work).await;
+            if warmed {
+                store.load_board_format().await.expect("load");
+            }
+            let outcome = match door {
+                "ensure_schema" => door_outcome(store.ensure_schema().await),
+                "ensure_work_receipt_schema" => {
+                    door_outcome(store.ensure_work_receipt_schema().await)
+                }
+                "ensure_search_schema" => door_outcome(store.ensure_search_schema().await),
+                "ensure_vector_schema" => door_outcome(store.ensure_vector_schema().await),
+                "load_board_format" => door_outcome(store.load_board_format().await),
+                "schema_version" => door_outcome(store.schema_version().await),
+                other => unreachable!("{other}"),
+            };
+            let want = match door {
+                "ensure_work_receipt_schema" | "ensure_vector_schema" => "not built for lean",
+                _ => "ok",
+            };
+            let case = format!("{door}, format read first: {warmed}");
+            assert_eq!(outcome, want, "{case}");
+            drop(store);
+            assert_eq!(stamp(&path), WORK_FORMAT_LEAN, "{case}: the stamp is kept");
+            assert_eq!(master(&path), opened, "{case}: no schema change");
+        }
+    }
+}
+
+/// A Legacy or Compact file's open makes no Lean table and keeps its stamp.
+#[tokio::test]
+async fn a_legacy_or_compact_open_makes_no_lean_table() {
+    for (format, want) in [
+        (BoardFormat::Legacy, CORPUS_SCHEMA_VERSION),
+        (BoardFormat::Compact, WORK_FORMAT_COMPACT),
+    ] {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("work.db");
+        prepare_board_file(&path, format).expect("board file");
+        let store = open(&path, StoreRole::Work).await;
+        Storage::ensure_schema(&store).await.expect("schema");
+        Storage::ensure_work_receipt_schema(&store)
+            .await
+            .expect("work schema");
+        assert_eq!(store.board_format(), Some(format));
+        drop(store);
+        assert_eq!(stamp(&path), want, "{format}");
+        let lean: Vec<String> = names_of(&path, "table")
+            .into_iter()
+            .filter(|name| LEAN_ONLY.contains(&name.as_str()))
+            .collect();
+        assert_eq!(lean, Vec::<String>::new(), "{format}");
+        assert!(
+            !columns(&path, "nodes").iter().any(|c| c == "changed_seq"),
+            "{format}: no Lean column on nodes"
+        );
+    }
+}
+
+/// Every read that picks its path by the board format, on a Lean file opened
+/// through the adapter: each is refused as not built for Lean, so a Lean file
+/// is never read as a Legacy or Compact one.
+#[tokio::test]
+async fn every_read_that_picks_its_path_by_format_refuses_a_lean_file() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("work.db");
+    create_lean_at(&path).expect("lean file");
+    let store = open(&path, StoreRole::Work).await;
+    Storage::ensure_schema(&store).await.expect("schema");
+    assert_eq!(store.board_format(), Some(BoardFormat::Lean));
+
+    let artifact = ArtifactRef::new("hylla.work", "main").expect("artifact");
+    let ids = [hylla_model::NodeIdBuilder::new(&artifact)
+        .segment("a")
+        .build()];
+    let readers = ["reader".to_owned()];
+    let words = ["plan".to_owned()];
+    let at = Snapshot::new(0);
+    let reads = [
+        "search",
+        "keyword_prefix_ids",
+        "keyword_terms_at",
+        "keyword_hits_of",
+        "keyword_terms_of",
+        "work_entry_hits",
+        "high_water",
+        "work_changes_since",
+        "work_receipt_edges_at",
+        "work_receipt_projection_state",
+        "work_addressed_projection_state",
+        "work_notices_all",
+        "admit_work_embedding_job",
+    ];
+    let mut found = Vec::new();
+    for read in reads {
+        let outcome = match read {
+            "search" => door_outcome(
+                store
+                    .search(SearchQuery {
+                        query: "anything".into(),
+                        ..SearchQuery::default()
+                    })
+                    .await,
+            ),
+            "keyword_prefix_ids" => {
+                door_outcome(store.keyword_prefix_ids(&scope(), "any", at).await)
+            }
+            "keyword_terms_at" => door_outcome(
+                store
+                    .keyword_terms_at(&scope(), &words, Some("re"), at)
+                    .await,
+            ),
+            "keyword_hits_of" => door_outcome(
+                store
+                    .keyword_hits_of(
+                        SearchQuery {
+                            query: "anything".into(),
+                            ..SearchQuery::default()
+                        },
+                        &ids,
+                    )
+                    .await,
+            ),
+            "keyword_terms_of" => {
+                door_outcome(store.keyword_terms_of(&scope(), &words, &ids, at).await)
+            }
+            "work_entry_hits" => door_outcome(
+                store
+                    .work_entry_hits(&scope(), &words, None, at, std::sync::Arc::default(), 10, 0)
+                    .await,
+            ),
+            "high_water" => door_outcome(store.high_water(&scope()).await),
+            "work_changes_since" => door_outcome(
+                store
+                    .work_changes_since(&scope(), &readers, at, std::num::NonZeroU32::MIN)
+                    .await,
+            ),
+            "work_receipt_edges_at" => door_outcome(
+                futures::TryStreamExt::try_collect::<Vec<_>>(store.work_receipt_edges_at(
+                    &scope(),
+                    &ids,
+                    &readers,
+                    at,
+                ))
+                .await,
+            ),
+            "work_receipt_projection_state" => {
+                door_outcome(store.work_receipt_projection_state(&scope()).await)
+            }
+            "work_addressed_projection_state" => {
+                door_outcome(store.work_addressed_projection_state(&scope()).await)
+            }
+            "work_notices_all" => door_outcome(store.work_notices_all().await),
+            "admit_work_embedding_job" => door_outcome(
+                store
+                    .admit_work_embedding_job(
+                        &artifact,
+                        &hylla_storage::WorkEmbeddingDeclarationId::parse("a".repeat(64))
+                            .expect("declaration"),
+                    )
+                    .await,
+            ),
+            other => unreachable!("{other}"),
+        };
+        found.push((read, outcome));
+    }
+    let want: Vec<(&str, String)> = reads
+        .iter()
+        .map(|read| (*read, "not built for lean".to_owned()))
+        .collect();
+    assert_eq!(found, want);
+    drop(store);
+    assert_eq!(stamp(&path), WORK_FORMAT_LEAN, "the stamp is kept");
 }

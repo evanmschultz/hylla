@@ -576,6 +576,13 @@ pub enum CasIntent {
         /// replaced child is drift — and every anchored child to still match its
         /// own [`EnrichmentChildAnchor`].
         children: BTreeMap<NodeId, EnrichmentChildAnchor>,
+        /// The `snapshot_start` each direct dependency-ordering target held at
+        /// the pin the submit's context was read at, keyed by its [`NodeId`].
+        /// Each one's open row must still start there. A re-ingest keeps the
+        /// row of a target that holds no summary when only a dependency
+        /// changed, so the target's own anchor cannot see that change; this
+        /// one does, for a context read at a pin older than the change.
+        dependencies: BTreeMap<NodeId, Snapshot>,
     },
     /// Closes a set of nodes together with every edge touching them, leaving
     /// no open edge that names a closed node. The dangling-edge check runs in
@@ -3524,6 +3531,29 @@ pub trait Storage: Send + Sync {
         })
     }
 
+    /// Writes one change to a Lean board file in one transaction. The write
+    /// raises the board clock once, applies `write.ops` in order, stamps
+    /// every row it touches with the new number, and appends each of
+    /// `write.changes` under that number. Any refusal writes nothing.
+    ///
+    /// # Errors
+    /// The default is [`StorageError::LeanWritesUnsupported`]: a wrapper
+    /// forwards this. A Legacy or Compact file refuses as
+    /// [`StorageError::LeanOnly`]; a store whose format no schema open read
+    /// as [`StorageError::BoardFormatUnreported`]; an item other than the
+    /// writer read as [`StorageError::LeanWriteDrift`], a link as
+    /// [`StorageError::LeanLinkDrift`]; a write that breaks
+    /// its own rules as [`StorageError::LeanWriteInvalid`].
+    async fn lean_board_write(
+        &self,
+        _scope: &Scope,
+        _write: &crate::LeanBoardWrite,
+    ) -> Result<crate::LeanBoardWritten, StorageError> {
+        Err(StorageError::LeanWritesUnsupported {
+            method: "lean_board_write",
+        })
+    }
+
     /// Streams every node matching `q`, cursor-drained by the adapter
     /// internally — this is the DEFAULT read shape (NO SILENT CAPS): a caller
     /// iterating this stream to completion sees every
@@ -3798,6 +3828,40 @@ pub trait Storage: Send + Sync {
         _scope: &Scope,
         _words: &[String],
         _prefix: Option<&str>,
+        _at: Snapshot,
+    ) -> Result<Option<Vec<KeywordTerm>>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
+    /// The hits `q` finds among `rows` alone, each scored as [`Self::search`]
+    /// scores it for the same `q`, in no set order. A search that has read
+    /// the best hits first asks this for the rest of a few rows only. `q`'s
+    /// paging is ignored.
+    ///
+    /// # Errors
+    /// Storage failure, or a pin the index can no longer answer. The default
+    /// is [`StorageError::WorkBoardReadUnsupported`]: a wrapper forwards this.
+    async fn keyword_hits_of(
+        &self,
+        _q: SearchQuery,
+        _rows: &[NodeId],
+    ) -> Result<Vec<SearchHit>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
+    /// What [`Self::keyword_terms_at`] answers for `words` and no beginning,
+    /// for `rows` alone: each of `words` that the index holds on each of
+    /// them, with the column it is in. `None` when this file keeps no such
+    /// list of its words.
+    ///
+    /// # Errors
+    /// Storage failure, a pin the index can no longer answer, or an adapter
+    /// without the work board reads.
+    async fn keyword_terms_of(
+        &self,
+        _scope: &Scope,
+        _words: &[String],
+        _rows: &[NodeId],
         _at: Snapshot,
     ) -> Result<Option<Vec<KeywordTerm>>, StorageError> {
         Err(StorageError::WorkBoardReadUnsupported)
@@ -4740,6 +4804,7 @@ mod tests {
                                 .unwrap(),
                             expected_prior_enrichment: None,
                             children: BTreeMap::new(),
+                            dependencies: BTreeMap::new(),
                         },
                     },
                     vec![0.0; 8],
@@ -4913,11 +4978,14 @@ mod tests {
     }
 
     /// The window a row holds from `start`, closed at `end` when one is given.
-    /// A struct literal, so an end below its start can be built.
+    /// A struct literal, so an end below its start can be built. A stored end
+    /// of [`hylla_model::axes::OPEN`] decodes as no end, as the adapter reads it.
     fn window(start: i64, end: Option<i64>) -> hylla_model::SnapshotWindow {
         hylla_model::SnapshotWindow {
             snapshot_start: Snapshot::new(start),
-            snapshot_end: end.map(Snapshot::new),
+            snapshot_end: end
+                .filter(|&end| end != hylla_model::axes::OPEN)
+                .map(Snapshot::new),
         }
     }
 
@@ -4975,22 +5043,33 @@ mod tests {
     }
 
     /// The default high water counts an open row at its START, node or edge,
-    /// and the greatest row wins across both kinds.
+    /// whether its stored end is NULL or the open end, and the greatest row
+    /// wins across both kinds.
     #[tokio::test]
     async fn the_default_high_water_counts_an_open_row_at_its_start() {
-        let open_node = default_high_water(
-            vec![node_with(window(9, None))],
-            vec![edge_with(window(2, Some(4)))],
-        )
-        .await;
-        assert_eq!(open_node, 9, "an open node reaches its start");
-
-        let open_edge = default_high_water(
-            vec![node_with(window(2, Some(4)))],
-            vec![edge_with(window(9, None))],
-        )
-        .await;
-        assert_eq!(open_edge, 9, "an open edge reaches its start");
+        let open = hylla_model::axes::OPEN;
+        let cases = [
+            ("an open node", (9, None), (2, Some(4))),
+            (
+                "a node stored with the open end",
+                (9, Some(open)),
+                (2, Some(4)),
+            ),
+            ("an open edge", (2, Some(4)), (9, None)),
+            (
+                "an edge stored with the open end",
+                (2, Some(4)),
+                (9, Some(open)),
+            ),
+        ];
+        for (name, (node_start, node_end), (edge_start, edge_end)) in cases {
+            let high = default_high_water(
+                vec![node_with(window(node_start, node_end))],
+                vec![edge_with(window(edge_start, edge_end))],
+            )
+            .await;
+            assert_eq!(high, 9, "{name} reaches its start");
+        }
     }
 
     /// A row whose end sits BELOW its start counts at its end, never at the

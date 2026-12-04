@@ -1,6 +1,7 @@
 use super::*;
 use crate::{AttachPolicy, AttachmentFile, DeclaredColumns, NewCard};
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
+use hylla_test_support::rows::open_sql;
 
 #[test]
 fn exclusive_rename_never_overwrites_an_occupied_restore_path() {
@@ -383,7 +384,10 @@ async fn a_duty_edge_does_not_hold_a_purged_card_and_closes_with_it() {
     let plain = rusqlite::Connection::open(data.path().join("work.db")).expect("plain");
     let open: i64 = plain
         .query_row(
-            "SELECT COUNT(*) FROM edges WHERE snapshot_end IS NULL AND (from_id = ?1 OR to_id = ?1)",
+            &format!(
+                "SELECT COUNT(*) FROM edges WHERE {open} AND (from_id = ?1 OR to_id = ?1)",
+                open = open_sql("")
+            ),
             [card.id.as_str()],
             |row| row.get(0),
         )

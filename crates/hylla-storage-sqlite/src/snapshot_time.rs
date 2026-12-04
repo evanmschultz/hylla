@@ -345,6 +345,7 @@ pub(crate) async fn assert_every_window_is_dated(storage: &SqliteStorage) {
 mod tests {
     use hylla_model::{ChangeSet, ConfidenceTier, Edge, EdgeFamily, NodeIdBuilder, SnapshotWindow};
     use hylla_test_support::fixtures::{make_node, test_artifact};
+    use hylla_test_support::rows::end_from_stored;
 
     use super::*;
 
@@ -411,7 +412,7 @@ mod tests {
             out.push((
                 row.get(0).expect("uuid"),
                 row.get(1).expect("start"),
-                row.get(2).expect("end"),
+                end_from_stored(row.get(2).expect("end")),
             ));
         }
         out

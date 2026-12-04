@@ -25,6 +25,7 @@ use hylla_storage::{
     EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, VectorIndex, WorkingAdvance,
 };
 use hylla_storage_sqlite::SqliteStorage;
+use hylla_test_support::rows::open_sql;
 
 const DIM: usize = 8;
 
@@ -106,7 +107,8 @@ async fn raw_column(path: &Path, id: &NodeId, column: &str) -> Vec<u8> {
         .query_row(
             &format!(
                 "SELECT CAST({column} AS BLOB) FROM nodes \
-                 WHERE node_id = ?1 AND snapshot_end IS NULL"
+                 WHERE node_id = ?1 AND {open}",
+                open = open_sql("")
             ),
             [id.as_str()],
             |row| row.get(0),
@@ -277,6 +279,7 @@ async fn assert_cas_graft_preserves_name(db_name: &str, segment: &str, name: &st
                     expected_content_fingerprint: node.core.content_fingerprint(),
                     expected_prior_enrichment: None,
                     children: BTreeMap::new(),
+                    dependencies: BTreeMap::new(),
                 },
             },
         )

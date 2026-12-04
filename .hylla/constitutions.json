@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "4e857c25512af0be6ed0c700db63b3f829a32d9feb739221210fc5714f40059d",
+  "digest": "a1edd8f13788c38e204bc91ba8e0ca7ef07bfe55708e5f553e3bc1e39d48573e",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -77,6 +77,12 @@
           "title": "shared: distinguish claims, proof and inference",
           "body": "Reports are claims, not rulings or proof. Verify premises against current bytes/git or label them unverified. Preserve load-bearing qualifiers and exact relevant failure output. Distinguish measurement from inferred cause; run a discriminating check before asserting causation. Accept the developer's observed failure as an observation; diagnose cause separately.\n\nName bounded coverage and omissions. Say “not proven” when uncertain. Capability-absence claims need an accept/control probe and independent refutation; never use unqualified “zero callers”. Help output alone is no oracle.\n\nUse pinned-version Context7 evidence for library/tool facts; cite source/query and explain unavailable evidence. Bytes outrank probes; probes outrank docs. No success claim for an unexecuted command.",
           "source": "card constitution-shared-evidence-draft"
+        },
+        {
+          "id": "shared-sherlock-check-beyond",
+          "title": "shared: sherlock (check beyond) — /sherlock",
+          "body": "When evidence stops pointing at the obvious cause, go beyond. Use research and workflows to explore other explanations, in this layer or another. Follow what you find until you can show what solves the problem.",
+          "source": "card 6a56adeb-9dee-420a-b771-c5e2e2fab2e3; answer 7f47f3d0-0a45-4a79-b61c-b697d3709b97"
         },
         {
           "id": "shared-never-work-around-a-refusal",
@@ -242,7 +248,7 @@
         {
           "id": "orch-land-the-proven-batch-through-a-green-pr",
           "title": "Orch: land each ready branch through its own green PR",
-          "body": "Land each ready branch through its own pull request. The proof is the hosted check `gate`, green on the pull request's exact head commit. Land with `lane land --hosted`; `--wait` waits for the check. No gate round runs on this Mac. Name skipped coverage and every rerun, with its reason. A rerun follows the shared rule “a failing test means we built something wrong”. Read each red log before assigning cause. On a red run, the orch that opened the pull request reads the failed jobs, has the builder fix them on the same branch and pushes again; a newer push cancels the older run. A change that AGENTS.md lands with no `gate` check (docs or rules, the install script, tooling) follows its bullet there.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state before writing that a branch landed: the pull request reads MERGED and `origin/main`, fetched, has the branch's head commit in its history. Then remove the merged branch; the worktree stays for the next branch. Record proof and true board state in the same turn.",
+          "body": "Land each ready branch through its own pull request. The proof is the hosted check `gate`, green on the pull request's exact head commit. Land with `lane land --hosted`; `--wait` waits for the check. When it refuses because main moved where the change reaches, merge main into the lane, push, and land on the new green run. No gate round runs on this Mac. Name skipped coverage and every rerun, with its reason. A rerun follows the shared rule “a failing test means we built something wrong”. Read each red log before assigning cause. On a red run, the orch that opened the pull request reads the failed jobs, has the builder fix them on the same branch and pushes again; a newer push cancels the older run. A change that AGENTS.md lands with no `gate` check (docs or rules, the install script, tooling) follows its bullet there.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state before writing that a branch landed: the pull request reads MERGED and `origin/main`, fetched, has the branch's head commit in its history. Then remove the merged branch; the worktree stays for the next branch. Record proof and true board state in the same turn.",
           "source": "card constitution-orch-land-draft; card a62797e3-da9f-46eb-b543-914352be7c02 (the developer's order: the hosted gate, lighter tests, the volumes)"
         },
         {

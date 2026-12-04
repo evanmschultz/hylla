@@ -9,6 +9,7 @@ use std::num::NonZeroUsize;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_cli::cmd::ingest::{IngestArgs, IngestMode, run};
 use hylla_test_support::fixtures::{FIXTURE_EMBEDDING_DIM, write_rust_crate};
+use hylla_test_support::rows::open_sql;
 
 /// Well under a single unsplit unit's token count, so without the split this
 /// ingest can only abort.
@@ -239,14 +240,15 @@ struct Row {
 
 /// Every open node of `artifact`, keyed by id.
 fn open_nodes(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<String, Row> {
-    conn.prepare(
+    conn.prepare(&format!(
         "SELECT node_id, kind, file_path, \
            json_extract(locator_json, '$.start_byte'), json_extract(locator_json, '$.end_byte'), \
            json_extract(locator_json, '$.start_line'), json_extract(locator_json, '$.start_col'), \
            json_extract(locator_json, '$.end_line'), json_extract(locator_json, '$.end_col'), \
            content \
-         FROM nodes WHERE artifact_id = ?1 AND snapshot_end IS NULL",
-    )
+         FROM nodes WHERE artifact_id = ?1 AND {open}",
+        open = open_sql("")
+    ))
     .expect("prepare open nodes")
     .query_map([artifact], |row| {
         Ok((
@@ -271,10 +273,11 @@ fn open_nodes(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<String, R
 
 /// Ids holding an open content vector.
 fn embedded(conn: &rusqlite::Connection, artifact: &str) -> BTreeSet<String> {
-    conn.prepare(
+    conn.prepare(&format!(
         "SELECT node_id FROM node_embeddings \
-         WHERE artifact_id = ?1 AND snapshot_end IS NULL AND facet = 'content'",
-    )
+         WHERE artifact_id = ?1 AND {open} AND facet = 'content'",
+        open = open_sql("")
+    ))
     .expect("prepare embeddings")
     .query_map([artifact], |row| row.get(0))
     .expect("embeddings")
@@ -287,10 +290,11 @@ fn open_edges(
     conn: &rusqlite::Connection,
     artifact: &str,
 ) -> Vec<(String, String, String, String)> {
-    conn.prepare(
+    conn.prepare(&format!(
         "SELECT from_id, to_id, edge_family, relation_kind FROM edges \
-         WHERE artifact_id = ?1 AND snapshot_end IS NULL",
-    )
+         WHERE artifact_id = ?1 AND {open}",
+        open = open_sql("")
+    ))
     .expect("prepare edges")
     .query_map([artifact], |row| {
         Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
@@ -644,10 +648,11 @@ type Span = (
 
 /// Every open edge with its `contains` span.
 fn open_spans(conn: &rusqlite::Connection, artifact: &str) -> Vec<Span> {
-    conn.prepare(
+    conn.prepare(&format!(
         "SELECT from_id, to_id, relation_kind, span_ordinal, span_start, span_end FROM edges \
-         WHERE artifact_id = ?1 AND snapshot_end IS NULL",
-    )
+         WHERE artifact_id = ?1 AND {open}",
+        open = open_sql("")
+    ))
     .expect("prepare edges")
     .query_map([artifact], |row| {
         Ok((
@@ -721,9 +726,13 @@ async fn a_split_unit_calling_itself_lands_a_calls_edge_on_its_own_head() {
         )
         .expect("offset fits")
     };
+    // The head is the piece holding the declared name, where the server places
+    // the definition; the doc comment above it is the unit's too and may fill
+    // a piece of its own before it.
+    let head = piece_at(&nodes, &wide, at("wide(depth: u32)"));
     let recursion = piece_at(&nodes, &wide, at("wide(depth - 1)"));
     assert_ne!(
-        recursion, wide[0],
+        recursion, head,
         "the recursive call sits in the head piece, so nothing here is a \
          cross-piece dependency"
     );
@@ -735,7 +744,7 @@ async fn a_split_unit_calling_itself_lands_a_calls_edge_on_its_own_head() {
         .collect();
     calls.sort();
     let mut expected = vec![
-        (recursion.clone(), wide[0].clone()),
+        (recursion.clone(), head),
         (
             piece_at(&nodes, &wide, at("inner(depth)")),
             inner[0].clone(),
