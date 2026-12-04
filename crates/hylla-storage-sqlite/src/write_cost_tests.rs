@@ -23,6 +23,7 @@ use hylla_model::{
     ArtifactRef, ChangeSet, Node, NodeCore, NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage::{CasExpectation, CasIntent, VeracityAnchor};
+use hylla_test_support::rows::end_from_stored;
 use rusqlite::types::Value;
 use rusqlite::{Connection, StatementStatus};
 
@@ -508,7 +509,7 @@ fn column_vectors(conn: &Connection, board: &Board) -> Vec<(i64, Option<i64>)> {
     statement
         .query_map(
             rusqlite::params_from_iter(board.column_params().iter()),
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, end_from_stored(row.get(1)?))),
         )
         .expect("the column's vector rows")
         .collect::<Result<Vec<_>, _>>()

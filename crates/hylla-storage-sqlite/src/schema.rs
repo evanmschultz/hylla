@@ -2755,7 +2755,7 @@ impl SqliteStorage {
 
 #[cfg(test)]
 mod tests {
-    use hylla_test_support::rows::{NodeRow, ScopeKey, Window};
+    use hylla_test_support::rows::{NodeRow, ScopeKey, Window, open_sql};
 
     use super::*;
 
@@ -6061,9 +6061,11 @@ END;"
             "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
                  snapshot_start, snapshot_end, content)
              VALUES ('artifact', 'github.com/me/foo', 'main', 'a', 'code.Function', 'a',
-                     1000000, 2000000, 'old body'),
-                    ('artifact', 'github.com/me/foo', 'main', 'a', 'code.Function', 'a',
-                     2000000, NULL, 'new body');
+                     1000000, 2000000, 'old body');
+             INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
+                 snapshot_start, content)
+             VALUES ('artifact', 'github.com/me/foo', 'main', 'a', 'code.Function', 'a',
+                     2000000, 'new body');
              INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
                  relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start)
              VALUES ('artifact', 'github.com/me/foo', 'main', 'a', 'b', 'calls', '',
@@ -6273,7 +6275,10 @@ END;"
             "{columns:?}"
         );
         let kept: Vec<(String, i64)> = conn
-            .prepare("SELECT node_id, snapshot_start FROM nodes WHERE snapshot_end IS NULL ORDER BY node_id")
+            .prepare(&format!(
+                "SELECT node_id, snapshot_start FROM nodes WHERE {open} ORDER BY node_id",
+                open = open_sql("")
+            ))
             .expect("prepare")
             .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))
             .expect("rows")

@@ -2874,7 +2874,9 @@ fn embedding_row_to_hit(row: &Row<'_>) -> Result<SearchHit, SqliteError> {
 #[cfg(test)]
 mod tests {
     use hylla_model::{ArtifactRef, NodeIdBuilder};
-    use hylla_test_support::rows::{EmbeddingRow, NodeRow, ScopeKey, Window};
+    use hylla_test_support::rows::{
+        EmbeddingRow, NodeRow, ScopeKey, Window, end_from_stored, open_sql,
+    };
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -2960,8 +2962,8 @@ mod tests {
             .conn
             .execute(
                 "INSERT OR IGNORE INTO nodes
-                    (scope_kind, artifact_id, branch, node_id, kind, name, snapshot_start, snapshot_end)
-                 VALUES (?1, ?2, ?3, ?4, 'fn', 'thing', ?5, NULL)",
+                    (scope_kind, artifact_id, branch, node_id, kind, name, snapshot_start)
+                 VALUES (?1, ?2, ?3, ?4, 'fn', 'thing', ?5)",
                 (
                     sk,
                     aid,
@@ -3187,10 +3189,13 @@ mod tests {
         let closed = storage
             .conn
             .execute_returning(
-                "UPDATE nodes SET snapshot_end = ?5
+                &format!(
+                    "UPDATE nodes SET snapshot_end = ?5
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND snapshot_end IS NULL
+                   AND node_id = ?4 AND {open}
                  RETURNING 1",
+                    open = open_sql("")
+                ),
                 (sk, aid, br, left.core.id.as_str(), c2.value()),
             )
             .await
@@ -3638,7 +3643,10 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT count(node_id) FROM node_embeddings WHERE snapshot_end IS NULL",
+                &format!(
+                    "SELECT count(node_id) FROM node_embeddings WHERE {open}",
+                    open = open_sql("")
+                ),
                 (),
             )
             .await
@@ -4552,7 +4560,10 @@ mod tests {
             .expect("window query");
         let mut out = Vec::new();
         while let Some(row) = rows.next().await.expect("row") {
-            out.push((row.get(0).expect("start"), row.get(1).expect("end")));
+            out.push((
+                row.get(0).expect("start"),
+                end_from_stored(row.get(1).expect("end")),
+            ));
         }
         out
     }
@@ -5188,7 +5199,7 @@ mod tests {
             .expect("B's node windows");
         let mut windows: Vec<(i64, Option<i64>)> = Vec::new();
         while let Some(row) = rows.next().await.expect("node row") {
-            windows.push((row.get(0).unwrap(), row.get(1).unwrap()));
+            windows.push((row.get(0).unwrap(), end_from_stored(row.get(1).unwrap())));
         }
         assert_eq!(
             windows,
@@ -5263,10 +5274,13 @@ mod tests {
         let changed = storage
             .conn
             .execute_returning(
-                "UPDATE nodes SET snapshot_start = ?5
+                &format!(
+                    "UPDATE nodes SET snapshot_start = ?5
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND snapshot_end IS NULL
+                   AND node_id = ?4 AND {open}
                  RETURNING 1",
+                    open = open_sql("")
+                ),
                 (scope_kind, artifact_id, branch, id.as_str(), snapshot_start),
             )
             .await
@@ -5360,19 +5374,22 @@ mod tests {
         let changed = storage
             .conn
             .execute_returning(
-                "INSERT INTO nodes
+                &format!(
+                    "INSERT INTO nodes
                     (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
-                     locator_json, snapshot_start, snapshot_end, enrichment_json,
+                     locator_json, snapshot_start, enrichment_json,
                      enrichment_status, review_due, review_pass, content, veracity,
                      embedding_rejected)
                  SELECT scope_kind, artifact_id, branch, node_id, kind, name, file_path,
-                        locator_json, ?5, NULL, enrichment_json,
+                        locator_json, ?5, enrichment_json,
                         enrichment_status, review_due, review_pass, content, veracity,
                         embedding_rejected
                  FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                   AND snapshot_end IS NULL
+                   AND {open}
                  RETURNING 1",
+                    open = open_sql("")
+                ),
                 (scope_kind, artifact_id, branch, id.as_str(), snapshot_start),
             )
             .await
@@ -5385,10 +5402,13 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT snapshot_start FROM nodes
+                &format!(
+                    "SELECT snapshot_start FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                   AND snapshot_end IS NULL
+                   AND {open}
                  ORDER BY snapshot_start",
+                    open = open_sql("")
+                ),
                 (scope_kind, artifact_id, branch, id.as_str()),
             )
             .await
@@ -5405,9 +5425,12 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT embedding_rejected FROM nodes
+                &format!(
+                    "SELECT embedding_rejected FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND snapshot_end IS NULL",
+                   AND node_id = ?4 AND {open}",
+                    open = open_sql("")
+                ),
                 (scope_kind, artifact_id, branch, id.as_str()),
             )
             .await
@@ -5575,13 +5598,14 @@ mod tests {
                  BEFORE UPDATE OF embedding_rejected ON nodes
                  WHEN NEW.node_id = '{}' AND (
                      SELECT embedding_rejected FROM nodes
-                     WHERE node_id = '{}' AND snapshot_end IS NULL
+                     WHERE node_id = '{}' AND {open}
                  ) = 1
                  BEGIN
                      SELECT RAISE(ABORT, 'second embedding rejection after first sibling mutation');
                  END",
                 second.core.id.as_str(),
                 first.core.id.as_str(),
+                open = open_sql(""),
             ))
             .await
             .expect("install late-mutation rollback trigger");
@@ -5636,13 +5660,14 @@ mod tests {
                  BEFORE INSERT ON node_embeddings
                  WHEN NEW.node_id = '{}' AND EXISTS (
                      SELECT 1 FROM node_embeddings
-                     WHERE node_id = '{}' AND snapshot_end IS NULL
+                     WHERE node_id = '{}' AND {open}
                  )
                  BEGIN
                      SELECT RAISE(ABORT, 'second vector insert after first sibling write');
                  END",
                 second.core.id.as_str(),
                 first.core.id.as_str(),
+                open = open_sql(""),
             ))
             .await
             .expect("install late vector-insert rollback trigger");
@@ -6088,7 +6113,7 @@ mod tests {
         while let Some(row) = rows.next().await.expect("stored embedding row") {
             out.push((
                 row.get(0).expect("start"),
-                row.get(1).expect("end"),
+                end_from_stored(row.get(1).expect("end")),
                 row.get_value(2).expect("embedding as stored"),
             ));
         }
@@ -6679,7 +6704,7 @@ mod tests {
             )
             .expect("embedding window query");
         stmt.query_map((sk, aid, br, id.as_str()), |row| {
-            Ok((row.get(0)?, row.get(1)?))
+            Ok((row.get(0)?, end_from_stored(row.get(1)?)))
         })
         .expect("embedding window rows")
         .collect::<Result<Vec<_>, _>>()
@@ -6697,10 +6722,13 @@ mod tests {
         let (sk, aid, br) = scope_columns(scope);
         let changed = returned_rows(
             tx,
-            "UPDATE nodes SET snapshot_end = ?5
+            &format!(
+                "UPDATE nodes SET snapshot_end = ?5
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND snapshot_end IS NULL
+                   AND node_id = ?4 AND {open}
                  RETURNING 1",
+                open = open_sql("")
+            ),
             (sk, aid, br, id.as_str(), snapshot_end),
         )
         .expect("raw node close");
@@ -6726,10 +6754,13 @@ mod tests {
         let (sk, aid, br) = scope_columns(scope);
         let changed = returned_rows(
             tx,
-            "UPDATE node_embeddings SET snapshot_start = ?5
+            &format!(
+                "UPDATE node_embeddings SET snapshot_start = ?5
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND snapshot_end IS NULL
+                   AND node_id = ?4 AND {open}
                  RETURNING 1",
+                open = open_sql("")
+            ),
             (sk, aid, br, id.as_str(), start),
         )
         .expect("raw embedding start rewrite");
@@ -7056,10 +7087,13 @@ mod tests {
         let closed = first_open
             .conn
             .execute_returning(
-                "UPDATE nodes SET snapshot_end = ?5
+                &format!(
+                    "UPDATE nodes SET snapshot_end = ?5
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND snapshot_end IS NULL
+                   AND node_id = ?4 AND {open}
                  RETURNING 1",
+                    open = open_sql("")
+                ),
                 (sk, aid, br, left.core.id.as_str(), c2.value()),
             )
             .await
@@ -7509,6 +7543,7 @@ mod tests {
             .expect("row")
             .expect("one row")
             .get(0)
+            .map(end_from_stored)
             .expect("version_end");
         assert_eq!(end, Some(c2.value()), "retired at its node's own close");
     }
@@ -7548,8 +7583,8 @@ mod tests {
             .execute(
                 "INSERT INTO node_embeddings
                     (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                     snapshot_start, snapshot_end)
-                 VALUES (?1, ?2, ?3, 'bad@one', 'content', X'0000803F00000000000000000000000000000000000000000000000000000000', 'not-a-number', NULL)",
+                     snapshot_start)
+                 VALUES (?1, ?2, ?3, 'bad@one', 'content', X'0000803F00000000000000000000000000000000000000000000000000000000', 'not-a-number')",
                 (sk, aid, br),
             )
             .await
@@ -7825,7 +7860,7 @@ mod tests {
             windows.push((
                 row.get(0).expect("facet"),
                 row.get(1).expect("version_start"),
-                row.get(2).expect("version_end"),
+                end_from_stored(row.get(2).expect("version_end")),
             ));
         }
         windows

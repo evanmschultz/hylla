@@ -907,6 +907,7 @@ fn row_to_hit(row: &Row<'_>) -> Result<SearchHit, SqliteError> {
 mod tests {
     use hylla_model::{ArtifactRef, Scope};
     use hylla_test_support::fixtures::{make_changeset, make_node, test_artifact};
+    use hylla_test_support::rows::open_sql;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -1188,7 +1189,10 @@ mod tests {
             storage
                 .conn
                 .execute(
-                    "UPDATE nodes SET veracity = ?1 WHERE snapshot_end IS NULL",
+                    &format!(
+                        "UPDATE nodes SET veracity = ?1 WHERE {open}",
+                        open = open_sql("")
+                    ),
                     [written],
                 )
                 .await
@@ -1974,7 +1978,10 @@ mod tests {
         storage
             .conn
             .execute(
-                "UPDATE nodes SET content = 'fn body qzvrewritten' WHERE snapshot_end IS NULL",
+                &format!(
+                    "UPDATE nodes SET content = 'fn body qzvrewritten' WHERE {open}",
+                    open = open_sql("")
+                ),
                 (),
             )
             .await

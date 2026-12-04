@@ -5,7 +5,7 @@
 //! the past, a row with no parent) writes it here, not with its own `INSERT`.
 //! The names of the window's columns are written in this module once, and
 //! [`open_sql`] and [`closed_sql`] give a test's own statement its open and
-//! closed tests. A window bound is always an integer and the start is always
+//! closed tests. [`end_from_stored`] reads an end column a test selects. A window bound is always an integer and the start is always
 //! written: a test that needs a bound of another type, or none, writes its own
 //! statement.
 //!
@@ -15,9 +15,8 @@
 //! table's own triggers fire as they do for any insert.
 //!
 //! A column the caller did not set is absent from the statement, so the
-//! table's own default applies. The one exception is the end of an open
-//! window: it is always listed and bound NULL, which is the value its absence
-//! gives.
+//! table's own default applies. The end of an open window is absent too: the
+//! table's default is the open end, whichever way the file stores it.
 
 use rusqlite::types::Value;
 use rusqlite::{Connection, params_from_iter};
@@ -54,13 +53,14 @@ impl Window {
     }
 
     /// The window's columns and the value each takes, in the order every
-    /// statement of this module lists them.
-    fn columns(self) -> [(&'static str, Value); 2] {
-        let end = self.end.map_or(Value::Null, Value::Integer);
-        [
-            (START_COLUMN, Value::Integer(self.start)),
-            (END_COLUMN, end),
-        ]
+    /// statement of this module lists them. An open window has no end column:
+    /// the table's default gives the open end.
+    fn columns(self) -> Vec<(&'static str, Value)> {
+        let mut columns = vec![(START_COLUMN, Value::Integer(self.start))];
+        if let Some(end) = self.end {
+            columns.push((END_COLUMN, Value::Integer(end)));
+        }
+        columns
     }
 }
 
@@ -73,19 +73,36 @@ const END_COLUMN: &str = "snapshot_end";
 /// "This row is open", as SQL text for a test's own statement. `qualifier`
 /// is `""` or a table alias and a dot.
 ///
-/// The storage adapter spells the same test in its window module; a test
-/// there holds the two equal, so a change to how an open end is stored
-/// changes both.
+/// True at both stamps: an end of NULL and an end of
+/// `hylla_model::axes::OPEN`. The text is parenthesised, so it may sit
+/// inside a larger predicate. The storage adapter reads open rows the same
+/// way; a test there holds the two to the same meaning.
 #[must_use]
 pub fn open_sql(qualifier: &str) -> String {
-    format!("{qualifier}{END_COLUMN} IS NULL")
+    let open = hylla_model::axes::OPEN;
+    format!("({qualifier}{END_COLUMN} IS NULL OR {qualifier}{END_COLUMN} = {open})")
 }
 
 /// "This row is closed", as SQL text for a test's own statement. Takes a
 /// qualifier as [`open_sql`] does.
+///
+/// A closed row has an end below `hylla_model::axes::OPEN`. A NULL end is
+/// not "less than" a number in SQL, so a NULL row is not closed.
 #[must_use]
 pub fn closed_sql(qualifier: &str) -> String {
-    format!("{qualifier}{END_COLUMN} IS NOT NULL")
+    let open = hylla_model::axes::OPEN;
+    format!("{qualifier}{END_COLUMN} < {open}")
+}
+
+/// A stored window end as the end of its window: NULL and the open end
+/// (`hylla_model::axes::OPEN`, the largest number) both mean the window is
+/// open, so both read as `None`.
+///
+/// For a test that reads the end column itself. The storage adapter decodes
+/// the same way in its window module; a test there holds the two equal.
+#[must_use]
+pub fn end_from_stored(end: Option<i64>) -> Option<i64> {
+    end.filter(|&value| value != hylla_model::axes::OPEN)
 }
 
 /// The window's columns as the text of a column list: the start, then the end.
@@ -97,9 +114,7 @@ pub fn closed_sql(qualifier: &str) -> String {
 /// each such seed.
 #[must_use]
 pub fn window_column_list() -> String {
-    let columns = Window::open(0).columns();
-    let names: Vec<&str> = columns.iter().map(|column| column.0).collect();
-    names.join(", ")
+    format!("{START_COLUMN}, {END_COLUMN}")
 }
 
 /// The scope columns every row carries: `scope_kind`, `artifact_id`, `branch`.
@@ -410,10 +425,86 @@ mod tests {
 
     #[test]
     fn the_open_and_closed_tests_keep_their_text() {
-        assert_eq!(open_sql(""), "snapshot_end IS NULL");
-        assert_eq!(open_sql("n."), "n.snapshot_end IS NULL");
-        assert_eq!(closed_sql(""), "snapshot_end IS NOT NULL");
-        assert_eq!(closed_sql("e."), "e.snapshot_end IS NOT NULL");
+        assert_eq!(hylla_model::axes::OPEN, 9_223_372_036_854_775_807);
+        assert_eq!(
+            open_sql(""),
+            "(snapshot_end IS NULL OR snapshot_end = 9223372036854775807)"
+        );
+        assert_eq!(
+            open_sql("n."),
+            "(n.snapshot_end IS NULL OR n.snapshot_end = 9223372036854775807)"
+        );
+        assert_eq!(closed_sql(""), "snapshot_end < 9223372036854775807");
+        assert_eq!(closed_sql("e."), "e.snapshot_end < 9223372036854775807");
         assert_eq!(window_column_list(), "snapshot_start, snapshot_end");
+    }
+
+    /// A `nodes` table with only the columns the builder writes by default,
+    /// its end column declared as `end_column`.
+    fn nodes_table(end_column: &str) -> Connection {
+        let conn = Connection::open_in_memory().expect("open");
+        let sql = format!(
+            "CREATE TABLE nodes (scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, \
+             branch TEXT NOT NULL, node_id TEXT NOT NULL, kind TEXT NOT NULL, \
+             name TEXT NOT NULL, snapshot_start INTEGER NOT NULL, {end_column})"
+        );
+        conn.execute_batch(&sql).expect("create nodes");
+        conn
+    }
+
+    #[test]
+    fn an_open_window_leaves_its_end_to_the_table_default() {
+        let open_end = hylla_model::axes::OPEN;
+        let null_end = "snapshot_end INTEGER";
+        let largest_end = "snapshot_end INTEGER NOT NULL DEFAULT 9223372036854775807";
+        let cases = [
+            ("open, the end may be NULL", null_end, Window::open(1), None),
+            (
+                "open, the end defaults to the open end",
+                largest_end,
+                Window::open(1),
+                Some(open_end),
+            ),
+            (
+                "closed, the end may be NULL",
+                null_end,
+                Window::closed(1, 5),
+                Some(5),
+            ),
+            (
+                "closed, the end defaults to the open end",
+                largest_end,
+                Window::closed(1, 5),
+                Some(5),
+            ),
+        ];
+        for (name, end_column, window, stored) in cases {
+            let conn = nodes_table(end_column);
+            NodeRow::new(ScopeKey::corpus(), "a", window)
+                .insert(&conn)
+                .unwrap_or_else(|err| panic!("{name}: insert: {err}"));
+            let end: Option<i64> = conn
+                .query_row("SELECT snapshot_end FROM nodes", [], |row| row.get(0))
+                .expect("read the end");
+            assert_eq!(end, stored, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_stored_end_of_null_or_the_open_end_reads_as_open() {
+        let open_end = hylla_model::axes::OPEN;
+        let cases = [
+            ("null", None, None),
+            ("the open end", Some(open_end), None),
+            (
+                "one below the open end",
+                Some(open_end - 1),
+                Some(open_end - 1),
+            ),
+            ("zero", Some(0), Some(0)),
+        ];
+        for (name, stored, read) in cases {
+            assert_eq!(end_from_stored(stored), read, "{name}");
+        }
     }
 }
