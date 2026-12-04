@@ -324,6 +324,7 @@ async fn corpus_and_in_memory_stores_refuse_compact_receipts_typed() {
         .await
         .expect("corpus");
     Storage::ensure_schema(&corpus).await.expect("schema");
+    // Corpus role on purpose until its role is ruled: card e1baca34-58f9-4f38-adb7-635f66a2a117.
     let memory = SqliteStorage::open_in_memory().await.expect("memory");
     Storage::ensure_schema(&memory).await.expect("schema");
     Storage::ensure_work_receipt_schema(&memory)
