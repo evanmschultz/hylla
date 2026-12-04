@@ -3,8 +3,9 @@
 //!
 //! A language-server pass over files whose answer cannot have changed returns
 //! the edges it returned last time. Four passes can therefore ask about fewer
-//! files and take the rest from the prior graph: calls, imports, re-exports
-//! and declared bodies ([`FilteredPass`]). The implements pass has no such set:
+//! files and take the rest from the prior graph: calls, imports (with the
+//! same-file references it finds), re-exports and declared bodies
+//! ([`FilteredPass`]). The implements pass has no such set:
 //! it always runs over every file.
 //!
 //! The set errs wide. A file is left out only when no rule here says its
@@ -24,7 +25,9 @@ use hylla_model::{Edge, EdgeFamily, Node, NodeId, RE_EXPORTS_VERB};
 
 use crate::lsp::bodies::{DECLARED_BODY_VERB, LSP_DECLARED_BODY_PROVENANCE};
 use crate::lsp::calls::LSP_CALLS_PROVENANCE;
-use crate::lsp::imports::LSP_IMPORTS_PROVENANCE;
+use crate::lsp::imports::{
+    LSP_IMPORTS_PROVENANCE, LSP_SAME_FILE_REFERENCES_PROVENANCE, SAME_FILE_REFERENCES_VERB,
+};
 use crate::lsp::re_exports::LSP_RE_EXPORTS_PROVENANCE;
 use crate::lsp::session::name_matches;
 
@@ -36,6 +39,10 @@ pub enum FilteredPass {
     Calls,
     /// `imports` edges from go-to-definition at each import.
     Imports,
+    /// `references` edges the imports pass finds when go-to-definition at an
+    /// import's use lands on another unit of the same file. The imports pass
+    /// asks for them, so a file it asks again replaces both kinds.
+    SameFileReferences,
     /// `re-exports` edges from go-to-definition at each forwarded name.
     ReExports,
     /// `references` edges from a declaration to its body elsewhere.
@@ -44,9 +51,10 @@ pub enum FilteredPass {
 
 impl FilteredPass {
     /// Every filtered pass, in the order an ingest runs them.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Calls,
         Self::Imports,
+        Self::SameFileReferences,
         Self::ReExports,
         Self::DeclaredBodies,
     ];
@@ -57,6 +65,7 @@ impl FilteredPass {
         match self {
             Self::Calls => LSP_CALLS_PROVENANCE,
             Self::Imports => LSP_IMPORTS_PROVENANCE,
+            Self::SameFileReferences => LSP_SAME_FILE_REFERENCES_PROVENANCE,
             Self::ReExports => LSP_RE_EXPORTS_PROVENANCE,
             Self::DeclaredBodies => LSP_DECLARED_BODY_PROVENANCE,
         }
@@ -68,6 +77,7 @@ impl FilteredPass {
         match self {
             Self::Calls => "calls",
             Self::Imports => "imports",
+            Self::SameFileReferences => SAME_FILE_REFERENCES_VERB,
             Self::ReExports => RE_EXPORTS_VERB,
             Self::DeclaredBodies => DECLARED_BODY_VERB,
         }
@@ -75,7 +85,8 @@ impl FilteredPass {
 
     /// Whether this pass wrote `edge`. Provenance alone cannot tell imports,
     /// re-exports and declared bodies apart: all three come from
-    /// go-to-definition, so the relation kind decides.
+    /// go-to-definition, so the relation kind decides. Same-file references
+    /// share the declared bodies' verb, so their own provenance decides.
     fn wrote(self, edge: &Edge) -> bool {
         edge.edge_family == EdgeFamily::DependsOn
             && edge.algo_provenance.as_str() == self.provenance()
@@ -851,6 +862,8 @@ mod tests {
             f_to_g("lsp.definition@0.1.0", "imports"),
             f_to_g("lsp.definition@0.1.0", "re-exports"),
             f_to_g("lsp.definition@0.1.0", "references"),
+            f_to_g("lsp.definition.same_file@0.1.0", "references"),
+            f_to_g("lsp.definition.same_file@0.1.0", "imports"),
             f_to_g("lsp.implementation@0.1.0", "implements"),
             f_to_g("someone.else@1.0.0", "references"),
             f_to_g("lsp.definition@0.1.0", "calls"),
@@ -870,6 +883,37 @@ mod tests {
         assert_eq!(
             picked(FilteredPass::DeclaredBodies, &mixed),
             [("lsp.definition@0.1.0", "references")]
+        );
+        assert_eq!(
+            picked(FilteredPass::SameFileReferences, &mixed),
+            [("lsp.definition.same_file@0.1.0", "references")]
+        );
+    }
+
+    /// A same-file reference ties a file only to itself: an unchanged tree
+    /// asks about nothing, and a change to its target asks about that one
+    /// file, whose imports pass then replaces the edge.
+    #[test]
+    fn a_same_file_reference_asks_about_its_own_file_alone() {
+        let (mut nodes, mut edges, gaps) = world();
+        let k = node("a.rs", "k", "const K: u32 = 1;");
+        nodes.insert(k.core.id.clone(), k.clone());
+        edges.push(edge(
+            id("a.rs", "f"),
+            id("a.rs", "k"),
+            "lsp.definition.same_file@0.1.0",
+            "references",
+        ));
+        let mut current = tree();
+        current.push(k);
+        assert_eq!(
+            files_to_ask(&inputs(&nodes, &edges, &current, &gaps)),
+            only(&[])
+        );
+        let changed = with_body(current, "k", "const K: u32 = 2;");
+        assert_eq!(
+            files_to_ask(&inputs(&nodes, &edges, &changed, &gaps)),
+            only(&["a.rs"])
         );
     }
 
