@@ -1355,8 +1355,8 @@ const OPENERS_WITHOUT_THE_FORMAT_CHECK: &[(&str, &str, &str)] = &[
     ),
     (
         "schema.rs",
-        "schema_probe",
-        "the open's probe: a read transaction that writes nothing",
+        "probe_in_one_read",
+        "the opens' probes: a read transaction that writes nothing",
     ),
     (
         "schema.rs",
