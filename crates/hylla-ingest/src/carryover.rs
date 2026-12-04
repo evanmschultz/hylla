@@ -249,10 +249,10 @@ struct FileText {
     text: String,
     /// The byte after each line that holds only whitespace, in order.
     blank_ends: Vec<usize>,
-    /// Whether the pieces covered every byte up to the text's end. A hole
-    /// is filled with NUL bytes so offsets stay true, but its bytes are
-    /// unknown, so nothing in such a file is compared by them.
-    whole: bool,
+    /// The stretches no piece holds, in order and apart. Each is filled
+    /// with NUL bytes so offsets stay true, but its bytes are unknown, so a
+    /// node whose leading block or range meets one is not compared by them.
+    holes: Vec<(usize, usize)>,
 }
 
 impl FileText {
@@ -263,22 +263,25 @@ impl FileText {
         let mut ordered: Vec<&Piece<'_>> = pieces.iter().collect();
         ordered.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(b.2)));
         let mut text = String::new();
-        let mut whole = true;
+        let mut holes = Vec::new();
         for &&(start, end, _, piece) in &ordered {
             let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
-                whole = false;
-                continue;
+                holes = vec![(0, usize::MAX)];
+                break;
             };
             if end <= text.len() {
                 continue;
             }
             if start > text.len() {
-                whole = false;
+                holes.push((text.len(), start));
                 text.push_str(&"\0".repeat(start - text.len()));
             }
             match piece.get(text.len() - start..) {
                 Some(rest) => text.push_str(rest),
-                None => whole = false,
+                None => {
+                    holes.push((text.len(), end));
+                    text.push_str(&"\0".repeat(end - text.len()));
+                }
             }
         }
         let mut blank_ends = Vec::new();
@@ -294,15 +297,27 @@ impl FileText {
         Self {
             text,
             blank_ends,
-            whole,
+            holes,
         }
     }
 
-    /// `at`'s range in this text, when the pieces hold every byte of it.
+    /// `at`'s range in this text, when the pieces hold every byte of it and
+    /// of its leading block.
     fn range(&self, at: &Locator) -> Option<(usize, usize)> {
         let start = usize::try_from(at.start_byte).ok()?;
         let end = usize::try_from(at.end_byte).ok()?;
-        (self.whole && start <= end && end <= self.text.len()).then_some((start, end))
+        if start > end || end > self.text.len() {
+            return None;
+        }
+        let from = self.block_start(start);
+        let first = self
+            .holes
+            .partition_point(|&(_, hole_end)| hole_end <= from);
+        let meets = self
+            .holes
+            .get(first)
+            .is_some_and(|&(hole_start, _)| hole_start < end);
+        (!meets).then_some((start, end))
     }
 
     /// Where the leading block of an item starting at `start` begins: just
@@ -322,6 +337,9 @@ impl FileText {
 #[derive(Default)]
 struct SameBytes<'a> {
     agreed: HashMap<(&'a Utf8Path, usize, &'a Utf8Path, usize), (usize, bool)>,
+    /// The bytes compared so far: a test's count of the work done.
+    #[cfg(test)]
+    compared: usize,
 }
 
 impl<'a> SameBytes<'a> {
@@ -357,6 +375,10 @@ impl<'a> SameBytes<'a> {
             .zip(&new_bytes[*agreed..])
             .take_while(|(a, b)| a == b)
             .count();
+        #[cfg(test)]
+        {
+            self.compared += more;
+        }
         *agreed += more;
         *ended = *agreed < len;
         !*ended
@@ -364,25 +386,30 @@ impl<'a> SameBytes<'a> {
 }
 
 /// Each file whose raw bytes differ between the two sides, or that only one
-/// side holds: the files [`Side`] reads. A file whose raw bytes are the
-/// same holds every byte it held, so none of its nodes changed around it.
+/// side holds, or whose nodes on one side disagree on its raw hash: the
+/// files [`Side`] reads. A file whose raw bytes are the same holds every
+/// byte it held, so none of its nodes changed around it.
 fn changed_files<'a>(
     previous: impl Iterator<Item = &'a Node>,
     nodes: &'a [Node],
 ) -> HashSet<&'a Utf8Path> {
     let mut hashes: HashMap<&'a Utf8Path, [Option<&'a HashHex>; 2]> = HashMap::new();
+    let mut mixed: HashSet<&'a Utf8Path> = HashSet::new();
     let sides = previous
         .map(|node| (0, node))
         .chain(nodes.iter().map(|node| (1, node)));
     for (side, node) in sides {
         if let Some(at) = node.core.locator.as_ref() {
-            hashes.entry(at.file_path.as_path()).or_default()[side]
-                .get_or_insert(&at.file_raw_hash);
+            let file = at.file_path.as_path();
+            let seen = hashes.entry(file).or_default()[side].get_or_insert(&at.file_raw_hash);
+            if *seen != &at.file_raw_hash {
+                mixed.insert(file);
+            }
         }
     }
     hashes
         .into_iter()
-        .filter(|(_, [old, new])| old != new)
+        .filter(|(file, [old, new])| old != new || mixed.contains(file))
         .map(|(file, _)| file)
         .collect()
 }
@@ -408,6 +435,9 @@ pub(crate) struct Owed {
     /// each node that is new or whose own text changed, and each owing node
     /// whose previous row holds a summary.
     pub(crate) rows: HashSet<NodeId>,
+    /// The bytes [`SameBytes`] compared: a test's count of the work done.
+    #[cfg(test)]
+    pub(crate) compared: usize,
 }
 
 /// The summaries and the rows a re-ingest owes.
@@ -486,6 +516,10 @@ pub(crate) fn owed(
         }
     }
     let mut owed = Owed::default();
+    #[cfg(test)]
+    {
+        owed.compared = same.compared;
+    }
     for ((node, stale), own) in nodes.iter().zip(stale).zip(own) {
         if !stale {
             continue;
@@ -2032,8 +2066,10 @@ mod tests {
     /// A minified file is one line: no blank line ends a leading block, so
     /// each reaches back to the file's start. Those blocks share one start,
     /// so the bytes they cover are compared once, not once per item: an edit
-    /// at the file's end over 20,000 pieces finishes at once and seeds only
-    /// the edited item.
+    /// at the file's end over 20,000 pieces seeds only the edited item, and
+    /// the bytes compared stay within twice the file's length. The count is
+    /// of bytes, not time; with the `agreed` cache of [`SameBytes`] turned
+    /// off it grows with the square of the file and fails this test.
     #[test]
     fn a_one_line_file_of_many_pieces_is_read_once() {
         const ITEMS: usize = 10_000;
@@ -2054,12 +2090,87 @@ mod tests {
             2 * ITEMS,
             "a one-line file of 20,000 pieces"
         );
-        let stale = restated(&previous, &[], &candidate, &[]);
+        let owed = owed(&previous, &[], &candidate, &[], false);
         let items: Vec<&String> = names
             .iter()
-            .filter(|name| stale.contains(&id(name)))
+            .filter(|name| owed.summaries.contains(&id(name)))
             .collect();
         assert_eq!(items, [&names[ITEMS - 1]], "only the edited item");
+        let len: usize = candidate
+            .iter()
+            .filter_map(|n| n.core.content.as_deref())
+            .map(str::len)
+            .sum();
+        assert!(
+            owed.compared <= 2 * len,
+            "{} bytes compared in a file of {len}",
+            owed.compared
+        );
+    }
+
+    /// A piece whose text is not the length of its range leaves a hole in
+    /// its file's text. Only a node whose leading block or range meets the
+    /// hole falls back to the file's raw hash; a node away from it is still
+    /// read by its bytes, so an edit inside `c` seeds `c` and not `b`.
+    #[test]
+    fn a_hole_in_a_file_turns_off_only_the_nodes_it_meets() {
+        for (case, holed) in [
+            ("a hole in an item above", "a"),
+            ("a hole in an item below", "d"),
+        ] {
+            let layout = |c: &str| {
+                let mut nodes = laid_out(&[
+                    (Some("a"), "fn a() {}"),
+                    (None, "\n\n"),
+                    (Some("b"), "fn b() {}"),
+                    (None, "\n\n"),
+                    (Some("c"), c),
+                    (None, "\n\n"),
+                    (Some("d"), "fn d() {}"),
+                    (None, "\n"),
+                ]);
+                for n in &mut nodes {
+                    if n.core.id == id(holed) {
+                        n.core.content = Some("not the length of its range".to_owned());
+                    }
+                }
+                nodes
+            };
+            let previous = previous_of(layout("fn c() {}"));
+            let candidate = layout("fn c() []");
+            let stale = restated(&previous, &[], &candidate, &[]);
+            assert!(stale.contains(&id("c")), "{case}: c owes");
+            assert!(!stale.contains(&id("b")), "{case}: b owes nothing");
+        }
+    }
+
+    /// A file whose nodes on one side carry two raw hashes is a changed
+    /// file, whichever node is read first. The parser gives every node of a
+    /// file one raw hash, so this only hardens the read against map order.
+    #[test]
+    fn a_file_with_two_raw_hashes_on_one_side_is_changed_in_any_order() {
+        let (one, two) = ("1111111111111111", "2222222222222222");
+        for (case, before, after) in [
+            ("two hashes before", [one, two], [one, one]),
+            ("two hashes after", [one, one], [one, two]),
+        ] {
+            for flipped in [false, true] {
+                let side = |hashes: [&str; 2]| {
+                    let mut nodes: Vec<Node> = ["x", "y"]
+                        .into_iter()
+                        .zip(hashes)
+                        .map(|(path, hash)| located(path, "body", 0, hash, "aaaaaaaaaaaaaaaa"))
+                        .collect();
+                    if flipped {
+                        nodes.reverse();
+                    }
+                    nodes
+                };
+                let (previous, candidate) = (side(before), side(after));
+                let files = changed_files(previous.iter(), &candidate);
+                assert_eq!(files.len(), 1, "{case}, flipped {flipped}");
+            }
+        }
     }
 
     /// Two pieces of one range: the stitched text is the same whatever order
@@ -2076,7 +2187,7 @@ mod tests {
         for order in [[0, 1, 2], [1, 0, 2], [2, 1, 0], [2, 0, 1]] {
             let read: Vec<Piece<'_>> = order.iter().map(|&i| pieces[i]).collect();
             let text = FileText::stitch(&read);
-            assert!(text.whole);
+            assert!(text.holes.is_empty());
             texts.insert(text.text);
         }
         assert_eq!(texts.len(), 1, "{texts:?}");
