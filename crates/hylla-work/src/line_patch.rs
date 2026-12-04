@@ -1,10 +1,10 @@
 //! The lean board's change record codec: a backward line patch that turns a
 //! card's new text into its old one, so a record stores only what changed.
 //!
-//! [diff] finds the lines both texts share (their common first and last lines,
+//! `diff` finds the lines both texts share (their common first and last lines,
 //! then Myers' O(ND) diff on the rest) and writes OLD as copies of NEW's lines
 //! plus OLD's lines that NEW lacks. Every line keeps its own terminator (`\n`,
-//! `\r\n`, or none at the end), so [apply] rebuilds OLD byte for byte.
+//! `\r\n`, or none at the end), so `apply` rebuilds OLD byte for byte.
 //!
 //! The byte form ([Patch::to_bytes]) is, in order: the format version (one
 //! byte, 1); the first 8 bytes of OLD's SHA-256; OLD's length in bytes; the
@@ -15,7 +15,7 @@
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-/// Edit distance, in lines added plus lines removed, past which [diff] stops
+/// Edit distance, in lines added plus lines removed, past which `diff` stops
 /// searching and stores the changed middle whole: a pathological pair of texts
 /// then costs bounded time and memory on a board write.
 pub const MAX_EDIT_LINES: usize = 512;
@@ -42,7 +42,7 @@ pub enum Op {
     Insert(String),
 }
 
-/// A backward patch: applied to NEW by [apply], it gives OLD.
+/// A backward patch: applied to NEW by `apply`, it gives OLD.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Patch {
     old_hash: [u8; HASH_LEN],
@@ -65,7 +65,7 @@ pub enum PatchError {
     /// A number does not fit a `u64` or this machine's `usize`.
     #[error("a number in the patch bytes is too large")]
     NumberTooLarge,
-    /// A copy of no lines or an insert of no text, which [diff] never writes.
+    /// A copy of no lines or an insert of no text, which `diff` never writes.
     #[error("the patch holds an empty operation")]
     EmptyOp,
     /// Inserted text is not UTF-8.
