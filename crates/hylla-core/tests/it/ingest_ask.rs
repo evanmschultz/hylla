@@ -14,14 +14,14 @@ use std::thread;
 use std::time::Duration;
 
 use hylla_core::{
-    BUILD_MISMATCH_CODE, BUSY_CODE, IngestAsks, IngestHost, IngestJob, IngestRun, IngestRunner,
-    NEEDS_A_KEY_CODE, NEEDS_A_KEY_WORDS,
+    BUSY_CODE, IngestAsks, IngestHost, IngestJob, IngestRun, IngestRunner, NEEDS_A_KEY_CODE,
+    NEEDS_A_KEY_WORDS,
 };
 use hylla_sessions::ingest::INGEST_PANICKED_CODE;
 use hylla_sessions::proto::{self, Hello, Tag};
 use hylla_sessions::serve::{ServeHook, Start, serve_with};
 use hylla_sessions::{
-    Config, Daemon, IngestAnswer, IngestAsk, IngestAskMode, PROTOCOL, ingest, list,
+    Config, Daemon, INGEST_BUILD, IngestAnswer, IngestAsk, IngestAskMode, PROTOCOL, ingest, list,
 };
 
 use crate::ingest_host::{Place, keep};
@@ -29,7 +29,7 @@ use crate::ingest_host::{Place, keep};
 /// The failure bound of every wait. A passing test never waits this long.
 const BOUND: Duration = Duration::from_secs(10);
 
-/// The build the daemons here run.
+/// The build the asks here name: not the daemon's own, which runs them all the same.
 const BUILD: &str = "0.0.7-test";
 
 fn socket_dir() -> tempfile::TempDir {
@@ -67,6 +67,15 @@ fn code_of(answer: &IngestAnswer) -> &str {
 /// the servers its pool started. A daemon served in a process has no way to be stopped, so its
 /// thread ends with this test's own process; it starts no process of its own.
 fn serving(dir: &Path, runner: Arc<dyn IngestRunner>) -> (IngestHost, std::path::PathBuf) {
+    serving_saying(dir, runner, |_| {})
+}
+
+/// [`serving`], with the handler's log lines given to `say`.
+fn serving_saying(
+    dir: &Path,
+    runner: Arc<dyn IngestRunner>,
+    say: fn(&str),
+) -> (IngestHost, std::path::PathBuf) {
     let socket = dir.join("s.sock");
     let daemon = Daemon::bind(Config {
         socket: socket.clone(),
@@ -77,7 +86,7 @@ fn serving(dir: &Path, runner: Arc<dyn IngestRunner>) -> (IngestHost, std::path:
     })
     .expect("bind a daemon");
     let host = IngestHost::start(None, |_| {}, Box::new(|_| {})).expect("an ingest host");
-    let handler = IngestAsks::new(&host, runner, BUILD, |_| {}).into_handler();
+    let handler = IngestAsks::new(&host, runner, say).into_handler();
     let (set, was_set) = mpsc::channel();
     let hook = ServeHook::new(move |context| {
         // WHY: the receiver is gone only once the check has already failed.
@@ -124,7 +133,10 @@ fn two_asks_on_one_daemon_reuse_one_server() {
     let (host, socket) = serving(dir.path(), Arc::new(Leasing(Arc::new(Place::new()))));
     let mut reports = Vec::new();
     for _ in 0..2 {
-        match ingest(&socket, &ask("a"), BOUND, |_| {}).expect("an answer") {
+        match ingest(&socket, &ask("a"), BOUND, |_| {})
+            .expect("an answer")
+            .answer
+        {
             IngestAnswer::Done { report } => reports.push(report),
             other => panic!("not done: {other:?}"),
         }
@@ -199,9 +211,13 @@ fn a_dropped_connection_cancels_the_ingest() {
     proto::write_json(&mut stream, Tag::IngestAsk, &ask("a")).expect("the ask");
     started.recv_timeout(BOUND).expect("the ingest started");
 
-    let again = ingest(&socket, &ask("a"), BOUND, |_| {}).expect("an answer");
+    let again = ingest(&socket, &ask("a"), BOUND, |_| {})
+        .expect("an answer")
+        .answer;
     assert_eq!(code_of(&again), BUSY_CODE, "{again:?}");
-    let other = ingest(&socket, &ask("b"), BOUND, |_| {}).expect("an answer");
+    let other = ingest(&socket, &ask("b"), BOUND, |_| {})
+        .expect("an answer")
+        .answer;
     assert_eq!(code_of(&other), "done", "{other:?}");
 
     drop(stream);
@@ -235,7 +251,9 @@ fn a_panicking_ingest_answers_an_error_and_the_daemon_lives() {
         ("good", "done"),
     ];
     for (artifact_id, code) in cases {
-        let got = ingest(&socket, &ask(artifact_id), BOUND, |_| {}).expect("an answer");
+        let got = ingest(&socket, &ask(artifact_id), BOUND, |_| {})
+            .expect("an answer")
+            .answer;
         assert_eq!(code_of(&got), code, "{artifact_id}: {got:?}");
         list(&socket, BOUND).expect("the daemon serves on");
     }
@@ -257,19 +275,15 @@ impl IngestRunner for Counting {
     }
 }
 
-/// It fails when an ask from an older or a newer build runs, or is refused without naming both
-/// builds; the ask from the daemon's own build, the control, runs.
+/// It fails when an ask from an older or a newer build is refused or does not run, when its
+/// answer does not name the daemon's build, or when the line a command prints names no build
+/// difference for it; the ask from the daemon's own build, the control, runs and gives no line.
 #[test]
-fn a_build_mismatch_is_refused() {
+fn an_ask_from_another_build_runs_and_names_the_daemons_build() {
     let dir = socket_dir();
     let runner = Arc::new(Counting::default());
     let (host, socket) = serving(dir.path(), Arc::clone(&runner) as Arc<dyn IngestRunner>);
-    let cases = [
-        ("0.0.6-test", Some(BUILD_MISMATCH_CODE)),
-        ("0.0.8-test", Some(BUILD_MISMATCH_CODE)),
-        (BUILD, None),
-    ];
-    for (build, refusal) in cases {
+    for build in ["0.0.6-test", "0.0.8-test", INGEST_BUILD] {
         let sent = IngestAsk {
             build: build.into(),
             ..ask("a")
@@ -277,18 +291,85 @@ fn a_build_mismatch_is_refused() {
         let before = runner.0.load(Ordering::SeqCst);
         let got = ingest(&socket, &sent, BOUND, |_| {}).expect("an answer");
         let ran = runner.0.load(Ordering::SeqCst) > before;
-        match refusal {
-            Some(code) => {
-                assert!(!ran, "{build}: it ran");
-                let IngestAnswer::Refused { code: got, words } = &got else {
-                    panic!("{build}: not refused: {got:?}");
-                };
-                assert_eq!(got, code, "{build}");
-                assert!(words.contains(build) && words.contains(BUILD), "{words}");
-            }
-            None => assert!(ran && code_of(&got) == "done", "{build}: {got:?}"),
+        assert!(ran && code_of(&got.answer) == "done", "{build}: {got:?}");
+        assert_eq!(got.build.as_deref(), Some(INGEST_BUILD), "{build}");
+        let line = got.other_build_line(build);
+        if build == INGEST_BUILD {
+            assert_eq!(line, None, "{build}");
+        } else {
+            let line = line.unwrap_or_default();
+            assert!(
+                line.contains(&format!("build {INGEST_BUILD}"))
+                    && line.contains(&format!("this command is build {build}")),
+                "{build}: {line}"
+            );
         }
     }
+    drop(host);
+}
+
+/// The lines the handler of [`a_differing_build_is_logged_only_when_its_ask_runs`] logs. Only that
+/// test gives its handler [`say`].
+static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn say(line: &str) {
+    SAID.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(line.to_owned());
+}
+
+fn said() -> Vec<String> {
+    SAID.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// It fails when an ask from another build that runs logs no line, or more than one, or a line
+/// that does not name both builds, or one whose client build is not cut to 64 characters with
+/// its newline escaped; or when such an ask refused as busy logs a line.
+#[test]
+fn a_differing_build_is_logged_only_when_its_ask_runs() {
+    let dir = socket_dir();
+    let (started_tx, started) = mpsc::channel();
+    let (cancelled_tx, cancelled) = mpsc::channel();
+    let (host, socket) = serving_saying(
+        dir.path(),
+        Arc::new(Waiting {
+            started: Mutex::new(started_tx),
+            cancelled: Mutex::new(cancelled_tx),
+        }),
+        say,
+    );
+    let forged = format!("0.0.7\nhylla-core: forged {}TAIL", "x".repeat(60));
+    let runs = IngestAsk {
+        build: forged.clone(),
+        ..ask("a")
+    };
+    let mut stream = UnixStream::connect(&socket).expect("connect");
+    proto::write_json(&mut stream, Tag::Hello, &Hello { protocol: PROTOCOL }).expect("hello");
+    proto::write_json(&mut stream, Tag::IngestAsk, &runs).expect("the ask");
+    started.recv_timeout(BOUND).expect("the ingest started");
+    let lines = said();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let client: String = forged
+        .chars()
+        .take(64)
+        .collect::<String>()
+        .replace('\n', "\\n");
+    assert!(
+        lines[0].contains(&format!("from build {client},"))
+            && lines[0].contains(&format!("this daemon's build {INGEST_BUILD}"))
+            && !lines[0].contains('\n')
+            && !lines[0].contains("TAIL"),
+        "{lines:?}"
+    );
+
+    let busy = ingest(&socket, &runs, BOUND, |_| {})
+        .expect("an answer")
+        .answer;
+    assert_eq!(code_of(&busy), BUSY_CODE, "{busy:?}");
+    assert_eq!(said().len(), 1, "{:?}", said());
+
+    drop(stream);
+    assert_eq!(cancelled.recv_timeout(BOUND), Ok(true));
     drop(host);
 }
 
@@ -307,7 +388,9 @@ fn an_ask_that_needs_a_key_is_refused_plainly() {
     for (mode, refused) in cases {
         let sent = IngestAsk { mode, ..ask("a") };
         let before = runner.0.load(Ordering::SeqCst);
-        let got = ingest(&socket, &sent, BOUND, |_| {}).expect("an answer");
+        let got = ingest(&socket, &sent, BOUND, |_| {})
+            .expect("an answer")
+            .answer;
         let ran = runner.0.load(Ordering::SeqCst) > before;
         if refused {
             assert!(!ran, "{mode:?}: it ran");

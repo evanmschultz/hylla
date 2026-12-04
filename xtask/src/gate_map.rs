@@ -6281,6 +6281,11 @@ GATE_FLAKES=/owned/flakes
             "README.md",
             "a file the tests write into a temp repository",
         ),
+        (
+            "crates/hylla-ingest/src/pipeline.rs",
+            ".gitignore",
+            "a file the tests write into a temp repository",
+        ),
     ];
 
     /// One map: every `ci-job` job is either selected by the map or named as not selected, never

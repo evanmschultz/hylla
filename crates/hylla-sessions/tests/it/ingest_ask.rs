@@ -1,7 +1,7 @@
 //! The ingest ask on the wire. A daemon hands it to the handler its host set and refuses it
 //! before anything runs while none is set. Progress reaches the asker, then the one answer. A
 //! cancel frame or a dropped connection stops the ingest, and a handler that panics or gives no
-//! answer costs only its own ask.
+//! answer costs only its own ask. Every answer names the daemon's build.
 
 #![cfg(unix)]
 
@@ -17,8 +17,8 @@ use hylla_sessions::ingest::{
 use hylla_sessions::proto::{self, Hello, Tag};
 use hylla_sessions::serve::{ServeHook, Start, serve_with};
 use hylla_sessions::{
-    Config, Daemon, INGEST_BUILD, IngestAnswer, IngestAsk, IngestAskMode, NOT_HOSTED_CODE,
-    PROTOCOL, ingest, list,
+    Config, Daemon, INGEST_BUILD, IngestAnswer, IngestAnswered, IngestAsk, IngestAskMode,
+    NOT_HOSTED_CODE, PROTOCOL, ingest, list,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -94,13 +94,16 @@ fn raw_ask(socket: &Path, body: &[u8]) -> UnixStream {
     stream
 }
 
-/// Reads frames past any progress to the answer.
+/// Reads frames past any progress to the answer, and checks that it names the daemon's build.
 fn answer_on(stream: &mut UnixStream) -> IngestAnswer {
     loop {
         match proto::read_frame(stream).expect("a frame") {
             Some((Tag::IngestProgress, _)) => {}
             Some((Tag::IngestAnswer, body)) => {
-                return proto::parse(Tag::IngestAnswer, &body).expect("an answer that reads");
+                let answered: IngestAnswered =
+                    proto::parse(Tag::IngestAnswer, &body).expect("an answer that reads");
+                assert_eq!(answered.build.as_deref(), Some(INGEST_BUILD));
+                return answered.answer;
             }
             other => panic!("not an ingest frame: {other:?}"),
         }
@@ -123,7 +126,8 @@ fn a_daemon_with_no_ingest_handler_refuses_and_ingests_nothing() {
     let socket = dir.path().join("s.sock");
     serving(&socket, None);
     let got = ingest(&socket, &ask(), TIMEOUT, |_| {}).expect("an answer");
-    assert_eq!(code_of(&got), NOT_HOSTED_CODE, "{got:?}");
+    assert_eq!(code_of(&got.answer), NOT_HOSTED_CODE, "{got:?}");
+    assert_eq!(got.build.as_deref(), Some(INGEST_BUILD), "{got:?}");
     assert!(list(&socket, TIMEOUT).expect("a listing").is_empty());
 }
 
@@ -163,8 +167,11 @@ fn progress_then_the_answer_reach_the_asker() {
     .expect("an answer");
     assert_eq!(
         got,
-        IngestAnswer::Done {
-            report: serde_json::json!({"repo": "/abs/repo", "heard": true})
+        IngestAnswered {
+            answer: IngestAnswer::Done {
+                report: serde_json::json!({"repo": "/abs/repo", "heard": true})
+            },
+            build: Some(INGEST_BUILD.to_owned()),
         }
     );
     assert!(phases.contains(&"walk".to_owned()), "{phases:?}");
@@ -236,7 +243,9 @@ fn a_panicking_or_silent_handler_answers_failed_and_the_daemon_serves_on() {
             artifact_id: artifact_id.into(),
             ..ask()
         };
-        let got = ingest(&socket, &sent, TIMEOUT, |_| {}).expect("an answer");
+        let got = ingest(&socket, &sent, TIMEOUT, |_| {})
+            .expect("an answer")
+            .answer;
         assert_eq!(code_of(&got), code, "{artifact_id}: {got:?}");
         list(&socket, TIMEOUT).expect("the daemon serves on");
     }
