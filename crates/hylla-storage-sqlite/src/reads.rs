@@ -551,11 +551,12 @@ impl SqliteStorage {
     /// successor is exactly the snapshot an open-window marker cannot see.
     ///
     /// # Errors
+    /// [`SqliteError::NotBuiltForLean`] on a Lean file;
     /// [`SqliteError::Backend`] on a driver/transport failure.
     pub async fn high_water(&self, scope: &Scope) -> Result<Snapshot, SqliteError> {
         let scope = scope.clone();
         let counter = Arc::clone(&self.reader_high_water_queries);
-        let format = self.high_water_format();
+        let format = self.high_water_format()?;
         self.conn
             .with_read(move |conn| {
                 let (scope_kind, artifact_id, branch) = scope_columns(&scope);
@@ -575,8 +576,13 @@ impl SqliteStorage {
     /// schema open read yet reads the Legacy mark, which leaves out receipt
     /// numbers. Every board opener reads the format first, and the board graph
     /// refuses a store that reports none.
-    pub(crate) fn high_water_format(&self) -> BoardFormat {
-        self.board_format().unwrap_or(BoardFormat::Legacy)
+    ///
+    /// # Errors
+    /// [`SqliteError::NotBuiltForLean`] on a Lean file, whose mark is not
+    /// built.
+    pub(crate) fn high_water_format(&self) -> Result<BoardFormat, SqliteError> {
+        self.refuse_on_lean("the high-water mark")?;
+        Ok(self.board_format().unwrap_or(BoardFormat::Legacy))
     }
 
     /// Whether a board read may name the board read indexes: the work schema
@@ -1641,6 +1647,7 @@ impl SqliteStorage {
     }
 
     /// Receipt payload validity belongs to the Work decoder, including foreign owners.
+    /// A Lean file yields only [`SqliteError::NotBuiltForLean`].
     pub fn work_receipt_edges_at(
         &self,
         scope: &Scope,
@@ -1648,6 +1655,9 @@ impl SqliteStorage {
         recipients: &[String],
         at: Snapshot,
     ) -> BoxStream<'static, Result<Edge, SqliteError>> {
+        if let Err(refused) = self.refuse_on_lean("the receipt edge read") {
+            return refused_stream(refused);
+        }
         if ids.is_empty() {
             return Box::pin(futures::stream::empty());
         }

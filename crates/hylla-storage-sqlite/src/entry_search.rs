@@ -48,7 +48,8 @@ impl SqliteStorage {
     /// # Errors
     /// [`SqliteError::KeywordPinOutrun`] on a Compact file when a row the pin
     /// saw has closed since; [`SqliteError::CorruptRow`] for an id this
-    /// adapter did not write; [`SqliteError::Backend`] on a query failure.
+    /// adapter did not write; [`SqliteError::NotBuiltForLean`] on a Lean file;
+    /// [`SqliteError::Backend`] on a query failure.
     #[allow(clippy::too_many_arguments)]
     pub async fn work_entry_hits(
         &self,
@@ -60,7 +61,7 @@ impl SqliteStorage {
         want: u32,
         skip: u64,
     ) -> Result<WorkEntryWalk, SqliteError> {
-        let index = self.keyword_index();
+        let index = self.keyword_index()?;
         let Some(expr) = match_expr(whole, prefix, index) else {
             return Ok(WorkEntryWalk {
                 hits: Vec::new(),
@@ -674,7 +675,7 @@ mod tests {
                 .expect("work schema");
             assert_eq!(storage.board_format(), Some(format));
             let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
-            let index = storage.keyword_index();
+            let index = storage.keyword_index().expect("index");
             let whole = ["plan".to_owned()];
             let expr = match_expr(&whole, Some("re"), index).expect("an ask");
             let ask = Ask {

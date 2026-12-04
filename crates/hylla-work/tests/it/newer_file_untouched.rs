@@ -7,7 +7,7 @@ use std::path::Path;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
-use hylla_storage::{StorageError, WORK_FORMAT_COMPACT};
+use hylla_storage::{StorageError, WORK_FORMAT_LEAN};
 use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board_file};
 use hylla_work::{WorkError, WorkGraph};
 
@@ -64,7 +64,7 @@ fn listing(dir: &Path) -> Vec<String> {
 /// before it refuses it.
 #[tokio::test]
 async fn a_newer_board_file_is_refused_with_its_bytes_and_folder_unchanged() {
-    let newer = WORK_FORMAT_COMPACT + 1;
+    let newer = WORK_FORMAT_LEAN + 1;
     for format in BOARD_FORMATS {
         let dir = tempfile::tempdir().expect("dir");
         let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
@@ -83,7 +83,7 @@ async fn a_newer_board_file_is_refused_with_its_bytes_and_folder_unchanged() {
             matches!(
                 refused,
                 Err(WorkError::Storage(StorageError::SchemaTooNew { found, supported }))
-                    if found == newer && supported == WORK_FORMAT_COMPACT
+                    if found == newer && supported == WORK_FORMAT_LEAN
             ),
             "{format:?}: {:?}",
             refused.err()

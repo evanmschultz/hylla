@@ -90,6 +90,7 @@ async fn only_true_hits_on_offered_cards_are_found_and_read() {
         );
         match format {
             // The Compact index holds the text alone: no row is read to check it.
+            BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
             BoardFormat::Compact => assert!(found.rows.is_empty(), "{format:?}"),
             BoardFormat::Legacy => assert_eq!(found.rows.len(), 2, "{format:?}"),
         }

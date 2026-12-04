@@ -14,11 +14,13 @@ use hylla_model::{
 };
 use hylla_storage::{
     ArtifactMeta, CasExpectation, GraphHead, SnapshotVersion, Storage, StorageError, VectorIndex,
-    WORK_FORMAT_COMPACT,
+    WORK_FORMAT_COMPACT, WORK_FORMAT_LEAN,
 };
 use hylla_storage_sqlite::SqliteStorage;
 use hylla_storage_sqlite::schema::CORPUS_SCHEMA_VERSION;
-use hylla_test_support::board_format::{BOARD_FORMATS, create_compact_at, prepare_board_file};
+use hylla_test_support::board_format::{
+    BOARD_FORMATS, create_compact_at, create_lean_at, prepare_board_file,
+};
 use hylla_work::{
     Author, BoardFormat, DeclaredColumns, NewCard, NewWorkNode, ReceiptStage, WorkEdgeKind,
     WorkError, WorkGraph, WorkNode, WorkNodeKind,
@@ -98,28 +100,53 @@ async fn a_legacy_board_at_each_stamp_opens_legacy_and_ends_at_the_corpus_versio
 }
 
 #[tokio::test]
-async fn a_board_stamped_past_compact_is_refused_before_any_ddl() {
+async fn a_board_stamped_past_lean_is_refused_before_any_ddl() {
     let dir = tempfile::tempdir().expect("dir");
     let path = board_path(&dir);
+    let newer = WORK_FORMAT_LEAN + 1;
     rusqlite::Connection::open(path.as_std_path())
         .expect("raw")
-        .execute_batch(&format!(
-            "PRAGMA user_version = {}",
-            WORK_FORMAT_COMPACT + 1
-        ))
+        .execute_batch(&format!("PRAGMA user_version = {newer}"))
         .expect("stamp");
     let refused = WorkGraph::open_at(&path, &cascade()).await;
     assert!(
         matches!(
             refused,
-            Err(WorkError::Storage(StorageError::SchemaTooNew { found, .. }))
-                if found == WORK_FORMAT_COMPACT + 1
+            Err(WorkError::Storage(StorageError::SchemaTooNew { found, supported }))
+                if found == newer && supported == WORK_FORMAT_LEAN
         ),
         "{:?}",
         refused.err()
     );
     assert_eq!(names(&path), Vec::<String>::new(), "no DDL");
-    assert_eq!(stamp(&path), WORK_FORMAT_COMPACT + 1);
+    assert_eq!(stamp(&path), newer);
+}
+
+/// A Lean board's open is refused by the board graph, as no Lean read or
+/// write is built: the file keeps its stamp and gets no Legacy object, at the
+/// first open and at a second one.
+#[tokio::test]
+async fn a_lean_board_is_refused_by_the_board_graph_and_keeps_its_stamp() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = board_path(&dir);
+    create_lean_at(path.as_std_path()).expect("lean file");
+    for round in ["first", "second"] {
+        let refused = WorkGraph::open_at(&path, &cascade()).await;
+        assert!(
+            matches!(
+                refused,
+                Err(WorkError::Storage(StorageError::NotBuiltForLean { .. }))
+            ),
+            "{round}: {:?}",
+            refused.err()
+        );
+        assert_eq!(stamp(&path), WORK_FORMAT_LEAN, "{round}: the stamp is kept");
+        let legacy: Vec<_> = names(&path)
+            .into_iter()
+            .filter(|name| is_legacy_object(name) || name == "snapshots")
+            .collect();
+        assert_eq!(legacy, Vec::<String>::new(), "{round}");
+    }
 }
 
 /// A store that reports no format is refused, never taken as Legacy.

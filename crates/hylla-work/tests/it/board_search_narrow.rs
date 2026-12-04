@@ -490,6 +490,7 @@ async fn every_search_answers_as_the_whole_board_read_does_on(format: BoardForma
     // The Compact index holds no author, so the word is not even a hit there.
     let metadata_hits = match format {
         BoardFormat::Legacy => 1,
+        BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
         BoardFormat::Compact => 0,
     };
     assert_eq!(
