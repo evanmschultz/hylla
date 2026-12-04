@@ -385,6 +385,7 @@ async fn on_compact_clearing_deletes_the_row() {
 
         let again = work.notice_add(n.clone()).await;
         match format {
+            BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
             BoardFormat::Compact => {
                 again.expect("a cleared key is free again on Compact");
                 let listed = work.notices().await.expect("list");
@@ -449,6 +450,7 @@ async fn on_compact_a_notice_takes_no_user_read() {
             .record_user_read(&kept.id, &device, UserReadAction::Read, &person)
             .await;
         match format {
+            BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
             BoardFormat::Compact => {
                 assert!(
                     matches!(read, Err(WorkError::BadUserRead { .. })),
@@ -529,6 +531,7 @@ async fn a_compact_graph_handed_its_store_whole_refuses_notices() {
         let read = work.notices_read(&[n.key]).await;
         let cleared = work.notices_clear(&[n.key]).await;
         match format {
+            BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
             BoardFormat::Compact => {
                 for (what, refused) in [
                     ("add", added.err()),

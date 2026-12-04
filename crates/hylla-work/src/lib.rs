@@ -2959,6 +2959,13 @@ pub async fn open_sqlite_at(
     Ok(storage)
 }
 
+/// The refusal of `feature` on a Lean board file, whose reads and writes are
+/// not built yet. A graph over a Lean file is refused at open, so a later
+/// arm that names it is never taken.
+pub(crate) fn lean_not_built(feature: &'static str) -> WorkError {
+    WorkError::Storage(StorageError::NotBuiltForLean { feature })
+}
+
 fn addressed_route(row: &Node) -> Result<hylla_storage::WorkAddressedRoute, WorkError> {
     let node = decode(row)?;
     let mut recipients: BTreeSet<String> = node.to.into_iter().collect();
@@ -3287,6 +3294,16 @@ impl WorkGraph {
         storage: Arc<SqliteStorage>,
         dim: NonZeroU32,
     ) -> Result<Self, WorkError> {
+        // Read, not written: this handle runs no schema open, yet its store
+        // must know the format before its first board read or write. A Lean
+        // file is refused before its vector index is looked at.
+        let format = storage
+            .load_board_format()
+            .await
+            .map_err(StorageError::from)?;
+        if format == BoardFormat::Lean {
+            return Err(lean_not_built("the board graph"));
+        }
         let stored = storage
             .stored_vector_width()
             .await
@@ -3302,12 +3319,6 @@ impl WorkGraph {
         }
         storage
             .configure_embedding_dim(dim)
-            .map_err(StorageError::from)?;
-        // Read, not written: this handle runs no schema open, yet its store
-        // must know the format before its first board read or write.
-        let format = storage
-            .load_board_format()
-            .await
             .map_err(StorageError::from)?;
         Ok(Self {
             format,
@@ -3380,6 +3391,11 @@ impl WorkGraph {
         let format = storage
             .board_format()
             .ok_or(StorageError::BoardFormatUnreported)?;
+        // No board read or write is built for a Lean file yet, so the graph
+        // refuses it before any set-up step.
+        if format == BoardFormat::Lean {
+            return Err(lean_not_built("the board graph"));
+        }
         match storage.ensure_work_receipt_schema().await {
             Ok(()) | Err(StorageError::WorkReceiptProjectionUnsupported) => {}
             Err(error) => return Err(error.into()),
@@ -3408,6 +3424,7 @@ impl WorkGraph {
             // Its receipt and route shapes (P7, P8) are made current here
             // when they land; a Compact file keeps no Legacy projection.
             BoardFormat::Compact => {}
+            BoardFormat::Lean => return Err(lean_not_built("the board graph")),
         }
         Ok(graph)
     }
@@ -6988,6 +7005,7 @@ impl WorkGraph {
                 .await?
             }
             BoardFormat::Compact => Vec::new(),
+            BoardFormat::Lean => return Err(lean_not_built("the open questions read")),
         };
         let outgoing = edges_at(open.clone(), false, Vec::new()).await?;
         let mut named: Vec<NodeId> = receipts.iter().map(|edge| edge.from.clone()).collect();

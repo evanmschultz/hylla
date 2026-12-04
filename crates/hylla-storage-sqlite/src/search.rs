@@ -275,7 +275,8 @@ impl SqliteStorage {
     /// see this module's doc comment for why that facet cannot be silently
     /// ignored. On a Compact board file, [`SqliteError::KeywordHistoryUnsupported`]
     /// for a range or an unscoped pin, and [`SqliteError::KeywordPinOutrun`]
-    /// when a row the pin saw has closed since.
+    /// when a row the pin saw has closed since. On a Lean board file,
+    /// [`SqliteError::NotBuiltForLean`].
     pub async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, SqliteError> {
         if let Some(language) = &q.language {
             return Err(SqliteError::UnsupportedLanguageFilter {
@@ -288,7 +289,7 @@ impl SqliteStorage {
             None => 0,
         };
 
-        let index = self.keyword_index();
+        let index = self.keyword_index()?;
         let pin_check = match index {
             KeywordIndex::Legacy => None,
             KeywordIndex::Compact => PinCheck::of(q.scope.as_ref(), q.snapshot)?,
@@ -321,14 +322,15 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// [`SqliteError::Backend`] on a query failure; [`SqliteError::CorruptRow`]
-    /// for an id this adapter did not write.
+    /// for an id this adapter did not write; [`SqliteError::NotBuiltForLean`]
+    /// on a Lean file.
     pub async fn keyword_prefix_ids(
         &self,
         scope: &hylla_model::Scope,
         prefix: &str,
         at: Snapshot,
     ) -> Result<Vec<NodeId>, SqliteError> {
-        let index = self.keyword_index();
+        let index = self.keyword_index()?;
         let pin_check = match index {
             KeywordIndex::Legacy => None,
             KeywordIndex::Compact => PinCheck::of(Some(scope), Some(SnapshotPredicate::At(at)))?,
@@ -364,7 +366,8 @@ impl SqliteStorage {
     /// # Errors
     /// [`SqliteError::Backend`] on a query failure; [`SqliteError::CorruptRow`]
     /// for an id this adapter did not write; [`SqliteError::KeywordPinOutrun`]
-    /// when a row the pin saw has closed since.
+    /// when a row the pin saw has closed since; [`SqliteError::NotBuiltForLean`]
+    /// on a Lean file.
     pub async fn keyword_terms_at(
         &self,
         scope: &hylla_model::Scope,
@@ -372,7 +375,7 @@ impl SqliteStorage {
         prefix: Option<&str>,
         at: Snapshot,
     ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, SqliteError> {
-        if self.keyword_index() != KeywordIndex::Compact {
+        if self.keyword_index()? != KeywordIndex::Compact {
             return Ok(None);
         }
         let pin_check = PinCheck::of(Some(scope), Some(SnapshotPredicate::At(at)))?;
@@ -419,12 +422,17 @@ impl SqliteStorage {
     }
 
     /// The keyword index this file keeps, from its format stamp.
-    pub(crate) fn keyword_index(&self) -> KeywordIndex {
-        if self.is_compact() {
+    ///
+    /// # Errors
+    /// [`SqliteError::NotBuiltForLean`] on a Lean file, whose keyword read
+    /// is not built.
+    pub(crate) fn keyword_index(&self) -> Result<KeywordIndex, SqliteError> {
+        self.refuse_on_lean("the keyword index")?;
+        Ok(if self.is_compact() {
             KeywordIndex::Compact
         } else {
             KeywordIndex::Legacy
-        }
+        })
     }
 }
 

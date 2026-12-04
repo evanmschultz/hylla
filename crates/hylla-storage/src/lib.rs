@@ -25,7 +25,7 @@ pub use work_embedding_job::{
 };
 
 pub use blob::BlobStore;
-pub use board_format::{BoardFormat, WORK_FORMAT_COMPACT};
+pub use board_format::{BoardFormat, WORK_FORMAT_COMPACT, WORK_FORMAT_LEAN};
 pub use error::{
     CasDriftCause, ClobberRemedy, IngestDigestError, REMEDY_MARKER, StorageError, WindowBound,
     WorkingAdvanceConflict, WorkingEdgeConflict,

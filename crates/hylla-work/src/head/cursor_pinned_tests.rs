@@ -138,6 +138,7 @@ async fn a_receipt_after_the_pin_takes_out_only_what_the_reader_received() {
         assert!(got.is_subset(&items.all()), "{step}: {got:?}");
         let expected = match format {
             BoardFormat::Legacy => items.all(),
+            BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
             BoardFormat::Compact => items.all_but_x(),
         };
         assert_eq!(got, expected, "{step}");

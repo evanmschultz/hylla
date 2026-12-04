@@ -229,6 +229,7 @@ async fn a_word_only_at_a_line_start_is_found_whole_and_begun() {
         ] {
             let page = find(&work, text).await;
             match format {
+                BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
                 BoardFormat::Compact => {
                     assert_eq!(keys(&page), vec!["lined"], "{format} {text:?}");
                     let reasons = &page.cards[0].reasons;
@@ -303,6 +304,7 @@ async fn metadata_words_find_nothing_on_a_compact_board() {
                 keys(&page)
             );
             match format {
+                BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
                 BoardFormat::Compact => {
                     assert_eq!(page.report.metadata_only_hits, 0, "{format} {text:?}");
                     assert_eq!(page.report.keyword_hits_read, 0, "{format} {text:?}");
@@ -917,6 +919,7 @@ async fn a_close_after_the_pin_retries_and_answers_at_the_new_pin() {
         assert!(after > before, "control: the write landed");
         assert_eq!(keys(&page), vec!["raced"], "{format}");
         match format {
+            BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
             BoardFormat::Compact => {
                 assert_eq!(
                     store.searches.load(Ordering::SeqCst),

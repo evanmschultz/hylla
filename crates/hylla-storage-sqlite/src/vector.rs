@@ -313,10 +313,20 @@ impl SqliteStorage {
     /// - [`SqliteError::VectorSchemaUnparseable`] if a pre-existing table is
     ///   present but its `embedding` width is unparseable.
     /// - [`SqliteError::Backend`] if an underlying query/`execute_batch` fails.
+    /// - [`SqliteError::NotBuiltForLean`] on a Lean board file, and
+    ///   [`SqliteError::SchemaTooNew`] for a stamp this build does not know,
+    ///   each before anything is written.
     pub async fn ensure_vector_schema(&self) -> Result<(), SqliteError> {
         let this = self.clone();
         self.conn
             .with_conn(move |conn| {
+                // The set-up and the sweep are shaped for Legacy and Compact
+                // tables, so a Lean file, or a stamp this build does not
+                // know, is refused before either runs.
+                crate::schema::refuse_lean(
+                    crate::schema::read_board_format(conn, this.role)?,
+                    "the vector index",
+                )?;
                 this.ensure_vector_schema_ungated(conn)?;
                 this.record_embedding_sweep_warning(embedding_sweep_at_open(conn)?);
                 Ok(())

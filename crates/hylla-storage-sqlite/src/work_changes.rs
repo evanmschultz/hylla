@@ -207,7 +207,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// [`SqliteError::BoardFormatUnread`] before a schema open read the
-    /// format; [`SqliteError::WorkReceiptsNeedArtifactScope`] for the corpus
+    /// format; [`SqliteError::NotBuiltForLean`] on a Lean file;
+    /// [`SqliteError::WorkReceiptsNeedArtifactScope`] for the corpus
     /// scope of a Compact file; a corrupt stored row; storage failure.
     pub async fn work_changes_since(
         &self,
@@ -217,6 +218,7 @@ impl SqliteStorage {
         limit: NonZeroU32,
     ) -> Result<WorkChanges, SqliteError> {
         let format = self.board_format().ok_or(SqliteError::BoardFormatUnread)?;
+        self.refuse_on_lean("the changes since a write")?;
         if format == BoardFormat::Compact && matches!(scope, Scope::Corpus) {
             return Err(SqliteError::WorkReceiptsNeedArtifactScope);
         }
