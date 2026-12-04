@@ -68,13 +68,16 @@ const MODE: KeptChoice<CodeFlowMode> = {
 };
 
 /**
+ * The pane's layout, and whether it is known yet: the pane draws neither
+ * layout for the fallback while the kept layout is read.
+ *
  * @param store where the choice is kept; `null` keeps it for the page only.
  *   Defaults to the app's `settings` store wherever the app runs.
  */
 export function useGraphPaneLayout(
   store?: AppStore | null,
-): [GraphPaneLayout, (next: GraphPaneLayout) => void] {
-  return useKeptChoice(LAYOUT, store);
+): [GraphPaneLayout, (next: GraphPaneLayout) => void, boolean] {
+  return useKnownKeptChoice(LAYOUT, store);
 }
 
 /** The key the packages switch is kept under. */
