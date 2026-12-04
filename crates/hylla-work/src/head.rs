@@ -93,7 +93,92 @@ impl Delta {
 
 enum QuestionWords {
     Ready((Option<String>, String)),
+    /// What the question showed as its answer landed, as the answer keeps it.
+    Answered(crate::AnsweredWords),
+    /// What the card read just before the answer's write: an answer written
+    /// before answers kept the words.
     Historical(Snapshot),
+}
+
+/// Whether the card's title or text, as they read at `at`, was last put
+/// there by a write made while the card's column was the person's alone:
+/// the write's own thread line carries the fixed words as its mark. The
+/// title an agent would read at `at` is exactly what the last
+/// title-changing write put there, and the text what the last
+/// text-changing write did, so those writes' marks decide; a write that
+/// changed no text decides nothing.
+///
+/// # Errors
+/// Storage failure, a malformed line, or a line whose row is gone.
+pub(crate) async fn private_era_text_at(
+    storage: &dyn hylla_storage::Storage,
+    scope: &Scope,
+    card: &NodeId,
+    at: Snapshot,
+) -> Result<bool, WorkError> {
+    let edges: Vec<Edge> = storage
+        .edges_by_ids_at(
+            scope,
+            std::slice::from_ref(card),
+            true,
+            &[WorkEdgeKind::On.as_str().to_owned()],
+            at,
+        )
+        .try_collect()
+        .await?;
+    let mut ids: Vec<NodeId> = edges.iter().map(|edge| edge.from.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    let rows: Vec<Node> = storage
+        .nodes_by_ids_at(scope, &ids, at)
+        .try_collect()
+        .await?;
+    let mut seen: BTreeSet<NodeId> = BTreeSet::new();
+    // The last write at or before `at` that changed the title, and the
+    // last that changed the text, each with whether its line is marked.
+    let mut title: Option<(Snapshot, bool)> = None;
+    let mut body: Option<(Snapshot, bool)> = None;
+    let keep = |kept: &mut Option<(Snapshot, bool)>, start: Snapshot, marked: bool| {
+        // One write leaves one line; were there two, the marked one wins,
+        // so a tie never shows what a mark hides.
+        let later = kept
+            .as_ref()
+            .is_none_or(|(was, was_marked)| start > *was || (start == *was && !was_marked));
+        if later {
+            *kept = Some((start, marked));
+        }
+    };
+    for row in rows {
+        seen.insert(row.core.id.clone());
+        let start = row.version.snapshot_start;
+        let line = decode(&row)?;
+        let Some(super::BoardChange::Edited {
+            title: changed_title,
+            body: changed_body,
+        }) = line.change
+        else {
+            continue;
+        };
+        let marked = [
+            crate::PRIVATE_TITLE_WORDS,
+            crate::PRIVATE_TITLE_AND_TEXT_WORDS,
+            crate::PRIVATE_TEXT_WORDS,
+        ]
+        .contains(&line.body.as_str());
+        if changed_title {
+            keep(&mut title, start, marked);
+        }
+        if changed_body {
+            keep(&mut body, start, marked);
+        }
+    }
+    if let Some(id) = ids.iter().find(|id| !seen.contains(*id)) {
+        return Err(WorkError::Corrupt {
+            id: id.clone(),
+            reason: "thread line has no row at the pin".to_owned(),
+        });
+    }
+    Ok(title.is_some_and(|(_, marked)| marked) || body.is_some_and(|(_, marked)| marked))
 }
 
 impl WorkHead {
@@ -437,6 +522,7 @@ impl WorkHead {
         }
         match self.question_word_source(&question.id, card)? {
             QuestionWords::Ready(words) => Ok(words),
+            QuestionWords::Answered(words) => self.answered_question_words(sight, card, &words),
             QuestionWords::Historical(at) => {
                 let row = self.storage.get_node_at(&self.scope, card, at).await?;
                 let shown = decode(&row)?;
@@ -455,6 +541,30 @@ impl WorkHead {
         }
     }
 
+    /// The words an answer kept for its question, as `sight` may read them:
+    /// the same choice the card's history would give, made on what the answer
+    /// recorded of the card then.
+    ///
+    /// # Errors
+    /// A missing or malformed card.
+    fn answered_question_words(
+        &self,
+        sight: &Sight,
+        card: &NodeId,
+        words: &crate::AnsweredWords,
+    ) -> Result<(Option<String>, String), WorkError> {
+        if !sight.sees_place(Place::Card {
+            column: Some(words.column.as_str()),
+        }) {
+            return self.current_question_words(card);
+        }
+        // The person wrote this text and may read it; an agent may not.
+        if sight.reader() == Reader::Agent && words.private {
+            return self.current_question_words(card);
+        }
+        Ok((Some(words.title.clone()), words.body.clone()))
+    }
+
     /// The words an automatic question shows while its card is what the
     /// reader sees now.
     ///
@@ -467,82 +577,12 @@ impl WorkHead {
         Ok((Some(title), body))
     }
 
-    /// Whether the card's title or text, as they read at `at`, was last put
-    /// there by a write made while the card's column was the person's alone:
-    /// the write's own thread line carries the fixed words as its mark. The
-    /// title an agent would read at `at` is exactly what the last
-    /// title-changing write put there, and the text what the last
-    /// text-changing write did, so those writes' marks decide; a write that
-    /// changed no text decides nothing.
+    /// [`private_era_text_at`] on this view's store.
     ///
     /// # Errors
-    /// Storage failure, a malformed line, or a line whose row is gone.
+    /// As [`private_era_text_at`].
     async fn private_era_text_at(&self, card: &NodeId, at: Snapshot) -> Result<bool, WorkError> {
-        let edges: Vec<Edge> = self
-            .storage
-            .edges_by_ids_at(
-                &self.scope,
-                std::slice::from_ref(card),
-                true,
-                &[WorkEdgeKind::On.as_str().to_owned()],
-                at,
-            )
-            .try_collect()
-            .await?;
-        let mut ids: Vec<NodeId> = edges.iter().map(|edge| edge.from.clone()).collect();
-        ids.sort();
-        ids.dedup();
-        let rows: Vec<Node> = self
-            .storage
-            .nodes_by_ids_at(&self.scope, &ids, at)
-            .try_collect()
-            .await?;
-        let mut seen: BTreeSet<NodeId> = BTreeSet::new();
-        // The last write at or before `at` that changed the title, and the
-        // last that changed the text, each with whether its line is marked.
-        let mut title: Option<(Snapshot, bool)> = None;
-        let mut body: Option<(Snapshot, bool)> = None;
-        let keep = |kept: &mut Option<(Snapshot, bool)>, start: Snapshot, marked: bool| {
-            // One write leaves one line; were there two, the marked one wins,
-            // so a tie never shows what a mark hides.
-            let later = kept
-                .as_ref()
-                .is_none_or(|(was, was_marked)| start > *was || (start == *was && !was_marked));
-            if later {
-                *kept = Some((start, marked));
-            }
-        };
-        for row in rows {
-            seen.insert(row.core.id.clone());
-            let start = row.version.snapshot_start;
-            let line = decode(&row)?;
-            let Some(super::BoardChange::Edited {
-                title: changed_title,
-                body: changed_body,
-            }) = line.change
-            else {
-                continue;
-            };
-            let marked = [
-                crate::PRIVATE_TITLE_WORDS,
-                crate::PRIVATE_TITLE_AND_TEXT_WORDS,
-                crate::PRIVATE_TEXT_WORDS,
-            ]
-            .contains(&line.body.as_str());
-            if changed_title {
-                keep(&mut title, start, marked);
-            }
-            if changed_body {
-                keep(&mut body, start, marked);
-            }
-        }
-        if let Some(id) = ids.iter().find(|id| !seen.contains(*id)) {
-            return Err(WorkError::Corrupt {
-                id: id.clone(),
-                reason: "thread line has no row at the pin".to_owned(),
-            });
-        }
-        Ok(title.is_some_and(|(_, marked)| marked) || body.is_some_and(|(_, marked)| marked))
+        private_era_text_at(self.storage.as_ref(), &self.scope, card, at).await
     }
 
     /// A question's own words, or `None` when its causing card supplies them.
@@ -602,12 +642,23 @@ impl WorkHead {
             return Ok(QuestionWords::Ready(words));
         }
         let current = self.version(card)?;
-        let mut answered = None;
+        // The earliest answer, with the words it kept; of two in one write,
+        // either one's words.
+        let mut answered: Option<(Snapshot, Option<crate::AnsweredWords>)> = None;
         for answer in self.sources_into(question, WorkEdgeKind::Answers) {
-            let at = self.version(&answer)?.window.snapshot_start;
-            answered = Some(answered.map_or(at, |prior: Snapshot| prior.min(at)));
+            let answer = self.version(&answer)?;
+            let at = answer.window.snapshot_start;
+            let kept = answer.node.question_words;
+            answered = match answered {
+                Some((prior, held)) if prior < at => Some((prior, held)),
+                Some((prior, held)) if prior == at => Some((prior, held.or(kept))),
+                _ => Some((at, kept)),
+            };
         }
-        if let Some(at) = answered.filter(|at| current.window.snapshot_start >= *at) {
+        if let Some((at, kept)) = answered.filter(|(at, _)| current.window.snapshot_start >= *at) {
+            if let Some(words) = kept {
+                return Ok(QuestionWords::Answered(words));
+            }
             // Integer half-open windows make S - 1 the exact state before all rows in write S.
             let before = at
                 .value()
@@ -662,6 +713,12 @@ impl WorkHead {
                 }
                 Ok(QuestionWords::Ready(words)) => {
                     self.question_words.insert(key, Ok(words));
+                }
+                Ok(QuestionWords::Answered(words)) => {
+                    let shown = self
+                        .answered_question_words(sight, card, &words)
+                        .map_err(Arc::new);
+                    self.question_words.insert(key, shown);
                 }
                 Err(error) => {
                     self.question_words.insert(key, Err(Arc::new(error)));
