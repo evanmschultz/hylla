@@ -187,12 +187,7 @@ pub fn core_hook_with_account(limits: HostLimits, account: AccountFn) -> ServeHo
         }
         let ingest = ingest_host::in_daemon(context.socket(), context.log_sink());
         if let Some(host) = &ingest {
-            let asks = IngestAsks::new(
-                host,
-                Arc::new(NotWired),
-                hylla_sessions::INGEST_BUILD,
-                context.log_sink(),
-            );
+            let asks = IngestAsks::new(host, Arc::new(NotWired), context.log_sink());
             if context
                 .ingest_slot()
                 .answer_with(asks.into_handler())
