@@ -229,6 +229,7 @@ impl SqliteStorage {
 
                     let batch_version = structural_validation?;
                     vector_validation?;
+                    require_closed_edges_open_at_base(&tx, &request)?;
                     let apply_report = write_prevalidated_batch(
                         &tx,
                         &request.changes,
@@ -809,6 +810,11 @@ fn prevalidate_candidate_request(
             actual: request.changes.scope.clone(),
         });
     }
+    // Every row opens at the candidate, but for one edge row a node keeps:
+    // that edge closed at the candidate from its own open row's start, which
+    // closes that row in place. Both are this candidate's alone, so abandon
+    // still inverts it by the rows that start or end at the candidate;
+    // `require_closed_edges_open_at_base` checks that open row in the write.
     for snapshot in request
         .changes
         .nodes
@@ -819,6 +825,7 @@ fn prevalidate_candidate_request(
                 .changes
                 .edges
                 .iter()
+                .filter(|edge| edge.version.snapshot_end != Some(request.candidate))
                 .map(|edge| edge.version.snapshot_start),
         )
     {
@@ -847,6 +854,54 @@ fn prevalidate_candidate_request(
         }
     }
     prevalidate_apply_batch_at(&request.changes, Some(request.candidate))
+}
+
+/// Refuses an edge row that closes at the candidate unless the base holds
+/// that edge open from the same start. Abandon reopens every row that ends at
+/// the candidate, so a close with no open row behind it would come back as an
+/// edge that never existed.
+fn require_closed_edges_open_at_base(
+    tx: &Connection,
+    request: &IngestCandidateApply,
+) -> Result<(), SqliteError> {
+    let closes = request.changes.edges.iter().filter(|edge| {
+        edge.version.snapshot_end == Some(request.candidate)
+            && edge.version.snapshot_start != request.candidate
+    });
+    let mut stmt = tx.prepare_cached(concat!(
+        "SELECT 1 FROM edges
+         WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+           AND from_id = ?3 AND to_id = ?4 AND edge_family = ?5 AND relation_kind = ?6
+           AND snapshot_start = ?7 AND snapshot_start <= ?8 AND ",
+        window_open!()
+    ))?;
+    for edge in closes {
+        let held = match request.expected_base {
+            Some(base) => stmt.exists((
+                request.artifact.artifact_id.as_str(),
+                request.artifact.branch.as_str(),
+                edge.from.as_str(),
+                edge.to.as_str(),
+                edge.edge_family.as_str(),
+                edge.relation_kind.as_deref().unwrap_or(""),
+                edge.version.snapshot_start.value(),
+                base.value(),
+            ))?,
+            None => false,
+        };
+        if !held {
+            return Err(corrupt(
+                &request.artifact,
+                format!(
+                    "candidate closes edge {} -> {} from {}, which the base does not hold open",
+                    edge.from.as_str(),
+                    edge.to.as_str(),
+                    edge.version.snapshot_start.value()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn checkpoint_in_transaction(
@@ -2817,6 +2872,188 @@ mod tests {
                 node_windows(&storage, table, prior.core.id.as_str()).await,
                 vec![(c1.value(), Some(c2.value()))],
                 "{table}: closed at the candidate"
+            );
+        }
+    }
+
+    /// The windows of every edge row of [`artifact`], in start order.
+    async fn edge_windows(storage: &SqliteStorage) -> Vec<(i64, Option<i64>)> {
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT snapshot_start, snapshot_end FROM edges
+                 WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+                 ORDER BY snapshot_start",
+                (artifact().artifact_id.as_str(), artifact().branch.as_str()),
+            )
+            .await
+            .expect("window query");
+        let mut windows = Vec::new();
+        while let Some(row) = rows.next().await.expect("window row") {
+            windows.push((
+                row.get(0).expect("snapshot_start"),
+                row.get(1).expect("snapshot_end"),
+            ));
+        }
+        windows
+    }
+
+    /// A re-ingest that keeps a node may drop one of its edges: the candidate
+    /// carries that edge closed at the candidate from its own open row's
+    /// start, which closes the row in place and adds none, and abandon opens
+    /// it again. The row's older start does not move the candidate's own
+    /// eviction, which still closes at the candidate. Any other row that does
+    /// not open at the candidate is refused before a write.
+    #[tokio::test]
+    async fn a_candidate_closes_a_kept_nodes_edge_in_place_and_abandon_reopens_it() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let c1 = Snapshot::committed(1).expect("c1");
+        let c2 = Snapshot::committed(2).expect("c2");
+        let c3 = Snapshot::committed(3).expect("c3");
+        let alpha = eligible_node("alpha", c1);
+        let beta = eligible_node("beta", c1);
+        let gone = eligible_node("gone", c1);
+        publish_round(
+            &storage,
+            &artifact(),
+            None,
+            c1,
+            vec![alpha.clone(), beta.clone(), gone.clone()],
+            vec![contains_edge(&alpha, &beta, c1)],
+            Vec::new(),
+            'a',
+        )
+        .await;
+        let epoch = epoch_of(&storage, &artifact()).await;
+        let with_edge = |version: SnapshotWindow| {
+            let mut edge = contains_edge(&alpha, &beta, c1);
+            edge.version = version;
+            let mut request = request_for(
+                &artifact(),
+                Some(c1),
+                epoch,
+                c2,
+                Vec::new(),
+                vec![edge],
+                Vec::new(),
+                digest('b'),
+            );
+            request.changes.evict_file_paths.push("gone".into());
+            request
+        };
+
+        let refused = [
+            ("open at its old start", SnapshotWindow::open(c1)),
+            (
+                "closed past the candidate",
+                SnapshotWindow::open(c1).close(c3).expect("forward"),
+            ),
+        ];
+        for (name, version) in refused {
+            let error = Storage::apply_ingest_candidate(&storage, with_edge(version))
+                .await
+                .expect_err(name);
+            assert!(
+                matches!(error, StorageError::IngestCheckpointCorrupt { .. }),
+                "{name}: {error:?}"
+            );
+            assert_eq!(
+                edge_windows(&storage).await,
+                vec![(c1.value(), None)],
+                "{name}: nothing written"
+            );
+        }
+
+        let closed = SnapshotWindow::open(c1).close(c2).expect("forward");
+        Storage::apply_ingest_candidate(&storage, with_edge(closed))
+            .await
+            .expect("the close applies");
+        assert_eq!(
+            edge_windows(&storage).await,
+            vec![(c1.value(), Some(c2.value()))],
+            "the row closed in place"
+        );
+        assert_eq!(
+            node_windows(&storage, "nodes", gone.core.id.as_str()).await,
+            vec![(c1.value(), Some(c2.value()))],
+            "the eviction closes at the candidate"
+        );
+        Storage::abandon_ingest_candidate(&storage, &artifact(), c2)
+            .await
+            .expect("abandon");
+        assert_eq!(
+            edge_windows(&storage).await,
+            vec![(c1.value(), None)],
+            "abandon opens it again"
+        );
+        assert_eq!(
+            node_windows(&storage, "nodes", gone.core.id.as_str()).await,
+            vec![(c1.value(), None)],
+            "and the evicted row"
+        );
+    }
+
+    /// A candidate may close an edge in place only where that edge's open row
+    /// starts at the base: abandon reopens every row that ends at the
+    /// candidate, so a closed row with no open row behind it would come back
+    /// as an edge that never existed. Such a row is refused before a write.
+    #[tokio::test]
+    async fn a_candidate_close_of_an_edge_with_no_open_row_is_refused() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let c1 = Snapshot::committed(1).expect("c1");
+        let c2 = Snapshot::committed(2).expect("c2");
+        let alpha = eligible_node("alpha", c1);
+        let beta = eligible_node("beta", c1);
+        let gamma = eligible_node("gamma", c1);
+        publish_round(
+            &storage,
+            &artifact(),
+            None,
+            c1,
+            vec![alpha.clone(), beta.clone(), gamma.clone()],
+            vec![contains_edge(&alpha, &beta, c1)],
+            Vec::new(),
+            'a',
+        )
+        .await;
+        let epoch = epoch_of(&storage, &artifact()).await;
+        let closed = SnapshotWindow::open(c1).close(c2).expect("forward");
+
+        let cases = [
+            (
+                "an edge the store never held",
+                contains_edge(&alpha, &gamma, c1),
+            ),
+            (
+                "the reverse of a held edge",
+                contains_edge(&beta, &alpha, c1),
+            ),
+        ];
+        for (name, mut edge) in cases {
+            edge.version = closed;
+            let request = request_for(
+                &artifact(),
+                Some(c1),
+                epoch,
+                c2,
+                Vec::new(),
+                vec![edge],
+                Vec::new(),
+                digest('b'),
+            );
+            let error = Storage::apply_ingest_candidate(&storage, request)
+                .await
+                .expect_err(name);
+            assert!(
+                matches!(error, StorageError::IngestCheckpointCorrupt { .. }),
+                "{name}: {error:?}"
+            );
+            assert_eq!(
+                edge_windows(&storage).await,
+                vec![(c1.value(), None)],
+                "{name}: nothing written"
             );
         }
     }
