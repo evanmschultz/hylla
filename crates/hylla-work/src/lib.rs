@@ -4736,10 +4736,13 @@ impl WorkGraph {
         fresh.settings_approval = decision;
         fresh.links = resolved.links;
         if let Some(card) = on_card
-            .as_ref()
+            .as_mut()
             .filter(|card| causes.as_slice() == std::slice::from_ref(&card.id))
         {
-            fresh.question_words = self.answered_words(card).await;
+            let (shown, words) = self.answered_words(&card.id).await?;
+            fresh.question_words = Some(words);
+            // A settling write is anchored on the version the words came from.
+            *card = shown;
         }
         Self::mark_entry(
             &mut fresh,
@@ -4765,6 +4768,9 @@ impl WorkGraph {
                 )
                 .await;
         }
+        // This write has no guard on the card's version: a card edit that lands after the
+        // HEAD recheck and before this write leaves the question with the words of a moment
+        // earlier; the private mark still matches its words; card 3a0739d2-f5b0-46d5-957c-bde191c3b769.
         let created = self
             .insert_with(fresh, &key, &edges, resolved.riders, None)
             .await
@@ -4900,23 +4906,46 @@ impl WorkGraph {
     }
 
     /// The words the question `card` raised about itself shows as its answer
-    /// lands, read from the card as it stands before that write. `None` when
-    /// any part cannot be read: the answer then lands without them, and a read
-    /// of the question takes them from the card's history and meets the same
-    /// fault there.
-    async fn answered_words(&self, card: &WorkNode) -> Option<AnsweredWords> {
-        let (title, body) = card_question_text(card.title.as_deref(), &card.body).ok()?;
-        let column = card.column.clone()?;
-        let at = self.high_water().await.ok()?;
-        let private = head::private_era_text_at(self.storage.as_ref(), &self.scope, &card.id, at)
-            .await
-            .ok()?;
-        Some(AnsweredWords {
-            title,
-            body,
-            column,
-            private,
-        })
+    /// lands, with the card version they were read from. The words and their
+    /// private mark are read at one pin, so the mark is always the one those
+    /// very words carry and an agent never reads the person's words unmarked.
+    /// The card must still be that version at HEAD after the read; one that
+    /// changed meanwhile is read once more at a new pin, and one that changed
+    /// again refuses as `WorkError::Drift`, as a settling answer's card
+    /// does. Nothing here is silent: an answer that cannot keep its words
+    /// does not land.
+    ///
+    /// # Errors
+    /// `WorkError::Drift`, `WorkError::NotABoardCard`, `WorkError::EmptyTitle`,
+    /// a malformed row or line, or storage failure.
+    async fn answered_words(&self, card: &NodeId) -> Result<(WorkNode, AnsweredWords), WorkError> {
+        let mut again = true;
+        loop {
+            let at = self.high_water().await?;
+            let shown = decode(&self.storage.get_node_at(&self.scope, card, at).await?)?;
+            let column = shown
+                .column
+                .clone()
+                .ok_or_else(|| WorkError::NotABoardCard { id: card.clone() })?;
+            let (title, body) = card_question_text(shown.title.as_deref(), &shown.body)?;
+            let private =
+                head::private_era_text_at(self.storage.as_ref(), &self.scope, card, at).await?;
+            let now = self.read_node(card).await?;
+            if now.uuid == shown.uuid {
+                return Ok((
+                    shown,
+                    AnsweredWords {
+                        title,
+                        body,
+                        column,
+                        private,
+                    },
+                ));
+            }
+            if !std::mem::take(&mut again) {
+                return Err(WorkError::drift(&shown, Some(&now)));
+            }
+        }
     }
 
     /// The id an answer to `question` has, written or not: it is keyed by the
