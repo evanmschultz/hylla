@@ -54,11 +54,14 @@ pub enum RepositoryIdError {
         /// The parse error, for the operator.
         cause: String,
     },
-    /// The `origin` address has a form this function does not read: no host,
-    /// no path, a local path or a `file://` address. No id is guessed.
+    /// The `origin` address names a host but has a form this function does
+    /// not read: no path, an empty host, an id that would keep an `@`, a
+    /// `?`, a `#` or a space, or a user and password no one can tell from a
+    /// query. No id is guessed. The address is kept redacted: nothing left of
+    /// its last `@`, and no query or fragment.
     #[error("cannot read the origin address {address:?} as a host and a path")]
     UnreadableRemote {
-        /// The address as the config holds it.
+        /// The address as the config holds it, redacted.
         address: String,
     },
     /// The shared git folder is not a folder named `.git` (a bare repository
@@ -90,61 +93,129 @@ pub trait OriginSource {
 
 /// The id of the repository `source` reads: its `origin` address made
 /// uniform by [`normalize_remote`], or the main checkout's folder name when
-/// it has no `origin`.
+/// it has no `origin` or an `origin` that names no host (a local path or a
+/// `file://` address).
 ///
 /// # Errors
 /// Whatever `source` fails with, and [`RepositoryIdError::UnreadableRemote`]
-/// for an `origin` address of a form [`normalize_remote`] refuses.
+/// for an `origin` address with a host of a form [`normalize_remote`]
+/// refuses.
 pub fn repository_id(source: &impl OriginSource) -> Result<RepositoryId, RepositoryIdError> {
-    match source.origin()? {
-        Some(address) => normalize_remote(&address),
+    let from_origin = match source.origin()? {
+        Some(address) => read_remote(&address)?,
+        None => None,
+    };
+    match from_origin {
+        Some(id) => Ok(id),
         None => Ok(RepositoryId(source.main_checkout_folder_name()?)),
     }
 }
 
 /// An `origin` address made uniform: the host in lower case, then the path,
-/// with no scheme, no user, no trailing slash and no trailing `.git`. A port
-/// is kept after the host. `https://github.com/a/b.git`,
-/// `git@github.com:a/b` and `ssh://git@GitHub.com/a/b/` all give
-/// `github.com/a/b`. The case of the path is kept: a server may tell paths
-/// apart by case.
+/// with no scheme, no user, no query, no fragment, no trailing slash and no
+/// trailing `.git`. A port is kept after the host.
+/// `https://github.com/a/b.git`, `git@github.com:a/b` and
+/// `ssh://git@GitHub.com/a/b/` all give `github.com/a/b`. The case of the
+/// path is kept: a server may tell paths apart by case.
+///
+/// The user and password end at the LAST `@` after the scheme, so a password
+/// that holds a `:` or a raw `/` never reaches the id. When a `?` or a `#`
+/// stands left of that `@`, no one can tell a password from a query, and the
+/// address is refused. Right of it, the query and fragment start at the first
+/// `?` or `#` and are dropped.
 ///
 /// # Errors
 /// [`RepositoryIdError::UnreadableRemote`] for an address with no host or no
-/// path, a local path or a `file://` address.
+/// path, a local path, a `file://` address, or an id that would still hold an
+/// `@`, a `?`, a `#` or a space.
 pub fn normalize_remote(address: &str) -> Result<RepositoryId, RepositoryIdError> {
-    let unreadable = || RepositoryIdError::UnreadableRemote {
-        address: address.to_owned(),
-    };
+    read_remote(address)?.ok_or_else(|| unreadable(address))
+}
+
+/// As [`normalize_remote`], but `Ok(None)` for an address that names no
+/// host: a local path or a `file://` address.
+fn read_remote(address: &str) -> Result<Option<RepositoryId>, RepositoryIdError> {
     let text = address.trim();
-    let (authority, path) = if let Some((scheme, rest)) = text.split_once("://") {
-        if scheme.is_empty() || scheme.eq_ignore_ascii_case("file") {
-            return Err(unreadable());
+    if text.is_empty() {
+        return Err(unreadable(address));
+    }
+    let (scheme, rest) = split_scheme(text);
+    match scheme {
+        Some(scheme) if scheme.eq_ignore_ascii_case("file") => return Ok(None),
+        Some(_) => {}
+        // The scp-like form `[user@]host:path` has a colon before any slash;
+        // with no such colon the address is a local path.
+        None => {
+            if rest.find([':', '/']).map(|at| rest.as_bytes()[at]) != Some(b':') {
+                return Ok(None);
+            }
         }
-        rest.split_once('/').ok_or_else(unreadable)?
-    } else {
-        // The scp-like form `[user@]host:path`: a colon before any slash.
-        let (authority, path) = text.split_once(':').ok_or_else(unreadable)?;
-        if authority.contains('/') {
-            return Err(unreadable());
-        }
-        (authority, path)
+    }
+    let rest = match rest.rfind('@') {
+        Some(at) if rest[..at].contains(['?', '#']) => return Err(unreadable(address)),
+        Some(at) => &rest[at + 1..],
+        None => rest,
     };
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let separator = if scheme.is_some() { '/' } else { ':' };
+    let (host, path) = rest
+        .split_once(separator)
+        .ok_or_else(|| unreadable(address))?;
     let path = path.trim_matches('/');
     let path = path
         .strip_suffix(".git")
         .unwrap_or(path)
         .trim_end_matches('/');
-    if host.is_empty() || path.is_empty() {
-        return Err(unreadable());
+    if host.is_empty() || host.contains('/') || path.is_empty() {
+        return Err(unreadable(address));
     }
-    Ok(RepositoryId(format!(
-        "{}/{path}",
-        host.to_ascii_lowercase()
-    )))
+    let id = format!("{}/{path}", host.to_ascii_lowercase());
+    if id.contains(['@', '?', '#']) || id.contains(char::is_whitespace) {
+        return Err(unreadable(address));
+    }
+    Ok(Some(RepositoryId(id)))
+}
+
+/// The scheme of a URL-form address and the rest after its `://`, or no
+/// scheme and the whole address. A scheme is a letter, then letters, digits,
+/// `+`, `-` or `.`, so text of a password is never read as one.
+fn split_scheme(text: &str) -> (Option<&str>, &str) {
+    match text.split_once("://") {
+        Some((scheme, rest))
+            if scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) =>
+        {
+            (Some(scheme), rest)
+        }
+        _ => (None, text),
+    }
+}
+
+fn unreadable(address: &str) -> RepositoryIdError {
+    RepositoryIdError::UnreadableRemote {
+        address: redacted(address),
+    }
+}
+
+/// `address` as an error may keep and show it: an address may carry a token
+/// in its user and password or in its query. Nothing left of the last `@`
+/// and no query or fragment is kept; when a `?` or a `#` stands left of
+/// that `@`, only the scheme is.
+fn redacted(address: &str) -> String {
+    let text = address.trim();
+    let (prefix, rest) = match split_scheme(text) {
+        (Some(scheme), rest) => (format!("{scheme}://"), rest),
+        (None, rest) => (String::new(), rest),
+    };
+    let rest = match rest.rfind('@') {
+        Some(at) if rest[..at].contains(['?', '#']) => return format!("{prefix}<hidden>"),
+        Some(at) => &rest[at + 1..],
+        None => rest,
+    };
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    format!("{prefix}{rest}")
 }
 
 /// A repository's real shared git folder, found from one of its checkouts.
@@ -293,6 +364,18 @@ mod tests {
         })
     }
 
+    /// Text a test address carries that no id and no error may show.
+    const SECRETS: [&str; 8] = [
+        "token",
+        "user",
+        "git@",
+        "pa/ss",
+        "pa?ss",
+        "private_token",
+        "X",
+        "email",
+    ];
+
     #[test]
     fn every_form_of_one_origin_address_gives_one_id() {
         let cases = [
@@ -324,10 +407,38 @@ mod tests {
                 "spaces around the address",
                 "  https://github.com/a/b.git\n",
             ),
+            (
+                "https with a user and a token",
+                "https://user:token@github.com/a/b",
+            ),
+            (
+                "scp-like with a user and a token",
+                "user:token@github.com:a/b",
+            ),
+            (
+                "https with a slash in the password",
+                "https://user:pa/ss@github.com/a/b",
+            ),
+            (
+                "https with a query",
+                "https://github.com/a/b?private_token=X",
+            ),
+            (
+                "https with .git and a query",
+                "https://github.com/a/b.git?private_token=X",
+            ),
+            ("https with a fragment", "https://github.com/a/b#frag"),
+            (
+                "scp-like with a query",
+                "git@github.com:a/b.git?private_token=X",
+            ),
         ];
         for (name, address) in cases {
             let id = from_origin(address).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(id.as_str(), "github.com/a/b", "{name}");
+            for secret in SECRETS {
+                assert!(!id.as_str().contains(secret), "{name}: {secret:?} in {id}");
+            }
         }
     }
 
@@ -356,24 +467,82 @@ mod tests {
         }
     }
 
+    /// Each case: its name, the address, and the address the error keeps,
+    /// which never holds the user or the password.
     #[test]
     fn an_address_with_no_host_or_no_path_is_refused_not_guessed() {
         let cases = [
-            ("empty", ""),
-            ("local absolute path", "/srv/git/b.git"),
-            ("local relative path", "../b"),
-            ("file url", "file:///srv/git/b.git"),
-            ("no path", "https://github.com"),
-            ("only a slash for a path", "https://github.com/"),
-            ("only .git for a path", "https://github.com/.git"),
-            ("no host", "https:///a/b"),
-            ("scp-like with no path", "git@github.com:"),
-            ("a user and no host", "ssh://git@/a/b"),
+            ("empty", "", ""),
+            ("only spaces", "  ", ""),
+            ("no path", "https://github.com", "https://github.com"),
+            (
+                "only a slash for a path",
+                "https://github.com/",
+                "https://github.com/",
+            ),
+            (
+                "only .git for a path",
+                "https://github.com/.git",
+                "https://github.com/.git",
+            ),
+            ("no host", "https:///a/b", "https:///a/b"),
+            ("scp-like with no path", "git@github.com:", "github.com:"),
+            ("a user and no host", "ssh://git@/a/b", "ssh:///a/b"),
+            (
+                "a user and a token and no path",
+                "https://user:token@host",
+                "https://host",
+            ),
+            (
+                "a user and a token and only a slash for a path",
+                "https://user:token@host/",
+                "https://host/",
+            ),
+            (
+                "scp-like with a user and a token and no path",
+                "user:token@host:",
+                "host:",
+            ),
+            (
+                "a slash in the password and no path",
+                "https://user:pa/ss@host",
+                "https://host",
+            ),
+            (
+                "a query and no path",
+                "https://host?private_token=X",
+                "https://host",
+            ),
+            (
+                "an @ in the query",
+                "https://host/a/b?email=a@b",
+                "https://<hidden>",
+            ),
+            (
+                "a ? in the password",
+                "https://user:pa?ss@host/a/b",
+                "https://<hidden>",
+            ),
+            (
+                "a space in the path",
+                "https://host/a b/c",
+                "https://host/a b/c",
+            ),
         ];
-        for (name, address) in cases {
+        for (name, address, kept) in cases {
             match from_origin(address) {
-                Err(RepositoryIdError::UnreadableRemote { address: got }) => {
-                    assert_eq!(got, address, "{name}");
+                Err(error @ RepositoryIdError::UnreadableRemote { .. }) => {
+                    let RepositoryIdError::UnreadableRemote { address: got } = &error else {
+                        unreachable!()
+                    };
+                    assert_eq!(got, kept, "{name}");
+                    let shown = error.to_string();
+                    for secret in SECRETS {
+                        assert!(
+                            !shown.contains(secret),
+                            "{name}: {secret:?} shown in {shown}"
+                        );
+                    }
                 }
                 other => panic!("{name}: expected UnreadableRemote, got {other:?}"),
             }
@@ -388,6 +557,33 @@ mod tests {
         })
         .expect("an id");
         assert_eq!(id.as_str(), "hylla");
+    }
+
+    #[test]
+    fn an_origin_with_no_host_gives_the_main_checkout_folder_name() {
+        let cases = [
+            ("local absolute path", "/srv/git/b.git"),
+            ("local relative path", "../b"),
+            ("a slash before the colon", "./a:b"),
+            ("file url", "file:///srv/git/b.git"),
+            ("file url in upper case", "FILE:///srv/git/b.git"),
+        ];
+        for (name, address) in cases {
+            let id = repository_id(&Fake {
+                origin: Some(address),
+                folder: Some("hylla"),
+            })
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(id.as_str(), "hylla", "{name}");
+            let got = repository_id(&Fake {
+                origin: Some(address),
+                folder: None,
+            });
+            assert!(
+                matches!(got, Err(RepositoryIdError::NoMainCheckout { .. })),
+                "{name}, no main checkout: {got:?}"
+            );
+        }
     }
 
     #[test]
@@ -447,6 +643,20 @@ mod tests {
     fn a_repository_with_no_origin_gives_its_main_checkout_folder_name() {
         let (_dir, temp) = temp();
         let (main, lane) = repository_with_a_worktree(&temp, "my-project");
+        assert_eq!(id_at(&main).as_str(), "my-project");
+        assert_eq!(id_at(&lane).as_str(), "my-project");
+    }
+
+    #[test]
+    fn a_repository_whose_origin_is_a_local_path_gives_its_main_checkout_folder_name() {
+        let (_dir, temp) = temp();
+        let (main, lane) = repository_with_a_worktree(&temp, "my-project");
+        let config = main.join(".git/config");
+        let mut text = std::fs::read_to_string(&config).expect("the config");
+        text.push_str(&format!(
+            "[remote \"origin\"]\n\turl = {temp}/upstream.git\n"
+        ));
+        std::fs::write(&config, text).expect("write the config");
         assert_eq!(id_at(&main).as_str(), "my-project");
         assert_eq!(id_at(&lane).as_str(), "my-project");
     }

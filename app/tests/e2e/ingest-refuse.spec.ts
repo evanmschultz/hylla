@@ -18,8 +18,9 @@ import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
  * fills only from the user's saved choice for the chosen type. Every file the
  * walk leaves out before routing is named, in the refusal and in the summary.
  *
- * PROVISIONS ITS OWN tree, with a LITERAL artifact id: the launcher names the
- * artifact after the directory, so the tmp dir is the id.
+ * PROVISIONS ITS OWN tree, with a LITERAL artifact id: the core names the
+ * artifact of a folder that is not a git repository after the folder, so the
+ * tmp dir is the id.
  */
 
 const BACKEND = BACKEND_ADDR;

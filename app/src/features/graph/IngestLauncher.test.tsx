@@ -159,6 +159,29 @@ describe("IngestLauncher", () => {
     );
   });
 
+  it("names no artifact or branch, so the core decides both", async () => {
+    const d = desktopWith(() => ({ nodes_written: 1 }));
+    await renderLauncher(d.client);
+    await choose("ingest-type", "code");
+    await ingest("/work/lanes/wt-feature");
+    expect(d.sent()).toHaveLength(1);
+    expect(d.sent()[0]).not.toHaveProperty("artifact");
+  });
+
+  it("shows the artifact and branch the core stored the ingest under", async () => {
+    const d = desktopWith(() => ({
+      nodes_written: 2,
+      not_read: { groups: [] },
+      artifact: { artifact_id: "github.com/a/b", branch: "feature-x" },
+    }));
+    await renderLauncher(d.client);
+    await choose("ingest-type", "code");
+    await ingest("/work/lanes/wt-feature");
+    expect(screen.getByTestId("ingest-stored").textContent).toBe(
+      "Stored as github.com/a/b, branch feature-x.",
+    );
+  });
+
   it("starts with nothing chosen and cannot ingest until both are", async () => {
     const { client } = desktopWith();
     await renderLauncher(client);
