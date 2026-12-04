@@ -217,8 +217,8 @@ concurrency lane.
 ## AF18 · edge-owner/surface discriminator column (routed 2026-07-19)
 INGEST_OWNED_OUTBOUND_KINDS (hylla-model `changeset.rs`, used by hylla-storage-sqlite
 `apply.rs`) is a literal kind-allowlist because edges carry no owner column. Durable fix = edges.owner_surface enum
-{StructuralIngest, Concept, Retraction, Deps, Human} — removes both consts, ends the
-kind-classification maintenance invariant, and makes mirror drift structurally impossible
+{StructuralIngest, Concept, Retraction, Deps, Human} — removes the const and ends the
+kind-classification maintenance invariant
 (round-4 NIT: contains/references pairs have no drift-detecting contract test today).
 G6/G9 adjacency.
 
