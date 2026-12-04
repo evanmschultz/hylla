@@ -3,16 +3,24 @@
 //! It merges each lane's pushed head, in the order named, into origin/main without a worktree
 //! (`git merge-tree --write-tree`, then `git commit-tree` with two parents), pushes the result to a
 //! new branch `batch-<9 hex digits>`, and opens one pull request for it.
-//! The hosted gate's run on that commit tests the exact tree main gets, so the main-moved rule of a
-//! single landing (module `meet`) is not asked: a batch built on another main, or on a head that
-//! moved since, is void instead, and is closed and built again. Green, it merges that one pull
+//! The hosted gate's run on that commit tests the tree main gets while main stays where the batch
+//! was built. When main moved since, the main-moved rule of a single landing (module `meet`) is
+//! asked of the batch's whole change, from its main M0 to the batch commit: where main's move meets
+//! it, the batch is void, and is closed and built again; where it meets nothing, the batch merges
+//! as it is; a main that holds nothing the batch lacks meets nothing. Right before the merge it
+//! fetches again, and judges main's move again when main moved while it was judged. A batch on a
+//! head that moved since is void too. Green, it merges that one pull
 //! request with a merge commit, never a squash or a rebase, so every head is reachable from main
 //! and GitHub marks each pull request merged; it calls a pull request landed only once GitHub reads
-//! it MERGED. Red, or with no hosted proof, it refuses and leaves the batch pull request and its
+//! it MERGED, and names which proof the merge had: the tested tree, or a main that moved where the
+//! batch does not reach. Red, or with no hosted proof, it refuses and leaves the batch pull request and its
 //! branch as they are: a job that failed before our code ran may be run again on GitHub, and the
-//! same command then judges the same pull request again. `--drop` removes the batch branch and
-//! closes the batch pull request; the batch branch is the one branch the tool deletes, by a plain
-//! push of the deletion, never a forced one.
+//! same command then judges the same pull request again, also after main moved: it looks for an
+//! open batch of these heads on any older main before it builds one. An open batch whose body lists
+//! exactly these pull requests but whose branch holds older heads is dropped first. `--drop`
+//! removes the batch branch and closes the batch pull request, on any main and on any heads; the
+//! batch branch is the one branch the tool deletes, by a plain push of the deletion, never a
+//! forced one.
 //!
 //! The batch branch is named after origin/main and the pull requests and heads merged in, never
 //! after the batch commit, whose id depends on the git identity that made it: a second run, by
@@ -20,10 +28,11 @@
 //! dates are the newest commit date of main and the heads.
 
 use camino::{Utf8Path, Utf8PathBuf};
+use serde::Deserialize;
 
 use super::{
     Gh, HEAD_LOOKS, Kept, Landed, Mode, POLL, Wait, WaitClock, after_merges, await_hosted,
-    cancel_live_runs, check_open, free_landed, github_repo, main_ready, one_sentence,
+    cancel_live_runs, check_open, free_landed, github_repo, main_ready, meet, one_sentence,
     only_merges_over, prove, push, remote_tip, run_of, tip, tip_under, unfinished_jobs, verify,
 };
 use crate::cmd::refuse_busy;
@@ -42,6 +51,10 @@ const SHORT: usize = 9;
 
 /// How many void batches one run builds again before it stops.
 const REBUILDS: u32 = 3;
+
+/// How many times one run judges main's move again, when main moved while it was judged, before
+/// it stops.
+const REJUDGES: u32 = 3;
 
 /// One lane of the batch, as checked before anything is written.
 #[derive(Debug, Clone)]
@@ -104,7 +117,7 @@ pub fn run(
     };
     let listed = Repo::load(&here)?;
     let mut voided = 0;
-    loop {
+    'batch: loop {
         main_git.fetch(REMOTE)?;
         let members = check(&listed, lanes, &gh, &base)?;
         if drop {
@@ -130,43 +143,74 @@ pub fn run(
             ));
         }
         main_ready(&main_git, &base)?;
-        let m0 = tip(&main_git, &base)?;
-        let branch = branch_of(&main_git, &m0, &members)?;
-        let built = build(&main_git, &m0, &members)?;
-        let on_origin = remote_tip(&main_git, &branch)?;
-        let f = match &on_origin {
-            Some(t) => adopt(&main_git, &branch, t, &built, &m0, &members, &drop_cmd)?,
-            None => built,
+        let (branch, m0, f, on_origin) = match existing(&main_git, &gh, &base, &members, &drop_cmd)?
+        {
+            Some(found) => (found.branch, found.m0, found.tip, true),
+            None => {
+                let m0 = tip(&main_git, &base)?;
+                let branch = branch_of(&main_git, &m0, &members)?;
+                let built = build(&main_git, &m0, &members)?;
+                let on_origin = remote_tip(&main_git, &branch)?;
+                let f = match &on_origin {
+                    Some(t) => adopt(&main_git, &branch, t, &built, &m0, &members, &drop_cmd)?,
+                    None => built,
+                };
+                (branch, m0, f, on_origin.is_some())
+            }
         };
         let numbers = numbers(&members);
         let (number, merged) = open(
-            &main_git,
-            &gh,
-            &branch,
-            &f,
-            on_origin.is_some(),
-            &m0,
-            &members,
-            &repo,
-            &drop_cmd,
+            &main_git, &gh, &branch, &f, on_origin, &m0, &members, &repo, &drop_cmd,
         )?;
-        if !merged {
+        // The origin/main the merge is proven on, and the proof: `None` for the tested tree.
+        let (pre, apart) = if merged {
+            (m0.clone(), None)
+        } else {
             judge(
                 &main, &repo, &gh, &clock, wait, number, &f, &numbers, &drop_cmd,
             )?;
             main_git.fetch(REMOTE)?;
-            if let Some(why) = void(&main_git, &gh, &base, &m0, &members)? {
-                println!("batch pull request #{number} is void: {why}");
-                close_and_remove(&gh, &main_git, &[number], &branch, Some(&f));
-                voided += 1;
-                if voided > REBUILDS {
+            let mut now = tip(&main_git, &base)?;
+            let mut rejudged = 0;
+            // The move is judged again whenever main moved while it was judged, so the merge
+            // goes onto a main that was judged.
+            let apart = loop {
+                let verdict = match void(&main_git, &gh, &members)? {
+                    Some(why) => Err(why),
+                    None if now == m0 => Ok(None),
+                    None => moved(&main, &main_git, &f, &base, &m0, &now)?,
+                };
+                let apart = match verdict {
+                    Ok(apart) => apart,
+                    Err(why) => {
+                        println!("batch pull request #{number} is void: {why}");
+                        close_and_remove(&gh, &main_git, &[number], &branch, Some(&f));
+                        voided += 1;
+                        if voided > REBUILDS {
+                            return Err(Error::Failed(format!(
+                                "{voided} batches in a row went void before they could merge; land them one at a time"
+                            )));
+                        }
+                        println!("building a new batch for {numbers}");
+                        continue 'batch;
+                    }
+                };
+                main_git.fetch(REMOTE)?;
+                let latest = tip(&main_git, &base)?;
+                if latest == now {
+                    break apart;
+                }
+                rejudged += 1;
+                if rejudged > REJUDGES {
                     return Err(Error::Failed(format!(
-                        "{voided} batches in a row went void before they could merge; land them one at a time"
+                        "origin/main moved {rejudged} times while batch pull request #{number} was judged; nothing merged, run this same command again"
                     )));
                 }
-                println!("building a new batch for {numbers}");
-                continue;
-            }
+                println!(
+                    "origin/main moved from {now} to {latest} after the batch was judged; judging the move again"
+                );
+                now = latest;
+            };
             // A merge whose reply was lost reads MERGED here, and is not made again.
             let pr = gh.view(number)?;
             if pr.state != "MERGED" {
@@ -179,13 +223,22 @@ pub fn run(
                     &format!("--match-head-commit={f}"),
                 ])?;
             }
-        }
-        let merge = verify(&gh, &main_git, &main_git, number, &f, &base, Some(&m0))?;
-        let (got, tested) = (tree(&main_git, &merge)?, tree(&main_git, &f)?);
-        if got != tested {
-            return Err(Error::Failed(format!(
-                "the merge {merge} of batch pull request #{number} has tree {got}, not the tree {tested} its hosted run tested"
-            )));
+            (now, apart)
+        };
+        let merge = verify(&gh, &main_git, &main_git, number, &f, &base, Some(&pre))?;
+        match &apart {
+            None => {
+                let (got, tested) = (tree(&main_git, &merge)?, tree(&main_git, &f)?);
+                if got != tested {
+                    return Err(Error::Failed(format!(
+                        "the merge {merge} of batch pull request #{number} has tree {got}, not the tree {tested} its hosted run tested"
+                    )));
+                }
+                println!("batch pull request #{number} merged as {merge}; proof: the tested tree");
+            }
+            Some(what) => println!(
+                "batch pull request #{number} merged as {merge}; proof: main moved where the batch does not reach: {what}"
+            ),
         }
         let done = finish(
             &here,
@@ -268,20 +321,12 @@ fn adopt(
     if !git.test(&["cat-file", "-e", &format!("{t}^{{commit}}")])? {
         return Err(foreign(format!("its tip {t} was not fetched")));
     }
-    let mut at = t.to_owned();
-    for m in members.iter().rev() {
-        let line = git.run(&["rev-list", "--parents", "-n", "1", &at])?;
-        let ids: Vec<&str> = line.split_whitespace().collect();
-        match ids.as_slice() {
-            [_, first, second] if *second == m.head => at = (*first).to_owned(),
-            _ => {
-                return Err(foreign(format!(
-                    "{at} is not the merge of #{} at {} into the batch",
-                    m.number, m.head
-                )));
-            }
-        }
-    }
+    let Some(at) = base_of(git, t, members)? else {
+        return Err(foreign(format!(
+            "its tip {t} is not the merges of {} at their heads, in order",
+            numbers(members)
+        )));
+    };
     if at != m0 {
         return Err(foreign(format!(
             "its first-parent line ends at {at}, not at origin/main {m0}"
@@ -296,25 +341,259 @@ fn adopt(
     Ok(t.to_owned())
 }
 
-/// `--drop`: the batch of `members` on origin/main as it is now loses its branch, then each of its
-/// open pull requests is closed; with none, it says so. Nothing else changes.
-fn drop_batch(git: &Git, gh: &Gh<'_>, base: &str, members: &[Member]) -> Result<()> {
-    let m0 = tip(git, base)?;
-    let branch = branch_of(git, &m0, members)?;
-    let open: Vec<u64> = gh
-        .ours(&branch)?
+/// The main a batch commit `t` of `members` was built on: down its first-parent line, one
+/// two-parent commit per member, last member first, each with that member's head as its second
+/// parent. `None` when `t` is not such a commit.
+fn base_of(git: &Git, t: &str, members: &[Member]) -> Result<Option<String>> {
+    let mut at = t.to_owned();
+    for m in members.iter().rev() {
+        let line = git.run(&["rev-list", "--parents", "-n", "1", &at])?;
+        let ids: Vec<&str> = line.split_whitespace().collect();
+        match ids.as_slice() {
+            [_, first, second] if *second == m.head => at = (*first).to_owned(),
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some(at))
+}
+
+/// One open pull request from a batch branch.
+struct OpenBatch {
+    number: u64,
+    branch: String,
+    /// The head commit the pull request shows.
+    tip: String,
+    /// The pull requests and heads its body lists, when the body is a batch body (see
+    /// [`body_text`]).
+    lists: Option<Vec<(u64, String)>>,
+}
+
+impl OpenBatch {
+    /// True when its body lists exactly the pull requests of `members`, in any order.
+    fn lists_exactly(&self, members: &[Member]) -> bool {
+        let mut want: Vec<u64> = members.iter().map(|m| m.number).collect();
+        want.sort_unstable();
+        self.lists.as_ref().is_some_and(|got| {
+            let mut got: Vec<u64> = got.iter().map(|(n, _)| *n).collect();
+            got.sort_unstable();
+            got == want
+        })
+    }
+
+    /// True when its body lists exactly the pull requests of `members`, and not all at the heads
+    /// they have now: a batch built on older heads.
+    fn on_older_heads(&self, members: &[Member]) -> bool {
+        self.lists_exactly(members)
+            && self.lists.as_ref().is_some_and(|got| {
+                members
+                    .iter()
+                    .any(|m| !got.iter().any(|(n, h)| *n == m.number && *h == m.head))
+            })
+    }
+}
+
+/// The body of the batch pull request on main `m0` with `items`, each a pull request and the
+/// head merged in, in order.
+fn body_text(m0: &str, items: &[(u64, &str)]) -> String {
+    let numbers = items
         .iter()
-        .filter(|p| p.state == "OPEN")
-        .map(|p| p.number)
-        .collect();
-    if open.is_empty() && remote_tip(git, &branch)?.is_none() {
+        .map(|(n, _)| format!("#{n}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let listed = items
+        .iter()
+        .map(|(n, h)| format!("#{n} at {h}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Lands {numbers} on one hosted run: origin/main at {m0} with each pull request's head merged in, in this order: {listed}. lane land merges this pull request, with a merge commit, only when the hosted gate's gate check passed on its exact head commit, main is still {m0} and every head is still the one merged in."
+    )
+}
+
+/// The pull requests and heads a batch body lists, in order: `None` unless `body` is exactly what
+/// [`body_text`] writes for some main and heads.
+fn body_items(body: &str) -> Option<Vec<(u64, String)>> {
+    let rest = body.trim().strip_prefix("Lands ")?;
+    let (_, rest) = rest.split_once(" on one hosted run: origin/main at ")?;
+    let (m0, rest) =
+        rest.split_once(" with each pull request's head merged in, in this order: ")?;
+    let (listed, _) = rest.split_once(". lane land merges this pull request")?;
+    let mut items: Vec<(u64, &str)> = Vec::new();
+    for item in listed.split(", ") {
+        let (n, h) = item.strip_prefix('#')?.split_once(" at ")?;
+        items.push((n.parse().ok()?, h));
+    }
+    (body_text(m0, &items) == body.trim())
+        .then(|| items.iter().map(|(n, h)| (*n, (*h).to_owned())).collect())
+}
+
+/// Every open pull request into main from a `batch-` branch of this repository, on any main.
+fn open_batches(gh: &Gh<'_>) -> Result<Vec<OpenBatch>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Listed {
+        number: u64,
+        head_ref_name: String,
+        head_ref_oid: String,
+        base_ref_name: String,
+        is_cross_repository: bool,
+        body: String,
+    }
+    let text = gh.read(&[
+        "pr",
+        "list",
+        "--state=open",
+        &format!("--base={DEFAULT_BRANCH}"),
+        "--limit=200",
+        "--json=number,headRefName,headRefOid,baseRefName,isCrossRepository,body",
+    ])?;
+    let listed: Vec<Listed> = serde_json::from_str(&text).map_err(|e| Error::Parse {
+        what: "gh pr list".into(),
+        detail: e.to_string(),
+    })?;
+    Ok(listed
+        .into_iter()
+        .filter(|p| {
+            !p.is_cross_repository
+                && p.base_ref_name == DEFAULT_BRANCH
+                && is_batch_branch(&p.head_ref_name)
+        })
+        .map(|p| OpenBatch {
+            number: p.number,
+            branch: p.head_ref_name,
+            tip: p.head_ref_oid,
+            lists: body_items(&p.body),
+        })
+        .collect())
+}
+
+/// A batch of `members` origin holds.
+struct Found {
+    branch: String,
+    /// Origin's tip of `branch`: the batch commit.
+    tip: String,
+    /// The main the batch was built on.
+    m0: String,
+}
+
+/// Origin's batch branch `branch` when it holds the batch of `members`: its tip is fetched, its
+/// first-parent line is the merges of the members' heads in order down to a main M0 that
+/// origin/main holds, and `branch` is the name this tool gives the batch of `members` on M0.
+fn holds(git: &Git, branch: &str, base: &str, members: &[Member]) -> Result<Option<Found>> {
+    if !is_batch_branch(branch) {
+        return Ok(None);
+    }
+    let Some(t) = remote_tip(git, branch)? else {
+        return Ok(None);
+    };
+    if !git.test(&["cat-file", "-e", &format!("{t}^{{commit}}")])? {
+        return Ok(None);
+    }
+    let Some(m0) = base_of(git, &t, members)? else {
+        return Ok(None);
+    };
+    if !git.is_ancestor(&m0, base)? || branch_of(git, &m0, members)? != branch {
+        return Ok(None);
+    }
+    Ok(Some(Found {
+        branch: branch.to_owned(),
+        tip: t,
+        m0,
+    }))
+}
+
+/// The open batch pull request of `members` on this main or an older one, so a run after main
+/// moved judges the batch it opened before it builds another: its branch must hold the batch
+/// (see [`holds`]) with the tree the members give on its main. Several refuse, naming `--drop`.
+/// An open batch whose branch does not hold the batch, and whose body lists exactly these pull
+/// requests but not all at their heads now, was built on older heads: it is dropped as `--drop`
+/// drops it.
+fn existing(
+    git: &Git,
+    gh: &Gh<'_>,
+    base: &str,
+    members: &[Member],
+    drop_cmd: &str,
+) -> Result<Option<Found>> {
+    let mut found: Vec<Found> = Vec::new();
+    for open in open_batches(gh)? {
+        if found.iter().any(|f| f.branch == open.branch) {
+            continue;
+        }
+        if let Some(batch) = holds(git, &open.branch, base, members)? {
+            found.push(batch);
+        } else if open.on_older_heads(members) {
+            println!(
+                "batch #{} was built on older heads of {}; dropping it",
+                open.number,
+                numbers(members)
+            );
+            close_and_remove(gh, git, &[open.number], &open.branch, Some(&open.tip));
+        }
+    }
+    match found.len() {
+        0 => Ok(None),
+        1 => {
+            let batch = found.remove(0);
+            let built = build(git, &batch.m0, members)?;
+            adopt(
+                git,
+                &batch.branch,
+                &batch.tip,
+                &built,
+                &batch.m0,
+                members,
+                drop_cmd,
+            )?;
+            Ok(Some(batch))
+        }
+        n => Err(Error::Failed(format!(
+            "{n} open batch pull requests hold {}, from {}; drop them with: {drop_cmd}, then run this command again",
+            numbers(members),
+            found
+                .iter()
+                .map(|f| f.branch.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
+
+/// `--drop`: every open batch pull request of `members`, on any main and on any heads, loses its
+/// branch, then is closed if it still reads open: one whose branch holds the batch (see [`holds`]),
+/// and one whose body lists exactly these pull requests, whose branch goes only while origin holds
+/// the head the pull request shows. So does the batch of `members` on origin/main as it is now,
+/// also when only its branch is left. With none, it says so. Nothing else changes.
+fn drop_batch(git: &Git, gh: &Gh<'_>, base: &str, members: &[Member]) -> Result<()> {
+    let mut dropped: Vec<String> = Vec::new();
+    for open in open_batches(gh)? {
+        if let Some(batch) = holds(git, &open.branch, base, members)? {
+            close_and_remove(gh, git, &[open.number], &batch.branch, Some(&batch.tip));
+            dropped.push(batch.branch);
+        } else if open.lists_exactly(members) {
+            close_and_remove(gh, git, &[open.number], &open.branch, Some(&open.tip));
+            dropped.push(open.branch);
+        }
+    }
+    let branch = branch_of(git, &tip(git, base)?, members)?;
+    if !dropped.contains(&branch) {
+        let open: Vec<u64> = gh
+            .ours(&branch)?
+            .iter()
+            .filter(|p| p.state == "OPEN")
+            .map(|p| p.number)
+            .collect();
+        if !open.is_empty() || remote_tip(git, &branch)?.is_some() {
+            close_and_remove(gh, git, &open, &branch, None);
+            dropped.push(branch.clone());
+        }
+    }
+    if dropped.is_empty() {
         println!(
-            "no batch of {} on this main to drop: origin has no branch {branch} and no open pull request from it",
+            "no batch of {} to drop: no open pull request from a batch branch holds them, and origin has no branch {branch}",
             numbers(members)
         );
-        return Ok(());
     }
-    close_and_remove(gh, git, &open, &branch, None);
     Ok(())
 }
 
@@ -589,14 +868,11 @@ fn open(
         )));
     }
     push(git, branch, f)?;
-    let items = members
+    let items: Vec<(u64, &str)> = members
         .iter()
-        .map(|m| format!("#{} at {}", m.number, m.head))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let body = format!(
-        "Lands {numbers} on one hosted run: origin/main at {m0} with each pull request's head merged in, in this order: {items}. lane land merges this pull request, with a merge commit, only when the hosted gate's gate check passed on its exact head commit, main is still {m0} and every head is still the one merged in."
-    );
+        .map(|m| (m.number, m.head.as_str()))
+        .collect();
+    let body = body_text(m0, &items);
     gh.run(&[
         "pr",
         "create",
@@ -673,21 +949,9 @@ fn judge(
     }
 }
 
-/// Why a green batch can no longer merge, if it cannot: origin/main moved since `m0`, or a
-/// member's branch or pull request no longer shows the head merged in.
-fn void(
-    git: &Git,
-    gh: &Gh<'_>,
-    base: &str,
-    m0: &str,
-    members: &[Member],
-) -> Result<Option<String>> {
-    let now = tip(git, base)?;
-    if now != m0 {
-        return Ok(Some(format!(
-            "origin/main moved from {m0} to {now} since it was built"
-        )));
-    }
+/// Why a green batch can no longer merge, if it cannot: a member's branch or pull request no
+/// longer shows the head merged in. Where main moved, [`moved`] judges.
+fn void(git: &Git, gh: &Gh<'_>, members: &[Member]) -> Result<Option<String>> {
     for m in members {
         let r = remote_tip(git, &m.branch)?;
         if r.as_deref() != Some(m.head.as_str()) {
@@ -707,6 +971,40 @@ fn void(
         }
     }
     Ok(None)
+}
+
+/// Whether origin/main, moved from `m0` to `now` since the batch was built, meets the batch's
+/// whole change, from `m0` to the batch commit `f`, as a single landing asks it of its head (module
+/// `meet`): `Err` with where it meets, which makes the batch void, or `Ok` when it meets nothing,
+/// with one line of what moved. A main that holds nothing the batch lacks meets nothing and gives
+/// `Ok(None)`: the merge gets the tested tree. It asks the gate-overlap map at most once, and not
+/// at all when a gate folder moved or a side changed nothing.
+fn moved(
+    main: &Utf8Path,
+    git: &Git,
+    f: &str,
+    base: &str,
+    m0: &str,
+    now: &str,
+) -> Result<std::result::Result<Option<String>, String>> {
+    let Some(sides) = meet::sides(git, f, base)? else {
+        return Ok(Ok(None));
+    };
+    if let Some(at) = meet::hosted(main, &sides)? {
+        return Ok(Err(format!(
+            "origin/main moved from {m0} to {now} where the batch reaches: {}",
+            one_sentence(&at)
+        )));
+    }
+    println!(
+        "main moved {} commit(s) since the batch was built, but in nothing this batch reaches; merging it",
+        sides.commits
+    );
+    Ok(Ok(Some(format!(
+        "{} commit(s) since {m0}, in {}",
+        sides.commits,
+        crate::cmd::few(&sides.main)
+    ))))
 }
 
 /// True for a name this tool gives a batch branch: `batch-` and 9 lowercase hex digits.
@@ -831,14 +1129,16 @@ fn finish(
     keep_build: bool,
     word: &str,
 ) -> Done {
-    let parent = |n: u8| {
-        main_git
-            .run(&["rev-parse", "--verify", &format!("{merge}^{n}")])
-            .map(|s| s.trim().to_owned())
-    };
-    if let (Ok(m0), Ok(f)) = (parent(1), parent(2)) {
-        match branch_of(main_git, &m0, members) {
-            Ok(branch) => remove_branch(main_git, &branch, Some(&f)),
+    // The batch's own main, which is not the merge's first parent when main moved before it.
+    if let Ok(f) = main_git
+        .run(&["rev-parse", "--verify", &format!("{merge}^2")])
+        .map(|s| s.trim().to_owned())
+    {
+        let branch = base_of(main_git, &f, members)
+            .and_then(|m0| m0.map(|m0| branch_of(main_git, &m0, members)).transpose());
+        match branch {
+            Ok(Some(branch)) => remove_branch(main_git, &branch, Some(&f)),
+            Ok(None) => {}
             Err(e) => println!(
                 "the batch branch was not named, so not removed: {}",
                 one_sentence(e.to_string().lines().next().unwrap_or_default())
@@ -962,15 +1262,15 @@ fn brought_by(git: &Git, head: &str, base: &str) -> Result<Option<String>> {
     Ok(Some(merge))
 }
 
-/// The batch pull request whose merge is `merge`, when its parents are main and the batch commit
-/// of `members` and gh names one merged pull request for it.
+/// The batch pull request whose merge is `merge`, when its second parent is the batch commit of
+/// `members` and gh names one merged pull request for it.
 fn batch_of(git: &Git, gh: &Gh<'_>, merge: &str, members: &[Member]) -> Option<u64> {
-    let parent = |n: u8| {
-        git.run(&["rev-parse", "--verify", &format!("{merge}^{n}")])
-            .ok()
-            .map(|s| s.trim().to_owned())
-    };
-    let (m0, f) = (parent(1)?, parent(2)?);
+    let f = git
+        .run(&["rev-parse", "--verify", &format!("{merge}^2")])
+        .ok()?
+        .trim()
+        .to_owned();
+    let m0 = base_of(git, &f, members).ok()??;
     let branch = branch_of(git, &m0, members).ok()?;
     let ours = gh.ours(&branch).ok()?;
     let merged: Vec<u64> = ours
@@ -1010,6 +1310,22 @@ mod tests {
             ("batch-", false),
         ] {
             assert_eq!(is_batch_branch(name), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn only_a_body_this_tool_writes_lists_its_pull_requests() {
+        let body = body_text("m0", &[(3, "h3"), (1, "h1")]);
+        let want = Some(vec![(3, "h3".to_owned()), (1, "h1".to_owned())]);
+        for (case, text, want) in [
+            ("as written", body.clone(), want.clone()),
+            ("with a trailing newline", format!("{body}\n"), want),
+            ("with a word added", format!("{body} More."), None),
+            ("another number", body.replace("#3 at", "#4 at"), None),
+            ("not a batch", "Fixes the build.".to_owned(), None),
+            ("empty", String::new(), None),
+        ] {
+            assert_eq!(body_items(&text), want, "{case}");
         }
     }
 
