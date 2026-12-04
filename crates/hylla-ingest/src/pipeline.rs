@@ -812,6 +812,9 @@ where
     language_containers: LanguageContainers,
     session_pool: Arc<LspSessionPool>,
     embedding_units: EmbeddingUnits,
+    /// The attaching kinds the host declared apart from its unit declaration;
+    /// `None` takes the ones `embedding_units` declares.
+    attaching: Option<crate::parser::Attaching>,
     plan_gate: Option<Arc<dyn PlanGate>>,
     call_ignore: CallIgnore,
     artifact_type: Option<ArtifactTypeCover>,
@@ -891,6 +894,7 @@ where
             language_containers: LanguageContainers::default(),
             session_pool: LspSessionPool::new(),
             embedding_units: EmbeddingUnits::default(),
+            attaching: None,
             plan_gate: None,
             call_ignore: CallIgnore::none(),
             artifact_type: None,
@@ -993,10 +997,33 @@ where
     /// The caller's per-language unit declaration. With content embedding
     /// enabled, only parser nodes whose kind it declares `unit` get a content
     /// vector, and a parser kind it does not classify fails the ingest before
-    /// any provider call; without this call nothing is declared.
+    /// any provider call; without this call nothing is declared. Its attaching
+    /// kinds decide which blocks are part of their items, unless
+    /// [`Self::with_attaching`] declared them apart.
     #[must_use]
     pub fn with_embedding_units(mut self, units: EmbeddingUnits) -> Self {
         self.embedding_units = units;
+        self.rebuild_parser()
+    }
+
+    /// The attaching kinds this ingest cuts items by, apart from the unit
+    /// declaration: a host that holds no settings.db declares no units but
+    /// still cuts items by the shipped kinds, as the GDD re-parse of the same
+    /// store does. Without this call the unit declaration's kinds apply.
+    #[must_use]
+    pub fn with_attaching(mut self, attaching: crate::parser::Attaching) -> Self {
+        self.attaching = Some(attaching);
+        self.rebuild_parser()
+    }
+
+    /// Rebuilds the parser on the attaching kinds now declared, whichever of
+    /// [`Self::with_embedding_units`] and [`Self::with_attaching`] came last.
+    fn rebuild_parser(mut self) -> Self {
+        let attaching = self
+            .attaching
+            .clone()
+            .unwrap_or_else(|| self.embedding_units.attaching());
+        self.parser = Arc::new(FileParser::with_attaching(attaching));
         self
     }
 
