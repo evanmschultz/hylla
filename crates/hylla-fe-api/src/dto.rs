@@ -285,6 +285,10 @@ pub enum FeError {
     /// that does not parse.
     #[error("not found: {0}")]
     IngestRunNotFound(String),
+    /// The core could not decide the artifact or branch an ingest left out:
+    /// a detached `HEAD`, say. The message names the fix.
+    #[error(transparent)]
+    CheckoutArtifact(hylla_ingest::CheckoutArtifactError),
     /// A FE-supplied [`ArtifactRef`] field held only whitespace.
     ///
     /// `(artifact_id, branch)` IS the corpus key, so a blank field names a scope
@@ -599,8 +603,11 @@ pub struct IngestRequest {
     /// `crate::api::run_code_ingest`'s doc for the code-only-route
     /// limitation this covers).
     pub repo: Utf8PathBuf,
-    /// The artifact identity to ingest this repo state under.
-    pub artifact: ArtifactRef,
+    /// The artifact identity to ingest this repo state under. Each field left
+    /// out is decided by the core from the checkout:
+    /// [`hylla_ingest::checkout_artifact`]. `null` reads as left out.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub artifact: IngestArtifact,
     /// Caller-supplied RELEASE identity for this ingest as a bare
     /// `major.minor.patch` semver STRING (matching the CLI's `--release-version`
     /// UX), turned into the decimal release number by the shared
@@ -621,6 +628,36 @@ pub struct IngestRequest {
     /// Gitignore-style patterns to leave out of THIS ingest. Not saved.
     #[serde(default)]
     pub ignore: Vec<String>,
+}
+
+/// A value whose `null` reads as its default, as a missing key does.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// The artifact an [`IngestRequest`] names. A field left out is decided by
+/// the core from the checkout; a named one wins.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct IngestArtifact {
+    /// The artifact id, or `None` for the repository's id.
+    #[serde(default)]
+    pub artifact_id: Option<String>,
+    /// The branch, or `None` for the branch the checkout has checked out.
+    #[serde(default)]
+    pub branch: Option<String>,
+}
+
+impl From<ArtifactRef> for IngestArtifact {
+    fn from(artifact: ArtifactRef) -> Self {
+        Self {
+            artifact_id: Some(artifact.artifact_id.to_string()),
+            branch: Some(artifact.branch.to_string()),
+        }
+    }
 }
 
 /// One artifact type the app offers, with the user's saved prompt set for it.
@@ -672,6 +709,9 @@ pub struct IngestTypeDefaultRequest {
 /// Counts from one completed ingest run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct IngestSummary {
+    /// The artifact and branch this ingest stored under, as named or as the
+    /// core decided them.
+    pub artifact: ArtifactRef,
     /// Every file the walk surfaced (before route/skip filtering).
     pub files_walked: u64,
     /// Files successfully parsed and built into graph content.

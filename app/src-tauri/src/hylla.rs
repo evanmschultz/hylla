@@ -2276,7 +2276,7 @@ mod tests {
             &state,
             IngestRequest {
                 repo,
-                artifact,
+                artifact: artifact.into(),
                 version: "0.0.1".into(),
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
@@ -2361,7 +2361,8 @@ mod tests {
             IngestRequest {
                 repo,
                 artifact: ArtifactRef::new("github.com/hylla-io/desktop-no-server", "main")
-                    .unwrap(),
+                    .unwrap()
+                    .into(),
                 version: "0.0.1".into(),
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
@@ -2403,7 +2404,9 @@ mod tests {
         let repo = Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).expect("utf8");
         let request = |ignore: Vec<String>| IngestRequest {
             repo: repo.clone(),
-            artifact: ArtifactRef::new("github.com/hylla-io/desktop-book", "main").unwrap(),
+            artifact: ArtifactRef::new("github.com/hylla-io/desktop-book", "main")
+                .unwrap()
+                .into(),
             version: "0.0.1".into(),
             artifact_type: "code".into(),
             prompt_profile: "default".into(),
@@ -2459,7 +2462,7 @@ mod tests {
             ArtifactRef::new("github.com/hylla-io/desktop-edit-session", "main").unwrap();
         let request = |version: &str| IngestRequest {
             repo: repo.clone(),
-            artifact: artifact.clone(),
+            artifact: artifact.clone().into(),
             version: version.into(),
             artifact_type: "code".into(),
             prompt_profile: "default".into(),

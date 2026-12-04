@@ -5,6 +5,7 @@ pub mod ask_again;
 pub mod builder;
 pub mod cancel;
 pub mod carryover;
+pub mod checkout_artifact;
 pub mod code_only;
 mod committed_ignore;
 pub mod content_runtime;
@@ -68,6 +69,9 @@ pub mod walker;
 
 pub use cancel::CancelToken;
 pub use carryover::{CarryOverReport, carry_summaries};
+pub use checkout_artifact::{
+    CheckoutArtifactError, CheckoutReader, GitCheckout, NON_GIT_BRANCH, checkout_artifact,
+};
 pub use code_only::{
     CodeOnlyBlobStore, CodeOnlyDocLoadError, CodeOnlyDocLoader, CodeOnlyIngestPipeline,
     code_only_pipeline,

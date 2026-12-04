@@ -9554,7 +9554,9 @@ mod tests {
             State(state.clone()),
             Json(IngestRequest {
                 repo: Utf8PathBuf::from(hylla_config::source_root::test_package_dir_str()),
-                artifact: ArtifactRef::new("hylla-fixture/parked", "main").expect("artifact"),
+                artifact: ArtifactRef::new("hylla-fixture/parked", "main")
+                    .expect("artifact")
+                    .into(),
                 version: "0.0.1".to_owned(),
                 artifact_type: "code".to_owned(),
                 prompt_profile: "code".to_owned(),
