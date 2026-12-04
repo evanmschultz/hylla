@@ -16,10 +16,29 @@
 //!   larger.
 //! - A move to another column: the place row and one `column` change row
 //!   holding the older column; no text.
+//! - A pin, an archive, a colour or a parent: the place row and one `pin`,
+//!   `archive`, `colour` or `parent` change row holding the older value
+//!   (`"true"` or `"false"` for a pin or an archive flag, none for no colour
+//!   or no parent); no text.
+//! - An assignment: its first write is its item row and its `duty_of` link,
+//!   with no change row; each later write rewrites the row in place, and
+//!   adds one `owner` change row holding the older assignee only when the
+//!   assignee changes.
+//! - An answer: its item row, its `answers` link to the question, the
+//!   question's row stamped in place, and one `settle` change row on the
+//!   question. It ends the saved order of the card the question sits on.
+//!
+//! Every change to a card ends its saved order, as any activity does: the
+//! write that makes it sets the place row's saved rank to none.
 //!
 //! A card's row keeps the column, pin, archive flag and colour it was made
 //! with in its text; on a Lean file its place row is where each lives from
 //! then on.
+//!
+//! The design names no rows for a change of a card's kind, of its
+//! recipients or of its editors, nor for a place within a column, so those
+//! are refused here, as are deletes, purges, receipts, questions, notices
+//! and files.
 //!
 //! A change names the card's `changed_seq` as its writer read it, never a
 //! version uuid: a Lean edit keeps the row and its uuid, so only the number
@@ -33,20 +52,24 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use camino::Utf8Path;
+use futures::TryStreamExt;
 use hylla_config::Cascade;
-use hylla_model::{ArtifactRef, NodeId, Scope, Snapshot, SnapshotWindow};
+use hylla_model::{
+    ArtifactRef, Edge, EdgeQuery, NodeId, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
+};
 use hylla_storage::{
     BoardFormat, LeanBoardWrite, LeanChange, LeanChangeField, LeanOp, LeanPlace, Storage,
     StorageError,
 };
-use hylla_storage_sqlite::LeanItemState;
+use hylla_storage_sqlite::{LeanItem, LeanItemState};
 
 use super::{
-    BoardChange, CardChange, ChangeLine, DeclaredColumns, Payload, Rider, WORK_ARTIFACT_ID,
-    WORK_BRANCH, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, check_recipients,
-    decode, encode, expect_kind, lean_not_built, line_patch, now_rfc3339, one_plain_line,
-    open_sqlite_at,
+    AssignmentRecord, Author, BoardChange, CardChange, ChangeLine, DeclaredColumns, EntryMeta,
+    Payload, Rider, SettingsApproval, WORK_ARTIFACT_ID, WORK_BRANCH, WorkEdgeKind, WorkError,
+    WorkGraph, WorkLimits, WorkNode, WorkNodeKind, check_recipients, checked_tag, decode, encode,
+    expect_kind, lean_not_built, line_patch, now_rfc3339, one_plain_line, open_sqlite_at,
 };
+use crate::assignment::assignment_key;
 
 /// A text change row holds the older text whole once in this many text
 /// changes of an item, so a rebuild never walks more patches than this.
@@ -198,8 +221,8 @@ impl WorkGraph {
                     });
                 }
                 for (_, card) in links.iter().filter(|(kind, _)| *kind == WorkEdgeKind::On) {
-                    if let Some(clear) = self.saved_rank_cleared(card).await? {
-                        ops.push(clear);
+                    if self.holds_saved_rank(card).await? {
+                        ops.push(LeanOp::ClearSavedRank { card: card.clone() });
                     }
                 }
             }
@@ -222,42 +245,36 @@ impl WorkGraph {
         }
     }
 
-    /// The place write that ends `card`'s saved order, anchored on the
-    /// number read with it; `None` when it holds none or is no placed card.
-    async fn saved_rank_cleared(&self, card: &NodeId) -> Result<Option<LeanOp>, WorkError> {
-        let Some(state) = self.lean_state(card).await? else {
-            return Ok(None);
-        };
-        Ok(state
-            .place
-            .filter(|place| place.saved_rank.is_some())
-            .map(|place| LeanOp::PutPlace {
-                place: LeanPlace {
-                    saved_rank: None,
-                    ..place
-                },
-                expected: Some(state.changed_seq),
-            }))
+    /// Whether `card` is a placed card that holds a saved rank, so a write
+    /// of activity on it ends its saved order. The clear names no number: a
+    /// move that lands between this read and that write keeps its column,
+    /// and the comment still lands.
+    async fn holds_saved_rank(&self, card: &NodeId) -> Result<bool, WorkError> {
+        Ok(self
+            .lean_state(card)
+            .await?
+            .and_then(|state| state.place)
+            .is_some_and(|place| place.saved_rank.is_some()))
     }
 
     /// Changes the board card `card` on a Lean board in ONE write, anchored
     /// on `expected`, the card's `changed_seq` as its writer read it: a new
-    /// title or text in place, a move to another column, or both, with the
-    /// change rows the module names. `line` gives who made the change and
-    /// whom it is sent to; its words are not stored, as a reader builds them
-    /// from the change rows. A change that changes nothing writes nothing
-    /// and answers `expected`.
+    /// title or text in place, a move to another column, a pin, an archive
+    /// flag or a colour, alone or together, with the change rows the module
+    /// names. `line` gives who made the change and whom it is sent to; its
+    /// words are not stored, as a reader builds them from the change rows. A
+    /// change that changes nothing writes nothing and answers `expected`.
     ///
     /// Answers the write's number, the card's `changed_seq` from then on.
     ///
     /// # Errors
-    /// A not-built refusal for a pin, archive, style, recipients or editors
-    /// change, and for a place within a column;
+    /// A not-built refusal for a change of the card's kind, recipients or
+    /// editors, and for a place within a column;
     /// [`WorkError::UndeclaredColumn`]; [`WorkError::EmptyTitle`] or
-    /// [`WorkError::BadTitle`]; [`WorkError::BadRecipient`];
-    /// [`WorkError::WrongKind`] or [`WorkError::NotABoardCard`];
-    /// [`WorkError::LeanDrift`] when the card is no longer at `expected`;
-    /// a missing card or storage failure.
+    /// [`WorkError::BadTitle`]; [`WorkError::BadTag`] for a colour;
+    /// [`WorkError::BadRecipient`]; [`WorkError::WrongKind`] or
+    /// [`WorkError::NotABoardCard`]; [`WorkError::LeanDrift`] when the card
+    /// is no longer at `expected`; a missing card or storage failure.
     pub async fn lean_change_card(
         &self,
         card: &NodeId,
@@ -277,15 +294,12 @@ impl WorkGraph {
             to,
             editors,
         } = change;
-        if pinned.is_some()
-            || archived.is_some()
-            || card_kind.is_some()
-            || colour.is_some()
-            || to.is_some()
-            || editors.is_some()
-        {
+        if card_kind.is_some() {
+            return Err(lean_not_built("a change of a card's kind on a Lean board"));
+        }
+        if to.is_some() || editors.is_some() {
             return Err(lean_not_built(
-                "a pin, archive, style, recipients or editors change on a Lean board",
+                "a change of a card's recipients or editors on a Lean board",
             ));
         }
         if matches!(
@@ -307,60 +321,34 @@ impl WorkGraph {
             }
             one_plain_line(title)?;
         }
+        checked_tag("colour", colour.as_ref().and_then(Option::as_deref))?;
         check_recipients(&line.to)?;
         let author = self.identified(line.author).await?;
 
-        let stored = self.storage.get_node(&self.scope, card).await?;
-        let now = decode(&stored)?;
-        expect_kind(&now, WorkNodeKind::Card)?;
-        let state = self
-            .lean_state(card)
+        let LeanItem {
+            node: stored,
+            state,
+        } = self
+            .lean_item(card)
             .await?
             .ok_or_else(|| StorageError::NodeNotFound {
                 scope: self.scope.clone(),
                 id: card.clone(),
             })?;
-        if state.changed_seq != expected {
-            return Err(WorkError::LeanDrift {
-                item: card.as_str().to_owned(),
-                expected: Some(expected.value()),
-                found: Some(state.changed_seq.value()),
-            });
-        }
+        let now = decode(&stored)?;
+        expect_kind(&now, WorkNodeKind::Card)?;
+        require_unmoved(card, expected, state.changed_seq)?;
         let place = state
             .place
             .ok_or_else(|| WorkError::NotABoardCard { id: card.clone() })?;
-
-        let at = now_rfc3339().map_err(|reason| WorkError::Clock { reason })?;
-        let to_list = if line.to.is_empty() {
-            None
-        } else {
-            Some(
-                serde_json::to_string(&line.to).map_err(|error| WorkError::Corrupt {
-                    id: card.clone(),
-                    reason: error.to_string(),
-                })?,
-            )
-        };
-        let row = |field| LeanChange {
-            item: card.clone(),
-            at: at.clone(),
-            author: author.as_str().to_owned(),
-            field,
-            old_value: None,
-            old_written_seq: Some(expected),
-            patch: None,
-            whole: false,
-            text_hash: None,
-            to_list: to_list.clone(),
-        };
+        let stamp = ChangeStamp::new(card, author, &line.to, expected)?;
 
         let mut changes = Vec::new();
         let mut next = now.clone();
         if let Some(title) = title.filter(|title| now.title.as_ref() != Some(title)) {
             changes.push(LeanChange {
                 old_value: now.title.clone(),
-                ..row(LeanChangeField::Title)
+                ..stamp.row(card, LeanChangeField::Title)
             });
             next.title = Some(title);
         }
@@ -370,16 +358,41 @@ impl WorkGraph {
                 patch: Some(text.bytes),
                 whole: text.whole,
                 text_hash: Some(text.hash),
-                ..row(LeanChangeField::Text)
+                ..stamp.row(card, LeanChangeField::Text)
             });
             next.body = body;
         }
-        let into = column.filter(|column| *column != place.column);
-        if into.is_some() {
+        let mut placed = place.clone();
+        if let Some(column) = column.filter(|column| *column != place.column) {
             changes.push(LeanChange {
                 old_value: Some(place.column.clone()),
-                ..row(LeanChangeField::Column)
+                ..stamp.row(card, LeanChangeField::Column)
             });
+            placed.column = column;
+        }
+        if let Some(pinned) = pinned.filter(|pinned| *pinned != place.pinned) {
+            changes.push(LeanChange {
+                old_value: Some(place.pinned.to_string()),
+                ..stamp.row(card, LeanChangeField::Pin)
+            });
+            placed.pinned = pinned;
+        }
+        if let Some(archived) = archived.filter(|archived| *archived != place.archived) {
+            changes.push(LeanChange {
+                old_value: Some(place.archived.to_string()),
+                ..stamp.row(card, LeanChangeField::Archive)
+            });
+            placed.archived = archived;
+        }
+        if let Some(colour) = colour.filter(|colour| *colour != place.colour) {
+            changes.push(LeanChange {
+                old_value: place.colour.clone(),
+                ..stamp.row(card, LeanChangeField::Colour)
+            });
+            placed.colour = colour;
+        }
+        if changes.is_empty() {
+            return Ok(expected);
         }
 
         let edited = next != now;
@@ -389,23 +402,366 @@ impl WorkGraph {
             node.core.content = Some(encode(card, &Payload::of(&next))?);
             ops.push(LeanOp::UpdateNode { node, expected });
         }
-        // Activity ends a saved order, and a move puts the card in a column
-        // with none.
-        if into.is_some() || (edited && place.saved_rank.is_some()) {
+        // Activity ends a saved order, so any change writes the place when
+        // it holds one.
+        if placed != place || place.saved_rank.is_some() {
             ops.push(LeanOp::PutPlace {
                 place: LeanPlace {
-                    column: into.unwrap_or_else(|| place.column.clone()),
                     saved_rank: None,
-                    ..place
+                    ..placed
                 },
                 // The update above already checked the number under the lock.
                 expected: (!edited).then_some(expected),
             });
         }
-        if ops.is_empty() {
+        self.land_lean(LeanBoardWrite { ops, changes }).await
+    }
+
+    /// Puts the board card `card` under the board card `parent`, or under
+    /// none, on a Lean board in ONE write anchored on `expected`: its place
+    /// row with the new parent and one `parent` change row holding the older
+    /// one. The storage refuses, under its lock, a parent that is no card or
+    /// that sits below `card`. Asking for the parent it has writes nothing
+    /// and answers `expected`.
+    ///
+    /// Answers the write's number, the card's `changed_seq` from then on.
+    ///
+    /// # Errors
+    /// [`WorkError::SelfParent`]; for a `parent` that is not a board card
+    /// [`WorkError::UnknownParent`], [`WorkError::WrongKind`] or
+    /// [`WorkError::NotABoardCard`]; [`WorkError::BadRecipient`];
+    /// [`WorkError::NotABoardCard`] for a `card` with no place;
+    /// [`WorkError::LeanDrift`] when the card is no longer at `expected`; a
+    /// parent below the card as the storage's invalid-write refusal; a missing
+    /// card or storage failure.
+    pub async fn lean_reparent_card(
+        &self,
+        card: &NodeId,
+        expected: Snapshot,
+        parent: Option<&NodeId>,
+        line: ChangeLine,
+    ) -> Result<Snapshot, WorkError> {
+        check_recipients(&line.to)?;
+        if let Some(parent) = parent {
+            if parent == card {
+                return Err(WorkError::SelfParent { card: card.clone() });
+            }
+            self.check_parent(parent).await?;
+        }
+        let author = self.identified(line.author).await?;
+        let state = self
+            .lean_state(card)
+            .await?
+            .ok_or_else(|| StorageError::NodeNotFound {
+                scope: self.scope.clone(),
+                id: card.clone(),
+            })?;
+        require_unmoved(card, expected, state.changed_seq)?;
+        let place = state
+            .place
+            .ok_or_else(|| WorkError::NotABoardCard { id: card.clone() })?;
+        if place.parent.as_ref() == parent {
             return Ok(expected);
         }
+        let stamp = ChangeStamp::new(card, author, &line.to, expected)?;
+        let changes = vec![LeanChange {
+            old_value: place.parent.as_ref().map(|was| was.as_str().to_owned()),
+            ..stamp.row(card, LeanChangeField::Parent)
+        }];
+        let ops = vec![LeanOp::PutPlace {
+            place: LeanPlace {
+                parent: parent.cloned(),
+                saved_rank: None,
+                ..place
+            },
+            expected: Some(expected),
+        }];
         self.land_lean(LeanBoardWrite { ops, changes }).await
+    }
+
+    /// Writes the assignment `record` with its `scope_text` on a Lean board
+    /// in ONE write, as `author`: with `expected` `None` its first write,
+    /// its item row and its `duty_of` link to its card; with
+    /// `Some(expected)`, its row rewritten in place, anchored on that
+    /// number, and one `owner` change row holding the older assignee when
+    /// the assignee changes. A change of anything else alone adds no change
+    /// row. The record is written as given: the queue's rules, its settling
+    /// and its hand-over lines are the caller's, and are not built on Lean.
+    ///
+    /// The first write checks that the record's card id names a card and
+    /// that the card has a place, the only place a column lives on Lean. A
+    /// scope text is held to `limits` when it differs from the stored one,
+    /// so a stored scope passes whatever the limit became.
+    ///
+    /// Answers the assignment's id and the write's number.
+    ///
+    /// # Errors
+    /// [`WorkError::BadAssignment`] for a record that cannot stand, such as
+    /// one whose card id names no card, or that waits on itself;
+    /// [`WorkError::EmptyBody`] or [`WorkError::TooLong`] for the scope
+    /// text; [`WorkError::NotABoardCard`] for a card with no place;
+    /// [`WorkError::WrongKind`] for a later write over a row that is no
+    /// assignment; [`WorkError::LeanDrift`] for a first write over a row
+    /// that exists, or a later one over a number that moved; a missing card
+    /// or row, or storage failure.
+    pub async fn lean_assign(
+        &self,
+        record: AssignmentRecord,
+        scope_text: String,
+        author: Author,
+        expected: Option<Snapshot>,
+        limits: &WorkLimits,
+    ) -> Result<(NodeId, Snapshot), WorkError> {
+        record.check()?;
+        let id = self.assignment_id(&record.card, record.duty.as_deref())?;
+        if record.blocked_by.contains(&id) {
+            return Err(WorkError::BadAssignment {
+                reason: "an assignment cannot wait on itself".to_owned(),
+            });
+        }
+        let author = self.identified(author).await?;
+        let Some(expected) = expected else {
+            limits.check_body("scope", &scope_text)?;
+            let card = record.card.clone();
+            let placed = self
+                .lean_state(&card)
+                .await?
+                .ok_or_else(|| StorageError::NodeNotFound {
+                    scope: self.scope.clone(),
+                    id: card.clone(),
+                })?
+                .place
+                .is_some();
+            if !placed {
+                return Err(WorkError::NotABoardCard { id: card });
+            }
+            let key = assignment_key(&card, record.duty.as_deref());
+            let mut fresh =
+                WorkNode::fresh(id.clone(), WorkNodeKind::Assignment, author, scope_text);
+            fresh.assignment = Some(record);
+            let open = SnapshotWindow::open(Snapshot::new(0));
+            let ops = vec![
+                LeanOp::MakeNode {
+                    node: self.row(&fresh, &key, open)?,
+                    maker: fresh.author.as_str().to_owned(),
+                },
+                LeanOp::MakeEdge {
+                    edge: self.edge(&id, WorkEdgeKind::DutyOf, &card, open),
+                },
+            ];
+            let seq = self
+                .land_lean(LeanBoardWrite {
+                    ops,
+                    changes: Vec::new(),
+                })
+                .await?;
+            return Ok((id, seq));
+        };
+        let LeanItem {
+            node: stored,
+            state,
+        } = self
+            .lean_item(&id)
+            .await?
+            .ok_or_else(|| StorageError::NodeNotFound {
+                scope: self.scope.clone(),
+                id: id.clone(),
+            })?;
+        let now = decode(&stored)?;
+        expect_kind(&now, WorkNodeKind::Assignment)?;
+        require_unmoved(&id, expected, state.changed_seq)?;
+        if now.body != scope_text {
+            limits.check_body("scope", &scope_text)?;
+        }
+        let held = now.assignment.as_ref().and_then(|was| was.assignee.clone());
+        let changes = if held == record.assignee {
+            Vec::new()
+        } else {
+            let stamp = ChangeStamp::new(&id, author.clone(), &[], expected)?;
+            vec![LeanChange {
+                old_value: held,
+                ..stamp.row(&id, LeanChangeField::Owner)
+            }]
+        };
+        let mut next = now;
+        next.author = author;
+        next.body = scope_text;
+        next.assignment = Some(record);
+        let mut node = stored;
+        node.core.content = Some(encode(&id, &Payload::of(&next))?);
+        let seq = self
+            .land_lean(LeanBoardWrite {
+                ops: vec![LeanOp::UpdateNode { node, expected }],
+                changes,
+            })
+            .await?;
+        Ok((id, seq))
+    }
+
+    /// Answers `question` on a Lean board in ONE write, as `author`, for the
+    /// people `to` names: the answer's item row, its `answers` link to the
+    /// question, the question's row stamped with the write's number, and one
+    /// `settle` change row on the question. The write checks the question's
+    /// number as it was read, and ends the saved order of the card the
+    /// question sits on. A question takes one answer: the answer's id is
+    /// keyed by the question's, so of racing answers the storage lets one
+    /// land, and an answer stored under another id refuses the write.
+    ///
+    /// # Errors
+    /// [`WorkError::WrongKind`] when `question` is not a question;
+    /// [`WorkError::DecisionOnly`] for a settings request; a not-built
+    /// refusal for a question its card raised about itself, whose words its
+    /// answer keeps; [`WorkError::NotABoardCard`] for a question on an item
+    /// with no column; [`WorkError::AlreadyAnswered`];
+    /// [`WorkError::BadRecipient`]; [`WorkError::LeanDrift`] when the
+    /// question changed since it was read; a missing question or card, or
+    /// storage failure.
+    pub async fn lean_answer(
+        &self,
+        question: &NodeId,
+        author: Author,
+        body: String,
+        to: Vec<String>,
+    ) -> Result<WorkNode, WorkError> {
+        check_recipients(&to)?;
+        let LeanItem { node: row, state } =
+            self.lean_item(question)
+                .await?
+                .ok_or_else(|| StorageError::NodeNotFound {
+                    scope: self.scope.clone(),
+                    id: question.clone(),
+                })?;
+        let asked = decode(&row)?;
+        expect_kind(&asked, WorkNodeKind::Question)?;
+        if matches!(
+            asked.settings_approval,
+            Some(SettingsApproval::Request { .. })
+        ) {
+            return Err(WorkError::DecisionOnly {
+                question: question.clone(),
+            });
+        }
+        let mut ends_order = None;
+        for edge in self.edges_from(question).await? {
+            if edge.kind == WorkEdgeKind::CausedBy {
+                return Err(lean_not_built(
+                    "the answer to a question its card raised on a Lean board",
+                ));
+            }
+            if edge.kind == WorkEdgeKind::On {
+                let place = self
+                    .lean_state(&edge.to)
+                    .await?
+                    .ok_or_else(|| StorageError::NodeNotFound {
+                        scope: self.scope.clone(),
+                        id: edge.to.clone(),
+                    })?
+                    .place
+                    .ok_or_else(|| WorkError::NotABoardCard {
+                        id: edge.to.clone(),
+                    })?;
+                if place.saved_rank.is_some() {
+                    ends_order = Some(edge.to);
+                }
+            }
+        }
+        if let Some(answer) = self.lean_answer_of(question).await? {
+            return Err(WorkError::AlreadyAnswered {
+                question: question.clone(),
+                answer,
+            });
+        }
+        let key = row.core.name.to_string();
+        // No caller chose this name, so its refusal is damage on the row.
+        let id = self
+            .id_for(WorkNodeKind::Answer, &key)
+            .map_err(|error| WorkError::Corrupt {
+                id: question.clone(),
+                reason: format!("the stored name makes no answer id: {error}"),
+            })?;
+        let author = self.identified(author).await?;
+        let stamp = ChangeStamp::new(question, author.clone(), &to, state.changed_seq)?;
+        let mut fresh = WorkNode::fresh(id.clone(), WorkNodeKind::Answer, author, body);
+        fresh.sent_at = Some(stamp.at.clone());
+        let notify = Some(!to.is_empty());
+        fresh.to = to;
+        Self::mark_entry(
+            &mut fresh,
+            EntryMeta {
+                label: None,
+                notify,
+            },
+        )?;
+        let open = SnapshotWindow::open(Snapshot::new(0));
+        let mut ops = vec![
+            LeanOp::MakeNode {
+                node: self.row(&fresh, &key, open)?,
+                maker: fresh.author.as_str().to_owned(),
+            },
+            LeanOp::MakeEdge {
+                edge: self.edge(&id, WorkEdgeKind::Answers, question, open),
+            },
+            // The question's row as read, rewritten unchanged: the write
+            // checks its number and stamps it with the write's.
+            LeanOp::UpdateNode {
+                node: row,
+                expected: state.changed_seq,
+            },
+        ];
+        if let Some(card) = ends_order {
+            ops.push(LeanOp::ClearSavedRank { card });
+        }
+        let write = LeanBoardWrite {
+            ops,
+            changes: vec![stamp.row(question, LeanChangeField::Settle)],
+        };
+        match self.land_lean(write).await {
+            Ok(_) => Ok(fresh),
+            Err(WorkError::LeanDrift {
+                item,
+                expected: None,
+                found: Some(_),
+            }) if item == id.as_str() => Err(WorkError::AlreadyAnswered {
+                question: question.clone(),
+                answer: id,
+            }),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// The answer stored for `question`, by its `answers` link. A Lean file
+    /// keeps a link row only while it stands, so every row into the question
+    /// is read: a start at or after zero holds them all, and keeps the read
+    /// off the Legacy index of open links into a target, which a Lean file
+    /// does not have.
+    async fn lean_answer_of(&self, question: &NodeId) -> Result<Option<NodeId>, WorkError> {
+        let rows: Vec<Edge> = self
+            .storage
+            .edges(EdgeQuery {
+                scope: Some(self.scope.clone()),
+                to: Some(question.clone()),
+                snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
+                ..EdgeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        Ok(rows
+            .into_iter()
+            .find(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::Answers.as_str()))
+            .map(|e| e.from))
+    }
+
+    /// The row and write state of `id`, read in one statement from the file
+    /// this graph opened.
+    async fn lean_item(&self, id: &NodeId) -> Result<Option<LeanItem>, WorkError> {
+        let file = self
+            .file
+            .as_ref()
+            .ok_or_else(|| lean_not_built("a Lean write over storage handed in whole"))?;
+        Ok(file
+            .lean_item(&self.scope, id)
+            .await
+            .map_err(StorageError::from)?)
     }
 
     /// The write state of `id`, read from the file this graph opened.
@@ -434,6 +790,69 @@ impl WorkGraph {
                 found,
             }),
             Err(other) => Err(other.into()),
+        }
+    }
+}
+
+/// Refuses a write over `item` read at `expected` once it is at `found`.
+fn require_unmoved(item: &NodeId, expected: Snapshot, found: Snapshot) -> Result<(), WorkError> {
+    if found == expected {
+        return Ok(());
+    }
+    Err(WorkError::LeanDrift {
+        item: item.as_str().to_owned(),
+        expected: Some(expected.value()),
+        found: Some(found.value()),
+    })
+}
+
+/// What every change row of one write shares: when, who, whom its line goes
+/// to, and the number the item was written at before it.
+struct ChangeStamp {
+    at: String,
+    author: Author,
+    to_list: Option<String>,
+    expected: Snapshot,
+}
+
+impl ChangeStamp {
+    fn new(
+        item: &NodeId,
+        author: Author,
+        to: &[String],
+        expected: Snapshot,
+    ) -> Result<Self, WorkError> {
+        let to_list = if to.is_empty() {
+            None
+        } else {
+            Some(
+                serde_json::to_string(to).map_err(|error| WorkError::Corrupt {
+                    id: item.clone(),
+                    reason: error.to_string(),
+                })?,
+            )
+        };
+        Ok(Self {
+            at: now_rfc3339().map_err(|reason| WorkError::Clock { reason })?,
+            author,
+            to_list,
+            expected,
+        })
+    }
+
+    /// A change row of `field` on `item`, holding no older value yet.
+    fn row(&self, item: &NodeId, field: LeanChangeField) -> LeanChange {
+        LeanChange {
+            item: item.clone(),
+            at: self.at.clone(),
+            author: self.author.as_str().to_owned(),
+            field,
+            old_value: None,
+            old_written_seq: Some(self.expected),
+            patch: None,
+            whole: false,
+            text_hash: None,
+            to_list: self.to_list.clone(),
         }
     }
 }
