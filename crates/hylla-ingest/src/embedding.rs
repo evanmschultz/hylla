@@ -1107,6 +1107,11 @@ impl EmbeddingUnits {
         self.rules.get(language)
     }
 
+    /// The syntax kinds each declared language attaches to its items.
+    pub(crate) fn attaching(&self) -> crate::parser::Attaching {
+        crate::parser::Attaching::of_rules(self.rules.values())
+    }
+
     /// Where `language` re-exports, as declared; `None` asks nothing.
     pub fn re_export_rule(&self, language: &str) -> Option<&hylla_model::ReExportRule> {
         self.rules.get(language).and_then(UnitRules::re_exports)

@@ -2324,6 +2324,68 @@ class K {
         assert_eq!(unasked, vec![unnamed.id]);
     }
 
+    /// An item that took in the doc comment, attributes and `export` above it
+    /// is still asked about at its name, never at its widened start.
+    #[tokio::test]
+    async fn a_widened_item_is_asked_at_its_name() {
+        let mut got = Vec::new();
+        for (path, language, src, name) in [
+            (
+                "lib.rs",
+                "rust",
+                "/// d\n#[inline]\npub fn area() {}\n",
+                "area",
+            ),
+            (
+                "a.ts",
+                "typescript",
+                "/** d */\nexport function area() {}\n",
+                "area",
+            ),
+        ] {
+            let (_dir, documents, built) = built_one(path, src).await;
+            let names: HashMap<NodeId, u64> = built.name_starts.iter().cloned().collect();
+            let mut by_language = collect(
+                &HashSet::from([language.to_owned()]),
+                &crate::testing::shipped_embedding_units(),
+                &documents,
+                &names,
+                &built.nodes,
+                &ContainmentDepth::of(&built.edges),
+                EmbeddingUnits::is_unit as Select,
+                EmbeddingUnits::asks_call_hierarchy as Select,
+            )
+            .expect("collect");
+            let (plans, _) = plan(&mut by_language);
+            let at = src.find(&format!("{name}()")).expect("name");
+            let line = src[..at].matches('\n').count();
+            let character = at - src[..at].rfind('\n').map_or(0, |i| i + 1);
+            let start = plans[language]
+                .queries
+                .iter()
+                .map(|q| q.start)
+                .collect::<Vec<_>>();
+            got.push((
+                path,
+                plans[language]
+                    .queries
+                    .iter()
+                    .map(|q| (q.line as usize, q.character as usize))
+                    .collect::<Vec<_>>(),
+                start,
+                (line, character),
+            ));
+        }
+        for (path, queries, starts, name) in got {
+            assert_eq!(queries, vec![name], "{path}");
+            assert_eq!(
+                starts,
+                vec![0],
+                "{path}: the unit starts at its doc comment"
+            );
+        }
+    }
+
     fn reports(total: usize) -> Vec<usize> {
         (1..=total)
             .filter(|&done| milestone_crossed(done, total))

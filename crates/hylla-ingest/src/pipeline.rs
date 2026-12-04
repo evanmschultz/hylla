@@ -993,9 +993,12 @@ where
     /// The caller's per-language unit declaration. With content embedding
     /// enabled, only parser nodes whose kind it declares `unit` get a content
     /// vector, and a parser kind it does not classify fails the ingest before
-    /// any provider call; without this call nothing is declared.
+    /// any provider call; without this call nothing is declared. Its attaching
+    /// kinds decide which blocks are part of their items, so the parser is
+    /// built from them.
     #[must_use]
     pub fn with_embedding_units(mut self, units: EmbeddingUnits) -> Self {
+        self.parser = Arc::new(FileParser::with_attaching(units.attaching()));
         self.embedding_units = units;
         self
     }

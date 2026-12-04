@@ -1305,3 +1305,104 @@ mod content_anchor_bounds_tests {
         assert_eq!(in_content, 2, "one content anchor per decl");
     }
 }
+
+#[cfg(test)]
+mod item_identity_tests {
+    use camino::Utf8Path;
+    use hylla_model::{ArtifactRef, Node, Scope, Snapshot};
+
+    use super::CodeBuilder;
+    use crate::parser::{FileParser, ParsedFile};
+    use crate::pipeline::StorageNodeLookup;
+
+    /// Every declaration node of `out` as (kind, id), sorted.
+    fn decl_ids(nodes: &[Node]) -> Vec<(String, String)> {
+        let mut ids: Vec<(String, String)> = nodes
+            .iter()
+            .filter(|n| n.core.kind.as_str().starts_with("code.") && n.core.locator.is_some())
+            .filter(|n| !n.core.kind.as_str().ends_with(".interstitial"))
+            .map(|n| (n.core.kind.to_string(), n.core.id.to_string()))
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// Builds `v1` over an empty store, then `v2` over a store holding what
+    /// `v1` wrote, as a re-ingest does; returns both builds' declaration ids.
+    async fn ingest_twice(
+        v1: &ParsedFile,
+        v2: &ParsedFile,
+    ) -> (Vec<(String, String)>, Vec<(String, String)>) {
+        let artifact = ArtifactRef::new("github.com/me/items", "main").expect("artifact");
+        let scope = Scope::Artifact(artifact.clone());
+        let first = CodeBuilder::new(&StorageNodeLookup::holding(&scope, Vec::new()).await)
+            .build_file(&artifact, Snapshot::committed(1).expect("snapshot"), v1)
+            .await
+            .expect("build v1");
+        let second =
+            CodeBuilder::new(&StorageNodeLookup::holding(&scope, first.nodes.clone()).await)
+                .build_file(&artifact, Snapshot::committed(2).expect("snapshot"), v2)
+                .await
+                .expect("build v2");
+        (decl_ids(&first.nodes), decl_ids(&second.nodes))
+    }
+
+    fn parse(path: &str, src: &str) -> ParsedFile {
+        FileParser::new()
+            .parse_bytes(Utf8Path::new(path), src.as_bytes())
+            .expect("parse")
+    }
+
+    /// A store ingested while every block stood alone keeps its items' ids
+    /// when they take in the block above them: the content anchors miss (the
+    /// bytes widened), and the ordinal fallback carries each item by its
+    /// parent, kind and name. The attribute nodes are gone.
+    #[tokio::test]
+    async fn items_keep_their_ids_when_they_take_in_the_block_above() {
+        let cases = [
+            (
+                "lib.rs",
+                "/// A thing.\n#[derive(Debug)]\npub struct S {\n    #[allow(dead_code)]\n    a: u8,\n}\n\nimpl S {\n    /// Makes one.\n    #[inline]\n    pub fn new() -> Self {\n        S { a: 0 }\n    }\n}\n\n#[test]\nfn f() {}\n",
+            ),
+            (
+                "m.py",
+                "# A note.\nclass A:\n    # m does.\n    def m(self):\n        pass\n\n\n# g does.\ndef g():\n    pass\n",
+            ),
+            (
+                "m.ts",
+                "/** C. */\nexport class C {\n  /** m. */\n  m(): void {}\n}\n\n// f.\nexport function f() {}\n",
+            ),
+        ];
+        for (path, src) in cases {
+            let outline = FileParser::new()
+                .parse_outline_only(Utf8Path::new(path), src.as_bytes())
+                .expect("parse");
+            let items = parse(path, src);
+            assert_ne!(
+                outline
+                    .blocks
+                    .iter()
+                    .map(|b| &b.locator)
+                    .collect::<Vec<_>>(),
+                items.blocks.iter().map(|b| &b.locator).collect::<Vec<_>>(),
+                "{path}: the items widen"
+            );
+            let (before, after) = ingest_twice(&outline, &items).await;
+            let expected: Vec<(String, String)> = before
+                .into_iter()
+                .filter(|(kind, _)| kind != "code.attribute_item")
+                .collect();
+            assert_eq!(after, expected, "{path}");
+        }
+    }
+
+    /// A decorator added to a Python class and its method is part of each:
+    /// neither is re-identified, and no holder node appears.
+    #[tokio::test]
+    async fn adding_a_python_decorator_keeps_the_class_and_method_ids() {
+        let plain = "class A:\n    def m(self):\n        pass\n\ndef g():\n    pass\n";
+        let decorated = "@dataclass\nclass A:\n    @staticmethod\n    def m():\n        pass\n\n@cache\ndef g():\n    pass\n";
+        let (before, after) = ingest_twice(&parse("m.py", plain), &parse("m.py", decorated)).await;
+        assert_eq!(after, before);
+    }
+}

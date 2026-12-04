@@ -203,6 +203,7 @@ async fn probe_trait_impl_scoped_deletion_resolves_by_chain_alone() {
         &[file_node, impl_foo, impl_bar, m_foo, m_bar],
         &edit,
         &post,
+        &hylla_ingest::parser::Attaching::shipped(),
         Snapshot::new(2),
     )
     .expect("trait-impl scopes resolve by chain, no contention needed");
@@ -217,7 +218,7 @@ async fn probe_trait_impl_scoped_deletion_resolves_by_chain_alone() {
     let lb = out_bar.core.locator.as_ref().unwrap();
     assert_eq!(
         lb.start_byte,
-        post_text.find("fn m(&self)").unwrap() as u64,
+        line_start(&post_text, post_text.find("fn m(&self)").unwrap()),
         "Bar's method refreshed to its live span"
     );
     assert_no_duplicate_open_spans(&cs.nodes);
@@ -296,6 +297,7 @@ async fn probe_module_scoped_deletion_resolves_by_chain_alone() {
         &[file_node, mod_a, mod_b, m_a, m_b],
         &edit,
         &post,
+        &hylla_ingest::parser::Attaching::shipped(),
         Snapshot::new(2),
     )
     .expect("module scopes resolve by chain alone");
@@ -306,7 +308,7 @@ async fn probe_module_scoped_deletion_resolves_by_chain_alone() {
     assert!(out_b.version.is_open(), "b::m survives edited");
     assert_eq!(
         out_b.core.locator.as_ref().unwrap().start_byte,
-        post_text.find("fn m() -> i32").unwrap() as u64
+        line_start(&post_text, post_text.find("fn m() -> i32").unwrap())
     );
     assert_no_duplicate_open_spans(&cs.nodes);
 }
@@ -368,6 +370,7 @@ async fn probe_three_level_same_name_middle_deletion_fails_loud() {
         &[file_node, outer, mid, inner],
         &edit,
         &post,
+        &hylla_ingest::parser::Attaching::shipped(),
         Snapshot::new(2),
     )
     .expect_err("genuinely ambiguous middle-deletion must fail LOUD, never guess");
@@ -442,6 +445,7 @@ async fn probe_container_spanning_whole_changed_range_must_not_close_live_child(
         &[file_node, inner, m],
         &edit,
         &post,
+        &hylla_ingest::parser::Attaching::shipped(),
         Snapshot::new(2),
     )
     .expect("fold succeeds");
@@ -455,7 +459,7 @@ async fn probe_container_spanning_whole_changed_range_must_not_close_live_child(
     );
     assert_eq!(
         out_m.core.locator.as_ref().unwrap().start_byte,
-        post_text.find("fn m").unwrap() as u64
+        line_start(post_text, post_text.find("fn m").unwrap())
     );
 }
 
@@ -511,6 +515,7 @@ async fn probe_wrapping_in_a_new_module_must_not_keep_the_old_identity() {
         &[file_node, mod_a, m],
         &edit,
         &post,
+        &hylla_ingest::parser::Attaching::shipped(),
         Snapshot::new(2),
     )
     .expect("fold succeeds");
@@ -589,6 +594,7 @@ async fn probe_wrapping_in_a_new_outer_module_still_refreshes_the_identity() {
         &[file_node, mod_a, m],
         &edit,
         &post,
+        &hylla_ingest::parser::Attaching::shipped(),
         Snapshot::new(2),
     )
     .expect("fold succeeds");
@@ -603,7 +609,7 @@ async fn probe_wrapping_in_a_new_outer_module_still_refreshes_the_identity() {
     );
     assert_eq!(
         out_m.core.locator.as_ref().unwrap().start_byte,
-        post_text.find("fn m() -> i32").unwrap() as u64,
+        line_start(post_text, post_text.find("fn m() -> i32").unwrap()),
         "a::m refreshed to its live post-edit span"
     );
     assert_no_duplicate_open_spans(&cs.nodes);
@@ -679,6 +685,7 @@ async fn probe_same_name_inner_wrap_on_tracked_chain_must_close_old_identity() {
         &[file_node, mod_p, mod_a, m],
         &edit,
         &post,
+        &hylla_ingest::parser::Attaching::shipped(),
         Snapshot::new(2),
     )
     .expect("fold succeeds");
@@ -708,7 +715,7 @@ async fn probe_same_name_inner_wrap_on_tracked_chain_must_close_old_identity() {
     );
     assert_eq!(
         out_a.core.locator.as_ref().unwrap().start_byte,
-        post_text.find("mod a").unwrap() as u64,
+        line_start(post_text, post_text.find("mod a").unwrap()),
         "tracked mod a refreshed onto the OUTER parsed `mod a`, not the shadow"
     );
     assert_no_duplicate_open_spans(&cs.nodes);
@@ -762,6 +769,7 @@ async fn probe_scope_target_renamed_and_wrapped_closes_child() {
         &[mod_a, m],
         &edit,
         &post,
+        &hylla_ingest::parser::Attaching::shipped(),
         Snapshot::new(2),
     )
     .expect("fold succeeds");
@@ -828,6 +836,7 @@ async fn probe_scope_target_wrap_with_trailing_content_closes_child() {
         &[mod_a, m],
         &edit,
         &post,
+        &hylla_ingest::parser::Attaching::shipped(),
         Snapshot::new(2),
     )
     .expect("fold succeeds");
@@ -894,6 +903,7 @@ async fn probe_file_root_edit_still_sparse_refreshes_child() {
         &[file_node, m],
         &edit,
         &post,
+        &hylla_ingest::parser::Attaching::shipped(),
         Snapshot::new(2),
     )
     .expect("fold succeeds");
@@ -905,7 +915,7 @@ async fn probe_file_root_edit_still_sparse_refreshes_child() {
     );
     assert_eq!(
         out_m.core.locator.as_ref().unwrap().start_byte,
-        post_text.find("fn m").unwrap() as u64,
+        line_start(post_text, post_text.find("fn m").unwrap()),
         "m refreshed to its live post-edit span"
     );
     assert_no_duplicate_open_spans(&cs.nodes);
@@ -958,6 +968,7 @@ async fn probe_dup_scope_target_first_twin_empty_fails_loud() {
         &[mod_a, m],
         &edit,
         &post,
+        &hylla_ingest::parser::Attaching::shipped(),
         Snapshot::new(2),
     )
     .expect_err("two identically-qualified `mod a` blocks are ambiguous — fail loud, never pick");
@@ -1011,6 +1022,7 @@ async fn probe_dup_scope_target_both_twins_populated_fails_loud() {
         &[mod_a, m],
         &edit,
         &post,
+        &hylla_ingest::parser::Attaching::shipped(),
         Snapshot::new(2),
     )
     .expect_err("identically-qualified twins, both populated — fail loud, never silent first-pick");
@@ -1064,6 +1076,7 @@ async fn probe_edit_target_deleted_to_empty_closes_node_and_child() {
         &[mod_a, m],
         &edit,
         &post,
+        &hylla_ingest::parser::Attaching::shipped(),
         Snapshot::new(2),
     )
     .expect("deleted edit target folds — closes, never errors");
@@ -1131,6 +1144,7 @@ async fn probe_comment_only_region_delete_closes_node_and_child() {
         &[mod_a, m],
         &edit,
         &post,
+        &hylla_ingest::parser::Attaching::shipped(),
         Snapshot::new(2),
     )
     .expect("comment-only delete folds — closes, never errors");
@@ -1192,6 +1206,7 @@ async fn probe_dup_scope_target_zero_children_fails_loud() {
         &[mod_a],
         &edit,
         &post,
+        &hylla_ingest::parser::Attaching::shipped(),
         Snapshot::new(2),
     )
     .expect_err(
@@ -1247,6 +1262,7 @@ async fn probe_kind_change_closes_old_identity() {
         &[mod_a, m],
         &edit,
         &post,
+        &hylla_ingest::parser::Attaching::shipped(),
         Snapshot::new(2),
     )
     .expect("kind-change folds — closes the broken identity");
@@ -1326,6 +1342,7 @@ async fn probe_rename_onto_existing_sibling_closes_old_identity() {
         &[mod_a, mod_b, m],
         &edit,
         &post,
+        &hylla_ingest::parser::Attaching::shipped(),
         Snapshot::new(2),
     )
     .expect("rename-into-sibling folds");
@@ -1373,4 +1390,10 @@ fn assert_no_duplicate_open_spans(nodes: &[Node]) {
         open_spans.len(),
         "no two open rows share a span: {open_spans:?}"
     );
+}
+
+/// Where the line holding byte `at` of `text` starts: an item starts at the
+/// start of its line, indentation and the block above it included.
+fn line_start(text: &str, at: usize) -> u64 {
+    text[..at].rfind('\n').map_or(0, |i| i + 1) as u64
 }
