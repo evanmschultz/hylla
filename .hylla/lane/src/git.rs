@@ -1,6 +1,7 @@
 //! Git, run as `git -C <absolute path> <fixed argv>`, never through a shell.
 
-use std::process::{Command, Output};
+use std::io::Write as _;
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -69,6 +70,51 @@ impl Git {
     /// Runs `args`; a non-zero exit is an error. Returns stdout.
     pub fn run(&self, args: &[&str]) -> Result<String> {
         let out = self.output(args)?;
+        if !out.status.success() {
+            return Err(failure(GIT, &self.dir, args, &out));
+        }
+        String::from_utf8(out.stdout).map_err(|_| Error::Parse {
+            what: format!("git {}", args.join(" ")),
+            detail: "output is not UTF-8".into(),
+        })
+    }
+
+    /// Runs `args` with `env` set too; a non-zero exit is an error. Returns stdout.
+    pub fn run_env(&self, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
+        let out = self
+            .command(args)
+            .envs(env.iter().copied())
+            .output()
+            .map_err(|source| Error::Spawn {
+                program: GIT.into(),
+                source,
+            })?;
+        if !out.status.success() {
+            return Err(failure(GIT, &self.dir, args, &out));
+        }
+        String::from_utf8(out.stdout).map_err(|_| Error::Parse {
+            what: format!("git {}", args.join(" ")),
+            detail: "output is not UTF-8".into(),
+        })
+    }
+
+    /// Runs `args` with `input` on stdin; a non-zero exit is an error. Returns stdout.
+    pub fn run_input(&self, args: &[&str], input: &str) -> Result<String> {
+        let spawn = |source| Error::Spawn {
+            program: GIT.into(),
+            source,
+        };
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(spawn)?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(input.as_bytes()).map_err(spawn)?;
+        }
+        let out = child.wait_with_output().map_err(spawn)?;
         if !out.status.success() {
             return Err(failure(GIT, &self.dir, args, &out));
         }

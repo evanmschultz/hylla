@@ -268,6 +268,43 @@ pub enum Refusal {
         "The gate's round runs, and the install script waits for a running round to end; run lane land --install-script again after it."
     )]
     InstallScriptWaits,
+    #[error("A batch lands two or more lanes; for one lane, run lane land --hosted in that lane.")]
+    BatchOfOne,
+    #[error("{lane} cannot go in a batch: {why}; nothing was pushed or opened.")]
+    BatchLaneNotReady { lane: String, why: String },
+    #[error(
+        "pull request #{number} conflicts with {other} in {files}; nothing was pushed or opened: leave one of them out of the batch, or land them one at a time."
+    )]
+    BatchConflict {
+        number: u64,
+        other: String,
+        files: String,
+    },
+    #[error(
+        "batch pull request #{number} for {numbers} has no passing hosted gate ({reason}); nothing landed; run the failed job again on GitHub if it failed before our code ran, or drop the batch with: {drop}, then land them one at a time to find the one at fault."
+    )]
+    BatchRed {
+        number: u64,
+        numbers: String,
+        reason: String,
+        drop: String,
+    },
+    #[error(
+        "batch pull request #{number} for {numbers} was closed while its branch is still on origin; nothing landed; remove the branch with: {drop}, then run this command again."
+    )]
+    BatchClosed {
+        number: u64,
+        numbers: String,
+        drop: String,
+    },
+    #[error(
+        "origin's batch branch {branch} does not hold this batch: {why}; nothing landed; remove it with: {drop}, then run this command again."
+    )]
+    BatchBranchForeign {
+        branch: String,
+        why: String,
+        drop: String,
+    },
 }
 
 impl Refusal {
@@ -329,6 +366,12 @@ impl Refusal {
             Self::MainMovedUnderTool { .. } => "MainMovedUnderTool",
             Self::MainNotReady { .. } => "MainNotReady",
             Self::InstallScriptWaits => "InstallScriptWaits",
+            Self::BatchOfOne => "BatchOfOne",
+            Self::BatchLaneNotReady { .. } => "BatchLaneNotReady",
+            Self::BatchConflict { .. } => "BatchConflict",
+            Self::BatchRed { .. } => "BatchRed",
+            Self::BatchClosed { .. } => "BatchClosed",
+            Self::BatchBranchForeign { .. } => "BatchBranchForeign",
         }
     }
 }
@@ -539,6 +582,32 @@ mod tests {
             },
             Refusal::MainNotReady { why: "w".into() },
             Refusal::InstallScriptWaits,
+            Refusal::BatchOfOne,
+            Refusal::BatchLaneNotReady {
+                lane: "/a".into(),
+                why: "w".into(),
+            },
+            Refusal::BatchConflict {
+                number: 2,
+                other: "#1".into(),
+                files: "c.txt".into(),
+            },
+            Refusal::BatchRed {
+                number: 3,
+                numbers: "#1 #2".into(),
+                reason: "r".into(),
+                drop: "d".into(),
+            },
+            Refusal::BatchClosed {
+                number: 3,
+                numbers: "#1 #2".into(),
+                drop: "d".into(),
+            },
+            Refusal::BatchBranchForeign {
+                branch: "batch-0123456ab".into(),
+                why: "w".into(),
+                drop: "d".into(),
+            },
         ]
     }
 
