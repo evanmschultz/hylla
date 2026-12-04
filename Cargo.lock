@@ -3011,8 +3011,14 @@ name = "hylla-ingest-host"
 version = "0.0.17"
 dependencies = [
  "camino",
+ "hylla-config",
+ "hylla-doc",
  "hylla-ingest",
+ "hylla-model",
+ "hylla-prompt",
  "hylla-settings",
+ "hylla-storage",
+ "hylla-storage-sqlite",
  "pretty_assertions",
  "thiserror",
  "tokio",
