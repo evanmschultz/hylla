@@ -1,18 +1,18 @@
-//! Native tier-2 graph-nav pairing checks (SPEC §6.12 / §6.7.8).
+//! Native tier-2 graph-nav pairing checks.
 //!
-//! [`GraphCheck`]s over S2b's tier-2 analysis-substrate nodes (`code.<Family>`,
-//! §6.7.8): a resource/lock *acquired* in some declared unit with no *release*
+//! [`GraphCheck`]s over S2b's tier-2 analysis-substrate nodes (`code.<Family>`):
+//! a resource/lock *acquired* in some declared unit with no *release*
 //! anywhere in that SAME unit is a prevent-before-it-happens finding (skill
 //! idiom: "resource opened, never released"). Every finding is exactly that — a
 //! falsifiable, located, reason-carrying [`Finding`] to REVIEW, never a verdict
-//! (provider-not-decider, §1.1.20).
+//! (provider-not-decider).
 //!
 //! A site's scope is the nearest ancestor the declared unit rules class `unit`
 //! ([`DeclaredUnits`]): statements between the site and that unit are
 //! graph-only structure, never a scope of their own, and which kinds are units
 //! is the user's declaration, never a kind list compiled here. The site
 //! reaches that ancestry over its own [`ANNOTATES_VERB`] edge — a marker is
-//! not a piece of the text and so is not a `contains` child (DL-348 item 7) —
+//! not a piece of the text and so is not a `contains` child —
 //! and every step above it is containment.
 //!
 //! Pairing is CONTAINMENT-PRESENCE only, by deliberate design: a scope with ≥1
@@ -24,8 +24,8 @@
 //! prove the second leaks), so this check under-reports rather than fabricating
 //! per-resource matches it cannot ground.
 //!
-//! Reads the graph through [`Storage`] ONLY — never a subprocess, never a linter
-//! (§1.1.14). The tier-2 kind strings are the byte-for-byte contract emitted by
+//! Reads the graph through [`Storage`] ONLY — never a subprocess, never a linter.
+//! The tier-2 kind strings are the byte-for-byte contract emitted by
 //! `hylla-ingest`'s `code` builder (`family_kind`), so a rename on either side
 //! is a wire break both sides' tests lock.
 
