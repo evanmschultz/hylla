@@ -286,12 +286,14 @@ pub struct BoardSearchReport {
     pub not_in_columns: usize,
     /// Left out by `states`.
     pub not_in_states: usize,
-    /// Kept by the filters, matched by no part of the query.
+    /// Kept by the filters, matched by no part of the query. When the
+    /// count of matches is a floor, only the cards whose every hit was read.
     pub not_matched: usize,
     /// Keyword index hits holding no query word in the card text itself,
     /// such as a word found only in stored metadata (author, ids); never
-    /// returned. Only the person's read carries this count: stored metadata
-    /// can hold what an agent may not see, and the person may see all of it.
+    /// returned. When the count of matches is a floor, only the hits read.
+    /// Only the person's read carries this count: stored metadata can hold
+    /// what an agent may not see, and the person may see all of it.
     pub metadata_only_hits: usize,
     /// Pieces of text this search embedded: always 0, since a search embeds
     /// its query alone ([`not_embedded_yet`](Self::not_embedded_yet) counts
@@ -338,14 +340,36 @@ pub struct BoardSearchPage {
     pub at: Snapshot,
     /// This page's cards, best first.
     pub cards: Vec<CardHit>,
-    /// Every card that matched, across all pages.
-    pub matched: usize,
+    /// How many cards matched, across all pages.
+    pub matched: MatchCount,
     /// `true` when more matches follow this page.
     pub truncated: bool,
     /// Pass as `after` for the next page.
     pub next_cursor: Option<String>,
     /// What was left out and why.
     pub report: BoardSearchReport,
+}
+
+/// How many cards a search matched. A paged keyword search reads its hits
+/// best first and stops once its page is sure and one more card is found,
+/// so it knows only a floor; its page is the page the whole count gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchCount {
+    /// Every card that matched.
+    Exactly(usize),
+    /// At least this many matched, and more may have.
+    AtLeast(usize),
+}
+
+impl MatchCount {
+    /// The cards known to match: the whole count, or the floor.
+    #[must_use]
+    pub fn known(self) -> usize {
+        match self {
+            Self::Exactly(n) | Self::AtLeast(n) => n,
+        }
+    }
 }
 
 /// One absolute budget shared by a search's setup and its ranking.
@@ -478,15 +502,16 @@ fn page_end(limit: Option<NonZeroUsize>, offset: usize, matched: usize) -> usize
     limit.map_or(matched, |l| offset.saturating_add(l.get()).min(matched))
 }
 
-/// One page of `matched` cards: `cards`, ending at `end`.
+/// One page of `matched` cards: `cards`, ending at `end`. A floor that
+/// passes `end` names a card after the page.
 fn page_of(
     at: Snapshot,
     cards: Vec<CardHit>,
-    matched: usize,
+    matched: MatchCount,
     end: usize,
     report: BoardSearchReport,
 ) -> BoardSearchPage {
-    let truncated = end < matched;
+    let truncated = end < matched.known();
     BoardSearchPage {
         at,
         cards,
@@ -1130,7 +1155,13 @@ impl WorkGraph {
             .take(end.saturating_sub(offset))
             .map(|(idx, score, reasons)| hit(&board.cards[idx], score, reasons))
             .collect();
-        Ok(page_of(head.at(), cards, total, end, report))
+        Ok(page_of(
+            head.at(),
+            cards,
+            MatchCount::Exactly(total),
+            end,
+            report,
+        ))
     }
 
     /// Keyword ranking: every corpus keyword hit in this board's scope at the

@@ -227,7 +227,10 @@ fn verify_mode_page(
     };
     assert_eq!(keys(page).into_iter().collect::<BTreeSet<_>>(), expected);
     assert_eq!(page.cards.len(), expected.len());
-    assert_eq!(page.matched, expected.len());
+    assert_eq!(
+        page.matched,
+        hylla_work::MatchCount::Exactly(expected.len())
+    );
     assert!(!page.truncated && page.next_cursor.is_none());
     assert!(page.report.not_embedded.is_empty());
     let mut actual_keyword = BTreeSet::new();
@@ -465,14 +468,17 @@ async fn immediate_provider_cold_and_warm_distributions_at_30_and_3000_cards() {
                     negative_keys
                 );
                 assert_eq!(complement.cards.len(), cards - cards.div_ceil(10));
-                assert_eq!(complement.matched, complement.cards.len());
+                assert_eq!(
+                    complement.matched,
+                    hylla_work::MatchCount::Exactly(complement.cards.len())
+                );
                 assert!(!complement.truncated && complement.next_cursor.is_none());
                 let absent = work
                     .search_board(&search(keyword("absentmeasurementtoken")), Some(&vectors))
                     .await
                     .expect("absent keyword control");
                 assert!(absent.cards.is_empty());
-                assert_eq!(absent.matched, 0);
+                assert_eq!(absent.matched, hylla_work::MatchCount::Exactly(0));
                 assert!(!absent.truncated && absent.next_cursor.is_none());
                 assert!(calls.lock().expect("request log").is_empty());
 
@@ -508,7 +514,7 @@ async fn immediate_provider_cold_and_warm_distributions_at_30_and_3000_cards() {
                 // meaning ranks nothing and every piece waits.
                 if matches!(cold_mode, TimingMode::Vector) {
                     assert!(cold.cards.is_empty(), "nothing is embedded to rank");
-                    assert_eq!(cold.matched, 0);
+                    assert_eq!(cold.matched, hylla_work::MatchCount::Exactly(0));
                 } else {
                     verify_mode_page(&cold, &manifest, true, false);
                 }

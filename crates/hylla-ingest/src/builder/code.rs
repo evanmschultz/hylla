@@ -1305,3 +1305,146 @@ mod content_anchor_bounds_tests {
         assert_eq!(in_content, 2, "one content anchor per decl");
     }
 }
+
+#[cfg(test)]
+mod item_identity_tests {
+    use camino::Utf8Path;
+    use hylla_model::{ArtifactRef, Node, Scope, Snapshot};
+
+    use super::CodeBuilder;
+    use crate::parser::{FileParser, ParsedFile};
+    use crate::pipeline::StorageNodeLookup;
+
+    /// Every declaration node of `out` as (kind, id), sorted.
+    fn decl_ids(nodes: &[Node]) -> Vec<(String, String)> {
+        let mut ids: Vec<(String, String)> = nodes
+            .iter()
+            .filter(|n| n.core.kind.as_str().starts_with("code.") && n.core.locator.is_some())
+            .filter(|n| !n.core.kind.as_str().ends_with(".interstitial"))
+            .map(|n| (n.core.kind.to_string(), n.core.id.to_string()))
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// Builds `v1` over an empty store, then `v2` over a store holding what
+    /// `v1` wrote, as a re-ingest does; returns both builds' declaration ids.
+    async fn ingest_twice(
+        v1: &ParsedFile,
+        v2: &ParsedFile,
+    ) -> (Vec<(String, String)>, Vec<(String, String)>) {
+        let artifact = ArtifactRef::new("github.com/me/items", "main").expect("artifact");
+        let scope = Scope::Artifact(artifact.clone());
+        let first = CodeBuilder::new(&StorageNodeLookup::holding(&scope, Vec::new()).await)
+            .build_file(&artifact, Snapshot::committed(1).expect("snapshot"), v1)
+            .await
+            .expect("build v1");
+        let second =
+            CodeBuilder::new(&StorageNodeLookup::holding(&scope, first.nodes.clone()).await)
+                .build_file(&artifact, Snapshot::committed(2).expect("snapshot"), v2)
+                .await
+                .expect("build v2");
+        (decl_ids(&first.nodes), decl_ids(&second.nodes))
+    }
+
+    fn parse(path: &str, src: &str) -> ParsedFile {
+        crate::testing::shipped_parser()
+            .parse_bytes(Utf8Path::new(path), src.as_bytes())
+            .expect("parse")
+    }
+
+    /// A store ingested while every block stood alone keeps its items' ids
+    /// when they take in the block above them: the content anchors miss (the
+    /// bytes widened), and the ordinal fallback carries each item by its
+    /// parent, kind and name. The attribute nodes are gone.
+    #[tokio::test]
+    async fn items_keep_their_ids_when_they_take_in_the_block_above() {
+        let cases = [
+            (
+                "lib.rs",
+                "/// A thing.\n#[derive(Debug)]\npub struct S {\n    #[allow(dead_code)]\n    a: u8,\n}\n\nimpl S {\n    /// Makes one.\n    #[inline]\n    pub fn new() -> Self {\n        S { a: 0 }\n    }\n}\n\n#[test]\nfn f() {}\n",
+            ),
+            (
+                "m.py",
+                "# A note.\nclass A:\n    # m does.\n    def m(self):\n        pass\n\n\n# g does.\ndef g():\n    pass\n",
+            ),
+            (
+                "m.ts",
+                "/** C. */\nexport class C {\n  /** m. */\n  m(): void {}\n}\n\n// f.\nexport function f() {}\n",
+            ),
+        ];
+        for (path, src) in cases {
+            let outline = FileParser::new()
+                .parse_outline_only(Utf8Path::new(path), src.as_bytes())
+                .expect("parse");
+            let items = parse(path, src);
+            assert_ne!(
+                outline
+                    .blocks
+                    .iter()
+                    .map(|b| &b.locator)
+                    .collect::<Vec<_>>(),
+                items.blocks.iter().map(|b| &b.locator).collect::<Vec<_>>(),
+                "{path}: the items widen"
+            );
+            let (before, after) = ingest_twice(&outline, &items).await;
+            let expected: Vec<(String, String)> = before
+                .into_iter()
+                .filter(|(kind, _)| kind != "code.attribute_item")
+                .collect();
+            assert_eq!(after, expected, "{path}");
+        }
+    }
+
+    /// A store cut while a decorated Python definition was a node of its own
+    /// holds the definition under it (`m.py/g/g`). The definition now takes
+    /// the decorator's bytes and sits under the file (`m.py/g`), and what it
+    /// holds moves with it: the one change the developer accepted. After it,
+    /// removing or adding the decorator keeps every id.
+    #[tokio::test]
+    async fn a_decorated_python_definition_moves_up_once_and_then_keeps_its_ids() {
+        let decorated = "@cache\ndef g():\n    class Inner:\n        pass\n";
+        let plain = "def g():\n    class Inner:\n        pass\n";
+        let pair = |kind: &str, path: &str| {
+            (
+                format!("code.{kind}"),
+                format!("github.com/me/items@main/{path}"),
+            )
+        };
+        let outline = FileParser::new()
+            .parse_outline_only(Utf8Path::new("m.py"), decorated.as_bytes())
+            .expect("parse");
+        let (before, after) = ingest_twice(&outline, &parse("m.py", decorated)).await;
+        assert_eq!(
+            before,
+            [
+                pair("class_definition", "m.py/g/g/Inner"),
+                pair("decorated_definition", "m.py/g"),
+                pair("function_definition", "m.py/g/g"),
+            ],
+            "the store cut before"
+        );
+        assert_eq!(
+            after,
+            [
+                pair("class_definition", "m.py/g/Inner"),
+                pair("function_definition", "m.py/g"),
+            ],
+            "the one change accepted"
+        );
+        for (from, to) in [(decorated, plain), (plain, decorated)] {
+            let (before, after) = ingest_twice(&parse("m.py", from), &parse("m.py", to)).await;
+            assert_eq!(after, before, "{from:?} to {to:?}");
+        }
+    }
+
+    /// A decorator added to a Python class and its method is part of each:
+    /// neither is re-identified, and no holder node appears.
+    #[tokio::test]
+    async fn adding_a_python_decorator_keeps_the_class_and_method_ids() {
+        let plain = "class A:\n    def m(self):\n        pass\n\ndef g():\n    pass\n";
+        let decorated = "@dataclass\nclass A:\n    @staticmethod\n    def m():\n        pass\n\n@cache\ndef g():\n    pass\n";
+        let (before, after) = ingest_twice(&parse("m.py", plain), &parse("m.py", decorated)).await;
+        assert_eq!(after, before);
+    }
+}
