@@ -599,8 +599,10 @@ async fn a_current_file_of_another_width_is_refused() {
 /// Each line of `schema_steps`, and the look the probe holds for it. A step added to `schema_steps` fails this test until
 /// its look is in `schema_looks` and listed here: without the look a file
 /// owing only that step would be called current and never get it.
-const STEP_LOOKS: [(&str, Option<&str>); 28] = [
+const STEP_LOOKS: [(&str, Option<&str>); 29] = [
     ("let format = read_board_format(conn, self.role)?;", None),
+    // Refuses a Lean file and writes nothing, so it holds no look.
+    ("refuse_lean(format, \"the Legacy schema steps\")?;", None),
     (
         "ensure_snapshot_column_names(conn)?;",
         Some("snapshot column names"),
