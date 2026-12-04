@@ -248,7 +248,7 @@ fn with_embeddings_off_the_live_list_offers_keyword_alone_and_vector_is_refused(
     terms.sort_unstable();
     terms.dedup();
     assert_eq!(terms, vec!["heron", "herons"], "{typing}");
-    assert_eq!(typing["matched"], json!(1));
+    assert_eq!(typing["matched"], json!({"exactly": 1}));
 
     for args in [
         json!({"query": "herons", "mode": "vector"}),
@@ -319,7 +319,7 @@ fn turning_embeddings_on_offers_and_serves_vector_and_mixed() {
     );
     let vector = &vector["result"]["structuredContent"];
     assert_eq!(vector["cards"][0]["card_id"], json!("heron"), "{vector}");
-    assert_eq!(vector["matched"], json!(1), "{vector}");
+    assert_eq!(vector["matched"], json!({"exactly": 1}), "{vector}");
     assert_eq!(vector["filtered"]["not_embedded_yet"], json!(0), "{vector}");
     assert_eq!(vector["filtered"]["embedded_now"], json!(0), "{vector}");
 
@@ -511,7 +511,7 @@ fn real_model_meaning_search_returns_only_cards_above_the_declared_threshold() {
     let words = ok(dir, ("hylla_board_search", json!({"query": "tomat"})));
     let words = &words["result"]["structuredContent"];
     assert_eq!(words["cards"][0]["card_id"], json!("garden"), "{words}");
-    assert_eq!(words["matched"], json!(1), "{words}");
+    assert_eq!(words["matched"], json!({"exactly": 1}), "{words}");
 
     // Meaning: no word shared with either card, and only the near one is
     // above the threshold.

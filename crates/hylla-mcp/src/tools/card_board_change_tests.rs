@@ -360,10 +360,18 @@ async fn board_change_lines_are_never_a_search_match_for_an_agent() {
         );
         let found = search(&server, word).await;
         assert!(found.cards.is_empty(), "{word}: {:?}", found.cards);
-        assert_eq!(found.matched, 0, "{word}");
+        assert_eq!(
+            found.matched,
+            crate::tools::board_search::MatchCountDto::Exactly(0),
+            "{word}"
+        );
         let theirs = person(word).await;
         assert!(theirs.cards.is_empty(), "person {word}: {:?}", theirs.cards);
-        assert_eq!(theirs.matched, 0, "person {word}");
+        assert_eq!(
+            theirs.matched,
+            hylla_work::MatchCount::Exactly(0),
+            "person {word}"
+        );
     }
 
     let found = search_hits(&server, KEY, "pelican teal blocked").await;

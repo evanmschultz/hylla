@@ -184,7 +184,8 @@ pub struct BoardSearchReportDto {
     pub not_in_columns: usize,
     /// Left out by `states`.
     pub not_in_states: usize,
-    /// Kept by the filters and matched by no part of the query.
+    /// Kept by the filters and matched by no part of the query. When
+    /// `matched` is `at_least`, only the cards whose every hit was read.
     pub not_matched: usize,
     /// Pieces of board text this search embedded: always 0, since a search
     /// embeds only its query; `not_embedded_yet` counts pieces with no vector.
@@ -207,6 +208,26 @@ pub struct BoardSearchReportDto {
     pub below_threshold: usize,
 }
 
+/// How many cards a board search matched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchCountDto {
+    /// Every card that matched.
+    Exactly(usize),
+    /// At least this many matched, and more may have: a paged keyword search
+    /// reads its hits best first and stops once its page is sure.
+    AtLeast(usize),
+}
+
+impl From<hylla_work::MatchCount> for MatchCountDto {
+    fn from(count: hylla_work::MatchCount) -> Self {
+        match count {
+            hylla_work::MatchCount::Exactly(n) => Self::Exactly(n),
+            hylla_work::MatchCount::AtLeast(n) => Self::AtLeast(n),
+        }
+    }
+}
+
 /// `hylla_board_search` output.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct BoardSearchOutput {
@@ -214,8 +235,9 @@ pub struct BoardSearchOutput {
     pub at_seq: i64,
     /// This page's cards, best first.
     pub cards: Vec<BoardSearchCardDto>,
-    /// Every card that matched, across all pages.
-    pub matched: usize,
+    /// How many cards matched, across all pages: `exactly` n, or `at_least`
+    /// n when a paged keyword search stopped reading once its page was sure.
+    pub matched: MatchCountDto,
     /// `true` when `limit` cut matches that follow.
     pub truncated: bool,
     /// Pass as `cursor` for the next page.
@@ -575,7 +597,7 @@ fn output(page: BoardSearchAnswer, all_reasons: bool) -> BoardSearchOutput {
                 }
             })
             .collect(),
-        matched: page.matched,
+        matched: page.matched.into(),
         truncated: page.truncated,
         next_cursor: page.next_cursor,
         filtered: BoardSearchReportDto {
@@ -609,7 +631,7 @@ impl HyllaServer {
     /// One search over the board (orch-only).
     #[tool(
         name = "hylla_board_search",
-        description = "Orch-only: searches the board in one call. Filters keep cards in any of the given columns and any of the given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in a card's title, text, comments, questions, answers, outcomes or file names, never in the lines of its history such as a move, ranked by relevance; the last word, with nothing after it, also matches words it begins), vector (nearest meaning, only cards at or above the model's declared similarity threshold) or mixed (both, fused by the declared keyword and vector weights). Each card says why it matched: its 3 best-scoring reasons, with more_reasons counting the rest; all_reasons true returns every reason. Every match is returned unless limit pages them; filtered counts what was left out, except a keyword hit only on a row's stored metadata (such as its author, recipients or ids), which is neither returned nor counted."
+        description = "Orch-only: searches the board in one call. Filters keep cards in any of the given columns and any of the given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in a card's title, text, comments, questions, answers, outcomes or file names, never in the lines of its history such as a move, ranked by relevance; the last word, with nothing after it, also matches words it begins), vector (nearest meaning, only cards at or above the model's declared similarity threshold) or mixed (both, fused by the declared keyword and vector weights). Each card says why it matched: its 3 best-scoring reasons, with more_reasons counting the rest; all_reasons true returns every reason. Every match is returned unless limit pages them. A keyword search with a limit reads its hits best first and stops once its page is sure, so matched is then at_least n with more to follow, and not_matched counts only the cards whose every hit it read; otherwise matched is exactly n. filtered counts what was left out, except a keyword hit only on a row's stored metadata (such as its author, recipients or ids), which is neither returned nor counted."
     )]
     async fn hylla_board_search_tool(
         &self,
