@@ -4921,11 +4921,14 @@ mod tests {
     }
 
     /// The window a row holds from `start`, closed at `end` when one is given.
-    /// A struct literal, so an end below its start can be built.
+    /// A struct literal, so an end below its start can be built. A stored end
+    /// of [`hylla_model::axes::OPEN`] decodes as no end, as the adapter reads it.
     fn window(start: i64, end: Option<i64>) -> hylla_model::SnapshotWindow {
         hylla_model::SnapshotWindow {
             snapshot_start: Snapshot::new(start),
-            snapshot_end: end.map(Snapshot::new),
+            snapshot_end: end
+                .filter(|&end| end != hylla_model::axes::OPEN)
+                .map(Snapshot::new),
         }
     }
 
@@ -4983,22 +4986,33 @@ mod tests {
     }
 
     /// The default high water counts an open row at its START, node or edge,
-    /// and the greatest row wins across both kinds.
+    /// whether its stored end is NULL or the open end, and the greatest row
+    /// wins across both kinds.
     #[tokio::test]
     async fn the_default_high_water_counts_an_open_row_at_its_start() {
-        let open_node = default_high_water(
-            vec![node_with(window(9, None))],
-            vec![edge_with(window(2, Some(4)))],
-        )
-        .await;
-        assert_eq!(open_node, 9, "an open node reaches its start");
-
-        let open_edge = default_high_water(
-            vec![node_with(window(2, Some(4)))],
-            vec![edge_with(window(9, None))],
-        )
-        .await;
-        assert_eq!(open_edge, 9, "an open edge reaches its start");
+        let open = hylla_model::axes::OPEN;
+        let cases = [
+            ("an open node", (9, None), (2, Some(4))),
+            (
+                "a node stored with the open end",
+                (9, Some(open)),
+                (2, Some(4)),
+            ),
+            ("an open edge", (2, Some(4)), (9, None)),
+            (
+                "an edge stored with the open end",
+                (2, Some(4)),
+                (9, Some(open)),
+            ),
+        ];
+        for (name, (node_start, node_end), (edge_start, edge_end)) in cases {
+            let high = default_high_water(
+                vec![node_with(window(node_start, node_end))],
+                vec![edge_with(window(edge_start, edge_end))],
+            )
+            .await;
+            assert_eq!(high, 9, "{name} reaches its start");
+        }
     }
 
     /// A row whose end sits BELOW its start counts at its end, never at the

@@ -61,7 +61,7 @@ use rusqlite::Connection;
 use crate::apply::is_gdd_working_band;
 use crate::edge_rows;
 use crate::node_rows;
-use crate::window::{window_closed, window_open};
+use crate::window::{not_open_end, window_closed, window_open};
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
@@ -291,12 +291,16 @@ pub(crate) fn artifact_head_committed_band(
                   WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                     AND ",
         window_closed!(),
+        " AND ",
+        not_open_end!(),
         " AND snapshot_end % ?1 = 0
                  UNION ALL
                  SELECT MAX(snapshot_end / ?1) FROM edges
                   WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                     AND ",
         window_closed!(),
+        " AND ",
+        not_open_end!(),
         " AND snapshot_end % ?1 = 0
                  UNION ALL
                  SELECT MAX(snapshot / ?1) FROM snapshot_versions

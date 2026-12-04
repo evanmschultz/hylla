@@ -45,8 +45,8 @@ use crate::cursor::{ResumeKey, ResumeKind};
 use crate::page::build_page;
 use crate::schema::{WORK_CARD_PLACE, WORK_LIVE_END, WORK_QUESTION_IS_REQUEST};
 use crate::window::{
-    EDGE_IDENTITY, NODE_IDENTITY, push_snapshot_predicate, window_closed, window_open,
-    without_start_seek,
+    EDGE_IDENTITY, NODE_IDENTITY, end_from_stored, not_open_end, open_end, push_snapshot_predicate,
+    window_closed, window_open, without_start_seek,
 };
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
@@ -267,7 +267,7 @@ impl SqliteStorage {
                 while let Some(row) = rows.next()? {
                     let start: i64 = row.get(0)?;
                     let end: Option<i64> = row.get(1)?;
-                    for v in [Some(start), end].into_iter().flatten() {
+                    for v in [Some(start), end_from_stored(end)].into_iter().flatten() {
                         if Snapshot::new(v).band() == band {
                             let seq = Snapshot::new(v).seq();
                             max = Some(max.map_or(seq, |m| m.max(seq)));
@@ -354,6 +354,8 @@ impl SqliteStorage {
                          AND ((snapshot_start >= ?1 AND snapshot_start % ?1 != 0)
                               OR (",
             window_closed!(),
+            " AND ",
+            not_open_end!(),
             "
                                    AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0)))
                    + (SELECT COUNT(*) FROM edges
@@ -361,6 +363,8 @@ impl SqliteStorage {
                          AND ((snapshot_start >= ?1 AND snapshot_start % ?1 != 0)
                               OR (",
             window_closed!(),
+            " AND ",
+            not_open_end!(),
             "
                                    AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0))) AS row_count,
                      (SELECT MAX(v) FROM (
@@ -372,6 +376,8 @@ impl SqliteStorage {
                            WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                              AND ",
             window_closed!(),
+            " AND ",
+            not_open_end!(),
             "
                              AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
                           UNION ALL
@@ -383,6 +389,8 @@ impl SqliteStorage {
                            WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                              AND ",
             window_closed!(),
+            " AND ",
+            not_open_end!(),
             "
                              AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
                      )) AS max_working"
@@ -1996,12 +2004,42 @@ impl SqliteStorage {
     }
 }
 
-pub(crate) const HIGH_WATER_SQL: [&str; 2] = [
-    "SELECT COALESCE(MAX(COALESCE(snapshot_end, snapshot_start)), 0) FROM nodes
-     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
-    "SELECT COALESCE(MAX(COALESCE(snapshot_end, snapshot_start)), 0) FROM edges
-     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
-];
+/// The high-water aggregate of one table, as SQL text.
+///
+/// The inner arm, `reached`, is one endpoint seek of the table's high-water
+/// index, and leaves out a row whose end is the open end: that end is no
+/// snapshot any row reached. It bounds the endpoint with `<`, not `<>`: a
+/// range on the index's last column keeps the aggregate a seek to one entry,
+/// where `<>` walks every window of the scope. The outer arm counts a row with
+/// the open end at its start. Such a row counts only when it starts above
+/// `reached`, and every other row that starts there ends below its own start,
+/// which no writer makes. So the arm seeks the start index above `reached` and
+/// stops at the first open-end row from the top. The unary `+`
+/// keeps the planner off the closed rows' index, whose open-end entries it would
+/// walk one by one.
+macro_rules! high_water_sql {
+    ($table:literal) => {
+        concat!(
+            "SELECT MAX(reached, COALESCE((SELECT MAX(snapshot_start) FROM ",
+            $table,
+            "
+     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+       AND snapshot_start > reached AND +snapshot_end = ",
+            open_end!(),
+            "), 0)) FROM (
+     SELECT COALESCE(MAX(COALESCE(snapshot_end, snapshot_start)), 0) AS reached FROM ",
+            $table,
+            "
+     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+       AND COALESCE(snapshot_end, snapshot_start) < ",
+            open_end!(),
+            "
+)"
+        )
+    };
+}
+
+pub(crate) const HIGH_WATER_SQL: [&str; 2] = [high_water_sql!("nodes"), high_water_sql!("edges")];
 
 /// What a Compact board file adds to the high-water mark: the greatest receipt
 /// change number and the floor of numbers handed to rows since removed. A
@@ -3239,7 +3277,7 @@ fn row_to_node(row: &Row<'_>) -> Result<Node, SqliteError> {
         },
         version: SnapshotWindow {
             snapshot_start: Snapshot::new(snapshot_start),
-            snapshot_end: snapshot_end.map(Snapshot::new),
+            snapshot_end: end_from_stored(snapshot_end).map(Snapshot::new),
         },
         enrichment,
     })
@@ -3325,7 +3363,7 @@ fn row_to_edge(row: &Row<'_>) -> Result<Edge, SqliteError> {
         veracity: veracity.map(|v| v as f32),
         version: SnapshotWindow {
             snapshot_start: Snapshot::new(snapshot_start),
-            snapshot_end: snapshot_end.map(Snapshot::new),
+            snapshot_end: end_from_stored(snapshot_end).map(Snapshot::new),
         },
         span,
     };
@@ -7916,11 +7954,21 @@ mod tests {
                      INSERT OR IGNORE INTO edges
                      (scope_kind, artifact_id, branch, from_id, to_id, edge_family, algo_provenance,
                       confidence, confidence_tier, snapshot_start, snapshot_end)
-                     SELECT 'artifact', 'history', 'main', 'a', 'b', 'depends_on', 'test', 1, 'extracted', n, 20000+n FROM seq;"
+                     SELECT 'artifact', 'history', 'main', 'a', 'b', 'depends_on', 'test', 1, 'extracted', n, 20000+n FROM seq;
+                     WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < {count})
+                     INSERT OR IGNORE INTO nodes
+                     (scope_kind, artifact_id, branch, node_id, kind, name, snapshot_start, snapshot_end)
+                     SELECT 'artifact', 'history', 'main', 'open' || n, 'code.Function', 'n', 30000+n, {open} FROM seq;
+                     WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < {count})
+                     INSERT OR IGNORE INTO edges
+                     (scope_kind, artifact_id, branch, from_id, to_id, edge_family, algo_provenance,
+                      confidence, confidence_tier, snapshot_start, snapshot_end)
+                     SELECT 'artifact', 'history', 'main', 'open' || n, 'b', 'depends_on', 'test', 1, 'extracted', 30000+n, {open} FROM seq;",
+                    open = hylla_model::axes::OPEN
                 ))?;
                 let measured = measure(conn)?;
-                assert_eq!(measured[0].0, 10000 + count);
-                assert_eq!(measured[1].0, 20000 + count);
+                assert_eq!(measured[0].0, 30000 + count, "an open-end node counts at its start");
+                assert_eq!(measured[1].0, 30000 + count, "an open-end edge counts at its start");
                 eprintln!("high_water history={count} (endpoint,VmStep,FullscanStep)={measured:?}");
                 costs.push(measured);
             }

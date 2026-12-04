@@ -57,7 +57,7 @@ use hylla_storage::{AbandonReport, ReconcileReport};
 
 use crate::edge_rows::{DELETE_WORKING_EDGES_SQL, REOPEN_EDGE_GUARDED_SQL};
 use crate::node_rows::{DELETE_WORKING_NODES_SQL, REOPEN_GUARDED_SQL};
-use crate::window::{window_closed, window_open};
+use crate::window::{not_open_end, window_closed, window_open};
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
@@ -101,12 +101,14 @@ use crate::{
 /// Selects the DISTINCT `node_id`s of reopen candidates with conflicting later
 /// committed truth — the fail-loud anomaly set reconcile/abandon report instead
 /// of resurrecting. Ordered for a deterministic report.
-const REOPEN_ANOMALY_SQL: &str = concat!(
+pub(crate) const REOPEN_ANOMALY_SQL: &str = concat!(
     "SELECT DISTINCT c.node_id FROM nodes AS c
      WHERE c.scope_kind = ?1 AND c.artifact_id = ?2 AND c.branch = ?3
        AND (c.snapshot_start % ?4 = 0 OR c.snapshot_start < ?4)
        AND ",
     window_closed!("c."),
+    " AND ",
+    not_open_end!("c."),
     " AND c.snapshot_end >= ?4 AND c.snapshot_end % ?4 != 0
        AND EXISTS (
            SELECT 1 FROM nodes AS later
@@ -133,12 +135,14 @@ const REOPEN_ANOMALY_SQL: &str = concat!(
 /// `from_id` (the edge leg's stand-in identity in the node-keyed
 /// [`ReconcileReport::reopen_anomalies`] vec — see the fold note at the call
 /// site). Params `(scope_kind, artifact_id, branch, SCALE)`.
-const REOPEN_EDGE_ANOMALY_SQL: &str = concat!(
+pub(crate) const REOPEN_EDGE_ANOMALY_SQL: &str = concat!(
     "SELECT DISTINCT c.from_id FROM edges AS c
      WHERE c.scope_kind = ?1 AND c.artifact_id = ?2 AND c.branch = ?3
        AND (c.snapshot_start % ?4 = 0 OR c.snapshot_start < ?4)
        AND ",
     window_closed!("c."),
+    " AND ",
+    not_open_end!("c."),
     " AND c.snapshot_end >= ?4 AND c.snapshot_end % ?4 != 0
        AND EXISTS (
            SELECT 1 FROM edges AS later
@@ -262,6 +266,8 @@ impl SqliteStorage {
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                             AND ",
                         window_closed!(),
+                        " AND ",
+                        not_open_end!(),
                         "
                             AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
                             AND snapshot_end / ?1 > ?5
@@ -270,6 +276,8 @@ impl SqliteStorage {
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                             AND ",
                         window_closed!(),
+                        " AND ",
+                        not_open_end!(),
                         "
                             AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
                             AND snapshot_end / ?1 > ?5
