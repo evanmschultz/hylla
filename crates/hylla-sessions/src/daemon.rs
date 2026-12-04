@@ -1738,10 +1738,9 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             return proto::write_json(&mut stream, Tag::AgentLaunched, &answer);
         }
         Request::UnreadableIngest => {
-            return proto::write_json(
+            return ingest::write_answer(
                 &mut stream,
-                Tag::IngestAnswer,
-                &ingest::refusal(INGEST_UNREADABLE_CODE, INGEST_UNREADABLE_WORDS),
+                ingest::refusal(INGEST_UNREADABLE_CODE, INGEST_UNREADABLE_WORDS),
             );
         }
         Request::Ingest(ask) => {

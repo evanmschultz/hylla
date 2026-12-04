@@ -1915,6 +1915,50 @@ mod tests {
         }
     }
 
+    /// A declaration's span starts at the declaration, below its doc comment
+    /// and its attributes: those sit in the pieces before it, where the
+    /// carry-over reads them.
+    #[test]
+    fn a_declaration_starts_below_its_doc_comment_and_attributes() {
+        let cases = [
+            (
+                "lib.rs",
+                "//! File.\n\n/// Doc.\n#[inline]\npub fn f() {}\n",
+                "f",
+                "pub fn f() {}",
+            ),
+            (
+                "lib.rs",
+                "pub trait Shape {}\n\n/// Doc.\npub trait Area {}\n",
+                "Area",
+                "pub trait Area {}",
+            ),
+            (
+                "m.ts",
+                "/**\n * Doc.\n */\nfunction g() {}\n",
+                "g",
+                "function g() {}",
+            ),
+            (
+                "m.ts",
+                "const a = 1;\n// Doc.\nfunction h() {}\n",
+                "h",
+                "function h() {}",
+            ),
+        ];
+        for (name, src, declared, own) in cases {
+            let parsed = FileParser::new()
+                .parse_bytes(Utf8Path::new(name), src.as_bytes())
+                .expect("parse");
+            let block = parsed
+                .blocks
+                .iter()
+                .find(|b| b.name == declared)
+                .unwrap_or_else(|| panic!("{name}: {declared} in {:?}", parsed.blocks));
+            assert_eq!(block.content.as_deref(), Some(own), "{name} {declared}");
+        }
+    }
+
     /// A trait impl is named `<Type as Trait>`, which no node of the source
     /// spells, so it has no name start: asked at its type, a server would
     /// answer about the type and every impl of it. An inherent impl is named

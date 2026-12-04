@@ -225,8 +225,9 @@ pub enum Tag {
     /// waits to be sent: a newer one replaces it, and the count of those
     /// replaced rides on the next one sent.
     IngestProgress = 50,
-    /// Daemon → client, the end of an ingest ask: [`IngestAnswer`], then the
-    /// connection closes. Never dropped for progress.
+    /// Daemon → client, the end of an ingest ask: [`IngestAnswered`], the
+    /// answer and the daemon's build, then the connection closes. Never
+    /// dropped for progress.
     IngestAnswer = 51,
     /// Client → daemon after an [`Tag::IngestAsk`], no payload: stop the
     /// ingest. Its answer still comes. A connection that closes stops it too.
@@ -663,8 +664,8 @@ pub const NOT_HOSTED_CODE: &str = "core-not-hosted";
 #[serde(deny_unknown_fields)]
 pub struct IngestAsk {
     /// The build that asks, as [`INGEST_BUILD`] reads in the client. The
-    /// daemon refuses an ask from another build: ingest code of another build
-    /// can write other edges.
+    /// daemon runs an ask from any build with its own ingest code, and its
+    /// answer names its own build, so the client can say when they differ.
     pub build: String,
     /// The absolute folder of the repository.
     pub repo: String,
@@ -742,10 +743,47 @@ pub enum IngestAnswer {
     Cancelled { words: String },
 }
 
-/// The build an [`IngestAsk`] names and the daemon compares: this
-/// workspace's version, which every build of the app and the `hylla` program
-/// steps.
+/// The build of this program: an [`IngestAsk`] names the client's, and an
+/// [`IngestAnswered`] the daemon's. This workspace's version, which every
+/// build of the app and the `hylla` program steps.
 pub const INGEST_BUILD: &str = env!("CARGO_PKG_VERSION");
+
+/// The frame of [`Tag::IngestAnswer`]: the answer, with the build of the
+/// daemon that gave it as one more key beside the answer's own. A client that
+/// reads the frame as a bare [`IngestAnswer`] skips that key, and a frame with
+/// no `build` reads with `None`, so each side reads the other's frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IngestAnswered {
+    #[serde(flatten)]
+    pub answer: IngestAnswer,
+    /// The daemon's [`INGEST_BUILD`]; `None` from a daemon that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
+}
+
+impl IngestAnswered {
+    /// The one line a command whose own build is `this` prints after the
+    /// daemon ingested for it, when the daemon is another build; `None` when
+    /// it is the same build, or when the answer is not [`IngestAnswer::Done`],
+    /// since then nothing was ingested. Builds are compared as plain strings,
+    /// never ordered, so the line holds whichever of the two is newer.
+    #[must_use]
+    pub fn other_build_line(&self, this: &str) -> Option<String> {
+        if !matches!(self.answer, IngestAnswer::Done { .. }) {
+            return None;
+        }
+        let daemon = match self.build.as_deref() {
+            Some(build) if build == this => return None,
+            Some(build) => format!("build {build}"),
+            None => "a build older than this command, which does not name itself".to_owned(),
+        };
+        Some(format!(
+            "ingested by the running daemon, {daemon}; this command is build {this}; the \
+             daemon and this command are different builds: restart the daemon to run this \
+             command's build"
+        ))
+    }
+}
 
 /// The largest frame of the ingest ask's set: an ask, a progress frame or an
 /// answer. Far above any of them; an ask past it is refused unread, and an
@@ -1116,6 +1154,168 @@ mod tests {
         );
         let bare: IngestProgress = parse(Tag::IngestProgress, br#"{"phase":"walk"}"#).unwrap();
         assert_eq!(bare.dropped, 0);
+    }
+
+    /// It fails when the answer frame loses its answer or the daemon's build
+    /// on the way through the wire, when the build is not one more key beside
+    /// the answer's own, when a client that reads a bare answer cannot read the
+    /// frame, or when a frame with no build (an older daemon's) does not read.
+    #[test]
+    fn an_answer_frame_round_trips_with_the_daemons_build() {
+        let answered = IngestAnswered {
+            answer: IngestAnswer::Refused {
+                code: NOT_HOSTED_CODE.into(),
+                words: "w".into(),
+            },
+            build: Some("0.0.9".into()),
+        };
+        let sent = serde_json::to_vec(&answered).unwrap();
+        assert_eq!(
+            std::str::from_utf8(&sent).unwrap(),
+            r#"{"outcome":"refused","code":"core-not-hosted","words":"w","build":"0.0.9"}"#
+        );
+        assert_eq!(
+            parse::<IngestAnswered>(Tag::IngestAnswer, &sent).unwrap(),
+            answered
+        );
+        assert_eq!(
+            parse::<IngestAnswer>(Tag::IngestAnswer, &sent).unwrap(),
+            answered.answer
+        );
+        let answers = [
+            IngestAnswer::Done {
+                report: serde_json::json!({"nodes_written": 3, "build": "x"}),
+            },
+            IngestAnswer::Failed {
+                code: "f".into(),
+                words: "w".into(),
+            },
+            IngestAnswer::Cancelled { words: "w".into() },
+        ];
+        for answer in answers {
+            let answered = IngestAnswered {
+                answer,
+                build: Some("0.0.9".into()),
+            };
+            let sent = serde_json::to_vec(&answered).unwrap();
+            assert_eq!(
+                parse::<IngestAnswered>(Tag::IngestAnswer, &sent).unwrap(),
+                answered
+            );
+        }
+        let older: IngestAnswered =
+            parse(Tag::IngestAnswer, br#"{"outcome":"cancelled","words":"w"}"#).unwrap();
+        assert_eq!(older.build, None);
+        assert_eq!(older.answer, IngestAnswer::Cancelled { words: "w".into() });
+    }
+
+    /// It fails when the same build gives a line, when an answer that
+    /// ingested nothing (refused, failed, cancelled) gives one, or when a done
+    /// ingest from another build, or from a daemon that does not name its
+    /// build, gives no line or one that does not name both builds and the
+    /// restart.
+    #[test]
+    fn only_a_done_ingest_by_another_build_gives_the_restart_line() {
+        let done = || IngestAnswer::Done {
+            report: serde_json::Value::Null,
+        };
+        let cases = [
+            ("same", done(), Some("0.0.9"), "0.0.9", None),
+            (
+                "older daemon",
+                done(),
+                Some("0.0.8"),
+                "0.0.9",
+                Some("build 0.0.8"),
+            ),
+            (
+                "newer daemon",
+                done(),
+                Some("0.0.10"),
+                "0.0.9",
+                Some("build 0.0.10"),
+            ),
+            (
+                "unnamed daemon",
+                done(),
+                None,
+                "0.0.9",
+                Some("does not name itself"),
+            ),
+            (
+                "refused, other build",
+                IngestAnswer::Refused {
+                    code: "c".into(),
+                    words: "w".into(),
+                },
+                Some("0.0.8"),
+                "0.0.9",
+                None,
+            ),
+            (
+                "failed, other build",
+                IngestAnswer::Failed {
+                    code: "c".into(),
+                    words: "w".into(),
+                },
+                Some("0.0.8"),
+                "0.0.9",
+                None,
+            ),
+            (
+                "cancelled, other build",
+                IngestAnswer::Cancelled { words: "w".into() },
+                Some("0.0.8"),
+                "0.0.9",
+                None,
+            ),
+        ];
+        for (name, answer, daemon, this, names) in cases {
+            let answered = IngestAnswered {
+                answer,
+                build: daemon.map(str::to_owned),
+            };
+            let line = answered.other_build_line(this);
+            assert_eq!(line.is_some(), names.is_some(), "{name}: {line:?}");
+            if let (Some(line), Some(names)) = (line, names) {
+                assert!(
+                    line.starts_with("ingested by the running daemon, ")
+                        && line.contains(names)
+                        && line.contains(&format!("this command is build {this};"))
+                        && line.ends_with(
+                            "the daemon and this command are different builds: restart the \
+                             daemon to run this command's build"
+                        ),
+                    "{name}: {line}"
+                );
+            }
+        }
+    }
+
+    /// It fails when an answer serializes a top-level key `build`, which would
+    /// clash with the daemon's build that [`IngestAnswered`] flattens beside
+    /// it. A `build` inside a done report is the report's own and is fine.
+    #[test]
+    fn no_answer_has_a_top_level_build_key() {
+        let answers = [
+            IngestAnswer::Done {
+                report: serde_json::json!({"build": "x"}),
+            },
+            IngestAnswer::Refused {
+                code: "c".into(),
+                words: "w".into(),
+            },
+            IngestAnswer::Failed {
+                code: "c".into(),
+                words: "w".into(),
+            },
+            IngestAnswer::Cancelled { words: "w".into() },
+        ];
+        for answer in answers {
+            let value = serde_json::to_value(&answer).unwrap();
+            let object = value.as_object().unwrap_or_else(|| panic!("{value}"));
+            assert!(!object.contains_key("build"), "{value}");
+        }
     }
 
     /// It fails when an ask loses or swaps a field on the way through the

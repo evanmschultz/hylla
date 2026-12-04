@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use crate::daemon::{lock, log, shutdown};
 use crate::proto::{
-    self, INGEST_FRAME_BOUND, IngestAnswer, IngestAsk, IngestProgress, NOT_HOSTED_CODE, ProtoError,
-    Tag,
+    self, INGEST_BUILD, INGEST_FRAME_BOUND, IngestAnswer, IngestAnswered, IngestAsk,
+    IngestProgress, NOT_HOSTED_CODE, ProtoError, Tag,
 };
 
 /// The code of the answer to an ingest whose handler panicked as it was handed the ask.
@@ -207,7 +207,7 @@ pub(crate) fn answer_ingest(
     let Some(handler) = slot.get() else {
         let answered = write_answer(
             &mut stream,
-            &refusal(NOT_HOSTED_CODE, NOT_HOSTED_INGEST_WORDS),
+            refusal(NOT_HOSTED_CODE, NOT_HOSTED_INGEST_WORDS),
         );
         shutdown(&stream);
         return answered;
@@ -217,7 +217,7 @@ pub(crate) fn answer_ingest(
         log!("hylla-sessions: client {id}: cannot watch the ingest's asker: {e}");
         let answered = write_answer(
             &mut stream,
-            &IngestAnswer::Refused {
+            IngestAnswer::Refused {
                 code: INGEST_UNANSWERED_CODE.to_owned(),
                 words: format!(
                     "the session daemon cannot watch this asker ({e}); nothing was ingested"
@@ -236,7 +236,7 @@ pub(crate) fn answer_ingest(
             );
             let answered = write_answer(
                 &mut stream,
-                &IngestAnswer::Failed {
+                IngestAnswer::Failed {
                     code: INGEST_PANICKED_CODE.to_owned(),
                     words: "the daemon's ingest handler panicked; nothing was ingested; the \
                             daemon serves on"
@@ -256,7 +256,7 @@ pub(crate) fn answer_ingest(
     };
     let ended = loop {
         match pending.next(beat) {
-            Next::Answer(answer) => break write_answer(&mut stream, &answer),
+            Next::Answer(answer) => break write_answer(&mut stream, answer),
             Next::Stop => call_stop(&mut stop),
             Next::Progress(progress) => {
                 if let Err(e) = proto::write_json(&mut stream, Tag::IngestProgress, &progress) {
@@ -270,7 +270,7 @@ pub(crate) fn answer_ingest(
             Next::Unanswered => {
                 break write_answer(
                     &mut stream,
-                    &IngestAnswer::Failed {
+                    IngestAnswer::Failed {
                         code: INGEST_UNANSWERED_CODE.to_owned(),
                         words: "the ingest ended with no answer; whether it published is not known"
                             .to_owned(),
@@ -314,22 +314,34 @@ fn watch_the_asker(id: u64, stream: &UnixStream, pending: &Arc<Pending>) -> io::
     Ok(())
 }
 
-/// Writes `answer`, or, when it is larger than [`INGEST_FRAME_BOUND`], a failure that says so.
-fn write_answer(stream: &mut UnixStream, answer: &IngestAnswer) -> Result<(), ProtoError> {
-    let body = serde_json::to_vec(answer).map_err(|source| ProtoError::Json {
+/// Writes `answer` with this daemon's build, or, when that frame is larger than
+/// [`INGEST_FRAME_BOUND`], a failure that says so. Every ingest answer this daemon sends goes
+/// through here, so each one names the build that gave it.
+pub(crate) fn write_answer(
+    stream: &mut UnixStream,
+    answer: IngestAnswer,
+) -> Result<(), ProtoError> {
+    let answered = IngestAnswered {
+        answer,
+        build: Some(INGEST_BUILD.to_owned()),
+    };
+    let body = serde_json::to_vec(&answered).map_err(|source| ProtoError::Json {
         tag: Tag::IngestAnswer,
         source,
     })?;
     if body.len() <= INGEST_FRAME_BOUND {
         return proto::write_frame(stream, Tag::IngestAnswer, &body);
     }
-    let too_large = IngestAnswer::Failed {
-        code: INGEST_ANSWER_TOO_LARGE_CODE.to_owned(),
-        words: format!(
-            "the ingest's answer is {} bytes, past the {INGEST_FRAME_BOUND}-byte bound; it ended \
-             as the answer said, which was not sent",
-            body.len()
-        ),
+    let too_large = IngestAnswered {
+        answer: IngestAnswer::Failed {
+            code: INGEST_ANSWER_TOO_LARGE_CODE.to_owned(),
+            words: format!(
+                "the ingest's answer is {} bytes, past the {INGEST_FRAME_BOUND}-byte bound; it \
+                 ended as the answer said, which was not sent",
+                body.len()
+            ),
+        },
+        build: answered.build,
     };
     proto::write_json(stream, Tag::IngestAnswer, &too_large)
 }

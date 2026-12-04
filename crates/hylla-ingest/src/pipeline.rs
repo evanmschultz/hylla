@@ -10005,6 +10005,599 @@ mod tests {
         assert!(second.unchanged.files >= 1, "d.rs is kept: {second:?}");
     }
 
+    /// The tree the own-bytes rows ingest: `lib.rs` declares `shared`,
+    /// `user` in `a.rs` calls it, `caller` in `b.rs` calls `user`, and
+    /// `lone` in `c.rs` calls nothing.
+    const OWN_BYTES_TREE: [(&str, &str); 5] = [
+        (
+            "rust/Cargo.toml",
+            "[package]\nname = \"own_bytes\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        ),
+        (
+            "rust/src/lib.rs",
+            "pub mod a;\npub mod b;\npub mod c;\n\npub fn shared() -> i32 {\n    1\n}\n",
+        ),
+        (
+            "rust/src/a.rs",
+            "pub fn user() -> i32 {\n    crate::shared()\n}\n",
+        ),
+        (
+            "rust/src/b.rs",
+            "pub fn caller() -> i32 {\n    crate::a::user()\n}\n",
+        ),
+        ("rust/src/c.rs", "pub fn lone() -> i32 {\n    7\n}\n"),
+    ];
+
+    /// The calls of [`OWN_BYTES_TREE`].
+    const OWN_BYTES_CALLS: &[(&str, &str)] = &[("user", "shared"), ("caller", "user")];
+
+    /// The functions of [`OWN_BYTES_TREE`]: (file, the text each starts
+    /// with).
+    const SHARED: (&str, &str) = ("rust/src/lib.rs", "pub fn shared");
+    const USER: (&str, &str) = ("rust/src/a.rs", "pub fn user");
+    const CALLER: (&str, &str) = ("rust/src/b.rs", "pub fn caller");
+    const LONE: (&str, &str) = ("rust/src/c.rs", "pub fn lone");
+
+    /// Ingests `tree` at snapshot 1 with `servers` kept warm, summarises
+    /// each of the `units` (file, text inside it: the narrowest node holding
+    /// its own text that holds that text), replaces the files `edits` name,
+    /// and ingests again at snapshot 2 with the same servers. Every `declared`
+    /// call between two units must be an edge after the first ingest.
+    /// Returns the store, its scope, the artifact and each unit's open row
+    /// after the first ingest, by the text that names it.
+    async fn ingested_twice(
+        servers: LanguageServers,
+        mut tree: Vec<(&str, String)>,
+        declared: &[(&str, &str)],
+        units: &[(&str, &str)],
+        edits: &[(&str, String)],
+    ) -> (SqliteStorage, Scope, ArtifactRef, BTreeMap<String, Node>) {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        let commit = |tree: &[(&str, String)]| {
+            let files: Vec<(&str, &str)> = tree.iter().map(|(p, b)| (*p, b.as_str())).collect();
+            commit_files(&root, &files);
+        };
+        commit(&tree);
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/own-bytes", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_content_embedding(crate::testing::content_embedding_runtime())
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(
+                servers
+                    .in_workspace_root(workspace)
+                    .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
+                    // Kept warm across commits, as the shipped pool keeps it.
+                    .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
+            )
+            .with_session_pool(crate::LspSessionPool::new());
+        // `commit_files` writes no index, so git reports the tree dirty.
+        pipeline
+            .ingest_allow_dirty(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                true,
+            )
+            .await
+            .expect("first ingest");
+        let mut nodes = Vec::new();
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            nodes.push(node.expect("node row"));
+        }
+        drop(rows);
+        let mut first = BTreeMap::new();
+        for (file, text) in units {
+            let body = &tree
+                .iter()
+                .find(|(p, _)| p == file)
+                .expect("a unit's file")
+                .1;
+            let from = body.find(*text).expect("a unit's text is in its file") as u64;
+            let to = from + text.len() as u64;
+            let unit = nodes
+                .iter()
+                .filter(|n| n.core.content.is_some())
+                .filter(|n| n.core.kind.as_str() != crate::builder::code::INTERSTITIAL_KIND)
+                .filter(|n| {
+                    n.core.locator.as_ref().is_some_and(|l| {
+                        l.file_path == *file && l.start_byte <= from && to <= l.end_byte
+                    })
+                })
+                .min_by_key(|n| {
+                    let l = n.core.locator.as_ref().expect("located");
+                    l.end_byte - l.start_byte
+                })
+                .unwrap_or_else(|| panic!("no node of {file} holds {text:?}"));
+            first.insert((*text).to_owned(), unit.clone());
+        }
+        let found: BTreeSet<(String, String)> =
+            call_edges(&storage, &artifact).await.into_iter().collect();
+        let is_unit = |name: &str| first.values().any(|unit| unit.core.name == name);
+        for (from, to) in declared.iter().filter(|(f, t)| is_unit(f) && is_unit(t)) {
+            assert!(
+                found.contains(&((*from).to_owned(), (*to).to_owned())),
+                "the fixture needs {from} -> {to}: {found:?}"
+            );
+        }
+        for (text, unit) in &mut first {
+            summarize(&storage, &scope, &unit.core.id, &format!("about {text}")).await;
+            *unit = storage
+                .get_node(&scope, &unit.core.id)
+                .await
+                .expect("open row");
+        }
+
+        for (path, body) in edits {
+            let at = tree
+                .iter()
+                .position(|(p, _)| p == path)
+                .expect("an edit names a file of the tree");
+            tree[at].1.clone_from(body);
+        }
+        commit(&tree);
+        pipeline
+            .ingest_allow_dirty(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(2).unwrap(),
+                true,
+            )
+            .await
+            .expect("second ingest");
+        (storage, scope, artifact, first)
+    }
+
+    /// One re-ingest: a tree ingested and summarised, the files `edits`
+    /// replace, and which units owe a new summary after the second ingest.
+    /// A unit is (file, text inside it), as [`ingested_twice`] reads it.
+    struct Reingest {
+        case: &'static str,
+        /// The scripted rust server answering `calls`, or no server for any
+        /// language, so that no call is an edge.
+        server: bool,
+        calls: &'static [(&'static str, &'static str)],
+        tree: Vec<(&'static str, String)>,
+        edits: Vec<(&'static str, String)>,
+        owed: Vec<(&'static str, &'static str)>,
+        /// The units that keep their summaries; each row holds where its unit
+        /// is now.
+        kept: Vec<(&'static str, &'static str)>,
+        /// The kept units whose rows are not written again at all.
+        untouched: Vec<(&'static str, &'static str)>,
+    }
+
+    /// [`OWN_BYTES_TREE`] with the files `over` names replaced.
+    fn own_bytes_tree(over: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
+        OWN_BYTES_TREE
+            .iter()
+            .map(|(path, body)| {
+                let body = over
+                    .iter()
+                    .find(|(p, _)| p == path)
+                    .map_or_else(|| (*body).to_owned(), |(_, b)| b.clone());
+                (*path, body)
+            })
+            .collect()
+    }
+
+    /// Each way `row` restated a unit it should not have, or kept one it
+    /// should not have.
+    async fn reingest_wrong(row: Reingest) -> Vec<String> {
+        let case = row.case;
+        let servers = if row.server {
+            warm_rust_server(&[&calls(row.calls)])
+        } else {
+            crate::testing::serverless_languages()
+        };
+        let units: Vec<(&str, &str)> = row.owed.iter().chain(&row.kept).copied().collect();
+        let (storage, scope, _, first) =
+            ingested_twice(servers, row.tree.clone(), row.calls, &units, &row.edits).await;
+        let text_of = |tree: &[(&str, String)], file: &str| -> String {
+            tree.iter()
+                .find(|(path, _)| *path == file)
+                .map(|(_, body)| body.clone())
+                .expect("a unit's file")
+        };
+        let mut wrong = Vec::new();
+        for (file, text) in units {
+            let was = &first[text];
+            let now = storage.get_node(&scope, &was.core.id).await.ok();
+            let summary = now
+                .as_ref()
+                .and_then(|n| n.enrichment.as_ref())
+                .map(|e| e.summary.clone());
+            if row.owed.contains(&(file, text)) {
+                if summary.is_some() {
+                    wrong.push(format!("{case}: {text:?} kept its summary"));
+                }
+                continue;
+            }
+            let Some(now) = now else {
+                wrong.push(format!("{case}: {text:?} has no open row"));
+                continue;
+            };
+            if summary != Some(format!("about {text}")) {
+                wrong.push(format!("{case}: {text:?} lost its summary"));
+            }
+            let before = text_of(&row.tree, file);
+            let after = row
+                .edits
+                .iter()
+                .find(|(path, _)| *path == file)
+                .map_or_else(|| before.clone(), |(_, body)| body.clone());
+            let (old, new) = (
+                before.find(text).expect("in the tree"),
+                after.find(text).expect("in the edit"),
+            );
+            let lines = |body: &str, at: usize| body[..at].matches('\n').count();
+            let (was_at, now_at) = (
+                was.core.locator.as_ref().expect("located"),
+                now.core.locator.as_ref().expect("located"),
+            );
+            let moved_bytes = new as u64 + was_at.start_byte - old as u64;
+            let moved_lines = u32::try_from(
+                lines(&after, new) + was_at.start_line as usize - lines(&before, old),
+            )
+            .expect("a small fixture");
+            if (now_at.start_line, now_at.start_byte) != (moved_lines, moved_bytes) {
+                wrong.push(format!(
+                    "{case}: the store does not hold where {text:?} is now"
+                ));
+            }
+            if row.untouched.contains(&(file, text))
+                && now.version.snapshot_start != Snapshot::committed(1).unwrap()
+            {
+                wrong.push(format!(
+                    "{case}: {text:?} depends on no byte that changed, yet its row was written"
+                ));
+            }
+        }
+        wrong
+    }
+
+    /// Each row's unit is stale by its own bytes, its leading block and what
+    /// it depends on, not by its place or its file: a comment a blank line
+    /// above an item moves it and restates nothing, a body or a doc above an
+    /// attribute restates the item and each dependant, and a unit that
+    /// depends on no changed byte keeps its row.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_unit_is_restated_by_its_own_bytes_and_what_it_depends_on() {
+        let lib = OWN_BYTES_TREE[1].1;
+        let documented = |doc: &str| {
+            lib.replace(
+                "pub fn shared",
+                &format!("/// {doc}\n#[must_use]\npub fn shared"),
+            )
+        };
+        let rows = [
+            Reingest {
+                case: "a comment above and below a depended-on function",
+                server: true,
+                calls: OWN_BYTES_CALLS,
+                tree: own_bytes_tree(&[]),
+                edits: vec![(
+                    "rust/src/lib.rs",
+                    format!("// a note\n{lib}// another note\n"),
+                )],
+                owed: vec![],
+                kept: vec![SHARED, USER, CALLER, LONE],
+                untouched: vec![USER, CALLER, LONE],
+            },
+            Reingest {
+                case: "a depended-on function's body changed",
+                server: true,
+                calls: OWN_BYTES_CALLS,
+                tree: own_bytes_tree(&[]),
+                edits: vec![("rust/src/lib.rs", lib.replace("    1\n", "    2\n"))],
+                owed: vec![SHARED, USER, CALLER],
+                kept: vec![LONE],
+                untouched: vec![LONE],
+            },
+            Reingest {
+                case: "a comment a blank line above a function",
+                server: true,
+                calls: OWN_BYTES_CALLS,
+                tree: own_bytes_tree(&[]),
+                edits: vec![(
+                    "rust/src/a.rs",
+                    format!("// a note\n\n{}", OWN_BYTES_TREE[2].1),
+                )],
+                owed: vec![],
+                kept: vec![SHARED, USER, CALLER, LONE],
+                untouched: vec![CALLER, LONE],
+            },
+            Reingest {
+                case: "the doc above a depended-on function's attribute edited",
+                server: true,
+                calls: OWN_BYTES_CALLS,
+                tree: own_bytes_tree(&[("rust/src/lib.rs", documented("Old"))]),
+                edits: vec![("rust/src/lib.rs", documented("New"))],
+                owed: vec![SHARED, USER, CALLER],
+                kept: vec![LONE],
+                untouched: vec![LONE],
+            },
+        ];
+        let mut wrong = Vec::new();
+        for row in rows {
+            wrong.extend(reingest_wrong(row).await);
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A use in the same file that no edge carries reaches nothing (card
+    /// 7aee5793-16d3-4d8a-845d-aef9c115e398: the missing same-file edge): each row
+    /// edits what a unit reads, names or holds, and that unit keeps its
+    /// summary. An attribute or a decorator above a container is the
+    /// container's own text, not that of a method a blank line below its
+    /// header. The last rows must not spread either: a comment a blank line
+    /// above the first item, an item whose name no other node spells, and a
+    /// name another file spells.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_same_file_use_with_no_edge_is_not_restated() {
+        const LIB: &str = "rust/src/lib.rs";
+        const LONE_FN: &str = "\n\npub fn lone() -> u32 {\n    7\n}\n";
+        let rust = |case,
+                    server,
+                    before: &str,
+                    after: &str,
+                    owed: Vec<(&'static str, &'static str)>,
+                    kept: Vec<(&'static str, &'static str)>| {
+            Reingest {
+                case,
+                server,
+                calls: &[],
+                tree: vec![
+                    (OWN_BYTES_TREE[0].0, OWN_BYTES_TREE[0].1.to_owned()),
+                    (LIB, format!("{before}{LONE_FN}")),
+                ],
+                edits: vec![(LIB, format!("{after}{LONE_FN}"))],
+                owed,
+                kept: kept.into_iter().chain([(LIB, "pub fn lone")]).collect(),
+                untouched: vec![],
+            }
+        };
+        let other = |case, file: &'static str, before: &str, after: &str, kept| Reingest {
+            case,
+            server: false,
+            calls: &[],
+            tree: vec![(file, before.to_owned())],
+            edits: vec![(file, after.to_owned())],
+            owed: vec![],
+            kept,
+            untouched: vec![],
+        };
+        let rows = [
+            // No edge carries a same-file read (card 7aee5793-16d3-4d8a-845d-aef9c115e398).
+            rust(
+                "a const changed and a same-file fn that reads it",
+                true,
+                "pub const MAX_RETRIES: u32 = 3;\n\npub fn fetch() -> u32 {\n    MAX_RETRIES\n}",
+                "pub const MAX_RETRIES: u32 = 5;\n\npub fn fetch() -> u32 {\n    MAX_RETRIES\n}",
+                vec![(LIB, "pub const MAX_RETRIES")],
+                vec![(LIB, "pub fn fetch")],
+            ),
+            // No edge carries a macro expansion (card 7aee5793-16d3-4d8a-845d-aef9c115e398).
+            rust(
+                "a macro_rules body changed and a same-file fn that expands it",
+                true,
+                "macro_rules! double {\n    ($x:expr) => {\n        $x * 2\n    };\n}\n\npub fn twice() -> u32 {\n    double!(4)\n}",
+                "macro_rules! double {\n    ($x:expr) => {\n        $x * 3\n    };\n}\n\npub fn twice() -> u32 {\n    double!(4)\n}",
+                vec![],
+                vec![(LIB, "pub fn twice")],
+            ),
+            // No edge carries an import's use (card 7aee5793-16d3-4d8a-845d-aef9c115e398).
+            rust(
+                "an import swapped and a same-file field that names it",
+                true,
+                "use std::sync::Mutex;\n\npub struct Db {\n    lock: Mutex<u32>,\n}",
+                "use parking_lot::Mutex;\n\npub struct Db {\n    lock: Mutex<u32>,\n}",
+                vec![],
+                vec![(LIB, "lock: Mutex")],
+            ),
+            // No server placed the call, so no edge carries it (card 7aee5793-16d3-4d8a-845d-aef9c115e398).
+            rust(
+                "a callee's body changed, no server declared for the language",
+                false,
+                "pub fn helper() -> u32 {\n    1\n}\n\npub fn caller() -> u32 {\n    helper() + 1\n}",
+                "pub fn helper() -> u32 {\n    2\n}\n\npub fn caller() -> u32 {\n    helper() + 1\n}",
+                vec![(LIB, "pub fn helper")],
+                vec![(LIB, "helper() + 1")],
+            ),
+            // The attribute is the impl's own text, not its method's: the
+            // method sits a blank line below the header.
+            rust(
+                "an attribute added above an impl",
+                true,
+                "pub trait Store {\n    fn get(&self) -> u32;\n}\n\npub struct Db;\n\nimpl Store for Db {\n\n    fn get(&self) -> u32 {\n        1\n    }\n}",
+                "pub trait Store {\n    fn get(&self) -> u32;\n}\n\npub struct Db;\n\n#[async_trait]\nimpl Store for Db {\n\n    fn get(&self) -> u32 {\n        1\n    }\n}",
+                vec![],
+                vec![(LIB, "        1\n")],
+            ),
+            // No edge carries a same-file type use (card 7aee5793-16d3-4d8a-845d-aef9c115e398).
+            other(
+                "an interface changed and a same-file function that takes it",
+                "m.ts",
+                "export interface Opts {\n  retries: number;\n}\n\nexport function run(o: Opts): number {\n  return o.retries;\n}\n\nexport function lone(): number {\n  return 7;\n}\n",
+                "export interface Opts {\n  retries: number;\n  timeout: number;\n}\n\nexport function run(o: Opts): number {\n  return o.retries;\n}\n\nexport function lone(): number {\n  return 7;\n}\n",
+                vec![("m.ts", "function run"), ("m.ts", "function lone")],
+            ),
+            // No edge carries a module variable read (card 7aee5793-16d3-4d8a-845d-aef9c115e398).
+            other(
+                "a module variable changed and a same-file function that reads it",
+                "m.py",
+                "RETRIES = 3\n\n\ndef fetch():\n    return RETRIES\n\n\ndef lone():\n    return 7\n",
+                "RETRIES = 5\n\n\ndef fetch():\n    return RETRIES\n\n\ndef lone():\n    return 7\n",
+                vec![("m.py", "def fetch"), ("m.py", "def lone")],
+            ),
+            // The decorated class's text is its own, not that of a method a
+            // blank line below its header. Adding a decorator would wrap the
+            // class in a new node, which gives what it holds new ids.
+            other(
+                "a decorator above a class edited",
+                "m.py",
+                "@dataclass\nclass Point:\n    x: int = 0\n\n    def norm(self):\n        return self.x\n\n\ndef lone():\n    return 7\n",
+                "@dataclass(frozen=True)\nclass Point:\n    x: int = 0\n\n    def norm(self):\n        return self.x\n\n\ndef lone():\n    return 7\n",
+                vec![("m.py", "def norm"), ("m.py", "def lone")],
+            ),
+            Reingest {
+                case: "a comment at the top of a file, a blank line below it",
+                server: true,
+                calls: OWN_BYTES_CALLS,
+                tree: own_bytes_tree(&[]),
+                edits: vec![(
+                    "rust/src/lib.rs",
+                    format!(
+                        "// Licence: shared, user and caller.\n\n{}",
+                        OWN_BYTES_TREE[1].1
+                    ),
+                )],
+                owed: vec![],
+                kept: vec![SHARED, USER, CALLER, LONE],
+                untouched: vec![USER, CALLER, LONE],
+            },
+            Reingest {
+                case: "an item whose name no other node of its file spells",
+                server: true,
+                calls: OWN_BYTES_CALLS,
+                tree: own_bytes_tree(&[(
+                    "rust/src/lib.rs",
+                    format!(
+                        "{}\npub fn steady() -> i32 {{\n    3\n}}\n",
+                        OWN_BYTES_TREE[1].1
+                    ),
+                )]),
+                edits: vec![(
+                    "rust/src/lib.rs",
+                    format!(
+                        "{}\npub fn steady() -> i32 {{\n    3\n}}\n",
+                        OWN_BYTES_TREE[1].1.replace("    1\n", "    2\n")
+                    ),
+                )],
+                owed: vec![SHARED, USER, CALLER],
+                kept: vec![("rust/src/lib.rs", "pub fn steady"), LONE],
+                untouched: vec![LONE],
+            },
+            Reingest {
+                case: "a name another file spells, no edge between them",
+                server: false,
+                calls: &[],
+                tree: vec![
+                    (OWN_BYTES_TREE[0].0, OWN_BYTES_TREE[0].1.to_owned()),
+                    (
+                        LIB,
+                        "pub mod b;\n\npub fn helper() -> u32 {\n    1\n}\n".to_owned(),
+                    ),
+                    (
+                        "rust/src/b.rs",
+                        "pub fn reader() -> u32 {\n    crate::helper()\n}\n".to_owned(),
+                    ),
+                ],
+                edits: vec![(
+                    LIB,
+                    "pub mod b;\n\npub fn helper() -> u32 {\n    2\n}\n".to_owned(),
+                )],
+                owed: vec![(LIB, "pub fn helper")],
+                kept: vec![("rust/src/b.rs", "pub fn reader")],
+                untouched: vec![("rust/src/b.rs", "pub fn reader")],
+            },
+        ];
+        let mut wrong = Vec::new();
+        for row in rows {
+            wrong.extend(reingest_wrong(row).await);
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// `use serde_json::to_string` becomes `use toml::to_string` above an
+    /// unchanged `save`, a blank line between: the function it calls lies
+    /// outside the graph (an ignored `vendor` folder), and now in another
+    /// file. A call out of the graph is not a summary input, so `save` keeps
+    /// its summary; its row holds the new external calls all the same,
+    /// because the keep step compares whole rows. `lone` is untouched. The
+    /// calls pass sets each node's external calls before the carry-over
+    /// reads them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_changed_external_callee_rewrites_its_caller_s_row_and_keeps_its_summary() {
+        let lib = |krate: &str| {
+            format!(
+                "pub mod c;\n\nuse {krate}::to_string;\n\npub fn save() -> String {{\n    to_string()\n}}\n"
+            )
+        };
+        let vendored =
+            |name: &str| format!("pub fn {name}() -> String {{\n    String::new()\n}}\n");
+        let tree: Vec<(&str, String)> = vec![
+            ("rust/Cargo.toml", OWN_BYTES_TREE[0].1.to_owned()),
+            (".gitignore", "rust/vendor/\n".to_owned()),
+            ("rust/src/lib.rs", lib("serde_json")),
+            ("rust/src/c.rs", OWN_BYTES_TREE[4].1.to_owned()),
+            ("rust/vendor/serde_json.rs", vendored("to_string")),
+            ("rust/vendor/toml.rs", vendored("to_text")),
+        ];
+        let (storage, scope, _, first) = ingested_twice(
+            warm_rust_server(&[&calls(&[("save", "to_string")])]),
+            tree,
+            &[("save", "to_string")],
+            &[("rust/src/lib.rs", "pub fn save"), LONE],
+            &[
+                ("rust/src/lib.rs", lib("toml")),
+                ("rust/vendor/serde_json.rs", vendored("to_text")),
+                ("rust/vendor/toml.rs", vendored("to_string")),
+            ],
+        )
+        .await;
+        let called: Vec<&str> = first["pub fn save"]
+            .core
+            .external_calls
+            .iter()
+            .map(|call| call.path.as_str())
+            .collect();
+        assert!(
+            called.iter().any(|path| path.ends_with("serde_json.rs")),
+            "the fixture needs save to call out of the graph: {called:?}"
+        );
+        let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
+        let save = storage
+            .get_node(&scope, &first["pub fn save"].core.id)
+            .await
+            .expect("open row");
+        assert!(
+            save.core
+                .external_calls
+                .iter()
+                .any(|call| call.path.ends_with("toml.rs")),
+            "{:?}",
+            save.core.external_calls
+        );
+        assert_eq!(
+            save.version.snapshot_start,
+            at(2),
+            "save's row holds its new external calls"
+        );
+        assert_eq!(
+            save.enrichment.map(|e| e.summary),
+            Some("about pub fn save".to_owned()),
+            "a call out of the graph is not a summary input"
+        );
+        let lone = storage
+            .get_node(&scope, &first["pub fn lone"].core.id)
+            .await
+            .expect("open row");
+        assert_eq!(
+            lone.version.snapshot_start,
+            at(1),
+            "nothing lone needs changed"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn call_hierarchy_builds_calls_edges_between_declared_units() {
         let dir = TempDir::new().expect("tempdir");
