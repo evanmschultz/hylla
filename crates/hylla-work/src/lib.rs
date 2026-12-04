@@ -20,6 +20,7 @@ mod draft;
 mod embed;
 mod ended_holder;
 mod head;
+mod lean_writes;
 /// The change record's codec: a backward line patch from a new text to its old one.
 pub mod line_patch;
 mod link;
@@ -1849,6 +1850,21 @@ pub enum WorkError {
         /// style or text, a column's order, or the node going.
         what: String,
     },
+    /// A write to a Lean board anchored on a number the item no longer has:
+    /// another write touched it first. `expected` is the `changed_seq` the
+    /// writer gave (`None`: the item must not exist yet), `found` the one
+    /// stored (`None`: no such item). Nothing was written; read it again.
+    #[error(
+        "board item {item} changed since it was read (expected {expected:?}, found {found:?}); nothing was written, read it again"
+    )]
+    LeanDrift {
+        /// The item.
+        item: String,
+        /// The number the writer gave.
+        expected: Option<i64>,
+        /// The number stored.
+        found: Option<i64>,
+    },
     /// A version this node never had. What the caller sent is wrong, so no read
     /// of the board makes it right. Nothing was written.
     #[error("{version:?} is no version this node ever had")]
@@ -2973,8 +2989,8 @@ pub async fn open_in_memory() -> Result<SqliteStorage, WorkError> {
 }
 
 /// The refusal of `feature` on a Lean board file, whose reads and writes are
-/// not built yet. A graph over a Lean file is refused at open, so a later
-/// arm that names it is never taken.
+/// not built yet. The ordinary open refuses a Lean file. A graph opened for
+/// Lean writes returns this for each action not built on Lean yet.
 pub(crate) fn lean_not_built(feature: &'static str) -> WorkError {
     WorkError::Storage(StorageError::NotBuiltForLean { feature })
 }
@@ -5124,6 +5140,12 @@ impl WorkGraph {
         self.identify(&mut fresh).await?;
         for rider in &mut riders {
             self.identify(&mut rider.node).await?;
+        }
+        // Every create of an item ends here, so this is where a Lean board
+        // takes its own write: one write number, no column node and no
+        // version row. A card's column was checked before it came here.
+        if self.format == BoardFormat::Lean {
+            return self.lean_insert(fresh, key, links, &riders, &under).await;
         }
         let guard = match guard {
             Some((guard, author)) => Some((guard, self.identified(author.clone()).await?)),
