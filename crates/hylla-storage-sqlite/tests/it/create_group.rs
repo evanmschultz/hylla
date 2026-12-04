@@ -16,6 +16,7 @@ use hylla_model::{
 use hylla_storage::traits::VeracityAnchor;
 use hylla_storage::{CasDriftCause, CasExpectation, CasIntent};
 use hylla_storage_sqlite::{SqliteError, SqliteStorage, WriteContention};
+use hylla_test_support::rows::open_sql;
 use tokio::sync::Barrier;
 
 fn id(segment: &str) -> NodeId {
@@ -112,10 +113,11 @@ fn closed_at(edge: Edge, band: i64) -> Edge {
 fn refers_rows(path: &std::path::Path, segment: &str) -> Vec<(String, bool)> {
     let conn = rusqlite::Connection::open(path).expect("verification connection");
     let mut stmt = conn
-        .prepare(
-            "SELECT to_id, snapshot_end IS NULL FROM edges
+        .prepare(&format!(
+            "SELECT to_id, {open} FROM edges
              WHERE from_id = ?1 AND relation_kind = 'refers_to' ORDER BY to_id, snapshot_start",
-        )
+            open = open_sql("")
+        ))
         .expect("prepare");
     stmt.query_map([id(segment).as_str()], |row| Ok((row.get(0)?, row.get(1)?)))
         .expect("query")
@@ -137,7 +139,10 @@ fn anchor_of(node: &Node) -> (NodeId, VeracityAnchor) {
 fn open_rows(path: &std::path::Path, segment: &str) -> i64 {
     count(
         path,
-        "SELECT count(node_id) FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
+        &format!(
+            "SELECT count(node_id) FROM nodes WHERE node_id = ?1 AND {open}",
+            open = open_sql("")
+        ),
         segment,
     )
 }
@@ -482,7 +487,10 @@ async fn an_anchored_group_lands_and_advances_its_anchor() {
     let conn = rusqlite::Connection::open(&path).expect("verification connection");
     let open: String = conn
         .query_row(
-            "SELECT content FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
+            &format!(
+                "SELECT content FROM nodes WHERE node_id = ?1 AND {open}",
+                open = open_sql("")
+            ),
             [id("column").as_str()],
             |row| row.get(0),
         )

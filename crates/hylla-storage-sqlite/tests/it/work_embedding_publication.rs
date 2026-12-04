@@ -9,6 +9,7 @@ use hylla_storage::{
     WorkEmbeddingJobFence, WorkEmbeddingJobLease, WorkEmbeddingResultState,
 };
 use hylla_storage_sqlite::SqliteStorage;
+use hylla_test_support::rows::open_sql;
 
 const OWNER: &str = "11111111-1111-4111-8111-111111111111";
 const OTHER: &str = "22222222-2222-4222-8222-222222222222";
@@ -182,17 +183,17 @@ async fn late_result_state_fault_rolls_back_vectors_coverage_and_rejects_then_sa
          BEGIN
              SELECT CASE WHEN NEW.state = 'published'
                  AND EXISTS(SELECT 1 FROM node_embeddings WHERE node_id = '{first}'
-                     AND snapshot_end IS NULL AND embedding = X'0000003F0000003F00000000')
-                 AND NOT EXISTS(SELECT 1 FROM node_embeddings WHERE node_id = '{second}' AND snapshot_end IS NULL)
+                     AND {open} AND embedding = X'0000003F0000003F00000000')
+                 AND NOT EXISTS(SELECT 1 FROM node_embeddings WHERE node_id = '{second}' AND {open})
                  AND EXISTS(SELECT 1 FROM work_embedding_coverage WHERE result_uuid = '{uuid}' AND node_id = '{first}')
                  AND NOT EXISTS(SELECT 1 FROM work_embedding_coverage WHERE node_id = '{second}')
-                 AND EXISTS(SELECT 1 FROM nodes WHERE node_id = '{second}' AND snapshot_end IS NULL AND embedding_rejected = 1)
+                 AND EXISTS(SELECT 1 FROM nodes WHERE node_id = '{second}' AND {open} AND embedding_rejected = 1)
              THEN RAISE(ABORT, 'publication_owned_late_writes_observed')
              ELSE RAISE(ABORT, 'publication_owned_late_writes_missing') END;
          END;",
         uuid = accepted.uuid,
         first = node("first").core.id.as_str(),
-        second = node("second").core.id.as_str(),
+        second = node("second").core.id.as_str(), open = open_sql(""),
     ))
     .unwrap();
     let error = match store

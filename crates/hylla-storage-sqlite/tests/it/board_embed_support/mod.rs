@@ -16,7 +16,7 @@ use hylla_storage_sqlite::{
 };
 use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board_file};
 use hylla_test_support::fixtures::make_node;
-use hylla_test_support::rows::{NodeRow, ScopeKey, Window};
+use hylla_test_support::rows::{NodeRow, ScopeKey, Window, open_sql};
 use rusqlite::Connection;
 
 pub const DIM: usize = 3;
@@ -105,7 +105,10 @@ pub fn insert(conn: &Connection, key: &str, kind: &str, write: i64, content: &st
 /// Closes the open row of `key` at `write` and opens a new one with `content`.
 pub fn new_version(conn: &Connection, key: &str, kind: &str, write: i64, content: &str) {
     conn.execute(
-        "UPDATE nodes SET snapshot_end = ?1 WHERE node_id = ?2 AND snapshot_end IS NULL",
+        &format!(
+            "UPDATE nodes SET snapshot_end = ?1 WHERE node_id = ?2 AND {open}",
+            open = open_sql("")
+        ),
         rusqlite::params![at(write).value(), id(key)],
     )
     .expect("close");
