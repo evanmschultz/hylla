@@ -898,6 +898,50 @@ mod tests {
         );
     }
 
+    /// Each stand-in program is a found binary (`src/bin/<name>.rs`) of exactly one package under
+    /// `crates/`, and that package keeps integration tests of its own (`tests/it/main.rs`) with
+    /// neither `autobins = false` nor `autotests = false` in its manifest. Cargo builds a
+    /// package's binaries only for that package's own integration tests, so this is why the hosted
+    /// gate's nextest archive holds each stand-in, which a partition under `TEST_PROGRAMS_PREBUILT`
+    /// takes from it as it is.
+    #[test]
+    fn every_stand_in_is_a_binary_of_one_package_whose_own_tests_put_it_in_the_archive() {
+        let root = crate::workspace_root().unwrap();
+        let crates: Vec<std::path::PathBuf> = std::fs::read_dir(root.join("crates"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.join("Cargo.toml").is_file())
+            .collect();
+        for name in hylla_test_support::STAND_INS {
+            let holders: Vec<&std::path::PathBuf> = crates
+                .iter()
+                .filter(|p| p.join(format!("src/bin/{name}.rs")).is_file())
+                .collect();
+            assert_eq!(
+                holders.len(),
+                1,
+                "stand-in {name}: {holders:?} hold src/bin/{name}.rs; exactly one package must, \
+                 or the hosted archive holds no single program by that name"
+            );
+            let package = holders[0].strip_prefix(&root).unwrap().display();
+            assert!(
+                holders[0].join("tests/it/main.rs").is_file(),
+                "stand-in {name}: {package} has no tests/it/main.rs, so cargo builds none of its \
+                 binaries for the hosted archive and a partition finds no {name}"
+            );
+            let manifest = std::fs::read_to_string(holders[0].join("Cargo.toml")).unwrap();
+            let flat: String = manifest.chars().filter(|c| !c.is_whitespace()).collect();
+            for key in ["autobins", "autotests"] {
+                assert!(
+                    !flat.contains(&format!("{key}=false")),
+                    "stand-in {name}: {package}/Cargo.toml sets {key} = false, so cargo does not \
+                     find its binaries or its tests by their folders and the hosted archive \
+                     lacks {name}"
+                );
+            }
+        }
+    }
+
     /// Both `mac-crates` jobs build the stand-in programs their tests start before the tests run,
     /// with `cargo xtask stand-ins` (xtask/src/stand_ins.rs): the hosted one in a step before its
     /// Tests step, so no test compiles one inside its time limit, and the nightly one in its Build
