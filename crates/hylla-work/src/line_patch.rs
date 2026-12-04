@@ -6,7 +6,7 @@
 //! plus OLD's lines that NEW lacks. Every line keeps its own terminator (`\n`,
 //! `\r\n`, or none at the end), so `apply` rebuilds OLD byte for byte.
 //!
-//! The byte form ([Patch::to_bytes]) is, in order: the format version (one
+//! The byte form (`Patch::to_bytes`) is, in order: the format version (one
 //! byte, 1); the first 8 bytes of OLD's SHA-256; OLD's length in bytes; the
 //! number of operations; then each operation: tag 0 with the first NEW line
 //! and the line count of a copy, or tag 1 with the byte length and the UTF-8
