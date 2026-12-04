@@ -447,7 +447,9 @@ pub struct GraphViewQuery {
     pub kinds: Vec<String>,
     /// Whether the view draws package and lock file nodes and their edges,
     /// which the default leaves out; passed to the core unchanged (see
-    /// `hylla_search::analytics::left_out_by_default`).
+    /// `hylla_search::analytics::left_out_by_default`). It does nothing when
+    /// `kinds` is named: that list alone decides, and naming a package kind in
+    /// it draws those nodes.
     #[serde(default)]
     pub include_packages: bool,
     /// Whether to populate [`GraphView::concept_groups`] — left
