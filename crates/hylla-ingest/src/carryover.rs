@@ -1,28 +1,41 @@
 //! Summary carry-over across a re-ingest.
 //!
-//! A node that depends on nothing that changed KEEPS its summary; a node whose
-//! own bytes changed, or any of whose dependencies changed, owes a new one all
-//! the way up to the artifact. Without this, every re-ingest
-//! re-spends the whole corpus's tokens.
+//! The rule is the developer's: an item owes a new row and summary when its
+//! own text changed (with the block above it), or a child's or an edge
+//! target's summary is owed. Nothing else. A summary is written from exactly
+//! the item's own text, its direct children's summaries and the summaries of
+//! its dependency-edge targets, so those three are all that can make it
+//! stale. A node that owes nothing keeps its summary; without this, every
+//! re-ingest re-spends the whole corpus's tokens.
 //!
-//! "Changed" is a node that is new, whose [`hylla_model::content_fingerprint`]
-//! drifted (it folds in the file hashes, so any edit to a file drifts every
-//! node located in it), or whose own dependencies are not the ones it had: a
-//! summary built from a callee that is gone describes a call that is not
-//! there. "Depends on" is [`Edge::is_dependency_ordering`] plus containment: a
-//! container's summary accumulates from its children, which is what carries
-//! staleness up to the artifact node.
+//! A node is a seed when it is new or its own text changed
+//! ([`own_text_changed`]): its kind, name, content, file or own span hash, or
+//! the block directly above it back to the nearest blank line, in any syntax.
+//! A container's own text is its whole span: its span hash covers its header
+//! and every piece it holds. A node is a seed too when its dependency targets
+//! are not the ones it had: a summary built from a callee that is gone
+//! describes a call that is not there.
+//!
+//! From the seeds, staleness goes to each node whose summary accumulates a
+//! stale one: [`Edge::is_dependency_ordering`] (a node whose dependency
+//! changed is restated) and containment, up from a child to its container
+//! and on to the artifact node. It never goes down from a container to what
+//! it holds, and never along a use no edge carries.
 //!
 //! The same set is what the unchanged-row keep must restate: a dependant owes
 //! a new generation, and with it a new row id, whether or not it held a
 //! summary.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU32;
 
+use camino::Utf8Path;
 use hylla_llm::EmbedOutcome;
 use hylla_llm::fallback::{FallbackAction, FallbackEvent, FallbackField};
-use hylla_model::{Edge, EdgeFamily, EnrichmentStatus, HashHex, Node, NodeId, Snapshot};
+use hylla_model::{
+    Edge, EdgeFamily, EnrichmentStatus, HashHex, Locator, Node, NodeCore, NodeId, Snapshot,
+};
 use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
 
 use crate::embedding::{ContentEmbeddingRuntime, ContentFallback, EmbeddingLowerError};
@@ -76,6 +89,296 @@ fn dependencies<'a>(
     out
 }
 
+/// Whether the own text of `after` differs from that of `before`.
+///
+/// First what the node holds itself: its kind, its name, its content, its
+/// file and the hash of its own span. The span hash covers the node's own
+/// normalized bytes and no offset, so a node moved by an edit above it reads
+/// as unchanged. Its place and its file's hashes are left out: they change
+/// with any edit to the file. A container holds no content, so its span hash
+/// is its own text: its header and every piece it holds. A node with no
+/// locator, such as a source file whose text is its content, is compared by
+/// that content.
+///
+/// Then the text its file holds around it, read from the pieces that tile
+/// the file on each side ([`FileText`]): the block directly above it back to
+/// the nearest blank line, whatever the syntax (the developer's ruling:
+/// editing only the doc comment changes the item, and attributes and
+/// decorators say what it is too), and the raw bytes of its range when it
+/// holds no content and no piece of its own tiles it (a markdown section, a
+/// marker), which its normalized span hash reads past. Where the pieces do
+/// not hold its file's text (a markdown file, a file that is not UTF-8), any
+/// change to the file's raw bytes seeds it: a missed seed is a stale
+/// summary, an extra one only costs time.
+fn own_text_changed<'a>(
+    before: &'a NodeCore,
+    before_side: &'a Side<'a>,
+    after: &'a NodeCore,
+    after_side: &'a Side<'a>,
+    same: &mut SameBytes<'a>,
+) -> bool {
+    fn span(core: &NodeCore) -> Option<(&Utf8Path, &HashHex)> {
+        core.locator
+            .as_ref()
+            .map(|l| (l.file_path.as_path(), &l.region_hash))
+    }
+    if before.kind != after.kind
+        || before.name != after.name
+        || before.content != after.content
+        || span(before) != span(after)
+    {
+        return true;
+    }
+    let (Some(was), Some(is)) = (before.locator.as_ref(), after.locator.as_ref()) else {
+        return false;
+    };
+    // The same raw file and the same place: every byte around the node is
+    // what it was.
+    if was.file_raw_hash == is.file_raw_hash
+        && was.start_byte == is.start_byte
+        && was.end_byte == is.end_byte
+    {
+        return false;
+    }
+    let (Some(old), Some(new)) = (
+        before_side.text(&was.file_path),
+        after_side.text(&is.file_path),
+    ) else {
+        return was.file_raw_hash != is.file_raw_hash;
+    };
+    let (Some(old_range), Some(new_range)) = (old.range(was), new.range(is)) else {
+        return was.file_raw_hash != is.file_raw_hash;
+    };
+    let old_block = (old.block_start(old_range.0), old_range.0);
+    let new_block = (new.block_start(new_range.0), new_range.0);
+    if !same.bytes(
+        (was.file_path.as_path(), old),
+        old_block,
+        (is.file_path.as_path(), new),
+        new_block,
+    ) {
+        return true;
+    }
+    let untiled = |side: &Side<'_>, core: &NodeCore| !side.tiled.contains(&core.id);
+    before.content.is_none()
+        && (untiled(before_side, before) || untiled(after_side, after))
+        && !same.bytes(
+            (was.file_path.as_path(), old),
+            old_range,
+            (is.file_path.as_path(), new),
+            new_range,
+        )
+}
+
+/// One side's nodes in the files whose raw bytes changed, as the files they
+/// tile: what [`own_text_changed`] reads around a node. A file whose raw
+/// bytes are the same on both sides has no node here: none of its nodes can
+/// have changed around it.
+struct Side<'a> {
+    /// Each file's pieces: the located nodes holding the exact text of their
+    /// range. A file's text is stitched from them on first use, so only the
+    /// files a changed node sits in are ever stitched.
+    pieces: HashMap<&'a Utf8Path, (Vec<Piece<'a>>, OnceCell<FileText>)>,
+    /// The nodes whose bytes their own pieces tile: a change inside one
+    /// reaches it through its pieces.
+    tiled: HashSet<&'a NodeId>,
+}
+
+/// One piece of a file: its range, its id (the tie-break between two pieces
+/// of one range) and its text.
+type Piece<'a> = (u64, u64, &'a NodeId, &'a str);
+
+impl<'a> Side<'a> {
+    /// The side of `nodes` and `edges` in `files` alone.
+    fn of(
+        nodes: impl Iterator<Item = &'a Node>,
+        edges: &'a [Edge],
+        files: &HashSet<&'a Utf8Path>,
+    ) -> Self {
+        let mut in_side: HashSet<&'a NodeId> = HashSet::new();
+        let mut pieces: HashMap<&'a Utf8Path, (Vec<Piece<'a>>, OnceCell<FileText>)> =
+            HashMap::new();
+        let in_files = |node: &&'a Node| {
+            node.core
+                .locator
+                .as_ref()
+                .is_some_and(|at| files.contains(at.file_path.as_path()))
+        };
+        for node in nodes.filter(in_files) {
+            in_side.insert(&node.core.id);
+            let (Some(at), Some(text)) = (node.core.locator.as_ref(), node.core.content.as_deref())
+            else {
+                continue;
+            };
+            if at.start_byte < at.end_byte
+                && u64::try_from(text.len()).is_ok_and(|len| len == at.end_byte - at.start_byte)
+            {
+                pieces.entry(at.file_path.as_path()).or_default().0.push((
+                    at.start_byte,
+                    at.end_byte,
+                    &node.core.id,
+                    text,
+                ));
+            }
+        }
+        let tiled = edges
+            .iter()
+            .filter(|e| e.edge_family == EdgeFamily::Contains && e.span.is_some())
+            .filter_map(|e| in_side.get(&e.from).copied())
+            .collect();
+        Self { pieces, tiled }
+    }
+
+    /// `file`'s text as its pieces hold it, stitched once.
+    fn text(&self, file: &Utf8Path) -> Option<&FileText> {
+        let (pieces, text) = self.pieces.get(file)?;
+        Some(text.get_or_init(|| FileText::stitch(pieces)))
+    }
+}
+
+/// One file's text as its pieces hold it, and where each blank line ends.
+struct FileText {
+    text: String,
+    /// The byte after each line that holds only whitespace, in order.
+    blank_ends: Vec<usize>,
+    /// Whether the pieces covered every byte up to the text's end. A hole
+    /// is filled with NUL bytes so offsets stay true, but its bytes are
+    /// unknown, so nothing in such a file is compared by them.
+    whole: bool,
+}
+
+impl FileText {
+    /// The text of `pieces`, laid end to end by range. Where pieces overlap,
+    /// the one starting first, then the longer, then the lesser id wins:
+    /// an order that does not depend on how the nodes were read.
+    fn stitch(pieces: &[Piece<'_>]) -> Self {
+        let mut ordered: Vec<&Piece<'_>> = pieces.iter().collect();
+        ordered.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(b.2)));
+        let mut text = String::new();
+        let mut whole = true;
+        for &&(start, end, _, piece) in &ordered {
+            let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
+                whole = false;
+                continue;
+            };
+            if end <= text.len() {
+                continue;
+            }
+            if start > text.len() {
+                whole = false;
+                text.push_str(&"\0".repeat(start - text.len()));
+            }
+            match piece.get(text.len() - start..) {
+                Some(rest) => text.push_str(rest),
+                None => whole = false,
+            }
+        }
+        let mut blank_ends = Vec::new();
+        let mut line_start = 0;
+        for (at, byte) in text.bytes().enumerate() {
+            if byte == b'\n' {
+                if text[line_start..at].trim().is_empty() {
+                    blank_ends.push(at + 1);
+                }
+                line_start = at + 1;
+            }
+        }
+        Self {
+            text,
+            blank_ends,
+            whole,
+        }
+    }
+
+    /// `at`'s range in this text, when the pieces hold every byte of it.
+    fn range(&self, at: &Locator) -> Option<(usize, usize)> {
+        let start = usize::try_from(at.start_byte).ok()?;
+        let end = usize::try_from(at.end_byte).ok()?;
+        (self.whole && start <= end && end <= self.text.len()).then_some((start, end))
+    }
+
+    /// Where the leading block of an item starting at `start` begins: just
+    /// after the last blank line that ends at or before `start`, or the
+    /// file's start.
+    fn block_start(&self, start: usize) -> usize {
+        let after = self.blank_ends.partition_point(|&end| end <= start);
+        after.checked_sub(1).map_or(0, |i| self.blank_ends[i])
+    }
+}
+
+/// Byte comparisons between the two sides, each run once per pair of start
+/// offsets: how far the two texts agree from there is kept and extended as
+/// longer ranges are asked. Every leading block of one stretch between two
+/// blank lines starts at one offset, so a stretch's bytes are read once
+/// however many items it holds.
+#[derive(Default)]
+struct SameBytes<'a> {
+    agreed: HashMap<(&'a Utf8Path, usize, &'a Utf8Path, usize), (usize, bool)>,
+}
+
+impl<'a> SameBytes<'a> {
+    /// Whether `old`'s text in `old_range` is `new`'s text in `new_range`.
+    fn bytes(
+        &mut self,
+        (old_file, old): (&'a Utf8Path, &FileText),
+        old_range: (usize, usize),
+        (new_file, new): (&'a Utf8Path, &FileText),
+        new_range: (usize, usize),
+    ) -> bool {
+        let len = old_range.1 - old_range.0;
+        if len != new_range.1 - new_range.0 {
+            return false;
+        }
+        if len == 0 {
+            return true;
+        }
+        let (agreed, ended) = self
+            .agreed
+            .entry((old_file, old_range.0, new_file, new_range.0))
+            .or_insert((0, false));
+        if *agreed >= len {
+            return true;
+        }
+        if *ended {
+            return false;
+        }
+        let old_bytes = &old.text.as_bytes()[old_range.0..old_range.1];
+        let new_bytes = &new.text.as_bytes()[new_range.0..new_range.1];
+        let more = old_bytes[*agreed..]
+            .iter()
+            .zip(&new_bytes[*agreed..])
+            .take_while(|(a, b)| a == b)
+            .count();
+        *agreed += more;
+        *ended = *agreed < len;
+        !*ended
+    }
+}
+
+/// Each file whose raw bytes differ between the two sides, or that only one
+/// side holds: the files [`Side`] reads. A file whose raw bytes are the
+/// same holds every byte it held, so none of its nodes changed around it.
+fn changed_files<'a>(
+    previous: impl Iterator<Item = &'a Node>,
+    nodes: &'a [Node],
+) -> HashSet<&'a Utf8Path> {
+    let mut hashes: HashMap<&'a Utf8Path, [Option<&'a HashHex>; 2]> = HashMap::new();
+    let sides = previous
+        .map(|node| (0, node))
+        .chain(nodes.iter().map(|node| (1, node)));
+    for (side, node) in sides {
+        if let Some(at) = node.core.locator.as_ref() {
+            hashes.entry(at.file_path.as_path()).or_default()[side]
+                .get_or_insert(&at.file_raw_hash);
+        }
+    }
+    hashes
+        .into_iter()
+        .filter(|(_, [old, new])| old != new)
+        .map(|(file, _)| file)
+        .collect()
+}
+
 /// Every candidate node that owes a new generation: new, changed, depending on
 /// other nodes than before, or depending — transitively — on one that is.
 #[must_use]
@@ -96,16 +399,20 @@ pub fn restated(
     let before = dependencies(previous_edges.iter());
     let after = dependencies(edges.iter());
 
-    let mut stale: Vec<bool> = nodes
-        .iter()
-        .map(|n| match previous.get(&n.core.id) {
+    let files = changed_files(previous.values(), nodes);
+    let side_before = Side::of(previous.values(), previous_edges, &files);
+    let side_after = Side::of(nodes.iter(), edges, &files);
+    let mut same = SameBytes::default();
+    let mut stale: Vec<bool> = Vec::with_capacity(nodes.len());
+    for n in nodes {
+        stale.push(match previous.get(&n.core.id) {
             None => true,
             Some(prev) => {
-                prev.core.content_fingerprint() != n.core.content_fingerprint()
+                own_text_changed(&prev.core, &side_before, &n.core, &side_after, &mut same)
                     || before.get(&n.core.id) != after.get(&n.core.id)
             }
-        })
-        .collect();
+        });
+    }
 
     // dependants[i] = the candidate nodes whose summary accumulates node i.
     let mut dependants: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
@@ -319,7 +626,8 @@ pub fn lower_carried_summaries(
 #[cfg(test)]
 mod tests {
     use hylla_model::{
-        ArtifactRef, ConfidenceTier, Enrichment, NodeCore, NodeIdBuilder, Scope, SnapshotWindow,
+        ArtifactRef, ConfidenceTier, ContainsSpan, Enrichment, ExternalCall, Locator, NodeCore,
+        NodeIdBuilder, Scope, SnapshotWindow,
     };
 
     use super::*;
@@ -521,6 +829,946 @@ mod tests {
             "nothing it depends on changed"
         );
         assert_eq!(report.summaries_invalidated, 2, "{report:?}");
+    }
+
+    /// `node` placed at `start` in `file.rs`, whose whole bytes hash to
+    /// `file_hash`, its own span hashing to `region`.
+    fn located(path: &str, content: &str, start: u64, file_hash: &str, region: &str) -> Node {
+        let mut n = summarized(path, content);
+        n.core.locator = Some(Locator {
+            file_path: "file.rs".into(),
+            start_byte: start,
+            end_byte: start + content.len() as u64,
+            start_line: u32::try_from(start).expect("small") + 1,
+            start_col: 0,
+            end_line: u32::try_from(start).expect("small") + 2,
+            end_col: 0,
+            region_hash: HashHex::parse(region).expect("hex"),
+            file_raw_hash: HashHex::parse(file_hash).expect("hex"),
+            file_norm_hash: HashHex::parse(file_hash).expect("hex"),
+        });
+        n
+    }
+
+    /// A comment above `callee`, a blank line between, moves it and changes
+    /// its file's hashes, not one byte of its own: neither it nor `caller`
+    /// owes a new summary. A change of its own bytes does, and reaches
+    /// `caller`.
+    #[test]
+    fn a_node_is_stale_by_its_own_bytes_not_by_its_place_or_its_files() {
+        let edges = vec![edge(
+            "caller",
+            "callee",
+            EdgeFamily::DependsOn,
+            Some("calls"),
+        )];
+        for (case, above, body, stale) in [
+            ("moved", "// a note\n\n", "body", false),
+            ("edited", "", "bodY", true),
+        ] {
+            let mut prior = laid_out(&[(Some("callee"), "body"), (None, "\n")]);
+            for n in &mut prior {
+                n.enrichment = summarized("callee", "body").enrichment;
+            }
+            prior.push(summarized("caller", "caller body"));
+            let previous = previous_of(prior);
+            let mut candidate = laid_out(&[(None, above), (Some("callee"), body), (None, "\n")]);
+            candidate.push(node("caller", "caller body"));
+            for n in &mut candidate {
+                n.enrichment = None;
+            }
+            carry_summaries(&previous, &edges, &mut candidate, &edges);
+            for path in ["callee", "caller"] {
+                assert_eq!(
+                    summary_of(&candidate, path).is_none(),
+                    stale,
+                    "{case}: {path}"
+                );
+            }
+        }
+    }
+
+    /// The nodes of `file.rs` laid out end to end from `pieces`: a named
+    /// piece is a declaration, an unnamed one the interstitial run between
+    /// declarations, as the parser tiles a file. Every declaration's own span
+    /// hashes alike, so only the runs differ between two layouts; the file's
+    /// raw hash is a hash of the whole text, as the parser's is.
+    fn laid_out(pieces: &[(Option<&str>, &str)]) -> Vec<Node> {
+        let file_hash = text_hash(pieces.iter().map(|(_, text)| *text));
+        let mut at = 0;
+        let mut out = Vec::new();
+        for (ordinal, (name, text)) in pieces.iter().enumerate() {
+            if text.is_empty() {
+                continue;
+            }
+            let mut n = match name {
+                Some(name) => node(name, text),
+                None => {
+                    let mut gap = node(&format!("interstitial {ordinal}"), text);
+                    gap.core.kind = crate::builder::code::INTERSTITIAL_KIND.into();
+                    gap
+                }
+            };
+            n.core.locator = located("", text, at, &file_hash, "aaaaaaaaaaaaaaaa")
+                .core
+                .locator;
+            at += text.len() as u64;
+            out.push(n);
+        }
+        out
+    }
+
+    /// A 16-hex hash of the text `parts` make end to end (FNV-1a): two
+    /// layouts of one text share it, two texts almost never do.
+    fn text_hash<'t>(parts: impl Iterator<Item = &'t str>) -> String {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in parts.flat_map(str::bytes) {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("{hash:016x}")
+    }
+
+    /// `file.rs` laid out around `shape` and `other`: the run `above_shape`,
+    /// `shape`, the run `above_other`, `other`. Text between two `|` in a
+    /// run is a declaration of its own, as the parser reads an attribute or a
+    /// decorator; the rest are interstitial runs. `square` and `user` sit in
+    /// other files.
+    fn around_shape_and_other(above_shape: &str, above_other: &str) -> Vec<Node> {
+        let mut pieces: Vec<(Option<String>, &str)> = Vec::new();
+        for (run, item, text) in [
+            (above_shape, "shape", "pub trait Shape {}"),
+            (above_other, "other", "pub fn other() {}"),
+        ] {
+            for (i, piece) in run.split('|').enumerate() {
+                let name = (i % 2 == 1).then(|| format!("attribute {}", pieces.len()));
+                pieces.push((name, piece));
+            }
+            pieces.push((Some(item.to_owned()), text));
+        }
+        pieces.push((None, "\n"));
+        let pieces: Vec<(Option<&str>, &str)> = pieces
+            .iter()
+            .map(|(name, text)| (name.as_deref(), *text))
+            .collect();
+        let mut nodes = laid_out(&pieces);
+        nodes.push(node("square", "impl Shape for Square {}"));
+        nodes.push(node("user", "fn user() { other() }"));
+        nodes
+    }
+
+    /// The developer's ruling: the comment block directly above an item, and
+    /// its attributes, are part of it, though its span starts below them. The
+    /// block is all text directly above the item back to the nearest blank
+    /// line, in any syntax. `square` implements `shape` and `user` calls
+    /// `other`. Each row edits the runs above them and names which of the
+    /// four owe a new summary.
+    #[test]
+    fn the_text_directly_above_an_item_back_to_a_blank_line_is_part_of_it() {
+        let edges = vec![
+            edge("square", "shape", EdgeFamily::DependsOn, Some("implements")),
+            edge("user", "other", EdgeFamily::DependsOn, Some("calls")),
+        ];
+        let header = "//! The file.\n\n";
+        let doc_added = format!("{header}/// Anything with an area.\n");
+        let shape: &[&str] = &["shape", "square"];
+        let other: &[&str] = &["other", "user"];
+        let none: &[&str] = &[];
+        let rows: Vec<(&str, [&str; 4], &[&str])> = vec![
+            (
+                "a /// doc added above a trait",
+                [header, &doc_added, "\n\n", "\n\n"],
+                shape,
+            ),
+            (
+                "a JSDoc added above a function",
+                [
+                    "import { x } from \"y\";\n\n",
+                    "import { x } from \"y\";\n\n/**\n * Anything with an area.\n */\n",
+                    "\n\n",
+                    "\n\n",
+                ],
+                shape,
+            ),
+            (
+                "a // line added directly above",
+                ["", "// What it does.\n", "\n\n", "\n\n"],
+                shape,
+            ),
+            (
+                "a /// doc edited",
+                ["/// Old words.\n", "/// New words.\n", "\n\n", "\n\n"],
+                shape,
+            ),
+            (
+                "an attribute added above",
+                ["/// Doc.\n", "/// Doc.\n|#[inline]|\n", "\n\n", "\n\n"],
+                shape,
+            ),
+            (
+                "a doc edited above an attribute",
+                [
+                    "/// Old\n|#[must_use]|\n",
+                    "/// New\n|#[must_use]|\n",
+                    "\n\n",
+                    "\n\n",
+                ],
+                shape,
+            ),
+            (
+                "an attribute edited",
+                [
+                    "|#[derive(Debug)]|\n",
+                    "|#[derive(Debug, Clone)]|\n",
+                    "\n\n",
+                    "\n\n",
+                ],
+                shape,
+            ),
+            (
+                "a multi-line attribute edited",
+                [
+                    "|#[serde(\n    rename = \"a\",\n)]|\n",
+                    "|#[serde(\n    rename = \"b\",\n)]|\n",
+                    "\n\n",
+                    "\n\n",
+                ],
+                shape,
+            ),
+            (
+                "a multi-line decorator edited",
+                [
+                    "|@app.route(\n    \"/old\",\n)|\n",
+                    "|@app.route(\n    \"/new\",\n)|\n",
+                    "\n\n",
+                    "\n\n",
+                ],
+                shape,
+            ),
+            (
+                "a SQL comment edited",
+                ["-- Old note.\n", "-- New note.\n", "\n\n", "\n\n"],
+                shape,
+            ),
+            (
+                "an HTML comment edited",
+                [
+                    "<!-- Old note. -->\n",
+                    "<!-- New note. -->\n",
+                    "\n\n",
+                    "\n\n",
+                ],
+                shape,
+            ),
+            (
+                "a block comment edited",
+                [
+                    "/* Old\n * note. */\n",
+                    "/* New\n * note. */\n",
+                    "\n\n",
+                    "\n\n",
+                ],
+                shape,
+            ),
+            (
+                "a CRLF doc edited",
+                ["/// Old.\r\n", "/// New.\r\n", "\r\n\r\n", "\r\n\r\n"],
+                shape,
+            ),
+            (
+                "an attribute of the other item edited",
+                ["", "", "\n\n|#[inline]|\n", "\n\n|#[cold]|\n"],
+                other,
+            ),
+            (
+                "a comment added above another item",
+                [header, header, "\n\n", "\n\n// About other.\n"],
+                other,
+            ),
+            // Over-seeding the ruling accepts: no blank line parts the file's
+            // own header, or a line of code, from the item below it.
+            (
+                "the file's own inner doc added directly above the first item",
+                ["", "//! The file.\n", "\n\n", "\n\n"],
+                shape,
+            ),
+            (
+                "a comment added at the end of the line of code directly above",
+                ["use a::b;\n", "use a::b; // why\n", "\n\n", "\n\n"],
+                shape,
+            ),
+            (
+                "a comment added two lines above, a blank line between",
+                ["", "// A note.\n\n", "\n\n", "\n\n// A note.\n\n"],
+                none,
+            ),
+            (
+                "a comment a blank line above edited",
+                ["// Old note.\n\n", "// New note.\n\n", "\n\n", "\n\n"],
+                none,
+            ),
+            (
+                "a comment a line of spaces above edited",
+                ["// Old note.\n   \n", "// New note.\n   \n", "\n\n", "\n\n"],
+                none,
+            ),
+            (
+                "a CRLF comment a blank line above edited",
+                ["// Old.\r\n\r\n", "// New.\r\n\r\n", "\r\n\r\n", "\r\n\r\n"],
+                none,
+            ),
+            (
+                "a comment above another item, a blank line below it, edited",
+                ["", "", "\n\n// Old.\n\n", "\n\n// New.\n\n"],
+                none,
+            ),
+            (
+                "a licence block added at the top, a blank line below it",
+                ["", "// Licence: MIT.\n\n", "\n\n", "\n\n"],
+                none,
+            ),
+            (
+                "the item moved down by a blank line",
+                ["/// Doc.\n", "\n/// Doc.\n", "\n\n", "\n\n\n"],
+                none,
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (case, [shape_before, shape_after, other_before, other_after], owed) in rows {
+            let previous = previous_of(around_shape_and_other(shape_before, other_before));
+            let candidate = around_shape_and_other(shape_after, other_after);
+            let stale = restated(&previous, &edges, &candidate, &edges);
+            let owe: BTreeSet<&str> = ["shape", "square", "other", "user"]
+                .into_iter()
+                .filter(|name| stale.contains(&id(name)))
+                .collect();
+            let want: BTreeSet<&str> = owed.iter().copied().collect();
+            if owe != want {
+                wrong.push(format!("{case}: owes {owe:?}, expected {want:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A node's calls out of the graph are not its own text, nor a child's
+    /// or an edge target's summary: `use serde_json::to_string` became `use
+    /// toml::to_string` above an unchanged `save`, a blank line between, and
+    /// neither `save` nor its caller owes a new summary. The keep step still
+    /// writes `save`'s row, because it compares whole rows.
+    #[test]
+    fn a_node_whose_external_calls_changed_keeps_its_summary() {
+        let call = |path: &str| ExternalCall {
+            name: "to_string".into(),
+            detail: String::new(),
+            path: path.into(),
+            line: 0,
+            character: 7,
+        };
+        let body = "fn save() -> String { to_string() }";
+        let mut before = summarized("save", body);
+        before.core.external_calls = vec![call("serde_json/src/ser.rs")];
+        let previous = previous_of(vec![before, summarized("caller", "fn caller() { save() }")]);
+        let edges = vec![edge("caller", "save", EdgeFamily::DependsOn, Some("calls"))];
+        for (case, path) in [
+            ("its callee moved to another crate", "toml/src/ser.rs"),
+            ("its callee stayed", "serde_json/src/ser.rs"),
+        ] {
+            let mut save = node("save", body);
+            save.core.external_calls = vec![call(path)];
+            let candidate = vec![save, node("caller", "fn caller() { save() }")];
+            let stale = restated(&previous, &edges, &candidate, &edges);
+            assert!(!stale.contains(&id("save")), "{case}: save");
+            assert!(!stale.contains(&id("caller")), "{case}: caller");
+        }
+    }
+
+    /// `file.rs` holding one container whose header is `header`: in it `a`,
+    /// then, a blank line between, `b`, each a piece the container's spanned
+    /// `contains` edges reach. `user` calls `b` from another file.
+    fn in_container(header: &str) -> (Vec<Node>, Vec<Edge>) {
+        let runs = [
+            (None, format!("{header}\n    ")),
+            (Some("a"), "fn a() {}".to_owned()),
+            (None, "\n\n    ".to_owned()),
+            (Some("b"), "fn b() {}".to_owned()),
+            (None, "\n}\n".to_owned()),
+        ];
+        let pieces: Vec<(Option<&str>, &str)> = runs
+            .iter()
+            .map(|(name, text)| (*name, text.as_str()))
+            .collect();
+        let mut nodes = laid_out(&pieces);
+        let mut edges: Vec<Edge> = nodes
+            .iter()
+            .enumerate()
+            .map(|(ordinal, piece)| {
+                let at = piece.core.locator.as_ref().expect("a piece is located");
+                spanned("container", &piece.core.id, at, ordinal)
+            })
+            .collect();
+        edges.push(edge("user", "b", EdgeFamily::DependsOn, Some("calls")));
+        let end = runs.iter().map(|(_, text)| text.len() as u64).sum();
+        let mut container = node("container", "");
+        container.core.content = None;
+        let mut at = nodes[0].core.locator.clone().expect("located");
+        at.end_byte = end;
+        container.core.locator = Some(at);
+        nodes.push(container);
+        nodes.push(node("user", "fn user() { b() }"));
+        (nodes, edges)
+    }
+
+    /// A spanned `contains` edge from `from` to the piece `to` at `at`.
+    fn spanned(from: &str, to: &NodeId, at: &Locator, ordinal: usize) -> Edge {
+        let mut contains = edge(from, from, EdgeFamily::Contains, None);
+        contains.to = to.clone();
+        contains.span = Some(ContainsSpan {
+            ordinal: u32::try_from(ordinal).expect("a small fixture"),
+            start: at.start_byte,
+            end: at.end_byte,
+        });
+        contains
+    }
+
+    /// A container's header is its own text, not its members': a changed
+    /// header makes the container owe a new summary through the piece that
+    /// holds the header, which it contains. `a` starts on the line below the
+    /// header, so the header is in the block above `a` and `a` owes too. `b`,
+    /// a blank line below `a`, owes nothing: its summary is not written from
+    /// its container's header. Nor does `user`, which calls `b`.
+    #[test]
+    fn a_changed_container_header_restates_the_container_not_what_it_holds() {
+        let rows = [
+            (
+                "a bound changed",
+                "impl<T: Clone> Foo<T> {",
+                "impl<T: Copy> Foo<T> {",
+                true,
+            ),
+            ("made unsafe", "impl Foo {", "unsafe impl Foo {", true),
+            (
+                "a class's base changed",
+                "class A extends B {",
+                "class A extends C {",
+                true,
+            ),
+            ("unchanged", "impl Foo {", "impl Foo {", false),
+        ];
+        let mut wrong = Vec::new();
+        for (case, before, after, changed) in rows {
+            let (prior, prior_edges) = in_container(before);
+            let (candidate, edges) = in_container(after);
+            let stale = restated(&previous_of(prior), &prior_edges, &candidate, &edges);
+            for (name, owed) in [
+                ("container", changed),
+                ("a", changed),
+                ("b", false),
+                ("user", false),
+            ] {
+                if stale.contains(&id(name)) != owed {
+                    wrong.push(format!("{case}: {name} owes {}", !owed));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// `nodes` with their file's raw hash set to `file_hash`.
+    fn in_file_hashed(mut nodes: Vec<Node>, file_hash: &str) -> Vec<Node> {
+        for n in &mut nodes {
+            if let Some(at) = n.core.locator.as_mut() {
+                at.file_raw_hash = HashHex::parse(file_hash).expect("hex");
+            }
+        }
+        nodes
+    }
+
+    /// A located node with no content of its own (a markdown section, a
+    /// marker, a piece of a file that is not UTF-8) is compared by the raw
+    /// bytes of its range, which its region hash reads past: a hard break's
+    /// two trailing spaces, a CR. Where its file's pieces hold no text, its
+    /// whole file's raw hash decides.
+    #[test]
+    fn a_node_without_content_is_stale_by_its_raw_bytes() {
+        const OLD_FILE: &str = "1111111111111111";
+        const NEW_FILE: &str = "2222222222222222";
+        let bare = |name: &str, text: &str, start: u64, file_hash: &str| {
+            let mut n = located(name, text, start, file_hash, "aaaaaaaaaaaaaaaa");
+            n.core.content = None;
+            n
+        };
+        // No piece holds the file's text: a markdown file, a file that is not
+        // UTF-8.
+        for (case, after, owed) in [
+            ("its file changed", NEW_FILE, true),
+            ("unchanged", OLD_FILE, false),
+        ] {
+            let previous = previous_of(vec![
+                bare("section", "## Title\nText.\n", 0, OLD_FILE),
+                bare("next", "## Next\n", 15, OLD_FILE),
+            ]);
+            let candidate = vec![
+                bare("section", "## Title  \nText.\n", 0, after),
+                bare("next", "## Next\n", 17, after),
+            ];
+            let stale = restated(&previous, &[], &candidate, &[]);
+            for name in ["section", "next"] {
+                assert_eq!(stale.contains(&id(name)), owed, "{case}: {name}");
+            }
+        }
+        // The pieces hold the text: two markers, one over bytes that changed
+        // only by trailing spaces, one over bytes that did not.
+        let file = |gap: &str, file_hash: &str| {
+            let mut nodes = laid_out(&[
+                (Some("f"), "fn f() {}"),
+                (None, gap),
+                (Some("g"), "fn g() {}"),
+                (None, "\n"),
+            ]);
+            nodes.push(bare("trailing", gap, 9, file_hash));
+            nodes.push(bare("steady", "fn f() {}", 0, file_hash));
+            in_file_hashed(nodes, file_hash)
+        };
+        let previous = previous_of(file("\n// x\n\n", OLD_FILE));
+        let candidate = file("\n// x  \n\n", NEW_FILE);
+        let stale = restated(&previous, &[], &candidate, &[]);
+        assert!(stale.contains(&id("trailing")), "its own bytes changed");
+        assert!(!stale.contains(&id("steady")), "no byte of it changed");
+    }
+
+    /// `src` parsed as `name` by the shipped parser and laid out as the code
+    /// builder lays it out: the file holder, each block (one holding others
+    /// keeps no content), each run between blocks, and a spanned `contains`
+    /// edge to each piece.
+    fn parsed(name: &str, src: &str) -> (Vec<Node>, Vec<Edge>, crate::parser::ParsedFile) {
+        let parsed = crate::parser::FileParser::new()
+            .parse_bytes(Utf8Path::new(name), src.as_bytes())
+            .expect("parse");
+        let positions = crate::builder::ids::nest(&parsed.blocks);
+        let mut paths: Vec<String> = Vec::with_capacity(parsed.blocks.len());
+        for (block, pos) in parsed.blocks.iter().zip(&positions) {
+            let above = pos
+                .parent
+                .map_or_else(|| name.to_owned(), |p| paths[p].clone());
+            paths.push(format!(
+                "{above}/{}:{}:{}",
+                block.kind, block.name, pos.kind_ordinal
+            ));
+        }
+        let holder = |parent: Option<usize>| parent.map_or(name, |p| paths[p].as_str());
+        let mut file = node(name, "");
+        file.core.kind = hylla_model::node::SOURCE_FILE_KIND.into();
+        file.core.locator.clone_from(&parsed.locator);
+        file.core.content = if parsed.blocks.is_empty() {
+            parsed.content.clone()
+        } else {
+            None
+        };
+        let mut nodes = vec![file];
+        let mut edges = Vec::new();
+        for (i, (block, pos)) in parsed.blocks.iter().zip(&positions).enumerate() {
+            let mut n = node(&paths[i], "");
+            n.core.kind = format!("code.{}", block.kind).into();
+            n.core.locator = Some(block.locator.clone());
+            n.core.content = if positions.iter().any(|p| p.parent == Some(i)) {
+                None
+            } else {
+                block.content.clone()
+            };
+            edges.push(spanned(holder(pos.parent), &n.core.id, &block.locator, i));
+            nodes.push(n);
+        }
+        for (g, gap) in parsed.gaps.iter().enumerate() {
+            let mut n = node(&format!("{}/gap {g}", holder(gap.parent)), "");
+            n.core.kind = crate::builder::code::INTERSTITIAL_KIND.into();
+            n.core.locator = Some(gap.locator.clone());
+            n.core.content.clone_from(&gap.content);
+            edges.push(spanned(holder(gap.parent), &n.core.id, &gap.locator, g));
+            nodes.push(n);
+        }
+        (nodes, edges, parsed)
+    }
+
+    /// The node of `nodes` that holds `marker` most narrowly: the item a row
+    /// edits around, or the file holder when the parser found no block.
+    fn holding<'n>(nodes: &'n [Node], src: &str, marker: &str) -> &'n Node {
+        let at = src.find(marker).expect("the marker is in the source") as u64;
+        let end = at + marker.len() as u64;
+        nodes
+            .iter()
+            .filter(|n| n.core.kind.as_str() != crate::builder::code::INTERSTITIAL_KIND)
+            .filter(|n| {
+                n.core
+                    .locator
+                    .as_ref()
+                    .is_some_and(|l| l.start_byte <= at && end <= l.end_byte)
+            })
+            .min_by_key(|n| {
+                let l = n.core.locator.as_ref().expect("located");
+                l.end_byte - l.start_byte
+            })
+            .expect("the file holder holds every byte")
+    }
+
+    /// Rows through the shipped parser: (file, before, after, the text of
+    /// the item, whether it and the node that calls it owe a new summary).
+    const PARSED_ROWS: [(&str, &str, &str, &str, bool); 11] = [
+        (
+            "lib.rs",
+            "/// Old\n#[must_use]\npub fn f() -> i32 {\n    1\n}\n",
+            "/// New\n#[must_use]\npub fn f() -> i32 {\n    1\n}\n",
+            "pub fn f",
+            true,
+        ),
+        (
+            "lib.rs",
+            "#[serde(\n    rename = \"a\",\n)]\npub struct S;\n",
+            "#[serde(\n    rename = \"b\",\n)]\npub struct S;\n",
+            "pub struct S",
+            true,
+        ),
+        (
+            "lib.rs",
+            "// Old.\n\npub fn f() {}\n",
+            "// New.\n\npub fn f() {}\n",
+            "pub fn f",
+            false,
+        ),
+        // A container's header is its own text: the impl owes, and a method
+        // a blank line below the header does not.
+        (
+            "lib.rs",
+            "impl<T: Clone> Foo<T> {\n    fn a() {}\n\n    fn b() {}\n}\n",
+            "impl<T: Copy> Foo<T> {\n    fn a() {}\n\n    fn b() {}\n}\n",
+            "impl<T: Copy>",
+            true,
+        ),
+        (
+            "lib.rs",
+            "impl<T: Clone> Foo<T> {\n    fn a() {}\n\n    fn b() {}\n}\n",
+            "impl<T: Copy> Foo<T> {\n    fn a() {}\n\n    fn b() {}\n}\n",
+            "fn b",
+            false,
+        ),
+        (
+            "m.py",
+            "import os\n\n@app.route(\n    \"/old\",\n)\ndef h():\n    return 1\n",
+            "import os\n\n@app.route(\n    \"/new\",\n)\ndef h():\n    return 1\n",
+            "def h",
+            true,
+        ),
+        (
+            "m.py",
+            "class A(B):\n    x = 1\n\n    def m(self):\n        pass\n",
+            "class A(C):\n    x = 1\n\n    def m(self):\n        pass\n",
+            "class A(C)",
+            true,
+        ),
+        (
+            "m.py",
+            "class A(B):\n    x = 1\n\n    def m(self):\n        pass\n",
+            "class A(C):\n    x = 1\n\n    def m(self):\n        pass\n",
+            "def m",
+            false,
+        ),
+        (
+            "schema.sql",
+            "-- Old note.\nCREATE TABLE t (id INTEGER);\n",
+            "-- New note.\nCREATE TABLE t (id INTEGER);\n",
+            "CREATE TABLE",
+            true,
+        ),
+        (
+            "page.html",
+            "<html>\n<body>\n<!-- Old note. -->\n<p>Hi</p>\n</body>\n</html>\n",
+            "<html>\n<body>\n<!-- New note. -->\n<p>Hi</p>\n</body>\n</html>\n",
+            "<p>Hi",
+            true,
+        ),
+        (
+            "lib.rs",
+            "pub fn f() {}\r\n\r\n// Old.\r\n\r\npub fn g() {}\r\n",
+            "pub fn f() {}\r\n\r\n// New.\r\n\r\npub fn g() {}\r\n",
+            "pub fn g",
+            false,
+        ),
+    ];
+
+    /// The rows of [`PARSED_ROWS`] through the shipped parser: the pieces it
+    /// cuts carry the text above an item, whatever the language.
+    #[test]
+    fn the_shipped_parser_s_pieces_carry_the_text_above_an_item() {
+        let mut wrong = Vec::new();
+        for (name, before, after, marker, owed) in PARSED_ROWS {
+            let (prior, mut prior_edges, _) = parsed(name, before);
+            let (candidate, mut edges, _) = parsed(name, after);
+            let item = holding(&candidate, after, marker).core.id.clone();
+            for side in [&mut prior_edges, &mut edges] {
+                let mut calls = edge("user", "user", EdgeFamily::DependsOn, Some("calls"));
+                calls.to = item.clone();
+                side.push(calls);
+            }
+            let mut prior = prior;
+            prior.push(node("user", "fn user() {}"));
+            let mut candidate = candidate;
+            candidate.push(node("user", "fn user() {}"));
+            let stale = restated(&previous_of(prior), &prior_edges, &candidate, &edges);
+            let user = id("user");
+            for (what, owing) in [("the item", &item), ("its caller", &user)] {
+                if stale.contains(owing) != owed {
+                    wrong.push(format!("{name} {marker:?}: {what} {owing} owes {}", !owed));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// `pub fn lone`: a function that nothing the rows change reaches.
+    const LONE: &str = "\n\npub fn lone() -> u32 {\n    7\n}\n";
+
+    /// (case, file, before, after, owing, keeping), as [`same_file_rows`]
+    /// reads.
+    type SameFileRow = (
+        &'static str,
+        &'static str,
+        String,
+        String,
+        Vec<&'static str>,
+        Vec<&'static str>,
+    );
+
+    /// Rows through the shipped parser with no edge but containment: (case,
+    /// file, before, after, text inside each node that must owe a new
+    /// summary, text inside each node that must keep its own). A node owes
+    /// by its own text, the block above it and its children; a use in the
+    /// same file that no edge carries reaches nothing.
+    fn same_file_rows() -> Vec<SameFileRow> {
+        let rust = |case, before: &str, after: &str, owed, kept: Vec<&'static str>| {
+            (
+                case,
+                "lib.rs",
+                format!("{before}{LONE}"),
+                format!("{after}{LONE}"),
+                owed,
+                kept.into_iter().chain(["fn lone"]).collect(),
+            )
+        };
+        vec![
+            // No edge carries a same-file read (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the reader keeps.
+            rust(
+                "a const changed and a same-file fn that reads it",
+                "pub const MAX_RETRIES: u32 = 3;\n\npub fn fetch() -> u32 {\n    MAX_RETRIES\n}",
+                "pub const MAX_RETRIES: u32 = 5;\n\npub fn fetch() -> u32 {\n    MAX_RETRIES\n}",
+                vec!["pub const MAX_RETRIES"],
+                vec!["fn fetch"],
+            ),
+            // No edge carries a same-file read (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the reader keeps.
+            rust(
+                "a static changed and a same-file fn that reads it",
+                "pub static LIMIT: u32 = 3;\n\npub fn fetch() -> u32 {\n    LIMIT\n}",
+                "pub static LIMIT: u32 = 5;\n\npub fn fetch() -> u32 {\n    LIMIT\n}",
+                vec!["pub static LIMIT"],
+                vec!["fn fetch"],
+            ),
+            // No edge carries a same-file type use (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the fn keeps.
+            rust(
+                "a type alias changed and a same-file fn that returns it",
+                "pub type Count = u32;\n\npub fn fetch() -> Count {\n    1\n}",
+                "pub type Count = u64;\n\npub fn fetch() -> Count {\n    1\n}",
+                vec!["pub type Count"],
+                vec!["fn fetch"],
+            ),
+            // No edge carries a field read (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the method keeps; the
+            // struct owes through the field it contains.
+            rust(
+                "a struct field changed and a same-file method that reads it",
+                "pub struct Db {\n    lock: u32,\n}\n\nimpl Db {\n    pub fn get(&self) -> u32 {\n        self.lock\n    }\n}",
+                "pub struct Db {\n    lock: u64,\n}\n\nimpl Db {\n    pub fn get(&self) -> u32 {\n        self.lock\n    }\n}",
+                vec!["lock: u64", "pub struct Db"],
+                vec!["self.lock"],
+            ),
+            // No edge carries a macro expansion (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the fn keeps.
+            rust(
+                "a macro_rules body changed and a same-file fn that expands it",
+                "macro_rules! double {\n    ($x:expr) => {\n        $x * 2\n    };\n}\n\npub fn twice() -> u32 {\n    double!(4)\n}",
+                "macro_rules! double {\n    ($x:expr) => {\n        $x * 3\n    };\n}\n\npub fn twice() -> u32 {\n    double!(4)\n}",
+                vec!["macro_rules! double"],
+                vec!["fn twice"],
+            ),
+            // No edge carries a same-file match (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the fn keeps; the
+            // enum owes through the variant it contains.
+            rust(
+                "an enum variant added and a same-file fn that matches the enum",
+                "pub enum Shape {\n    Square,\n}\n\npub fn sides(s: Shape) -> u32 {\n    match s {\n        Shape::Square => 4,\n        _ => 0,\n    }\n}",
+                "pub enum Shape {\n    Square,\n    Circle,\n}\n\npub fn sides(s: Shape) -> u32 {\n    match s {\n        Shape::Square => 4,\n        _ => 0,\n    }\n}",
+                vec!["pub enum Shape"],
+                vec!["fn sides"],
+            ),
+            // Here no edge but containment (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the trait owes
+            // through its method, and the implementor and the caller keep.
+            rust(
+                "a trait's default method changed, an implementor and a caller in the file",
+                "pub trait Shape {\n    fn describe(&self) -> u32 {\n        1\n    }\n}\n\npub struct Square;\n\nimpl Shape for Square {\n    fn describe(&self) -> u32 {\n        2\n    }\n}\n\nimpl Square {\n    pub fn label(&self) -> u32 {\n        self.describe() + 1\n    }\n}",
+                "pub trait Shape {\n    fn describe(&self) -> u32 {\n        3\n    }\n}\n\npub struct Square;\n\nimpl Shape for Square {\n    fn describe(&self) -> u32 {\n        2\n    }\n}\n\nimpl Square {\n    pub fn label(&self) -> u32 {\n        self.describe() + 1\n    }\n}",
+                vec!["        3\n", "pub trait Shape"],
+                vec!["        2\n", "self.describe() + 1"],
+            ),
+            // No edge carries an import's use (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the field keeps;
+            // the file owes through the import it contains.
+            rust(
+                "an import swapped and a same-file field that names it",
+                "use std::sync::Mutex;\n\npub struct Db {\n    lock: Mutex<u32>,\n}",
+                "use parking_lot::Mutex;\n\npub struct Db {\n    lock: Mutex<u32>,\n}",
+                vec!["use parking_lot::Mutex"],
+                vec!["lock: Mutex"],
+            ),
+            // No server placed the call, so no edge carries it (card 7aee5793-16d3-4d8a-845d-aef9c115e398):
+            // the caller keeps.
+            rust(
+                "a callee's body changed, no edge to its caller",
+                "pub fn helper() -> u32 {\n    1\n}\n\npub fn caller() -> u32 {\n    helper() + 1\n}",
+                "pub fn helper() -> u32 {\n    2\n}\n\npub fn caller() -> u32 {\n    helper() + 1\n}",
+                vec!["pub fn helper"],
+                vec!["helper() + 1"],
+            ),
+            // The block above the impl is the impl's own text, not its
+            // method's: the method sits a blank line below the header.
+            rust(
+                "an attribute added above an impl",
+                "pub trait Store {\n    fn get(&self) -> u32;\n}\n\npub struct Db;\n\nimpl Store for Db {\n\n    fn get(&self) -> u32 {\n        1\n    }\n}",
+                "pub trait Store {\n    fn get(&self) -> u32;\n}\n\npub struct Db;\n\n#[async_trait]\nimpl Store for Db {\n\n    fn get(&self) -> u32 {\n        1\n    }\n}",
+                vec!["impl Store for Db"],
+                vec!["        1\n"],
+            ),
+            // The block above the module is the module's own text, not that of
+            // a method a blank line below the module's first line.
+            rust(
+                "a cfg added above an enclosing module",
+                "mod inner {\n    pub struct Db;\n\n    impl Db {\n        pub fn get(&self) -> u32 {\n            1\n        }\n    }\n}",
+                "#[cfg(test)]\nmod inner {\n    pub struct Db;\n\n    impl Db {\n        pub fn get(&self) -> u32 {\n            1\n        }\n    }\n}",
+                vec!["mod inner"],
+                vec!["            1\n"],
+            ),
+            rust(
+                "a comment at the top, a blank line below it",
+                "pub fn helper() -> u32 {\n    1\n}",
+                "// Licence: helper and lone.\n\npub fn helper() -> u32 {\n    1\n}",
+                vec![],
+                vec!["fn helper"],
+            ),
+            rust(
+                "an item whose name no other node spells",
+                "pub fn helper() -> u32 {\n    1\n}",
+                "pub fn helper() -> u32 {\n    2\n}",
+                vec!["fn helper"],
+                vec![],
+            ),
+            // No edge carries a same-file type use (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the function
+            // keeps.
+            (
+                "an interface changed and a same-file function that takes it",
+                "m.ts",
+                "export interface Opts {\n  retries: number;\n}\n\nexport function run(o: Opts): number {\n  return o.retries;\n}\n\nexport function lone(): number {\n  return 7;\n}\n".to_owned(),
+                "export interface Opts {\n  retries: number;\n  timeout: number;\n}\n\nexport function run(o: Opts): number {\n  return o.retries;\n}\n\nexport function lone(): number {\n  return 7;\n}\n".to_owned(),
+                vec!["interface Opts"],
+                vec!["function run", "function lone"],
+            ),
+            // No edge carries a module variable read (card 7aee5793-16d3-4d8a-845d-aef9c115e398): the
+            // function keeps.
+            (
+                "a module variable changed and a same-file function that reads it",
+                "m.py",
+                "RETRIES = 3\n\n\ndef fetch():\n    return RETRIES\n\n\ndef lone():\n    return 7\n".to_owned(),
+                "RETRIES = 5\n\n\ndef fetch():\n    return RETRIES\n\n\ndef lone():\n    return 7\n".to_owned(),
+                vec!["RETRIES = 5"],
+                vec!["def fetch", "def lone"],
+            ),
+            // The decorated class's text is its own, not that of a method a
+            // blank line below its header. Adding a decorator would wrap the
+            // class in a new node, which gives what it holds new ids.
+            (
+                "a decorator above a class edited",
+                "m.py",
+                "@dataclass\nclass Point:\n    x: int = 0\n\n    def norm(self):\n        return self.x\n\n\ndef lone():\n    return 7\n".to_owned(),
+                "@dataclass(frozen=True)\nclass Point:\n    x: int = 0\n\n    def norm(self):\n        return self.x\n\n\ndef lone():\n    return 7\n".to_owned(),
+                vec!["class Point"],
+                vec!["def norm", "def lone"],
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_same_file_use_with_no_edge_restates_only_what_changed() {
+        let mut wrong = Vec::new();
+        for (case, name, before, after, owed, kept) in same_file_rows() {
+            let (prior, prior_edges, _) = parsed(name, &before);
+            let (candidate, edges, _) = parsed(name, &after);
+            let stale = restated(&previous_of(prior), &prior_edges, &candidate, &edges);
+            for (markers, owes) in [(&owed, true), (&kept, false)] {
+                for marker in markers {
+                    let unit = holding(&candidate, &after, marker);
+                    if stale.contains(&unit.core.id) != owes {
+                        wrong.push(format!(
+                            "{case}: {} {marker:?} owes {}",
+                            unit.core.kind, !owes
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A minified file is one line: no blank line ends a leading block, so
+    /// each reaches back to the file's start. Those blocks share one start,
+    /// so the bytes they cover are compared once, not once per item: an edit
+    /// at the file's end over 20,000 pieces finishes at once and seeds only
+    /// the edited item.
+    #[test]
+    fn a_one_line_file_of_many_pieces_is_read_once() {
+        const ITEMS: usize = 10_000;
+        let names: Vec<String> = (0..ITEMS).map(|i| format!("item {i}")).collect();
+        let layout = |last: &str| {
+            let mut pieces: Vec<(Option<&str>, &str)> = Vec::with_capacity(2 * ITEMS);
+            for (i, name) in names.iter().enumerate() {
+                let text = if i + 1 == ITEMS { last } else { "{\"k\":1}" };
+                pieces.push((Some(name.as_str()), text));
+                pieces.push((None, ","));
+            }
+            laid_out(&pieces)
+        };
+        let previous = previous_of(layout("{\"k\":1}"));
+        let candidate = layout("{\"k\":2}");
+        assert_eq!(
+            candidate.len(),
+            2 * ITEMS,
+            "a one-line file of 20,000 pieces"
+        );
+        let stale = restated(&previous, &[], &candidate, &[]);
+        let items: Vec<&String> = names
+            .iter()
+            .filter(|name| stale.contains(&id(name)))
+            .collect();
+        assert_eq!(items, [&names[ITEMS - 1]], "only the edited item");
+    }
+
+    /// Two pieces of one range: the stitched text is the same whatever order
+    /// the nodes were read in.
+    #[test]
+    fn two_pieces_of_one_range_stitch_alike_in_any_order() {
+        let (first, second) = (id("first"), id("second"));
+        let pieces: [Piece<'_>; 3] = [
+            (0, 3, &first, "abc"),
+            (0, 3, &second, "xyz"),
+            (3, 4, &first, "\n"),
+        ];
+        let mut texts = BTreeSet::new();
+        for order in [[0, 1, 2], [1, 0, 2], [2, 1, 0], [2, 0, 1]] {
+            let read: Vec<Piece<'_>> = order.iter().map(|&i| pieces[i]).collect();
+            let text = FileText::stitch(&read);
+            assert!(text.whole);
+            texts.insert(text.text);
+        }
+        assert_eq!(texts.len(), 1, "{texts:?}");
     }
 
     /// Mutual recursion is a cycle in the dependency graph: it must settle,
