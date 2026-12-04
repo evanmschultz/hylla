@@ -326,14 +326,20 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   orch asks him to approve them again.
   (card 58eefa34-e7ac-427a-b0b5-e11b298b9b3f)
 - A builder's branch lives under one day and takes in only main, merged by orch. Each ready branch
-  lands through its own pull request. (cards
+  has its own pull request; several may land together as a batch (the merge gate bullet). (cards
   answer-docs-rules-and-constitutions-what-is-edited-now-what-closes-and-nine-questions-2026-11-23,
   a62797e3-da9f-46eb-b543-914352be7c02)
 - The merge gate is the hosted gate on GitHub: `.github/workflows/hosted-gate.yml`. Its check
   `gate` must be green on the pull request's exact head commit; then orch lands with
   `lane land --hosted`, which can still refuse when main has moved (the bullet on `lane land` above
-  says when). No gate round runs on this Mac. A docs or rules change, the install script
-  and a tooling change land with no `gate` check, as the bullets below say. (card a62797e3-da9f-46eb-b543-914352be7c02)
+  says when). Several ready pull requests may land on one run instead:
+  `lane land --hosted --batch <lane> <lane> ...` opens one pull request of all of them merged
+  onto main, and the green `gate` check on that pull request's exact head commit is the proof for
+  each. When main moves under a batch where the batch reaches, the tool makes a new one. A red batch
+  lands nothing; orch drops it (`--drop --batch`) and lands them one at a time. No gate round
+  runs on this Mac. A docs or rules change, the install script and a tooling change land with no
+  `gate` check, as the bullets below say. (cards
+  a62797e3-da9f-46eb-b543-914352be7c02, 24e55a62-e4d6-48f7-9cc9-9f9ec417096d)
 - A red hosted run: the orch that opened the pull request reads the failed jobs. The builder fixes
   them on the same branch, and orch pushes again. A newer push cancels the older run. (card a62797e3-da9f-46eb-b543-914352be7c02)
 - A docs-only or rules-only change needs no `gate` check, and neither does a change to the install
