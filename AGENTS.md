@@ -79,8 +79,10 @@ The crates are too coupled and the build is slow because of it.
   that holds it, never a habit.
 - Write a log or probe output only in your session scratchpad, or in the evidence folder of the
   card it serves when a run fails. Never write one loose on the build disk. Remove evidence when its
-  card is done. (card
-  answer-docs-rules-and-constitutions-what-is-edited-now-what-closes-and-nine-questions-2026-11-23)
+  card is done. One exception: the install script keeps the log of each install in
+  `~/Library/Logs/Hylla/stable-install/` and itself removes its logs older than 30 days. (cards
+  answer-docs-rules-and-constitutions-what-is-edited-now-what-closes-and-nine-questions-2026-11-23,
+  ef05de66-2272-46c3-8f93-c86ef5111985)
 - The output of a check that passed may be shown on the card of its piece: a short part of it,
   pasted into the comment or result entry that reports the check; no file is added to the card for
   it.
@@ -351,7 +353,8 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   commit, names both results on the card, and merges main into every worktree as for a docs
   change. `lane land --tooling` refuses when main gained commits since the branch's head under
   `xtask/` or under a tool folder the change also changes; then orch merges main into the lane
-  and runs the lint job and the tool's tests again. A pull request that also changes app or core code needs the green `gate` check.
+  and runs the lint job and the tool's tests again. A pull request that also changes app or core
+  code needs the green `gate` check.
 - When the developer says "update AGENTS.md" or "update the constitutions", orch does the steps
   here without asking him again. The edit is surgical: it changes only what the order names.
   Before it lands, a new helper with no context of the edit reads each changed file whole and
