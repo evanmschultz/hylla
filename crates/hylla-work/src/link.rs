@@ -1280,9 +1280,11 @@ mod tests {
     /// are built from the kind; an id built some other way says nothing.
     #[tokio::test]
     async fn an_id_says_its_nodes_kind() {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("open");
         let work = WorkGraph::from_storage(std::sync::Arc::new(storage))
             .await
             .expect("schema");

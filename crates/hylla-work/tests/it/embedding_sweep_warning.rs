@@ -24,9 +24,10 @@ fn cascade() -> Cascade {
 
 /// A file with a vector table, made the way a host makes one.
 async fn seed_vector_table(path: &Utf8Path) {
-    let seed = SqliteStorage::open_local(path.as_std_path())
-        .await
-        .expect("open the seed store");
+    let seed =
+        SqliteStorage::open_local_as(path.as_std_path(), hylla_storage_sqlite::StoreRole::Work)
+            .await
+            .expect("open the seed store");
     seed.configure_embedding_dim(NonZeroU32::new(8).expect("non-zero"))
         .expect("configure the width");
     seed.ensure_schema().await.expect("schema");

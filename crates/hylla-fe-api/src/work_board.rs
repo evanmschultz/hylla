@@ -3083,7 +3083,9 @@ mod tests {
     }
 
     async fn work() -> WorkGraph {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+            .await
+            .expect("open");
         WorkGraph::from_storage(std::sync::Arc::new(storage))
             .await
             .expect("schema")
@@ -4896,9 +4898,12 @@ mod tests {
         let settings = SettingsDb::open(&settings_path).await.expect("settings");
         settings.seed_default_attachment_limits().await.unwrap();
         let work = WorkGraph::from_storage(std::sync::Arc::new(
-            SqliteStorage::open_local(data.path().join("work.db"))
-                .await
-                .expect("work.db"),
+            SqliteStorage::open_local_as(
+                data.path().join("work.db"),
+                hylla_storage_sqlite::StoreRole::Work,
+            )
+            .await
+            .expect("work.db"),
         ))
         .await
         .expect("schema");
@@ -6013,9 +6018,12 @@ mod tests {
         // About the bulk of one long thread: 3 comments of 5 KB.
         let comment = "word ".repeat(1000);
         let dir = tempfile::tempdir().expect("dir");
-        let storage = SqliteStorage::open_local(dir.path().join("work.db"))
-            .await
-            .expect("work.db");
+        let storage = SqliteStorage::open_local_as(
+            dir.path().join("work.db"),
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("work.db");
         let work = WorkGraph::from_storage(std::sync::Arc::new(storage))
             .await
             .expect("schema");
