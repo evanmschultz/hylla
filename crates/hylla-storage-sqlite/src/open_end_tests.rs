@@ -449,8 +449,16 @@ async fn the_open_end_guard_keeps_each_statement_on_its_index() {
             // result, never the closed rows' index, whose open-end entries it
             // would walk one by one.
             for (sql, (endpoints, starts, closed)) in crate::reads::HIGH_WATER_SQL.iter().zip([
-                ("idx_nodes_high_water", "idx_nodes_opened", "idx_nodes_closed"),
-                ("idx_edges_high_water", "idx_edges_opened", "idx_edges_closed"),
+                (
+                    "idx_nodes_high_water",
+                    "idx_nodes_opened",
+                    "idx_nodes_closed",
+                ),
+                (
+                    "idx_edges_high_water",
+                    "idx_edges_opened",
+                    "idx_edges_closed",
+                ),
             ]) {
                 assert!(
                     sql.contains(open_end!()),
