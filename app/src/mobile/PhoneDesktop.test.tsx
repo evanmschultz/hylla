@@ -159,7 +159,7 @@ let desktop: FakeDesktop;
  * frames; the real App through this screen is `MobileApp.test.tsx`'s "phone
  * boot". The one part of it these specs read is the link's own section,
  * which its sidebar draws and which is where the link is shown while it is
- * up (DL-578 item 2).
+ * up.
  */
 function Stub() {
   return (
@@ -1917,7 +1917,7 @@ describe("the phone reconnects by itself", () => {
     }
   }, 20_000);
 
-  // DL-371 item 2: with no bound there is nothing to miss, so a slow link and a
+  // With no bound there is nothing to miss, so a slow link and a
   // slow close are both left standing, whatever that costs.
   it.each([
     ["not set", NO_ALIVE],
@@ -2508,7 +2508,7 @@ describe("the phone reconnects by itself", () => {
   });
 
   /**
-   * DL-686 item 3: the first link waits for the computer's name before the
+   * The first link waits for the computer's name before the
    * app draws. A link that drops during that wait has drawn nothing, and
    * draws nothing over a link that is gone: the phone says where the link
    * stands instead.
@@ -3380,7 +3380,7 @@ describe("a terminal's Reconnect", () => {
   });
 });
 
-// DL-578 item 2 (B3): a connected phone shows no Connected strip; the link,
+// A connected phone shows no Connected strip; the link,
 // its key, Pause and Forget are in the sidebar; a drop is one band with Try
 // again, said once.
 describe("nothing over the screen while connected (B3)", () => {
