@@ -1,5 +1,6 @@
 {
   "autoMemoryEnabled": false,
+  "cleanupPeriodDays": 7,
   "skipWebFetchPreflight": true,
   "env": {
     "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "40",
