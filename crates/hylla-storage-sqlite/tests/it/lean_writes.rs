@@ -1321,3 +1321,297 @@ async fn an_item_trace_and_a_link_trace_never_share_an_id() {
         "the link's trace stays"
     );
 }
+
+fn of_kind(key: &str, kind: &str) -> Node {
+    let mut node = card(key, "x");
+    node.core.kind = kind.into();
+    node
+}
+
+fn under(key: &str, parent: &str) -> LeanOp {
+    LeanOp::PutPlace {
+        place: LeanPlace {
+            parent: Some(id(parent)),
+            ..place(key, "ready")
+        },
+        expected: None,
+    }
+}
+
+/// A card is never placed under itself, under a card that sits below it at
+/// any depth, or under an item that is not a card; a deep chain of cards is
+/// taken. Each refusal writes nothing.
+#[tokio::test]
+async fn a_place_under_itself_a_loop_or_a_non_card_is_refused() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("work.db");
+    let store = lean(&path).await;
+    write(
+        &store,
+        ops(vec![
+            make("a", "one"),
+            make("b", "two"),
+            make("c", "three"),
+            LeanOp::MakeNode {
+                node: of_kind("n", "work.comment"),
+                maker: "ann".into(),
+            },
+            LeanOp::PutPlace {
+                place: place("a", "ready"),
+                expected: None,
+            },
+            under("b", "a"),
+            under("c", "b"),
+        ]),
+    )
+    .await
+    .expect("make");
+    let cases = [
+        ("under itself", under("a", "a")),
+        ("a loop of two cards", under("a", "b")),
+        ("a loop of three cards", under("a", "c")),
+        ("under an item that is not a card", under("a", "n")),
+    ];
+    let before = rows(&path);
+    for (case, op) in cases {
+        let outcome = write(&store, ops(vec![op])).await;
+        assert!(
+            matches!(outcome, Err(StorageError::LeanWriteInvalid { .. })),
+            "{case}: {outcome:?}"
+        );
+        assert_eq!(rows(&path), before, "{case}: nothing landed");
+    }
+
+    // A chain 50 cards deep is no loop.
+    let keys: Vec<String> = (0..50).map(|i| format!("d{i:02}")).collect();
+    let mut chain: Vec<LeanOp> = keys.iter().map(|key| make(key, "deep")).collect();
+    chain.push(LeanOp::PutPlace {
+        place: place(&keys[0], "ready"),
+        expected: None,
+    });
+    for pair in keys.windows(2) {
+        chain.push(under(&pair[1], &pair[0]));
+    }
+    write(&store, ops(chain)).await.expect("a deep chain");
+    write(&store, ops(vec![under("a", &keys[49])]))
+        .await
+        .expect("a card under the deepest card of another chain");
+}
+
+/// A file whose stored parents already loop, as no write here makes, ends
+/// the parent walk and refuses the place instead of walking for ever.
+#[tokio::test]
+async fn a_stored_parent_loop_ends_the_walk_with_a_refusal() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("work.db");
+    let store = lean(&path).await;
+    write(
+        &store,
+        ops(vec![
+            make("x", "one"),
+            make("y", "two"),
+            make("z", "three"),
+        ]),
+    )
+    .await
+    .expect("make");
+    let conn = raw(&path);
+    for (card, parent) in [("x", "y"), ("y", "x")] {
+        conn.execute(
+            "INSERT INTO board_place (card, column, parent) VALUES (?1, 'ready', ?2)",
+            [id(card).as_str(), id(parent).as_str()],
+        )
+        .expect("a looped place row");
+    }
+    drop(conn);
+    let before = rows(&path);
+    let outcome = write(&store, ops(vec![under("z", "x")])).await;
+    assert!(
+        matches!(outcome, Err(StorageError::LeanWriteInvalid { .. })),
+        "{outcome:?}"
+    );
+    assert_eq!(rows(&path), before, "nothing landed");
+}
+
+/// An in-place update never changes an item's kind: a placed card stays a
+/// card, and nothing else becomes one. The same kind updates as before.
+#[tokio::test]
+async fn an_update_never_changes_an_items_kind() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("work.db");
+    let store = lean(&path).await;
+    let made = write(
+        &store,
+        ops(vec![
+            make("a", "one"),
+            LeanOp::MakeNode {
+                node: of_kind("n", "work.comment"),
+                maker: "ann".into(),
+            },
+            LeanOp::PutPlace {
+                place: place("a", "ready"),
+                expected: None,
+            },
+        ]),
+    )
+    .await
+    .expect("make");
+    let cases = [
+        ("a placed card made a comment", of_kind("a", "work.comment")),
+        ("a comment made a card", of_kind("n", "work.card")),
+    ];
+    let before = rows(&path);
+    for (case, node) in cases {
+        let outcome = write(
+            &store,
+            ops(vec![LeanOp::UpdateNode {
+                node,
+                expected: made,
+            }]),
+        )
+        .await;
+        assert!(
+            matches!(outcome, Err(StorageError::LeanWriteInvalid { .. })),
+            "{case}: {outcome:?}"
+        );
+        assert_eq!(rows(&path), before, "{case}: nothing landed");
+    }
+    write(
+        &store,
+        ops(vec![LeanOp::UpdateNode {
+            node: card("a", "two"),
+            expected: made,
+        }]),
+    )
+    .await
+    .expect("the same kind updates");
+}
+
+/// The indexes the link check and the parent walk read by.
+const LEAN_READ_INDEXES: [&str; 2] = ["idx_edges_to", "idx_board_place_parent"];
+
+fn indexes_present(path: &Path) -> usize {
+    LEAN_READ_INDEXES
+        .iter()
+        .filter(|name| {
+            raw(path)
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
+                    [**name],
+                    |row| row.get::<_, bool>(0),
+                )
+                .expect("index")
+        })
+        .count()
+}
+
+/// A Lean file made before the read indexes existed gets them at its next
+/// open, and keeps every row.
+#[tokio::test]
+async fn a_lean_file_without_the_read_indexes_gets_them_at_its_next_open() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("work.db");
+    let store = lean(&path).await;
+    write(
+        &store,
+        ops(vec![
+            make("a", "one"),
+            make("b", "two"),
+            LeanOp::PutPlace {
+                place: place("a", "ready"),
+                expected: None,
+            },
+            under("b", "a"),
+            LeanOp::MakeEdge {
+                edge: link("a", "b"),
+            },
+        ]),
+    )
+    .await
+    .expect("make");
+    assert_eq!(indexes_present(&path), LEAN_READ_INDEXES.len(), "a new file has them");
+    drop(store);
+    for name in LEAN_READ_INDEXES {
+        raw(&path)
+            .execute_batch(&format!("DROP INDEX {name}"))
+            .expect("drop");
+    }
+    assert_eq!(indexes_present(&path), 0);
+    let before = rows(&path);
+
+    let store = open(&path).await;
+    Storage::ensure_schema(&store).await.expect("schema");
+    assert_eq!(store.board_format(), Some(BoardFormat::Lean));
+    assert_eq!(indexes_present(&path), LEAN_READ_INDEXES.len());
+    assert_eq!(rows(&path), before, "every row stays");
+}
+
+/// A writer's read of one item: its `changed_seq`, its place row whole, and
+/// its count of text change rows; `None` for an id with no row.
+#[tokio::test]
+async fn the_write_state_read_gives_the_number_the_place_and_the_text_count() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("work.db");
+    let store = lean(&path).await;
+    let made = write(
+        &store,
+        ops(vec![
+            make("p", "parent"),
+            make("a", "one"),
+            LeanOp::PutPlace {
+                place: LeanPlace {
+                    saved_rank: Some("a0".into()),
+                    pinned: true,
+                    colour: Some("red".into()),
+                    parent: Some(id("p")),
+                    ..place("a", "ready")
+                },
+                expected: None,
+            },
+        ]),
+    )
+    .await
+    .expect("make");
+    let edited = write(
+        &store,
+        LeanBoardWrite {
+            ops: vec![LeanOp::UpdateNode {
+                node: card("a", "two"),
+                expected: made,
+            }],
+            changes: vec![
+                change("a", LeanChangeField::Text),
+                change("a", LeanChangeField::Title),
+            ],
+        },
+    )
+    .await
+    .expect("edit");
+    let state = store
+        .lean_item_state(&scope(), &id("a"))
+        .await
+        .expect("state")
+        .expect("a row");
+    assert_eq!(state.changed_seq, edited);
+    assert_eq!(
+        state.place,
+        Some(LeanPlace {
+            saved_rank: Some("a0".into()),
+            pinned: true,
+            colour: Some("red".into()),
+            parent: Some(id("p")),
+            ..place("a", "ready")
+        })
+    );
+    assert_eq!(state.text_changes, 1, "the title row is no text row");
+    let unplaced = store
+        .lean_item_state(&scope(), &id("p"))
+        .await
+        .expect("state")
+        .expect("a row");
+    assert_eq!((unplaced.changed_seq, unplaced.place), (made, None));
+    assert_eq!(
+        store.lean_item_state(&scope(), &id("none")).await.expect("state"),
+        None
+    );
+}
