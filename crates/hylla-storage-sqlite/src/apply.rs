@@ -2817,8 +2817,10 @@ fn open_rows_in_scope<P: rusqlite::Params>(
 ///   `chunk.rs`, `docload.rs`), authored FROM the file/parent node.
 /// - `("depends_on","imports")` — cross-file import edges (builder `code.rs`),
 ///   authored FROM the file node.
-/// - `("depends_on","references")` — cross-file reference edges (builder `code.rs`),
-///   authored FROM the decl node.
+/// - `("depends_on","references")` — language-server edges (hylla-ingest `lsp/`):
+///   from a body-less container declaration to the body another file holds
+///   (`bodies.rs`), and from a unit to another unit of its own file that one of
+///   its imported names reaches (`imports.rs`). Both are re-asked every ingest.
 /// - `("depends_on", "calls"|"implements"|"re-exports")` — language-server edges
 ///   (hylla-ingest `lsp/`), authored FROM a unit, type or re-exporting node every
 ///   ingest re-states and re-asked every ingest: an answer that no longer comes is
