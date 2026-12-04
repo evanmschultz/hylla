@@ -383,60 +383,138 @@ pub fn run(
     };
     let (head, (number, pr)) = match picked {
         Some(r) => 'picked: {
+            // Where main moved since R that R's change meets, asked once whatever R's gate says:
+            // the map is a cargo run.
+            let r_moved: OnceCell<Option<String>> = OnceCell::new();
+            let moved_r = || -> Result<Option<String>> {
+                if let Some(moved) = r_moved.get() {
+                    return Ok(moved.clone());
+                }
+                let moved = meets(&r, false)?;
+                Ok(r_moved.get_or_init(|| moved).clone())
+            };
+            // Main moved where R's change reaches and the lane's head holds that main: R's run
+            // can never land, whatever it ends with, and only the lane's head can.
+            let stale = || -> Result<Option<(String, Refusal)>> {
+                let Some(moved) = moved_r()? else {
+                    return Ok(None);
+                };
+                let refusal = main_moved(&r, moved.clone())?;
+                Ok(matches!(refusal, Refusal::MainMovedLaneHolds { .. })
+                    .then_some((moved, refusal)))
+            };
+            let unfinished = |moved: &str| {
+                format!(
+                    "the pushed head {r}'s hosted run is not finished, but main has moved in {moved} since it, so its verdict could not land"
+                )
+            };
+            // R with no verdict yet: --push-head pushes the lane's head when R is stale; without
+            // it the exit 75 says so.
+            let no_verdict = |e: Error| -> Result<(String, Refusal)> {
+                let Some((moved, refusal)) = stale()? else {
+                    return Err(e);
+                };
+                if push_head {
+                    return Ok((unfinished(&moved), refusal));
+                }
+                let more = |state: String| {
+                    format!(
+                        "{state}; main has already moved in {moved} since it, so its verdict could not land, and lane land --hosted --push-head pushes the lane's merged head {local} now"
+                    )
+                };
+                Err(match e {
+                    Error::Pending { head, state } => Error::Pending {
+                        head,
+                        state: more(state),
+                    },
+                    Error::WaitedOut { head, state } => Error::WaitedOut {
+                        head,
+                        state: more(state),
+                    },
+                    other => other,
+                })
+            };
             // A push would start a new hosted run and cancel the pushed head's, or would open a
             // new pull request beside one a person closed: only --push-head does either.
             let (why, refusal) = match open(&r) {
-                Ok((number, pr)) => match judge(&pr, &r) {
-                    // A green pushed head under clean merges of main that GitHub cannot merge:
-                    // the lane's head holds main merged in, and only --push-head sends it up.
-                    // GitHub's UNKNOWN, while it still computes, merges as before.
-                    Ok(())
-                        if pushed.is_some()
-                            && pr.state == "OPEN"
-                            && gh.mergeable(number)? == CONFLICTING =>
-                    {
-                        let refusal = conflicts(git, &base, &r, &local, &here.top)?;
-                        if matches!(refusal, Refusal::PushedHeadConflictsBehindMain { .. }) {
-                            return Err(refusal.into());
-                        }
-                        (
-                            format!(
-                                "the pushed head {r} is green but GitHub cannot merge it into main (conflicts)"
-                            ),
-                            refusal,
-                        )
-                    }
-                    // A green pushed head under clean merges of main that lacks a change of main
-                    // its own change meets: the lane's head holds main merged in, and only
-                    // --push-head sends it up.
-                    Ok(()) => match (pushed.is_some() && pr.state == "OPEN")
-                        .then(|| meets(&r, false))
-                        .transpose()?
-                        .flatten()
-                    {
-                        None => break 'picked (r, (number, pr)),
-                        Some(moved) => {
-                            let refusal = main_moved(&r, moved.clone())?;
-                            if !matches!(refusal, Refusal::MainMovedLaneHolds { .. }) {
-                                return Err(refusal.into());
+                Ok((number, pr)) => {
+                    let behind = pushed.is_some() && pr.state == "OPEN";
+                    // A wait would spend its budget on a run that cannot land: with --push-head
+                    // over a stale R, one look first, and no wait when R has no verdict yet.
+                    let early = if push_head && wait.is_some() && mode == Mode::Hosted && behind {
+                        match stale()? {
+                            Some((moved, refusal))
+                                if matches!(
+                                    prove(&main, mode, &r, &repo),
+                                    Err(Error::Pending { .. })
+                                ) =>
+                            {
+                                Some((unfinished(&moved), refusal))
                             }
-                            (
-                                format!(
-                                    "the pushed head {r} is green, but main has moved in {moved} since it"
-                                ),
-                                refusal,
-                            )
+                            _ => None,
                         }
-                    },
-                    Err(Error::Refused(Refusal::NotHosted { reason, .. })) => (
-                        format!("the pushed head {r} has no passing hosted gate ({reason})"),
-                        Refusal::PushedHeadNotHosted {
-                            head: r.clone(),
-                            reason,
+                    } else {
+                        None
+                    };
+                    match early {
+                        Some(found) => found,
+                        None => match judge(&pr, &r) {
+                            // A green pushed head under clean merges of main that GitHub cannot merge:
+                            // the lane's head holds main merged in, and only --push-head sends it up.
+                            // GitHub's UNKNOWN, while it still computes, merges as before.
+                            Ok(())
+                                if pushed.is_some()
+                                    && pr.state == "OPEN"
+                                    && gh.mergeable(number)? == CONFLICTING =>
+                            {
+                                let refusal = conflicts(git, &base, &r, &local, &here.top)?;
+                                if matches!(refusal, Refusal::PushedHeadConflictsBehindMain { .. })
+                                {
+                                    return Err(refusal.into());
+                                }
+                                (
+                                    format!(
+                                        "the pushed head {r} is green but GitHub cannot merge it into main (conflicts)"
+                                    ),
+                                    refusal,
+                                )
+                            }
+                            // A green pushed head under clean merges of main that lacks a change of main
+                            // its own change meets: the lane's head holds main merged in, and only
+                            // --push-head sends it up.
+                            Ok(()) => match behind.then(moved_r).transpose()?.flatten() {
+                                None => break 'picked (r, (number, pr)),
+                                Some(moved) => {
+                                    let refusal = main_moved(&r, moved.clone())?;
+                                    if !matches!(refusal, Refusal::MainMovedLaneHolds { .. }) {
+                                        return Err(refusal.into());
+                                    }
+                                    (
+                                        format!(
+                                            "the pushed head {r} is green, but main has moved in {moved} since it"
+                                        ),
+                                        refusal,
+                                    )
+                                }
+                            },
+                            Err(Error::Refused(Refusal::NotHosted { reason, .. })) => (
+                                format!(
+                                    "the pushed head {r} has no passing hosted gate ({reason})"
+                                ),
+                                Refusal::PushedHeadNotHosted {
+                                    head: r.clone(),
+                                    reason,
+                                },
+                            ),
+                            Err(e @ (Error::Pending { .. } | Error::WaitedOut { .. }))
+                                if behind =>
+                            {
+                                no_verdict(e)?
+                            }
+                            Err(e) => return Err(e),
                         },
-                    ),
-                    Err(e) => return Err(e),
-                },
+                    }
+                }
                 Err(Error::Refused(Refusal::PrClosed { number })) => (
                     format!("pull request #{number} for the pushed head {r} was closed"),
                     Refusal::PushedHeadClosed {
