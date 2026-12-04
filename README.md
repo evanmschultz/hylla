@@ -366,9 +366,11 @@ language whose server is not installed is refused, and the error names the serve
 - **`--prompt-profile`** names the prompt set, which must serve that type. Required, every time.
 - **Files Hylla cannot parse** refuse the whole ingest before anything is written. Each is named.
   Leave them out with **`--ignore PATTERN`** (gitignore syntax, repeatable, not saved).
-- **`--artifact-id`** names the artifact; **`--branch`** names its line of development (default
-  `main`). The same source under a different artifact id gets its own history and its own embedding
-  work.
+- **`--artifact-id`** names the artifact; **`--branch`** names its line of development. Left
+  out, Hylla names each one: the repository from its origin address (the folder's name outside
+  git), and the branch from what is checked out, so a worktree is ingested under its repository
+  and its own branch. A detached HEAD is refused unless `--branch` is given. The same source under
+  a different artifact id gets its own history and its own embedding work.
 - **Git history.** On a clean git checkout, Hylla records the first-parent commit number and the
   commit hash; a shallow clone is refused. `--release-version MAJOR.MINOR.PATCH` records a release
   instead, and `--release-label TEXT` adds a display label. Non-git sources get no guessed release.

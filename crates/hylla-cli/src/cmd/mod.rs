@@ -297,8 +297,8 @@ mod tests {
                 action: ingest::IngestAction::Repo(args),
             } => {
                 assert_eq!(args.repo, "/tmp/repo");
-                assert_eq!(args.artifact_id, "github.com/me/foo");
-                assert_eq!(args.branch, "dev");
+                assert_eq!(args.artifact_id.as_deref(), Some("github.com/me/foo"));
+                assert_eq!(args.branch.as_deref(), Some("dev"));
                 assert_eq!(args.release_version.as_deref(), Some("1.2.3"));
                 assert_eq!(args.release_label.as_deref(), Some("rc.1"));
                 assert!(args.allow_dirty);

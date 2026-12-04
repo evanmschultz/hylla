@@ -46,7 +46,9 @@ pub struct SkillArgs {
     /// The artifact the skill def's `scope_key` resolves to.
     #[arg(long)]
     pub artifact_id: String,
-    /// The artifact's branch.
+    /// The artifact's branch. Defaults to `main`: this command reads no
+    /// checkout, so an artifact ingested from another branch needs `--branch`
+    /// naming it.
     #[arg(long, default_value = "main")]
     pub branch: String,
     /// BFS seed node ids (typically a prior `hylla search`/ingest result).

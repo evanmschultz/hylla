@@ -405,8 +405,8 @@ impl Foundation {
             IngestArgs {
                 repo: self.git.root.clone(),
                 mode: IngestMode::Embeddings,
-                artifact_id: ARTIFACT_ID.to_owned(),
-                branch: branch.to_owned(),
+                artifact_id: Some(ARTIFACT_ID.to_owned()),
+                branch: Some(branch.to_owned()),
                 release_version: None,
                 release_label: None,
                 allow_dirty,

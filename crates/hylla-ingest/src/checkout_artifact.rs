@@ -459,26 +459,16 @@ mod tests {
     }
 
     /// A main checkout at `<temp>/checkout` on `main`, with an `origin`, and
-    /// a linked worktree of it at `<temp>/lane` on `feature-x`, laid out on
-    /// disk as `git worktree add` lays them out.
+    /// a linked worktree of it at `<temp>/lane` on `feature-x`.
     fn repository_with_a_worktree(temp: &Utf8Path) -> (Utf8PathBuf, Utf8PathBuf) {
         let main = temp.join("checkout");
-        gix::init(main.as_std_path()).expect("gix init");
-        let git = main.join(".git");
-        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
-        let config = git.join("config");
-        let mut text = std::fs::read_to_string(&config).expect("the config");
-        text.push_str("[remote \"origin\"]\n\turl = https://GitHub.com/a/b.git\n");
-        std::fs::write(&config, text).expect("write the config");
+        let repo = crate::testing::git_repo::GitRepo::init(main.as_std_path());
+        let files: &[(&str, &[u8])] = &[("README.md", b"# r\n")];
+        repo.commit("main", None, files);
+        repo.commit("feature-x", Some("main"), files);
+        repo.set_origin("https://GitHub.com/a/b.git");
         let lane = temp.join("lane");
-        let admin = git.join("worktrees/lane");
-        std::fs::create_dir_all(&admin).expect("the worktree's git folder");
-        std::fs::write(admin.join("commondir"), "../..\n").expect("its commondir");
-        std::fs::write(admin.join("HEAD"), "ref: refs/heads/feature-x\n").expect("its HEAD");
-        std::fs::write(admin.join("gitdir"), format!("{lane}/.git\n")).expect("its gitdir");
-        std::fs::create_dir_all(&lane).expect("the worktree");
-        std::fs::write(lane.join(".git"), format!("gitdir: {admin}\n"))
-            .expect("the worktree's .git file");
+        repo.add_worktree(lane.as_std_path(), "feature-x", files);
         (main, lane)
     }
 
@@ -505,22 +495,48 @@ mod tests {
 
     #[test]
     fn a_detached_head_is_a_typed_error_naming_the_commit() {
-        let (_dir, temp) = temp();
-        let (main, _lane) = repository_with_a_worktree(&temp);
+        // (name, the HEAD file to detach, whether the lane is the one detached)
+        let cases = [
+            ("main detached", ".git/HEAD", false),
+            ("lane detached", ".git/worktrees/lane/HEAD", true),
+        ];
         let commit = "0123456789abcdef0123456789abcdef01234567";
-        std::fs::write(main.join(".git/HEAD"), format!("{commit}\n")).expect("detach HEAD");
-        match checkout_artifact(&GitCheckout, &main, None, None) {
-            Err(error @ CheckoutArtifactError::DetachedHead { .. }) => {
-                let shown = error.to_string();
-                assert!(shown.contains(commit), "{shown}");
-                assert!(shown.contains("is on no branch"), "{shown}");
-                assert!(
-                    shown.contains("check a branch out and ingest again"),
-                    "{shown}"
-                );
-                assert!(!shown.contains("name the branch"), "{shown}");
+        for (name, head, lane_detached) in cases {
+            let (_dir, temp) = temp();
+            let (main, lane) = repository_with_a_worktree(&temp);
+            std::fs::write(main.join(head), format!("{commit}\n"))
+                .unwrap_or_else(|e| panic!("{name}: detach HEAD: {e}"));
+            let (detached, other, other_branch) = if lane_detached {
+                (&lane, &main, "main")
+            } else {
+                (&main, &lane, "feature-x")
+            };
+            match checkout_artifact(&GitCheckout, detached, None, None) {
+                Err(error @ CheckoutArtifactError::DetachedHead { .. }) => {
+                    let CheckoutArtifactError::DetachedHead { root, commit: got } = &error else {
+                        unreachable!()
+                    };
+                    assert_eq!(root, detached, "{name}");
+                    assert_eq!(got, commit, "{name}");
+                    let shown = error.to_string();
+                    for want in [
+                        commit,
+                        "is on no branch",
+                        "check a branch out and ingest again",
+                    ] {
+                        assert!(shown.contains(want), "{name}: {want:?} not in {shown}");
+                    }
+                    assert!(!shown.contains("name the branch"), "{name}: {shown}");
+                }
+                other => panic!("{name}: expected DetachedHead, got {other:?}"),
             }
-            other => panic!("expected DetachedHead, got {other:?}"),
+            let still = checkout_artifact(&GitCheckout, other, None, None)
+                .unwrap_or_else(|e| panic!("{name}: the other checkout: {e}"));
+            assert_eq!(
+                still,
+                ArtifactRef::new("github.com/a/b", other_branch).unwrap(),
+                "{name}"
+            );
         }
     }
 
