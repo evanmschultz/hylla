@@ -828,6 +828,23 @@ pub struct WorkNode {
     pub assignment: Option<AssignmentRecord>,
     /// What happened, on a queue event node; `None` on every other kind.
     pub queue_event: Option<QueueEvent>,
+    /// On the answer to a question a card raised about itself, the words that
+    /// question showed when the answer landed; `None` on every other node and
+    /// on an answer written before they were kept.
+    pub(crate) question_words: Option<AnsweredWords>,
+}
+
+/// What an automatic question showed when its answer landed, kept on the
+/// answer so a later read of the question needs no history of its card: the
+/// card's question words then, the column the card stood in, and whether
+/// those words were last put there while that column was the person's alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AnsweredWords {
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) column: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) private: bool,
 }
 
 impl WorkNode {
@@ -867,6 +884,7 @@ impl WorkNode {
             draft: None,
             assignment: None,
             queue_event: None,
+            question_words: None,
         }
     }
 
@@ -2326,6 +2344,8 @@ struct Payload {
     assignment: Option<AssignmentRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     queue_event: Option<QueueEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    question_words: Option<AnsweredWords>,
 }
 
 impl Payload {
@@ -2362,6 +2382,7 @@ impl Payload {
             draft: node.draft.clone(),
             assignment: node.assignment.clone(),
             queue_event: node.queue_event.clone(),
+            question_words: node.question_words.clone(),
         }
     }
 }
@@ -2835,6 +2856,9 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
             )));
         }
     }
+    if payload.question_words.is_some() && kind != WorkNodeKind::Answer {
+        return Err(corrupt(format!("{kind:?} node carries a question's words")));
+    }
     match (&payload.draft, kind == WorkNodeKind::Draft) {
         (Some(record), true) => record.check().map_err(|e| corrupt(e.to_string()))?,
         (None, false) => {}
@@ -2891,6 +2915,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         draft: payload.draft,
         assignment: payload.assignment,
         queue_event: payload.queue_event,
+        question_words: payload.question_words,
     })
 }
 
@@ -4675,7 +4700,11 @@ impl WorkGraph {
             _ => {}
         }
         let mut on_card = None;
+        let mut causes = Vec::new();
         for edge in self.edges_from(&question.id).await? {
+            if edge.kind == WorkEdgeKind::CausedBy {
+                causes.push(edge.to.clone());
+            }
             if edge.kind == WorkEdgeKind::On {
                 let card = self.read_node(&edge.to).await?;
                 if card.column.is_none() {
@@ -4706,6 +4735,12 @@ impl WorkGraph {
         fresh.to = to;
         fresh.settings_approval = decision;
         fresh.links = resolved.links;
+        if let Some(card) = on_card
+            .as_ref()
+            .filter(|card| causes.as_slice() == std::slice::from_ref(&card.id))
+        {
+            fresh.question_words = self.answered_words(card).await;
+        }
         Self::mark_entry(
             &mut fresh,
             EntryMeta {
@@ -4862,6 +4897,26 @@ impl WorkGraph {
             }),
             Err(other) => Err(other),
         }
+    }
+
+    /// The words the question `card` raised about itself shows as its answer
+    /// lands, read from the card as it stands before that write. `None` when
+    /// any part cannot be read: the answer then lands without them, and a read
+    /// of the question takes them from the card's history and meets the same
+    /// fault there.
+    async fn answered_words(&self, card: &WorkNode) -> Option<AnsweredWords> {
+        let (title, body) = card_question_text(card.title.as_deref(), &card.body).ok()?;
+        let column = card.column.clone()?;
+        let at = self.high_water().await.ok()?;
+        let private = head::private_era_text_at(self.storage.as_ref(), &self.scope, &card.id, at)
+            .await
+            .ok()?;
+        Some(AnsweredWords {
+            title,
+            body,
+            column,
+            private,
+        })
     }
 
     /// The id an answer to `question` has, written or not: it is keyed by the
@@ -7861,6 +7916,17 @@ impl WorkGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A payload names no unknown-field refusal, so a build reads a row a
+    /// newer build wrote with a field it does not know, as an older build
+    /// reads an answer's `question_words`.
+    #[test]
+    fn a_payload_with_a_field_this_build_does_not_know_still_reads() {
+        let row = r#"{"uuid":"00000000-0000-0000-0000-000000000001","author":"orch","body":"yes","a_later_field":{"title":"t","body":"b","column":"todo"}}"#;
+        let payload: Payload = serde_json::from_str(row).expect("unknown field ignored");
+        assert_eq!(payload.body, "yes");
+        assert!(payload.question_words.is_none());
+    }
 
     #[tokio::test]
     async fn addressed_compaction_preserves_only_semantic_step_bodies() {
