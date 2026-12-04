@@ -2,9 +2,11 @@
 //!
 //! A `nodes`, `edges` or `node_embeddings` row is current over the half-open
 //! window `[snapshot_start, snapshot_end)`; a NULL `snapshot_end` means it is
-//! still open. The tests "this row is open", "this row is closed" and a
-//! reader's snapshot predicate are spelled here, once, with the working-band
-//! test. A statement that compares a window with a bound or with another row's
+//! still open. An end equal to [`OPEN`] means open too: every decode reads it
+//! as no end ([`end_from_stored`]), and every statement about closed rows or
+//! the high water leaves it out ([`open_end`], [`not_open_end`]). The tests
+//! "this row is open", "this row is closed" and a reader's snapshot predicate
+//! are spelled here, once, with the working-band test. A statement that compares a window with a bound or with another row's
 //! window in its own way still writes that comparison where it is used.
 //!
 //! The text these items produce is load-bearing, byte for byte:
@@ -18,13 +20,14 @@
 //! So an index definition and the queries that ride it take the same fragment
 //! from here, and the tests below pin each fragment to its text.
 
+use hylla_model::axes::OPEN;
 use hylla_model::{Snapshot, SnapshotPredicate};
 use rusqlite::types::Value;
 
 /// The column a window starts at: the snapshot the row became current at.
 pub(crate) const START: &str = "snapshot_start";
 
-/// The column a window ends at; NULL while the row is open.
+/// The column a window ends at; NULL or [`OPEN`] while the row is open.
 pub(crate) const END: &str = "snapshot_end";
 
 /// "This row is open", as SQL text, for a `const` or a `concat!`.
@@ -53,6 +56,42 @@ macro_rules! window_closed {
     };
 }
 pub(crate) use window_closed;
+
+/// The open end as SQL text: the literal of [`OPEN`], for a `concat!`.
+///
+/// A literal, never a bound value, so a statement's text, and with it the
+/// statement cache and its plan, is the same on every call.
+macro_rules! open_end {
+    () => {
+        "9223372036854775807"
+    };
+}
+pub(crate) use open_end;
+
+/// "This row's end is not the open end", as SQL text for a `concat!`.
+///
+/// A statement about closed rows or about the high water adds it beside
+/// [`window_closed`], so a row whose end holds [`OPEN`] never counts as
+/// closed. Takes a table alias as [`window_open`] does. A NULL end fails it
+/// as well, so it never stands alone where an open NULL row must still count.
+/// It is `<`, not `<>`: no end lies above [`OPEN`], so both say the same,
+/// but only `<` bounds a range on an index whose last column is the end, so
+/// a seek on the closed rows stops short of the open-end entries.
+macro_rules! not_open_end {
+    () => {
+        concat!("snapshot_end < ", $crate::window::open_end!())
+    };
+    ($qualifier:literal) => {
+        concat!($qualifier, "snapshot_end < ", $crate::window::open_end!())
+    };
+}
+pub(crate) use not_open_end;
+
+/// A stored end as the end of its window: NULL and [`OPEN`] both mean the
+/// window is open, so both read as `None`.
+pub(crate) fn end_from_stored(end: Option<i64>) -> Option<i64> {
+    end.filter(|&value| value != OPEN)
+}
 
 /// [`window_open`] for a qualifier known only at run time, such as `NEW.` in a
 /// trigger. `qualifier` is `""` or ends in a dot.
@@ -331,6 +370,34 @@ mod tests {
         assert_eq!(open_sql("NEW."), open("NEW."));
         assert_eq!(closed_sql(""), window_closed!());
         assert_eq!(closed_sql("later."), window_closed!("later."));
+    }
+
+    #[test]
+    fn the_open_end_literal_is_the_open_end() {
+        assert_eq!(open_end!().parse::<i64>(), Ok(OPEN));
+        assert_eq!(not_open_end!(), "snapshot_end < 9223372036854775807");
+        assert_eq!(
+            not_open_end!("later."),
+            "later.snapshot_end < 9223372036854775807"
+        );
+    }
+
+    #[test]
+    fn a_stored_end_of_null_or_the_open_end_reads_as_open() {
+        let cases = [
+            ("null", None, None),
+            ("the open end", Some(OPEN), None),
+            ("one below the open end", Some(OPEN - 1), Some(OPEN - 1)),
+            (
+                "a committed end",
+                Some(Snapshot::SCALE),
+                Some(Snapshot::SCALE),
+            ),
+            ("zero", Some(0), Some(0)),
+        ];
+        for (name, stored, read) in cases {
+            assert_eq!(end_from_stored(stored), read, "{name}");
+        }
     }
 
     #[test]

@@ -1355,6 +1355,11 @@ const OPENERS_WITHOUT_THE_FORMAT_CHECK: &[(&str, &str, &str)] = &[
     ),
     (
         "schema.rs",
+        "schema_probe",
+        "the open's probe: a read transaction that writes nothing",
+    ),
+    (
+        "schema.rs",
         "stamp_schema_version",
         "the open's upgrade; it reads the stamp under its own lock",
     ),

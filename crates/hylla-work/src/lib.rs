@@ -7099,7 +7099,10 @@ impl WorkGraph {
         let kind = self.read_node(id).await?.kind;
         // Every edit asks who made its card, so this read must cost one card's
         // versions, never every version of every node of its kind. No upper pin:
-        // the history is every committed version there is.
+        // the history is every committed version there is. The pin bounds a
+        // version's start only, so it equals the stored open end
+        // (`hylla_model::axes::OPEN`) without meaning it: no start reaches it,
+        // and each version's end, NULL or the open end, reads as HEAD.
         let rows: Vec<Node> = self
             .storage
             .node_versions_by_ids_at(
@@ -8696,6 +8699,51 @@ mod tests {
         );
         assert_eq!(work.history(&card.id).await.expect("history").len(), 1);
         assert!(work.edges_from(&card.id).await.expect("edges").is_empty());
+    }
+
+    /// The history's pin of the largest number reads every version of one
+    /// card, oldest first: each closed where the next opens, the last one HEAD.
+    #[tokio::test]
+    async fn history_reads_every_version_with_the_last_at_head() {
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("open");
+        let work = WorkGraph::from_storage(Arc::new(storage))
+            .await
+            .expect("schema");
+        let mut current = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Card,
+                    key: "c".to_owned(),
+                    author: Author::new("t").expect("author"),
+                    body: "first".to_owned(),
+                    to: Vec::new(),
+                },
+                &[],
+            )
+            .await
+            .expect("card");
+        for body in ["second", "third"] {
+            current = work
+                .advance(&current, &[], |n| body.clone_into(&mut n.body))
+                .await
+                .expect("edit");
+        }
+
+        let history = work.history(&current.id).await.expect("history");
+        let bodies: Vec<&str> = history.iter().map(|v| v.node.body.as_str()).collect();
+        assert_eq!(bodies, ["first", "second", "third"]);
+        for (index, pair) in history.windows(2).enumerate() {
+            assert_eq!(
+                pair[0].window.snapshot_end,
+                Some(pair[1].window.snapshot_start),
+                "version {index} closes where the next opens"
+            );
+        }
+        let head = work.node_version(&current.id).await.expect("head");
+        assert_eq!(history.last().map(|v| v.window), Some(head.window));
+        assert!(head.window.is_open(), "the last version is HEAD");
     }
 
     fn path_ref(p: &str) -> Result<CorpusRef, WorkError> {
