@@ -22,8 +22,9 @@
 //! died without closing them.
 //!
 //! The hook also sets the daemon's ingest handler ([`IngestAsks`]). An ingest ask that reaches
-//! the daemon's socket is checked (the same build, no embedding key needed, no ingest of that
-//! artifact and branch already running) and run on the ingest host's runtime with its pool. The
+//! the daemon's socket is checked (no embedding key needed, no ingest of that artifact and branch
+//! already running) and run on the ingest host's runtime with its pool. An ask from another build
+//! runs too, with the daemon's own ingest code; the answer names the daemon's build. The
 //! daemon's runner is not wired to the pipeline yet ([`NotWired`]), and no client sends the ask.
 //!
 //! The hook also sets the daemon's launch handler. A launch ask that reaches the daemon's socket
@@ -65,9 +66,8 @@ mod settings_starts;
 pub use entry::{app_entry, core_hook, main_from};
 #[cfg(unix)]
 pub use ingest_ask::{
-    BUILD_MISMATCH_CODE, BUSY_CODE, IngestAsks, IngestJob, IngestRun, IngestRunner,
-    NEEDS_A_KEY_CODE, NEEDS_A_KEY_WORDS, NOT_WIRED_CODE, NOT_WIRED_WORDS, NotWired, STOPPED_CODE,
-    check_build, check_key,
+    BUSY_CODE, IngestAsks, IngestJob, IngestRun, IngestRunner, NEEDS_A_KEY_CODE, NEEDS_A_KEY_WORDS,
+    NOT_WIRED_CODE, NOT_WIRED_WORDS, NotWired, STOPPED_CODE, check_key,
 };
 #[cfg(unix)]
 pub use ingest_host::IngestHost;
