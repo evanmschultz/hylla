@@ -302,16 +302,16 @@ where
         /// The committed snapshot that commit already maps to.
         existing_snapshot: i64,
     },
-    /// The commit the declared branch names reaches the newest commit this
-    /// branch line ingested only through a merged side: it came from a side
-    /// line. Raised before any write.
+    /// The commit the branch names reaches the newest commit this branch line
+    /// ingested only through a merged side: it came from a side line. Raised
+    /// before any write.
     #[error(
-        "ingest refused: commit {commit} on branch {branch} came from a side line: the newest commit ingested on that branch, {newest}, is in its history only through a merge, not on its first-parent line. Nothing was written. Ingest it under its own branch: check it out on a branch of its own, then run `hylla ingest repo {repo} --artifact-id {artifact_id} --branch <that branch>`",
+        "ingest refused: commit {commit} on branch {branch} came from a side line: the newest commit ingested on that branch, {newest}, is in its history only through a merge, not on its first-parent line. Nothing was written. Ingest it under its own branch: check it out on a branch of its own, then run `hylla ingest repo {repo} --artifact-id {artifact_id}`",
         branch = .artifact.branch,
         artifact_id = .artifact.artifact_id
     )]
     SideCommit {
-        /// The commit the declared branch names.
+        /// The commit the checked-out branch names.
         commit: String,
         /// The newest commit ingested on the branch line.
         newest: String,
@@ -320,17 +320,17 @@ where
         /// The artifact and branch line the ingest targeted.
         artifact: ArtifactRef,
     },
-    /// The declared branch's history was rewritten (amended, rebased or
-    /// reset): commits this branch line ingested are no longer on its
-    /// first-parent line. Raised before any write.
+    /// The branch's history was rewritten (amended, rebased or reset):
+    /// commits this branch line ingested are no longer on its first-parent
+    /// line. Raised before any write.
     #[error(
-        "ingest refused: the history of branch {branch} was rewritten: its tip {tip} no longer has these ingested commits on its first-parent line: {lost}. Nothing was written. Ingest it under its own branch: check it out on a branch of its own, then run `hylla ingest repo {repo} --artifact-id {artifact_id} --branch <that branch>`",
+        "ingest refused: the history of branch {branch} was rewritten: its tip {tip} no longer has these ingested commits on its first-parent line: {lost}. Nothing was written. Ingest it under its own branch: check it out on a branch of its own, then run `hylla ingest repo {repo} --artifact-id {artifact_id}`",
         branch = .artifact.branch,
         artifact_id = .artifact.artifact_id,
         lost = .lost.join(", ")
     )]
     HistoryRewritten {
-        /// The commit the declared branch names.
+        /// The commit the checked-out branch names.
         tip: String,
         /// Every ingested commit off the tip's first-parent line, in the
         /// order they were ingested.
@@ -340,7 +340,7 @@ where
         /// The artifact and branch line the ingest targeted.
         artifact: ArtifactRef,
     },
-    /// The commit the declared branch names is older than the newest commit
+    /// The commit the checked-out branch names is older than the newest commit
     /// this branch line ingested, on that commit's first-parent line.
     /// Raised before any write. A stopgap until an older commit can slide in
     /// between ingested ones (card
@@ -350,7 +350,7 @@ where
         "ingest refused: commit {commit} is older than {newest}, the newest commit ingested on branch {branch}. Ingesting an older commit between ingested ones (slide-in) is not built yet; card three-axes-the-tickets-git-by-time-decimal-semver-slide-in-2026-11-30. Nothing was written"
     )]
     OlderCommit {
-        /// The commit the declared branch names.
+        /// The commit the checked-out branch names.
         commit: String,
         /// The newest commit ingested on the branch line.
         newest: String,
@@ -518,7 +518,7 @@ where
     /// a rejected ingest is a pure no-op (no rows, no mapping). Pass
     /// `allow_dirty` to ingest anyway (which records NO mapping row, F11).
     #[error(
-        "ingest rejected: git work tree at {repo} is dirty (uncommitted/untracked changes in {} path(s): {}); commit or remove them, or pass allow_dirty to ingest the declared branch without recording a snapshot↔version mapping",
+        "ingest rejected: git work tree at {repo} is dirty (uncommitted/untracked changes in {} path(s): {}); commit or remove them, or pass allow_dirty to ingest the branch without recording a snapshot↔version mapping",
         paths.len(),
         paths.join(", ")
     )]
@@ -528,23 +528,24 @@ where
         /// Every dirty path, root-relative, in path order.
         paths: Vec<String>,
     },
-    /// The work tree is not on the declared branch. An ingest records one
-    /// branch; reading another's bytes under its name would publish a graph of
-    /// work that branch does not hold. Raised before any write.
+    /// The work tree is not on the artifact's branch: `HEAD` moved after the
+    /// branch was read, or a caller passed another artifact. An ingest records
+    /// one branch; reading another's bytes under its name would publish a graph
+    /// of work that branch does not hold. Raised before any write.
     #[error(
-        "ingest refused: declared branch `{declared}` but {checked_out} is checked out at {repo}; check out `{declared}` or declare the branch that is checked out"
+        "ingest refused: the ingest is for branch `{declared}` but {checked_out} is checked out at {repo}; an ingest is stored under the branch the checkout has checked out, so ingest again"
     )]
     BranchNotCheckedOut {
         /// The repo root that was probed.
         repo: Utf8PathBuf,
-        /// The branch the ingest declared.
+        /// The artifact's branch.
         declared: String,
         /// What `HEAD` actually names.
         checked_out: crate::git::CheckedOut,
     },
-    /// The declared branch's committed tree could not be opened or compared
+    /// The checked-out branch's committed tree could not be opened or compared
     /// with the checkout. Raised before any write.
-    #[error("ingest refused: read declared branch at {repo}: {source}")]
+    #[error("ingest refused: read the checked-out branch at {repo}: {source}")]
     Source {
         /// The repo root.
         repo: Utf8PathBuf,
@@ -1206,7 +1207,7 @@ where
     /// `allow_dirty == false` (the default every other entry point here passes)
     /// REJECTS a dirty git work tree with [`IngestError::DirtyTree`] BEFORE any
     /// walk/build/apply. `allow_dirty == true` admits the dirty tree: ingest
-    /// and its servers read the declared branch's objects, so neither an
+    /// and its servers read the checked-out branch's objects, so neither an
     /// untracked file nor an edit to a tracked one reaches the graph. A
     /// non-git root has no dirtiness notion and is always admitted regardless
     /// of this flag.
@@ -1710,7 +1711,7 @@ where
             source,
         };
         // Disk edits are not compared: ingest and its servers both read the
-        // declared branch's objects, so nothing on disk reaches the graph.
+        // checked-out branch's objects, so nothing on disk reaches the graph.
         let source = Arc::new(SourceTree::open(repo, &artifact.branch).map_err(source_error)?);
         source_phase.finish(source.tracked_files().map_or(0, Iterator::count));
 
@@ -1795,7 +1796,7 @@ where
         }
 
         // A branch line moves forward along first parents only, so the
-        // declared branch's tip must follow the newest commit it ingested.
+        // checked-out branch's tip must follow the newest commit it ingested.
         if git_root {
             let recorded = self
                 .storage
@@ -4976,7 +4977,7 @@ mod tests {
         );
     }
 
-    /// A detached HEAD is on no branch, so no declared branch can match it; the
+    /// A detached HEAD is on no branch, so no artifact's branch can match it; the
     /// refusal names the commit and writes nothing, `allow_dirty` or not.
     #[tokio::test]
     async fn detached_head_is_refused_naming_it_before_any_write() {
@@ -5068,7 +5069,7 @@ mod tests {
     }
 
     /// The explicit `allow_dirty` override admits a tree dirty only with
-    /// untracked files, and ingest reads the declared branch's objects: the
+    /// untracked files, and ingest reads the checked-out branch's objects: the
     /// untracked file is not part of `main` and never reaches the graph.
     #[tokio::test]
     async fn allow_dirty_override_ingests_the_branch_and_ignores_untracked_files() {
@@ -5362,7 +5363,7 @@ mod tests {
         );
     }
 
-    /// Ingest and its language servers both read the declared branch's
+    /// Ingest and its language servers both read the checked-out branch's
     /// objects, so a tracked file edited on disk changes
     /// nothing the graph holds: under `allow_dirty` the edit is admitted and
     /// the graph carries the committed bytes, never the edit.
@@ -5555,7 +5556,9 @@ mod tests {
         assert!(message.contains(&c2), "names the lost commit: {message}");
         assert!(
             message.contains("Nothing was written")
-                && message.contains("--artifact-id github.com/me/amended --branch"),
+                && message.contains("check it out on a branch of its own")
+                && message.contains("--artifact-id github.com/me/amended`")
+                && !message.contains("--branch"),
             "says the corpus is untouched and how to ingest it apart: {message}"
         );
         assert_eq!(

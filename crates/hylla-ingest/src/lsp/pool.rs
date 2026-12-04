@@ -2,7 +2,7 @@
 //!
 //! An entry is keyed by (artifact, branch, source root) and holds one session
 //! per detected language, every server rooted at the entry's own workspace
-//! copy of the declared branch's committed tree — never the live work tree. So
+//! copy of the checked-out branch's committed tree — never the live work tree. So
 //! two branches run separate servers in parallel and neither reads the other's
 //! files, and a server always reads exactly the bytes ingest reads. A later
 //! ingest of the same key at the same commit, servers and bounds reuses the
@@ -52,7 +52,7 @@ pub struct SessionPoolPolicy {
 /// root.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SessionKey {
-    /// The artifact and its declared branch.
+    /// The artifact and the checkout's branch.
     pub artifact: ArtifactRef,
     /// The canonical root the branch is read from.
     pub source_root: Utf8PathBuf,

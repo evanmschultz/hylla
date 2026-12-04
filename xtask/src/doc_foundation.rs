@@ -11,6 +11,9 @@
 //! Matching runs on whitespace-collapsed text: a re-wrap of a paragraph must
 //! not read as a deleted clause, and a clause split across lines must match.
 //!
+//! A newer ruling of the developer replaces a clause: its new words become
+//! REQUIRED and its old words move to FORBIDDEN, with the card of the ruling.
+//!
 //! Fail-loud: an unreadable doc is an ERROR, never a skip.
 
 use std::collections::BTreeMap;
@@ -89,10 +92,11 @@ const REQUIRED: &[Clause] = &[
         "path-ids-relative-to-artifact-root",
         "Path ids are relative to the ARTIFACT root",
     ),
+    // The developer's ruling: card 704b4914-455d-4f9e-b323-9786785bb768.
     c(
         ARCH,
-        "ingest-reads-one-declared-branch",
-        "Ingest reads ONE DECLARED branch, default `main`",
+        "ingest-reads-the-checked-out-branch",
+        "Ingest reads ONE branch: the branch the checkout has checked out",
     ),
     c(
         ARCH,
@@ -228,6 +232,12 @@ const FORBIDDEN: &[Clause] = &[
         ARCH,
         "superseded-work-db-as-third-db",
         "(third db, distinct from corpus + settings)",
+    ),
+    // The branch is the checkout's, always: card 704b4914-455d-4f9e-b323-9786785bb768.
+    c(
+        ARCH,
+        "superseded-ingest-reads-one-declared-branch",
+        "Ingest reads ONE DECLARED branch, default `main`",
     ),
     // The crate table's superseded wording, wherever the table lives.
     c(

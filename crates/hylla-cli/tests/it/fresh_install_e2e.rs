@@ -257,8 +257,6 @@ fn fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched() {
             "embeddings",
             "--artifact-id",
             "github.com/hylla-io/fresh-install-e2e-fixture",
-            "--branch",
-            "main",
             "--type",
             "code",
             "--prompt-profile",

@@ -66,8 +66,6 @@ fn ingest_args(repo: &str, json: bool) -> Vec<&str> {
         "structural",
         "--artifact-id",
         ARTIFACT_ID,
-        "--branch",
-        "main",
         "--type",
         "code",
         "--prompt-profile",

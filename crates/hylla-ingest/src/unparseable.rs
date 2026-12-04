@@ -297,7 +297,7 @@ impl UnservedLayout {
         )?;
         if self.committed_tree_only {
             f.write_str(
-                ". This ingest reads the declared branch, so an UNCOMMITTED or ignored marker \
+                ". This ingest reads the checked-out branch, so an UNCOMMITTED or ignored marker \
                  does not count, and neither does one a build generates. Commit a marker, or \
                  ingest the directory instead of the branch",
             )?;

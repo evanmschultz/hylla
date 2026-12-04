@@ -1,6 +1,6 @@
-//! The artifact and branch an ingest of a checkout stores under when the
-//! caller names neither or only one: the repository's id, the same from every
-//! worktree of it, and the branch the checkout has checked out.
+//! The artifact an ingest of a checkout stores under: the repository's id,
+//! the same from every worktree of it, unless the caller names the id, and
+//! always the branch the checkout has checked out. No caller names the branch.
 //!
 //! Reading git is the slow edge: it sits behind [`CheckoutReader`], and the
 //! logic is tested with a small fake of it. A folder that is not a git
@@ -19,7 +19,7 @@ pub const NON_GIT_BRANCH: &str = "main";
 /// Why no artifact could be named for a checkout. Callers match the variant.
 #[derive(Debug, Error)]
 pub enum CheckoutArtifactError {
-    /// `HEAD` names a commit, not a branch, and the caller named no branch.
+    /// `HEAD` names a commit, not a branch.
     #[error(
         "ingest refused: the checkout at {root} is on no branch (HEAD is detached at `{commit}`); check a branch out and ingest again"
     )]
@@ -29,8 +29,7 @@ pub enum CheckoutArtifactError {
         /// The commit `HEAD` names.
         commit: String,
     },
-    /// `HEAD` names a ref that is not a local branch, and the caller named
-    /// no branch.
+    /// `HEAD` names a ref that is not a local branch.
     #[error(
         "ingest refused: the checkout at {root} is on no branch (HEAD names `{reference}`); check a branch out and ingest again"
     )]
@@ -50,8 +49,7 @@ pub enum CheckoutArtifactError {
         #[source]
         source: RepositoryIdError,
     },
-    /// The checked-out branch could not be read, and the caller named no
-    /// branch.
+    /// The checked-out branch could not be read.
     #[error("ingest refused: cannot read the branch checked out at {root}: {source}")]
     Git {
         /// The checkout.
@@ -61,7 +59,7 @@ pub enum CheckoutArtifactError {
         source: GitError,
     },
     /// The folder holds a `.git`, but git will not open it, so the branch it
-    /// has checked out cannot be read, and the caller named no branch.
+    /// has checked out cannot be read.
     #[error("ingest refused: {root} holds a .git that git will not open: {source}")]
     GitUnopenable {
         /// The checkout.
@@ -80,6 +78,20 @@ pub enum CheckoutArtifactError {
     /// The artifact id or branch, named or read, is not a valid one.
     #[error(transparent)]
     Invalid(#[from] ModelError),
+    /// An older client sent a branch other than the one the checkout has
+    /// checked out. The branch is never named at ingest, so this is refused
+    /// rather than stored under either branch.
+    #[error(
+        "ingest refused: the request names the branch `{sent}`, but an ingest of {root} is stored under the branch it has checked out, `{checked_out}` (`main` for a folder outside git); leave the branch out of the request"
+    )]
+    SentBranchDiffers {
+        /// The checkout.
+        root: Utf8PathBuf,
+        /// The branch the request sent.
+        sent: String,
+        /// The branch the checkout has checked out.
+        checked_out: String,
+    },
 }
 
 /// Where a checkout's repository id and checked-out branch are read.
@@ -122,22 +134,20 @@ impl CheckoutReader for GitCheckout {
 }
 
 /// The artifact an ingest of the checkout at `root` stores under. A named
-/// `artifact_id` or `branch` wins; each one left out is read from git on its
-/// own: the id from [`repository_id`], the branch from what `HEAD` names.
-/// A folder with no `.git` gives its own name and [`NON_GIT_BRANCH`].
+/// `artifact_id` wins; left out, it is the repository's id from
+/// [`repository_id`]. The branch is always what `HEAD` names. A folder with
+/// no `.git` gives its own name and [`NON_GIT_BRANCH`].
 ///
 /// # Errors
 /// [`CheckoutArtifactError::DetachedHead`] or
-/// [`CheckoutArtifactError::NotOnABranch`] when no branch is named and
-/// `HEAD` names no local branch; [`CheckoutArtifactError::GitUnopenable`]
-/// when no branch is named and the folder holds a `.git` git will not open;
-/// the other variants when a value left out
-/// cannot be read, or a value is not valid.
+/// [`CheckoutArtifactError::NotOnABranch`] when `HEAD` names no local
+/// branch; [`CheckoutArtifactError::GitUnopenable`] when the folder holds a
+/// `.git` git will not open; the other variants when a value cannot be read,
+/// or is not valid.
 pub fn checkout_artifact(
     reader: &impl CheckoutReader,
     root: &Utf8Path,
     artifact_id: Option<&str>,
-    branch: Option<&str>,
 ) -> Result<ArtifactRef, CheckoutArtifactError> {
     let artifact_id = match artifact_id {
         Some(named) => named.to_owned(),
@@ -152,40 +162,76 @@ pub fn checkout_artifact(
             }
         },
     };
-    let branch = match branch {
-        Some(named) => named.to_owned(),
-        None => match reader.checked_out(root) {
-            Ok(CheckedOut::Branch(name)) => name,
-            Ok(CheckedOut::Detached { commit }) => {
-                return Err(CheckoutArtifactError::DetachedHead {
-                    root: root.to_owned(),
-                    commit,
-                });
-            }
-            Ok(CheckedOut::OtherRef(reference)) => {
-                return Err(CheckoutArtifactError::NotOnABranch {
-                    root: root.to_owned(),
-                    reference,
-                });
-            }
-            Err(source @ GitError::NotAGitRepo { .. }) => {
-                if reader.holds_dot_git(root) {
-                    return Err(CheckoutArtifactError::GitUnopenable {
-                        root: root.to_owned(),
-                        source,
-                    });
-                }
-                NON_GIT_BRANCH.to_owned()
-            }
-            Err(source) => {
-                return Err(CheckoutArtifactError::Git {
+    let branch = match reader.checked_out(root) {
+        Ok(CheckedOut::Branch(name)) => name,
+        Ok(CheckedOut::Detached { commit }) => {
+            return Err(CheckoutArtifactError::DetachedHead {
+                root: root.to_owned(),
+                commit,
+            });
+        }
+        Ok(CheckedOut::OtherRef(reference)) => {
+            return Err(CheckoutArtifactError::NotOnABranch {
+                root: root.to_owned(),
+                reference,
+            });
+        }
+        Err(source @ GitError::NotAGitRepo { .. }) => {
+            if reader.holds_dot_git(root) {
+                return Err(CheckoutArtifactError::GitUnopenable {
                     root: root.to_owned(),
                     source,
                 });
             }
-        },
+            NON_GIT_BRANCH.to_owned()
+        }
+        Err(source) => {
+            return Err(CheckoutArtifactError::Git {
+                root: root.to_owned(),
+                source,
+            });
+        }
     };
     Ok(ArtifactRef::new(artifact_id, branch)?)
+}
+
+/// The artifact an ingest request for the checkout at `root` stores under:
+/// [`checkout_artifact`], with `sent_branch`, a branch an older client still
+/// sends, checked against the branch read. Left out or equal, the sent branch
+/// changes nothing.
+///
+/// # Errors
+/// Every error of [`checkout_artifact`], which comes first, so a checkout on
+/// no branch is refused as such; then
+/// [`CheckoutArtifactError::SentBranchDiffers`] when the sent branch names
+/// another branch.
+pub fn artifact_for_ingest(
+    reader: &impl CheckoutReader,
+    root: &Utf8Path,
+    artifact_id: Option<&str>,
+    sent_branch: Option<&str>,
+) -> Result<ArtifactRef, CheckoutArtifactError> {
+    let artifact = checkout_artifact(reader, root, artifact_id)?;
+    check_sent_branch(&artifact, root, sent_branch)?;
+    Ok(artifact)
+}
+
+/// Refuses `sent` when it names a branch other than `artifact`'s.
+fn check_sent_branch(
+    artifact: &ArtifactRef,
+    root: &Utf8Path,
+    sent: Option<&str>,
+) -> Result<(), CheckoutArtifactError> {
+    match sent {
+        Some(sent) if sent != artifact.branch.as_str() => {
+            Err(CheckoutArtifactError::SentBranchDiffers {
+                root: root.to_owned(),
+                sent: sent.to_owned(),
+                checked_out: artifact.branch.to_string(),
+            })
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The name of the folder at `root`, read from its real path when `root`
@@ -257,7 +303,8 @@ mod tests {
         Error(fn(&CheckoutArtifactError) -> bool),
     }
 
-    /// One case: its name, the reader, the id and branch named, and the want.
+    /// One case: its name, the reader, the id named, the branch sent, and the
+    /// want.
     type Case = (
         &'static str,
         Fake,
@@ -267,10 +314,10 @@ mod tests {
     );
 
     #[test]
-    fn named_values_win_and_each_value_left_out_is_read_on_its_own() {
-        let cases: [Case; 13] = [
+    fn a_named_id_wins_and_the_branch_is_always_read_from_the_checkout() {
+        let cases: [Case; 11] = [
             (
-                "both left out",
+                "the id left out",
                 Fake {
                     id: ORIGIN,
                     head: on("feature-x"),
@@ -281,18 +328,7 @@ mod tests {
                 Want::Artifact("github.com/a/b", "feature-x"),
             ),
             (
-                "both named: git is not asked",
-                Fake {
-                    id: Some(Err("?")),
-                    head: Some(Err(())),
-                    dot_git: true,
-                },
-                Some("mine"),
-                Some("trunk"),
-                Want::Artifact("mine", "trunk"),
-            ),
-            (
-                "only the id named",
+                "the id named: git is not asked for it",
                 Fake {
                     id: Some(Err("?")),
                     head: on("feature-x"),
@@ -301,19 +337,6 @@ mod tests {
                 Some("mine"),
                 None,
                 Want::Artifact("mine", "feature-x"),
-            ),
-            (
-                "only the branch named, on a detached HEAD",
-                Fake {
-                    id: ORIGIN,
-                    head: Some(Ok(CheckedOut::Detached {
-                        commit: "abc".into(),
-                    })),
-                    dot_git: true,
-                },
-                None,
-                Some("trunk"),
-                Want::Artifact("github.com/a/b", "trunk"),
             ),
             (
                 "a detached HEAD",
@@ -331,7 +354,7 @@ mod tests {
                 ),
             ),
             (
-                "HEAD on a tag",
+                "HEAD on a tag, the id named",
                 Fake {
                     id: ORIGIN,
                     head: Some(Ok(CheckedOut::OtherRef("refs/tags/v1".into()))),
@@ -355,15 +378,15 @@ mod tests {
                 Want::Artifact("plain-folder", NON_GIT_BRANCH),
             ),
             (
-                "not a git repository, both named",
+                "not a git repository, the id named",
                 Fake {
                     id: None,
                     head: None,
                     dot_git: false,
                 },
                 Some("mine"),
-                Some("trunk"),
-                Want::Artifact("mine", "trunk"),
+                None,
+                Want::Artifact("mine", NON_GIT_BRANCH),
             ),
             (
                 "a .git git will not open, the id named",
@@ -383,17 +406,6 @@ mod tests {
                         }
                     )
                 }),
-            ),
-            (
-                "a .git git will not open, the branch named",
-                Fake {
-                    id: None,
-                    head: None,
-                    dot_git: true,
-                },
-                Some("mine"),
-                Some("trunk"),
-                Want::Artifact("mine", "trunk"),
             ),
             (
                 "an origin address that cannot be read",
@@ -426,22 +438,38 @@ mod tests {
                 Want::Error(|e| matches!(e, CheckoutArtifactError::Git { .. })),
             ),
             (
-                "an empty named branch",
+                "an empty named id",
                 Fake {
                     id: ORIGIN,
                     head: on("main"),
                     dot_git: true,
                 },
-                None,
                 Some(""),
+                None,
                 Want::Error(|e| {
-                    matches!(e, CheckoutArtifactError::Invalid(ModelError::EmptyBranch))
+                    matches!(
+                        e,
+                        CheckoutArtifactError::Invalid(ModelError::EmptyArtifactId)
+                    )
                 }),
+            ),
+            (
+                "a detached HEAD and a sent branch: the detached refusal wins",
+                Fake {
+                    id: ORIGIN,
+                    head: Some(Ok(CheckedOut::Detached {
+                        commit: "abc".into(),
+                    })),
+                    dot_git: true,
+                },
+                None,
+                Some("main"),
+                Want::Error(|e| matches!(e, CheckoutArtifactError::DetachedHead { .. })),
             ),
         ];
         let root = Utf8Path::new("/work/plain-folder");
-        for (name, fake, id, branch, want) in cases {
-            let got = checkout_artifact(&fake, root, id, branch);
+        for (name, fake, id, sent, want) in cases {
+            let got = artifact_for_ingest(&fake, root, id, sent);
             match (want, got) {
                 (Want::Artifact(id, branch), Ok(got)) => {
                     assert_eq!(got, ArtifactRef::new(id, branch).unwrap(), "{name}");
@@ -452,45 +480,89 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_sent_branch_is_ignored_when_it_is_the_checkouts_and_refused_otherwise() {
+        let root = Utf8Path::new("/work/r");
+        let artifact = ArtifactRef::new("github.com/a/b", "feature-x").unwrap();
+        // (name, the branch sent, whether it is refused)
+        let cases = [
+            ("none sent", None, false),
+            ("the checkout's", Some("feature-x"), false),
+            ("another", Some("main"), true),
+            ("an empty one", Some(""), true),
+        ];
+        for (name, sent, refused) in cases {
+            match (check_sent_branch(&artifact, root, sent), refused) {
+                (Ok(()), false) => {}
+                (Err(error @ CheckoutArtifactError::SentBranchDiffers { .. }), true) => {
+                    let shown = error.to_string();
+                    for want in ["/work/r", "`feature-x`", "leave the branch out"] {
+                        assert!(shown.contains(want), "{name}: {want:?} not in {shown}");
+                    }
+                }
+                (got, _) => panic!("{name}: got {got:?}"),
+            }
+        }
+    }
+
     fn temp() -> (tempfile::TempDir, Utf8PathBuf) {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 temp path");
         (dir, root)
     }
 
+    const FILES: &[(&str, &[u8])] = &[("README.md", b"# r\n")];
+
     /// A main checkout at `<temp>/checkout` on `main`, with an `origin`, and
     /// a linked worktree of it at `<temp>/lane` on `feature-x`.
     fn repository_with_a_worktree(temp: &Utf8Path) -> (Utf8PathBuf, Utf8PathBuf) {
         let main = temp.join("checkout");
         let repo = crate::testing::git_repo::GitRepo::init(main.as_std_path());
-        let files: &[(&str, &[u8])] = &[("README.md", b"# r\n")];
-        repo.commit("main", None, files);
-        repo.commit("feature-x", Some("main"), files);
+        repo.commit("main", None, FILES);
+        repo.commit("feature-x", Some("main"), FILES);
         repo.set_origin("https://GitHub.com/a/b.git");
         let lane = temp.join("lane");
-        repo.add_worktree(lane.as_std_path(), "feature-x", files);
+        repo.add_worktree(lane.as_std_path(), "feature-x", FILES);
         (main, lane)
     }
 
-    #[test]
-    fn a_checkout_with_an_origin_stores_under_its_id_and_its_branch() {
-        let (_dir, temp) = temp();
-        let (main, _lane) = repository_with_a_worktree(&temp);
-        let got = checkout_artifact(&GitCheckout, &main, None, None).expect("an artifact");
-        assert_eq!(got, ArtifactRef::new("github.com/a/b", "main").unwrap());
+    /// A checkout at `<temp>/<folder>` with `branch` checked out and `origin`
+    /// at `origin`.
+    fn checkout_on(temp: &Utf8Path, folder: &str, branch: &str, origin: &str) -> Utf8PathBuf {
+        let root = temp.join(folder);
+        let repo = crate::testing::git_repo::GitRepo::init(root.as_std_path());
+        repo.commit(branch, None, FILES);
+        repo.checkout(branch, FILES);
+        repo.set_origin(origin);
+        root
     }
 
     #[test]
-    fn two_worktrees_store_under_one_id_with_their_own_branches() {
+    fn every_kind_of_checkout_stores_under_the_branch_it_has_checked_out() {
         let (_dir, temp) = temp();
         let (main, lane) = repository_with_a_worktree(&temp);
-        let main = checkout_artifact(&GitCheckout, &main, None, None).expect("main");
-        let lane = checkout_artifact(&GitCheckout, &lane, None, None).expect("lane");
-        assert_eq!(main, ArtifactRef::new("github.com/a/b", "main").unwrap());
-        assert_eq!(
-            lane,
-            ArtifactRef::new("github.com/a/b", "feature-x").unwrap()
-        );
+        let master = checkout_on(&temp, "old", "master", "https://github.com/c/old.git");
+        let fork = checkout_on(&temp, "fork", "feature-y", "git@github.com:me/b.git");
+        // (name, the checkout, the artifact it stores under)
+        let cases = [
+            ("a main checkout on main", &main, ("github.com/a/b", "main")),
+            (
+                "a checkout on master",
+                &master,
+                ("github.com/c/old", "master"),
+            ),
+            (
+                "a fork's checkout on a feature branch",
+                &fork,
+                ("github.com/me/b", "feature-y"),
+            ),
+            ("a linked worktree", &lane, ("github.com/a/b", "feature-x")),
+        ];
+        for (name, root, (id, branch)) in cases {
+            let got = checkout_artifact(&GitCheckout, root, None)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(got, ArtifactRef::new(id, branch).unwrap(), "{name}");
+        }
     }
 
     #[test]
@@ -511,7 +583,7 @@ mod tests {
             } else {
                 (&main, &lane, "feature-x")
             };
-            match checkout_artifact(&GitCheckout, detached, None, None) {
+            match checkout_artifact(&GitCheckout, detached, None) {
                 Err(error @ CheckoutArtifactError::DetachedHead { .. }) => {
                     let CheckoutArtifactError::DetachedHead { root, commit: got } = &error else {
                         unreachable!()
@@ -526,11 +598,11 @@ mod tests {
                     ] {
                         assert!(shown.contains(want), "{name}: {want:?} not in {shown}");
                     }
-                    assert!(!shown.contains("name the branch"), "{name}: {shown}");
+                    assert!(!shown.contains("--branch"), "{name}: {shown}");
                 }
                 other => panic!("{name}: expected DetachedHead, got {other:?}"),
             }
-            let still = checkout_artifact(&GitCheckout, other, None, None)
+            let still = checkout_artifact(&GitCheckout, other, None)
                 .unwrap_or_else(|e| panic!("{name}: the other checkout: {e}"));
             assert_eq!(
                 still,
@@ -545,7 +617,7 @@ mod tests {
         let (_dir, temp) = temp();
         let folder = temp.join("plain-folder");
         std::fs::create_dir_all(&folder).expect("the folder");
-        let got = checkout_artifact(&GitCheckout, &folder, None, None).expect("an artifact");
+        let got = checkout_artifact(&GitCheckout, &folder, None).expect("an artifact");
         assert_eq!(
             got,
             ArtifactRef::new("plain-folder", NON_GIT_BRANCH).unwrap()
@@ -582,7 +654,7 @@ mod tests {
             ] {
                 assert!(shown.contains(want), "{name}: {want:?} not in {shown}");
             }
-            assert!(!shown.contains("name the branch"), "{name}: {shown}");
+            assert!(!shown.contains("--branch"), "{name}: {shown}");
         }
     }
 
@@ -593,13 +665,13 @@ mod tests {
         std::fs::create_dir_all(&folder).expect("the folder");
         std::fs::write(folder.join(".git"), format!("gitdir: {temp}/nowhere\n"))
             .expect("the .git file");
-        match checkout_artifact(&GitCheckout, &folder, Some("mine"), None) {
+        match checkout_artifact(&GitCheckout, &folder, Some("mine")) {
             Err(error @ CheckoutArtifactError::GitUnopenable { .. }) => {
                 assert!(error.to_string().contains(folder.as_str()), "{error}");
             }
             other => panic!("expected GitUnopenable, got {other:?}"),
         }
-        let got = checkout_artifact(&GitCheckout, &folder, None, None);
+        let got = checkout_artifact(&GitCheckout, &folder, None);
         assert!(
             matches!(got, Err(CheckoutArtifactError::Repository { .. })),
             "{got:?}"
@@ -607,27 +679,10 @@ mod tests {
     }
 
     #[test]
-    fn named_values_win_over_the_checkout() {
+    fn a_named_id_wins_over_the_repository_and_the_branch_stays_the_checkouts() {
         let (_dir, temp) = temp();
         let (_main, lane) = repository_with_a_worktree(&temp);
-        let cases = [
-            ("both", Some("mine"), Some("trunk"), ("mine", "trunk")),
-            ("the id", Some("mine"), None, ("mine", "feature-x")),
-            (
-                "the branch",
-                None,
-                Some("trunk"),
-                ("github.com/a/b", "trunk"),
-            ),
-        ];
-        for (name, id, branch, (want_id, want_branch)) in cases {
-            let got = checkout_artifact(&GitCheckout, &lane, id, branch)
-                .unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert_eq!(
-                got,
-                ArtifactRef::new(want_id, want_branch).unwrap(),
-                "{name}"
-            );
-        }
+        let got = checkout_artifact(&GitCheckout, &lane, Some("mine")).expect("an artifact");
+        assert_eq!(got, ArtifactRef::new("mine", "feature-x").unwrap());
     }
 }

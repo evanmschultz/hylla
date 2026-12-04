@@ -1,4 +1,4 @@
-//! The artifact's own `.ignore` files, read from the declared branch.
+//! The artifact's own `.ignore` files, read from the checked-out branch.
 //!
 //! A directory walk honours `.ignore` through the `ignore` crate. A branch has
 //! no walk, only a tree listing, so the same files are read from the tree and

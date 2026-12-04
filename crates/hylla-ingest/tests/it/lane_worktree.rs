@@ -87,8 +87,8 @@ async fn a_lane_ingests_under_the_main_checkouts_id_and_its_own_branch() {
         ("the lane", utf8(lane_root), "feature-x", true),
     ];
     for (name, root, branch, holds_lane_file) in cases {
-        let artifact = checkout_artifact(&GitCheckout, &root, None, None)
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let artifact =
+            checkout_artifact(&GitCheckout, &root, None).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(
             artifact,
             ArtifactRef::new("github.com/a/b", branch).unwrap(),

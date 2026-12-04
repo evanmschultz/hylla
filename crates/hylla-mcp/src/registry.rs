@@ -1561,7 +1561,9 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Privileged: ingests an artifact into the graph (full tier only). \
                   WARNING: ingestion runs language servers, which EXECUTE code from the \
                   ingested source. Ingest only trusted code. \
-                  Every call names artifact_type and prompt_profile. A text file Hylla has \
+                  Every call names artifact_type and prompt_profile. The branch is always \
+                  the one the checkout at repo has checked out (main for a folder \
+                  outside git); no argument names it. A text file Hylla has \
                   no parser for is split as plain text, at blank lines then line breaks, \
                   and named in plain_text. A file that is not UTF-8, a private key or a \
                   certificate is not read and is named in not_read. Any other file Hylla \

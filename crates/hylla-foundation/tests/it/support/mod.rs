@@ -390,23 +390,18 @@ impl Foundation {
     }
 
     /// The real `hylla ingest repo --mode embeddings` path for the declared
-    /// artifact and branch.
+    /// artifact, on the branch the fixture has checked out.
     pub async fn ingest(&self) -> anyhow::Result<IngestRunReport> {
-        self.ingest_with(BRANCH, false).await
+        self.ingest_with(false).await
     }
 
-    pub async fn ingest_with(
-        &self,
-        branch: &str,
-        allow_dirty: bool,
-    ) -> anyhow::Result<IngestRunReport> {
+    pub async fn ingest_with(&self, allow_dirty: bool) -> anyhow::Result<IngestRunReport> {
         hylla_cli::cmd::ingest::run(
             &self.config,
             IngestArgs {
                 repo: self.git.root.clone(),
                 mode: IngestMode::Embeddings,
                 artifact_id: Some(ARTIFACT_ID.to_owned()),
-                branch: Some(branch.to_owned()),
                 release_version: None,
                 release_label: None,
                 allow_dirty,

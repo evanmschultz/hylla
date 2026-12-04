@@ -176,7 +176,7 @@ pub fn walk_source(source: &SourceTree) -> Result<Walk, WalkError> {
 /// The files one ingest reads from `source` under the declared `skip` list,
 /// routed and in path order.
 ///
-/// A git source lists the declared head's tree: tracked files are the branch
+/// A git source lists the checked-out head's tree: tracked files are the branch
 /// whatever `.gitignore` says, and untracked ones never appear. The branch's
 /// own committed `.ignore` files leave files out as they do on a directory
 /// walk, and the same not-read, skip-list and call-ignore rules as
