@@ -1,6 +1,6 @@
 [package]
 name = "hylla-ingest-host"
-description = "Turns stored settings into what an ingest needs: the declared language servers, embedding units and skip list"
+description = "The steps every ingest host runs around an ingest: the declarations it needs from settings, and what it records after"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,10 +11,16 @@ authors.workspace = true
 [dependencies]
 hylla-ingest = { path = "../hylla-ingest", features = ["settings-translation"] }
 hylla-settings = { path = "../hylla-settings" }
+hylla-prompt = { path = "../hylla-prompt" }
+hylla-doc = { path = "../hylla-doc" }
+hylla-config = { path = "../hylla-config" }
+hylla-model = { path = "../hylla-model" }
+hylla-storage = { path = "../hylla-storage" }
 camino = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 pretty_assertions = { workspace = true }
 tokio = { workspace = true }
 

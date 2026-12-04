@@ -4035,8 +4035,13 @@ name = "hylla-ingest-host"
 version = "0.0.18"
 dependencies = [
  "camino",
+ "hylla-config",
+ "hylla-doc",
  "hylla-ingest",
+ "hylla-model",
+ "hylla-prompt",
  "hylla-settings",
+ "hylla-storage",
  "thiserror 2.0.20",
 ]
 
