@@ -335,7 +335,7 @@ pub struct IngestRunReport {
     pub artifact: ArtifactRef,
 }
 
-/// Ingests `args.repo` under the artifact [`hylla_ingest::checkout_artifact`]
+/// Ingests `args.repo` under the artifact [`hylla_ingest::checkout_artifact()`]
 /// names: `args.artifact_id`, or the repository's id when it is left out, and
 /// the branch the checkout has checked out. It goes through the storage
 /// backend `env` and its rows declare, at the auto ingest-count snapshot, then

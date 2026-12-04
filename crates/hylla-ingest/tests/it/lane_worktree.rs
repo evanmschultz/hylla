@@ -1,7 +1,7 @@
 //! A lane is a linked worktree of the repository on its own branch. An
 //! ingest of its folder, with no artifact or branch named, stores under the
 //! main checkout's repository id and the lane's own branch, through the same
-//! core function every entry uses: [`hylla_ingest::checkout_artifact`].
+//! core function every entry uses: [`hylla_ingest::checkout_artifact()`].
 
 use std::num::NonZeroU32;
 

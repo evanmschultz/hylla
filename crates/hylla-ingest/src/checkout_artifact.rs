@@ -196,12 +196,12 @@ pub fn checkout_artifact(
 }
 
 /// The artifact an ingest request for the checkout at `root` stores under:
-/// [`checkout_artifact`], with `sent_branch`, a branch an older client still
+/// [`checkout_artifact()`], with `sent_branch`, a branch an older client still
 /// sends, checked against the branch read. Left out or equal, the sent branch
 /// changes nothing.
 ///
 /// # Errors
-/// Every error of [`checkout_artifact`], which comes first, so a checkout on
+/// Every error of [`checkout_artifact()`], which comes first, so a checkout on
 /// no branch is refused as such; then
 /// [`CheckoutArtifactError::SentBranchDiffers`] when the sent branch names
 /// another branch.
