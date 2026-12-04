@@ -11006,9 +11006,38 @@ pub(crate) mod tests {
         (in_concat, wrappers)
     }
 
+    /// The calls that test a string's text against their literal argument and read no file.
+    const TEXT_TESTS: [&str; 9] = [
+        ".starts_with(",
+        ".ends_with(",
+        ".strip_prefix(",
+        ".strip_suffix(",
+        ".contains(",
+        ".find(",
+        ".rfind(",
+        ".trim_start_matches(",
+        ".trim_end_matches(",
+    ];
+
+    /// Whether the literal `lit`, whose opening quote is at `pos` in `src`, is only tested as
+    /// text: the argument of a [`TEXT_TESTS`] call, a side of `==` or `!=`, or a match pattern
+    /// (followed by `=>` or `|`). The scan reads the tokens beside the literal only, so a text
+    /// test that binds the literal to a name first is still taken for a read.
+    fn tested_as_text(src: &str, pos: usize, lit: &str) -> bool {
+        let before = src[..pos].trim_end();
+        let after = src.get(pos + lit.len() + 2..).unwrap_or("").trim_start();
+        TEXT_TESTS.iter().any(|c| before.ends_with(c))
+            || ["==", "!="]
+                .iter()
+                .any(|op| before.ends_with(op) || after.starts_with(op))
+            || after.starts_with("=>")
+            || (after.starts_with('|') && !after.starts_with("||"))
+    }
+
     /// Reads that leave their crate: `include_str!`/`include_bytes!`/`include!` literals resolved
     /// against the file, `env!("CARGO_MANIFEST_DIR")` joined with the literals of its `.join(`
-    /// chain or its `concat!`, and any other `../` literal resolved against the crate (a test's cwd).
+    /// chain or its `concat!`, and any other `../` literal resolved against the crate (a test's cwd)
+    /// unless it is only [tested as text](tested_as_text).
     /// A `.join(` on a call around that path comes back unresolved, never as a guessed target.
     pub(crate) fn out_of_tree_reads(
         root: &Path,
@@ -11092,7 +11121,10 @@ pub(crate) mod tests {
                     }
                 }
                 for (k, (pos, lit)) in lits.iter().enumerate() {
-                    if !consumed.contains(&k) && lit.starts_with("../") {
+                    if !consumed.contains(&k)
+                        && lit.starts_with("../")
+                        && !tested_as_text(&src, *pos, lit)
+                    {
                         candidates.push((*pos, crate_rel.join(lit), false));
                     }
                 }
@@ -11228,6 +11260,76 @@ pub(crate) mod tests {
                         format!("unresolved {}", r.target)
                     }
                 })
+                .collect();
+            assert_eq!(got, *want, "{name}");
+        }
+    }
+
+    /// A `../` literal that is only tested as text (an argument of `starts_with` and kin, a side
+    /// of `==` or `!=`, a match pattern) is no read; a `../` literal handed to a read beside it
+    /// still is.
+    #[test]
+    fn a_relative_literal_tested_as_text_is_no_read() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            (
+                "a starts_with in a match guard",
+                "match f { \"script\" if s == \"..\" || s.starts_with(\"../\") => {} _ => {} }",
+                &[],
+            ),
+            (
+                "the other text tests",
+                "let a = s.ends_with(\"../b\") || m.contains(\"../b\") || s.strip_prefix(\"../b\").is_some();",
+                &[],
+            ),
+            (
+                "either side of == and !=",
+                "if p == \"../b/x.json\" || \"../b\" != p {}",
+                &[],
+            ),
+            (
+                "a match pattern",
+                "let n = match p { \"../b\" | \"../c\" => 1, _ => 0 };",
+                &[],
+            ),
+            (
+                "a text test beside a read",
+                "if s.starts_with(\"../\") { std::fs::read(\"../b/x.json\").unwrap(); }",
+                &["crates/b/x.json"],
+            ),
+            (
+                "a read through std::fs",
+                "let s = std::fs::read_to_string(\"../b/x.json\");",
+                &["crates/b/x.json"],
+            ),
+            (
+                "a File::open",
+                "let f = File::open(\"../b/x.json\");",
+                &["crates/b/x.json"],
+            ),
+            (
+                "a folder walk",
+                "let d = std::fs::read_dir(\"../b\");",
+                &["crates/b"],
+            ),
+            (
+                "a Path the source joins and reads",
+                "let p = Path::new(\"../b\").join(\"x.json\");",
+                &["crates/b"],
+            ),
+            (
+                "an include_str!",
+                "const X: &str = include_str!(\"../../b/x.json\");",
+                &["crates/b/x.json"],
+            ),
+        ];
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("crates/a/src")).unwrap();
+        let dirs = BTreeSet::from(["crates/a/".to_owned()]);
+        for (name, src, want) in cases {
+            std::fs::write(tmp.path().join("crates/a/src/lib.rs"), src).unwrap();
+            let got: Vec<String> = out_of_tree_reads(tmp.path(), &dirs)
+                .into_iter()
+                .map(|r| r.target)
                 .collect();
             assert_eq!(got, *want, "{name}");
         }
