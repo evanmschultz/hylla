@@ -1407,11 +1407,7 @@ async fn a_stored_parent_loop_ends_the_walk_with_a_refusal() {
     let store = lean(&path).await;
     write(
         &store,
-        ops(vec![
-            make("x", "one"),
-            make("y", "two"),
-            make("z", "three"),
-        ]),
+        ops(vec![make("x", "one"), make("y", "two"), make("z", "three")]),
     )
     .await
     .expect("make");
@@ -1529,7 +1525,11 @@ async fn a_lean_file_without_the_read_indexes_gets_them_at_its_next_open() {
     )
     .await
     .expect("make");
-    assert_eq!(indexes_present(&path), LEAN_READ_INDEXES.len(), "a new file has them");
+    assert_eq!(
+        indexes_present(&path),
+        LEAN_READ_INDEXES.len(),
+        "a new file has them"
+    );
     drop(store);
     for name in LEAN_READ_INDEXES {
         raw(&path)
@@ -1611,7 +1611,10 @@ async fn the_write_state_read_gives_the_number_the_place_and_the_text_count() {
         .expect("a row");
     assert_eq!((unplaced.changed_seq, unplaced.place), (made, None));
     assert_eq!(
-        store.lean_item_state(&scope(), &id("none")).await.expect("state"),
+        store
+            .lean_item_state(&scope(), &id("none"))
+            .await
+            .expect("state"),
         None
     );
 }

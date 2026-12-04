@@ -10,8 +10,8 @@ use hylla_storage::StorageError;
 use hylla_test_support::board_format::{create_lean_at, prepare_board_file};
 use hylla_work::line_patch::{Patch, apply};
 use hylla_work::{
-    Author, BoardChange, BoardFormat, CardChange, ChangeLine, DeclaredColumns, EntryMeta,
-    NewCard, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNodeKind,
+    Author, BoardChange, BoardFormat, CardChange, ChangeLine, DeclaredColumns, EntryMeta, NewCard,
+    NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNodeKind,
 };
 
 fn cascade() -> Cascade {
@@ -236,7 +236,11 @@ async fn a_move_writes_one_place_row_and_one_change_row_and_no_text() {
         },
         "one change row; the item, place and link rows and the text bytes stay"
     );
-    assert_eq!(seq.value() - made.value(), Snapshot::SCALE, "one write number");
+    assert_eq!(
+        seq.value() - made.value(),
+        Snapshot::SCALE,
+        "one write number"
+    );
     assert_eq!(
         scalar(&path, "SELECT count(*) FROM board_text"),
         text_before,
@@ -284,7 +288,12 @@ async fn a_new_card_is_one_item_row_and_one_place_row() {
             after_parent.changes,
             after_parent.links
         ),
-        (before.items + 1, before.places + 1, before.changes, before.links)
+        (
+            before.items + 1,
+            before.places + 1,
+            before.changes,
+            before.links
+        )
     );
     assert_eq!(after_parent.clock - before.clock, Snapshot::SCALE);
 
@@ -330,7 +339,10 @@ async fn a_new_card_is_one_item_row_and_one_place_row() {
     assert_eq!(read.author.as_str(), "ann");
     assert_eq!(read.uuid, child.uuid);
     let (_, _, start, changed, maker, _) = item(&path, &child.id);
-    assert_eq!((start, changed, maker.as_str()), (after.clock, after.clock, "ann"));
+    assert_eq!(
+        (start, changed, maker.as_str()),
+        (after.clock, after.clock, "ann")
+    );
 }
 
 /// An edit rewrites the card's row in place: it keeps its row, uuid, start
@@ -366,7 +378,11 @@ async fn an_edit_rewrites_the_card_in_place_and_keeps_the_older_text_in_change_r
         .await
         .expect("edit");
 
-    assert_eq!(seq.value() - made.value(), Snapshot::SCALE, "one write number");
+    assert_eq!(
+        seq.value() - made.value(),
+        Snapshot::SCALE,
+        "one write number"
+    );
     let (row_after, uuid_after, start_after, changed, maker_after, _) = item(&path, &card);
     assert_eq!(
         (row_after, uuid_after, start_after, maker_after),
@@ -377,7 +393,12 @@ async fn an_edit_rewrites_the_card_in_place_and_keeps_the_older_text_in_change_r
     let after = counts(&path);
     assert_eq!(
         (after.items, after.places, after.links, after.changes),
-        (before.items, before.places, before.links, before.changes + 2)
+        (
+            before.items,
+            before.places,
+            before.links,
+            before.changes + 2
+        )
     );
     let read = work.node(&card).await.expect("read");
     assert_eq!(
@@ -392,7 +413,10 @@ async fn an_edit_rewrites_the_card_in_place_and_keeps_the_older_text_in_change_r
         (title.0, title.1.as_str(), title.2.as_deref(), title.3),
         (seq.value(), "title", Some("Old title"), Some(made.value()))
     );
-    assert_eq!((text.0, text.1.as_str(), text.5), (seq.value(), "text", false));
+    assert_eq!(
+        (text.0, text.1.as_str(), text.5),
+        (seq.value(), "text", false)
+    );
     let patch = Patch::from_bytes(text.4.as_deref().expect("a patch")).expect("patch bytes");
     assert_eq!(apply(&patch, &new_body).expect("rebuild"), old_body);
     assert_eq!(
@@ -504,12 +528,20 @@ async fn a_comment_is_its_own_item_with_its_link_to_the_card() {
     let after = counts(&path);
     assert_eq!(
         (after.items, after.links, after.places, after.changes),
-        (before.items + 1, before.links + 1, before.places, before.changes),
+        (
+            before.items + 1,
+            before.links + 1,
+            before.places,
+            before.changes
+        ),
         "one item row and one link; no place row and no change row"
     );
     assert_eq!(after.clock - before.clock, Snapshot::SCALE);
     let (_, _, start, changed, maker, _) = item(&path, &first.id);
-    assert_eq!((start, changed, maker.as_str()), (after.clock, after.clock, "bob"));
+    assert_eq!(
+        (start, changed, maker.as_str()),
+        (after.clock, after.clock, "bob")
+    );
     let link: (String, String, String) = raw(&path)
         .query_row(
             "SELECT from_id, to_id, relation_kind FROM edges",
@@ -525,11 +557,19 @@ async fn a_comment_is_its_own_item_with_its_link_to_the_card() {
             "on".to_owned()
         )
     );
-    assert_eq!(changed_seq(&path, &card), card_seq, "the card's row is not touched");
+    assert_eq!(
+        changed_seq(&path, &card),
+        card_seq,
+        "the card's row is not touched"
+    );
     let read = work.node(&first.id).await.expect("read back");
     assert_eq!(
         (read.kind, read.body.as_str(), read.to.clone()),
-        (WorkNodeKind::Comment, "A word on it.", vec!["ann".to_owned()])
+        (
+            WorkNodeKind::Comment,
+            "A word on it.",
+            vec!["ann".to_owned()]
+        )
     );
 
     // A saved order, as a later ticket writes one, ends at the next comment.

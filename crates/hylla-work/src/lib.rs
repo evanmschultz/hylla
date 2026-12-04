@@ -20,9 +20,9 @@ mod draft;
 mod embed;
 mod ended_holder;
 mod head;
+mod lean_writes;
 /// The change record's codec: a backward line patch from a new text to its old one.
 pub mod line_patch;
-mod lean_writes;
 mod link;
 mod names_offered;
 /// A new file saved into a project's own folder for attaching.

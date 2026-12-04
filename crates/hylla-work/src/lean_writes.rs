@@ -89,7 +89,10 @@ impl WorkGraph {
     /// [`StorageError::LeanOnly`] for a file that is not Lean; as
     /// [`open_sqlite_at`]; schema failure.
     #[doc(hidden)]
-    pub async fn open_lean_writes_at(path: &Utf8Path, cascade: &Cascade) -> Result<Self, WorkError> {
+    pub async fn open_lean_writes_at(
+        path: &Utf8Path,
+        cascade: &Cascade,
+    ) -> Result<Self, WorkError> {
         let storage = Arc::new(open_sqlite_at(path, cascade).await?);
         let refused = StorageError::LeanOnly {
             feature: "the Lean board writes",
@@ -104,8 +107,8 @@ impl WorkGraph {
             return Err(refused.into());
         }
         Storage::ensure_schema(storage.as_ref()).await?;
-        let format = Storage::board_format(storage.as_ref())
-            .ok_or(StorageError::BoardFormatUnreported)?;
+        let format =
+            Storage::board_format(storage.as_ref()).ok_or(StorageError::BoardFormatUnreported)?;
         if format != BoardFormat::Lean {
             return Err(refused.into());
         }
@@ -324,18 +327,20 @@ impl WorkGraph {
                 found: Some(state.changed_seq.value()),
             });
         }
-        let place = state.place.ok_or_else(|| WorkError::NotABoardCard {
-            id: card.clone(),
-        })?;
+        let place = state
+            .place
+            .ok_or_else(|| WorkError::NotABoardCard { id: card.clone() })?;
 
         let at = now_rfc3339().map_err(|reason| WorkError::Clock { reason })?;
         let to_list = if line.to.is_empty() {
             None
         } else {
-            Some(serde_json::to_string(&line.to).map_err(|error| WorkError::Corrupt {
-                id: card.clone(),
-                reason: error.to_string(),
-            })?)
+            Some(
+                serde_json::to_string(&line.to).map_err(|error| WorkError::Corrupt {
+                    id: card.clone(),
+                    reason: error.to_string(),
+                })?,
+            )
         };
         let row = |field| LeanChange {
             item: card.clone(),
@@ -446,7 +451,13 @@ mod tests {
         let new = old.replace("line 7\n", "line seven\n");
         let cases = [
             ("the first change", old.as_str(), new.as_str(), 0, false),
-            ("the nineteenth change", old.as_str(), new.as_str(), 18, false),
+            (
+                "the nineteenth change",
+                old.as_str(),
+                new.as_str(),
+                18,
+                false,
+            ),
             ("the twentieth change", old.as_str(), new.as_str(), 19, true),
             ("the fortieth change", old.as_str(), new.as_str(), 39, true),
             ("a patch larger than the text", "a\n", "b\n", 0, true),
