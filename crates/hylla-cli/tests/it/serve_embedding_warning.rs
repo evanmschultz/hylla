@@ -14,9 +14,12 @@ async fn a_corrupt_work_vector_is_reported_once_on_real_serve_stderr() {
     let data = dir.path().join("state");
     settings_rows::declare_serve(&data, ":memory:", settings_rows::UNREACHABLE_EMBED_BASE_URL);
     let path = data.join("work.db");
-    let store = hylla_storage_sqlite::SqliteStorage::open_local(&path)
-        .await
-        .expect("store");
+    let store = hylla_storage_sqlite::SqliteStorage::open_local_as(
+        &path,
+        hylla_storage_sqlite::StoreRole::Work,
+    )
+    .await
+    .expect("store");
     store
         .configure_embedding_dim(std::num::NonZeroU32::new(8).expect("dim"))
         .expect("configure");

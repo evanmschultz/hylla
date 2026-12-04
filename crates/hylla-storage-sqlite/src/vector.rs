@@ -28,6 +28,7 @@ use hylla_model::node::EmbeddingEligibility;
 use hylla_model::{
     EmbeddingFacet, Locator, NodeCore, NodeId, Scope, SearchHit, Snapshot, VectorSearchMode,
 };
+use hylla_sqlite::upgrade::Probe;
 use hylla_storage::{
     CasDriftCause, EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, StorageError,
     VectorIndex,
@@ -327,7 +328,9 @@ impl SqliteStorage {
                     crate::schema::read_board_format(conn, this.role)?,
                     "the vector index",
                 )?;
-                this.ensure_vector_schema_ungated(conn)?;
+                this.vector_schema_door(conn, &crate::schema::UpgradeGuard)?;
+                // Data repair, not the format: it runs after the door, outside
+                // the leave, as at the end of `ensure_schema`.
                 this.record_embedding_sweep_warning(embedding_sweep_at_open(conn)?);
                 Ok(())
             })
@@ -390,6 +393,42 @@ impl SqliteStorage {
             conn,
             &crate::schema::snapshot_trigger_sql("node_embeddings"),
         )? && crate::board_embed_guard::guard_in_place(conn)?)
+    }
+
+    /// The vector door: the vector index is set up only inside `guard`'s
+    /// leave, and a file that needs nothing of it is left as it was.
+    ///
+    /// # Errors
+    /// As [`Self::ensure_vector_schema_ungated`], or the guard's refusal.
+    pub(crate) fn vector_schema_door(
+        &self,
+        conn: &mut Connection,
+        guard: &dyn crate::schema::AskLeave,
+    ) -> Result<(), SqliteError> {
+        crate::schema::door(
+            conn,
+            guard,
+            &|conn| self.vector_schema_probe(conn),
+            &mut |conn, _leave| self.ensure_vector_schema_ungated(conn),
+        )
+    }
+
+    /// Whether the vector door owes the file a step: the snapshot column
+    /// names its body renames first, then the vector index. It only reads,
+    /// inside one deferred transaction, so it takes no write lock.
+    ///
+    /// # Errors
+    /// As [`Self::vector_schema_current`].
+    pub(crate) fn vector_schema_probe(
+        &self,
+        conn: &Connection,
+    ) -> Result<Probe<&'static str>, SqliteError> {
+        crate::schema::probe_in_one_read(conn, |read| {
+            if !crate::schema::snapshot_column_renames(read)?.is_empty() {
+                return Ok(Some("snapshot column names"));
+            }
+            Ok((!self.vector_schema_current(read)?).then_some("vector index"))
+        })
     }
 
     /// Vector-schema body for an operation that already holds the connection.

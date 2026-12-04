@@ -31,8 +31,6 @@ fn ingest(data: &Path, repo: &Path, artifact: &str, profile: &str) -> Output {
             profile,
             "--artifact-id",
             artifact,
-            "--branch",
-            "main",
         ])
         .output()
         .expect("run hylla ingest")

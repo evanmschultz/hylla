@@ -3466,6 +3466,15 @@ mod tests {
         storage
     }
 
+    /// A store that holds board data, opened in the role the board opens it in.
+    async fn work_store() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory_as(crate::StoreRole::Work)
+            .await
+            .expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+    }
+
     #[tokio::test]
     async fn a_query_with_a_version_or_git_axis_filter_is_refused_never_unfiltered() {
         let storage = store().await;
@@ -3805,7 +3814,7 @@ mod tests {
         use futures::TryStreamExt;
 
         const IDENTITIES: usize = 2_000;
-        let storage = store().await;
+        let storage = work_store().await;
         storage
             .ensure_work_receipt_schema()
             .await
@@ -3986,7 +3995,7 @@ mod tests {
     }
 
     async fn window_store(keys: &[String]) -> (SqliteStorage, ArtifactRef, Vec<NodeId>) {
-        let storage = store().await;
+        let storage = work_store().await;
         storage
             .ensure_work_receipt_schema()
             .await
@@ -4051,7 +4060,7 @@ mod tests {
             });
         };
         for position in [0, CHUNK - 1, CHUNK, CHUNK + 43] {
-            let storage = store().await;
+            let storage = work_store().await;
             storage
                 .ensure_work_receipt_schema()
                 .await
@@ -4284,7 +4293,7 @@ mod tests {
     async fn schema_off_addressed_ids_preserve_malformed_json() {
         use futures::TryStreamExt;
 
-        let storage = store().await;
+        let storage = work_store().await;
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let at = Snapshot::committed(1).expect("pin");
@@ -4335,7 +4344,7 @@ mod tests {
     async fn schema_off_validation_nodes_preserve_malformed_json() {
         use futures::TryStreamExt;
 
-        let storage = store().await;
+        let storage = work_store().await;
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let at = Snapshot::committed(1).expect("pin");
@@ -4382,7 +4391,7 @@ mod tests {
     #[tokio::test]
     async fn compact_validation_reads_preserve_metadata_and_bound_returned_bytes() {
         use futures::TryStreamExt;
-        let storage = store().await;
+        let storage = work_store().await;
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let at = Snapshot::committed(1).expect("pin");
@@ -4452,7 +4461,7 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let at = Snapshot::committed(1).expect("pin");
         for body in ["short".to_owned(), "board fixture content ".repeat(4800)] {
-            let storage = store().await;
+            let storage = work_store().await;
             let mut expected = Vec::new();
             let mut nodes = Vec::new();
             for index in 0..2400 {
@@ -4513,7 +4522,7 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let at = Snapshot::committed(1).expect("pin");
         for body in ["short".to_owned(), "board fixture content ".repeat(4_800)] {
-            let storage = store().await;
+            let storage = work_store().await;
             let mut nodes = Vec::new();
             let mut expected = Vec::new();
             for index in 0..4_800 {
@@ -4573,7 +4582,7 @@ mod tests {
     async fn addressed_ids_keep_alias_and_provenance_without_payload_mapping() {
         use futures::TryStreamExt;
 
-        let storage = store().await;
+        let storage = work_store().await;
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let at = Snapshot::committed(1).expect("snapshot");
@@ -4669,7 +4678,7 @@ mod tests {
     async fn validated_addressed_routes_do_not_reuse_earlier_recipients() {
         use futures::TryStreamExt;
         use hylla_storage::WorkAddressedRoute;
-        let storage = store().await;
+        let storage = work_store().await;
         storage
             .ensure_work_receipt_schema()
             .await
@@ -4733,7 +4742,7 @@ mod tests {
     #[tokio::test]
     async fn card_facts_ignore_stale_metadata_until_projection_is_ready() {
         use hylla_storage::WorkAddressedRoute;
-        let storage = store().await;
+        let storage = work_store().await;
         storage
             .ensure_work_receipt_schema()
             .await
@@ -4839,7 +4848,7 @@ mod tests {
     async fn compact_bulk_reads_keep_scope_pin_and_edge_kind() {
         use futures::TryStreamExt;
 
-        let storage = store().await;
+        let storage = work_store().await;
         storage
             .ensure_work_receipt_schema()
             .await
@@ -4947,7 +4956,7 @@ mod tests {
     #[tokio::test]
     async fn validated_receipt_source_routes_keep_historical_pin() {
         use futures::TryStreamExt;
-        let storage = store().await;
+        let storage = work_store().await;
         storage
             .ensure_work_receipt_schema()
             .await
@@ -5022,7 +5031,7 @@ mod tests {
     #[tokio::test]
     async fn validated_receipt_routes_keep_scope_and_edge_pin() {
         use futures::TryStreamExt;
-        let storage = store().await;
+        let storage = work_store().await;
         storage
             .ensure_work_receipt_schema()
             .await
@@ -5245,7 +5254,7 @@ mod tests {
 
     #[tokio::test]
     async fn validated_receipt_route_query_has_bounded_statement_work() {
-        let storage = store().await;
+        let storage = work_store().await;
         storage
             .ensure_work_receipt_schema()
             .await
@@ -5830,7 +5839,7 @@ mod tests {
     /// A file of what a planner weighs: cards, closed versions, threads and receipts. Only
     /// `ANALYZE` gives a planner stats, so a plan's test runs on this file with and without.
     async fn populated_facts_store(analyzed: bool) -> SqliteStorage {
-        let storage = store().await;
+        let storage = work_store().await;
         storage
             .ensure_work_receipt_schema()
             .await
@@ -6233,7 +6242,7 @@ mod tests {
     async fn a_column_orders_read_costs_its_column_alone() {
         let at = Snapshot::committed(100).expect("pin");
         let filed = |scene: FactsScene| async move {
-            let storage = store().await;
+            let storage = work_store().await;
             storage
                 .ensure_work_receipt_schema()
                 .await
@@ -6328,7 +6337,7 @@ mod tests {
     #[tokio::test]
     async fn a_columns_order_read_at_each_pin_is_what_its_facts_give_order() {
         use hylla_storage::WorkCardSelection::Columns;
-        let storage = store().await;
+        let storage = work_store().await;
         storage
             .ensure_work_receipt_schema()
             .await
@@ -6462,7 +6471,7 @@ mod tests {
                 artifact.artifact_id, artifact.branch
             );
             async move {
-                let storage = store().await;
+                let storage = work_store().await;
                 storage
                     .ensure_work_receipt_schema()
                     .await
@@ -6566,7 +6575,7 @@ mod tests {
             }
         };
         let filed = |scene: FactsScene| async move {
-            let storage = store().await;
+            let storage = work_store().await;
             storage
                 .ensure_work_receipt_schema()
                 .await
@@ -6685,7 +6694,7 @@ mod tests {
     #[tokio::test]
     async fn a_column_read_at_each_pin_finds_what_an_id_read_at_that_pin_finds() {
         use hylla_storage::WorkCardSelection::{Columns, Ids};
-        let storage = store().await;
+        let storage = work_store().await;
         storage
             .ensure_work_receipt_schema()
             .await
@@ -6822,7 +6831,7 @@ mod tests {
                 Some("todo"),
             ),
         ] {
-            let storage = store().await;
+            let storage = work_store().await;
             storage
                 .ensure_work_receipt_schema()
                 .await
@@ -6865,7 +6874,7 @@ mod tests {
     #[tokio::test]
     async fn a_card_version_with_no_compact_row_is_refused_naming_the_card() {
         use hylla_storage::WorkCardSelection::{Columns, Ids};
-        let storage = store().await;
+        let storage = work_store().await;
         storage
             .ensure_work_receipt_schema()
             .await
@@ -6918,7 +6927,7 @@ mod tests {
     #[tokio::test]
     async fn a_columns_read_refuses_a_run_cards_compact_row_with_no_place() {
         use hylla_storage::WorkCardSelection::Columns;
-        let storage = store().await;
+        let storage = work_store().await;
         storage
             .ensure_work_receipt_schema()
             .await
@@ -6965,7 +6974,7 @@ mod tests {
     #[tokio::test]
     async fn a_column_less_card_with_no_open_step_is_in_no_column() {
         use hylla_storage::WorkCardSelection::Columns;
-        let storage = store().await;
+        let storage = work_store().await;
         storage
             .ensure_work_receipt_schema()
             .await
@@ -7033,7 +7042,7 @@ mod tests {
     async fn a_card_with_two_windows_open_at_the_pin_is_refused_by_every_read() {
         use hylla_storage::WorkCardSelection::{Columns, Ids, IdsStarting};
         for (doubled_in, closed_between) in [("todo", false), ("other", false), ("other", true)] {
-            let storage = store().await;
+            let storage = work_store().await;
             storage
                 .ensure_work_receipt_schema()
                 .await
@@ -7150,7 +7159,7 @@ mod tests {
     #[tokio::test]
     async fn card_facts_thread_latest_follows_on_and_answers_edges_and_no_receipt() {
         use hylla_storage::WorkCardSelection;
-        let storage = store().await;
+        let storage = work_store().await;
         storage
             .ensure_work_receipt_schema()
             .await
@@ -7255,7 +7264,7 @@ mod tests {
     #[tokio::test]
     async fn an_order_reads_activity_is_each_rows_version_at_the_pin() {
         use hylla_storage::WorkCardSelection::Columns;
-        let storage = store().await;
+        let storage = work_store().await;
         storage
             .ensure_work_receipt_schema()
             .await
@@ -7385,7 +7394,7 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let at = Snapshot::committed(1).expect("pin");
         for answers in [false, true] {
-            let storage = store().await;
+            let storage = work_store().await;
             let card = fact_card(&artifact, "torn-card", at.value(), r#"{"column":"todo"}"#);
             let id = card.core.id.clone();
             let mut changes = make_changeset(
@@ -7447,7 +7456,7 @@ mod tests {
     #[tokio::test]
     async fn a_card_selection_fails_on_the_rows_it_read_and_no_others() {
         use hylla_storage::WorkCardSelection::{Columns, Ids, IdsStarting};
-        let storage = store().await;
+        let storage = work_store().await;
         storage
             .ensure_work_receipt_schema()
             .await
@@ -7556,7 +7565,7 @@ mod tests {
     /// reads is dropped, because every card write would go on paying for it.
     #[tokio::test]
     async fn an_existing_work_file_gains_the_read_indexes_and_keeps_its_projections() {
-        let storage = store().await;
+        let storage = work_store().await;
         storage
             .ensure_work_receipt_schema()
             .await
@@ -7625,7 +7634,7 @@ mod tests {
 
     #[tokio::test]
     async fn board_activity_history_has_bounded_statement_work() {
-        let storage = store().await;
+        let storage = work_store().await;
         let scope = Scope::Artifact(ArtifactRef::new("history-board", "main").expect("scope"));
         storage.conn.with_conn(|conn| {
             conn.execute_batch(
@@ -7702,7 +7711,7 @@ mod tests {
 
     #[tokio::test]
     async fn delta_statements_seek_past_unrelated_rows() {
-        let storage = store().await;
+        let storage = work_store().await;
         storage.conn.with_conn(|conn| {
             conn.execute_batch(
                 "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 70000)
@@ -7756,7 +7765,7 @@ mod tests {
     /// the production statement.
     #[tokio::test]
     async fn an_id_prefix_read_seeks_past_unrelated_rows() {
-        let storage = store().await;
+        let storage = work_store().await;
         storage.conn.with_conn(|conn| {
             conn.execute_batch(
                 "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 70000)
@@ -8855,7 +8864,7 @@ mod tests {
     async fn pending_request_ids_exclude_ordinary_questions_without_payload_mapping() {
         use futures::TryStreamExt;
 
-        let storage = store().await;
+        let storage = work_store().await;
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let mut request = make_node(&artifact, "question/request", 1);
@@ -8979,7 +8988,7 @@ mod tests {
         let edge_between = |artifact: &ArtifactRef, from: &str, to: &str, version| {
             edge_between(artifact, from, to, committed(version).value())
         };
-        let storage = store().await;
+        let storage = work_store().await;
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let card = make_node(&artifact, "removal-card", 1);
@@ -9223,7 +9232,7 @@ mod tests {
 
     #[tokio::test]
     async fn removal_projection_refuses_malformed_lists() {
-        let storage = store().await;
+        let storage = work_store().await;
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let card = make_node(&artifact, "malformed-card", 1);
@@ -9250,7 +9259,7 @@ mod tests {
 
     #[tokio::test]
     async fn compact_card_facts_preserve_text_and_refuse_wrong_field_types() {
-        let storage = store().await;
+        let storage = work_store().await;
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let mut node = make_node(&artifact, "card", 1);
@@ -9395,7 +9404,7 @@ mod tests {
 
     #[tokio::test]
     async fn compact_run_card_facts_keep_step_column_and_archive_flags() {
-        let storage = store().await;
+        let storage = work_store().await;
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let mut card = make_node(&artifact, "run-card", 1);
