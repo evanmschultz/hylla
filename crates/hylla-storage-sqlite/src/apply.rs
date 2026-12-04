@@ -5353,7 +5353,7 @@ fn closed_node_overlaps(
 }
 
 /// One node's row, in [`NODE_UPSERT_SQL`]'s column order.
-fn node_row(
+pub(crate) fn node_row(
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
@@ -5816,7 +5816,7 @@ fn closed_edge_overlaps(
 
 /// One edge's row, in [`EDGE_UPSERT_SQL`]'s column order. Both the row-by-row
 /// and the many-row write bind this, so the two cannot store different values.
-fn edge_row(
+pub(crate) fn edge_row(
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,

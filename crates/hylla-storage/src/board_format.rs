@@ -17,7 +17,9 @@
 //! [`Storage::board_format`](crate::Storage::board_format) and every
 //! Compact-only method; a wrapper that does not reports no format, and the
 //! board graph refuses to open over it. So a Compact file is never written
-//! through Legacy graph writes by a wrapper that forgot a method.
+//! through Legacy graph writes by a wrapper that forgot a method. The Lean
+//! write has the same rule: its default refuses, so a wrapper that does not
+//! forward it writes nothing.
 
 /// The `user_version` a Compact board file carries. Above every corpus
 /// schema version by a wide margin, so the corpus line can grow without
@@ -41,9 +43,10 @@ pub enum BoardFormat {
     Compact,
     /// Stamped [`WORK_FORMAT_LEAN`]: one current row per item, with its
     /// history in a change table. Made only by an explicit creation step,
-    /// never by an ordinary open. Its open makes the Lean tables. Every write,
-    /// every read that picks its path by format, and the board graph refuse
-    /// it until its own path is built.
+    /// never by an ordinary open. Its open makes the Lean tables. It is
+    /// written through [`Storage::lean_board_write`](crate::Storage::lean_board_write)
+    /// alone. Every other write, every read that picks its path by format,
+    /// and the board graph refuse it until their own path is built.
     Lean,
 }
 

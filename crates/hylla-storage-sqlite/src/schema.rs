@@ -873,6 +873,9 @@ impl SqliteStorage {
         _leave: &UpgradeLeave,
     ) -> Result<BoardFormat, SqliteError> {
         let format = read_board_format(conn, self.role)?;
+        // A file stamped Lean since the open's first read gets no Legacy
+        // object: the steps stop before their first statement.
+        refuse_lean(format, "the Legacy schema steps")?;
         // This build's indexes and triggers name the snapshot columns by
         // their current names, so an older file is renamed first.
         ensure_snapshot_column_names(conn)?;
@@ -1136,6 +1139,18 @@ impl SqliteStorage {
             return Err(SqliteError::NotBuiltForLean { feature });
         }
         Ok(())
+    }
+
+    /// Refuses `feature` unless this file is Lean. A store whose format no
+    /// schema open has read is refused too, never taken as either format.
+    pub(crate) fn require_lean(&self, feature: &'static str) -> Result<(), SqliteError> {
+        match self.board_format() {
+            Some(BoardFormat::Lean) => Ok(()),
+            Some(BoardFormat::Legacy | BoardFormat::Compact) => {
+                Err(SqliteError::LeanOnly { feature })
+            }
+            None => Err(SqliteError::BoardFormatUnread),
+        }
     }
 
     /// Refuses `feature` unless this file is Compact. A store whose format no
@@ -1522,14 +1537,27 @@ fn compact_receipt_schema_sql() -> String {
 /// - `board_place`: where a card sits. A move, pin or archive updates this
 ///   row alone. `saved_rank` is a base-62 key between its two neighbours, or
 ///   NULL once the card's next activity ends a saved order.
-/// - `board_clock`: the next write number, one row. Kept apart from
+/// - `board_clock`: one row, `last`, the newest write number given out. It
+///   is made with the table at 0, and the next write takes the committed
+///   band after it. Its triggers refuse a fall, a second row (an
+///   `INSERT OR REPLACE` too: a BEFORE INSERT trigger runs before the
+///   conflict is resolved) and a delete; its CHECK keeps it a committed
+///   number, a multiple of `Snapshot::SCALE`, so a converter that seeds it
+///   from a working value rounds that value up to the next committed band.
+///   Kept apart from
 ///   `work_change_floor`, which a deleted receipt raises.
-/// - `board_change`: one row per change a person may want to see or undo,
-///   keyed by write number. `patch` turns the newer text into the older one;
-///   `whole` marks a row that holds the older text whole; `text_hash` is the
-///   first 8 bytes of the SHA-256 of the text the row rebuilds.
+/// - `board_change`: one row per item and field a write changes that a
+///   person may want to see or undo, keyed by (write number, item, field):
+///   one write, one number, as many rows as it changes fields. `patch`
+///   turns the newer text into the older one; `whole` marks a row that holds
+///   the older text whole; `text_hash` is the first 8 bytes of the SHA-256 of the text the
+///   row rebuilds. `field` names come from `hylla_storage::LeanChangeField`
+///   alone: a list in a CHECK would cost a rebuild of the whole table to
+///   change. `at` is RFC 3339 text, at least its 20-character UTC form.
 /// - `gone`: a trace of each deleted item or removed link, so a reader of
-///   what changed since a write sees removals too.
+///   what changed since a write sees removals too. An item's trace is kept
+///   under its node id, a link's under `hylla_storage::lean_link_trace_id`,
+///   which no node id can equal.
 const LEAN_TABLES_SQL: &str = concat!(
     "CREATE TABLE IF NOT EXISTS nodes (
     row INTEGER PRIMARY KEY,
@@ -1597,24 +1625,31 @@ CREATE TABLE IF NOT EXISTS board_place (
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS board_clock (
     id INTEGER PRIMARY KEY CHECK (id = 1),
-    last INTEGER NOT NULL CHECK (last >= 0)
+    last INTEGER NOT NULL CHECK (last >= 0 AND last % 1000000 = 0)
 );
+INSERT INTO board_clock (id, last) SELECT 1, 0 WHERE NOT EXISTS (SELECT 1 FROM board_clock);
 CREATE TRIGGER IF NOT EXISTS board_clock_never_falls BEFORE UPDATE ON board_clock
 WHEN NEW.last < OLD.last
 BEGIN SELECT RAISE(ABORT, 'the board clock never falls'); END;
+CREATE TRIGGER IF NOT EXISTS board_clock_one_row BEFORE INSERT ON board_clock
+WHEN EXISTS (SELECT 1 FROM board_clock)
+BEGIN SELECT RAISE(ABORT, 'the board clock has one row'); END;
+CREATE TRIGGER IF NOT EXISTS board_clock_kept BEFORE DELETE ON board_clock
+BEGIN SELECT RAISE(ABORT, 'the board clock row is never deleted'); END;
 CREATE TABLE IF NOT EXISTS board_change (
-    seq INTEGER PRIMARY KEY,
+    seq INTEGER NOT NULL,
     item TEXT NOT NULL,
-    at TEXT NOT NULL CHECK (length(at) = 24),
+    at TEXT NOT NULL CHECK (length(at) >= 20),
     author TEXT NOT NULL CHECK (length(author) > 0),
-    field TEXT NOT NULL CHECK (field IN ('text', 'title', 'column', 'pin', 'archive', 'colour', 'kind', 'parent', 'owner', 'link', 'settle', 'delete')),
+    field TEXT NOT NULL CHECK (length(field) > 0),
     old_value TEXT,
     old_written_seq INTEGER,
     patch BLOB,
     whole INTEGER NOT NULL DEFAULT 0 CHECK (whole IN (0, 1)),
     text_hash BLOB CHECK (text_hash IS NULL OR length(text_hash) = 8),
-    to_list TEXT
-);
+    to_list TEXT,
+    PRIMARY KEY (seq, item, field)
+) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_board_change_item ON board_change (item, seq);
 CREATE TABLE IF NOT EXISTS gone (
     id TEXT NOT NULL PRIMARY KEY,
@@ -1628,13 +1663,15 @@ CREATE INDEX IF NOT EXISTS idx_gone_seq ON gone (seq);"
 
 /// Every object [`LEAN_TABLES_SQL`], the receipt table and the notices table
 /// make, by name: a file holding them all takes no lock at open.
-const LEAN_OWN_OBJECTS: [&str; 19] = [
+const LEAN_OWN_OBJECTS: [&str; 21] = [
     "nodes",
     "idx_nodes_changed_seq",
     "edges",
     "board_place",
     "board_clock",
     "board_clock_never_falls",
+    "board_clock_one_row",
+    "board_clock_kept",
     "board_change",
     "idx_board_change_item",
     "gone",
@@ -1717,7 +1754,8 @@ fn keyword_index_current(conn: &Connection, format: BoardFormat) -> Result<bool,
 /// the format check and the writes it permits share one write lock. Every
 /// write after the open starts here: a stamp a newer build wrote since the
 /// open is refused before the first statement, and so is a Lean file, as
-/// every write here is shaped for a Legacy or Compact one.
+/// every write here is shaped for a Legacy or Compact one. The Lean write
+/// opens through [`begin_lean_write`] instead.
 ///
 /// # Errors
 /// [`SqliteError::SchemaTooNew`] for a stamp this build does not know in
@@ -1731,6 +1769,29 @@ pub(crate) fn begin_checked_write(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let format = refuse_lean(read_board_format(&tx, role)?, "a board write")?;
     Ok((tx, format))
+}
+
+/// Opens an immediate transaction and reads the file's stamp inside it, as
+/// [`begin_checked_write`] does, for the Lean write alone: the transaction is
+/// handed out only on a Lean file, so a Lean write never lands in a Legacy
+/// or Compact one, even one restamped since the open.
+///
+/// # Errors
+/// [`SqliteError::LeanOnly`] for a Legacy or Compact file and
+/// [`SqliteError::SchemaTooNew`] for a stamp this build does not know in
+/// `role`, each with the transaction rolled back; [`SqliteError::Backend`]
+/// when the lock or the read fails.
+pub(crate) fn begin_lean_write(
+    conn: &mut Connection,
+    role: StoreRole,
+) -> Result<rusqlite::Transaction<'_>, SqliteError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    match read_board_format(&tx, role)? {
+        BoardFormat::Lean => Ok(tx),
+        BoardFormat::Legacy | BoardFormat::Compact => Err(SqliteError::LeanOnly {
+            feature: "a Lean board write",
+        }),
+    }
 }
 
 /// `format`, or [`SqliteError::NotBuiltForLean`] naming `feature` when it is
@@ -6329,5 +6390,40 @@ END;"
         let mut listed: Vec<String> = LEAN_OWN_OBJECTS.iter().map(|n| (*n).to_owned()).collect();
         listed.sort();
         assert_eq!(made, listed);
+    }
+
+    /// The board clock's CHECK keeps it a committed number: its multiple is
+    /// the snapshot scale, written out in the table's text.
+    #[test]
+    fn the_board_clock_check_holds_the_snapshot_scale() {
+        let rule = format!("last % {} = 0", hylla_model::Snapshot::SCALE);
+        assert!(LEAN_TABLES_SQL.contains(&rule), "{rule}");
+    }
+
+    /// A file stamped Lean after the open's first read gets nothing from the
+    /// Legacy schema steps: they refuse before their first statement.
+    #[tokio::test]
+    async fn the_schema_steps_refuse_a_file_stamped_lean_before_any_statement() {
+        let dir = tempfile::tempdir().expect("dir");
+        let storage =
+            SqliteStorage::open_local_as(&dir.path().join("work.db"), crate::StoreRole::Work)
+                .await
+                .expect("open");
+        let mut conn = rusqlite::Connection::open_in_memory().expect("raw");
+        conn.execute_batch(&format!("PRAGMA user_version = {WORK_FORMAT_LEAN}"))
+            .expect("stamp");
+        let refused = hylla_sqlite::upgrade::guarded(
+            &mut conn,
+            |_| Ok::<_, SqliteError>(Probe::Due(())),
+            |conn, (), leave| storage.schema_steps(conn, leave).map(drop),
+        );
+        assert!(
+            matches!(refused, Err(SqliteError::NotBuiltForLean { .. })),
+            "{refused:?}"
+        );
+        let objects: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_master", (), |row| row.get(0))
+            .expect("count");
+        assert_eq!(objects, 0, "no object was made");
     }
 }
