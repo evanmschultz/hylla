@@ -35,6 +35,7 @@ mod entry_search;
 pub mod external_facts;
 pub mod ingest_checkpoint;
 mod journal_mode;
+mod lean_write;
 pub mod mapping;
 mod node_rows;
 #[cfg(test)]
@@ -754,6 +755,54 @@ pub enum SqliteError {
         field: &'static str,
     },
 
+    /// `feature` exists only on a Lean board file, and this file is Legacy,
+    /// Compact or a corpus. Nothing was read or written. Mirrors
+    /// [`hylla_storage::StorageError::LeanOnly`].
+    #[error("{feature} exists only on a Lean board file; nothing was read or written")]
+    LeanOnly {
+        /// What the caller asked for.
+        feature: &'static str,
+    },
+
+    /// A Lean board write found `item` other than the writer read it.
+    /// Nothing was written. Mirrors
+    /// [`hylla_storage::StorageError::LeanWriteDrift`].
+    #[error(
+        "board item {item} changed since it was read (expected {expected:?}, found {found:?}); nothing was written, read it again"
+    )]
+    LeanWriteDrift {
+        /// The item.
+        item: String,
+        /// The `changed_seq` the writer gave; `None`: the item must not exist.
+        expected: Option<i64>,
+        /// The stored one; `None`: no such row.
+        found: Option<i64>,
+    },
+
+    /// A Lean board write found a link other than the writer read it.
+    /// Nothing was written. Mirrors
+    /// [`hylla_storage::StorageError::LeanLinkDrift`].
+    #[error(
+        "board link {link} changed since it was read (expected it to open at {expected:?}, found {found:?}); nothing was written, read it again"
+    )]
+    LeanLinkDrift {
+        /// The link: its source, target, family and relation.
+        link: String,
+        /// The opening write number the writer gave; `None`: the link must
+        /// not exist.
+        expected: Option<i64>,
+        /// The stored one; `None`: no such link.
+        found: Option<i64>,
+    },
+
+    /// A Lean board write that breaks a rule of the write itself. Nothing was
+    /// written. Mirrors [`hylla_storage::StorageError::LeanWriteInvalid`].
+    #[error("a Lean board write was refused: {reason}; nothing was written")]
+    LeanWriteInvalid {
+        /// The rule the write broke.
+        reason: String,
+    },
+
     /// A time that has no stored form, or stored text that is not that form.
     #[error(transparent)]
     Time(#[from] hylla_sqlite::utc::TimeError),
@@ -1312,6 +1361,28 @@ impl From<SqliteError> for hylla_storage::StorageError {
             }
             SqliteError::WorkReceiptStampInvalid { index, field } => {
                 hylla_storage::StorageError::WorkReceiptStampInvalid { index, field }
+            }
+            SqliteError::LeanOnly { feature } => hylla_storage::StorageError::LeanOnly { feature },
+            SqliteError::LeanWriteDrift {
+                item,
+                expected,
+                found,
+            } => hylla_storage::StorageError::LeanWriteDrift {
+                item,
+                expected,
+                found,
+            },
+            SqliteError::LeanLinkDrift {
+                link,
+                expected,
+                found,
+            } => hylla_storage::StorageError::LeanLinkDrift {
+                link,
+                expected,
+                found,
+            },
+            SqliteError::LeanWriteInvalid { reason } => {
+                hylla_storage::StorageError::LeanWriteInvalid { reason }
             }
             SqliteError::IngestCheckpointCorrupt { artifact, detail } => {
                 hylla_storage::StorageError::IngestCheckpointCorrupt { artifact, detail }
@@ -2561,6 +2632,16 @@ impl Storage for SqliteStorage {
         limit: NonZeroU32,
     ) -> Result<hylla_storage::WorkChanges, StorageError> {
         SqliteStorage::work_changes_since(self, scope, recipients, since, limit)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn lean_board_write(
+        &self,
+        scope: &Scope,
+        write: &hylla_storage::LeanBoardWrite,
+    ) -> Result<hylla_storage::LeanBoardWritten, StorageError> {
+        SqliteStorage::lean_board_write(self, scope, write)
             .await
             .map_err(StorageError::from)
     }

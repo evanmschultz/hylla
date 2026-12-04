@@ -1107,6 +1107,14 @@ impl Storage for Faulty {
             .await
     }
 
+    async fn lean_board_write(
+        &self,
+        scope: &Scope,
+        write: &hylla_storage::LeanBoardWrite,
+    ) -> Result<hylla_storage::LeanBoardWritten, StorageError> {
+        self.inner.lean_board_write(scope, write).await
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         if q.kinds.is_empty() || q.kinds.iter().any(|kind| kind == "work.card") {
             self.bulk_reads

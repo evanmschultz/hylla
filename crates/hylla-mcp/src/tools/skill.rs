@@ -2131,6 +2131,7 @@ mod tests {
             StorageError::CompactReceiptsUnsupported { .. } => "compact-receipts-unsupported",
             StorageError::WorkChangesUnsupported { .. } => "work-changes-unsupported",
             StorageError::WorkEntryHitsUnsupported { .. } => "work-entry-hits-unsupported",
+            StorageError::LeanWritesUnsupported { .. } => "lean-writes-unsupported",
             _ => "some other variant",
         }
     }
@@ -2403,6 +2404,12 @@ mod tests {
         (
             "work_changes_since",
             Inherited::Refuses("work-changes-unsupported"),
+        ),
+        // A Lean board write is live board state: it lands above everything
+        // recorded, so a view held to one committed snapshot may not make it.
+        (
+            "lean_board_write",
+            Inherited::Refuses("lean-writes-unsupported"),
         ),
         // A row's dated window names the snapshot that CLOSED it, which may lie
         // above the pin, and a uuid or node lookup is not narrowed to the
@@ -2800,6 +2807,20 @@ mod tests {
                     .await,
                 ),
                 "work-changes-unsupported",
+            ),
+            (
+                door(
+                    "lean_board_write",
+                    view.lean_board_write(
+                        &scope,
+                        &hylla_storage::LeanBoardWrite {
+                            ops: Vec::new(),
+                            changes: Vec::new(),
+                        },
+                    )
+                    .await,
+                ),
+                "lean-writes-unsupported",
             ),
             (
                 door("work_validation_nodes_at", validation_nodes),

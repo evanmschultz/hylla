@@ -3404,8 +3404,9 @@ impl WorkGraph {
         let format = storage
             .board_format()
             .ok_or(StorageError::BoardFormatUnreported)?;
-        // No board read or write is built for a Lean file yet, so the graph
-        // refuses it before any set-up step.
+        // The graph's reads and writes are not built for a Lean file yet, so
+        // it refuses one here. The schema open above has already made the
+        // Lean tables; no step after it runs.
         if format == BoardFormat::Lean {
             return Err(lean_not_built("the board graph"));
         }
