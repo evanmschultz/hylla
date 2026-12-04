@@ -1479,7 +1479,7 @@ mod tests {
         ArtifactMeta, EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, IngestCandidateApply,
         IngestFinalize, Storage, StorageError,
     };
-    use hylla_test_support::rows::{NodeRow, ScopeKey, Window};
+    use hylla_test_support::rows::{NodeRow, ScopeKey, Window, end_from_stored, open_sql};
     use rusqlite::types::Value;
 
     use super::*;
@@ -1608,7 +1608,7 @@ mod tests {
         while let Some(row) = rows.next().await.expect("window row") {
             windows.push((
                 row.get(0).expect("version_start"),
-                row.get(1).expect("version_end"),
+                end_from_stored(row.get(1).expect("version_end")),
             ));
         }
         windows
@@ -1772,7 +1772,10 @@ mod tests {
             .conn
             .with_conn(move |conn| {
                 Ok(conn.query_row(
-                    "SELECT uuid FROM nodes WHERE node_id=?1 AND snapshot_end IS NULL",
+                    &format!(
+                        "SELECT uuid FROM nodes WHERE node_id=?1 AND {open}",
+                        open = open_sql("")
+                    ),
                     [node_id.as_str()],
                     |row| row.get(0),
                 )?)
@@ -3270,9 +3273,12 @@ mod tests {
         let open_embeddings = storage
             .conn
             .query(
-                "SELECT COUNT(node_id) FROM node_embeddings
+                &format!(
+                    "SELECT COUNT(node_id) FROM node_embeddings
                  WHERE scope_kind = 'artifact' AND artifact_id = ?1
-                   AND branch = ?2 AND node_id = ?3 AND snapshot_end IS NULL",
+                   AND branch = ?2 AND node_id = ?3 AND {open}",
+                    open = open_sql("")
+                ),
                 (
                     artifact().artifact_id.as_str(),
                     artifact().branch.as_str(),

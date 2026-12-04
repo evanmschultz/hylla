@@ -6022,7 +6022,7 @@ mod tests {
         ArtifactRef, EdgeFamily, Enrichment, EnrichmentStatus, HashHex, NodeCore, NodeIdBuilder,
         Scope, SnapshotWindow, corpus_concept_namespace,
     };
-    use hylla_test_support::rows::{EmbeddingRow, ScopeKey, Window};
+    use hylla_test_support::rows::{EmbeddingRow, ScopeKey, Window, end_from_stored, open_sql};
     use pretty_assertions::assert_eq;
     use rusqlite::TransactionBehavior;
     use tokio::sync::Barrier;
@@ -6184,7 +6184,7 @@ mod tests {
             .await
             .expect("fresh mint");
         let end: Option<i64> = storage.conn.with_read(move |conn| {
-            conn.query_row("SELECT snapshot_end FROM node_embeddings WHERE scope_kind='corpus' AND node_id=?", [orphan_id.as_str()], |row| row.get(0)).map_err(SqliteError::from)
+            conn.query_row("SELECT snapshot_end FROM node_embeddings WHERE scope_kind='corpus' AND node_id=?", [orphan_id.as_str()], |row| row.get(0).map(end_from_stored)).map_err(SqliteError::from)
         }).await.expect("embedding window");
         assert_eq!(
             end, None,
@@ -6264,7 +6264,7 @@ mod tests {
                 conn.query_row(
                     "SELECT snapshot_end FROM node_embeddings WHERE scope_kind='corpus' AND node_id=?",
                     [read_id.as_str()],
-                    |row| row.get(0),
+                    |row| row.get(0).map(end_from_stored),
                 )
                 .map_err(SqliteError::from)
             })
@@ -6295,7 +6295,7 @@ mod tests {
         while let Some(row) = rows.next().await.expect("embedding window row") {
             windows.push((
                 row.get(0).expect("version_start"),
-                row.get(1).expect("version_end"),
+                end_from_stored(row.get(1).expect("version_end")),
             ));
         }
         windows
@@ -6484,7 +6484,7 @@ mod tests {
 
         let first = rows.next().await.unwrap().expect("first row present");
         let first_start: i64 = first.get(0).unwrap();
-        let first_end: Option<i64> = first.get(1).unwrap();
+        let first_end: Option<i64> = end_from_stored(first.get(1).unwrap());
         assert_eq!(first_start, 1);
         assert_eq!(
             first_end,
@@ -6494,7 +6494,7 @@ mod tests {
 
         let second = rows.next().await.unwrap().expect("second row present");
         let second_start: i64 = second.get(0).unwrap();
-        let second_end: Option<i64> = second.get(1).unwrap();
+        let second_end: Option<i64> = end_from_stored(second.get(1).unwrap());
         assert_eq!(second_start, 2);
         assert_eq!(second_end, None, "second row must still be open (HEAD)");
 
@@ -6545,7 +6545,7 @@ mod tests {
             windows.push((
                 row.get(0).expect("branch"),
                 row.get(1).expect("version_start"),
-                row.get(2).expect("version_end"),
+                end_from_stored(row.get(2).expect("version_end")),
             ));
         }
         windows
@@ -6757,7 +6757,7 @@ mod tests {
                     .as_str()
             );
             assert_eq!(row.get::<i64>(1).unwrap(), 3);
-            assert_eq!(row.get::<Option<i64>>(2).unwrap(), None);
+            assert_eq!(end_from_stored(row.get(2).unwrap()), None);
             assert!(rows.next().await.unwrap().is_none());
         }
     }
@@ -7636,7 +7636,7 @@ mod tests {
         while let Some(row) = rows.next().await.expect("node window row") {
             windows.push((
                 row.get(0).expect("version_start"),
-                row.get(1).expect("version_end"),
+                end_from_stored(row.get(1).expect("version_end")),
             ));
         }
         windows
@@ -7750,7 +7750,7 @@ mod tests {
         while let Some(row) = rows.next().await.expect("edge window row") {
             windows.push((
                 row.get(0).expect("version_start"),
-                row.get(1).expect("version_end"),
+                end_from_stored(row.get(1).expect("version_end")),
             ));
         }
         windows
@@ -7874,7 +7874,7 @@ mod tests {
             .unwrap()
             .expect("exactly one row survives");
         let start: i64 = only.get(0).unwrap();
-        let end: Option<i64> = only.get(1).unwrap();
+        let end: Option<i64> = end_from_stored(only.get(1).unwrap());
         assert_eq!(start, 5, "the original v5 row must be untouched");
         assert_eq!(end, None, "the original v5 row must still be open");
         assert!(
@@ -8263,7 +8263,7 @@ mod tests {
         while let Some(row) = rows.next().await.expect("next physical row") {
             out.push((
                 row.get(0).unwrap(),
-                row.get(1).unwrap(),
+                end_from_stored(row.get(1).unwrap()),
                 row.get(2).unwrap(),
                 row.get(3).unwrap(),
                 row.get(4).unwrap(),
@@ -8594,7 +8594,7 @@ mod tests {
                 row.get(0).unwrap(),
                 row.get(1).unwrap(),
                 row.get(2).unwrap(),
-                row.get(3).unwrap(),
+                end_from_stored(row.get(3).unwrap()),
             ));
         }
 
@@ -8616,7 +8616,7 @@ mod tests {
             edges.push((
                 row.get(0).unwrap(),
                 row.get(1).unwrap(),
-                row.get(2).unwrap(),
+                end_from_stored(row.get(2).unwrap()),
             ));
         }
         (nodes, edges)
@@ -9042,9 +9042,12 @@ mod tests {
         let mut concept_rows = a
             .conn
             .query(
-                "SELECT COUNT(*) FROM nodes
+                &format!(
+                    "SELECT COUNT(*) FROM nodes
                  WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
-                   AND node_id = ?1 AND snapshot_end IS NULL",
+                   AND node_id = ?1 AND {open}",
+                    open = open_sql("")
+                ),
                 [concept_id.as_str()],
             )
             .await
@@ -9053,9 +9056,12 @@ mod tests {
         let mut membership_rows = a
             .conn
             .query(
-                "SELECT COUNT(*) FROM edges
+                &format!(
+                    "SELECT COUNT(*) FROM edges
                  WHERE to_id = ?1 AND edge_family = 'depends_on'
-                   AND relation_kind = 'expresses' AND snapshot_end IS NULL",
+                   AND relation_kind = 'expresses' AND {open}",
+                    open = open_sql("")
+                ),
                 [concept_id.as_str()],
             )
             .await
@@ -10560,7 +10566,7 @@ mod tests {
             .expect("query rows");
         let only = rows.next().await.unwrap().expect("one row");
         let start: i64 = only.get(0).unwrap();
-        let end: Option<i64> = only.get(1).unwrap();
+        let end: Option<i64> = end_from_stored(only.get(1).unwrap());
         let veracity: Option<f64> = only.get(2).unwrap();
         assert_eq!(start, working, "the working-band row is untouched");
         assert_eq!(end, None, "still open");
@@ -11439,7 +11445,10 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT COUNT(*) FROM edges WHERE snapshot_start = ?1 AND snapshot_end IS NULL",
+                &format!(
+                    "SELECT COUNT(*) FROM edges WHERE snapshot_start = ?1 AND {open}",
+                    open = open_sql("")
+                ),
                 [working],
             )
             .await
@@ -11497,7 +11506,10 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT to_id FROM edges WHERE from_id = ?1 AND snapshot_end IS NULL",
+                &format!(
+                    "SELECT to_id FROM edges WHERE from_id = ?1 AND {open}",
+                    open = open_sql("")
+                ),
                 [block.core.id.as_str()],
             )
             .await
@@ -11540,7 +11552,13 @@ mod tests {
     async fn open_node_ids(storage: &SqliteStorage) -> BTreeSet<String> {
         let mut rows = storage
             .conn
-            .query("SELECT node_id FROM nodes WHERE snapshot_end IS NULL", ())
+            .query(
+                &format!(
+                    "SELECT node_id FROM nodes WHERE {open}",
+                    open = open_sql("")
+                ),
+                (),
+            )
             .await
             .expect("open node query");
         let mut ids = BTreeSet::new();
@@ -12316,11 +12334,11 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
-                                    locator_json, content, snapshot_start, snapshot_end,
+                                    locator_json, content, snapshot_start,
                                     enrichment_json, enrichment_status, review_due, review_pass,
                                     veracity, embedding_rejected)
                  VALUES ('artifact', ?1, ?2, ?3, 'code.Function', 'esubmit-child',
-                         NULL, 'child body', ?4, NULL, NULL, NULL, NULL, NULL, NULL, 0)",
+                         NULL, 'child body', ?4, NULL, NULL, NULL, NULL, NULL, 0)",
                 (
                     a.artifact_id.as_str(),
                     a.branch.as_str(),
@@ -12375,15 +12393,18 @@ mod tests {
         storage
             .conn
             .execute(
-                "INSERT INTO edges
+                &format!(
+                    "INSERT INTO edges
                     (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
-                     algo_provenance, confidence, confidence_tier, veracity, snapshot_start, snapshot_end)
+                     algo_provenance, confidence, confidence_tier, veracity, snapshot_start)
                  SELECT scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
-                        algo_provenance, confidence, confidence_tier, veracity, ?5, NULL
+                        algo_provenance, confidence, confidence_tier, veracity, ?5
                  FROM edges
                  WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                    AND from_id = ?3 AND to_id = ?4 AND edge_family = 'contains'
-                   AND snapshot_start = ?6 AND snapshot_end IS NULL",
+                   AND snapshot_start = ?6 AND {open}",
+                    open = open_sql("")
+                ),
                 (
                     a.artifact_id.as_str(),
                     a.branch.as_str(),

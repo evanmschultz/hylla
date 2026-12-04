@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use hylla_model::{ArtifactRef, Scope, SearchQuery};
 use hylla_storage::{Storage, VectorIndex};
+use hylla_test_support::rows::open_sql;
 use serde_json::Value as Json;
 
 use crate::SqliteStorage;
@@ -193,8 +194,9 @@ async fn the_corpus_answers_as_recorded() {
             .query(
                 &format!(
                     "SELECT node_id, facet, {COS_DISTANCE_FN}(embedding, ?1)
-                       FROM node_embeddings WHERE snapshot_end IS NULL
-                      ORDER BY 3 ASC, node_id ASC, facet ASC"
+                       FROM node_embeddings WHERE {open}
+                      ORDER BY 3 ASC, node_id ASC, facet ASC",
+                    open = open_sql("")
                 ),
                 [vector
                     .iter()
@@ -366,7 +368,8 @@ async fn a_moved_vector_is_seen_by_the_comparison() {
             .query(
                 &format!(
                     "SELECT {COS_DISTANCE_FN}(embedding, ?1) FROM node_embeddings
-                      WHERE snapshot_end IS NULL AND node_id = ?2"
+                      WHERE {open} AND node_id = ?2",
+                    open = open_sql("")
                 ),
                 (
                     vector

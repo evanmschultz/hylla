@@ -18,6 +18,7 @@ use hylla_model::{
 };
 use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, VectorIndex};
 use hylla_storage_sqlite::SqliteStorage;
+use hylla_test_support::rows::{closed_sql, open_sql};
 
 const DIM: usize = 8;
 const REGION_A: &str = "ef46db3751d8e999";
@@ -79,17 +80,23 @@ async fn whole_table_embedding_counts(path: &std::path::Path) -> (i64, i64, i64,
     rusqlite::Connection::open(path)
         .expect("second connection")
         .query_row(
-            "SELECT count(node_id), \
-             (SELECT count(node_id) FROM node_embeddings WHERE snapshot_end IS NULL), \
-             (SELECT count(node_id) FROM node_embeddings WHERE snapshot_end IS NOT NULL), \
+            &format!(
+                "SELECT count(node_id), \
+             (SELECT count(node_id) FROM node_embeddings WHERE {open}), \
+             (SELECT count(node_id) FROM node_embeddings WHERE {closed}), \
              (SELECT count(e.node_id) FROM node_embeddings AS e \
-              WHERE e.snapshot_end IS NULL \
+              WHERE {e_open} \
                 AND NOT EXISTS ( \
                   SELECT 1 FROM nodes AS n \
                   WHERE n.scope_kind = e.scope_kind AND n.artifact_id = e.artifact_id \
                     AND n.branch = e.branch AND n.node_id = e.node_id \
-                    AND n.snapshot_end IS NULL)) \
+                    AND {n_open})) \
              FROM node_embeddings",
+                open = open_sql(""),
+                closed = closed_sql(""),
+                e_open = open_sql("e."),
+                n_open = open_sql("n.")
+            ),
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )

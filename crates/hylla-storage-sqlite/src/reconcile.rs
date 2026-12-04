@@ -545,7 +545,7 @@ mod tests {
         NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
     };
     use hylla_storage::WorkingAdvance;
-    use hylla_test_support::rows::{NodeRow, ScopeKey, Window};
+    use hylla_test_support::rows::{NodeRow, ScopeKey, Window, closed_sql, open_sql};
     use pretty_assertions::assert_eq;
 
     use crate::SqliteStorage;
@@ -627,8 +627,11 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT COUNT(*), COUNT(*) FILTER (WHERE snapshot_end IS NULL) FROM nodes
+                &format!(
+                    "SELECT COUNT(*), COUNT(*) FILTER (WHERE {open}) FROM nodes
                  WHERE node_id = ?1",
+                    open = open_sql("")
+                ),
                 [id.as_str()],
             )
             .await
@@ -1290,8 +1293,11 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT COUNT(*), COUNT(*) FILTER (WHERE snapshot_end IS NULL) FROM edges
+                &format!(
+                    "SELECT COUNT(*), COUNT(*) FILTER (WHERE {open}) FROM edges
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
+                    open = open_sql("")
+                ),
                 (sk, aid, br),
             )
             .await
@@ -1454,13 +1460,16 @@ mod tests {
         let mut rows = store
             .conn
             .query(
-                "SELECT snapshot_start FROM nodes WHERE artifact_id = ?1
+                &format!(
+                    "SELECT snapshot_start FROM nodes WHERE artifact_id = ?1
                  UNION SELECT snapshot_end FROM nodes
-                     WHERE artifact_id = ?1 AND snapshot_end IS NOT NULL
+                     WHERE artifact_id = ?1 AND {closed}
                  UNION SELECT snapshot_start FROM edges WHERE artifact_id = ?1
                  UNION SELECT snapshot_end FROM edges
-                     WHERE artifact_id = ?1 AND snapshot_end IS NOT NULL
+                     WHERE artifact_id = ?1 AND {closed}
                  ORDER BY 1",
+                    closed = closed_sql("")
+                ),
                 [artifact().artifact_id.as_str()],
             )
             .await

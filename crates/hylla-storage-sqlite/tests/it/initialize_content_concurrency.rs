@@ -19,6 +19,7 @@ use hylla_model::{
 use hylla_storage::traits::InitializeContentExpected;
 use hylla_storage::{CasExpectation, CasIntent};
 use hylla_storage_sqlite::{SqliteError, SqliteStorage, WriteContention};
+use hylla_test_support::rows::end_from_stored;
 use tokio::sync::Barrier;
 
 const RACERS: usize = 16;
@@ -480,10 +481,12 @@ async fn edge_provenances_from(path: &std::path::Path, id: &NodeId) -> Vec<(Stri
             "SELECT algo_provenance, snapshot_end FROM edges WHERE from_id = ?1 ORDER BY snapshot_start",
         )
         .expect("edge query");
-    stmt.query_map([id.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))
-        .expect("edge rows")
-        .collect::<Result<Vec<_>, _>>()
-        .expect("row read")
+    stmt.query_map([id.as_str()], |row| {
+        Ok((row.get(0)?, end_from_stored(row.get(1)?)))
+    })
+    .expect("edge rows")
+    .collect::<Result<Vec<_>, _>>()
+    .expect("row read")
 }
 
 /// A rival edge already sourced at a node that does not exist yet is someone

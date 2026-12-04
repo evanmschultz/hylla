@@ -3447,6 +3447,7 @@ fn row_to_graph_edge(row: &Row<'_>) -> Result<GraphEdgeRow, SqliteError> {
 
 #[cfg(test)]
 mod tests {
+    use hylla_test_support::rows::open_sql;
     use std::num::NonZeroU32;
 
     use futures::StreamExt;
@@ -5896,10 +5897,16 @@ mod tests {
                  SELECT {scoped},{from},{to},'depends_on','{relation}','fixture',1,'EXTRACTED',1000000 FROM {table};"
             )
         };
+        // An open row ("NULL") leaves its end out, so the table's default gives
+        // the open end.
         let node = |id: &str, kind: &str, start: &str, end: &str, content: &str, table: &str| {
+            let (end_column, end_value) = match end {
+                "NULL" => (String::new(), String::new()),
+                end => (",snapshot_end".to_owned(), format!(",{end}")),
+            };
             format!(
-                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,snapshot_end,content)
-                 SELECT {scoped},{id},'{kind}','n',{start},{end},{content} FROM {table};"
+                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start{end_column},content)
+                 SELECT {scoped},{id},'{kind}','n',{start}{end_value},{content} FROM {table};"
             )
         };
         let card_id = format!("'{root}/card/open-'||c");
@@ -7049,14 +7056,17 @@ mod tests {
                     let double =
                         "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,snapshot_end,content)
                          SELECT scope_kind,artifact_id,branch,node_id,kind,name,?2,?3,?4 FROM nodes WHERE node_id = ?1 AND snapshot_start = ?5";
+                    let double_open =
+                        "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
+                         SELECT scope_kind,artifact_id,branch,node_id,kind,name,?2,?3 FROM nodes WHERE node_id = ?1 AND snapshot_start = ?4";
                     let first = committed(1);
                     if let Some(closed_to) = closed_to {
                         conn.execute(
                             double,
-                            (&owned, closed_from, Some(closed_to), "{\"column\":\"gone\"}", first),
+                            (&owned, closed_from, closed_to, "{\"column\":\"gone\"}", first),
                         )?;
                     }
-                    conn.execute(double, (&owned, open_from, None::<i64>, &content, first))?;
+                    conn.execute(double_open, (&owned, open_from, &content, first))?;
                     Ok(())
                 })
                 .await
@@ -7619,27 +7629,27 @@ mod tests {
         let scope = Scope::Artifact(ArtifactRef::new("history-board", "main").expect("scope"));
         storage.conn.with_conn(|conn| {
             conn.execute_batch(
-                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
-                 VALUES ('artifact','history-board','main','history-board@main/card','work.card','card',1000000,'{\"column\":\"backlog\"}');
+                &format!("INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
+                 VALUES ('artifact','history-board','main','history-board@main/card','work.card','card',1000000,'{{\"column\":\"backlog\"}}');
                  WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1000)
                  INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
-                 SELECT 'artifact','history-board','main','question-'||n,'work.question','q',1000000,'{}' FROM seq;
+                 SELECT 'artifact','history-board','main','question-'||n,'work.question','q',1000000,'{{}}' FROM seq;
                  WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1000)
                  INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
-                 SELECT 'artifact','history-board','main','answer-'||n,'work.answer','a',1000000,'{}' FROM seq;
+                 SELECT 'artifact','history-board','main','answer-'||n,'work.answer','a',1000000,'{{}}' FROM seq;
                  WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<54000)
                  INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,content)
-                 SELECT 'artifact','history-board','main','noise-'||n,CASE WHEN n<=25000 THEN 'work.receipt' ELSE 'work.notice' END,'noise',1000000,'{}' FROM seq;
+                 SELECT 'artifact','history-board','main','noise-'||n,CASE WHEN n<=25000 THEN 'work.receipt' ELSE 'work.notice' END,'noise',1000000,'{{}}' FROM seq;
                  INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,snapshot_start,snapshot_end,content)
                  SELECT scope_kind,artifact_id,branch,node_id,kind,name,0,1000000,content FROM nodes;
                  INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,snapshot_start)
-                 SELECT scope_kind,artifact_id,branch,node_id,'history-board@main/card','depends_on','on','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.question' AND snapshot_end IS NULL;
+                 SELECT scope_kind,artifact_id,branch,node_id,'history-board@main/card','depends_on','on','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.question' AND {open};
                  INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,snapshot_start)
-                 SELECT scope_kind,artifact_id,branch,node_id,replace(node_id,'answer-','question-'),'depends_on','answers','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.answer' AND snapshot_end IS NULL;
+                 SELECT scope_kind,artifact_id,branch,node_id,replace(node_id,'answer-','question-'),'depends_on','answers','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.answer' AND {open};
                  INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,snapshot_start)
-                 SELECT scope_kind,artifact_id,branch,node_id,'history-board@main/card','depends_on','receipt_of','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.receipt' AND snapshot_end IS NULL;
+                 SELECT scope_kind,artifact_id,branch,node_id,'history-board@main/card','depends_on','receipt_of','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.receipt' AND {open};
                  INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,snapshot_start,snapshot_end)
-                 SELECT scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,0,1000000 FROM edges;"
+                 SELECT scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,0,1000000 FROM edges;", open = open_sql(""))
             )?;
             Ok(())
         }).await.expect("owned history fixture");
@@ -11048,9 +11058,9 @@ mod tests {
                         )?;
                         let (sk, aid, br, nid) = wkey;
                         tx.execute(
-                            "UPDATE nodes SET snapshot_end = ?5
+                            &format!("UPDATE nodes SET snapshot_end = ?5
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                       AND node_id = ?4 AND snapshot_end IS NULL",
+                       AND node_id = ?4 AND {open}", open = open_sql("")),
                             (sk.as_str(), aid.as_str(), br.as_str(), nid.as_str(), next),
                         )?;
                         paused_tx.send(()).expect("announce pause");
@@ -11059,11 +11069,11 @@ mod tests {
                             .expect("resume");
                         tx.execute(
                             "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
-                         file_path, locator_json, snapshot_start, snapshot_end, enrichment_json,
+                         file_path, locator_json, snapshot_start, enrichment_json,
                          enrichment_status, review_due, review_pass, content, veracity,
                          embedding_rejected)
                      SELECT scope_kind, artifact_id, branch, node_id, kind, name,
-                         file_path, locator_json, ?5, NULL, enrichment_json,
+                         file_path, locator_json, ?5, enrichment_json,
                          enrichment_status, review_due, review_pass, content, veracity,
                          embedding_rejected
                      FROM nodes

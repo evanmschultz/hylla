@@ -361,15 +361,41 @@ mod tests {
         assert_eq!(open("NEW."), "NEW.snapshot_end IS NULL");
     }
 
+    /// The ids of the rows of `t` that `predicate` selects, in id order.
+    fn selected(conn: &rusqlite::Connection, predicate: &str) -> Vec<i64> {
+        let sql = format!("SELECT id FROM t WHERE {predicate} ORDER BY id");
+        let mut stmt = conn.prepare(&sql).expect("prepare");
+        stmt.query_map([], |row| row.get(0))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows")
+    }
+
     /// Tests that write their own SQL take the open and closed tests from the
-    /// test-support rows module; it must spell them as this home does.
+    /// test-support rows module; it must select the same rows as this home.
     #[test]
     fn the_test_support_window_tests_match_this_home() {
         use hylla_test_support::rows::{closed_sql, open_sql};
-        assert_eq!(open_sql(""), window_open!());
-        assert_eq!(open_sql("NEW."), open("NEW."));
-        assert_eq!(closed_sql(""), window_closed!());
-        assert_eq!(closed_sql("later."), window_closed!("later."));
+        let conn = rusqlite::Connection::open_in_memory().expect("open");
+        conn.execute_batch(&format!(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, snapshot_end INTEGER);
+             INSERT INTO t VALUES (1, NULL), (2, {OPEN}), (3, 5);"
+        ))
+        .expect("seed");
+        assert_eq!(selected(&conn, &open_sql("")), [1, 2]);
+        assert_eq!(selected(&conn, &closed_sql("")), [3]);
+        assert_eq!(selected(&conn, &open_sql("t.")), [1, 2]);
+        assert_eq!(selected(&conn, &closed_sql("t.")), [3]);
+        // Production's own tests, on the stored shapes of today: the NULL
+        // row (1) and the closed row (3).
+        let today = |predicate: &str| selected(&conn, &format!("id <> 2 AND {predicate}"));
+        assert_eq!(today(window_open!()), [1]);
+        assert_eq!(today(window_closed!()), [3]);
+        assert_eq!(today(&open("t.")), [1]);
+        for stored in [None, Some(OPEN), Some(OPEN - 1), Some(0)] {
+            let test_support = hylla_test_support::rows::end_from_stored(stored);
+            assert_eq!(test_support, end_from_stored(stored), "{stored:?}");
+        }
     }
 
     #[test]
