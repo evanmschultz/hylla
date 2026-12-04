@@ -1240,6 +1240,59 @@ test.describe("the graph pane's Flow layout", () => {
     expect(reads).toHaveLength(before);
   });
 
+  test("the status line says how many boxes the pin hides", async ({
+    page,
+  }) => {
+    await openGraph(page);
+    const answer = await flowOf(page, "discounted_total");
+    const whole = await drawnNames(page);
+    const hidden = whole.length - chainNames(answer, "apply").length;
+    expect(hidden).toBeGreaterThan(0);
+
+    await pinByClicks(page, answer, "apply");
+    await expect(
+      page.getByTestId("graph-flow-root").getByTestId("flow-status"),
+    ).toContainText(
+      hidden === 1
+        ? "1 node is outside the pinned chain and hidden."
+        : `${hidden} nodes are outside the pinned chain and hidden.`,
+    );
+  });
+
+  test("Show pinned box brings the pinned box back from off screen and gives it the keys", async ({
+    page,
+  }) => {
+    const reads = await openGraph(page);
+    const answer = await flowOf(page, "discounted_total");
+    const before = reads.length;
+    await pinByClicks(page, answer, "apply");
+    await boxesStill(page);
+
+    // Shift and an arrow pan the drawing until the box is out of view.
+    const outOfView = async () => {
+      const view = await viewRect(page);
+      const r = await rectOf(box(page, "apply"));
+      return r.x + r.width <= view.x || r.x >= view.x + view.width;
+    };
+    await drawing(page).focus();
+    for (let i = 0; i < 80 && !(await outOfView()); i += 1)
+      await page.keyboard.press("Shift+ArrowLeft");
+    expect(await outOfView()).toBe(true);
+
+    await pinStrip(page)
+      .getByRole("button", { name: "Show pinned box apply" })
+      .click();
+    await expect(box(page, "apply")).toBeFocused();
+    await boxesStill(page);
+    const view = await viewRect(page);
+    const shown = await rectOf(box(page, "apply"));
+    expect(shown.x).toBeGreaterThanOrEqual(view.x);
+    expect(shown.y).toBeGreaterThanOrEqual(view.y);
+    expect(shown.x + shown.width).toBeLessThanOrEqual(view.x + view.width);
+    expect(shown.y + shown.height).toBeLessThanOrEqual(view.y + view.height);
+    expect(reads).toHaveLength(before);
+  });
+
   test("P pins the box that has the keys, and P again unpins it", async ({
     page,
   }) => {
