@@ -3371,7 +3371,9 @@ END;"
 
     #[tokio::test]
     async fn receipt_projection_schema_invalidates_on_graph_mutation() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory_as(crate::StoreRole::Work)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .ensure_work_receipt_schema()
@@ -3431,7 +3433,9 @@ END;"
 
     #[tokio::test]
     async fn addressed_projection_tracks_item_kind_scope_and_trigger_repair() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory_as(crate::StoreRole::Work)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .ensure_work_receipt_schema()
@@ -3480,7 +3484,9 @@ END;"
 
     #[tokio::test]
     async fn receipt_projection_relevance_tracks_old_new_sources_and_scopes() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory_as(crate::StoreRole::Work)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .ensure_work_receipt_schema()
@@ -3519,7 +3525,9 @@ END;"
 
     #[tokio::test]
     async fn receipt_projection_schema_repairs_each_missing_trigger() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory_as(crate::StoreRole::Work)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .ensure_work_receipt_schema()
@@ -3588,7 +3596,9 @@ END;"
 
     /// A work file opened the way the board opens it.
     async fn open_work_file(path: &std::path::Path) -> SqliteStorage {
-        let storage = SqliteStorage::open_local(path).await.expect("open");
+        let storage = SqliteStorage::open_local_as(path, crate::StoreRole::Work)
+            .await
+            .expect("open");
         storage.use_write_ahead_log().await.expect("wal");
         storage.ensure_schema().await.expect("schema");
         storage
@@ -3680,7 +3690,9 @@ END;"
     /// stored vector or an enrichment flag keeps routing valid.
     #[tokio::test]
     async fn flag_updates_keep_both_projections_valid() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory_as(crate::StoreRole::Work)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .ensure_work_receipt_schema()

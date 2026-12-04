@@ -24,7 +24,9 @@ fn declaration(byte: char) -> WorkEmbeddingDeclarationId {
 }
 
 async fn open(path: &std::path::Path) -> SqliteStorage {
-    let store = SqliteStorage::open_local(path).await.unwrap();
+    let store = SqliteStorage::open_local_as(path, hylla_storage_sqlite::StoreRole::Work)
+        .await
+        .unwrap();
     store
         .configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
         .unwrap();

@@ -22,7 +22,9 @@ fn declaration() -> WorkEmbeddingDeclarationId {
     WorkEmbeddingDeclarationId::parse("a".repeat(64)).unwrap()
 }
 async fn open(path: &std::path::Path) -> SqliteStorage {
-    let store = SqliteStorage::open_local(path).await.unwrap();
+    let store = SqliteStorage::open_local_as(path, hylla_storage_sqlite::StoreRole::Work)
+        .await
+        .unwrap();
     store
         .configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
         .unwrap();
@@ -436,7 +438,9 @@ async fn missing_vector_capability_leaves_accepted_recoverable_without_partial_p
     let store = open(&path).await;
     let (fence, uuid) = accepted(&store).await;
     drop(store);
-    let unconfigured = SqliteStorage::open_local(&path).await.unwrap();
+    let unconfigured = SqliteStorage::open_local_as(&path, hylla_storage_sqlite::StoreRole::Work)
+        .await
+        .unwrap();
     unconfigured.ensure_work_receipt_schema().await.unwrap();
     assert!(
         Storage::publish_work_embedding_accepted_attempt(
