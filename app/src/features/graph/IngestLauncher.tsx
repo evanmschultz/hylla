@@ -4,6 +4,7 @@ import { Fold } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  type ArtifactRef,
   createHyllaClient,
   type HyllaClient,
   HyllaClientError,
@@ -18,12 +19,6 @@ import {
 } from "@/lib/hylla";
 import * as React from "react";
 import { barBoxId, InHost, useGraphBar, useGraphLayout } from "./graphLayout";
-
-/** Trailing path segment → artifact id (basename); trailing slashes stripped. */
-function basename(p: string): string {
-  const parts = p.replace(/\/+$/, "").split("/");
-  return parts[parts.length - 1] || p;
-}
 
 /** A run of refusal detail lines: an optional heading, then its items. */
 export interface RefusalSection {
@@ -268,6 +263,7 @@ export function IngestLauncher({
   const [setChosen, setSetChosen] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [status, setStatus] = React.useState<string | null>(null);
+  const [stored, setStored] = React.useState<ArtifactRef | null>(null);
   const [notRead, setNotRead] = React.useState<NotRead | null>(null);
   const [plainText, setPlainText] = React.useState<PlainTextReport | null>(
     null,
@@ -342,6 +338,7 @@ export function IngestLauncher({
       if (!path || !type || !promptSet || !choices) return;
       setError(null);
       setStatus(null);
+      setStored(null);
       setNotRead(null);
       setPlainText(null);
       setUnsignalled([]);
@@ -358,7 +355,6 @@ export function IngestLauncher({
         const summary = await client.ingestStart(
           {
             repo: path,
-            artifact: { artifact_id: basename(path), branch: "main" },
             version: "0.0.0",
             artifact_type: type,
             prompt_profile: promptSet,
@@ -367,6 +363,7 @@ export function IngestLauncher({
           choices.wait_timeout_ms,
         );
         setStatus(`Ingested ${summary.nodes_written} nodes from ${path}.`);
+        setStored(summary.artifact);
         setNotRead(summary.not_read);
         setPlainText(summary.plain_text ?? null);
         setUnsignalled(summary.servers_without_ready_signal ?? []);
@@ -646,6 +643,11 @@ export function IngestLauncher({
             data-testid="ingest-status"
           >
             <p>{status}</p>
+            {stored && (
+              <p data-testid="ingest-stored">
+                Stored as {stored.artifact_id}, branch {stored.branch}.
+              </p>
+            )}
             {notRead && (
               <>
                 <LeftOut

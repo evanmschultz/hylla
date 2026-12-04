@@ -17,9 +17,9 @@ import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
  * `/ingest` forever, so no request reaches the corpus. That a stored
  * `ingest.wait` row reaches `/ingest_choices` is proven in `hylla-fe-api`.
  *
- * PROVISIONS ITS OWN tree per test: the launcher names the artifact after the
- * directory, so every real ingest here adds a new artifact and touches none
- * another spec reads.
+ * PROVISIONS ITS OWN tree per test: the core names the artifact of a folder
+ * that is not a git repository after the folder, so every real ingest here
+ * adds a new artifact and touches none another spec reads.
  */
 
 /** Pinned to the seeded fixture, so the page never waits on a large corpus. */

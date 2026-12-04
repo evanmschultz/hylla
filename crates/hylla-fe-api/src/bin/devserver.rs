@@ -608,7 +608,7 @@ async fn seed_fixture(api: &dyn FeApi, repo: Utf8PathBuf) -> Result<(), BoxError
     let summary = api
         .ingest_start(IngestRequest {
             repo,
-            artifact: seed_fixture_artifact(),
+            artifact: seed_fixture_artifact().into(),
             version: "0.0.1".into(),
             // A Rust crate under the shipped prompt set, named as a user would.
             artifact_type: "code".into(),
