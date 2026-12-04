@@ -453,7 +453,7 @@ impl SqliteStorage {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let index = self.keyword_index();
+        let index = self.keyword_index()?;
         let pin_check = match index {
             KeywordIndex::Legacy => None,
             KeywordIndex::Compact => PinCheck::of(q.scope.as_ref(), q.snapshot)?,
@@ -491,7 +491,7 @@ impl SqliteStorage {
         rows: &[NodeId],
         at: Snapshot,
     ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, SqliteError> {
-        if self.keyword_index() != KeywordIndex::Compact {
+        if self.keyword_index()? != KeywordIndex::Compact {
             return Ok(None);
         }
         let only = ids_json(rows);

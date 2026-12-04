@@ -740,6 +740,8 @@ async fn every_read_that_picks_its_path_by_format_refuses_a_lean_file() {
         "search",
         "keyword_prefix_ids",
         "keyword_terms_at",
+        "keyword_hits_of",
+        "keyword_terms_of",
         "work_entry_hits",
         "high_water",
         "work_changes_since",
@@ -768,6 +770,20 @@ async fn every_read_that_picks_its_path_by_format_refuses_a_lean_file() {
                     .keyword_terms_at(&scope(), &words, Some("re"), at)
                     .await,
             ),
+            "keyword_hits_of" => door_outcome(
+                store
+                    .keyword_hits_of(
+                        SearchQuery {
+                            query: "anything".into(),
+                            ..SearchQuery::default()
+                        },
+                        &ids,
+                    )
+                    .await,
+            ),
+            "keyword_terms_of" => {
+                door_outcome(store.keyword_terms_of(&scope(), &words, &ids, at).await)
+            }
             "work_entry_hits" => door_outcome(
                 store
                     .work_entry_hits(&scope(), &words, None, at, std::sync::Arc::default(), 10, 0)
