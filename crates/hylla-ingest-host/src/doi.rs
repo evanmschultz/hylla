@@ -17,7 +17,7 @@ pub enum DoiBindError {
     /// code-only repo, or a PDF that produced no doc spine.
     #[error("--doi {doi} binds a doc.Doc root, but ingest of {artifact} produced none")]
     NoDocRoot {
-        /// The DOI that had nothing to bind to.
+        /// The normalized DOI that had nothing to bind to.
         doi: String,
         /// The `artifact_id/branch` that produced no doc root.
         artifact: String,
@@ -29,7 +29,7 @@ pub enum DoiBindError {
         "--doi {doi} binds a SINGLE doc.Doc root, but ingest of {artifact} produced more than one (refusing to bind an arbitrary one)"
     )]
     MultipleDocRoots {
-        /// The DOI that could not be bound to one root.
+        /// The normalized DOI that could not be bound to one root.
         doi: String,
         /// The `artifact_id/branch` with the ambiguous roots.
         artifact: String,
@@ -46,6 +46,7 @@ pub enum BindDoiError {
     #[error("the doc.Doc roots could not be read")]
     Probe(#[source] Box<StorageError>),
     /// The DOI is empty or holds a control character once normalized.
+    /// Checked before the roots are read, so a refusal never echoes it.
     #[error("the DOI could not be normalized")]
     Normalize(#[source] RetractionError),
     /// The binding could not be written.
@@ -64,15 +65,17 @@ pub enum BindDoiError {
 /// Binds `doi` to the single `doc.Doc` root at HEAD in `artifact`, or
 /// refuses ([`DoiBindError`]) when there is not exactly one.
 ///
-/// Reads one page of at most two roots, never a full drain: two (or a
-/// truncated page) is many, one is the target, none is none. The DOI is
-/// normalized before the write, so it keys the same way the retraction match
-/// side re-derives it. Binding the same `(doi, scope, node)` again is a no-op
+/// The DOI is normalized first, so it keys the same way the retraction match
+/// side re-derives it, and a refusal shows the normalized form: a raw DOI
+/// with a control character never reaches a terminal. Reads one page of at
+/// most two roots, never a full drain: two (or a truncated page) is many, one
+/// is the target, none is none. Binding the same `(doi, scope, node)` again is a no-op
 /// in storage, so a re-ingest of the same paper never fails on it.
 ///
 /// # Errors
-/// [`BindDoiError::Refused`] for none or many roots; otherwise the read, the
-/// normalization or the write failed.
+/// [`BindDoiError::Normalize`] for a DOI that does not normalize;
+/// [`BindDoiError::Refused`] for none or many roots; otherwise the read or
+/// the write failed.
 pub async fn bind_doi_to_single_root<S>(
     storage: &S,
     artifact: &ArtifactRef,
@@ -81,6 +84,7 @@ pub async fn bind_doi_to_single_root<S>(
 where
     S: Storage + ?Sized,
 {
+    let doi = normalize_doi(doi).map_err(BindDoiError::Normalize)?;
     let scope = Scope::Artifact(artifact.clone());
     let query = NodeQuery {
         scope: Some(scope.clone()),
@@ -98,24 +102,23 @@ where
     let artifact_label = format!("{}/{}", artifact.artifact_id, artifact.branch);
     if page.items.len() >= 2 || (page.truncated && !page.items.is_empty()) {
         return Err(DoiBindError::MultipleDocRoots {
-            doi: doi.to_owned(),
+            doi,
             artifact: artifact_label,
         }
         .into());
     }
     let Some(root) = page.items.into_iter().next() else {
         return Err(DoiBindError::NoDocRoot {
-            doi: doi.to_owned(),
+            doi,
             artifact: artifact_label,
         }
         .into());
     };
-    let normalized = normalize_doi(doi).map_err(BindDoiError::Normalize)?;
     storage
-        .record_doi_binding(&normalized, &scope, &root.core.id)
+        .record_doi_binding(&doi, &scope, &root.core.id)
         .await
         .map_err(|source| BindDoiError::Record {
-            doi: normalized,
+            doi,
             node: root.core.id,
             source: Box::new(source),
         })
@@ -188,7 +191,8 @@ mod tests {
         assert_eq!(bindings[0].scope, Scope::Artifact(artifact()));
     }
 
-    /// None or many roots are refused by name, and nothing is bound.
+    /// None or many roots are refused by name, under the normalized DOI and
+    /// with the exact line an operator reads, and nothing is bound.
     #[tokio::test]
     async fn none_or_many_roots_are_refused_and_bind_nothing() {
         let label = "github.com/hylla-io/doi-bind/main".to_owned();
@@ -201,15 +205,54 @@ mod tests {
                     doi: "10.2/y".to_owned(),
                     artifact: label.clone(),
                 },
+                "--doi 10.2/y binds a doc.Doc root, but ingest of \
+                 github.com/hylla-io/doi-bind/main produced none",
             ),
             (
                 "two roots",
                 2,
-                "10.1/x",
+                "https://doi.org/10.1/X",
                 DoiBindError::MultipleDocRoots {
                     doi: "10.1/x".to_owned(),
                     artifact: label.clone(),
                 },
+                "--doi 10.1/x binds a SINGLE doc.Doc root, but ingest of \
+                 github.com/hylla-io/doi-bind/main produced more than one \
+                 (refusing to bind an arbitrary one)",
+            ),
+        ];
+        for (case, roots, doi, expected, line) in cases {
+            let storage = store_with_doc_roots(roots).await;
+            let err = bind_doi_to_single_root(&storage, &artifact(), doi)
+                .await
+                .expect_err(case);
+            assert_eq!(err.to_string(), line, "{case}");
+            match err {
+                BindDoiError::Refused(refused) => assert_eq!(refused, expected, "{case}"),
+                other => panic!("{case}: expected a refusal, got {other:?}"),
+            }
+            let bindings = Storage::doi_bindings(&storage, "10.2/y")
+                .await
+                .expect("read bindings");
+            assert!(bindings.is_empty(), "{case}: {bindings:?}");
+            let bindings = Storage::doi_bindings(&storage, "10.1/x")
+                .await
+                .expect("read bindings");
+            assert!(bindings.is_empty(), "{case}: {bindings:?}");
+        }
+    }
+
+    /// A DOI that does not normalize is refused before the roots are read, so
+    /// no refusal line echoes it.
+    #[tokio::test]
+    async fn a_doi_that_does_not_normalize_is_refused_first() {
+        let cases = [
+            ("empty, one root", 1, "doi:", "EmptyDoi"),
+            (
+                "a control character, no root",
+                0,
+                "10.3/\u{1b}[31mz",
+                "ControlCharDoi",
             ),
         ];
         for (case, roots, doi, expected) in cases {
@@ -218,26 +261,9 @@ mod tests {
                 .await
                 .expect_err(case);
             match err {
-                BindDoiError::Refused(refused) => assert_eq!(refused, expected, "{case}"),
-                other => panic!("{case}: expected a refusal, got {other:?}"),
+                BindDoiError::Normalize(e) => assert_eq!(format!("{e:?}"), expected, "{case}"),
+                other => panic!("{case}: expected a normalize refusal, got {other:?}"),
             }
-            let bindings = Storage::doi_bindings(&storage, doi)
-                .await
-                .expect("read bindings");
-            assert!(bindings.is_empty(), "{case}: {bindings:?}");
         }
-    }
-
-    /// A DOI that is empty once normalized is refused before any write.
-    #[tokio::test]
-    async fn an_empty_doi_is_refused_by_normalization() {
-        let storage = store_with_doc_roots(1).await;
-        let err = bind_doi_to_single_root(&storage, &artifact(), "doi:")
-            .await
-            .expect_err("an empty DOI binds nothing");
-        assert!(
-            matches!(err, BindDoiError::Normalize(RetractionError::EmptyDoi)),
-            "{err:?}"
-        );
     }
 }
