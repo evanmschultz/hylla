@@ -30,8 +30,12 @@ use hylla_model::{
 };
 
 use crate::builder::MarkdownSection;
-use crate::builder::doc::{AnchorAttribute, HtmlAnchor, without_inline_html};
+use crate::builder::doc::{AnchorAttribute, HtmlAnchor, decode_char_refs, heading_text};
 use crate::report::DocLinkReport;
+
+/// The prefix GitHub puts before each heading's anchor and each HTML `id` and
+/// `name` it renders, so a link may name a block with or without it.
+const GITHUB_ID_PREFIX: &str = "user-content-";
 
 /// What wrote a `links-to` edge.
 pub const DOC_LINKS_PROVENANCE: &str = "hylla-ingest.doc_links@0.1.0";
@@ -106,7 +110,7 @@ impl DocLinks {
         let mut html = HashMap::new();
         for attribute in [AnchorAttribute::Id, AnchorAttribute::Name] {
             for anchor in html_anchors.iter().filter(|a| a.attribute == attribute) {
-                html.entry(anchor.value.clone())
+                html.entry(decode_char_refs(&anchor.value))
                     .or_insert_with(|| holder(anchor.marks));
             }
         }
@@ -135,11 +139,16 @@ impl DocLinks {
     /// anchor names the heading section that holds it, the section of the
     /// heading it stands directly above, or the file node before the first
     /// heading: the same kind of node a heading's anchor names, so a link to
-    /// it writes no new kind of edge.
+    /// it writes no new kind of edge. When neither names it, the fragment is
+    /// read again without [`GITHUB_ID_PREFIX`], which GitHub puts before
+    /// every id it renders.
     fn anchor(&self, fragment: &str) -> Option<&NodeId> {
-        self.anchors
-            .get(&anchor_key(fragment))
-            .or_else(|| self.html_anchors.get(&percent_decode(fragment)))
+        let named = |fragment: &str| {
+            self.anchors
+                .get(&anchor_key(fragment))
+                .or_else(|| self.html_anchors.get(&percent_decode(fragment)))
+        };
+        named(fragment).or_else(|| named(fragment.strip_prefix(GITHUB_ID_PREFIX)?))
     }
 }
 
@@ -321,13 +330,13 @@ fn anchor_key(fragment: &str) -> String {
 }
 
 /// GitHub's anchor for a heading titled `title`: its text with inline HTML
-/// dropped (`without_inline_html`), lower case, each space a hyphen, and
+/// dropped and its character references decoded (`heading_text`), lower case, each space a hyphen, and
 /// every character dropped that is not a letter, a digit, a hyphen or an
 /// underscore. GitHub reads the rendered heading's text, so a tag adds
 /// nothing and the space beside it stays (`node.text` in html-pipeline's
 /// `TableOfContentsFilter`).
 pub fn github_slug(title: &str) -> String {
-    without_inline_html(title.trim())
+    heading_text(title.trim())
         .to_lowercase()
         .chars()
         .filter_map(|c| match c {
@@ -524,6 +533,44 @@ mod tests {
                 "caf%C3%A9",
                 Some("A"),
             ),
+            (
+                "an id's character reference is decoded",
+                "# A\n\nx <a id=\"a&amp;b\"></a>\n",
+                "a%26b",
+                Some("A"),
+            ),
+            (
+                "GitHub's user-content- prefix names a heading",
+                "# A\n\n## Sub\n",
+                "user-content-sub",
+                Some("Sub"),
+            ),
+            (
+                "GitHub's user-content- prefix names an HTML anchor",
+                "# A\n\nx <a id=\"m\"></a>\n",
+                "user-content-m",
+                Some("A"),
+            ),
+            (
+                "a heading whose own slug holds the prefix wins",
+                "# A\n\n# User content a\n",
+                "user-content-a",
+                Some("User content a"),
+            ),
+            (
+                // CommonMark's HTML block kind 7: a line of one open tag
+                // starts a block that runs to a blank line, on GitHub too.
+                "a lone open tag above a heading makes the heading HTML",
+                "# Top\n\n<a id=\"x\">\n## H\n",
+                "x",
+                Some("Top"),
+            ),
+            (
+                "a heading swallowed by an HTML block has no slug",
+                "# Top\n\n<a id=\"x\">\n## H\n",
+                "h",
+                None,
+            ),
             ("an unknown id misses", "# A\n", "nowhere", None),
             (
                 "an id in a code block misses",
@@ -628,6 +675,28 @@ mod tests {
                 "emphasis is unchanged",
                 &["*em* and **strong** and <em>tag</em>"],
                 &["em-and-strong-and-tag"],
+            ),
+            ("a named reference is decoded", &["A &amp; B"], &["a--b"]),
+            ("a decoded &lt; opens no tag", &["&lt;b&gt;x"], &["bx"]),
+            ("a decimal reference", &["&#65;BC"], &["abc"]),
+            ("a hex reference", &["&#x42;&#X43;"], &["bc"]),
+            ("a no-break space is dropped", &["a&nbsp;b"], &["ab"]),
+            ("a null reference is dropped", &["a&#0;b"], &["ab"]),
+            (
+                "an unknown name stays as written",
+                &["&nosuch;"],
+                &["nosuch"],
+            ),
+            ("a reference needs its semicolon", &["&amp b"], &["amp-b"]),
+            (
+                "inline code keeps a reference as written",
+                &["`&amp;`"],
+                &["amp"],
+            ),
+            (
+                "a backslash-escaped & opens no reference",
+                &["\\&amp;"],
+                &["amp"],
             ),
             (
                 "a repeat is counted after the tags are dropped",
