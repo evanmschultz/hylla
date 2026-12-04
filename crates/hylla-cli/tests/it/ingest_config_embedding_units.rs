@@ -9,6 +9,7 @@
 //!   `@media` block, a comment or a script's top-level commands, which no
 //!   inner unit holds.
 
+use hylla_test_support::rows::open_sql;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
@@ -99,22 +100,24 @@ struct Placed {
 /// Every open, located node of `artifact`, grouped by file.
 fn placed_by_file(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<String, Vec<Placed>> {
     let vectors: BTreeSet<String> = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT node_id FROM node_embeddings \
-             WHERE artifact_id = ?1 AND snapshot_end IS NULL AND facet = 'content'",
-        )
+             WHERE artifact_id = ?1 AND {open} AND facet = 'content'",
+            open = open_sql("")
+        ))
         .expect("prepare embeddings")
         .query_map([artifact], |row| row.get(0))
         .expect("embeddings")
         .collect::<Result<_, _>>()
         .expect("row");
     let rows: Vec<(String, String, String, i64, i64)> = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT node_id, kind, file_path, json_extract(locator_json, '$.start_byte'), \
                json_extract(locator_json, '$.end_byte') \
-             FROM nodes WHERE artifact_id = ?1 AND snapshot_end IS NULL \
+             FROM nodes WHERE artifact_id = ?1 AND {open} \
                AND locator_json IS NOT NULL",
-        )
+            open = open_sql("")
+        ))
         .expect("prepare nodes")
         .query_map([artifact], |row| {
             Ok((
@@ -232,13 +235,14 @@ fn content_vectors_by_node(
     artifact: &str,
     file: &str,
 ) -> Vec<(String, String, bool)> {
-    conn.prepare(
+    conn.prepare(&format!(
         "SELECT n.node_id, n.kind, EXISTS (SELECT 1 FROM node_embeddings e \
            WHERE e.artifact_id = n.artifact_id AND e.node_id = n.node_id \
              AND e.facet = 'content') \
          FROM nodes n WHERE n.artifact_id = ?1 AND n.file_path = ?2 \
-           AND n.snapshot_end IS NULL",
-    )
+           AND {open_n}",
+        open_n = open_sql("n.")
+    ))
     .expect("prepare node vectors")
     .query_map([artifact, file], |row| {
         Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? != 0))

@@ -23,6 +23,7 @@ use hylla_storage::{
     ArtifactMeta, CasExpectation, GraphHead, Storage, StorageError, VectorIndex, WorkCardFacts,
 };
 use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board_file};
+use hylla_test_support::rows::{end_from_stored, open_sql};
 use hylla_work::{
     AttachPolicy, AttachmentFile, Author, BoardChange, BoardQuery, BoardSearch, BoardSearchPage,
     CardChange, CardKind, ChangeLine, DeclaredColumns, MatchField, NewCard, NewWorkNode,
@@ -171,7 +172,12 @@ fn qualifying_rowids(path: &Utf8PathBuf) -> Vec<i64> {
         .expect("nodes");
     let rows: Vec<(i64, String, Option<i64>, Option<String>)> = stmt
         .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                end_from_stored(row.get(2)?),
+                row.get(3)?,
+            ))
         })
         .expect("rows")
         .collect::<Result<_, _>>()
@@ -526,7 +532,10 @@ fn rowid_of(path: &Utf8PathBuf, id: &NodeId) -> i64 {
     rusqlite::Connection::open(path.as_std_path())
         .expect("raw")
         .query_row(
-            "SELECT rowid FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
+            &format!(
+                "SELECT rowid FROM nodes WHERE node_id = ?1 AND {open}",
+                open = open_sql("")
+            ),
             [id.as_str()],
             |row| row.get(0),
         )

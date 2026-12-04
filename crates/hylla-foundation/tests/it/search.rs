@@ -14,6 +14,7 @@ use crate::support;
 
 use hylla_storage::Storage;
 use hylla_storage_sqlite::SqliteStorage;
+use hylla_test_support::rows::open_sql;
 use support::*;
 
 /// Functions added only for the search test, so the corpus holds more vectors
@@ -69,7 +70,10 @@ async fn exact_vector_search_returns_true_top_k_beyond_search_l() {
     let dim = hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM;
     let conn = world.raw();
     let rowids: Vec<i64> = conn
-        .prepare("SELECT rowid FROM node_embeddings WHERE snapshot_end IS NULL")
+        .prepare(&format!(
+            "SELECT rowid FROM node_embeddings WHERE {open}",
+            open = open_sql("")
+        ))
         .expect("setup: prepare the vector row list")
         .query_map((), |row| row.get(0))
         .expect("setup: list vector rows")
@@ -100,7 +104,10 @@ async fn exact_vector_search_returns_true_top_k_beyond_search_l() {
     let query = spread_vector(u64::MAX, dim);
     let k = u32::try_from(rowids.len() - 1).expect("setup: k fits");
     let mut ranked: Vec<(f64, String)> = conn
-        .prepare("SELECT node_id, embedding FROM node_embeddings WHERE snapshot_end IS NULL")
+        .prepare(&format!(
+            "SELECT node_id, embedding FROM node_embeddings WHERE {open}",
+            open = open_sql("")
+        ))
         .expect("setup: prepare the brute-force read")
         .query_map((), |row| {
             Ok((

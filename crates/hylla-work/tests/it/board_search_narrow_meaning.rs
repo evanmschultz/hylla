@@ -27,6 +27,7 @@ use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board
 use hylla_test_support::fixture_server::{
     BagOfWordsServer, bag_of_words_vector, spawn_bag_of_words_embeddings_server,
 };
+use hylla_test_support::rows::open_sql;
 use hylla_work::{
     AttachPolicy, AttachmentFile, Author, BoardEmbedder, BoardQuery, BoardSearch, BoardSearchPage,
     BoardVectors, CardState, DeclaredColumns, MixedWeights, NewCard, NewQuestion, NewWorkNode,
@@ -902,8 +903,8 @@ async fn search_by_meaning_with_comments_on(
     let board = seeded_board::edited(board, |conn| {
         let lines = conn
             .execute(
-                "UPDATE nodes SET content = json_set(content, '$.change', json('{\"action\":\"pinned\"}')) \
-                 WHERE kind = 'work.comment' AND snapshot_end IS NULL AND name LIKE '%-p1'",
+                &format!("UPDATE nodes SET content = json_set(content, '$.change', json('{{\"action\":\"pinned\"}}')) \
+                 WHERE kind = 'work.comment' AND {open} AND name LIKE '%-p1'", open = open_sql("")),
                 [],
             )
             .expect("the lines");

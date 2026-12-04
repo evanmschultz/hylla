@@ -19,6 +19,7 @@ use hylla_model::{
     Snapshot, SnapshotPredicate, SnapshotWindow,
 };
 use hylla_test_support::board_format::{BoardFormat, prepare_board_file};
+use hylla_test_support::rows::open_sql;
 use hylla_work::{
     Author, BoardQuery, BoardSearch, BoardSearchPage, DeclaredColumns, MatchCount, NewCard,
     NewWorkNode, SearchSteps, WorkEdgeKind, WorkGraph, WorkNodeKind,
@@ -244,8 +245,11 @@ async fn generated(
     let (all, open): (i64, i64) = rusqlite::Connection::open(path.as_std_path())
         .expect("raw")
         .query_row(
-            "SELECT count(*), count(*) FILTER (WHERE snapshot_end IS NULL) FROM nodes \
+            &format!(
+                "SELECT count(*), count(*) FILTER (WHERE {open}) FROM nodes \
              WHERE kind = 'work.card'",
+                open = open_sql("")
+            ),
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )

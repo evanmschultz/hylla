@@ -9,7 +9,9 @@ use camino::{Utf8Path, Utf8PathBuf};
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::Snapshot;
 use hylla_storage_sqlite::SqliteStorage;
-use hylla_test_support::rows::{EmbeddingRow, NodeRow, ScopeKey, Window};
+use hylla_test_support::rows::{
+    EmbeddingRow, NodeRow, ScopeKey, Window, end_from_stored, open_sql,
+};
 use hylla_work::{Author, DeclaredColumns, NewCard, WorkGraph};
 
 const ARTIFACT: &str = "github.com/hylla-io/corrupt-vector";
@@ -87,7 +89,7 @@ async fn work_db_opens_with_a_corrupt_embedding_row_and_carries_the_warning() {
         .query_row(
             "SELECT snapshot_end FROM node_embeddings WHERE node_id = ?1",
             [NODE],
-            |row| row.get(0),
+            |row| row.get(0).map(end_from_stored),
         )
         .expect("the vector row");
     assert_eq!(end, None, "the refused row is left as it was");
@@ -147,15 +149,18 @@ async fn a_board_write_closing_a_card_with_a_corrupt_vector_refuses_loud() {
         conn.execute(
             "INSERT INTO node_embeddings
                 (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                 snapshot_start, snapshot_end)
+                 snapshot_start)
              SELECT scope_kind, artifact_id, branch, node_id, 'content', zeroblob(32),
-                    snapshot_start, NULL
+                    snapshot_start
              FROM nodes WHERE node_id = ?1 AND snapshot_end = -1",
             [&id],
         )
         .expect("its open vector");
         conn.query_row(
-            "SELECT snapshot_start FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
+            &format!(
+                "SELECT snapshot_start FROM nodes WHERE node_id = ?1 AND {open}",
+                open = open_sql("")
+            ),
             [&id],
             |row| row.get(0),
         )
@@ -183,7 +188,10 @@ async fn a_board_write_closing_a_card_with_a_corrupt_vector_refuses_loud() {
 
     let conn = rusqlite::Connection::open(path.as_std_path()).expect("plain connection");
     let open: Vec<i64> = conn
-        .prepare("SELECT snapshot_start FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL")
+        .prepare(&format!(
+            "SELECT snapshot_start FROM nodes WHERE node_id = ?1 AND {open}",
+            open = open_sql("")
+        ))
         .expect("prepare")
         .query_map([&id], |row| row.get(0))
         .expect("query")

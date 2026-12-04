@@ -24,6 +24,7 @@ use std::time::Instant;
 
 use hylla_model::NodeId;
 use hylla_test_support::board_format::BoardFormat;
+use hylla_test_support::rows::open_sql;
 use hylla_work::{
     Board, BoardQuery, BoardSearch, NewWorkNode, ReceiptStage, WorkEdgeKind, WorkGraph, WorkLimits,
     WorkNodeKind,
@@ -1104,7 +1105,10 @@ async fn board_with_planted_uuid(format: BoardFormat) -> SeededBoard {
     seeded_board::edited(board, |conn| {
         let content: String = conn
             .query_row(
-                "SELECT content FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
+                &format!(
+                    "SELECT content FROM nodes WHERE node_id = ?1 AND {open}",
+                    open = open_sql("")
+                ),
                 [comment.as_str()],
                 |r| r.get(0),
             )
@@ -1114,7 +1118,10 @@ async fn board_with_planted_uuid(format: BoardFormat) -> SeededBoard {
         // The `nodes` update triggers index the new content as a write would.
         let changed = conn
             .execute(
-                "UPDATE nodes SET content = ?1 WHERE node_id = ?2 AND snapshot_end IS NULL",
+                &format!(
+                    "UPDATE nodes SET content = ?1 WHERE node_id = ?2 AND {open}",
+                    open = open_sql("")
+                ),
                 rusqlite::params![content.to_string(), comment.as_str()],
             )
             .expect("plant the uuid");

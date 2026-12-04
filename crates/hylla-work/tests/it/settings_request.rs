@@ -8,6 +8,7 @@ use hylla_model::NodeId;
 use hylla_settings::{
     DecidedRequest, SettingsChangeSet, SettingsDb, SettingsDecision, SettingsError, ShownChange,
 };
+use hylla_test_support::rows::open_sql;
 use hylla_work::settings_request::{DecisionsAhead, decide, decided_column, decision_words};
 use hylla_work::{
     AskedChange, Author, CardBoardRead, CardPlace, DeclaredColumns, NewCard, NewQuestion,
@@ -1331,8 +1332,11 @@ async fn a_bad_row_elsewhere_keeps_no_decision_from_its_card() {
     let plain = rusqlite::Connection::open(&w.work_db).expect("plain connection");
     let changed = plain
         .execute(
-            "UPDATE nodes SET content = json_remove(content, '$.assignment.at') \
-             WHERE node_id = ?1 AND snapshot_end IS NULL",
+            &format!(
+                "UPDATE nodes SET content = json_remove(content, '$.assignment.at') \
+             WHERE node_id = ?1 AND {open}",
+                open = open_sql("")
+            ),
             [bad.id.as_str()],
         )
         .expect("write the row");
@@ -2681,13 +2685,16 @@ fn add_on_edge(w: &World, request: &NodeId, card: &NodeId) {
     let plain = rusqlite::Connection::open(&w.work_db).expect("plain connection");
     let added = plain
         .execute(
-            "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, \
+            &format!(
+                "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, \
              relation_kind, algo_provenance, confidence, confidence_tier, veracity, \
              snapshot_start, snapshot_end, span_ordinal, span_start, span_end) \
              SELECT scope_kind, artifact_id, branch, from_id, ?2, edge_family, relation_kind, \
              algo_provenance, confidence, confidence_tier, veracity, snapshot_start, \
              snapshot_end, span_ordinal, span_start, span_end FROM edges \
-             WHERE from_id = ?1 AND relation_kind = 'on' AND snapshot_end IS NULL",
+             WHERE from_id = ?1 AND relation_kind = 'on' AND {open}",
+                open = open_sql("")
+            ),
             [request.as_str(), card.as_str()],
         )
         .expect("write the edge");
@@ -2700,13 +2707,19 @@ fn set_on_edge(w: &World, request: &NodeId, card: Option<&NodeId>) {
     let plain = rusqlite::Connection::open(&w.work_db).expect("plain connection");
     let changed = match card {
         Some(card) => plain.execute(
-            "UPDATE edges SET to_id = ?2 \
-             WHERE from_id = ?1 AND relation_kind = 'on' AND snapshot_end IS NULL",
+            &format!(
+                "UPDATE edges SET to_id = ?2 \
+             WHERE from_id = ?1 AND relation_kind = 'on' AND {open}",
+                open = open_sql("")
+            ),
             [request.as_str(), card.as_str()],
         ),
         None => plain.execute(
-            "DELETE FROM edges \
-             WHERE from_id = ?1 AND relation_kind = 'on' AND snapshot_end IS NULL",
+            &format!(
+                "DELETE FROM edges \
+             WHERE from_id = ?1 AND relation_kind = 'on' AND {open}",
+                open = open_sql("")
+            ),
             [request.as_str()],
         ),
     }
