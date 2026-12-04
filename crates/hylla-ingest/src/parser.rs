@@ -20,10 +20,12 @@ use bage::inspect::{
     self, ExportFact, Facts, ImportFact, InspectError, OpenedFile, PlacedBlock, ScopeTree, Scopes,
     Tier2Family,
 };
-use bage::parser::{Lang, Node as SyntaxNode, ParseError};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+
+use bage::parser::{Lang, Node as SyntaxNode, ParseError, Point};
 use bage::region::{LineIndex, hash_region};
 use camino::{Utf8Path, Utf8PathBuf};
-use hylla_model::{HashHex, Locator, LocatorError, ReExportRule};
+use hylla_model::{HashHex, Locator, LocatorError, ReExportRule, UnitRules};
 use thiserror::Error;
 
 /// Errors parsing a single file into a [`ParsedFile`].
@@ -367,6 +369,468 @@ fn exposed(node: &SyntaxNode, rule: &ReExportRule) -> Vec<std::ops::Range<usize>
     }
 }
 
+/// The syntax kinds of each language whose bytes belong to the item they sit
+/// on, as the unit rules declare them (`unit_rules.attaches.<language>`): a
+/// Rust attribute above its item, a Python decorated definition, a TypeScript
+/// member decorator or an `export` holding a declaration. No kind is decided
+/// here: a host hands in the declaration its store holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Attaching {
+    by_language: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Attaching {
+    /// Holds the attaching kinds of each language name.
+    pub fn new(by_language: impl IntoIterator<Item = (String, BTreeSet<String>)>) -> Self {
+        Self {
+            by_language: by_language
+                .into_iter()
+                .filter(|(_, kinds)| !kinds.is_empty())
+                .collect(),
+        }
+    }
+
+    /// The attaching kinds each of `rules` declares.
+    pub fn of_rules<'r>(rules: impl IntoIterator<Item = &'r UnitRules>) -> Self {
+        Self::new(
+            rules
+                .into_iter()
+                .map(|rules| (rules.language().to_owned(), rules.attaches().clone())),
+        )
+    }
+
+    /// The attaching kinds of `language`, a [`Lang::name`]; none when it
+    /// declares none.
+    pub fn kinds(&self, language: &str) -> &BTreeSet<String> {
+        static NONE: BTreeSet<String> = BTreeSet::new();
+        self.by_language.get(language).unwrap_or(&NONE)
+    }
+}
+
+/// One item ingest cuts: bage's outline block over the item's whole span,
+/// the block above it included, and where the grammar's own node starts in
+/// that span.
+#[derive(Debug, Clone)]
+pub struct Item {
+    /// The block over the item's span; its start, points and region hash
+    /// follow the item's start.
+    pub placed: PlacedBlock,
+    /// The first byte of the grammar's own node: the declaration itself,
+    /// below the block above it.
+    pub own_start: usize,
+}
+
+/// Every item of `opened` as one unit with the block above it: bage's outline
+/// blocks, each moved back over every line directly above it to the nearest
+/// blank line. A line joins only when its first token sits in the item's own
+/// column; code, a Rust inner doc comment (`//!`, `/*!`, which documents its
+/// container), its container's opening lines, an earlier item and the file
+/// start stop it, so a file's first comment block with no blank line below it
+/// joins the first item. An item starts at the first token of its top line:
+/// the indentation before it is never the item's, so an item with nothing
+/// above it starts where its grammar node starts.
+///
+/// A block of an `attaching` kind is no item of its own when it gives its
+/// bytes to one: when it sits above an item with no code between them (a Rust
+/// attribute, even across a blank line), or when it holds an item and ends
+/// where the item ends (a Python decorated definition, a TypeScript
+/// `export`). One that gives its bytes to no item stays a block. A node of an
+/// attaching kind that is no block (a TypeScript member decorator) gives its
+/// bytes to the item that follows it in the same body.
+///
+/// The region hash, start line and start column follow the new start; the end
+/// and the name stay, so a language server is still asked at the name. An
+/// item inside bytes the tree reads as one token (a component's script, read
+/// with its own grammar), or after code on its own line, keeps its start.
+/// Ingest and the GDD re-parse both cut items here, so an edit span and a
+/// stored span are the same bytes.
+pub fn item_blocks(opened: &OpenedFile, attaching: &BTreeSet<String>) -> Vec<Item> {
+    let src = opened.tree.source.as_slice();
+    let placed = inspect::read_placed_blocks(opened, false);
+    let n = placed.len();
+    let spans: Vec<(usize, usize)> = placed
+        .iter()
+        .map(|p| (p.block.start_byte, p.block.end_byte))
+        .collect();
+    let attaches: Vec<bool> = placed
+        .iter()
+        .map(|p| attaching.contains(&p.block.kind))
+        .collect();
+    // Blocks come outer first, so a block holds another exactly when the next
+    // one starts inside it.
+    let holds: Vec<bool> = (0..n)
+        .map(|i| spans.get(i + 1).is_some_and(|next| next.0 < spans[i].1))
+        .collect();
+    let beside: HashSet<(usize, &str)> = (0..n)
+        .filter(|&i| attaches[i] && !holds[i])
+        .map(|i| (spans[i].0, placed[i].block.kind.as_str()))
+        .collect();
+    let syntax = Syntax::read(&opened.tree.root, &beside);
+    let lines = LineStarts::new(src);
+
+    let mut dropped = vec![false; n];
+    let mut taken: Vec<usize> = spans.iter().map(|span| span.0).collect();
+    for i in (0..n).filter(|&i| attaches[i] && !holds[i]) {
+        let Some(item) = (i + 1..n).find(|&j| !attaches[j]) else {
+            continue;
+        };
+        if spans[item].0 >= spans[i].1 && syntax.no_code(spans[i].1, spans[item].0) {
+            dropped[i] = true;
+            taken[item] = taken[item].min(spans[i].0);
+        }
+    }
+    if !attaching.is_empty() {
+        take_holders(
+            &opened.tree.root,
+            &placed,
+            &attaches,
+            attaching,
+            &mut dropped,
+            &mut taken,
+        );
+        take_loose(
+            &opened.tree.root,
+            &placed,
+            &spans,
+            attaching,
+            &syntax,
+            &mut taken,
+        );
+    }
+
+    let mut out = Vec::with_capacity(n);
+    let mut open: Vec<usize> = Vec::new();
+    // The end of each item closed so far, in the order they closed, which
+    // is the order of their ends.
+    let mut closed: Vec<usize> = Vec::new();
+    for (i, mut item) in placed.into_iter().enumerate() {
+        if dropped[i] {
+            continue;
+        }
+        let (start, end) = spans[i];
+        while let Some(&top) = open.last() {
+            if spans[top].1 > start {
+                break;
+            }
+            closed.push(spans[top].1);
+            open.pop();
+        }
+        // An item closed inside the attaching nodes an item takes in (a
+        // function a decorator's arguments hold) becomes that item's own:
+        // only an item ending before them stops it.
+        let reach = taken[i].min(start);
+        let before = closed.partition_point(|&closed_end| closed_end <= reach);
+        let floor = before
+            .checked_sub(1)
+            .map_or(0, |last| closed[last])
+            .max(open.last().map_or(0, |&parent| spans[parent].0));
+        open.push(i);
+        let wide = widened_start(src, &syntax, &lines, start, taken[i], floor);
+        if wide != start {
+            let (row, col) = lines.point(wide);
+            item.block.start_byte = wide;
+            item.block.start_line = row + 1;
+            item.start_point = Point { row, col };
+            item.block.region_hash = hash_region(src, wide, end);
+        }
+        out.push(Item {
+            placed: item,
+            own_start: start,
+        });
+    }
+    // An item that took in attaching nodes holding an earlier item now starts
+    // before it and holds it: outer first again, in source order.
+    out.sort_by_key(|item| {
+        (
+            item.placed.block.start_byte,
+            std::cmp::Reverse(item.placed.block.end_byte),
+        )
+    });
+    out
+}
+
+/// Where an item starting at `start` starts with the block above it, given
+/// the earliest byte an attaching node gave it (`taken`) and the byte no
+/// item may reach back past (`floor`: the end of an earlier item, or its
+/// container's start).
+fn widened_start(
+    src: &[u8],
+    syntax: &Syntax,
+    lines: &LineStarts,
+    start: usize,
+    taken: usize,
+    floor: usize,
+) -> usize {
+    if syntax.inside_code(start) {
+        return start;
+    }
+    let first = taken.min(start).max(floor);
+    let line = lines.start_of(first);
+    if line < floor || !syntax.no_code(line, first) {
+        return first;
+    }
+    // The item's column: where the first token of its top line sits.
+    let column = first_token(src, line).min(first) - line;
+    let stop = floor.max(syntax.line_after_code(line, lines));
+    let mut at = line;
+    while at > stop {
+        let above = lines.start_of(at - 1);
+        if above < stop {
+            break;
+        }
+        let lead = first_token(src, above);
+        if lead >= at {
+            // A blank line.
+            break;
+        }
+        // A line inside a comment begun on a line above goes with that
+        // comment, whose first line is held to the column.
+        if syntax.comment_holding(lead).is_none() && lead - above != column {
+            break;
+        }
+        at = above;
+    }
+    // A comment cut by the walk (a blank line inside it, or its first line
+    // out of the item's column) stays whole, outside the item.
+    let top = match syntax.comment_holding(at) {
+        Some(end) => {
+            let after = lines.start_after(end);
+            if after <= line { after } else { line }
+        }
+        None => at,
+    };
+    first_token(src, top).min(first)
+}
+
+/// The first byte at or after `at` that is not whitespace; the source's end
+/// when none is.
+fn first_token(src: &[u8], at: usize) -> usize {
+    src[at..]
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .map_or(src.len(), |i| at + i)
+}
+
+/// Moves each item an attaching holder ends with to the holder's start, and
+/// drops the holder's own block: the holder's bytes are the item's.
+fn take_holders(
+    root: &SyntaxNode,
+    placed: &[PlacedBlock],
+    attaches: &[bool],
+    attaching: &BTreeSet<String>,
+    dropped: &mut [bool],
+    taken: &mut [usize],
+) {
+    let mut unvisited: HashMap<(usize, &str), VecDeque<usize>> = HashMap::new();
+    for (i, p) in placed.iter().enumerate() {
+        unvisited
+            .entry((p.block.start_byte, p.block.kind.as_str()))
+            .or_default()
+            .push_back(i);
+    }
+    let mut holder_blocks: HashMap<(usize, &str), usize> = HashMap::new();
+    let mut path: Vec<&SyntaxNode> = Vec::new();
+    let mut stack = vec![(root, 0)];
+    while let Some((node, depth)) = stack.pop() {
+        path.truncate(depth);
+        let key = (node.start_byte, node.kind.as_str());
+        let block = if node.named {
+            unvisited.get_mut(&key).and_then(VecDeque::pop_front)
+        } else {
+            None
+        };
+        match block {
+            Some(i) if attaches[i] => {
+                holder_blocks.insert(key, i);
+            }
+            Some(i) => {
+                // The path's first node is the root, which holds the file.
+                for holder in path.iter().skip(1).rev() {
+                    if holder.end_byte != node.end_byte || !attaching.contains(&holder.kind) {
+                        break;
+                    }
+                    taken[i] = taken[i].min(holder.start_byte);
+                    if let Some(&h) = holder_blocks.get(&(holder.start_byte, holder.kind.as_str()))
+                    {
+                        dropped[h] = true;
+                    }
+                }
+            }
+            None => {}
+        }
+        path.push(node);
+        stack.extend(node.children.iter().rev().map(|child| (child, depth + 1)));
+    }
+}
+
+/// Moves each item to the start of the run of attaching nodes that are no
+/// block and sit directly before it in the same body (a TypeScript member
+/// decorator, a sibling of its method), when no code lies between the run
+/// and the item. A node that ends where an item it holds ends is a holder
+/// ([`take_holders`]), never such a run. At a file's top level a node that holds
+/// no item is a statement of its own (an `export { x }`), so the root's own
+/// children are left as they are.
+fn take_loose(
+    root: &SyntaxNode,
+    placed: &[PlacedBlock],
+    spans: &[(usize, usize)],
+    attaching: &BTreeSet<String>,
+    syntax: &Syntax,
+    taken: &mut [usize],
+) {
+    let mut blocks: HashMap<(usize, &str), usize> = HashMap::new();
+    for (i, p) in placed.iter().enumerate() {
+        blocks
+            .entry((p.block.start_byte, p.block.kind.as_str()))
+            .or_insert(i);
+    }
+    let block_of = |node: &SyntaxNode| blocks.get(&(node.start_byte, node.kind.as_str())).copied();
+    // Whether `node` holds an item that ends where it ends.
+    let holds_an_item = |node: &SyntaxNode| {
+        let from = spans.partition_point(|span| span.0 < node.start_byte);
+        spans[from..]
+            .iter()
+            .take_while(|span| span.0 < node.end_byte)
+            .any(|span| span.1 == node.end_byte)
+    };
+    let mut stack: Vec<&SyntaxNode> = root.children.iter().collect();
+    while let Some(parent) = stack.pop() {
+        let mut run: Option<(usize, usize)> = None;
+        for child in &parent.children {
+            stack.push(child);
+            if !child.named || child.kind.contains("comment") {
+                continue;
+            }
+            if attaching.contains(&child.kind) && block_of(child).is_none() && !holds_an_item(child)
+            {
+                let start = run.map_or(child.start_byte, |(start, _)| start);
+                run = Some((start, child.end_byte));
+                continue;
+            }
+            if let (Some((start, end)), Some(item)) = (run, block_of(child))
+                && syntax.no_code(end, child.start_byte)
+            {
+                taken[item] = taken[item].min(start);
+            }
+            run = None;
+        }
+    }
+}
+
+/// The spans of a tree's code tokens and comments, each in source order. A
+/// code token is a leaf outside a comment and outside an attaching block that
+/// sits beside its item. A Rust inner doc comment (`//!`, `/*!`) documents its
+/// container, as `#![..]` does, so it reads as code: it joins no item below it.
+struct Syntax {
+    code: Vec<(usize, usize)>,
+    comments: Vec<(usize, usize)>,
+}
+
+impl Syntax {
+    fn read(root: &SyntaxNode, beside: &HashSet<(usize, &str)>) -> Self {
+        let (mut code, mut comments) = (Vec::new(), Vec::new());
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            if node.end_byte <= node.start_byte {
+                continue;
+            }
+            let span = (node.start_byte, node.end_byte);
+            if node.kind.contains("comment") {
+                if node
+                    .children
+                    .iter()
+                    .any(|child| child.kind == "inner_doc_comment_marker")
+                {
+                    code.push(span);
+                } else {
+                    comments.push(span);
+                }
+                continue;
+            }
+            if beside.contains(&(node.start_byte, node.kind.as_str())) {
+                continue;
+            }
+            if node.children.is_empty() {
+                code.push(span);
+            } else {
+                stack.extend(node.children.iter().rev());
+            }
+        }
+        Self { code, comments }
+    }
+    /// Whether no code token has a byte in `[from, to)`.
+    fn no_code(&self, from: usize, to: usize) -> bool {
+        let next = self.code.partition_point(|token| token.1 <= from);
+        self.code.get(next).is_none_or(|token| token.0 >= to)
+    }
+
+    /// Whether `byte` falls strictly inside one code token.
+    fn inside_code(&self, byte: usize) -> bool {
+        let before = self.code.partition_point(|token| token.0 < byte);
+        before > 0 && self.code[before - 1].1 > byte
+    }
+
+    /// The start of the line after the last code token ending at or before
+    /// `byte`; the file start when none does.
+    fn line_after_code(&self, byte: usize, lines: &LineStarts) -> usize {
+        match self.code.partition_point(|token| token.1 <= byte) {
+            0 => 0,
+            ended => lines.start_after(self.code[ended - 1].1),
+        }
+    }
+
+    /// The end of the comment `byte` falls strictly inside, if any.
+    fn comment_holding(&self, byte: usize) -> Option<usize> {
+        let before = self.comments.partition_point(|comment| comment.0 < byte);
+        (before > 0 && self.comments[before - 1].1 > byte).then(|| self.comments[before - 1].1)
+    }
+}
+
+/// Where each line of a source starts.
+struct LineStarts {
+    starts: Vec<usize>,
+    len: usize,
+}
+
+impl LineStarts {
+    fn new(src: &[u8]) -> Self {
+        let starts = std::iter::once(0)
+            .chain(
+                src.iter()
+                    .enumerate()
+                    .filter(|(_, b)| **b == b'\n')
+                    .map(|(i, _)| i + 1),
+            )
+            .collect();
+        Self {
+            starts,
+            len: src.len(),
+        }
+    }
+
+    /// The zero-based line holding `byte`.
+    fn line_of(&self, byte: usize) -> usize {
+        self.starts.partition_point(|&start| start <= byte) - 1
+    }
+
+    /// The start of the line holding `byte`.
+    fn start_of(&self, byte: usize) -> usize {
+        self.starts[self.line_of(byte)]
+    }
+
+    /// The start of the line after the one holding the byte before `end`.
+    fn start_after(&self, end: usize) -> usize {
+        let line = self.line_of(end.saturating_sub(1));
+        self.starts.get(line + 1).copied().unwrap_or(self.len)
+    }
+
+    /// The zero-based line and byte column of `byte`.
+    fn point(&self, byte: usize) -> (usize, usize) {
+        let line = self.line_of(byte);
+        (line, byte - self.starts[line])
+    }
+}
+
 /// The one door to bage's grammars: every tree a [`FileParser`] builds passes
 /// through it, counted where bage asks for it, so a second parse of a file
 /// cannot hide behind a path that skips [`FileParser::open`]. Its own module so
@@ -456,10 +920,13 @@ mod port {
 /// A thin newtype rather than calling `bage` free functions inline so the
 /// `Adapter` (which owns the registered tree-sitter grammars) is constructed
 /// once and reused across a whole ingest run instead of per file. `Sync`, so
-/// one parser serves every worker of a parallel ingest.
+/// one parser serves every worker of a parallel ingest. Its items take in the
+/// block above them by the [`Attaching`] kinds its host declares (see
+/// [`item_blocks`]).
 pub struct FileParser {
     port: port::CountingPort,
     hasher: XxHasher,
+    attaching: Attaching,
 }
 
 impl Default for FileParser {
@@ -469,11 +936,23 @@ impl Default for FileParser {
 }
 
 impl FileParser {
-    /// Builds a parser with every bage grammar registered.
+    /// Builds a parser with every bage grammar registered that attaches no
+    /// kind: its items take in the comments above them and nothing else. A
+    /// host that ingests hands in its declared kinds through
+    /// [`Self::with_attaching`].
     pub fn new() -> Self {
+        Self::with_attaching(Attaching::default())
+    }
+
+    /// Builds a parser with every bage grammar registered, attaching the
+    /// kinds `attaching` declares: a host hands in the ones its unit rules
+    /// hold, so a parse cuts items as its store declares them.
+    #[must_use]
+    pub fn with_attaching(attaching: Attaching) -> Self {
         Self {
             port: port::CountingPort::new(),
             hasher: XxHasher,
+            attaching,
         }
     }
 
@@ -497,6 +976,7 @@ impl FileParser {
         Self {
             port: port::CountingPort::holding(hold),
             hasher: XxHasher,
+            attaching: Attaching::default(),
         }
     }
 
@@ -571,7 +1051,8 @@ impl FileParser {
         src: &[u8],
     ) -> Result<ParsedFile, ParseFileError> {
         let opened = self.open(file_path, src)?;
-        self.read_tree(file_path, src, &opened)
+        let items = self.items(&opened);
+        self.read_tree(file_path, src, &opened, items)
     }
 
     /// [`Self::parse_bytes`] and the file's cross-file [`FileFacts`], both
@@ -590,17 +1071,42 @@ impl FileParser {
         re_exports: impl FnOnce(&str) -> Option<&'r ReExportRule>,
     ) -> Result<(ParsedFile, Option<FileFacts>), ParseFileError> {
         let opened = self.open(file_path, src)?;
-        let parsed = self.read_tree(file_path, src, &opened)?;
+        let items = self.items(&opened);
+        let parsed = self.read_tree(file_path, src, &opened, items)?;
         let facts = facts_of(file_path, &opened, re_exports);
         Ok((parsed, facts))
     }
 
-    /// Reads every piece of `opened`, the tree of `src`.
+    /// `src` parsed as bage's outline cuts it, each block over its own grammar
+    /// node alone: the shape a store ingested before items took in the block
+    /// above them holds.
+    #[cfg(test)]
+    pub(crate) fn parse_outline_only(
+        &self,
+        file_path: &Utf8Path,
+        src: &[u8],
+    ) -> Result<ParsedFile, ParseFileError> {
+        let opened = self.open(file_path, src)?;
+        let items = inspect::read_placed_blocks(&opened, false);
+        self.read_tree(file_path, src, &opened, items)
+    }
+
+    /// The items of `opened`, each with the block above it.
+    fn items(&self, opened: &OpenedFile) -> Vec<PlacedBlock> {
+        item_blocks(opened, self.attaching.kinds(opened.lang.name()))
+            .into_iter()
+            .map(|item| item.placed)
+            .collect()
+    }
+
+    /// Reads every piece of `opened`, the tree of `src`, with `items` as its
+    /// blocks.
     fn read_tree(
         &self,
         file_path: &Utf8Path,
         src: &[u8],
         opened: &OpenedFile,
+        items: Vec<PlacedBlock>,
     ) -> Result<ParsedFile, ParseFileError> {
         // Content grounding needs a lossless `str` view of the
         // exact bytes. bage still parses/hashes raw bytes, so a non-UTF-8
@@ -622,7 +1128,7 @@ impl FileParser {
         let file_norm_hash = HashHex::parse(norm_hash(&self.hasher, src))
             .expect("bage XxHasher always emits a well-formed 16-char hex digest");
 
-        let blocks = inspect::read_placed_blocks(opened, false)
+        let blocks = items
             .into_iter()
             .map(|placed| {
                 let PlacedBlock {
@@ -1059,6 +1565,18 @@ mod tests {
             ),
             ("c.json", "{\n  \"a\": {\"b\": 1},\n  \"c\": [1]\n}\n"),
             ("notes.txt", "one\n\ntwo\n"),
+            (
+                "items.rs",
+                "//! head\n\n/// S.\n#[derive(Debug)]\nstruct S {\n    #[allow(x)]\n    a: u8,\n}\n\n#[test]\n\nfn f() {\n    #[rustfmt::skip]\n    g();\n}\n",
+            ),
+            (
+                "items.py",
+                "# c\n@dataclass\nclass K:\n    # m\n    @staticmethod\n    def m():\n        pass\n",
+            ),
+            (
+                "items.ts",
+                "import { x } from './x';\n/** C. */\n@dec\nexport class C {\n  /** m. */\n  m(): void {}\n}\nexport { x };\n",
+            ),
         ];
         let dir = TempDir::new().expect("create temp dir");
         for (name, src) in cases {
@@ -1472,7 +1990,7 @@ mod tests {
                 "m.py",
                 python,
                 "handle",
-                ["decorated_definition", "function_definition"].as_slice(),
+                ["function_definition"].as_slice(),
                 python.find("def handle").expect("def") + "def ".len(),
             ),
             (
@@ -1505,39 +2023,39 @@ mod tests {
         }
     }
 
-    /// A declaration's span starts at the declaration, below its doc comment
-    /// and its attributes: those sit in the pieces before it, where the
-    /// carry-over reads them.
+    /// A declaration's stored content holds its doc comment and its
+    /// attributes: the developer ruled both part of the item. The file's own
+    /// inner doc, past a blank line, and the code above stay outside it.
     #[test]
-    fn a_declaration_starts_below_its_doc_comment_and_attributes() {
+    fn a_declaration_holds_its_doc_comment_and_attributes() {
         let cases = [
             (
                 "lib.rs",
                 "//! File.\n\n/// Doc.\n#[inline]\npub fn f() {}\n",
                 "f",
-                "pub fn f() {}",
+                "/// Doc.\n#[inline]\npub fn f() {}",
             ),
             (
                 "lib.rs",
                 "pub trait Shape {}\n\n/// Doc.\npub trait Area {}\n",
                 "Area",
-                "pub trait Area {}",
+                "/// Doc.\npub trait Area {}",
             ),
             (
                 "m.ts",
                 "/**\n * Doc.\n */\nfunction g() {}\n",
                 "g",
-                "function g() {}",
+                "/**\n * Doc.\n */\nfunction g() {}",
             ),
             (
                 "m.ts",
                 "const a = 1;\n// Doc.\nfunction h() {}\n",
                 "h",
-                "function h() {}",
+                "// Doc.\nfunction h() {}",
             ),
         ];
         for (name, src, declared, own) in cases {
-            let parsed = FileParser::new()
+            let parsed = crate::testing::shipped_parser()
                 .parse_bytes(Utf8Path::new(name), src.as_bytes())
                 .expect("parse");
             let block = parsed
@@ -1612,5 +2130,404 @@ mod tests {
                 parsed.blocks.len()
             );
         }
+    }
+
+    /// The blocks of `src` whose kind is one of `kinds`, as (kind, content),
+    /// in source order.
+    fn blocks_of(path: &str, src: &str, kinds: &[&str]) -> Vec<(String, String)> {
+        crate::testing::shipped_parser()
+            .parse_bytes(Utf8Path::new(path), src.as_bytes())
+            .expect("parse")
+            .blocks
+            .into_iter()
+            .filter(|b| kinds.contains(&b.kind.as_str()))
+            .map(|b| (b.kind, b.content.expect("UTF-8 source")))
+            .collect()
+    }
+
+    /// An item takes in every line directly above it back to the nearest
+    /// blank line that starts in its own column, its attributes and
+    /// decorators wherever they sit, and the `export` it is declared under.
+    /// Code, a Rust inner doc comment, a container's opening line, a line out
+    /// of the item's column and an earlier item stop it; a block of an
+    /// attaching kind is no node of its own. An item starts at the first
+    /// token of its top line, never at the indentation before it.
+    #[test]
+    fn an_item_takes_in_the_block_above_it() {
+        type Case = (
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static [(&'static str, &'static str)],
+            &'static [&'static str],
+        );
+        let cases: &[Case] = &[
+            (
+                "doc and attribute",
+                "lib.rs",
+                "/// d\n#[inline]\nfn f() {}\n",
+                &[("function_item", "/// d\n#[inline]\nfn f() {}")],
+                &["attribute_item"],
+            ),
+            (
+                "a comment past a blank line stays outside",
+                "lib.rs",
+                "// loose\n\n/// d\nfn f() {}\n",
+                &[("function_item", "/// d\nfn f() {}")],
+                &[],
+            ),
+            (
+                "a file header stays with the file",
+                "lib.rs",
+                "//! header\n\nfn f() {}\n",
+                &[("function_item", "fn f() {}")],
+                &[],
+            ),
+            (
+                "an attribute is the item's across a blank line",
+                "lib.rs",
+                "#[test]\n\nfn f() {}\n",
+                &[("function_item", "#[test]\n\nfn f() {}")],
+                &["attribute_item"],
+            ),
+            (
+                "a method stops at its container's opening line",
+                "lib.rs",
+                "impl A {\n    /// m\n    #[inline]\n    fn m() {}\n}\n",
+                &[
+                    (
+                        "impl_item",
+                        "impl A {\n    /// m\n    #[inline]\n    fn m() {}\n}",
+                    ),
+                    ("function_item", "/// m\n    #[inline]\n    fn m() {}"),
+                ],
+                &["attribute_item"],
+            ),
+            (
+                "a method stops at a container opening over several lines",
+                "lib.rs",
+                "impl<T> A<T>\nwhere\n    T: Copy,\n{\n    // m\n    fn m() {}\n}\n",
+                &[("function_item", "// m\n    fn m() {}")],
+                &[],
+            ),
+            (
+                "a field takes its attribute",
+                "lib.rs",
+                "struct S {\n    #[serde(default)]\n    a: u8,\n}\n",
+                &[
+                    (
+                        "struct_item",
+                        "struct S {\n    #[serde(default)]\n    a: u8,\n}",
+                    ),
+                    ("field_declaration", "#[serde(default)]\n    a: u8"),
+                ],
+                &["attribute_item"],
+            ),
+            (
+                "an inner attribute stays a node and stops the item",
+                "lib.rs",
+                "#![allow(x)]\nfn f() {}\n",
+                &[
+                    ("inner_attribute_item", "#![allow(x)]"),
+                    ("function_item", "fn f() {}"),
+                ],
+                &[],
+            ),
+            (
+                "an attribute on no item stays a node",
+                "lib.rs",
+                "fn f() {\n    #[rustfmt::skip]\n    g();\n}\n",
+                &[
+                    (
+                        "function_item",
+                        "fn f() {\n    #[rustfmt::skip]\n    g();\n}",
+                    ),
+                    ("attribute_item", "#[rustfmt::skip]"),
+                ],
+                &[],
+            ),
+            (
+                "an item with nothing above it starts where its declaration starts",
+                "lib.rs",
+                "impl A {\n    fn m() {}\n}\n",
+                &[("function_item", "fn m() {}")],
+                &[],
+            ),
+            (
+                "a block doc comment joins whole",
+                "lib.rs",
+                "impl A {\n    /**\n     * d\n     */\n    fn m() {}\n}\n",
+                &[("function_item", "/**\n     * d\n     */\n    fn m() {}")],
+                &[],
+            ),
+            (
+                "a header comment with no blank line below joins the first item",
+                "lib.rs",
+                "// header\nfn f() {}\n",
+                &[("function_item", "// header\nfn f() {}")],
+                &[],
+            ),
+            (
+                "an inner line doc stays with the file",
+                "lib.rs",
+                "//! docs\nmod a;\n",
+                &[("mod_item", "mod a;")],
+                &[],
+            ),
+            (
+                "an inner block doc stays with the file",
+                "lib.rs",
+                "/*! docs */\nfn g() {}\n",
+                &[("function_item", "fn g() {}")],
+                &[],
+            ),
+            (
+                "an inner doc stays with its module",
+                "lib.rs",
+                "mod m {\n //! d\n fn f(){} }\n",
+                &[("function_item", "fn f(){}")],
+                &[],
+            ),
+            (
+                "a comment deeper than the item stays outside it",
+                "lib.rs",
+                "impl A {\n    fn a() {}\n        // deeper\n    fn b() {}\n}\n",
+                &[
+                    ("function_item", "fn a() {}"),
+                    ("function_item", "fn b() {}"),
+                ],
+                &[],
+            ),
+            (
+                "a comment in the item's column joins it",
+                "lib.rs",
+                "impl A {\n    fn a() {}\n    // about b\n    fn b() {}\n}\n",
+                &[
+                    ("function_item", "fn a() {}"),
+                    ("function_item", "// about b\n    fn b() {}"),
+                ],
+                &[],
+            ),
+            (
+                "the tail of a Python body stays outside the next function",
+                "m.py",
+                "def a():\n    x = 1\n    # note\ndef b():\n    pass\n",
+                &[
+                    ("function_definition", "def a():\n    x = 1\n    # note"),
+                    ("function_definition", "def b():\n    pass"),
+                ],
+                &[],
+            ),
+            (
+                "a TypeScript member takes its decorator and the doc above it",
+                "m.ts",
+                "class A {\n  /** d */\n  @dec()\n  m() {}\n}\n",
+                &[("method_definition", "/** d */\n  @dec()\n  m() {}")],
+                &[],
+            ),
+            (
+                "a TypeScript member takes every decorator, one holding a function",
+                "m.ts",
+                "class A {\n  @a\n  @Get(() => B)\n  m() {}\n}\n",
+                &[
+                    ("method_definition", "@a\n  @Get(() => B)\n  m() {}"),
+                    ("arrow_function", "() => B"),
+                ],
+                &[],
+            ),
+            (
+                "a JavaScript method holds its decorators itself",
+                "m.js",
+                "class A {\n  /** d */\n  @dec()\n  m() {}\n}\n",
+                &[("method_definition", "/** d */\n  @dec()\n  m() {}")],
+                &[],
+            ),
+            (
+                "a TSX member takes its decorator and the doc above it",
+                "m.tsx",
+                "class A {\n  /** d */\n  @dec()\n  m() {}\n}\n",
+                &[("method_definition", "/** d */\n  @dec()\n  m() {}")],
+                &[],
+            ),
+            (
+                "a decorated exported class holds the function its decorator holds",
+                "m.ts",
+                "@Mod(() => B)\nexport class A {}\n",
+                &[
+                    ("class_declaration", "@Mod(() => B)\nexport class A {}"),
+                    ("arrow_function", "() => B"),
+                ],
+                &[],
+            ),
+            (
+                "an export of no declaration is no item's",
+                "m.ts",
+                "export { x };\nfunction g() {}\n",
+                &[("function_declaration", "function g() {}")],
+                &[],
+            ),
+            (
+                "an earlier item and its trailing comment stop the next",
+                "lib.rs",
+                "fn a() {} // x\n// about b\nfn b() {}\n",
+                &[
+                    ("function_item", "fn a() {}"),
+                    ("function_item", "// about b\nfn b() {}"),
+                ],
+                &[],
+            ),
+            (
+                "a decorated function is one unit",
+                "m.py",
+                "@dec\ndef f():\n    pass\n",
+                &[("function_definition", "@dec\ndef f():\n    pass")],
+                &["decorated_definition"],
+            ),
+            (
+                "a decorated method takes its comment and decorator",
+                "m.py",
+                "class A:\n    # note\n    @staticmethod\n    def m():\n        pass\n",
+                &[
+                    (
+                        "class_definition",
+                        "class A:\n    # note\n    @staticmethod\n    def m():\n        pass",
+                    ),
+                    (
+                        "function_definition",
+                        "# note\n    @staticmethod\n    def m():\n        pass",
+                    ),
+                ],
+                &["decorated_definition"],
+            ),
+            (
+                "an exported function starts at its line",
+                "m.ts",
+                "/** d */\nexport function f() {}\n",
+                &[("function_declaration", "/** d */\nexport function f() {}")],
+                &[],
+            ),
+            (
+                "a decorated exported class takes its decorator",
+                "m.ts",
+                "@dec\nexport class A {}\n",
+                &[("class_declaration", "@dec\nexport class A {}")],
+                &[],
+            ),
+            (
+                "a function bound mid-line keeps its start",
+                "m.ts",
+                "const f = () => 1;\n",
+                &[
+                    ("lexical_declaration", "const f = () => 1;"),
+                    ("arrow_function", "() => 1"),
+                ],
+                &[],
+            ),
+            (
+                "a Go doc comment joins its function",
+                "m.go",
+                "package m\n\n// F does.\nfunc F() {}\n",
+                &[("function_declaration", "// F does.\nfunc F() {}")],
+                &[],
+            ),
+            (
+                "pairs on one line keep their starts",
+                "c.json",
+                "{\"a\": 1, \"b\": 2}\n",
+                &[("pair", "\"a\": 1"), ("pair", "\"b\": 2")],
+                &[],
+            ),
+        ];
+        let mut got = Vec::new();
+        let mut want = Vec::new();
+        for (case, path, src, expected, absent) in cases {
+            let mut kinds: Vec<&str> = expected.iter().map(|(kind, _)| *kind).collect();
+            kinds.extend(absent.iter());
+            got.push((*case, blocks_of(path, src, &kinds)));
+            want.push((
+                *case,
+                expected
+                    .iter()
+                    .map(|(kind, content)| ((*kind).to_owned(), (*content).to_owned()))
+                    .collect::<Vec<_>>(),
+            ));
+        }
+        assert_eq!(got, want);
+    }
+
+    /// A widened item's locator is its own: the region hash covers the wider
+    /// bytes, the start line and column are where it now starts, and the
+    /// name a language server is asked about is still the name.
+    #[test]
+    fn a_widened_item_hashes_and_places_its_own_bytes() {
+        let src = "use a::b;\n\n/// d\n#[inline]\nfn f() {}\n";
+        let parsed = crate::testing::shipped_parser()
+            .parse_bytes(Utf8Path::new("lib.rs"), src.as_bytes())
+            .expect("parse");
+        let f = parsed
+            .blocks
+            .iter()
+            .find(|b| b.kind == "function_item")
+            .expect("the function");
+        let start = src.find("/// d").expect("doc");
+        assert_eq!(
+            (
+                f.locator.start_byte,
+                f.locator.start_line,
+                f.locator.start_col
+            ),
+            (start as u64, 3, 0)
+        );
+        assert_eq!(
+            f.locator.region_hash.as_str(),
+            hash_region(src.as_bytes(), start, f.locator.end_byte as usize)
+        );
+        assert_eq!(f.name_start, Some(src.find("f()").expect("name") as u64));
+    }
+
+    /// A language declared with no kind holds no entry: its kinds are none,
+    /// and the declaration equals one that never named it, so two hosts that
+    /// differ only by an empty list cut items alike.
+    #[test]
+    fn an_empty_attaching_list_declares_nothing() {
+        let empty = Attaching::new([("go".to_owned(), BTreeSet::new())]);
+        assert!(empty.kinds("go").is_empty());
+        assert_eq!(empty, Attaching::default());
+        let rust = |extra: Option<&str>| {
+            Attaching::new(
+                [(
+                    "rust".to_owned(),
+                    BTreeSet::from(["attribute_item".to_owned()]),
+                )]
+                .into_iter()
+                .chain(extra.map(|language| (language.to_owned(), BTreeSet::new()))),
+            )
+        };
+        assert_eq!(rust(Some("go")), rust(None));
+    }
+
+    /// A parser no host declared kinds for attaches none: an attribute stays
+    /// a block of its own, and the item below it takes in nothing above the
+    /// attribute's code. A host that ingests declares its kinds.
+    #[test]
+    fn a_parser_with_no_declared_kind_attaches_nothing() {
+        let src = "/// d\n#[inline]\nfn f() {}\n";
+        let blocks: Vec<(String, Option<String>)> = FileParser::new()
+            .parse_bytes(Utf8Path::new("lib.rs"), src.as_bytes())
+            .expect("parse")
+            .blocks
+            .into_iter()
+            .map(|b| (b.kind, b.content))
+            .collect();
+        assert_eq!(
+            blocks,
+            [
+                (
+                    "attribute_item".to_owned(),
+                    Some("/// d\n#[inline]".to_owned())
+                ),
+                ("function_item".to_owned(), Some("fn f() {}".to_owned())),
+            ]
+        );
     }
 }

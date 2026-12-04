@@ -378,7 +378,6 @@ impl SqliteStorage {
         if self.keyword_index()? != KeywordIndex::Compact {
             return Ok(None);
         }
-        let pin_check = PinCheck::of(Some(scope), Some(SnapshotPredicate::At(at)))?;
         let mut asks: Vec<(String, Vec<Value>)> = words
             .iter()
             .map(|word| terms_sql(scope, TermAsk::Word(word), at))
@@ -386,6 +385,18 @@ impl SqliteStorage {
         if let Some(prefix) = prefix {
             asks.push(terms_sql(scope, TermAsk::Prefix(prefix), at));
         }
+        self.read_terms(scope, asks, at).await
+    }
+
+    /// Runs each of `asks` on the word list at `at`: each word on each row
+    /// once, with its column. `None` on a file without the word list.
+    async fn read_terms(
+        &self,
+        scope: &hylla_model::Scope,
+        asks: Vec<(String, Vec<Value>)>,
+        at: Snapshot,
+    ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, SqliteError> {
+        let pin_check = PinCheck::of(Some(scope), Some(SnapshotPredicate::At(at)))?;
         let steps = self.conn.read_steps();
         self.conn
             .with_read(move |conn| {
@@ -419,6 +430,88 @@ impl SqliteStorage {
                 Ok(Some(terms))
             })
             .await
+    }
+
+    /// Backs [`hylla_storage::Storage::keyword_hits_of`]: the statement
+    /// [`Self::search`] runs for `q`, kept to the rows of `rows`, uncut.
+    /// FTS5 scores a row by the counts of the whole index, never by the rows a
+    /// statement keeps, so each hit carries the score the full search gives
+    /// it.
+    ///
+    /// # Errors
+    /// As [`Self::search`].
+    pub async fn keyword_hits_of(
+        &self,
+        q: SearchQuery,
+        rows: &[NodeId],
+    ) -> Result<Vec<SearchHit>, SqliteError> {
+        if let Some(language) = &q.language {
+            return Err(SqliteError::UnsupportedLanguageFilter {
+                language: language.to_string(),
+            });
+        }
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let index = self.keyword_index();
+        let pin_check = match index {
+            KeywordIndex::Legacy => None,
+            KeywordIndex::Compact => PinCheck::of(q.scope.as_ref(), q.snapshot)?,
+        };
+        let (sql, params) = keyword_sql(&q, index, Some(&ids_json(rows)), None);
+        let steps = self.conn.read_steps();
+        self.conn
+            .with_read(move |conn| {
+                if let Some(check) = &pin_check {
+                    check.run(conn, &steps)?;
+                }
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+                let mut items = Vec::new();
+                while let Some(row) = rows.next()? {
+                    items.push(row_to_hit(row)?);
+                }
+                drop(rows);
+                steps.add(&stmt);
+                Ok(items)
+            })
+            .await
+    }
+
+    /// Backs [`hylla_storage::Storage::keyword_terms_of`]: what
+    /// [`Self::keyword_terms_at`] reads for `words`, kept to the rows of
+    /// `rows` before any row is joined.
+    ///
+    /// # Errors
+    /// As [`Self::keyword_terms_at`].
+    pub async fn keyword_terms_of(
+        &self,
+        scope: &hylla_model::Scope,
+        words: &[String],
+        rows: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, SqliteError> {
+        if self.keyword_index() != KeywordIndex::Compact {
+            return Ok(None);
+        }
+        let only = ids_json(rows);
+        let asks: Vec<(String, Vec<Value>)> = if rows.is_empty() {
+            Vec::new()
+        } else {
+            words
+                .iter()
+                .map(|word| {
+                    let (mut sql, mut params) = terms_sql(scope, TermAsk::Word(word), at);
+                    sql.push_str(&format!(
+                        " AND v.doc IN ({})",
+                        rowids_of(scope, &mut params)
+                    ));
+                    params.push(Value::Text(only.clone()));
+                    (sql, params)
+                })
+                .collect()
+        };
+        self.read_terms(scope, asks, at).await
     }
 
     /// The keyword index this file keeps, from its format stamp.
@@ -549,6 +642,17 @@ fn search_sql(
     limit: usize,
     index: KeywordIndex,
 ) -> (String, Vec<Value>) {
+    keyword_sql(q, index, None, Some((offset, limit)))
+}
+
+/// The keyword statement for `q`: kept to the rows of `only` (a JSON list of
+/// node ids) when given, and one page of it, `(offset, limit)`, when given.
+fn keyword_sql(
+    q: &SearchQuery,
+    index: KeywordIndex,
+    only: Option<&str>,
+    page: Option<(usize, usize)>,
+) -> (String, Vec<Value>) {
     let table = index.table();
     let mut clauses = vec![format!("{table} MATCH ?1")];
     let mut params: Vec<Value> = vec![Value::Text(fts5_match_expr(&q.query))];
@@ -579,25 +683,68 @@ fn search_sql(
         push_lock_graph_exclusion(&mut clauses, &mut params);
     }
 
-    // Fetch one more than the page size so a real "more rows exist"
-    // check never depends on a second COUNT(*) round trip — same
-    // over-fetch pattern `reads.rs`'s `nodes_page` uses.
-    #[allow(clippy::cast_possible_wrap)]
-    let fetch_limit = limit as i64 + 1;
+    if let Some(only) = only {
+        // Kept to the rows before the join, so no other hit is joined.
+        let rowids = match &q.scope {
+            Some(scope) => rowids_of(scope, &mut params),
+            None => ROWIDS_OF_IDS.to_owned(),
+        };
+        clauses.push(format!("{table}.rowid IN ({rowids})"));
+        params.push(Value::Text(only.to_owned()));
+    }
+
     // FTS must drive the join so temporal indexes cannot repeat MATCH for each node.
     let sql = format!(
         "SELECT n.node_id, n.kind, n.name, -bm25({table}) AS relevance, n.veracity
              FROM {table}
              CROSS JOIN nodes n ON n.rowid = {table}.rowid
              WHERE {}
-             ORDER BY relevance DESC, n.rowid ASC
-             LIMIT ? OFFSET ?",
-        clauses.join(" AND ")
+             ORDER BY relevance DESC, n.rowid ASC{}",
+        clauses.join(" AND "),
+        if page.is_some() {
+            "\n             LIMIT ? OFFSET ?"
+        } else {
+            ""
+        }
     );
-    params.push(Value::Integer(fetch_limit));
-    #[allow(clippy::cast_possible_wrap)]
-    params.push(Value::Integer(offset as i64));
+    if let Some((offset, limit)) = page {
+        // Fetch one more than the page size so a real "more rows exist"
+        // check never depends on a second COUNT(*) round trip — same
+        // over-fetch pattern `reads.rs`'s `nodes_page` uses.
+        #[allow(clippy::cast_possible_wrap)]
+        params.push(Value::Integer(limit as i64 + 1));
+        #[allow(clippy::cast_possible_wrap)]
+        params.push(Value::Integer(offset as i64));
+    }
     (sql, params)
+}
+
+/// The rowids of the rows a JSON list of node ids names, any version: the
+/// statement around it keeps the version its pin sees. Its one `?` takes the
+/// list.
+const ROWIDS_OF_IDS: &str =
+    "SELECT rowid FROM nodes WHERE node_id IN (SELECT value FROM json_each(?))";
+
+/// [`ROWIDS_OF_IDS`] within `scope`, so the read seeks the key: pushes the
+/// scope's values; the caller pushes the list last.
+fn rowids_of(scope: &hylla_model::Scope, params: &mut Vec<Value>) -> String {
+    let (scope_kind, artifact_id, branch) = scope_columns(scope);
+    params.push(Value::Text(scope_kind.to_string()));
+    params.push(Value::Text(artifact_id.to_string()));
+    params.push(Value::Text(branch.to_string()));
+    "SELECT rowid FROM nodes WHERE scope_kind = ? AND artifact_id = ? AND branch = ? \
+     AND node_id IN (SELECT value FROM json_each(?))"
+        .to_owned()
+}
+
+/// `ids` as the JSON list [`ROWIDS_OF_IDS`] reads.
+fn ids_json(ids: &[NodeId]) -> String {
+    serde_json::Value::Array(
+        ids.iter()
+            .map(|id| serde_json::Value::String(id.to_string()))
+            .collect(),
+    )
+    .to_string()
 }
 
 /// The clause a search that names no kind carries: no lock file and no package

@@ -225,6 +225,25 @@ pub fn shipped_embedding_units() -> EmbeddingUnits {
         .expect("the shipped seed declares each language once")
 }
 
+/// The attaching kinds the shipped unit rules declare, as a host reading a
+/// freshly seeded settings.db hands them to
+/// [`crate::FileParser::with_attaching`].
+///
+/// # Panics
+/// On a malformed shipped seed, which its own crate's tests already refuse.
+#[must_use]
+pub fn shipped_attaching() -> crate::parser::Attaching {
+    crate::parser::Attaching::of_rules(
+        &hylla_settings::shipped_unit_rules().expect("shipped seed parses"),
+    )
+}
+
+/// A parser that cuts items as a freshly seeded store declares them.
+#[must_use]
+pub fn shipped_parser() -> crate::FileParser {
+    crate::FileParser::with_attaching(shipped_attaching())
+}
+
 /// The shipped language set with every language declared as needing no
 /// server: what a test that ingests code on a host with no server installed
 /// needs, since an empty declaration refuses every code file.

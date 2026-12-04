@@ -1485,12 +1485,13 @@ mod tests {
         assert!(!stale.contains(&id("steady")), "no byte of it changed");
     }
 
-    /// `src` parsed as `name` by the shipped parser and laid out as the code
-    /// builder lays it out: the file holder, each block (one holding others
-    /// keeps no content), each run between blocks, and a spanned `contains`
-    /// edge to each piece.
+    /// `src` parsed as `name` by the parser a freshly seeded store declares
+    /// (its items hold their doc comments, attributes and decorators) and laid
+    /// out as the code builder lays it out: the file holder, each block (one
+    /// holding others keeps no content), each run between blocks, and a
+    /// spanned `contains` edge to each piece.
     fn parsed(name: &str, src: &str) -> (Vec<Node>, Vec<Edge>, crate::parser::ParsedFile) {
-        let parsed = crate::parser::FileParser::new()
+        let parsed = crate::testing::shipped_parser()
             .parse_bytes(Utf8Path::new(name), src.as_bytes())
             .expect("parse");
         let positions = crate::builder::ids::nest(&parsed.blocks);
@@ -1672,6 +1673,48 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// A doc comment or an attribute is inside its item's span, so an edit of
+    /// only that changes the item's own bytes: the item owes, its file holder
+    /// owes through it, and the item beside it keeps. The run between them
+    /// holds no summary, so it is left out.
+    #[test]
+    fn a_doc_or_attribute_edit_restates_exactly_its_item_by_its_own_bytes() {
+        let rows = [
+            (
+                "a doc comment edited",
+                "/// Old.\npub fn f() {}\n\npub fn g() {}\n",
+                "/// New.\npub fn f() {}\n\npub fn g() {}\n",
+            ),
+            (
+                "an attribute edited",
+                "#[inline]\npub fn f() {}\n\npub fn g() {}\n",
+                "#[inline(always)]\npub fn f() {}\n\npub fn g() {}\n",
+            ),
+        ];
+        for (case, before, after) in rows {
+            let (prior, prior_edges, _) = parsed("lib.rs", before);
+            let (candidate, edges, _) = parsed("lib.rs", after);
+            let hash = |nodes: &[Node], src: &str| {
+                let item = holding(nodes, src, "pub fn f");
+                let at = item.core.locator.as_ref().expect("located");
+                (item.core.id.clone(), at.region_hash.clone())
+            };
+            let (f, old_hash) = hash(&prior, before);
+            let (f_now, new_hash) = hash(&candidate, after);
+            assert_eq!(f, f_now, "{case}: f keeps its id");
+            assert_ne!(old_hash, new_hash, "{case}: f's own span hash changed");
+            let mut stale = restated(&previous_of(prior), &prior_edges, &candidate, &edges);
+            stale.retain(|owing| {
+                candidate.iter().any(|n| {
+                    &n.core.id == owing
+                        && n.core.kind.as_str() != crate::builder::code::INTERSTITIAL_KIND
+                })
+            });
+            let expected: HashSet<NodeId> = [f, id("lib.rs")].into();
+            assert_eq!(stale, expected, "{case}");
+        }
+    }
+
     /// `pub fn lone`: a function that nothing the rows change reaches.
     const LONE: &str = "\n\npub fn lone() -> u32 {\n    7\n}\n";
 
@@ -1780,8 +1823,8 @@ mod tests {
                 vec!["pub fn helper"],
                 vec!["helper() + 1"],
             ),
-            // The block above the impl is the impl's own text, not its
-            // method's: the method sits a blank line below the header.
+            // The attribute is the impl's own text, not its method's: the
+            // method sits a blank line below the header.
             rust(
                 "an attribute added above an impl",
                 "pub trait Store {\n    fn get(&self) -> u32;\n}\n\npub struct Db;\n\nimpl Store for Db {\n\n    fn get(&self) -> u32 {\n        1\n    }\n}",
@@ -1789,8 +1832,8 @@ mod tests {
                 vec!["impl Store for Db"],
                 vec!["        1\n"],
             ),
-            // The block above the module is the module's own text, not that of
-            // a method a blank line below the module's first line.
+            // The cfg is the module's own text, not that of a method a blank
+            // line below the module's first line.
             rust(
                 "a cfg added above an enclosing module",
                 "mod inner {\n    pub struct Db;\n\n    impl Db {\n        pub fn get(&self) -> u32 {\n            1\n        }\n    }\n}",
@@ -1832,9 +1875,8 @@ mod tests {
                 vec!["RETRIES = 5"],
                 vec!["def fetch", "def lone"],
             ),
-            // The decorated class's text is its own, not that of a method a
-            // blank line below its header. Adding a decorator would wrap the
-            // class in a new node, which gives what it holds new ids.
+            // The decorator is the class's own text, not that of a method a
+            // blank line below its header.
             (
                 "a decorator above a class edited",
                 "m.py",

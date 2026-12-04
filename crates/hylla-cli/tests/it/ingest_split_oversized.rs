@@ -721,9 +721,13 @@ async fn a_split_unit_calling_itself_lands_a_calls_edge_on_its_own_head() {
         )
         .expect("offset fits")
     };
+    // The head is the piece holding the declared name, where the server places
+    // the definition; the doc comment above it is the unit's too and may fill
+    // a piece of its own before it.
+    let head = piece_at(&nodes, &wide, at("wide(depth: u32)"));
     let recursion = piece_at(&nodes, &wide, at("wide(depth - 1)"));
     assert_ne!(
-        recursion, wide[0],
+        recursion, head,
         "the recursive call sits in the head piece, so nothing here is a \
          cross-piece dependency"
     );
@@ -735,7 +739,7 @@ async fn a_split_unit_calling_itself_lands_a_calls_edge_on_its_own_head() {
         .collect();
     calls.sort();
     let mut expected = vec![
-        (recursion.clone(), wide[0].clone()),
+        (recursion.clone(), head),
         (
             piece_at(&nodes, &wide, at("inner(depth)")),
             inner[0].clone(),

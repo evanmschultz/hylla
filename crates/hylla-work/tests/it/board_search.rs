@@ -433,7 +433,7 @@ async fn a_limit_pages_through_every_match_on(format: BoardFormat) {
     };
     let first = work.search_board(&req, None).await.expect("first");
     assert_eq!(first.cards.len(), 2);
-    assert_eq!(first.matched, 3);
+    assert_eq!(first.matched, hylla_work::MatchCount::Exactly(3));
     assert!(first.truncated);
     req.after = first.next_cursor.clone();
     let second = work.search_board(&req, None).await.expect("second");
@@ -480,7 +480,7 @@ async fn keyword_search_reads_past_the_index_page_on(format: BoardFormat) {
         .search_board(&search(keyword("egret")), None)
         .await
         .expect("search");
-    assert_eq!(all.matched, 45);
+    assert_eq!(all.matched, hylla_work::MatchCount::Exactly(45));
     assert_eq!(all.cards.len(), 45, "no limit asked, none applied");
     assert!(!all.truncated && all.next_cursor.is_none());
 
@@ -525,7 +525,11 @@ async fn keyword_search_reads_past_the_index_page_on(format: BoardFormat) {
     let mut sizes = Vec::new();
     loop {
         let page = work.search_board(&req, None).await.expect("page");
-        assert_eq!(page.matched, 45, "every page names the whole count");
+        assert_eq!(
+            page.matched,
+            hylla_work::MatchCount::Exactly(45),
+            "every page names the whole count"
+        );
         assert_eq!(page.truncated, page.next_cursor.is_some());
         sizes.push(page.cards.len());
         seen.extend(page.cards.iter().map(|c| c.key.clone()));
@@ -706,7 +710,12 @@ async fn a_one_letter_beginning_finds_every_card_on(format: BoardFormat) {
     .await
     .expect("301-card prefix search must finish within ten seconds")
     .expect("search");
-    assert_eq!(page.matched, n, "{:?}", page.report);
+    assert_eq!(
+        page.matched,
+        hylla_work::MatchCount::Exactly(n),
+        "{:?}",
+        page.report
+    );
     assert_eq!(page.report.not_matched, 1);
 }
 
@@ -1502,7 +1511,11 @@ async fn an_edit_line_is_never_embedded_nor_found_on(format: BoardFormat) {
             "{format} {word}: {:?}",
             found.cards
         );
-        assert_eq!(found.matched, 0, "{format} {word}");
+        assert_eq!(
+            found.matched,
+            hylla_work::MatchCount::Exactly(0),
+            "{format} {word}"
+        );
         let person = search_board_as_declared(&work, None, None, ask(word))
             .await
             .expect("the person's search");
@@ -1515,7 +1528,11 @@ async fn an_edit_line_is_never_embedded_nor_found_on(format: BoardFormat) {
                 "{format} {who} {word}: {:?}",
                 page.cards
             );
-            assert_eq!(page.matched, 0, "{format} {who} {word}");
+            assert_eq!(
+                page.matched,
+                hylla_work::MatchCount::Exactly(0),
+                "{format} {who} {word}"
+            );
         }
     }
     let remark = work
@@ -1586,7 +1603,11 @@ async fn neither_declared_search_finds_a_change_line() {
             .expect("an agent's search");
         for (who, page) in [("person", &person), ("agent", &agent)] {
             assert!(page.cards.is_empty(), "{who} {query:?}: {:?}", page.cards);
-            assert_eq!(page.matched, 0, "{who} {query:?}");
+            assert_eq!(
+                page.matched,
+                hylla_work::MatchCount::Exactly(0),
+                "{who} {query:?}"
+            );
         }
     }
 }
@@ -1630,7 +1651,7 @@ async fn no_search_ever_matches_a_change_line() {
     for text in ["moved", "backl"] {
         for page in both_reads(&work, text).await {
             assert!(keys(&page).is_empty(), "{text}: {:?}", page.cards);
-            assert_eq!(page.matched, 0, "{text}");
+            assert_eq!(page.matched, hylla_work::MatchCount::Exactly(0), "{text}");
         }
     }
 
@@ -2376,7 +2397,7 @@ async fn a_search_never_returns_another_branchs_or_projects_cards_or_comments() 
         .await
         .expect("keyword");
     assert!(none.cards.is_empty(), "{:?}", none.cards);
-    assert_eq!(none.matched, 0);
+    assert_eq!(none.matched, hylla_work::MatchCount::Exactly(0));
     assert_eq!(none.report.on_board, 1, "only this board's card is counted");
     for query in [
         vector("quokka zeppelin"),

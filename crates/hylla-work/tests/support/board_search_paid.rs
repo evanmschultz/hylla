@@ -438,7 +438,10 @@ fn verify_page(page: &BoardSearchPage, keyword_only: bool) {
         expected
     );
     assert_eq!(page.cards.len(), expected.len());
-    assert_eq!(page.matched, expected.len());
+    assert_eq!(
+        page.matched,
+        hylla_work::MatchCount::Exactly(expected.len())
+    );
     assert!(!page.truncated && page.next_cursor.is_none());
     assert!(page.report.not_embedded.is_empty());
     assert!(page.report.changed_while_embedding.is_empty());

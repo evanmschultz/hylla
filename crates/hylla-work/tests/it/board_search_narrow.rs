@@ -16,8 +16,8 @@ use hylla_test_support::board_format::{
 };
 use hylla_work::{
     AttachPolicy, AttachmentFile, Author, BoardQuery, BoardSearch, BoardSearchPage, CardState,
-    DeclaredColumns, NewCard, NewQuestion, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph,
-    WorkLimits, WorkNode, WorkNodeKind,
+    DeclaredColumns, MatchCount, NewCard, NewQuestion, NewWorkNode, WorkEdgeKind, WorkError,
+    WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
 };
 
 fn cascade() -> Cascade {
@@ -392,6 +392,27 @@ fn reply(page: &BoardSearchPage) -> String {
     serde_json::to_string(&page).expect("serialise")
 }
 
+/// A page against the whole read's same page. A paged keyword search that
+/// stops once its page is sure counts only a floor and what it read, so then
+/// the floor must pass the page's end within the whole count, and the rest of
+/// the reply must match.
+fn paged_reply(name: &str, narrow: &BoardSearchPage, whole: &BoardSearchPage) {
+    let mut narrow = narrow.clone();
+    if let MatchCount::AtLeast(floor) = narrow.matched {
+        let total = whole.matched.known();
+        assert!(
+            narrow.cards.len() < floor && floor <= total,
+            "{name}: a floor past the page, within the whole count: {floor} of {total}"
+        );
+        assert!(narrow.truncated, "{name}: a floor says more follow");
+        narrow.matched = whole.matched;
+        narrow.report.not_matched = whole.report.not_matched;
+        narrow.report.metadata_only_hits = whole.report.metadata_only_hits;
+        narrow.report.keyword_hits_read = whole.report.keyword_hits_read;
+    }
+    assert_eq!(reply(&narrow), reply(whole), "{name}");
+}
+
 #[tokio::test]
 async fn every_search_answers_as_the_whole_board_read_does_on_every_page() {
     for format in BOARD_FORMATS {
@@ -425,7 +446,7 @@ async fn every_search_answers_as_the_whole_board_read_does_on(format: BoardForma
                 .await
                 .expect("whole page");
             let narrow = work.search_board(&paged, None).await.expect("narrow page");
-            assert_eq!(reply(&narrow), reply(&whole), "{name}, page {pages}");
+            paged_reply(&format!("{name}, page {pages}"), &narrow, &whole);
             compared += 1;
             pages += 1;
             match narrow.next_cursor {
@@ -435,7 +456,7 @@ async fn every_search_answers_as_the_whole_board_read_does_on(format: BoardForma
         }
         assert_eq!(
             pages,
-            whole.matched.div_ceil(2).max(1),
+            whole.matched.known().div_ceil(2).max(1),
             "{name}: every page read"
         );
     }
@@ -622,7 +643,7 @@ fn agreed(page: &BoardSearchPage) -> String {
         .collect();
     let r = &page.report;
     format!(
-        "{cards:#?} matched {} truncated {} not_matched {} on_board {} not_in_columns {} not_in_states {}",
+        "{cards:#?} matched {:?} truncated {} not_matched {} on_board {} not_in_columns {} not_in_states {}",
         page.matched, page.truncated, r.not_matched, r.on_board, r.not_in_columns, r.not_in_states
     )
 }
@@ -641,7 +662,7 @@ async fn every_page(work: &WorkGraph, req: &BoardSearch) -> String {
         cards.extend(page.cards.iter().map(|c| {
             let mut one = page.clone();
             one.cards = vec![c.clone()];
-            one.matched = 0;
+            one.matched = hylla_work::MatchCount::Exactly(0);
             one.truncated = false;
             agreed(&one)
         }));
@@ -1039,14 +1060,14 @@ async fn a_compact_keyword_search_costs_what_its_hits_name_on_any_board_size() {
         // Every card's body says "body", and no other row's text does.
         let (body, page) = steps_of(work, &near("body ")).await;
         line.push_str(&format!(
-            ", \"body \" {body} ({} hits, {} cards)",
+            ", \"body \" {body} ({} hits, {:?} cards)",
             page.report.keyword_hits_read, page.matched
         ));
         assert_eq!(
             page.report.keyword_hits_read, cards,
             "the card bodies alone"
         );
-        assert_eq!(page.matched, cards);
+        assert_eq!(page.matched, hylla_work::MatchCount::Exactly(cards));
         one_card.push(one - base);
         println!("{line}");
     }

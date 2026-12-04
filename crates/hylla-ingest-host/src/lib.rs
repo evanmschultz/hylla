@@ -1,12 +1,13 @@
 //! The steps every ingest host runs around an ingest, written once.
 //!
 //! It turns stored settings into what an ingest needs: the language servers,
-//! the embedding units and the skip list settings.db declares, the type and
-//! prompt set the ingest declared, and the PDF loader. After a published
-//! ingest it records the checkout root and the prompt set, and binds a DOI to
-//! the one paper root. It sits above hylla-ingest, hylla-settings,
-//! hylla-prompt and hylla-doc and below hylla-core and the client crates, and
-//! never depends on a client crate, hylla-core or hylla-runtime.
+//! the embedding units, the attaching kinds and the skip list settings.db
+//! declares, the type and prompt set the ingest declared, and the PDF loader.
+//! After a published ingest it records the checkout root and the prompt set,
+//! and binds a DOI to the one paper root. It sits above hylla-ingest,
+//! hylla-settings, hylla-prompt and hylla-doc and below hylla-core and the
+//! client crates, and never depends on a client crate, hylla-core or
+//! hylla-runtime.
 
 mod declaration;
 mod doc_loader;
@@ -18,6 +19,7 @@ pub use doc_loader::{DocLoaderError, bind_doc_loader, pdfium_lib_dir, resolve_do
 pub use doi::{BindDoiError, DoiBindError, bind_doi_to_single_root};
 pub use record::{RecordError, record_ingested_artifact};
 
+use hylla_ingest::parser::Attaching;
 use hylla_ingest::settings_translation::{server_candidate, session_bounds};
 use hylla_ingest::skiplist::SkipList;
 use hylla_ingest::{EmbeddingUnits, EmbeddingUnitsError, LanguageServers};
@@ -42,6 +44,28 @@ pub async fn declared_embedding_units(
     settings: &hylla_settings::SettingsDb,
 ) -> Result<EmbeddingUnits, UnitDeclarationError> {
     Ok(EmbeddingUnits::new(settings.unit_rules_all().await?)?)
+}
+
+/// The attaching kinds settings.db declares: the ones an ingest cuts items by
+/// through [`declared_embedding_units`], so a GDD re-parse of the same store
+/// cuts the same spans.
+///
+/// # Errors
+/// The settings read failed.
+pub async fn declared_attaching(
+    settings: &hylla_settings::SettingsDb,
+) -> Result<Attaching, hylla_settings::SettingsError> {
+    Ok(Attaching::of_rules(&settings.unit_rules_all().await?))
+}
+
+/// The attaching kinds the shipped unit rules declare: what an ingest and a
+/// GDD re-parse cut items by on a host that holds no settings.db, the kinds a
+/// freshly seeded one declares.
+///
+/// # Errors
+/// A malformed shipped seed.
+pub fn shipped_attaching() -> Result<Attaching, hylla_settings::SettingsError> {
+    Ok(Attaching::of_rules(&hylla_settings::shipped_unit_rules()?))
 }
 
 /// The skip list settings.db declares, as the ingest crate's own type, so every
@@ -167,6 +191,36 @@ mod tests {
             .await
             .expect("read");
         assert_eq!(declared.session_pool_policy(), None);
+    }
+
+    /// Ingest and the GDD re-parse cut one store by the same attaching kinds:
+    /// with a settings.db, the unit declaration ingest reads and the kinds the
+    /// GDD reads are one; without one, both take the shipped kinds, which a
+    /// freshly seeded settings.db declares.
+    #[tokio::test]
+    async fn ingest_and_gdd_cut_items_by_the_same_attaching_kinds() {
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        settings
+            .seed_default_ingest_declarations()
+            .await
+            .expect("seed");
+        let ingest = declared_embedding_units(&settings)
+            .await
+            .expect("units")
+            .attaching();
+        let gdd = declared_attaching(&settings).await.expect("kinds");
+        let shipped = shipped_attaching().expect("shipped");
+        assert_eq!(ingest, gdd, "with a settings.db");
+        assert_eq!(
+            gdd, shipped,
+            "a fresh settings.db declares the shipped kinds"
+        );
+        assert!(
+            shipped.kinds("rust").contains("attribute_item"),
+            "the shipped kinds are declared: {shipped:?}"
+        );
     }
 
     /// A language's declared root markers reach the ingest declaration, so

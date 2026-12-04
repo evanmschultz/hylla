@@ -14,6 +14,7 @@ pub mod evict_inventory;
 pub mod git;
 pub mod ignore_list;
 pub mod not_read;
+pub mod repository_id;
 pub mod lsp {
     //! Language servers a code ingest builds its edges from.
 
@@ -109,6 +110,9 @@ pub use report::{
     ImplementsGap, ImplementsGapReason, IngestReport, NO_READY_SIGNAL_WARNING, PlainTextReport,
     ReExportGap, ReExportGapReason, STRUCTURAL_ONLY_WARNING, ServerWithoutReadySignal, SkipReason,
     SkippedFile, StructuralOnlyReport, UnchangedReport, UnservedLanguage,
+};
+pub use repository_id::{
+    GitFolder, OriginSource, RepositoryId, RepositoryIdError, normalize_remote, repository_id,
 };
 pub use retraction::{
     RetractionError, RetractionEvent, RetractionKind, RetractionSource, normalize_doi,

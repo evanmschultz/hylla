@@ -110,7 +110,7 @@ plan's server table carries this rule for rust-analyzer.
 | `mod tax` | imports (`use`) | `round_half_up` |
 | `src/catalog.rs::Catalog::total` | calls | `apply_tax`, `Catalog::subtotal` |
 | `src/catalog.rs::Catalog::subtotal` | calls | `Priced::price_cents` (trait method through `dyn Priced`) |
-| `src/catalog.rs::Catalog::new` | calls | the derived `Default::default` of struct `Catalog`: **in the artifact**. rust-analyzer's definition for `Self::default()` is the `Default` in `#[derive(Default)]`, `src/catalog.rs` line 4 (measured). Not external data, no as-if-ingested id. The edge lands on struct `Catalog`, the item the derive belongs to; the attribute line sits just before tree-sitter's `struct_item` span, so a test also reports which node the LSP pass mapped line 4 to |
+| `src/catalog.rs::Catalog::new` | calls | the derived `Default::default` of struct `Catalog`: **in the artifact**. rust-analyzer's definition for `Self::default()` is the `Default` in `#[derive(Default)]`, `src/catalog.rs` line 4 (measured). Not external data, no as-if-ingested id. The edge lands on struct `Catalog`, the item the derive belongs to; the attribute line is inside the struct's stored span, which takes in the attributes and doc comment above the item; a test reports which node the LSP pass mapped line 4 to |
 | struct `Catalog` | references | `Priced` (field type `Vec<Box<dyn Priced>>`) |
 | `impl Priced for Book` / `Book` | implements | `Priced` |
 | `src/even.rs::is_even` | calls | `src/odd.rs::is_odd` |

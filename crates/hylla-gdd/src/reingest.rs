@@ -24,10 +24,11 @@
 
 use std::collections::BTreeMap;
 
-use bage::inspect::{self, Block, OpenedFile};
+use bage::inspect::{Block, OpenedFile};
 use bage::parser::{Adapter, Lang, ParseError, ParserPort as _};
 use bage::region::{EditResult, hash_region};
 use hylla_ingest::builder::MARKDOWN_SECTION_KIND;
+use hylla_ingest::parser::{Attaching, item_blocks};
 use hylla_model::{
     ChangeSet, HashHex, HashHexError, LocatorError, ModelError, Node, Scope, Snapshot,
     SnapshotWindow,
@@ -398,6 +399,7 @@ pub fn reingest_intersection_changeset(
     same_file_nodes: &[Node],
     edit: &EditResult,
     post_bytes: &[u8],
+    attaching: &Attaching,
     next_version: Snapshot,
 ) -> Result<ChangeSet, ReingestError> {
     // Changed range in GRAPH coordinates = the edited node's CURRENT span; the
@@ -437,11 +439,17 @@ pub fn reingest_intersection_changeset(
     // `reingest_contained_group` (which early-returns on empty `contained`) so
     // the classification — notably the duplicate-identity twin reject — always
     // runs, even with ZERO tracked children (V5-round7 D2).
-    let blocks = parse_post_blocks(edit, post_bytes)?;
+    let (blocks, own_starts) = parse_post_blocks(edit, post_bytes, attaching)?;
+    // A block is in the changed range when its declaration starts at or after
+    // the range's start: an item's span may reach back before it over the
+    // comments and attaching nodes above the declaration, which a store cut
+    // by an earlier rule, or an edit that adds a comment above the next item,
+    // leaves outside the stored span.
     let in_span: Vec<usize> = blocks
         .iter()
+        .zip(&own_starts)
         .enumerate()
-        .filter(|(_, b)| b.start_byte >= edit.changed_start && b.end_byte <= edit.changed_end)
+        .filter(|(_, (b, own))| **own >= edit.changed_start && b.end_byte <= edit.changed_end)
         .map(|(i, _)| i)
         .collect();
     // Classify the coordinator's named edit target from its OWN stored identity
@@ -558,6 +566,7 @@ pub fn reingest_intersection_working_set(
     same_file_nodes: &[Node],
     edit: &EditResult,
     post_bytes: &[u8],
+    attaching: &Attaching,
 ) -> Result<Vec<WorkingSetOp>, ReingestError> {
     // Throwaway forward-only snapshot = one past every open row's snapshot_start.
     // Discarded (see the doc): it only satisfies the classification's internal
@@ -583,6 +592,7 @@ pub fn reingest_intersection_working_set(
         same_file_nodes,
         edit,
         post_bytes,
+        attaching,
         throwaway,
     )?;
 
@@ -909,15 +919,22 @@ fn reingest_contained_group(
     Ok(out)
 }
 
-/// One-shot re-parse of the live post-edit bytes into bage outline blocks —
-/// bage already parse-gated the commit, so a failure here means an external
-/// mutation between commit and fold.
+/// One-shot re-parse of the live post-edit bytes into the items ingest cuts —
+/// each with the block above it and the `attaching` blocks it takes in
+/// ([`item_blocks`]), so a re-parsed span is the span ingest stores — beside
+/// where each item's declaration starts inside its span. bage already
+/// parse-gated the commit, so a failure here means an external mutation
+/// between commit and fold.
 ///
 /// bage's outline holds no Markdown sections, so a Markdown file's blocks are
 /// ingest's own sections under the kind ingest stores them as. Without them
 /// every section inside the changed range has no post-edit match, which reads
 /// as "deleted" and closes it.
-fn parse_post_blocks(edit: &EditResult, post_bytes: &[u8]) -> Result<Vec<Block>, ReingestError> {
+fn parse_post_blocks(
+    edit: &EditResult,
+    post_bytes: &[u8],
+    attaching: &Attaching,
+) -> Result<(Vec<Block>, Vec<usize>), ReingestError> {
     let lang = Lang::for_file(&edit.path, post_bytes);
     if lang == Lang::Markdown {
         let sections = hylla_ingest::builder::markdown_sections(post_bytes).map_err(|source| {
@@ -928,17 +945,21 @@ fn parse_post_blocks(edit: &EditResult, post_bytes: &[u8]) -> Result<Vec<Block>,
         })?;
         return Ok(sections
             .into_iter()
-            .map(|s| Block {
-                kind: MARKDOWN_SECTION_KIND.to_owned(),
-                name: s.title,
-                start_line: s.start_line,
-                end_line: s.end_line,
-                start_byte: s.start_byte,
-                end_byte: s.end_byte,
-                region_hash: hash_region(post_bytes, s.start_byte, s.end_byte),
-                content: String::new(),
+            .map(|s| {
+                let block = Block {
+                    kind: MARKDOWN_SECTION_KIND.to_owned(),
+                    name: s.title,
+                    start_line: s.start_line,
+                    end_line: s.end_line,
+                    start_byte: s.start_byte,
+                    end_byte: s.end_byte,
+                    region_hash: hash_region(post_bytes, s.start_byte, s.end_byte),
+                    content: String::new(),
+                };
+                let start = block.start_byte;
+                (block, start)
             })
-            .collect());
+            .unzip());
     }
     let tree = Adapter::new()
         .parse(lang, post_bytes)
@@ -951,7 +972,10 @@ fn parse_post_blocks(edit: &EditResult, post_bytes: &[u8]) -> Result<Vec<Block>,
         lang,
         tree,
     };
-    Ok(inspect::read_blocks(&opened, false))
+    Ok(item_blocks(&opened, attaching.kinds(lang.name()))
+        .into_iter()
+        .map(|item| (item.placed.block, item.own_start))
+        .unzip())
 }
 
 /// One contained node's qualified candidate blocks (indices into `blocks`):
@@ -1543,6 +1567,288 @@ mod tests {
         assert_eq!(updated.version.snapshot_start, Snapshot::new(2));
     }
 
+    /// The attaching kinds these folds re-parse by: a Rust outer attribute, a
+    /// Python decorated definition and a TypeScript decorator are the item's.
+    fn attaching() -> Attaching {
+        let kinds = |kinds: &[&str]| {
+            kinds
+                .iter()
+                .map(|&kind| kind.to_owned())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        Attaching::new([
+            ("rust".to_owned(), kinds(&["attribute_item"])),
+            ("python".to_owned(), kinds(&["decorated_definition"])),
+            (
+                "typescript".to_owned(),
+                kinds(&["decorator", "export_statement"]),
+            ),
+        ])
+    }
+
+    /// A node of `kind` named `name` at `locator`.
+    fn node_over(kind: &str, name: &str, locator: Locator) -> Node {
+        let artifact = artifact();
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact)
+                    .segment(format!("lib.rs/{kind}/{name}"))
+                    .build(),
+                scope: Scope::Artifact(artifact),
+                kind: format!("code.{kind}").into(),
+                name: name.into(),
+                locator: Some(locator),
+                content: None,
+                veracity: None,
+                embedding_rejected: false,
+                external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
+            },
+            version: SnapshotWindow::open(Snapshot::new(1)),
+            enrichment: None,
+        }
+    }
+
+    /// The (kind, name, locator) of every item ingest cuts from `src`.
+    fn ingested(src: &str) -> Vec<(String, String, Locator)> {
+        hylla_ingest::FileParser::with_attaching(attaching())
+            .parse_bytes(camino::Utf8Path::new("lib.rs"), src.as_bytes())
+            .unwrap()
+            .blocks
+            .into_iter()
+            .map(|b| (b.kind, b.name, b.locator))
+            .collect()
+    }
+
+    /// An edit of an impl re-derives the method inside it from the re-parse:
+    /// the method keeps the doc comment and attribute above it, exactly the
+    /// span a fresh ingest of the edited file stores.
+    #[test]
+    fn a_contained_item_refreshes_onto_the_span_ingest_cuts() {
+        let before = "impl A {\n    /// m\n    #[inline]\n    fn m() {}\n}\n";
+        let changed = "impl A {\n    /// m, changed\n    #[inline]\n    fn m() {}\n}";
+        let after = format!("{changed}\n");
+        let nodes: Vec<Node> = ingested(before)
+            .into_iter()
+            .map(|(kind, name, locator)| node_over(&kind, &name, locator))
+            .collect();
+        assert_eq!(nodes.len(), 2, "the impl and its method: {nodes:#?}");
+        let edit = EditResult {
+            path: "lib.rs".to_owned(),
+            changed_start: 0,
+            changed_end: changed.len(),
+            new_region_hash: hash_region(after.as_bytes(), 0, changed.len()),
+            new_file_raw_hash: raw_hash(&XxHasher, after.as_bytes()),
+            new_file_norm_hash: norm_hash(&XxHasher, after.as_bytes()),
+            new_start_line: 1,
+            new_end_line: 5,
+        };
+        let cs = reingest_intersection_changeset(
+            Scope::Artifact(artifact()),
+            &nodes[0].core.id,
+            &nodes,
+            &edit,
+            after.as_bytes(),
+            &attaching(),
+            Snapshot::new(2),
+        )
+        .unwrap();
+        let method = cs
+            .nodes
+            .iter()
+            .find(|n| n.core.id == nodes[1].core.id)
+            .expect("the method folds");
+        assert!(method.version.is_open(), "the method survives the edit");
+        let fresh = ingested(&after)
+            .into_iter()
+            .find(|(kind, ..)| kind == "function_item")
+            .expect("the method parses")
+            .2;
+        let refreshed = method.core.locator.as_ref().expect("locator");
+        assert_eq!(
+            (
+                refreshed.start_byte,
+                refreshed.end_byte,
+                &refreshed.region_hash
+            ),
+            (fresh.start_byte, fresh.end_byte, &fresh.region_hash)
+        );
+        assert_eq!(
+            refreshed.start_byte as usize,
+            after.find("/// m, changed").unwrap(),
+            "the method starts at its doc comment's first token"
+        );
+    }
+
+    /// An edit result for `post`, whose bytes `start..end` the edit wrote.
+    fn edit_over(post: &str, start: usize, end: usize) -> EditResult {
+        edit_in("lib.rs", post, start, end)
+    }
+
+    /// An edit result for `post` at `path`, whose bytes `start..end` the
+    /// edit wrote.
+    fn edit_in(path: &str, post: &str, start: usize, end: usize) -> EditResult {
+        let line = |at: usize| post[..at].matches('\n').count() + 1;
+        EditResult {
+            path: path.to_owned(),
+            changed_start: start,
+            changed_end: end,
+            new_region_hash: hash_region(post.as_bytes(), start, end),
+            new_file_raw_hash: raw_hash(&XxHasher, post.as_bytes()),
+            new_file_norm_hash: norm_hash(&XxHasher, post.as_bytes()),
+            new_start_line: line(start),
+            new_end_line: line(end),
+        }
+    }
+
+    /// The edit anchor tolerates what sits before a declaration. A store cut
+    /// by an earlier rule holds an item over its declaration alone, below its
+    /// doc comment, attribute or decorator, or from its line start, over its
+    /// indentation. An edit of the item re-parses it with the block above it,
+    /// from that block's first token, so its span starts before or after the
+    /// stored one: the fold finds it by where its declaration starts, and the
+    /// item keeps its node.
+    #[test]
+    fn an_edited_item_keeps_its_node_wherever_its_stored_span_starts() {
+        type Case = (
+            &'static str,
+            &'static str,
+            &'static str,
+            (&'static str, &'static str),
+            (&'static str, &'static str),
+            &'static str,
+            &'static str,
+        );
+        // (case, path, source, its container, the item, the item's stored
+        // span, what the edit writes over it)
+        let cases: [Case; 4] = [
+            (
+                "a Rust method below its doc comment and attribute",
+                "lib.rs",
+                "impl A {\n    /// m\n    #[inline]\n    fn m() {}\n}\n",
+                ("impl_item", "A"),
+                ("function_item", "m"),
+                "fn m() {}",
+                "fn m() { 1 }",
+            ),
+            (
+                "a Rust method stored from its line start",
+                "lib.rs",
+                "impl A {\n    /// m\n    fn m() {}\n}\n",
+                ("impl_item", "A"),
+                ("function_item", "m"),
+                "    /// m\n    fn m() {}",
+                "    /// m\n    fn m() { 1 }",
+            ),
+            (
+                "a Python method below its decorator",
+                "m.py",
+                "class A:\n    @staticmethod\n    def m():\n        pass\n",
+                ("class_definition", "A"),
+                ("function_definition", "m"),
+                "def m():\n        pass",
+                "def m():\n        return 1",
+            ),
+            (
+                "a TypeScript method below its decorator",
+                "m.ts",
+                "class A {\n  @dec()\n  m() {}\n}\n",
+                ("class_declaration", "A"),
+                ("method_definition", "m"),
+                "m() {}",
+                "m() { 1 }",
+            ),
+        ];
+        let mut lost = Vec::new();
+        for (case, path, before, container, item, stored, changed) in cases {
+            let at = |needle: &str| locator_for(path, before, needle);
+            let nodes = [
+                node_over(container.0, container.1, at(before.trim_end())),
+                node_over(item.0, item.1, at(stored)),
+            ];
+            let from = before.find(stored).expect("the stored span");
+            let after = before.replacen(stored, changed, 1);
+            let mut edit = edit_in(path, &after, from, from + changed.len());
+            // The stored locators place every node on line 1.
+            (edit.new_start_line, edit.new_end_line) = (1, 1);
+            let cs = reingest_intersection_changeset(
+                Scope::Artifact(artifact()),
+                &nodes[1].core.id,
+                &nodes,
+                &edit,
+                after.as_bytes(),
+                &attaching(),
+                Snapshot::new(2),
+            )
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+            let open = cs
+                .nodes
+                .iter()
+                .find(|n| n.core.id == nodes[1].core.id)
+                .is_some_and(|n| n.version.is_open());
+            if !open {
+                lost.push(case);
+            }
+        }
+        assert!(lost.is_empty(), "the edited item lost its node: {lost:?}");
+    }
+
+    /// An edit whose new text ends in a comment directly above the next item
+    /// gives that comment to the next item in a fresh parse, before the next
+    /// item's stored span. The next item folds by its own bytes, and a later
+    /// edit of it finds it by where its declaration starts: it keeps its node.
+    #[test]
+    fn an_item_stays_editable_after_an_edit_leaves_a_comment_above_it() {
+        let src = "fn a() {}\nfn b() {}\n";
+        let nodes: Vec<Node> = ingested(src)
+            .into_iter()
+            .map(|(kind, name, locator)| node_over(&kind, &name, locator))
+            .collect();
+        assert_eq!(nodes.len(), 2, "a and b: {nodes:#?}");
+
+        let first = "fn a() { 1 }\n// about b";
+        let after_a = src.replacen("fn a() {}", first, 1);
+        let cs = reingest_intersection_changeset(
+            Scope::Artifact(artifact()),
+            &nodes[0].core.id,
+            &nodes,
+            &edit_over(&after_a, 0, first.len()),
+            after_a.as_bytes(),
+            &attaching(),
+            Snapshot::new(2),
+        )
+        .unwrap();
+        let b = cs
+            .nodes
+            .iter()
+            .find(|n| n.core.id == nodes[1].core.id)
+            .expect("b folds");
+        assert!(b.version.is_open(), "b survives the edit of a");
+        let at = b.core.locator.as_ref().expect("located");
+        let (start, end) = (at.start_byte as usize, at.end_byte as usize);
+        assert_eq!(&after_a[start..end], "fn b() {}", "b's stored span slid");
+
+        let second = "fn b() { 2 }";
+        let after_b = format!("{}{second}{}", &after_a[..start], &after_a[end..]);
+        let cs = reingest_intersection_changeset(
+            Scope::Artifact(artifact()),
+            &nodes[1].core.id,
+            &cs.nodes,
+            &edit_over(&after_b, start, start + second.len()),
+            after_b.as_bytes(),
+            &attaching(),
+            Snapshot::new(3),
+        )
+        .unwrap();
+        let b = cs
+            .nodes
+            .iter()
+            .find(|n| n.core.id == nodes[1].core.id)
+            .expect("b folds again");
+        assert!(b.version.is_open(), "the edit of b keeps its node");
+    }
+
     #[test]
     fn reingest_rejects_a_node_with_no_locator() {
         let mut existing = enriched_node("main.go");
@@ -1603,6 +1909,7 @@ mod tests {
             &[a.clone(), b.clone()],
             &edit,
             post.as_bytes(),
+            &attaching(),
             Snapshot::new(2),
         )
         .unwrap();
@@ -1645,6 +1952,7 @@ mod tests {
             &[a, pkg.clone()],
             &edit,
             post.as_bytes(),
+            &attaching(),
             Snapshot::new(2),
         )
         .unwrap();
@@ -1673,6 +1981,7 @@ mod tests {
             &[b],
             &edit,
             post.as_bytes(),
+            &attaching(),
             Snapshot::new(2),
         )
         .unwrap_err();
@@ -1700,6 +2009,7 @@ mod tests {
             &[a, straddler],
             &edit,
             post.as_bytes(),
+            &attaching(),
             Snapshot::new(2),
         )
         .unwrap_err();
@@ -1732,6 +2042,7 @@ mod tests {
             &[a, outer.clone()],
             &edit,
             post.as_bytes(),
+            &attaching(),
             Snapshot::new(2),
         )
         .unwrap();
@@ -1822,6 +2133,7 @@ mod tests {
             &[imp.clone(), m.clone()],
             &edit,
             post.as_bytes(),
+            &attaching(),
             Snapshot::new(2),
         )
         .expect("contained child is re-ingested, not rejected");
@@ -1872,6 +2184,7 @@ mod tests {
             &[imp, m.clone()],
             &edit2,
             post2.as_bytes(),
+            &attaching(),
             Snapshot::new(2),
         )
         .expect("deleted child closes, never errors");
@@ -1904,6 +2217,7 @@ mod tests {
             &[a.clone(), b.clone()],
             &edit,
             post.as_bytes(),
+            &attaching(),
         )
         .unwrap();
 
@@ -2010,6 +2324,7 @@ mod tests {
             &[imp.clone(), m.clone()],
             &edit,
             post.as_bytes(),
+            &attaching(),
         )
         .unwrap();
 
@@ -2110,6 +2425,7 @@ mod tests {
             &[outer.clone(), st.clone(), imp.clone()],
             &edit,
             post.as_bytes(),
+            &attaching(),
             Snapshot::new(2),
         )
         .unwrap();
@@ -2228,6 +2544,7 @@ mod tests {
             &[outer.clone(), legacy.clone()],
             &edit,
             post.as_bytes(),
+            &attaching(),
             Snapshot::new(2),
         )
         .unwrap_err();
@@ -2255,6 +2572,7 @@ mod tests {
             &[outer, legacy],
             &edit,
             renamed.as_bytes(),
+            &attaching(),
             Snapshot::new(2),
         )
         .unwrap_err();
@@ -2343,6 +2661,7 @@ mod tests {
             &[outer.clone(), imp.clone(), method.clone(), free.clone()],
             &edit,
             post.as_bytes(),
+            &attaching(),
             Snapshot::new(2),
         )
         .expect("chain-qualified fold resolves without contention");
@@ -2412,6 +2731,7 @@ mod tests {
             &[a, b],
             &edit,
             post.as_bytes(),
+            &attaching(),
             Snapshot::new(2),
         )
         .unwrap_err();
@@ -2444,6 +2764,7 @@ mod tests {
             &[a, b],
             &edit,
             post.as_bytes(),
+            &attaching(),
             Snapshot::new(2),
         )
         .unwrap_err();
