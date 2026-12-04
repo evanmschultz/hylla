@@ -146,7 +146,7 @@ pub struct ChangeSet {
 /// MAINTENANCE INVARIANT: any NEW ingest-folded outbound `(edge_family,
 /// relation_kind)` emitted FROM a re-stated node ⇒ MUST be classified here — added to
 /// the IN list, or documented EXCLUDED above with its true survival reason. Silent
-/// omission = this exact bug class.
+/// omission leaves a dropped edge open, or closes an edge another surface owns.
 pub const INGEST_OWNED_OUTBOUND_KINDS: &[(&str, &str)] = &[
     ("contains", ""),
     ("depends_on", "imports"),
