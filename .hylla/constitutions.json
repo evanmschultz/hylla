@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "4e857c25512af0be6ed0c700db63b3f829a32d9feb739221210fc5714f40059d",
+  "digest": "61066ef0920da5a8253cead85ef704d7687adf127e6b89a5d6e5ed79981f55f6",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -77,6 +77,12 @@
           "title": "shared: distinguish claims, proof and inference",
           "body": "Reports are claims, not rulings or proof. Verify premises against current bytes/git or label them unverified. Preserve load-bearing qualifiers and exact relevant failure output. Distinguish measurement from inferred cause; run a discriminating check before asserting causation. Accept the developer's observed failure as an observation; diagnose cause separately.\n\nName bounded coverage and omissions. Say “not proven” when uncertain. Capability-absence claims need an accept/control probe and independent refutation; never use unqualified “zero callers”. Help output alone is no oracle.\n\nUse pinned-version Context7 evidence for library/tool facts; cite source/query and explain unavailable evidence. Bytes outrank probes; probes outrank docs. No success claim for an unexecuted command.",
           "source": "card constitution-shared-evidence-draft"
+        },
+        {
+          "id": "shared-sherlock-check-beyond",
+          "title": "shared: sherlock (check beyond) — /sherlock",
+          "body": "When evidence stops pointing at the obvious cause, go beyond. Use research and workflows to explore other explanations, in this layer or another. Follow what you find until you can show what solves the problem.",
+          "source": "card 6a56adeb-9dee-420a-b771-c5e2e2fab2e3; answer 7f47f3d0-0a45-4a79-b61c-b697d3709b97"
         },
         {
           "id": "shared-never-work-around-a-refusal",

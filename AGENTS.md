@@ -574,6 +574,10 @@ Name bounded coverage and omissions. Say “not proven” when uncertain. Capabi
 
 Use pinned-version Context7 evidence for library/tool facts; cite source/query and explain unavailable evidence. Bytes outrank probes; probes outrank docs. No success claim for an unexecuted command.
 
+## shared: sherlock (check beyond) — /sherlock
+
+When evidence stops pointing at the obvious cause, go beyond. Use research and workflows to explore other explanations, in this layer or another. Follow what you find until you can show what solves the problem.
+
 ## shared: never work around a refusal
 
 Do not repeat a refused effect through another spelling, script, tool or agent. One case is not going around: when the safety checker refuses a shell command that only read or edited a file inside the work's folders, do the same thing with the Read or Edit tool and report the refusal on your card. Anything else refused (a delete, a search outside the work's folders, a network call) stops and goes to the developer on your own Q card; the one retry below is the only other exception. Report the exact attempted action and refusal. An honest-work refusal is a tooling defect; a correct refusal changes the work.
