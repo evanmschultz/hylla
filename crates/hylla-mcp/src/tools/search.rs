@@ -470,7 +470,8 @@ pub struct SearchParams {
     /// Strict structural-kind filter (exact match, e.g.
     /// `code.struct_item`) — a `WHERE`-clause exclusion, never a ranking
     /// boost (bake-off fix: `kind` used to only reorder results, never
-    /// exclude a mismatched kind).
+    /// exclude a mismatched kind). Without it, a search leaves out lock file and package
+    /// nodes; name their kind to find them.
     #[serde(default)]
     pub kind: Option<String>,
     /// Record one activation for each distinct scope-visible node served by

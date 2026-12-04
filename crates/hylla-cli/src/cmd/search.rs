@@ -44,7 +44,8 @@ pub struct SearchArgs {
     /// The artifact's branch. Requires `--artifact-id`.
     #[arg(long, requires = "artifact_id")]
     pub branch: Option<String>,
-    /// Strict structural-kind filter (exact match, e.g. `code.Function`).
+    /// Strict structural-kind filter (exact match, e.g. `code.Function`). Without it, a
+    /// search leaves out lock file and package nodes; name their kind to find them.
     #[arg(long)]
     pub kind: Option<String>,
     /// Import-site facet: a dedicated reverse lookup of import sites naming

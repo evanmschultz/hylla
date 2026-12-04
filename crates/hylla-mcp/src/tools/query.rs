@@ -35,7 +35,8 @@ pub struct KeywordPart {
     /// Indexed fields to match; empty = the index's default fields.
     #[serde(default)]
     pub fields: Vec<String>,
-    /// Keep only this node kind (exact match).
+    /// Keep only this node kind (exact match). Without it, a search leaves out lock file and
+    /// package nodes; name their kind to find them.
     #[serde(default)]
     pub kind: Option<String>,
     /// Keep only this language.
