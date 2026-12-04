@@ -512,6 +512,18 @@ and it goes on as before. Otherwise it takes the paths main changed (`git diff -
 - with no overlap, prints `main moved N commit(s) since H, but in nothing this change reaches;
   landing it` and merges.
 
+A pushed head R under clean merges of main whose hosted run has no verdict yet is asked the same
+question at once, not after its run ends: when main moved where R's change reaches and the
+lane's head L holds main, R's verdict could never land. With `--push-head` it prints `the pushed
+head R's hosted run is not finished, but main has moved in <what> since it, so its verdict could
+not land; pushing the lane's head L, as --push-head asks`, pushes L and goes on with L as H (exit
+75 with no verdict yet for L, or a wait on L with `--wait`). With `--wait` it asks this before the
+wait, after one look at R's proof, so no budget is spent on R's run. Without `--push-head` it pushes
+nothing, and the exit 75 state ends `; main has already moved in <what> since it, so its verdict
+could not land, and lane land --hosted --push-head pushes the lane's merged head L now`. When the
+two do not meet, or L lacks the newest main, the exit 75 is as above. The map runs at most once
+for R in one landing, whatever R's run says.
+
 `--tooling` has no gate run, so it asks no map: it refuses (77) when main changed anything under
 `xtask/` (the lint that judged the change), or under a tool folder H's change changes too
 (`scripts/`, or two folders deep under a dot-folder, such as `.hylla/lane/` or
