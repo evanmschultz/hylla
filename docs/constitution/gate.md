@@ -458,7 +458,10 @@ and runs only what it selects.
   inherit it, and their dependents. Any other root `Cargo.toml` change (`[profile]`,
   `[workspace.lints]`, members, `[patch]`, `[workspace.package]`), `rust-toolchain.toml`, or a lock
   that cannot be compared selects everything, and says why. `owned-pins`, `lint` (cargo-deny bans)
-  and local `deps-security` are still selected on any lock change.
+  and local `deps-security` are still selected on any lock change. `frontend-static` and its
+  `licence lists current` are not: the About page's lists read only the two Tauri graphs, which
+  resolve from `app/src-tauri/Cargo.lock` and `mobile/src-tauri/Cargo.lock`, and a change to
+  either of those selects `frontend-static`.
 - **A version bump alone runs only the tests of the code that reads the version.** `ci-job
   changed` first asks whether the change only moves the shared version
   (`xtask/src/version_bump.rs`). It parses each changed file before and after, never its text
@@ -528,7 +531,8 @@ and runs only what it selects.
   (`gate-tests`) runs for any change that is neither prose nor front end, since it reads every
   package's source. So a front-end change does not run xtask's tests that read front-end files;
   lint holds what those tests would see instead: `front-end scans` (the contract walk, the native
-  scan and their controls, `ts_imports::tree_problems`) and `e2e parity` (the e2e job's configs,
+  scan and their controls, `ts_imports::tree_problems`; the app tests' folder walks and path
+  reads, `gate_map::app_test_problems`) and `e2e parity` (the e2e job's configs,
   their warm-entry and narrowed-spec anchors, the vitest pins).
 - **Narrowing:** `clippy` and `discovery` build `--workspace --all-features`, and so do the `tests`
   partitions, which then run only the reached packages through a nextest filterset
@@ -542,8 +546,9 @@ and runs only what it selects.
   device words, storage names, fonts, the phone terminal font size, zoom, the settings index,
   hard px, rem font sizes, safe area, type sizes, pills, class strings, licences, hover titles and
   window focus). `cargo xtask check-mine` runs those walker files by name, not their folders.
-  xtask's tests fail when a test that lists a
-  folder is not named, or a rule that can match a walked file does not name its walker.
+  Lint's `front-end scans` fail when a test that lists a folder is not named, or a `WALKS`
+  walker is gone or not run by a file it walks, and xtask's tests when a rule that can match a
+  walked file does not name its walker.
 - **Coverage never runs on a push:** it reruns every Rust test instrumented, so the
   push gate would run them twice. It runs in `cargo xtask ci`, the before-a-release run.
   Any plan reason saying "weekly on GitHub" is stale; scheduled coverage remains owed.
@@ -572,8 +577,10 @@ and runs only what it selects.
   workspace doctest run would build every crate's doctests for one change. `cargo test --doc -p`
   instead builds the reached libraries under their own feature set.
 - **Held to the source:** `every_read_out_of_a_package_is_routed_to_its_reader` scans every
-  package for reads out of its own directory and fails when a change to one would not reach the
-  reader. `the_recipe_asks_the_map_about_exactly_its_tiers` holds this recipe to the map's tiers.
+  package for reads out of its own directory, of a file or a whole folder, and fails when a change
+  to one would not reach the reader. A read the map leaves unrouted is named there, with why, in
+  `UNROUTED_READS`, and the test fails when the map routes a row's read.
+  `the_recipe_asks_the_map_about_exactly_its_tiers` holds this recipe to the map's tiers.
 - **What it cannot see:** a read built from a path the scan cannot resolve, and a front-end test's
   `fs` read, which `vitest related` does not follow. The rules route the ones in the tree today.
 `cargo xtask ci-job changed` runs the local jobs the same map selects.

@@ -17,6 +17,7 @@ mod pairing;
 mod pieces;
 mod re_exports;
 mod reingest;
+mod same_file_imports;
 mod search;
 mod summaries;
 mod tsconfig;
