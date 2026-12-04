@@ -190,8 +190,8 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
      changed path must be the install script or its test file. It refuses while a gate round runs
      (the gate's e2e marker is fresh or a run holds the gate checkout's lock), since the install
      script waits for a running round to end. A tooling change (`xtask/`, `.claude/hooks/`, the
-     tool crates `.hylla/lane/`, `.hylla/build-clean/` and `.hylla/launcher/`, and `scripts/`
-     other than the install script)
+     tool crates `.hylla/lane/`, `.hylla/build-clean/` and `.hylla/launcher/`, the explainer kit
+     `.hylla/explain-kit/`, and `scripts/` other than the install script)
      lands with `--tooling`, once `cargo xtask ci-job lint` and the tool's own tests pass on H:
      every changed path must be a tooling path or a docs or rules path as `--docs-only` takes it,
      since each of those lands with no gate round. A tooling path is under one of those folders, a

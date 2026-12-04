@@ -506,7 +506,8 @@ and runs only what it selects.
 - **Local tools keep only the hosted checks that still read them.** Some paths are tools only
   this Mac runs, and nothing of Hylla uses them for users: the git-write tool (`.hylla/lane/`),
   the build-folder cleaner (`.hylla/build-clean/`) with worktrunk's hooks (`.config/wt.toml`,
-  `.worktreeinclude`), the contributor configuration and hooks (`.claude/`, `.githooks/`), xtask's
+  `.worktreeinclude`), the explainer kit (`.hylla/explain-kit/`), the contributor configuration
+  and hooks (`.claude/`, `.githooks/`), xtask's
   commands no hosted job starts (the narrowed ones above, `check-mine` and `build-empty`), and
   the run service's and the mutant watchdog's tests under `xtask/tests/`. Their rules carry
   `LocalTool`. Hosted lint still compiles the whole workspace and runs the hook suites, the
