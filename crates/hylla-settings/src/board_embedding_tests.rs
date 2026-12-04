@@ -42,7 +42,9 @@ async fn declare(db: &SettingsDb) {
 }
 
 async fn fixture() -> (SqliteStorage, WorkEmbeddingJobFence) {
-    let store = SqliteStorage::open_in_memory().await.unwrap();
+    let store = SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+        .await
+        .unwrap();
     fixture_on(store).await
 }
 
@@ -188,7 +190,9 @@ async fn unrelated_job_declaration_refuses_before_publication() {
     // This job's arbitrary digest does not identify the captured declaration.
     let unrelated = WorkEmbeddingDeclarationId::parse("a".repeat(64)).unwrap();
     let (store, fence) = fixture_on_declaration(
-        SqliteStorage::open_in_memory().await.unwrap(),
+        SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+            .await
+            .unwrap(),
         unrelated.clone(),
     )
     .await;
@@ -234,7 +238,12 @@ async fn changed_disabled_and_malformed_settings_leave_attempt_accepted() {
         let captured = db.board_embedding_identity().await.unwrap();
         let dir = tempfile::tempdir().unwrap();
         let work_path = dir.path().join("work.db");
-        let (store, fence) = fixture_on(SqliteStorage::open_local(&work_path).await.unwrap()).await;
+        let (store, fence) = fixture_on(
+            SqliteStorage::open_local_as(&work_path, hylla_storage_sqlite::StoreRole::Work)
+                .await
+                .unwrap(),
+        )
+        .await;
         match mutation {
             "changed" => db
                 .setting_set(
@@ -317,7 +326,12 @@ async fn independent_settings_writer_is_excluded_until_work_publication_releases
     declare(&db).await;
     let captured = db.board_embedding_identity().await.unwrap();
     let work_path = dir.path().join("work.db");
-    let (store, fence) = fixture_on(SqliteStorage::open_local(&work_path).await.unwrap()).await;
+    let (store, fence) = fixture_on(
+        SqliteStorage::open_local_as(&work_path, hylla_storage_sqlite::StoreRole::Work)
+            .await
+            .unwrap(),
+    )
+    .await;
     store
         .configure_write_contention(
             hylla_storage_sqlite::contention::WriteContention::from_millis(2000, 1, 0, 0).unwrap(),
@@ -387,7 +401,12 @@ async fn cancellation_after_turn_start_keeps_owned_publication_authoritative() {
     declare(&db).await;
     let captured = db.board_embedding_identity().await.unwrap();
     let path = dir.path().join("work.db");
-    let (store, fence) = fixture_on(SqliteStorage::open_local(&path).await.unwrap()).await;
+    let (store, fence) = fixture_on(
+        SqliteStorage::open_local_as(&path, hylla_storage_sqlite::StoreRole::Work)
+            .await
+            .unwrap(),
+    )
+    .await;
     store
         .configure_write_contention(
             hylla_storage_sqlite::contention::WriteContention::from_millis(2000, 1, 0, 0).unwrap(),
@@ -446,7 +465,12 @@ async fn work_lock_refusal_honors_declared_attempt_budget_without_publication() 
         let captured = db.board_embedding_identity().await.unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("work.db");
-        let (store, fence) = fixture_on(SqliteStorage::open_local(&path).await.unwrap()).await;
+        let (store, fence) = fixture_on(
+            SqliteStorage::open_local_as(&path, hylla_storage_sqlite::StoreRole::Work)
+                .await
+                .unwrap(),
+        )
+        .await;
         if declared {
             store
                 .configure_write_contention(

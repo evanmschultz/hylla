@@ -237,7 +237,9 @@ async fn a_store_that_reports_no_format_is_refused() {
             unreachable!("refused first")
         }
     }
-    let inner = SqliteStorage::open_in_memory().await.expect("store");
+    let inner = SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+        .await
+        .expect("store");
     let refused = WorkGraph::from_storage(Arc::new(Silent(inner))).await;
     assert!(
         matches!(

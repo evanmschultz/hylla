@@ -145,6 +145,260 @@ async fn a_due_file_needs_the_write_lock_the_rival_holds() {
     drop(rival);
 }
 
+/// A board file both doors made, closed again.
+async fn make_current_board(path: &Path, shape: &Shape) {
+    make_current(path, shape).await;
+    let store = open(path, shape).await;
+    // The door picks its steps by the format the handle has read.
+    store.load_board_format().await.expect("stamp");
+    store
+        .ensure_work_receipt_schema()
+        .await
+        .expect("first receipt open");
+}
+
+/// The board shapes of [`CURRENT_SHAPES`].
+fn board_shapes() -> impl Iterator<Item = &'static Shape> {
+    CURRENT_SHAPES
+        .iter()
+        .filter(|shape| shape.role == StoreRole::Work)
+}
+
+/// The second door a board open goes through takes no write lock on a
+/// current file either: the rival's lock refuses any write at once.
+#[tokio::test]
+async fn a_current_board_file_passes_the_receipt_door_while_a_rival_holds_the_write_lock() {
+    for shape in board_shapes() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("store.db");
+        make_current_board(&path, shape).await;
+        let rival = rival_holding_the_write_lock(&path);
+        let store = open(&path, shape).await;
+        store
+            .ensure_schema()
+            .await
+            .unwrap_or_else(|error| panic!("{}: {error}", shape.name));
+        let opened = store.ensure_work_receipt_schema().await;
+        assert!(opened.is_ok(), "{}: {opened:?}", shape.name);
+        drop(rival);
+    }
+}
+
+/// The control for the test above: a board file that still owes a read
+/// index needs the write lock at the receipt door, and the rival's lock
+/// refuses it.
+#[tokio::test]
+async fn a_board_file_owing_a_receipt_step_needs_the_write_lock_the_rival_holds() {
+    for shape in board_shapes() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("store.db");
+        make_current_board(&path, shape).await;
+        rusqlite::Connection::open(&path)
+            .expect("raw")
+            .execute_batch("DROP INDEX idx_work_card_open_place")
+            .expect("an older shape");
+        let store = open(&path, shape).await;
+        store.ensure_schema().await.expect("the first door");
+        let rival = rival_holding_the_write_lock(&path);
+        let refused = store.ensure_work_receipt_schema().await;
+        assert!(
+            matches!(refused, Err(SqliteError::WriteContentionUndeclared { .. })),
+            "{}: {refused:?}",
+            shape.name
+        );
+        drop(rival);
+    }
+}
+
+/// The board format a board shape is.
+fn format_of(shape: &Shape) -> BoardFormat {
+    if shape.compact {
+        BoardFormat::Compact
+    } else {
+        BoardFormat::Legacy
+    }
+}
+
+/// What the receipt door's probe says of the file `store` holds.
+async fn receipt_probe(store: &SqliteStorage, format: BoardFormat) -> Probe<&'static str> {
+    store
+        .conn
+        .with_conn(move |conn| crate::schema::receipt_probe(conn, format))
+        .await
+        .expect("receipt probe")
+}
+
+fn object_present(path: &Path, name: &str) -> bool {
+    rusqlite::Connection::open(path)
+        .expect("raw")
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1)",
+            [name],
+            |row| row.get(0),
+        )
+        .expect("sqlite_master")
+}
+
+const LEGACY_BOARD: &Shape = &CURRENT_SHAPES[4];
+
+/// An older board shape at the receipt door: the shape it starts from, what
+/// makes it older, the step the probe must name, and an object the door must
+/// make again (`""` when the step only replaces or drops).
+struct OlderBoard {
+    from: &'static Shape,
+    sql: &'static str,
+    due: &'static str,
+    made: &'static str,
+}
+
+const RECEIPT_OLDER_SHAPES: [OlderBoard; 11] = [
+    OlderBoard {
+        from: LEGACY_BOARD,
+        sql: "DROP INDEX idx_work_card_open_place",
+        due: "board read indexes",
+        made: "idx_work_card_open_place",
+    },
+    OlderBoard {
+        from: LEGACY_BOARD,
+        sql: "CREATE INDEX idx_work_card_place ON nodes (node_id)",
+        due: "board read indexes",
+        made: "",
+    },
+    OlderBoard {
+        from: LEGACY_BOARD,
+        sql: "DROP INDEX idx_work_receipt_recipient",
+        due: "receipt projections",
+        made: "idx_work_receipt_recipient",
+    },
+    OlderBoard {
+        from: LEGACY_BOARD,
+        sql: "DROP TRIGGER work_addressed_nodes_UPDATE; \
+              CREATE TRIGGER work_addressed_nodes_UPDATE AFTER UPDATE ON nodes BEGIN SELECT 1; END",
+        due: "receipt projections",
+        made: "work_addressed_nodes_UPDATE",
+    },
+    OlderBoard {
+        from: LEGACY_BOARD,
+        sql: "DROP TABLE work_embedding_coverage",
+        due: "embedding jobs",
+        made: "work_embedding_coverage",
+    },
+    OlderBoard {
+        from: LEGACY_BOARD,
+        sql: "DROP TABLE board_embed_queue",
+        due: "embedding queue",
+        made: "board_embed_queue",
+    },
+    OlderBoard {
+        from: COMPACT,
+        sql: "DROP INDEX idx_work_requests",
+        due: "board read indexes",
+        made: "idx_work_requests",
+    },
+    OlderBoard {
+        from: COMPACT,
+        sql: "CREATE INDEX idx_work_card_place ON nodes (node_id)",
+        due: "board read indexes",
+        made: "",
+    },
+    OlderBoard {
+        from: COMPACT,
+        sql: "DROP TRIGGER work_receipts_first_wins",
+        due: "compact receipt tables",
+        made: "work_receipts_first_wins",
+    },
+    OlderBoard {
+        from: COMPACT,
+        sql: "DROP TABLE work_change_floor",
+        due: "compact receipt tables",
+        made: "work_change_floor",
+    },
+    OlderBoard {
+        from: COMPACT,
+        sql: "DROP TABLE work_notices",
+        due: "notices table",
+        made: "work_notices",
+    },
+];
+
+/// Each older board shape is found due at the receipt step that owes it, gets
+/// it from the receipt door alone, and is current after. The door's own
+/// check holds the probe to what the steps did at every open here, so a step
+/// the file does not lack writes nothing.
+#[tokio::test]
+async fn an_older_board_shape_is_due_at_its_receipt_step_and_current_after_the_door() {
+    for older in &RECEIPT_OLDER_SHAPES {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("store.db");
+        make_current_board(&path, older.from).await;
+        rusqlite::Connection::open(&path)
+            .expect("raw")
+            .execute_batch(older.sql)
+            .unwrap_or_else(|error| panic!("{}: {error}", older.sql));
+        let format = format_of(older.from);
+        let store = open(&path, older.from).await;
+        assert_eq!(
+            receipt_probe(&store, format).await,
+            Probe::Due(older.due),
+            "{}",
+            older.sql
+        );
+        // The stamp alone, so only the receipt door can make the file current.
+        store.load_board_format().await.expect("stamp");
+        store
+            .ensure_work_receipt_schema()
+            .await
+            .unwrap_or_else(|error| panic!("{}: {error}", older.sql));
+        assert_eq!(
+            receipt_probe(&store, format).await,
+            Probe::Current,
+            "{}",
+            older.sql
+        );
+        if !older.made.is_empty() {
+            assert!(object_present(&path, older.made), "{}", older.sql);
+        }
+        assert!(
+            !object_present(&path, "idx_work_card_place"),
+            "{}",
+            older.sql
+        );
+    }
+}
+
+/// On a file the receipt probe calls current, the receipt steps run with
+/// every write refused and finish: the look and the steps agree.
+#[tokio::test]
+async fn the_receipt_steps_write_nothing_on_a_file_the_probe_calls_current() {
+    for shape in board_shapes() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("store.db");
+        make_current_board(&path, shape).await;
+        let format = format_of(shape);
+        let store = open(&path, shape).await;
+        assert_eq!(
+            receipt_probe(&store, format).await,
+            Probe::Current,
+            "{}",
+            shape.name
+        );
+        let ran = store
+            .conn
+            .with_conn(move |conn| {
+                conn.pragma_update(None, "query_only", true)?;
+                let ran = hylla_sqlite::upgrade::guarded(
+                    &mut *conn,
+                    |_| Ok(Probe::Due(())),
+                    |conn, (), leave| crate::schema::receipt_steps(conn, format, leave),
+                );
+                conn.pragma_update(None, "query_only", false)?;
+                ran
+            })
+            .await;
+        assert!(ran.is_ok(), "{}: {ran:?}", shape.name);
+    }
+}
+
 /// What the open's probe says of the file `store` holds.
 async fn probe(store: &SqliteStorage) -> Probe<&'static str> {
     let probing = store.clone();
@@ -342,11 +596,10 @@ async fn a_current_file_of_another_width_is_refused() {
     );
 }
 
-/// Each line of `schema_steps` that runs on the connection, and the look the
-/// probe holds for it. A step added to `schema_steps` fails this test until
+/// Each line of `schema_steps`, and the look the probe holds for it. A step added to `schema_steps` fails this test until
 /// its look is in `schema_looks` and listed here: without the look a file
 /// owing only that step would be called current and never get it.
-const STEP_LOOKS: [(&str, Option<&str>); 24] = [
+const STEP_LOOKS: [(&str, Option<&str>); 28] = [
     ("let format = read_board_format(conn, self.role)?;", None),
     (
         "ensure_snapshot_column_names(conn)?;",
@@ -416,14 +669,18 @@ const STEP_LOOKS: [(&str, Option<&str>); 24] = [
         "self.ensure_vector_schema_ungated(conn)?;",
         Some("vector index"),
     ),
+    ("for table in [\"nodes\", \"edges\"] {", None),
     (
         "conn.execute_batch(&snapshot_trigger_sql(table))?;",
         Some("snapshot triggers"),
     ),
+    ("}", None),
+    ("if format == BoardFormat::Legacy {", None),
     (
         "stamp_schema_version(conn, self.role)?;",
         Some("schema stamp"),
     ),
+    ("}", None),
     ("Ok(format)", None),
 ];
 
@@ -440,8 +697,7 @@ async fn every_schema_step_has_a_look_in_the_probe() {
     let lines: Vec<&str> = body
         .lines()
         .map(str::trim)
-        .filter(|line| !line.starts_with("//"))
-        .filter(|line| line.contains("conn") || line.starts_with("Ok("))
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
         .collect();
     let listed: Vec<&str> = STEP_LOOKS.iter().map(|(line, _)| *line).collect();
     assert_eq!(lines, listed, "a schema step changed; give it a probe look");
@@ -471,4 +727,126 @@ fn the_core_tables_look_reads_every_name_the_batch_makes_and_drops() {
     );
     assert_eq!(made, ["a", "c", "d"]);
     assert_eq!(dropped, ["b"]);
+}
+
+/// A receipt look's name, and the one format its step runs on (`None`: both).
+type ReceiptLook = (&'static str, Option<BoardFormat>);
+
+/// Each line of `receipt_steps`, and the look the receipt probe holds for
+/// it with the format it runs on (`None`: both). A step added to
+/// `receipt_steps` fails this test until its look is in `receipt_looks` and
+/// listed here.
+const RECEIPT_STEP_LOOKS: [(&str, Option<ReceiptLook>); 10] = [
+    (
+        "ensure_work_board_read_indexes(conn)?;",
+        Some(("board read indexes", None)),
+    ),
+    ("if format == BoardFormat::Compact {", None),
+    (
+        "conn.execute_batch(&compact_receipt_schema_sql())?;",
+        Some(("compact receipt tables", Some(BoardFormat::Compact))),
+    ),
+    (
+        "crate::work_notices::ensure_schema(conn)?;",
+        Some(("notices table", Some(BoardFormat::Compact))),
+    ),
+    ("} else {", None),
+    (
+        "ensure_work_receipt_projection(conn)?;",
+        Some(("receipt projections", Some(BoardFormat::Legacy))),
+    ),
+    (
+        "crate::work_embedding_jobs::ensure_schema(conn)?;",
+        Some(("embedding jobs", Some(BoardFormat::Legacy))),
+    ),
+    (
+        "crate::board_embed_queue::ensure_board_embed_queue(conn)?;",
+        Some(("embedding queue", Some(BoardFormat::Legacy))),
+    ),
+    ("}", None),
+    ("Ok(())", None),
+];
+
+#[test]
+fn every_receipt_step_has_a_look_in_the_receipt_probe() {
+    let source = include_str!("schema.rs");
+    let body = source
+        .split("fn receipt_steps(")
+        .nth(1)
+        .and_then(|rest| rest.split_once(") -> Result<(), SqliteError> {\n"))
+        .and_then(|(_, rest)| rest.split_once("\n}\n"))
+        .map(|(body, _)| body)
+        .expect("the body of receipt_steps");
+    let lines: Vec<&str> = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .collect();
+    let listed: Vec<&str> = RECEIPT_STEP_LOOKS.iter().map(|(line, _)| *line).collect();
+    assert_eq!(
+        lines, listed,
+        "a receipt step changed; give it a probe look"
+    );
+
+    for format in [BoardFormat::Legacy, BoardFormat::Compact] {
+        let looks: Vec<&str> = crate::schema::receipt_looks(format)
+            .into_iter()
+            .map(|(step, _)| step)
+            .collect();
+        let wanted: Vec<&str> = RECEIPT_STEP_LOOKS
+            .iter()
+            .filter_map(|(_, look)| *look)
+            .filter(|(_, only)| only.is_none_or(|only| only == format))
+            .map(|(look, _)| look)
+            .collect();
+        assert_eq!(looks, wanted, "{format:?}");
+    }
+}
+
+/// The names the receipt looks read from the batches' own text, so a
+/// statement added to one of them is looked for by name.
+#[test]
+fn the_receipt_looks_read_every_name_their_batches_make_and_drop() {
+    let read_indexes = crate::schema::work_board_read_indexes_sql();
+    let compact = crate::schema::compact_receipt_schema_sql();
+    let cases: [(&str, &str, &[&str], &[&str]); 3] = [
+        (
+            "read indexes",
+            &read_indexes,
+            &[
+                "idx_work_card_open_place",
+                "idx_work_card_live",
+                "idx_work_on_into",
+                "idx_work_answers_into",
+                "idx_work_requests",
+            ],
+            &["idx_work_card_place"],
+        ),
+        (
+            "compact receipt tables",
+            &compact,
+            &[
+                "work_receipts",
+                "idx_work_receipts_recipient",
+                "idx_work_receipts_seq",
+                "idx_work_receipts_recipient_seq",
+                "work_receipts_first_wins",
+                "work_change_floor",
+                "work_change_floor_never_falls",
+                "work_receipts_removed_raise_floor",
+            ],
+            &[],
+        ),
+        (
+            "notices table",
+            crate::work_notices::TABLE_SQL,
+            &["work_notices"],
+            &[],
+        ),
+    ];
+    for (name, sql, made, dropped) in cases {
+        let (found_made, found_dropped) = crate::schema::guarded_object_names(sql);
+        assert_eq!(found_made, made, "{name}");
+        assert_eq!(found_dropped, dropped, "{name}");
+    }
 }

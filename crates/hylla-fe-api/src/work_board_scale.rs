@@ -1207,7 +1207,7 @@ async fn a_delete_between_the_node_and_edge_reads_is_not_half_seen() {
     let gone = target.clone();
     spy.before_next_edges(Box::pin(async move {
         let other = WorkGraph::from_storage(Arc::new(
-            SqliteStorage::open_local(path)
+            SqliteStorage::open_local_as(path, hylla_storage_sqlite::StoreRole::Work)
                 .await
                 .expect("second handle"),
         ))
@@ -1287,9 +1287,12 @@ async fn the_mark_moves_on_every_change_and_only_then() {
 
     // Another handle on the same file: another process writing.
     let other = WorkGraph::from_storage(Arc::new(
-        SqliteStorage::open_local(dir.path().join("work.db"))
-            .await
-            .unwrap(),
+        SqliteStorage::open_local_as(
+            dir.path().join("work.db"),
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .unwrap(),
     ))
     .await
     .unwrap();

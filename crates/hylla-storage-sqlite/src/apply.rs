@@ -17,7 +17,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use hylla_model::{
     ApplyReport, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus,
-    Locator, Node, NodeId, Scope, Snapshot, SnapshotWindow, scope::evict_id_bounds,
+    INGEST_OWNED_OUTBOUND_KINDS, Locator, Node, NodeId, Scope, Snapshot, SnapshotWindow,
+    scope::evict_id_bounds,
 };
 use hylla_storage::traits::InitializeContentExpected;
 use hylla_storage::{
@@ -2213,7 +2214,8 @@ fn validate_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, SqliteError> {
 }
 
 /// [`validate_batch`] for a caller that knows the version its batch writes
-/// at: an eviction-only batch closes at `declared` instead of being refused.
+/// at: an eviction-only batch closes at `declared` instead of being refused,
+/// and no row that starts before it closes the batch's evictions earlier.
 fn validate_batch_at(
     cs: &ChangeSet,
     declared: Option<Snapshot>,
@@ -2239,14 +2241,16 @@ fn validate_batch_at(
 
     // The version this batch writes at, derived from its own content — an
     // eviction with no accompanying nodes/edges has no version to close prior
-    // windows at, so it is rejected rather than guessed.
+    // windows at, so it is rejected rather than guessed. A declared version
+    // counts as one more row: an ingest candidate's edge row that closes in
+    // place starts before it, and must not pull the eviction back.
     let batch_version: Option<Snapshot> = cs
         .nodes
         .iter()
         .map(|n| n.version.snapshot_start)
         .chain(cs.edges.iter().map(|e| e.version.snapshot_start))
-        .max()
-        .or(declared);
+        .chain(declared)
+        .max();
 
     if !cs.evict_file_paths.is_empty() && batch_version.is_none() {
         return Err(SqliteError::EvictionRequiresVersion);
@@ -2794,92 +2798,6 @@ fn open_rows_in_scope<P: rusqlite::Params>(
     }
     Ok(open.into_iter().collect())
 }
-
-/// Structural-ingest-OWNED OUTBOUND edge kinds — the `(edge_family, relation_kind)`
-/// pairs a structural re-ingest RE-EMITS from nodes it re-states (code/doc/chunk
-/// file+decl nodes AND `deps.Package` nodes), so a non-restated one is a genuine
-/// DROP the readded-open incident close must retire (fixB QA-MAJOR + fixB4). `""`
-/// relation_kind = the family's null verb ([`EdgeFamily::Contains`]).
-///
-/// SINGLE SOURCE for the readded-open ownership gate (no scattered literals).
-/// Each IN pair has a test that a dropped edge of it closes: the port contract
-/// tests in hylla-test-support `contract.rs` (both backends), and
-/// `a_reingest_that_drops_a_doc_link_closes_its_edge` in this file for
-/// `links-to`. A new pair gets such a test.
-///
-/// # COMPLETENESS — EXHAUSTIVE classification of EVERY outbound
-/// `(edge_family, relation_kind)` any structural-ingest-folded surface authors FROM
-/// a node a re-ingest re-states. Silent omission of a re-emitted kind = this EXACT
-/// bug class (stale edge left OPEN at HEAD after a re-ingest drops it).
-///
-/// IN (re-emitted each ingest from a re-stated node ⇒ a drop must retire):
-/// - `("contains","")` — code/doc/chunk `Contains` (builder `code.rs`, `doc.rs`,
-///   `chunk.rs`, `docload.rs`), authored FROM the file/parent node.
-/// - `("depends_on","imports")` — cross-file import edges (builder `code.rs`),
-///   authored FROM the file node.
-/// - `("depends_on","references")` — language-server edges (hylla-ingest `lsp/`):
-///   from a body-less container declaration to the body another file holds
-///   (`bodies.rs`), and from a unit to another unit of its own file that one of
-///   its imported names reaches (`imports.rs`). Both are re-asked every ingest.
-/// - `("depends_on", "calls"|"implements"|"re-exports")` — language-server edges
-///   (hylla-ingest `lsp/`), authored FROM a unit, type or re-exporting node every
-///   ingest re-states and re-asked every ingest: an answer that no longer comes is
-///   a drop.
-/// - `("depends_on","depends_on")` — within-corpus lockfile dep edges (hylla-deps
-///   `nav.rs` `DEPENDS_ON_KIND`, folded via `surfaces/lockfile` into the SAME
-///   evicting `apply`), authored FROM a `deps.Package` node. Its id holds the
-///   version, so it is the same id only while that version stays locked. A
-///   cargo-update re-ingest that keeps package X at its version re-states X
-///   (same `dep_package_id` ⇒ `readded_present`) while the lockfile DROPS
-///   X→Y-old, so that stale `depends_on` closes here; a package whose version
-///   moved is a new node, and the old one closes when the ingest evicts its id
-///   path. Falsifier-safe: the lockfile walker re-states ALL current dep
-///   edges each ingest, so the batch-restatement skip protects the live ones.
-/// - `("depends_on","links-to")` — Markdown link edges (hylla-ingest
-///   `doc_links.rs`), authored FROM the doc block that holds the link. Every
-///   ingest reads the links from the file's bytes again, so a link no longer
-///   there is a drop.
-///
-/// EXCLUDED (a re-ingest never re-states these ⇒ they MUST survive; true reason each):
-/// - `("depends_on","renamed-to")` — rename alias (builder `code.rs`/`doc.rs`
-///   `rename_edge`), authored FROM the KEPT stable decl id but PERSISTENT-BY-DESIGN
-///   (the "rename alias edges" rule): the slug registry makes the next stable
-///   re-ingest resolve `Stable` and NOT re-state the alias, so restatement-keyed
-///   retirement would erase rename history one ingest after every rename.
-/// - `("depends_on", "retracts"|"corrects"|"concern"|"reinstates")` — retraction verb
-///   edges (`retraction/apply.rs`), authored FROM an `external.RetractionNotice` node
-///   in the retraction pipeline's OWN `apply`; a structural code/doc re-ingest never
-///   re-states a notice node (never `readded_present` here). Cross-surface, must survive.
-/// - `("depends_on","flags")` — dep-drift / SARIF finding edges (hylla-deps `join.rs`,
-///   hylla-checks), authored FROM a `deps.Finding`/finding node in a separate JOIN
-///   landing pass; never re-stated by a structural re-ingest.
-/// - concept `expresses`/`analogous-to` (hylla-concept) — cross-surface, authored FROM
-///   concept nodes a structural ingest never re-states.
-/// - `defines_value_of` (any verb) — NOT EMITTED by any ingest surface yet; adding an
-///   emitter FROM a re-stated node must revisit this const.
-///
-/// WHY an allowlist and not the `algo_provenance` column: structural ingest spreads
-/// its edges across MANY provenance namespaces (`hylla-ingest.*`, `retraction-ingest@*`,
-/// `structural-ingest@*`, `hylla-deps@*`) with version suffixes, so no single
-/// provenance prefix cleanly separates ingest-owned from cross-surface — the schema
-/// has NO usable single ownership discriminator column. D-GROUP FOLLOW-UP (see
-/// open_questions): a dedicated edge-owner/surface discriminator COLUMN on `edges`
-/// retires both this const and its self-test mirror.
-///
-/// MAINTENANCE INVARIANT: any NEW ingest-folded outbound `(edge_family,
-/// relation_kind)` emitted FROM a re-stated node ⇒ MUST be classified here — added to
-/// the IN list, or documented EXCLUDED above with its true survival reason. Silent
-/// omission = this exact bug class.
-const INGEST_OWNED_OUTBOUND_KINDS: &[(&str, &str)] = &[
-    ("contains", ""),
-    ("depends_on", "imports"),
-    ("depends_on", "references"),
-    ("depends_on", "calls"),
-    ("depends_on", "implements"),
-    ("depends_on", "re-exports"),
-    ("depends_on", "depends_on"),
-    ("depends_on", hylla_model::edge::LINKS_TO_VERB),
-];
 
 /// Immutable scope + seed inputs for [`close_incident_edges`], bundled into ONE
 /// struct so the fn stays under the arg-count lint WITHOUT an `#[allow]` (fixB

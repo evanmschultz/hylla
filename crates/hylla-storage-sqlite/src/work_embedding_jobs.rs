@@ -27,7 +27,7 @@ fn job_columns(conn: &rusqlite::Connection) -> Result<Vec<String>, SqliteError> 
 
 /// Whether the file already holds every table and column [`ensure_schema`]
 /// makes, read from the schema alone.
-fn schema_current(conn: &rusqlite::Connection) -> Result<bool, SqliteError> {
+pub(crate) fn schema_current(conn: &rusqlite::Connection) -> Result<bool, SqliteError> {
     let columns = job_columns(conn)?;
     if !ADDED_JOB_COLUMNS
         .iter()

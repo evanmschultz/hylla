@@ -99,9 +99,12 @@ async fn same_as_whole(
 async fn a_held_board_reads_as_a_whole_read_after_every_kind_of_write() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(
-        SqliteStorage::open_local(dir.path().join("work.db"))
-            .await
-            .expect("work.db"),
+        SqliteStorage::open_local_as(
+            dir.path().join("work.db"),
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .expect("work.db"),
     );
     let work = WorkGraph::from_storage(store.clone())
         .await
@@ -356,7 +359,7 @@ async fn a_comment_landing_during_a_move_arrives_whole_on_the_next_read() {
     let on = target.clone();
     spy.before_next_edges(Box::pin(async move {
         let other = WorkGraph::from_storage(Arc::new(
-            SqliteStorage::open_local(path)
+            SqliteStorage::open_local_as(path, hylla_storage_sqlite::StoreRole::Work)
                 .await
                 .expect("second handle"),
         ))
@@ -379,9 +382,12 @@ async fn a_comment_landing_during_a_move_arrives_whole_on_the_next_read() {
     let after = kanban_board(&work, &settings, None, None).await.unwrap();
     assert_eq!(comments(&after), first + 1, "the next read has it");
     let whole = WorkGraph::from_storage(Arc::new(
-        SqliteStorage::open_local(dir.path().join("work.db"))
-            .await
-            .unwrap(),
+        SqliteStorage::open_local_as(
+            dir.path().join("work.db"),
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .unwrap(),
     ))
     .await
     .unwrap();
@@ -461,7 +467,7 @@ async fn a_move_that_fails_part_way_is_never_served_on_the_next_read() {
 
 async fn work_on_file(dir: &std::path::Path) -> WorkGraph {
     WorkGraph::from_storage(Arc::new(
-        SqliteStorage::open_local(dir.join("work.db"))
+        SqliteStorage::open_local_as(dir.join("work.db"), hylla_storage_sqlite::StoreRole::Work)
             .await
             .expect("work.db"),
     ))
@@ -476,9 +482,12 @@ async fn a_work_db_behind_the_held_mark_is_read_whole_again() {
     // and only its mark is lower.
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(
-        SqliteStorage::open_local(dir.path().join("work.db"))
-            .await
-            .unwrap(),
+        SqliteStorage::open_local_as(
+            dir.path().join("work.db"),
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .unwrap(),
     );
     let seeding = WorkGraph::from_storage(store.clone()).await.unwrap();
     seed_board(&seeding, 3, dir.path()).await;
@@ -530,9 +539,12 @@ async fn a_work_db_behind_the_held_mark_is_read_whole_again() {
 async fn another_store_ahead_of_the_held_mark_is_read_whole_again() {
     let held_dir = tempfile::tempdir().unwrap();
     let held = Arc::new(
-        SqliteStorage::open_local(held_dir.path().join("work.db"))
-            .await
-            .unwrap(),
+        SqliteStorage::open_local_as(
+            held_dir.path().join("work.db"),
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .unwrap(),
     );
     seed_board(
         &WorkGraph::from_storage(held.clone()).await.unwrap(),
@@ -542,9 +554,12 @@ async fn another_store_ahead_of_the_held_mark_is_read_whole_again() {
     .await;
     let other_dir = tempfile::tempdir().unwrap();
     let other = Arc::new(
-        SqliteStorage::open_local(other_dir.path().join("work.db"))
-            .await
-            .unwrap(),
+        SqliteStorage::open_local_as(
+            other_dir.path().join("work.db"),
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .unwrap(),
     );
     let other_work = WorkGraph::from_storage(other.clone()).await.unwrap();
     seed_board(&other_work, 12, other_dir.path()).await;

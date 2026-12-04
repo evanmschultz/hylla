@@ -57,7 +57,9 @@ pub(super) async fn world_on(files: &[(&str, &[u8])], file: Option<BoardFormat>)
             .await
             .expect("file work graph")
     } else {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+            .await
+            .expect("open");
         WorkGraph::from_storage(std::sync::Arc::new(storage))
             .await
             .expect("schema")

@@ -41,12 +41,18 @@ pub struct WorkNoticeRow {
 /// read mark and a clear find a row by key, and the list reads every row.
 /// `uuid` is the row's own uuid and its version.
 pub(crate) fn ensure_schema(conn: &Connection) -> Result<(), SqliteError> {
-    conn.execute_batch(concat!(
-        "CREATE TABLE IF NOT EXISTS work_notices (
+    conn.execute_batch(TABLE_SQL)?;
+    Ok(())
+}
+
+/// The notices table of [`ensure_schema`], `IF NOT EXISTS` so a second
+/// open changes nothing.
+pub(crate) const TABLE_SQL: &str = concat!(
+    "CREATE TABLE IF NOT EXISTS work_notices (
             key         BLOB    NOT NULL PRIMARY KEY CHECK (length(key) = 16),
             uuid        TEXT    NOT NULL ",
-        hylla_sqlite::uuid_v4_default!(),
-        ",
+    hylla_sqlite::uuid_v4_default!(),
+    ",
             at          TEXT    NOT NULL,
             source      INTEGER NOT NULL CHECK (source IN (0, 1)),
             kind        INTEGER NOT NULL CHECK (kind BETWEEN 0 AND 5),
@@ -60,9 +66,7 @@ pub(crate) fn ensure_schema(conn: &Connection) -> Result<(), SqliteError> {
             origin      TEXT,
             read        INTEGER NOT NULL CHECK (read IN (0, 1))
         ) WITHOUT ROWID;"
-    ))?;
-    Ok(())
-}
+);
 
 const COLUMNS: &str = "key, uuid, at, source, kind, agent, tab_id, leaf_id, session, \
                        shell_pid, title, question_id, origin, read";
