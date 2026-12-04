@@ -246,7 +246,7 @@ async fn fe(w: &World, call: &Call<'_>) -> Result<hylla_fe_api::IngestSummary, F
         .await
         .ingest_start(IngestRequest {
             repo: w.repo.clone(),
-            artifact: ArtifactRef::new(call.artifact, "main").expect("ref"),
+            artifact: ArtifactRef::new(call.artifact, "main").expect("ref").into(),
             version: "0.0.1".into(),
             artifact_type: call.artifact_type.into(),
             prompt_profile: call.prompt_set.into(),
@@ -1908,7 +1908,7 @@ async fn an_open_edit_session_refuses_with_one_typed_object_on_every_host() {
         .await
         .ingest_start(IngestRequest {
             repo: w.repo.clone(),
-            artifact: ArtifactRef::new(fe_artifact, "main").expect("ref"),
+            artifact: ArtifactRef::new(fe_artifact, "main").expect("ref").into(),
             version: "0.0.2".into(),
             artifact_type: "code".into(),
             prompt_profile: "default".into(),

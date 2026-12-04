@@ -237,7 +237,7 @@ async fn fe_answer(s: &Setup) -> String {
         .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(s.settings.clone())));
     api.ingest_start(IngestRequest {
         repo: s.repo.clone(),
-        artifact: ArtifactRef::new(ARTIFACT, "main").expect("ref"),
+        artifact: ArtifactRef::new(ARTIFACT, "main").expect("ref").into(),
         version: "0.0.1".into(),
         artifact_type: "code".into(),
         prompt_profile: "docs".into(),

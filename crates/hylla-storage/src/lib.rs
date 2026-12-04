@@ -14,6 +14,7 @@
 pub mod blob;
 pub mod board_format;
 pub mod error;
+pub mod lean_write;
 pub mod traits;
 mod work_embedding_job;
 
@@ -32,6 +33,10 @@ pub use error::{
 };
 /// Re-exported beside [`EmbeddingWrite`], whose target identity it completes.
 pub use hylla_model::EmbeddingFacet;
+pub use lean_write::{
+    LeanBoardWrite, LeanBoardWritten, LeanChange, LeanChangeField, LeanOp, LeanPlace, LeanTrace,
+    lean_link_trace_id,
+};
 pub use traits::{
     AbandonReport, Activation, ArtifactMeta, CasExpectation, CasIntent, ConceptRefineWrite,
     DoiBinding, EdgeLabelCount, EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite,

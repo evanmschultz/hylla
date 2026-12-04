@@ -358,7 +358,12 @@ export interface ArtifactSummary {
  */
 export interface IngestRequest {
   repo: string;
-  artifact: ArtifactRef;
+  /**
+   * The artifact to store under. Each field left out, or the whole of it, the
+   * core decides from the checkout: the repository's id and the branch
+   * checked out.
+   */
+  artifact?: { artifact_id?: string; branch?: string };
   version: string;
   /** What the artifact is (`code`, `docs`, …). Required. */
   artifact_type: string;
@@ -401,6 +406,8 @@ export interface IngestTypeDefaultRequest {
 
 /** Terminal counts from one completed ingest — `hylla_fe_api::IngestSummary`. */
 export interface IngestSummary {
+  /** The artifact and branch the ingest stored under. */
+  artifact: ArtifactRef;
   files_walked: number;
   files_ingested: number;
   files_skipped: number;
