@@ -20,11 +20,10 @@ overrides:
   # resolved 3.1.8. 3.1.9 is past minimumReleaseAge and inside
   # ajv's ^3.0.1.
   "fast-uri@^3": 3.1.9
-  # WHY: GHSA-qm7q-q8h9-jg8q is fixed in 3.4.18 (GHSA-cg2g-xh64-v4q7,
-  # GHSA-mrv2-3pqr-j5jr and GHSA-c6gr-qvv4-5v3f earlier, in 3.4.17);
-  # @cosmos.gl/graph and mermaid resolve below it. 3.4.18 is past
+  # WHY: GHSA-hrxw-jjj6-2g2j is fixed in 3.5.0 (GHSA-qm7q-q8h9-jg8q earlier, in
+  # 3.4.18); @cosmos.gl/graph and mermaid resolve below it. 3.5.0 is past
   # minimumReleaseAge and inside their ^3 range.
-  "dompurify@^3": 3.4.18
+  "dompurify@^3": 3.5.0
   # WHY: GHSA-68fv-2mgg-jv7q is fixed in 1.2.2; @tailwindcss/node, css-tree,
   # postcss and magicast resolved 1.2.1. The pin keeps a re-resolve from
   # landing back on 1.2.1. 1.2.2 is the newest, past minimumReleaseAge and
