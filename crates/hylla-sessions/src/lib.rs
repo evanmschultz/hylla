@@ -54,7 +54,7 @@ pub use process::{ClosingSession, Reaping, wait_exit_unreaped};
 pub use proto::{
     AGENT_LAUNCH_BOUND, AgentLaunchAnswer, AgentLaunchAsk, AlreadyThere, Attached, Exited,
     Handover, HandoverResult, INGEST_BEAT, INGEST_BUILD, INGEST_FRAME_BOUND, INGEST_IDLE_BOUND,
-    Identity, IngestAnswer, IngestAsk, IngestAskMode, IngestProgress, InputStalled,
+    Identity, IngestAnswer, IngestAnswered, IngestAsk, IngestAskMode, IngestProgress, InputStalled,
     LAUNCH_EDIT_KEYS, LAUNCH_EDIT_REFUSED_CODE, LAUNCH_EDIT_REFUSED_WORDS, Listed, NOT_HOSTED_CODE,
     Open, Owner, PROTOCOL, Resize,
 };
