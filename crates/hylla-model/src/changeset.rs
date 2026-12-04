@@ -56,6 +56,13 @@ pub struct ChangeSet {
     /// batch, an ingest-owned outbound edge that a re-stated node no longer
     /// declares closes too, while an edge another surface authored survives
     /// (the `eviction_*` cases in `hylla-test-support`'s storage contract).
+    /// A batch closes one open edge of a node it does not restate by carrying
+    /// that edge closed, from its open row's own start, and the node's other
+    /// edges stay as they are. The ingest checkpoint path (a candidate with a
+    /// declared version) closes such a row in place. A plain apply takes its
+    /// batch version from the largest row start, so a batch of only closing
+    /// rows with evictions is not a shape any caller sends and is not
+    /// supported.
     /// This does not make a dangling edge impossible: a batch may still add an
     /// edge to an endpoint that never existed, so reads keep filtering edges
     /// whose endpoint is absent at HEAD.
@@ -79,7 +86,10 @@ pub struct ChangeSet {
 /// DROP the readded-open incident close must retire. `""` relation_kind = the
 /// family's null verb ([`EdgeFamily::Contains`](crate::EdgeFamily::Contains)).
 ///
-/// SINGLE SOURCE for the readded-open ownership gate (no scattered literals).
+/// SINGLE SOURCE for the readded-open ownership gate (no scattered literals),
+/// and for the hylla-ingest keep step (`unchanged.rs`): a node it keeps closes
+/// a dropped outbound edge in place only of a kind listed here, so a kept node
+/// and a restated one end with the same open edges.
 /// Each IN pair has a test that a dropped edge of it closes: the port contract
 /// tests in hylla-test-support `contract.rs` (both backends), and
 /// `a_reingest_that_drops_a_doc_link_closes_its_edge` in hylla-storage-sqlite
