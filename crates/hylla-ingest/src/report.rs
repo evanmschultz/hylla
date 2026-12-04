@@ -1511,9 +1511,10 @@ pub struct IngestReport {
     pub structural_only: Option<StructuralOnlyReport>,
 }
 
-/// What a re-ingest kept: files whose every row was identical to the open row
-/// before it, and the node and edge rows of those files and of unchanged nodes
-/// outside any file. Counted work: an unchanged re-ingest keeps every
+/// What a re-ingest kept: files whose every node row was identical to the
+/// open row before it, and the node and edge rows of those files and of
+/// unchanged nodes outside any file. A kept node whose outbound edges changed
+/// still counts: its row and its unchanged edges stay open. Counted work: an unchanged re-ingest keeps every
 /// row and writes none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct UnchangedReport {

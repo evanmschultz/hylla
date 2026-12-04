@@ -56,6 +56,9 @@ pub struct ChangeSet {
     /// batch, an ingest-owned outbound edge that a re-stated node no longer
     /// declares closes too, while an edge another surface authored survives
     /// (the `eviction_*` cases in `hylla-test-support`'s storage contract).
+    /// A batch closes one open edge of a node it does not restate by carrying
+    /// that edge closed, from its open row's own start: the row closes in
+    /// place, evicting or not, and the node's other edges stay as they are.
     /// This does not make a dangling edge impossible: a batch may still add an
     /// edge to an endpoint that never existed, so reads keep filtering edges
     /// whose endpoint is absent at HEAD.

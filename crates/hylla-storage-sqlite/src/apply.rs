@@ -2213,7 +2213,8 @@ fn validate_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, SqliteError> {
 }
 
 /// [`validate_batch`] for a caller that knows the version its batch writes
-/// at: an eviction-only batch closes at `declared` instead of being refused.
+/// at: an eviction-only batch closes at `declared` instead of being refused,
+/// and no row that starts before it closes the batch's evictions earlier.
 fn validate_batch_at(
     cs: &ChangeSet,
     declared: Option<Snapshot>,
@@ -2239,14 +2240,16 @@ fn validate_batch_at(
 
     // The version this batch writes at, derived from its own content — an
     // eviction with no accompanying nodes/edges has no version to close prior
-    // windows at, so it is rejected rather than guessed.
+    // windows at, so it is rejected rather than guessed. A declared version
+    // counts as one more row: an ingest candidate's edge row that closes in
+    // place starts before it, and must not pull the eviction back.
     let batch_version: Option<Snapshot> = cs
         .nodes
         .iter()
         .map(|n| n.version.snapshot_start)
         .chain(cs.edges.iter().map(|e| e.version.snapshot_start))
-        .max()
-        .or(declared);
+        .chain(declared)
+        .max();
 
     if !cs.evict_file_paths.is_empty() && batch_version.is_none() {
         return Err(SqliteError::EvictionRequiresVersion);

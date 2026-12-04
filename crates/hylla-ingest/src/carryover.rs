@@ -23,10 +23,10 @@
 //! it holds, and never along a use no edge carries.
 //!
 //! The developer's ruling decides which of those nodes get a new row: only
-//! those where a summary is at stake. A node that changed itself
+//! those where a summary is at stake. A node whose own text changed
 //! is written anyway, its row differing from the open one. A node owed only
-//! through what it depends on gets a new generation when its open row holds a
-//! summary, which the new row drops. One that holds none keeps its row: nothing
+//! through what it depends on, its dependency targets changed included, gets a
+//! new generation when its open row holds a summary, which the new row drops. One that holds none keeps its row: nothing
 //! of it changed, and with no summary on it the feed offers it already. A
 //! summary submit anchors the generation of each direct dependency at the pin
 //! its context was read at, so a submit whose pin is older than a dependency's
@@ -404,7 +404,8 @@ pub(crate) struct Owed {
     /// Every node that owes a new summary: [`restated`]'s answer.
     pub(crate) summaries: HashSet<NodeId>,
     /// The nodes that owe a new row though their row may read as unchanged:
-    /// each seed, and each owing node whose previous row holds a summary.
+    /// each node that is new or whose own text changed, and each owing node
+    /// whose previous row holds a summary.
     pub(crate) rows: HashSet<NodeId>,
 }
 
@@ -444,15 +445,20 @@ pub(crate) fn owed(
     let side_after = Side::of(nodes.iter(), edges, &files);
     let mut same = SameBytes::default();
     let mut stale: Vec<bool> = Vec::with_capacity(nodes.len());
+    // The seeds whose own text changed: their row differs, so each owes a
+    // new one whatever it holds.
+    let mut own: Vec<bool> = Vec::with_capacity(nodes.len());
     for n in nodes {
-        // A seed: the node itself changed.
-        stale.push(match previous.get(&n.core.id) {
-            None => true,
-            Some(prev) => {
-                own_text_changed(&prev.core, &side_before, &n.core, &side_after, &mut same)
-                    || before.get(&n.core.id) != after.get(&n.core.id)
-            }
-        });
+        // A seed: the node itself changed, or what it depends on did.
+        let (text, targets) = match previous.get(&n.core.id) {
+            None => (true, false),
+            Some(prev) => (
+                own_text_changed(&prev.core, &side_before, &n.core, &side_after, &mut same),
+                before.get(&n.core.id) != after.get(&n.core.id),
+            ),
+        };
+        own.push(text);
+        stale.push(text || targets);
     }
 
     // dependants[i] = the candidate nodes whose summary accumulates node i.
@@ -463,7 +469,6 @@ pub(crate) fn owed(
         }
     }
 
-    let seeds = stale.clone();
     // A cycle (mutual recursion, an SCC of calls) settles because a node is
     // pushed only on the transition to stale.
     let mut frontier: Vec<usize> = stale
@@ -480,7 +485,7 @@ pub(crate) fn owed(
         }
     }
     let mut owed = Owed::default();
-    for ((node, stale), seed) in nodes.iter().zip(stale).zip(seeds) {
+    for ((node, stale), own) in nodes.iter().zip(stale).zip(own) {
         if !stale {
             continue;
         }
@@ -491,7 +496,7 @@ pub(crate) fn owed(
                 prev.enrichment.is_some()
             }
         });
-        if seed || at_stake {
+        if own || at_stake {
             owed.rows.insert(node.core.id.clone());
         } else if replay {
             continue;
@@ -861,6 +866,43 @@ mod tests {
             ("summarised", true, true),
             ("bare", true, false),
             ("unrelated", false, false),
+        ] {
+            if owed.summaries.contains(&id(name)) != summary {
+                wrong.push(format!("{name} owes a summary: {}", !summary));
+            }
+            if owed.rows.contains(&id(name)) != row {
+                wrong.push(format!("{name} owes a row: {}", !row));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A node whose dependency targets changed owes a new summary, though its
+    /// own text did not change: one built from a callee that is gone
+    /// describes a call that is not there. Its row is the same, so it owes a
+    /// new row only where a summary is at stake, as a dependant does.
+    #[test]
+    fn a_changed_dependency_target_owes_a_new_row_only_where_a_summary_is_at_stake() {
+        let previous = previous_of(vec![
+            node("target", "target body"),
+            summarized("summarised", "summarised body"),
+            node("bare", "bare body"),
+        ]);
+        let candidate = vec![
+            node("target", "target body"),
+            node("summarised", "summarised body"),
+            node("bare", "bare body"),
+        ];
+        let before = vec![
+            edge("summarised", "target", EdgeFamily::DependsOn, Some("calls")),
+            edge("bare", "target", EdgeFamily::DependsOn, Some("calls")),
+        ];
+        let owed = owed(&previous, &before, &candidate, &[], false);
+        let mut wrong = Vec::new();
+        for (name, summary, row) in [
+            ("target", false, false),
+            ("summarised", true, true),
+            ("bare", true, false),
         ] {
             if owed.summaries.contains(&id(name)) != summary {
                 wrong.push(format!("{name} owes a summary: {}", !summary));

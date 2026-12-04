@@ -2893,7 +2893,13 @@ where
             }
         }
         let unchanged = if keeps {
-            crate::unchanged::keep_unchanged(&mut cs, &reader.nodes, &prior_edges, &restated)
+            crate::unchanged::keep_unchanged(
+                &mut cs,
+                &reader.nodes,
+                &prior_edges,
+                &restated,
+                version,
+            )
         } else {
             if !reader.nodes.is_empty() {
                 tracing::info!(
@@ -10120,6 +10126,166 @@ mod tests {
         );
         assert!(outside.is_empty(), "written outside b.rs: {outside:?}");
         assert!(second.unchanged.nodes > 0, "{second:?}");
+    }
+
+    /// The developer's words: "a node that doesn't change may have different
+    /// edges per version". No byte changes between the ingests: only what the
+    /// server answers for `k` does. `k` keeps its row and its call to `g`.
+    /// The call it no longer makes closes, and nothing else of its file is
+    /// written. A retry of that candidate replays it. When the call comes back,
+    /// only that call opens.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unchanged_node_keeps_its_row_when_only_one_outbound_edge_changes() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        commit_files(
+            &root,
+            &[
+                (
+                    "rust/Cargo.toml",
+                    "[package]\nname = \"edges\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+                ),
+                ("rust/src/lib.rs", "pub mod b;\npub mod c;\npub mod d;\n"),
+                ("rust/src/b.rs", "pub fn g() -> i32 {\n    1\n}\n"),
+                (
+                    "rust/src/c.rs",
+                    "pub fn k() -> i32 {\n    crate::b::g() + crate::d::lone()\n}\n\npub fn sibling() -> i32 {\n    2\n}\n",
+                ),
+                ("rust/src/d.rs", "pub fn lone() -> i32 {\n    7\n}\n"),
+            ],
+        );
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/edges", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (_blobs, blob_dir) = blob_store();
+        let blob_root = utf8_root(&blob_dir);
+        let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
+        let unit = |file: &str, name: &str| {
+            hylla_model::NodeIdBuilder::new(&artifact)
+                .segment(format!("rust/src/{file}.rs"))
+                .segment(name)
+                .build()
+        };
+        // Each ingest asks a server of its own, so each may answer
+        // differently for bytes that did not change.
+        let ingest = |snapshot: i64, answer: &'static [(&'static str, &'static str)]| {
+            let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(
+                storage.clone(),
+                None,
+                FsBlobStore::new(blob_root.clone()),
+            )
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(
+                warm_rust_server(&[&calls(answer)])
+                    .in_workspace_root(workspace.clone())
+                    .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
+                    // Closed at release: the next ingest starts its own.
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+            )
+            .with_structural_only();
+            let root = root.clone();
+            let artifact = artifact.clone();
+            async move {
+                pipeline
+                    // `commit_files` writes no index, so git reports the tree dirty.
+                    .ingest_allow_dirty(&root, artifact, at(snapshot), true)
+                    .await
+                    .expect("ingest")
+            }
+        };
+        // Every row ever written, closed history included.
+        let history = || async {
+            let nodes = all_committed_rows(&storage, &scope).await;
+            let mut edges = Vec::new();
+            let mut rows = storage.edges(hylla_model::EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(hylla_model::SnapshotPredicate::AtOrAfter(
+                    Snapshot::committed(0).expect("band zero"),
+                )),
+                ..Default::default()
+            });
+            while let Some(edge) = rows.next().await {
+                edges.push(edge.expect("edge row"));
+            }
+            (nodes, edges)
+        };
+        let both: &'static [(&'static str, &'static str)] = &[("k", "g"), ("k", "lone")];
+        let one: &'static [(&'static str, &'static str)] = &[("k", "g")];
+        let k = unit("c", "k");
+        let dropped = |edge: &hylla_model::Edge| edge.from == k && edge.to == unit("d", "lone");
+
+        ingest(1, both).await;
+        let (nodes_before, edges_before) = history().await;
+        assert!(
+            edges_before.iter().any(dropped)
+                && edges_before
+                    .iter()
+                    .any(|e| e.from == k && e.to == unit("b", "g")),
+            "the fixture needs k -> g and k -> lone: {edges_before:?}"
+        );
+
+        let second = ingest(2, one).await;
+        for (file, name) in [("c", "k"), ("c", "sibling"), ("b", "g"), ("d", "lone")] {
+            let open = storage
+                .get_node(&scope, &unit(file, name))
+                .await
+                .expect("open");
+            assert_eq!(open.version.snapshot_start, at(1), "`{name}` keeps its row");
+        }
+        let (nodes_after, edges_after) = history().await;
+        assert_eq!(
+            nodes_after.len(),
+            nodes_before.len(),
+            "a node row was written: {second:?}"
+        );
+        assert_eq!(second.nodes_written, 0, "{second:?}");
+        assert_eq!(
+            edges_after.len(),
+            edges_before.len(),
+            "the dropped call closes in place; no edge row is added"
+        );
+        assert_eq!(
+            second.windows_closed, 1,
+            "only the dropped call closes: {second:?}"
+        );
+        for edge in &edges_after {
+            let expected = if dropped(edge) {
+                hylla_model::SnapshotWindow::open(at(1))
+                    .close(at(2))
+                    .expect("forward")
+            } else {
+                hylla_model::SnapshotWindow::open(at(1))
+            };
+            assert_eq!(edge.version, expected, "{edge:?}");
+        }
+
+        let replayed = ingest(2, one).await;
+        assert_eq!(
+            replayed.nodes_written, 0,
+            "a retry replays the candidate: {replayed:?}"
+        );
+
+        let third = ingest(3, both).await;
+        assert_eq!(third.nodes_written, 0, "{third:?}");
+        assert_eq!(third.windows_closed, 0, "{third:?}");
+        let (nodes_last, edges_last) = history().await;
+        assert_eq!(
+            nodes_last.len(),
+            nodes_before.len(),
+            "a node row was written"
+        );
+        assert_eq!(
+            edges_last.len(),
+            edges_before.len() + 1,
+            "only the call that came back opens"
+        );
+        let reopened: Vec<&hylla_model::Edge> = edges_last
+            .iter()
+            .filter(|e| dropped(e) && e.version.is_open())
+            .collect();
+        assert_eq!(reopened.len(), 1, "{edges_last:?}");
+        assert_eq!(reopened[0].version.snapshot_start, at(3));
     }
 
     /// A retry of the finalized candidate after a summary landed in place on

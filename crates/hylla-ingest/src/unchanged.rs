@@ -7,11 +7,21 @@
 //! (the work is counted, and an unchanged re-ingest writes none).
 //!
 //! Eviction is per walked file, so a file is kept or restated WHOLE: kept only
-//! when every node under it is identical to its open row with an identical set
-//! of outbound edges, and no open node under it is missing from the candidate.
-//! Any other file is restated as before, every node and every outbound edge,
-//! because the store retires a restated node's outbound edges the batch does
-//! not carry. A node under no walked file is kept on the same test alone.
+//! when every node under it is identical to its open row and no open node
+//! under it is missing from the candidate. Any other file is restated as
+//! before, every node and every outbound edge, because the store retires a
+//! restated node's outbound edges the batch does not carry. A node under no
+//! walked file is kept on the same test alone.
+//!
+//! A node may keep its bytes while its outbound edges change: a language
+//! server finds another call, or a callee goes away. Such a node keeps its row
+//! and its file stays kept. Only its new and changed edges are written, and
+//! each edge it no longer declares is written closed at the candidate
+//! snapshot, from its own open row's start, so the store closes that row in
+//! place. Only a dropped edge of a kind the node still declares is closed
+//! this way: those are the kinds this ingest writes from the node. A drop of
+//! any other kind, or one the window cannot close, restates the node with its
+//! file as before, so the store's own rule decides which of its edges close.
 //!
 //! A node whose dependency changed is restated though its own row is
 //! identical when its open row holds a summary: the summary no longer holds,
@@ -23,7 +33,8 @@ use std::collections::{HashMap, HashSet};
 
 use camino::Utf8PathBuf;
 use hylla_model::{
-    ChangeSet, Edge, EmbeddingEligibility, EmbeddingIneligibleReason, Node, NodeId, evict_id_bounds,
+    ChangeSet, Edge, EmbeddingEligibility, EmbeddingIneligibleReason, Node, NodeId, Snapshot,
+    SnapshotWindow, evict_id_bounds,
 };
 
 use crate::report::UnchangedReport;
@@ -31,8 +42,11 @@ use crate::report::UnchangedReport;
 /// Drops from `cs` every node and edge identical to its open row in
 /// `previous` / `previous_edges` (the open graph at the ingest's base), and
 /// every walked file whose rows are all kept from `cs.evict_file_paths`.
+/// A kept node whose outbound edges changed keeps its row: its new and
+/// changed edges stay in `cs`, and each edge it no longer declares is added
+/// closed at `at`, the candidate snapshot.
 ///
-/// `previous_edges` are every open edge of the artifact at that base;
+/// `previous_edges` are every edge of the artifact at that base;
 /// `restated` names the nodes that owe a new generation whatever their row
 /// holds, so neither they nor their files are kept.
 pub fn keep_unchanged(
@@ -40,6 +54,7 @@ pub fn keep_unchanged(
     previous: &HashMap<NodeId, Node>,
     previous_edges: &[Edge],
     restated: &HashSet<NodeId>,
+    at: Snapshot,
 ) -> UnchangedReport {
     let Some(artifact) = cs.scope.artifact().cloned() else {
         return UnchangedReport::default();
@@ -71,7 +86,7 @@ pub fn keep_unchanged(
         let id = node.core.id.as_str();
         let ends = id
             .match_indices('/')
-            .map(|(at, _)| at)
+            .map(|(cut, _)| cut)
             .chain(std::iter::once(id.len()));
         for end in ends {
             if let Some(index) = root_of.get(&id[..end])
@@ -83,64 +98,99 @@ pub fn keep_unchanged(
         found
     };
 
-    let outbound = |edges: &'_ [Edge]| -> HashMap<NodeId, Vec<usize>> {
-        let mut out: HashMap<NodeId, Vec<usize>> = HashMap::new();
-        for (index, edge) in edges.iter().enumerate() {
-            out.entry(edge.from.clone()).or_default().push(index);
-        }
-        out
-    };
-    let open_edges: Vec<Edge> = previous_edges
+    // The base's outbound edges: those open there, and those a first attempt
+    // of this candidate closed at it, so a retry decides as that attempt did.
+    let mut before: HashMap<&NodeId, Vec<&Edge>> = HashMap::new();
+    for edge in previous_edges
         .iter()
-        .filter(|edge| edge.version.is_open())
-        .cloned()
-        .collect();
-    let before = outbound(&open_edges);
-    let after = outbound(&cs.edges);
+        .filter(|edge| edge.version.snapshot_end.is_none_or(|end| end == at))
+    {
+        before.entry(&edge.from).or_default().push(edge);
+    }
+    let mut after: HashMap<&NodeId, Vec<usize>> = HashMap::new();
+    for (index, edge) in cs.edges.iter().enumerate() {
+        after.entry(&edge.from).or_default().push(index);
+    }
 
-    let same_outbound = |id: &NodeId| -> bool {
-        let mut old: Vec<&Edge> = before
+    // What each candidate node's outbound edges need, or `None` when the
+    // node must be restated with its file.
+    let outbound = |id: &NodeId| -> Option<Outbound> {
+        let old: HashMap<EdgeKey<'_>, &Edge> = before
             .get(id)
-            .map(|at| at.iter().map(|i| &open_edges[*i]).collect())
+            .map(|edges| edges.iter().map(|edge| (edge_key(edge), *edge)).collect())
             .unwrap_or_default();
-        let mut new: Vec<&Edge> = after
-            .get(id)
-            .map(|at| at.iter().map(|i| &cs.edges[*i]).collect())
-            .unwrap_or_default();
-        if old.len() != new.len() {
-            return false;
+        let new: &[usize] = after.get(id).map(Vec::as_slice).unwrap_or_default();
+        let mut outcome = Outbound::default();
+        let mut declared: HashSet<EdgeKey<'_>> = HashSet::new();
+        let mut kinds: HashSet<(&str, &str)> = HashSet::new();
+        for index in new {
+            let edge = &cs.edges[*index];
+            let key = edge_key(edge);
+            declared.insert(key);
+            kinds.insert((key.2, key.3));
+            if old
+                .get(&key)
+                .is_some_and(|prior| prior.version.is_open() && same_edge(prior, edge))
+            {
+                outcome.identical.push(*index);
+            }
         }
-        old.sort_by(|a, b| edge_key(a).cmp(&edge_key(b)));
-        new.sort_by(|a, b| edge_key(a).cmp(&edge_key(b)));
-        old.iter().zip(&new).all(|(a, b)| same_edge(a, b))
+        let mut gone: Vec<&Edge> = old
+            .iter()
+            .filter(|(key, _)| !declared.contains(*key))
+            .map(|(_, edge)| *edge)
+            .collect();
+        gone.sort_by(|a, b| edge_key(a).cmp(&edge_key(b)));
+        for prior in gone {
+            // Only a kind the node still declares is one this ingest owns
+            // from it; any other drop is left to the store's own rule, which
+            // the node's restatement reaches.
+            let key = edge_key(prior);
+            if !kinds.contains(&(key.2, key.3)) {
+                return None;
+            }
+            let window = SnapshotWindow::open(prior.version.snapshot_start)
+                .close(at)
+                .ok()?;
+            outcome.closes.push(Edge {
+                version: window,
+                ..prior.clone()
+            });
+        }
+        Some(outcome)
     };
-    let same: Vec<bool> = cs
+    let plans: Vec<Option<Outbound>> = cs
         .nodes
         .iter()
         .map(|node| {
-            !restated.contains(&node.core.id)
+            let same_row = !restated.contains(&node.core.id)
                 && previous.get(&node.core.id).is_some_and(|prior| {
                     prior.version.is_open()
                         && prior.core == node.core
                         && prior.enrichment == node.enrichment
-                })
-                && same_outbound(&node.core.id)
+                });
+            if same_row {
+                outbound(&node.core.id)
+            } else {
+                None
+            }
         })
         .collect();
 
-    // A file is restated whole when anything under it changed, appeared, or
-    // went missing.
+    // A file is restated whole when a row under it changed, appeared, or
+    // went missing. A node whose row is identical leaves its file kept,
+    // whatever its outbound edges did.
     let mut changed = vec![false; cs.evict_file_paths.len()];
     let candidate_ids: HashSet<&NodeId> = cs.nodes.iter().map(|n| &n.core.id).collect();
     let mut node_owners: Vec<Vec<usize>> = Vec::with_capacity(cs.nodes.len());
-    for (node, same) in cs.nodes.iter().zip(&same) {
-        let at = owners(node);
-        if !same {
-            for index in &at {
+    for (node, plan) in cs.nodes.iter().zip(&plans) {
+        let files = owners(node);
+        if plan.is_none() {
+            for index in &files {
                 changed[*index] = true;
             }
         }
-        node_owners.push(at);
+        node_owners.push(files);
     }
     for prior in previous.values() {
         if prior.version.is_closed() || candidate_ids.contains(&prior.core.id) {
@@ -151,35 +201,52 @@ pub fn keep_unchanged(
         }
     }
 
-    let kept: Vec<bool> = same
-        .iter()
-        .zip(&node_owners)
-        .map(|(same, at)| *same && at.iter().all(|index| !changed[*index]))
-        .collect();
-    let dropped: HashSet<NodeId> = cs
-        .nodes
-        .iter()
-        .zip(&kept)
-        .filter(|(_, kept)| **kept)
-        .map(|(node, _)| node.core.id.clone())
-        .collect();
+    let mut kept = Vec::with_capacity(cs.nodes.len());
+    let mut identical: HashSet<usize> = HashSet::new();
+    let mut closes: Vec<Edge> = Vec::new();
+    for (plan, files) in plans.into_iter().zip(&node_owners) {
+        let keep = files.iter().all(|index| !changed[*index]);
+        match plan {
+            Some(plan) if keep => {
+                identical.extend(plan.identical);
+                closes.extend(plan.closes);
+                kept.push(true);
+            }
+            _ => kept.push(false),
+        }
+    }
 
     let files_before = cs.evict_file_paths.len();
     let nodes_before = cs.nodes.len();
-    let edges_before = cs.edges.len();
     let mut keep_path = changed.into_iter();
     cs.evict_file_paths
         .retain(|_| keep_path.next().expect("one flag per walked file"));
     let mut keep_node = kept.into_iter();
     cs.nodes
         .retain(|_| !keep_node.next().expect("one flag per candidate node"));
-    cs.edges.retain(|edge| !dropped.contains(&edge.from));
+    let mut index = 0;
+    cs.edges.retain(|_| {
+        let written = !identical.contains(&index);
+        index += 1;
+        written
+    });
+    cs.edges.extend(closes);
 
     UnchangedReport {
         files: count(files_before - cs.evict_file_paths.len()),
         nodes: count(nodes_before - cs.nodes.len()),
-        edges: count(edges_before - cs.edges.len()),
+        edges: count(identical.len()),
     }
+}
+
+/// What a kept node's outbound edges write: none of its identical ones,
+/// and each one it no longer declares, closed.
+#[derive(Default)]
+struct Outbound {
+    /// The candidate edges identical to their open row, by index.
+    identical: Vec<usize>,
+    /// The open rows of the edges the node no longer declares, closed.
+    closes: Vec<Edge>,
 }
 
 /// The candidate nodes that would be kept with an open row whose kind is
@@ -213,8 +280,11 @@ fn count(n: usize) -> u64 {
     u64::try_from(n).expect("usize count fits the u64 wire width")
 }
 
+/// The store's identity of an edge row: from, to, family and relation kind.
+type EdgeKey<'a> = (&'a str, &'a str, &'a str, &'a str);
+
 /// The store's identity of an edge row.
-fn edge_key(edge: &Edge) -> (&str, &str, &str, &str) {
+fn edge_key(edge: &Edge) -> EdgeKey<'_> {
     (
         edge.from.as_str(),
         edge.to.as_str(),
@@ -312,7 +382,7 @@ mod tests {
     fn an_identical_candidate_keeps_every_row_and_evicts_no_file() {
         let (nodes, edges) = prior();
         let mut cs = candidate("fn g() {}");
-        let kept = keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new());
+        let kept = keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new(), at(2));
         assert_eq!(
             kept,
             UnchangedReport {
@@ -328,7 +398,7 @@ mod tests {
     fn a_changed_file_is_restated_whole_and_the_rest_is_kept() {
         let (nodes, edges) = prior();
         let mut cs = candidate("fn g() { 1 }");
-        let kept = keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new());
+        let kept = keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new(), at(2));
         assert_eq!(
             kept,
             UnchangedReport {
@@ -343,18 +413,134 @@ mod tests {
         assert!(cs.edges.is_empty(), "f's call is unchanged: {:?}", cs.edges);
     }
 
-    /// A node whose own row is identical but whose outbound edges differ is
-    /// restated with its file: the store retires only what a restatement
-    /// leaves out.
+    /// The candidate snapshot of [`candidate`].
+    fn at(snapshot: i64) -> Snapshot {
+        Snapshot::new(snapshot)
+    }
+
+    /// A node whose own row is identical keeps it when only its outbound edges
+    /// change, and so does its file: the call it no longer makes is written
+    /// closed from its open row's start, the call it makes now is written
+    /// open, and the call it still makes is kept.
     #[test]
-    fn a_dropped_outbound_edge_restates_its_node_and_file() {
+    fn an_edge_change_keeps_the_node_and_writes_only_that_edge() {
+        let (nodes, mut edges) = prior();
+        edges.push(calls("a.rs/f", "b.rs/h", 1));
+        let mut cs = candidate("fn g() {}");
+        cs.edges.push(calls("a.rs/f", "b.rs/k", 2));
+        let kept = keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new(), at(2));
+        assert_eq!(
+            kept,
+            UnchangedReport {
+                files: 2,
+                nodes: 2,
+                edges: 1
+            }
+        );
+        assert!(
+            cs.nodes.is_empty() && cs.evict_file_paths.is_empty(),
+            "{cs:?}"
+        );
+        let mut dropped = calls("a.rs/f", "b.rs/h", 1);
+        dropped.version = closed(1, 2);
+        assert_eq!(cs.edges, [calls("a.rs/f", "b.rs/k", 2), dropped]);
+    }
+
+    /// An edge whose identity stays but whose stored fields change is written
+    /// open; the store closes its old row at the new one's start. The node
+    /// keeps its row.
+    #[test]
+    fn a_changed_edge_is_written_and_its_node_kept() {
         let (nodes, edges) = prior();
         let mut cs = candidate("fn g() {}");
-        cs.edges.clear();
-        keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new());
+        cs.edges[0].confidence = 0.5;
+        keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new(), at(2));
+        assert!(
+            cs.nodes.is_empty() && cs.evict_file_paths.is_empty(),
+            "{cs:?}"
+        );
+        let mut changed = calls("a.rs/f", "b.rs/g", 2);
+        changed.confidence = 0.5;
+        assert_eq!(cs.edges, [changed]);
+    }
+
+    /// A dropped edge of a kind the node no longer declares at all may not be
+    /// this ingest's to close, so the node is restated with its file and the
+    /// store's own rule decides. So is one whose window cannot close forward.
+    #[test]
+    fn a_drop_the_node_cannot_close_itself_restates_its_node_and_file() {
+        let referenced = |start: i64| {
+            let mut edge = calls("a.rs/f", "b.rs/h", start);
+            edge.relation_kind = Some("references".into());
+            edge
+        };
+        // Each case: its name, the prior edge it adds, and whether the
+        // candidate drops its every call.
+        let cases: [(&str, Option<Edge>, bool); 3] = [
+            ("its only call", None, true),
+            ("a kind it no longer declares", Some(referenced(1)), false),
+            (
+                "a window that cannot close",
+                Some(calls("a.rs/f", "b.rs/h", 2)),
+                false,
+            ),
+        ];
+        for (name, gone, no_calls) in cases {
+            let (nodes, mut edges) = prior();
+            edges.extend(gone);
+            let mut cs = candidate("fn g() {}");
+            if no_calls {
+                cs.edges.clear();
+            }
+            keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new(), at(2));
+            assert_eq!(
+                cs.evict_file_paths,
+                [Utf8PathBuf::from("a.rs")],
+                "{name}: {cs:?}"
+            );
+            let ids: Vec<&str> = cs.nodes.iter().map(|n| n.core.id.as_str()).collect();
+            assert_eq!(ids, [id("a.rs/f").as_str()], "{name}");
+            assert!(
+                cs.edges.iter().all(|edge| edge.version.is_open()),
+                "{name}: a restated node writes no closed edge: {:?}",
+                cs.edges
+            );
+        }
+    }
+
+    /// A retry of the candidate reads the base again, where its first attempt
+    /// closed the dropped edge at the candidate snapshot: it writes that same
+    /// closed row, so it writes what the first attempt wrote.
+    #[test]
+    fn a_retry_writes_the_close_its_first_attempt_wrote() {
+        let (nodes, mut edges) = prior();
+        let mut dropped = calls("a.rs/f", "b.rs/h", 1);
+        dropped.version = closed(1, 2);
+        edges.push(dropped.clone());
+        let mut cs = candidate("fn g() {}");
+        keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new(), at(2));
+        assert!(
+            cs.nodes.is_empty() && cs.evict_file_paths.is_empty(),
+            "{cs:?}"
+        );
+        assert_eq!(cs.edges, [dropped]);
+    }
+
+    /// An edge change on a node whose file is restated for another reason is
+    /// written as that restatement: every node and open edge, no closed one.
+    #[test]
+    fn an_edge_change_in_a_restated_file_is_written_with_the_file() {
+        let (mut nodes, mut edges) = prior();
+        let extra = node("a.rs/e", "fn e() {}", 1);
+        nodes.insert(extra.core.id.clone(), extra);
+        edges.push(calls("a.rs/f", "b.rs/h", 1));
+        let mut cs = candidate("fn g() {}");
+        cs.nodes.push(node("a.rs/e", "fn e() { 1 }", 2));
+        keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new(), at(2));
         assert_eq!(cs.evict_file_paths, [Utf8PathBuf::from("a.rs")]);
         let ids: Vec<&str> = cs.nodes.iter().map(|n| n.core.id.as_str()).collect();
-        assert_eq!(ids, [id("a.rs/f").as_str()]);
+        assert_eq!(ids, [id("a.rs/f").as_str(), id("a.rs/e").as_str()]);
+        assert_eq!(cs.edges, [calls("a.rs/f", "b.rs/g", 2)]);
     }
 
     /// A node gone from a file restates that file, so its eviction retires it;
@@ -373,7 +559,7 @@ mod tests {
         let mut cs = candidate("fn g() {}");
         cs.nodes.push(node("b.rs/k", "fn k() {}", 2));
         cs.edges.push(calls("b.rs/g", "b.rs/k", 2));
-        let kept = keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new());
+        let kept = keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new(), at(2));
         assert_eq!(cs.evict_file_paths, [Utf8PathBuf::from("b.rs")]);
         let ids: Vec<&str> = cs.nodes.iter().map(|n| n.core.id.as_str()).collect();
         assert_eq!(
@@ -399,7 +585,7 @@ mod tests {
         let (nodes, edges) = prior();
         let mut cs = candidate("fn g() {}");
         let restated: HashSet<NodeId> = [id("a.rs/f")].into_iter().collect();
-        keep_unchanged(&mut cs, &nodes, &edges, &restated);
+        keep_unchanged(&mut cs, &nodes, &edges, &restated, at(2));
         assert_eq!(cs.evict_file_paths, [Utf8PathBuf::from("a.rs")]);
         let ids: Vec<&str> = cs.nodes.iter().map(|n| n.core.id.as_str()).collect();
         assert_eq!(ids, [id("a.rs/f").as_str()]);
@@ -422,7 +608,7 @@ mod tests {
             summary: "calls g".into(),
         });
         let mut cs = candidate("fn g() {}");
-        keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new());
+        keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new(), at(2));
         let ids: Vec<&str> = cs.nodes.iter().map(|n| n.core.id.as_str()).collect();
         assert_eq!(ids, [id("a.rs/f").as_str()]);
     }
@@ -478,7 +664,7 @@ mod tests {
     #[test]
     fn a_first_ingest_keeps_nothing() {
         let mut cs = candidate("fn g() {}");
-        let kept = keep_unchanged(&mut cs, &HashMap::new(), &[], &HashSet::new());
+        let kept = keep_unchanged(&mut cs, &HashMap::new(), &[], &HashSet::new(), at(2));
         assert_eq!(kept, UnchangedReport::default());
         assert_eq!(cs.nodes.len(), 2);
     }
@@ -499,7 +685,7 @@ mod tests {
         retired.version = closed(0, 1);
         edges.push(retired);
         let mut cs = candidate("fn g() {}");
-        let kept = keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new());
+        let kept = keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new(), at(2));
         assert_eq!(
             kept,
             UnchangedReport {
@@ -518,7 +704,7 @@ mod tests {
         let (mut nodes, edges) = prior();
         nodes.get_mut(&id("b.rs/g")).expect("g").version = closed(0, 1);
         let mut cs = candidate("fn g() {}");
-        let kept = keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new());
+        let kept = keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new(), at(2));
         assert_eq!(
             kept,
             UnchangedReport {
@@ -542,7 +728,7 @@ mod tests {
         retired.version = closed(0, 1);
         nodes.insert(retired.core.id.clone(), retired);
         let mut cs = candidate("fn g() {}");
-        let kept = keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new());
+        let kept = keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new(), at(2));
         assert_eq!(
             kept,
             UnchangedReport {
@@ -556,7 +742,7 @@ mod tests {
         let reopened = nodes.get_mut(&id("b.rs/h")).expect("h");
         reopened.version = SnapshotWindow::open(Snapshot::new(1));
         let mut cs = candidate("fn g() {}");
-        keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new());
+        keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new(), at(2));
         assert_eq!(cs.evict_file_paths, [Utf8PathBuf::from("b.rs")]);
     }
 }
