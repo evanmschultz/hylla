@@ -18,10 +18,12 @@
 //! and its file stays kept. Only its new and changed edges are written, and
 //! each edge it no longer declares is written closed at the candidate
 //! snapshot, from its own open row's start, so the store closes that row in
-//! place. Only a dropped edge of a kind the node still declares is closed
-//! this way: those are the kinds this ingest writes from the node. A drop of
-//! any other kind, or one the window cannot close, restates the node with its
-//! file as before, so the store's own rule decides which of its edges close.
+//! place. This is the store's own rule for a restated node: a dropped edge is
+//! closed only when its kind is in `INGEST_OWNED_OUTBOUND_KINDS`, the kinds
+//! this ingest writes from the node. Every other kind (a rename alias, a
+//! retraction verb, a finding, a concept edge) is written by another surface:
+//! it stays open, and the node and its file stay kept. A drop whose window
+//! cannot close forward restates the node with its file as before.
 //!
 //! A node whose dependency changed is restated though its own row is
 //! identical when its open row holds a summary: the summary no longer holds,
@@ -33,8 +35,8 @@ use std::collections::{HashMap, HashSet};
 
 use camino::Utf8PathBuf;
 use hylla_model::{
-    ChangeSet, Edge, EmbeddingEligibility, EmbeddingIneligibleReason, Node, NodeId, Snapshot,
-    SnapshotWindow, evict_id_bounds,
+    ChangeSet, Edge, EmbeddingEligibility, EmbeddingIneligibleReason, INGEST_OWNED_OUTBOUND_KINDS,
+    Node, NodeId, Snapshot, SnapshotWindow, evict_id_bounds,
 };
 
 use crate::report::UnchangedReport;
@@ -43,8 +45,9 @@ use crate::report::UnchangedReport;
 /// `previous` / `previous_edges` (the open graph at the ingest's base), and
 /// every walked file whose rows are all kept from `cs.evict_file_paths`.
 /// A kept node whose outbound edges changed keeps its row: its new and
-/// changed edges stay in `cs`, and each edge it no longer declares is added
-/// closed at `at`, the candidate snapshot.
+/// changed edges stay in `cs`, and each edge of an ingest-owned kind it no
+/// longer declares is added closed at `at`, the candidate snapshot; a dropped
+/// edge of any other kind stays open.
 ///
 /// `previous_edges` are every edge of the artifact at that base;
 /// `restated` names the nodes that owe a new generation whatever their row
@@ -122,12 +125,10 @@ pub fn keep_unchanged(
         let new: &[usize] = after.get(id).map(Vec::as_slice).unwrap_or_default();
         let mut outcome = Outbound::default();
         let mut declared: HashSet<EdgeKey<'_>> = HashSet::new();
-        let mut kinds: HashSet<(&str, &str)> = HashSet::new();
         for index in new {
             let edge = &cs.edges[*index];
             let key = edge_key(edge);
             declared.insert(key);
-            kinds.insert((key.2, key.3));
             if old
                 .get(&key)
                 .is_some_and(|prior| prior.version.is_open() && same_edge(prior, edge))
@@ -142,12 +143,11 @@ pub fn keep_unchanged(
             .collect();
         gone.sort_by(|a, b| edge_key(a).cmp(&edge_key(b)));
         for prior in gone {
-            // Only a kind the node still declares is one this ingest owns
-            // from it; any other drop is left to the store's own rule, which
-            // the node's restatement reaches.
-            let key = edge_key(prior);
-            if !kinds.contains(&(key.2, key.3)) {
-                return None;
+            // The store's rule for a restated node: it closes a dropped
+            // outbound edge only of an ingest-owned kind, and leaves every
+            // other kind open, so the kept node does the same.
+            if !ingest_owned(prior) {
+                continue;
             }
             let window = SnapshotWindow::open(prior.version.snapshot_start)
                 .close(at)
@@ -293,6 +293,16 @@ fn edge_key(edge: &Edge) -> EdgeKey<'_> {
         edge.edge_family.as_str(),
         edge.relation_kind.as_deref().unwrap_or(""),
     )
+}
+
+/// Whether `edge`'s family and relation kind are in
+/// [`INGEST_OWNED_OUTBOUND_KINDS`], matched as the store matches them: no
+/// relation kind is the empty string.
+fn ingest_owned(edge: &Edge) -> bool {
+    let (_, _, family, kind) = edge_key(edge);
+    INGEST_OWNED_OUTBOUND_KINDS
+        .iter()
+        .any(|&(owned_family, owned_kind)| owned_family == family && owned_kind == kind)
 }
 
 /// Every stored field but the window.
@@ -466,48 +476,101 @@ mod tests {
         assert_eq!(cs.edges, [changed]);
     }
 
-    /// A dropped edge of a kind the node no longer declares at all may not be
-    /// this ingest's to close, so the node is restated with its file and the
-    /// store's own rule decides. So is one whose window cannot close forward.
+    /// A kept node's dropped edge is closed in place when the store's own rule
+    /// for a restated node would close it, an ingest-owned kind, and left open
+    /// when that rule keeps it, any other kind such as a rename alias. Either
+    /// way the node keeps its row and its file stays kept.
     #[test]
-    fn a_drop_the_node_cannot_close_itself_restates_its_node_and_file() {
-        let referenced = |start: i64| {
-            let mut edge = calls("a.rs/f", "b.rs/h", start);
-            edge.relation_kind = Some("references".into());
+    fn a_dropped_edge_closes_in_place_only_when_its_kind_is_ingest_owned() {
+        let renamed = |to: &str, start: i64| {
+            let mut edge = calls("a.rs/f", to, start);
+            edge.relation_kind = Some("renamed-to".into());
             edge
         };
-        // Each case: its name, the prior edge it adds, and whether the
-        // candidate drops its every call.
-        let cases: [(&str, Option<Edge>, bool); 3] = [
-            ("its only call", None, true),
-            ("a kind it no longer declares", Some(referenced(1)), false),
-            (
-                "a window that cannot close",
-                Some(calls("a.rs/f", "b.rs/h", 2)),
-                false,
-            ),
+        let closed_call = |to: &str| {
+            let mut edge = calls("a.rs/f", to, 1);
+            edge.version = closed(1, 2);
+            edge
+        };
+        // Each case: its name, the prior edges it adds, whether the candidate
+        // drops its call to g, the edges it adds, and the edges written.
+        struct Case {
+            name: &'static str,
+            prior: Vec<Edge>,
+            drops_call: bool,
+            declared: Vec<Edge>,
+            written: Vec<Edge>,
+        }
+        let cases = [
+            Case {
+                name: "an owned edge beside another of its kind",
+                prior: vec![calls("a.rs/f", "b.rs/h", 1)],
+                drops_call: false,
+                declared: vec![],
+                written: vec![closed_call("b.rs/h")],
+            },
+            Case {
+                name: "the last owned edge of its kind",
+                prior: vec![],
+                drops_call: true,
+                declared: vec![],
+                written: vec![closed_call("b.rs/g")],
+            },
+            Case {
+                name: "an alias the candidate does not declare",
+                prior: vec![renamed("b.rs/h", 1)],
+                drops_call: false,
+                declared: vec![],
+                written: vec![],
+            },
+            Case {
+                name: "an alias beside another declared alias",
+                prior: vec![renamed("b.rs/h", 1), renamed("b.rs/k", 1)],
+                drops_call: false,
+                declared: vec![renamed("b.rs/k", 2)],
+                written: vec![],
+            },
         ];
-        for (name, gone, no_calls) in cases {
+        for Case {
+            name,
+            prior: prior_edges,
+            drops_call,
+            declared,
+            written,
+        } in cases
+        {
             let (nodes, mut edges) = prior();
-            edges.extend(gone);
+            edges.extend(prior_edges);
             let mut cs = candidate("fn g() {}");
-            if no_calls {
+            if drops_call {
                 cs.edges.clear();
             }
+            cs.edges.extend(declared);
             keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new(), at(2));
-            assert_eq!(
-                cs.evict_file_paths,
-                [Utf8PathBuf::from("a.rs")],
-                "{name}: {cs:?}"
-            );
-            let ids: Vec<&str> = cs.nodes.iter().map(|n| n.core.id.as_str()).collect();
-            assert_eq!(ids, [id("a.rs/f").as_str()], "{name}");
             assert!(
-                cs.edges.iter().all(|edge| edge.version.is_open()),
-                "{name}: a restated node writes no closed edge: {:?}",
-                cs.edges
+                cs.nodes.is_empty() && cs.evict_file_paths.is_empty(),
+                "{name}: the node and its file are kept: {cs:?}"
             );
+            assert_eq!(cs.edges, written, "{name}");
         }
+    }
+
+    /// A dropped edge whose window cannot close forward is no close the node
+    /// can write, so the node is restated with its file and the store decides.
+    #[test]
+    fn a_drop_whose_window_cannot_close_restates_its_node_and_file() {
+        let (nodes, mut edges) = prior();
+        edges.push(calls("a.rs/f", "b.rs/h", 2));
+        let mut cs = candidate("fn g() {}");
+        keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new(), at(2));
+        assert_eq!(cs.evict_file_paths, [Utf8PathBuf::from("a.rs")], "{cs:?}");
+        let ids: Vec<&str> = cs.nodes.iter().map(|n| n.core.id.as_str()).collect();
+        assert_eq!(ids, [id("a.rs/f").as_str()]);
+        assert!(
+            cs.edges.iter().all(|edge| edge.version.is_open()),
+            "a restated node writes no closed edge: {:?}",
+            cs.edges
+        );
     }
 
     /// A retry of the candidate reads the base again, where its first attempt

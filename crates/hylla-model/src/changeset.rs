@@ -82,7 +82,10 @@ pub struct ChangeSet {
 /// DROP the readded-open incident close must retire. `""` relation_kind = the
 /// family's null verb ([`EdgeFamily::Contains`](crate::EdgeFamily::Contains)).
 ///
-/// SINGLE SOURCE for the readded-open ownership gate (no scattered literals).
+/// SINGLE SOURCE for the readded-open ownership gate (no scattered literals),
+/// and for the hylla-ingest keep step (`unchanged.rs`): a node it keeps closes
+/// a dropped outbound edge in place only of a kind listed here, so a kept node
+/// and a restated one end with the same open edges.
 /// Each IN pair has a test that a dropped edge of it closes: the port contract
 /// tests in hylla-test-support `contract.rs` (both backends), and
 /// `a_reingest_that_drops_a_doc_link_closes_its_edge` in hylla-storage-sqlite
