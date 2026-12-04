@@ -59,6 +59,7 @@ mod head;
 mod history_cost;
 mod index_write_cost;
 mod item_links;
+mod lean_writes;
 mod link_sight_reads;
 mod markup_copy;
 mod names_held;
