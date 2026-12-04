@@ -968,6 +968,77 @@ mod tests {
         assert_eq!(summary_of(&candidate, "replaced"), None);
     }
 
+    /// A replay of a candidate whose only change was a node's dependency
+    /// targets writes the rows its first attempt wrote. That attempt closed
+    /// the row of `summarised`, whose summary was at stake, and kept the row
+    /// of `bare`, which held none. A summary landed on `bare` since,
+    /// grounded in the candidate: the replay owes it none and carries it.
+    #[test]
+    fn a_replay_of_a_targets_only_change_writes_the_same_rows() {
+        let base = vec![
+            node("target", "target body"),
+            summarized("summarised", "summarised body"),
+            node("bare", "bare body"),
+        ];
+        let candidate = || {
+            vec![
+                node("target", "target body"),
+                node("summarised", "summarised body"),
+                node("bare", "bare body"),
+            ]
+        };
+        let before = vec![
+            edge("summarised", "target", EdgeFamily::DependsOn, Some("calls")),
+            edge("bare", "target", EdgeFamily::DependsOn, Some("calls")),
+        ];
+        let first = owed(
+            &previous_of(base.clone()),
+            &before,
+            &candidate(),
+            &[],
+            false,
+        );
+
+        let applied = previous_of(
+            base.into_iter()
+                .map(|mut n| {
+                    if first.rows.contains(&n.core.id) {
+                        n.version = window()
+                            .close(Snapshot::committed(PIN + 1).expect("committed candidate"))
+                            .expect("close at the candidate");
+                    } else if n.core.id == id("bare") {
+                        n = summarized("bare", "bare body");
+                    }
+                    n
+                })
+                .collect(),
+        );
+        let mut nodes = candidate();
+        let replay = owed(&applied, &before, &nodes, &[], true);
+        assert_eq!(replay.rows, first.rows, "the replay writes the same rows");
+        let mut wrong = Vec::new();
+        for (name, summary, row) in [
+            ("target", false, false),
+            ("summarised", true, true),
+            ("bare", false, false),
+        ] {
+            if replay.summaries.contains(&id(name)) != summary {
+                wrong.push(format!("{name} owes a summary: {}", !summary));
+            }
+            if replay.rows.contains(&id(name)) != row {
+                wrong.push(format!("{name} owes a row: {}", !row));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        let _carried = carry(&applied, &mut nodes, &replay.summaries);
+        assert_eq!(
+            summary_of(&nodes, "bare").as_deref(),
+            Some("summary of bare"),
+            "the summary written after the first attempt is carried"
+        );
+        assert_eq!(summary_of(&nodes, "summarised"), None);
+    }
+
     /// `cites` shares the family but carries no ordering, so a change on the
     /// cited node must not invalidate the citer.
     #[test]

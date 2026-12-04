@@ -280,10 +280,12 @@ fn count(n: usize) -> u64 {
     u64::try_from(n).expect("usize count fits the u64 wire width")
 }
 
-/// The store's identity of an edge row: from, to, family and relation kind.
+/// The columns that name one edge in the store, its window aside: from, to,
+/// family and relation kind.
 type EdgeKey<'a> = (&'a str, &'a str, &'a str, &'a str);
 
-/// The store's identity of an edge row.
+/// Reads an edge's [`EdgeKey`], with no relation kind stored as the empty
+/// string, as the store keeps it.
 fn edge_key(edge: &Edge) -> EdgeKey<'_> {
     (
         edge.from.as_str(),
