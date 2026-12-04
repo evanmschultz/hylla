@@ -19,8 +19,11 @@
 //! for a head this run just pushed (at most 4 x 30 s) spend none of it. The proof
 //! is asked again right before the merge. A local proof judges H on origin/main, so origin/main
 //! is read before and after it, and a base that moved in between, or one GitHub shows other than
-//! it, refuses; a merge that then sits on another base fails. The hosted proof judges H alone:
-//! there main moving before, during or after it refuses nothing. Each step reads the state first and skips a write already done, so a second run
+//! it, refuses; a merge that then sits on another base fails. The hosted proof judges H alone, so
+//! right before the merge a main that gained commits since H which meet H's own change refuses: a
+//! crate H's change reaches, as the main checkout's `cargo xtask gate-overlap` says, or anything
+//! under `xtask/` or `.github/`; `--tooling` refuses on a main that moved under xtask or a tool
+//! the change changes too (module `meet`). Each step reads the state first and skips a write already done, so a second run
 //! after a lost reply repeats none; a lane head that adds only clean merges of origin/main holds
 //! nothing to land and pushes nothing. An open pull request from the branch into another base
 //! refuses before any push. It never deletes a branch, never forces a push, and never
@@ -44,6 +47,8 @@ use crate::machine::{CARGO, GH, test_now, test_step};
 use crate::name::SessionName;
 use crate::rules::{Cmd, Refusal, decide};
 use crate::{DEFAULT_BRANCH, Done, Error, REMOTE, Result};
+
+mod meet;
 
 /// The pull request fields every gh read asks for.
 pub const PR_FIELDS: &str =
@@ -325,6 +330,48 @@ pub fn run(
         lane: &here.top,
     };
     let judge = |pr: &Pr, head: &str| judge_open(pr, head, mode, wait, &at);
+    // Where origin/main moved since `head` and that meets the head's own change, on the hosted
+    // and tooling routes; `say` prints a line when main moved but meets nothing.
+    let meets = |head: &str, say: bool| -> Result<Option<String>> {
+        if !matches!(mode, Mode::Hosted | Mode::Tooling) {
+            return Ok(None);
+        }
+        let Some(sides) = meet::sides(git, head, &base)? else {
+            return Ok(None);
+        };
+        let found = if mode == Mode::Hosted {
+            meet::hosted(&main, &sides)?
+        } else {
+            meet::tooling(&sides)
+        };
+        if found.is_none() && say {
+            let apart = if mode == Mode::Hosted {
+                "in nothing this change reaches"
+            } else {
+                "not under xtask or a tool this change changes"
+            };
+            println!(
+                "main moved {} commit(s) since {head}, but {apart}; landing it",
+                sides.commits
+            );
+        }
+        Ok(found.map(|moved| one_sentence(&moved)))
+    };
+    // The refusal for a head main moved past where they meet, with the way out from this lane.
+    let main_moved = |head: &str, moved: String| -> Result<Refusal> {
+        let (head, lane) = (head.to_owned(), here.top.to_string());
+        Ok(if mode == Mode::Tooling {
+            Refusal::MainMovedUnderTool { head, moved, lane }
+        } else if head != local && git.is_ancestor(&base, &local)? {
+            Refusal::MainMovedLaneHolds {
+                head,
+                moved,
+                local: local.clone(),
+            }
+        } else {
+            Refusal::MainMovedInReach { head, moved, lane }
+        })
+    };
     // A head pushed by --push-head that the proof refuses says so in its refusal.
     let judge_pushed = |pr: &Pr, head: &str| {
         judge(pr, head).map_err(|e| match e {
@@ -359,7 +406,28 @@ pub fn run(
                             refusal,
                         )
                     }
-                    Ok(()) => break 'picked (r, (number, pr)),
+                    // A green pushed head under clean merges of main that lacks a change of main
+                    // its own change meets: the lane's head holds main merged in, and only
+                    // --push-head sends it up.
+                    Ok(()) => match (pushed.is_some() && pr.state == "OPEN")
+                        .then(|| meets(&r, false))
+                        .transpose()?
+                        .flatten()
+                    {
+                        None => break 'picked (r, (number, pr)),
+                        Some(moved) => {
+                            let refusal = main_moved(&r, moved.clone())?;
+                            if !matches!(refusal, Refusal::MainMovedLaneHolds { .. }) {
+                                return Err(refusal.into());
+                            }
+                            (
+                                format!(
+                                    "the pushed head {r} is green, but main has moved in {moved} since it"
+                                ),
+                                refusal,
+                            )
+                        }
+                    },
                     Err(Error::Refused(Refusal::NotHosted { reason, .. })) => (
                         format!("the pushed head {r} has no passing hosted gate ({reason})"),
                         Refusal::PushedHeadNotHosted {
@@ -452,7 +520,7 @@ pub fn run(
             // A local proof judges H on the origin/main gate-proof reads in its own process, and
             // another session's fetch may move it meanwhile: the base it judged is the one read
             // before it, and only while the one read after it is the same. The hosted proof
-            // judges H alone, so a main that moves is no reason to refuse.
+            // judges H alone; where main moved since H is asked after it.
             let proven = (mode != Mode::Hosted)
                 .then(|| tip(git, &base))
                 .transpose()?;
@@ -469,6 +537,11 @@ pub fn run(
                 && pr.base_ref_oid != *p
             {
                 return Err(Refusal::BaseMoved.into());
+            }
+            // A green gate judged H alone: a change main gained since H that meets H's never ran
+            // with it.
+            if let Some(moved) = meets(&head, true)? {
+                return Err(main_moved(&head, moved)?.into());
             }
             let merged = gh.run(&[
                 "pr",

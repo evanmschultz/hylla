@@ -536,9 +536,11 @@ const LEAN_TABLES: [&str; 12] = [
 
 /// Every trigger a Lean file holds after its open: the keyword index's and
 /// the embedding queue's on `nodes`, the receipt and floor guards, and the
-/// write clock's guard. No Legacy snapshot or projection trigger.
-const LEAN_TRIGGERS: [&str; 10] = [
+/// write clock's guards. No Legacy snapshot or projection trigger.
+const LEAN_TRIGGERS: [&str; 12] = [
+    "board_clock_kept",
     "board_clock_never_falls",
+    "board_clock_one_row",
     "board_embed_queue_ad",
     "board_embed_queue_ai",
     "board_embed_queue_au",

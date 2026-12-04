@@ -3531,6 +3531,29 @@ pub trait Storage: Send + Sync {
         })
     }
 
+    /// Writes one change to a Lean board file in one transaction. The write
+    /// raises the board clock once, applies `write.ops` in order, stamps
+    /// every row it touches with the new number, and appends each of
+    /// `write.changes` under that number. Any refusal writes nothing.
+    ///
+    /// # Errors
+    /// The default is [`StorageError::LeanWritesUnsupported`]: a wrapper
+    /// forwards this. A Legacy or Compact file refuses as
+    /// [`StorageError::LeanOnly`]; a store whose format no schema open read
+    /// as [`StorageError::BoardFormatUnreported`]; an item other than the
+    /// writer read as [`StorageError::LeanWriteDrift`], a link as
+    /// [`StorageError::LeanLinkDrift`]; a write that breaks
+    /// its own rules as [`StorageError::LeanWriteInvalid`].
+    async fn lean_board_write(
+        &self,
+        _scope: &Scope,
+        _write: &crate::LeanBoardWrite,
+    ) -> Result<crate::LeanBoardWritten, StorageError> {
+        Err(StorageError::LeanWritesUnsupported {
+            method: "lean_board_write",
+        })
+    }
+
     /// Streams every node matching `q`, cursor-drained by the adapter
     /// internally — this is the DEFAULT read shape (NO SILENT CAPS): a caller
     /// iterating this stream to completion sees every

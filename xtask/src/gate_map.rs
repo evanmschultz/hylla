@@ -481,6 +481,11 @@ pub const RULES: &[Rule] = &[
         why: "`cargo xtask gate-proof`, the landing check orch runs",
     },
     Rule {
+        pat: Pat::File("xtask/src/gate_overlap.rs"),
+        effects: &[PackageAt("xtask/"), LocalTool],
+        why: "`cargo xtask gate-overlap`, the landing check orch runs",
+    },
+    Rule {
         pat: Pat::File("xtask/src/board_db_report.rs"),
         effects: &[PackageAt("xtask/"), LocalTool],
         why: "`cargo xtask board-db-report`, a report a person runs",
@@ -1632,6 +1637,10 @@ pub struct Plan {
     pub everything: Option<String>,
     /// Package indices the change reaches.
     pub reached: BTreeSet<usize>,
+    /// Package indices a changed path selects by itself (its owner, a package the map names for
+    /// it, a package whose tests read it), before their dependents; every package when every
+    /// tier runs. `gate-overlap` compares one change's with another's reach.
+    pub touched: BTreeSet<usize>,
     pub decisions: Vec<(Tier, Result<String, String>)>,
     pub app: Vitest,
     pub mobile: Vitest,
@@ -1639,6 +1648,10 @@ pub struct Plan {
     /// reads, or the whole app suite.
     pub real_programs: bool,
     pub e2e: E2eSpecs,
+    /// Whether a changed path selects the e2e tier by itself (a spec, or a path every spec
+    /// shares), or every tier runs; not when e2e runs only because the change reaches
+    /// hylla-fe-api. `gate-overlap` compares it with the other change's e2e run.
+    pub e2e_touched: bool,
     /// Each changed path and what it selected, for the report.
     pub routes: Vec<(String, String)>,
 }
@@ -2959,6 +2972,10 @@ pub fn plan_with(
         }
     }
 
+    let mut touched: BTreeSet<usize> = roots.union(&direct).copied().collect();
+    if target == Target::Hosted {
+        touched.retain(|i| !is_local_package(&pkgs.0[*i]));
+    }
     let reached: BTreeSet<usize> = if everything.is_some() {
         (0..pkgs.0.len()).collect()
     } else {
@@ -2972,6 +2989,7 @@ pub fn plan_with(
     if everything.is_some() {
         app = Vitest::Full;
         mobile = Vitest::Full;
+        touched = reached.clone();
     }
     // The whole app suite holds its real-programs run.
     let real_programs = real_programs || app == Vitest::Full;
@@ -3071,6 +3089,7 @@ pub fn plan_with(
         }
     }
     let e2e_runs = decisions.iter().any(|(t, r)| *t == Tier::E2e && r.is_ok());
+    let e2e_touched = e2e_runs && (everything.is_some() || e2e_whole || !e2e_specs.is_empty());
     // A path every spec shares, the devserver, or an unplaceable path can break any spec.
     let e2e = if !e2e_runs {
         E2eSpecs::None
@@ -3083,11 +3102,13 @@ pub fn plan_with(
     Plan {
         everything,
         reached,
+        touched,
         decisions,
         app,
         mobile,
         real_programs,
         e2e,
+        e2e_touched,
         routes,
     }
 }
