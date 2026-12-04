@@ -859,7 +859,7 @@ async fn measure_reads(cards: usize) -> ReadBudget {
         .await
         .expect("no query");
     let listed_ms = searched.elapsed().as_secs_f64() * 1000.0;
-    assert_eq!(listed.matched, cards);
+    assert_eq!(listed.matched, hylla_work::MatchCount::Exactly(cards));
     assert!(
         page.cards
             .iter()
@@ -1038,12 +1038,8 @@ async fn a_compact_keyword_page_reads_its_own_cards_alone_at_any_board_size() {
         let board = seed_in_bulk_as(&read_board(cards), BoardFormat::Compact).await;
         let mut at_size = Vec::new();
         for text in texts {
-            let started = Instant::now();
             let (keys, read, steps) = keyword_cost(&board, text).await;
-            let ms = started.elapsed().as_secs_f64() * 1000.0;
-            println!(
-                "Compact page of {text:?} on {cards} cards: {read} rows, {steps} VM steps, {ms:.1} ms"
-            );
+            println!("Compact page of {text:?} on {cards} cards: {read} rows, {steps} VM steps");
             assert_eq!(keys.len(), 20, "{cards} {text:?}: a full page");
             let search = BoardSearch {
                 query: Some(BoardQuery::Keyword(text.to_owned())),
@@ -1062,11 +1058,21 @@ async fn a_compact_keyword_page_reads_its_own_cards_alone_at_any_board_size() {
                 .await
                 .expect("whole read");
             assert_eq!(
-                (&page.cards, page.matched, &page.next_cursor),
-                (&whole.cards, whole.matched, &whole.next_cursor),
+                (&page.cards, &page.next_cursor),
+                (&whole.cards, &whole.next_cursor),
                 "{cards} {text:?}: the whole board read's page"
             );
-            assert_eq!(page.matched, cards, "{cards} {text:?}: every card matches");
+            assert_eq!(
+                whole.matched,
+                hylla_work::MatchCount::Exactly(cards),
+                "{cards} {text:?}: every card matches"
+            );
+            // The page stops reading once it is full, so it may only know a floor.
+            assert!(
+                (20..=cards).contains(&page.matched.known()),
+                "{cards} {text:?}: {:?} names between a page and every card",
+                page.matched
+            );
             at_size.push(read);
         }
         rows.push(at_size);
@@ -1412,7 +1418,8 @@ async fn what_each_part_of_a_search_reads_for_a_long_sentence_on_8000_cards() {
         let rows = steps.rows();
         println!(
             "{name}: matched {}, board rows {}, {steps}",
-            page.matched, page.report.board_rows_read
+            page.matched.known(),
+            page.report.board_rows_read
         );
         assert_eq!(
             page.report.not_embedded_yet, 0,
@@ -1423,7 +1430,10 @@ async fn what_each_part_of_a_search_reads_for_a_long_sentence_on_8000_cards() {
             page.report.board_rows_read,
             "{name}: the parts' rows are every row the search read"
         );
-        read.insert(name, (rows, page.matched, page.report.board_rows_read));
+        read.insert(
+            name,
+            (rows, page.matched.known(), page.report.board_rows_read),
+        );
     }
     let (mixed, matched, _) = read["mixed"];
     assert!(
@@ -1464,7 +1474,7 @@ async fn what_each_part_of_a_search_reads_for_a_long_sentence_on_8000_cards() {
 /// mode: rows of the narrow read, the keyword part, the meaning part and the
 /// page read, then keyword index hits and the cards matched.
 const LONG_SENTENCE_READS: [(&str, [usize; 6]); 3] = [
-    ("keyword", [8_000, 24_140, 0, 60, 32_000, 8_000]),
+    ("keyword", [8_000, 6_522, 0, 60, 14_322, 8_000]),
     ("mixed", [8_000, 24_140, 24_000, 60, 32_000, 8_000]),
     ("vector", [8_000, 0, 24_000, 80, 0, 8_000]),
 ];

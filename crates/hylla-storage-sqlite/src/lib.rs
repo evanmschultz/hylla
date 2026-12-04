@@ -2677,6 +2677,28 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn keyword_hits_of(
+        &self,
+        q: SearchQuery,
+        rows: &[NodeId],
+    ) -> Result<Vec<SearchHit>, StorageError> {
+        SqliteStorage::keyword_hits_of(self, q, rows)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn keyword_terms_of(
+        &self,
+        scope: &Scope,
+        words: &[String],
+        rows: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
+        SqliteStorage::keyword_terms_of(self, scope, words, rows, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn work_entry_hits(
         &self,
         scope: &Scope,

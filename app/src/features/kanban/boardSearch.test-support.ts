@@ -21,7 +21,7 @@ export function answering(
         score: 1,
         reasons: [],
       })),
-      matched: ids.length,
+      matched: { exactly: ids.length },
       truncated: false,
       next_cursor: null,
       modes: ["keyword"],

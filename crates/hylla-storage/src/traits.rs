@@ -3810,6 +3810,40 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkBoardReadUnsupported)
     }
 
+    /// The hits `q` finds among `rows` alone, each scored as [`Self::search`]
+    /// scores it for the same `q`, in no set order. A search that has read
+    /// the best hits first asks this for the rest of a few rows only. `q`'s
+    /// paging is ignored.
+    ///
+    /// # Errors
+    /// Storage failure, or a pin the index can no longer answer. The default
+    /// is [`StorageError::WorkBoardReadUnsupported`]: a wrapper forwards this.
+    async fn keyword_hits_of(
+        &self,
+        _q: SearchQuery,
+        _rows: &[NodeId],
+    ) -> Result<Vec<SearchHit>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
+    /// What [`Self::keyword_terms_at`] answers for `words` and no beginning,
+    /// for `rows` alone: each of `words` that the index holds on each of
+    /// them, with the column it is in. `None` when this file keeps no such
+    /// list of its words.
+    ///
+    /// # Errors
+    /// Storage failure, a pin the index can no longer answer, or an adapter
+    /// without the work board reads.
+    async fn keyword_terms_of(
+        &self,
+        _scope: &Scope,
+        _words: &[String],
+        _rows: &[NodeId],
+        _at: Snapshot,
+    ) -> Result<Option<Vec<KeywordTerm>>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
     /// The thread entries of `scope` open at `at` whose text, as the keyword
     /// index holds it, has every word of `whole` and a word that begins with
     /// `prefix`, best match first. The walk passes the first `skip` hits,

@@ -342,7 +342,7 @@ mod tests {
         for words in [line.body.as_str(), "moved"] {
             let out = search(words).await.expect("search");
             assert!(out.cards.is_empty(), "{words:?}: {:?}", out.cards);
-            assert_eq!(out.matched, 0, "{words:?}");
+            assert_eq!(out.matched, hylla_work::MatchCount::Exactly(0), "{words:?}");
         }
     }
 

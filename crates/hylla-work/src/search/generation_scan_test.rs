@@ -383,7 +383,7 @@ async fn check_scan(change: AfterScan) {
             );
             pause.resume.notify_one();
             let page = searching.await.unwrap();
-            assert_eq!(page.matched, 1);
+            assert_eq!(page.matched, crate::MatchCount::Exactly(1));
             let [card] = page.cards.as_slice() else {
                 panic!("expected one keyword card: {:?}", page.cards)
             };
