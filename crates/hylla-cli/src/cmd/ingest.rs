@@ -28,17 +28,19 @@
 //! When the key is unset, `doc_loader` stays `None` and a PDF in the walk
 //! refuses the whole ingest before any write, naming the key.
 
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 
 use anyhow::Context;
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::{Args, Subcommand, ValueEnum};
 use hylla_blob_fs::FsBlobStore;
-use hylla_config::{Cascade, Resolved};
+use hylla_config::Cascade;
 use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::release::NextSnapshotError;
-use hylla_ingest::{IngestError, IngestPipeline, IngestReport, normalize_doi};
-use hylla_model::{ArtifactRef, NodeQuery, Scope, Snapshot, Version};
+use hylla_ingest::{IngestError, IngestPipeline, IngestReport};
+pub use hylla_ingest_host::DoiBindError;
+use hylla_ingest_host::{BindDoiError, DeclarationError, DocLoaderError, RecordError};
+use hylla_model::{ArtifactRef, Snapshot, Version};
 use hylla_storage::{SnapshotVersion, Storage};
 use hylla_storage_sqlite::SqliteStorage;
 use serde::Serialize;
@@ -250,7 +252,7 @@ pub struct IngestArgs {
     /// Bind this DOI to the ingested paper's `doc.Doc` root (OQ5)
     /// so a later `hylla ingest retractions` run can match a retraction-source
     /// fact to the node whose `veracity` it grounds. The DOI is NORMALIZED
-    /// ([`normalize_doi`]) before binding so it keys identically to the
+    /// ([`hylla_ingest::normalize_doi`]) before binding so it keys identically to the
     /// normalized DOI the retraction match side re-derives.
     ///
     /// FAIL-LOUD single-root: the bind targets the SINGLE `doc.Doc`
@@ -544,25 +546,14 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     )
     .map_err(|bad| anyhow::anyhow!("ingested checkout is not UTF-8: {}", bad.display()))?;
     let settings = common::open_settings_db(env).await?;
-    settings
-        .artifact_root_set(
-            artifact.artifact_id.as_str(),
-            artifact.branch.as_str(),
-            &root,
-        )
+    hylla_ingest_host::record_ingested_artifact(&settings, &artifact, &root, declaration.group())
         .await
-        .context("record the checkout this artifact's path ids are relative to")?;
-    // ACCEPTED RESIDUAL: the pin lands AFTER publication and cannot join the
-    // corpus transaction, because the corpus and settings are separate databases
-    // by ruling. A failure here is loud and a re-ingest re-records it.
-    settings
-        .artifact_prompt_profile_set(
-            artifact.artifact_id.as_str(),
-            artifact.branch.as_str(),
-            declaration.group(),
-        )
-        .await
-        .context("record the prompt profile this artifact is summarized under")?;
+        .map_err(|err| match err {
+            RecordError::Root(e) => anyhow::Error::new(e)
+                .context("record the checkout this artifact's path ids are relative to"),
+            RecordError::PromptSet(e) => anyhow::Error::new(e)
+                .context("record the prompt profile this artifact is summarized under"),
+        })?;
 
     // OQ5 DOI binding: recorded AFTER a successful ingest so the `doc.Doc`
     // root it targets actually exists at HEAD. A binding failure (no root /
@@ -589,10 +580,10 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
 /// The type and prompt set this ingest declared, through the shared entry
 /// point every ingest host calls.
 ///
-/// This function is the CLI's ADAPTER — it reads this surface's declarations and
-/// adds this surface's context to a refusal. The rule itself is `hylla-prompt`'s:
-/// a second copy here is how two ingest surfaces come to accept different
-/// declarations for one corpus.
+/// This function is the CLI's ADAPTER: it adds this surface's context to a
+/// refusal. The rule itself is `hylla-prompt`'s, reached through
+/// `hylla-ingest-host`: a second copy here is how two ingest surfaces come to
+/// accept different declarations for one corpus.
 ///
 /// # Errors
 /// Every refusal the shared resolution raises, each before any corpus write.
@@ -601,110 +592,40 @@ async fn resolve_ingest_declaration(
     artifact_type: &str,
     prompt_set: &str,
 ) -> anyhow::Result<hylla_prompt::IngestDeclaration> {
-    let taxonomy = hylla_prompt::Taxonomy::resolve(Some(settings))
+    hylla_ingest_host::resolve_ingest_declaration(settings, artifact_type, prompt_set)
         .await
-        .context("read the declared prompt node-type taxonomy")?;
-    hylla_prompt::resolve_ingest_declaration(
-        &taxonomy,
-        settings,
-        artifact_type,
-        prompt_set,
-        hylla_prompt::SUMMARIZE_ACTION,
-    )
-    .await
-    .context("resolve the type and prompt set this ingest declared")
+        .map_err(|err| match err {
+            DeclarationError::Taxonomy(e) => {
+                anyhow::Error::new(e).context("read the declared prompt node-type taxonomy")
+            }
+            DeclarationError::Resolve(e) => anyhow::Error::new(e)
+                .context("resolve the type and prompt set this ingest declared"),
+        })
 }
 
-/// A `--doi` bind could not resolve to exactly ONE `doc.Doc` root —
-/// typed so a caller branches the two fail-loud shapes rather than string-
-/// matching, and the exact `Display` line is what a scripting operator sees.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DoiBindError {
-    /// The ingested artifact carried NO `doc.Doc` root to bind (e.g. `--doi`
-    /// on a code-only repo, or a PDF that produced no doc spine).
-    NoDocRoot {
-        /// The DOI that had nothing to bind to.
-        doi: String,
-        /// The `artifact_id/branch` that produced no doc root.
-        artifact: String,
-    },
-    /// The ingest produced MORE THAN ONE `doc.Doc` root; `--doi` binds a single
-    /// paper, so a multi-paper walk is refused whole rather than bound to an
-    /// arbitrary root (never a silent partial binding).
-    MultipleDocRoots {
-        /// The DOI that could not be unambiguously bound.
-        doi: String,
-        /// The `artifact_id/branch` with the ambiguous roots.
-        artifact: String,
-    },
-}
-
-impl std::fmt::Display for DoiBindError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            DoiBindError::NoDocRoot { doi, artifact } => write!(
-                f,
-                "--doi {doi} binds a doc.Doc root, but ingest of {artifact} produced none"
-            ),
-            DoiBindError::MultipleDocRoots { doi, artifact } => write!(
-                f,
-                "--doi {doi} binds a SINGLE doc.Doc root, but ingest of {artifact} produced more than one (refusing to bind an arbitrary one)"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for DoiBindError {}
-
-/// Binds `doi` to the single `doc.Doc` root at HEAD in this artifact scope, or
-/// fails loud ([`DoiBindError`]) when there is not exactly one.
-///
-/// Probes HEAD for `doc.Doc` nodes with an EXPLICIT `limit` of 2 (never an
-/// unbounded drain): one page of ≤2 is all the single-vs-many
-/// decision needs — `len >= 2` (or a truncated page) is unambiguously
-/// multi-root, `len == 1` is the bind target, `len == 0` is none. The DOI is
-/// normalized before the write so it keys identically to the retraction match
-/// side's re-derived key. Idempotent at the storage layer (re-binding the same
-/// `(doi, scope, node)` is a no-op), so a re-ingest of the same paper never
-/// fails on a benign repeat.
+/// Binds `doi` to the single `doc.Doc` root at HEAD in this artifact scope
+/// through [`hylla_ingest_host::bind_doi_to_single_root`], or fails loud
+/// ([`DoiBindError`]) when there is not exactly one, with this command's
+/// error context.
 async fn bind_doi_to_single_root(
     storage: &SqliteStorage,
     artifact: &ArtifactRef,
     doi: &str,
 ) -> anyhow::Result<()> {
-    let scope = Scope::Artifact(artifact.clone());
-    let query = NodeQuery {
-        scope: Some(scope.clone()),
-        kinds: vec!["doc.Doc".into()],
-        file_path: None,
-        snapshot: None,
-        version: None,
-        git: None,
-    };
-    // limit=2: enough to distinguish none / one / many without draining.
-    let page = Storage::nodes_page(storage, query, NonZeroU32::new(2).unwrap(), None)
+    hylla_ingest_host::bind_doi_to_single_root(storage, artifact, doi)
         .await
-        .context("probe doc.Doc roots for --doi binding")?;
-    let artifact_label = format!("{}/{}", artifact.artifact_id, artifact.branch);
-    if page.items.len() >= 2 || (page.truncated && !page.items.is_empty()) {
-        return Err(DoiBindError::MultipleDocRoots {
-            doi: doi.to_string(),
-            artifact: artifact_label,
-        }
-        .into());
-    }
-    let Some(root) = page.items.into_iter().next() else {
-        return Err(DoiBindError::NoDocRoot {
-            doi: doi.to_string(),
-            artifact: artifact_label,
-        }
-        .into());
-    };
-    let normalized = normalize_doi(doi).context("normalize --doi before binding")?;
-    Storage::record_doi_binding(storage, &normalized, &scope, &root.core.id)
-        .await
-        .with_context(|| format!("bind DOI {normalized} to {}", root.core.id))?;
-    Ok(())
+        .map_err(|err| match err {
+            BindDoiError::Refused(refused) => anyhow::Error::new(refused),
+            BindDoiError::Probe(e) => {
+                anyhow::Error::new(*e).context("probe doc.Doc roots for --doi binding")
+            }
+            BindDoiError::Normalize(e) => {
+                anyhow::Error::new(e).context("normalize --doi before binding")
+            }
+            BindDoiError::Record { doi, node, source } => {
+                anyhow::Error::new(*source).context(format!("bind DOI {doi} to {node}"))
+            }
+        })
 }
 
 /// Next COMMITTED ingest snapshot for `artifact`, from
@@ -758,48 +679,27 @@ fn release_mapping(
 }
 
 /// Resolves `doc.pdfium_lib_path` from `cascade` and, when set, binds
-/// [`PdfiumDocLoader`] at that path under the declared `doc.pdf_gate` caps.
+/// [`PdfiumDocLoader`] at that path under the declared `doc.pdf_gate` caps,
+/// through [`hylla_ingest_host::resolve_doc_loader`], with this command's
+/// error context.
 ///
 /// `cascade` is the settings-aware one, so the `doc` and `doc.pdf_gate` rows
 /// reach the loader. A binding failure (e.g. the configured path has no native
-/// pdfium library) is a loud, typed error via `anyhow::Context` — never silently
-/// falling back to "no doc loader" the way an unset key does, because the
-/// operator explicitly asked for PDF support and got a broken path instead.
+/// pdfium library) is a loud error, never a silent fall-back to "no doc
+/// loader" the way an unset key is, because the operator explicitly asked for
+/// PDF support and got a broken path instead.
 fn resolve_doc_loader(cascade: &Cascade) -> anyhow::Result<Option<PdfiumDocLoader>> {
-    let lib_path: Option<Resolved<String>> =
-        hylla_config::resolve_pdfium_lib_path(cascade).context("resolve doc.pdfium_lib_path")?;
-    let Some(lib_path) = lib_path else {
-        return Ok(None);
-    };
-    let declared = hylla_config::resolve_pdf_gate_caps(cascade)
-        .context("resolve the doc.pdf_gate caps every PDF is screened under")?;
-    let caps = hylla_doc::PdfGateCaps::from_declared(&declared)
-        .context("read the declared doc.pdf_gate caps")?;
-    let loader =
-        PdfiumDocLoader::bind_at(&pdfium_lib_dir(&lib_path.value), caps).with_context(|| {
-            format!(
-                "bind native pdfium library at doc.pdfium_lib_path={}",
-                lib_path.value
-            )
-        })?;
-    Ok(Some(loader))
-}
-
-/// [`PdfiumDocLoader::bind_at`] wants the DIRECTORY containing the native
-/// library, but `doc.pdfium_lib_path` (matching the value operators
-/// naturally have on hand — the full path to `libpdfium.dylib`/`.so`/`.dll`
-/// itself) may name the library file directly. When the configured path is
-/// an existing file, this resolves to its parent directory; otherwise the
-/// configured path is assumed to already be a directory.
-fn pdfium_lib_dir(configured: &str) -> Utf8PathBuf {
-    let path = Utf8Path::new(configured);
-    if path.is_file() {
-        path.parent()
-            .map(Utf8Path::to_owned)
-            .unwrap_or_else(|| path.to_owned())
-    } else {
-        path.to_owned()
-    }
+    hylla_ingest_host::resolve_doc_loader(cascade).map_err(|err| match err {
+        DocLoaderError::LibPath(e) => anyhow::Error::new(e).context("resolve doc.pdfium_lib_path"),
+        DocLoaderError::GateCaps(e) => anyhow::Error::new(e)
+            .context("resolve the doc.pdf_gate caps every PDF is screened under"),
+        DocLoaderError::Caps(e) => {
+            anyhow::Error::new(e).context("read the declared doc.pdf_gate caps")
+        }
+        DocLoaderError::Bind { lib_path, source } => anyhow::Error::new(source).context(format!(
+            "bind native pdfium library at doc.pdfium_lib_path={lib_path}"
+        )),
+    })
 }
 
 #[cfg(test)]
@@ -809,9 +709,11 @@ mod tests {
 
     use super::*;
 
+    use std::num::NonZeroU32;
+
     use hylla_ingest::CommitProvenance;
     use hylla_ingest::release::build_release_mapping;
-    use hylla_model::ReleaseStamp;
+    use hylla_model::{ReleaseStamp, Scope};
     use hylla_storage::StorageError;
     use hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM;
 
