@@ -32,7 +32,7 @@ use crate::{
         bump_mutation_epoch, mutation_epoch_in_transaction, reject_applied_checkpoint,
     },
     edge_rows, node_rows, scope_columns,
-    window::{window_closed, window_open},
+    window::{not_open_end, window_closed, window_open},
 };
 
 /// One structurally retired node plus the exact snapshot that closes its
@@ -3287,7 +3287,7 @@ fn reject_existing_edges_from(
     let edge_family: String = row.get(1)?;
     let relation_kind: String = row.get(2)?;
     let snapshot_start: i64 = row.get(3)?;
-    let snapshot_end: Option<i64> = row.get(4)?;
+    let snapshot_end = crate::window::end_from_stored(row.get(4)?);
     Err(SqliteError::CasDrift {
         id: node_id.clone(),
         cause: CasDriftCause::AnchorDrift,
@@ -3552,7 +3552,7 @@ fn gate_initialize_content(
     let mut open_row: Option<(i64, Option<String>)> = None;
     while let Some(row) = rows.next()? {
         physical_rows += 1;
-        let snapshot_end: Option<i64> = row.get(1)?;
+        let snapshot_end = crate::window::end_from_stored(row.get(1)?);
         if snapshot_end.is_none() {
             if open_row.is_some() {
                 return Err(SqliteError::CasDrift {
@@ -4867,12 +4867,15 @@ fn describe_window(start: i64, end: Option<i64>) -> String {
     )
 }
 
-/// The closed-history read [`reject_closed_window_overlap`] makes.
+/// The closed-history read [`reject_closed_window_overlap`] makes. A row whose
+/// end is the open end is no closed row, so it is left out.
 pub(crate) const CLOSED_WINDOW_OVERLAP_SQL: &str = concat!(
     "SELECT snapshot_start, snapshot_end FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND ",
     window_closed!(),
+    " AND ",
+    not_open_end!(),
     "
                AND snapshot_start <> ?5
                AND ?5 < snapshot_end
@@ -5236,7 +5239,7 @@ pub(crate) static FULL_OPEN_NODE_WINDOWS_SQL: std::sync::LazyLock<String> =
 /// [`CLOSED_WINDOW_OVERLAP_SQL`] for a chunk of `rows` identities: every
 /// closed window each incoming window overlaps, earliest first, by the
 /// identity's index in the chunk.
-fn closed_node_overlaps_sql(rows: usize) -> String {
+pub(crate) fn closed_node_overlaps_sql(rows: usize) -> String {
     format!(
         concat!(
             "WITH b(b_i, b_id, b_s, b_e) AS (VALUES {}) ",
@@ -5246,6 +5249,8 @@ fn closed_node_overlaps_sql(rows: usize) -> String {
             // read searches by identity, never along the scope's closed rows.
             "AND n.node_id = b.b_id AND +",
             window_closed!("n."),
+            " AND +",
+            not_open_end!("n."),
             " ",
             "AND n.snapshot_start <> b.b_s AND b.b_s < +n.snapshot_end ",
             "AND (b.b_e IS NULL OR n.snapshot_start < b.b_e) ",
@@ -5392,6 +5397,24 @@ fn node_row(
     ])
 }
 
+/// The closed-history read [`reject_closed_edge_window_overlap`] makes, on
+/// the same terms as [`CLOSED_WINDOW_OVERLAP_SQL`].
+pub(crate) const CLOSED_EDGE_WINDOW_OVERLAP_SQL: &str = concat!(
+    "SELECT snapshot_start, snapshot_end FROM edges
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
+               AND ",
+    window_closed!(),
+    " AND ",
+    not_open_end!(),
+    "
+               AND snapshot_start <> ?8
+               AND ?8 < snapshot_end
+               AND (?9 IS NULL OR snapshot_start < ?9)
+             ORDER BY snapshot_start
+             LIMIT 1"
+);
+
 /// Edge counterpart of [`reject_closed_window_overlap`], keyed on the edge
 /// identity tuple. [`close_open_edge_window`] shares the node function's
 /// open-only blind spot, so an edge write landing inside its identity's closed
@@ -5416,19 +5439,7 @@ fn reject_closed_edge_window_overlap(
     new_start: i64,
     new_end: Option<i64>,
 ) -> Result<(), SqliteError> {
-    let mut stmt = tx.prepare_cached(concat!(
-        "SELECT snapshot_start, snapshot_end FROM edges
-             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-               AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
-               AND ",
-        window_closed!(),
-        "
-               AND snapshot_start <> ?8
-               AND ?8 < snapshot_end
-               AND (?9 IS NULL OR snapshot_start < ?9)
-             ORDER BY snapshot_start
-             LIMIT 1"
-    ))?;
+    let mut stmt = tx.prepare_cached(CLOSED_EDGE_WINDOW_OVERLAP_SQL)?;
     let mut rows = stmt.query(rusqlite::params![
         scope_kind,
         artifact_id,
@@ -5679,7 +5690,7 @@ pub(crate) static FULL_OPEN_EDGE_WINDOWS_SQL: std::sync::LazyLock<String> =
 /// The closed-history read of [`reject_closed_edge_window_overlap`] for a
 /// chunk of `rows` edge identities: every closed window each incoming window
 /// overlaps, earliest first, by the identity's index in the chunk.
-fn closed_edge_overlaps_sql(rows: usize) -> String {
+pub(crate) fn closed_edge_overlaps_sql(rows: usize) -> String {
     format!(
         concat!(
             "WITH b(b_i, b_from, b_to, b_family, b_relation, b_s, b_e) AS (VALUES {}) ",
@@ -5691,6 +5702,8 @@ fn closed_edge_overlaps_sql(rows: usize) -> String {
             // every index.
             "AND +",
             window_closed!("e."),
+            " AND +",
+            not_open_end!("e."),
             " ",
             "AND e.snapshot_start <> b.b_s AND b.b_s < +e.snapshot_end ",
             "AND (b.b_e IS NULL OR e.snapshot_start < b.b_e) ",
@@ -6086,6 +6099,7 @@ mod tests {
                     "SELECT b.b_i, n.snapshot_start, n.snapshot_end FROM b CROSS JOIN nodes AS n ",
                     "WHERE n.scope_kind = ?1 AND n.artifact_id = ?2 AND n.branch = ?3 ",
                     "AND n.node_id = b.b_id AND +n.snapshot_end IS NOT NULL ",
+                    "AND +n.snapshot_end < 9223372036854775807 ",
                     "AND n.snapshot_start <> b.b_s AND b.b_s < +n.snapshot_end ",
                     "AND (b.b_e IS NULL OR n.snapshot_start < b.b_e) ",
                     "ORDER BY b.b_i, n.snapshot_start"
@@ -6103,6 +6117,7 @@ mod tests {
                     "AND e.from_id = b.b_from AND e.to_id = b.b_to ",
                     "AND e.edge_family = b.b_family AND e.relation_kind = b.b_relation ",
                     "AND +e.snapshot_end IS NOT NULL ",
+                    "AND +e.snapshot_end < 9223372036854775807 ",
                     "AND e.snapshot_start <> b.b_s AND b.b_s < +e.snapshot_end ",
                     "AND (b.b_e IS NULL OR e.snapshot_start < b.b_e) ",
                     "ORDER BY b.b_i, e.snapshot_start"

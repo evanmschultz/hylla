@@ -37,6 +37,8 @@ pub mod ingest_checkpoint;
 mod journal_mode;
 pub mod mapping;
 mod node_rows;
+#[cfg(test)]
+mod open_end_tests;
 pub mod page;
 pub mod promote;
 pub mod reads;

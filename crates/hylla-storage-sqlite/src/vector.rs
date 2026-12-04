@@ -1230,7 +1230,7 @@ fn classify_bounded_rows(
             snapshot_start: row.get::<_, i64>(1)?,
             bounded: row.get::<_, i64>(2)? != 0,
             node_open: row.get::<_, Option<i64>>(3)?,
-            node_close: row.get::<_, Option<i64>>(4)?,
+            node_close: crate::window::end_from_stored(row.get(4)?),
         };
         let key = candidate.key();
         if let Some(prior) = seen.get(&key).map(|index| &bounded[*index]) {
