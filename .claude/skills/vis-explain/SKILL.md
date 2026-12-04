@@ -24,11 +24,13 @@ between them. A question for him is a `note` box, never a hidden assumption.
 The kit is `.hylla/explain-kit/`; its README holds the page format, the build line and the
 checklist. Follow it:
 1. Copy `.hylla/explain-kit/template` to a new folder `<slug>/` in the main checkout's
-   `.hylla/explain/site/`.
-2. Write `page.json` (the map and its texts) and `meta.json` (title, card, date, slug). Write
+   `.hylla/explain/site/`. Git ignores that folder; writing a page there is allowed from a lane.
+2. Write `page.json` (the map and its texts) and `meta.json` (title, card, date, slug; the date
+   sorts the index). Write
    no HTML, no CSS and no script for one page: a change to the look or the behaviour goes into
    the kit's engine, for every page.
-3. Build with `node .hylla/explain-kit/build.mjs <the page folder>`. Fix each field it names.
+3. From a checkout with `app/node_modules` installed, build with
+   `node .hylla/explain-kit/build.mjs <the page folder's absolute path>`. Fix each field it names.
 
 **vis-explain: show little first.**
 The first screen is the lead (one plain answer), a short abstract and the map. A box holds one
@@ -37,17 +39,17 @@ The deep dive goes below the map. Every decision has every exit drawn. Every box
 
 **vis-explain: check it as he will see it.**
 Have a helper with no part in the writing check each fact on the page against its source. Then
-drive the built page once in a browser at the sizes the kit's checklist names: hover, tap, go in,
-go back, close. Read the screenshots; keep them in your scratchpad and delete them after. A page
-that fails the checklist is not shown to him.
+open the built `index.html` as a file (the page is self-contained) and drive it once in a
+browser as the kit's checklist says: hover, tap, go in, go back, close. Read the screenshots. A
+page that fails the checklist is not shown to him.
 
 **vis-explain: serve and link.**
 The developer runs the server himself: `cargo xtask explain-serve` (this Mac only) or
 `cargo xtask explain-serve --lan` (his other devices too). A page needs no restart of it. Start
-no server of your own that stays, and stop none of his. Link the page on its card by its path,
-such as `/branches/`. Name on the card what the page marks "not proven" and each question it
+no server of your own that stays, and stop none of his. On the page's card, name the page's URL
+path, such as `/branches/`. Name there what the page marks "not proven" and each question it
 asks him; a question he must answer still goes on your Q card.
 
 **vis-explain: clean up.**
-A page folder holds `page.json`, `meta.json` and `index.html`, nothing else. Remove the folder
-when its card is archived.
+A page folder holds `page.json`, `meta.json` and `index.html`, nothing else. The agent that
+built the page removes the folder when its card is archived.
