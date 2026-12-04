@@ -922,22 +922,9 @@ impl SqliteStorage {
         &self,
         conn: &Connection,
     ) -> Result<Probe<&'static str>, SqliteError> {
-        let read = conn.unchecked_transaction()?;
-        let due = self.first_due_step(&read);
-        read.rollback()?;
-        Ok(due?.map_or(Probe::Current, Probe::Due))
-    }
-
-    fn first_due_step(&self, conn: &Connection) -> Result<Option<&'static str>, SqliteError> {
-        let format = read_board_format(conn, self.role)?;
-        for (step, current) in self.schema_looks(format) {
-            // A look runs only when every step before it is done, so it may
-            // read what those steps make.
-            if !current(conn)? {
-                return Ok(Some(step));
-            }
-        }
-        Ok(None)
+        probe_in_one_read(conn, |read| {
+            first_due(read, self.schema_looks(read_board_format(read, self.role)?))
+        })
     }
 
     /// Each step of [`Self::schema_steps`] that can write, in its order, with
@@ -1172,36 +1159,135 @@ impl SqliteStorage {
         const FEATURE: &str = "the board's receipt schema";
         let role = self.role;
         self.refuse_on_lean(FEATURE)?;
-        if self.is_compact() {
-            // The projection flag stays unset: every board read takes its
-            // projection-free path, and the embedding queue refuses.
-            self.conn
-                .with_conn(move |conn| {
-                    // The stamp is read once here, before the set-up steps, and a
-                    // stamp this build does not know stops the set-up. A stamp
-                    // written after this read is not seen by the steps.
-                    refuse_lean(read_board_format(conn, role)?, FEATURE)?;
-                    ensure_compact_work_schema(conn)
-                })
-                .await?;
-            self.work_board_read_indexes
-                .store(true, std::sync::atomic::Ordering::Release);
-            return Ok(());
-        }
+        let format = if self.is_compact() {
+            BoardFormat::Compact
+        } else {
+            BoardFormat::Legacy
+        };
         self.conn
             .with_conn(move |conn| {
+                // The stamp is read once here, before the set-up steps, and a
+                // stamp this build does not know stops the set-up. A stamp
+                // written after this read is not seen by the steps.
                 refuse_lean(read_board_format(conn, role)?, FEATURE)?;
-                ensure_work_receipt_projection(conn)?;
-                crate::work_embedding_jobs::ensure_schema(conn)?;
-                crate::board_embed_queue::ensure_board_embed_queue(conn)
+                #[cfg(test)]
+                let checked = check::before_receipt_steps(conn, format)?;
+                hylla_sqlite::upgrade::guarded(
+                    &mut *conn,
+                    |conn| receipt_probe(conn, format),
+                    |conn, _due, leave| receipt_steps(conn, format, leave),
+                )?;
+                #[cfg(test)]
+                check::after_receipt_steps(conn, format, checked)?;
+                Ok(())
             })
             .await?;
         self.work_board_read_indexes
             .store(true, std::sync::atomic::Ordering::Release);
-        self.work_projection_schema
-            .store(true, std::sync::atomic::Ordering::Release);
+        // On a Compact file the projection flag stays unset: every board read
+        // takes its projection-free path, and the embedding queue refuses.
+        if format == BoardFormat::Legacy {
+            self.work_projection_schema
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         Ok(())
     }
+}
+
+/// The receipt door's steps, in order: on a Compact file its receipt table
+/// and notices table, on a Legacy one the receipt and addressed projections,
+/// the embedding jobs and the embedding queue. Each looks before it writes,
+/// so a step the file no longer owes writes nothing. [`receipt_looks`] holds
+/// the same look for each step, and a step added here needs its look there.
+pub(crate) fn receipt_steps(
+    conn: &mut Connection,
+    format: BoardFormat,
+    _leave: &UpgradeLeave,
+) -> Result<(), SqliteError> {
+    // Apart from the projection check: a file that lacks only these indexes
+    // keeps its projections valid. The dropped name is a shape nothing reads,
+    // which every card write would otherwise go on paying for.
+    ensure_work_board_read_indexes(conn)?;
+    if format == BoardFormat::Compact {
+        // The bell's notices table and the receipt table are a Compact file's
+        // alone; no Legacy projection is made here.
+        conn.execute_batch(&compact_receipt_schema_sql())?;
+        crate::work_notices::ensure_schema(conn)?;
+    } else {
+        ensure_work_receipt_projection(conn)?;
+        crate::work_embedding_jobs::ensure_schema(conn)?;
+        crate::board_embed_queue::ensure_board_embed_queue(conn)?;
+    }
+    Ok(())
+}
+
+/// Whether the receipt door owes the file a step: the first step whose look
+/// finds something missing or old, or [`Probe::Current`]. Every look only
+/// reads, inside one deferred transaction, so none takes the write lock.
+///
+/// # Errors
+/// [`SqliteError::Backend`] if a read fails.
+pub(crate) fn receipt_probe(
+    conn: &Connection,
+    format: BoardFormat,
+) -> Result<Probe<&'static str>, SqliteError> {
+    probe_in_one_read(conn, |read| first_due(read, receipt_looks(format)))
+}
+
+/// Each step of [`receipt_steps`] for `format`, in its order, with the look
+/// that answers `true` when the step would write nothing.
+pub(crate) fn receipt_looks(format: BoardFormat) -> Vec<(&'static str, SchemaLook<'static>)> {
+    let mut looks = vec![(
+        "board read indexes",
+        look(|conn| objects_current(conn, &work_board_read_indexes_sql())),
+    )];
+    if format == BoardFormat::Compact {
+        looks.push((
+            "compact receipt tables",
+            look(|conn| objects_current(conn, &compact_receipt_schema_sql())),
+        ));
+        looks.push((
+            "notices table",
+            look(|conn| objects_current(conn, crate::work_notices::TABLE_SQL)),
+        ));
+    } else {
+        looks.push(("receipt projections", look(work_receipt_projection_current)));
+        looks.push((
+            "embedding jobs",
+            look(crate::work_embedding_jobs::schema_current),
+        ));
+        looks.push(("embedding queue", look(crate::board_embed_queue::current)));
+    }
+    looks
+}
+
+/// The first step whose look finds it due. A look runs only when every step
+/// before it is done, so it may read what those steps make.
+fn first_due(
+    conn: &Connection,
+    looks: Vec<(&'static str, SchemaLook<'_>)>,
+) -> Result<Option<&'static str>, SqliteError> {
+    for (step, current) in looks {
+        if !current(conn)? {
+            return Ok(Some(step));
+        }
+    }
+    Ok(None)
+}
+
+/// Runs `first_due` inside one deferred read transaction, so every look sees
+/// one committed state and none takes the write lock. A failed look keeps its
+/// own error even when the rollback fails too.
+fn probe_in_one_read(
+    conn: &Connection,
+    first_due: impl FnOnce(&Connection) -> Result<Option<&'static str>, SqliteError>,
+) -> Result<Probe<&'static str>, SqliteError> {
+    let read = conn.unchecked_transaction()?;
+    let due = first_due(&read);
+    let rolled_back = read.rollback();
+    let due = due?;
+    rolled_back?;
+    Ok(due.map_or(Probe::Current, Probe::Due))
 }
 
 /// The column a stored card row holds a place in: its own, or for a run's card the one
@@ -1231,7 +1317,14 @@ pub(crate) const WORK_QUESTION_IS_REQUEST: &str = "CASE WHEN json_valid(content)
 /// schema: `idx_edges_into` is shared with every corpus edge write, and only the work
 /// graph asks these.
 fn ensure_work_board_read_indexes(conn: &Connection) -> Result<(), SqliteError> {
-    conn.execute_batch(&format!(
+    conn.execute_batch(&work_board_read_indexes_sql())?;
+    Ok(())
+}
+
+/// The read indexes of [`ensure_work_board_read_indexes`], every statement
+/// `IF NOT EXISTS` or `IF EXISTS`, so a second open changes nothing.
+pub(crate) fn work_board_read_indexes_sql() -> String {
+    format!(
         "DROP INDEX IF EXISTS idx_work_card_place;
          CREATE INDEX IF NOT EXISTS idx_work_card_open_place ON nodes
          (scope_kind, artifact_id, branch, {WORK_CARD_PLACE}, {WORK_LIVE_END}, node_id, snapshot_start, snapshot_end)
@@ -1248,8 +1341,7 @@ fn ensure_work_board_read_indexes(conn: &Connection) -> Result<(), SqliteError> 
          CREATE INDEX IF NOT EXISTS idx_work_requests ON nodes
          (scope_kind, artifact_id, branch, node_id, snapshot_start, snapshot_end)
          WHERE kind='work.question' AND {WORK_QUESTION_IS_REQUEST};"
-    ))?;
-    Ok(())
+    )
 }
 
 /// The `nodes` columns the work projections read: the scope and identity they key on,
@@ -1350,30 +1442,32 @@ fn work_projection_triggers() -> Vec<(String, String)> {
     triggers
 }
 
-fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteError> {
-    // Apart from the check below: a file that lacks only these indexes keeps its
-    // projections valid. The dropped name is a shape nothing reads, which every card
-    // write would otherwise go on paying for.
-    ensure_work_board_read_indexes(conn)?;
+/// Whether [`ensure_work_receipt_projection`] would write nothing: both
+/// recipient indexes present and every projection trigger as written.
+fn work_receipt_projection_current(conn: &Connection) -> Result<bool, SqliteError> {
     let indexed: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_work_receipt_recipient') AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_work_addressed_recipient')",
         [], |row| row.get(0),
     )?;
-    let triggers = work_projection_triggers();
     // A trigger that is missing, or that an older build wrote with another
-    // definition, sends the file down the repair below. An older build's open
-    // checks trigger names only, so it keeps these definitions and the repair runs
-    // once per file, not at every open of either build.
+    // definition, sends the file down the repair. An older build's open checks
+    // trigger names only, so it keeps these definitions and the repair runs once
+    // per file, not at every open of either build.
     let mut current = indexed;
-    for (name, wanted) in &triggers {
+    for (name, wanted) in &work_projection_triggers() {
         if !current {
             break;
         }
         current = trigger_sql(conn, name)?.as_deref() == Some(wanted.as_str());
     }
-    if current {
+    Ok(current)
+}
+
+fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteError> {
+    if work_receipt_projection_current(conn)? {
         return Ok(());
     }
+    let triggers = work_projection_triggers();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS work_receipt_projection_state (
@@ -1429,15 +1523,6 @@ fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteErr
     Ok(())
 }
 
-/// The board objects a Compact file holds beside the graph tables. The board read indexes serve
-/// both shapes; the bell's notices table and, once they land, the routes filled by trigger are a
-/// Compact file's alone, and no Legacy projection is made here.
-fn ensure_compact_work_schema(conn: &mut Connection) -> Result<(), SqliteError> {
-    ensure_work_board_read_indexes(conn)?;
-    conn.execute_batch(&compact_receipt_schema_sql())?;
-    crate::work_notices::ensure_schema(conn)
-}
-
 /// The Compact receipt table and the change floor, every statement
 /// `IF NOT EXISTS` so a second open changes nothing.
 ///
@@ -1465,7 +1550,7 @@ fn ensure_compact_work_schema(conn: &mut Connection) -> Result<(), SqliteError> 
 ///
 /// No name here may match a Legacy receipt object: `work_receipt_*`,
 /// `idx_work_receipt_recipient`.
-fn compact_receipt_schema_sql() -> String {
+pub(crate) fn compact_receipt_schema_sql() -> String {
     let scale = hylla_model::Snapshot::SCALE;
     let uuid = hylla_sqlite::uuid_v4_default!();
     format!(
@@ -2699,6 +2784,73 @@ fn ensure_enrichment_columns(conn: &Connection) -> Result<(), SqliteError> {
         )?;
     }
     Ok(())
+}
+
+/// Holds the receipt door's probe to what its steps do, at every open a test
+/// makes.
+#[cfg(test)]
+mod check {
+    use hylla_sqlite::upgrade::Probe;
+    use hylla_storage::BoardFormat;
+    use rusqlite::Connection;
+
+    use super::{receipt_probe, receipt_steps};
+    use crate::SqliteError;
+
+    /// What the probe and the steps said of the file before the door ran.
+    pub(super) struct Before {
+        due: bool,
+        would_write: bool,
+    }
+
+    /// Runs the receipt steps with every write refused, and reads the probe.
+    /// A failure that is not a refused write fails the open here, so the
+    /// check never turns itself off.
+    pub(super) fn before_receipt_steps(
+        conn: &mut Connection,
+        format: BoardFormat,
+    ) -> Result<Before, SqliteError> {
+        let due = receipt_probe(conn, format)? != Probe::Current;
+        conn.pragma_update(None, "query_only", true)?;
+        let ran = hylla_sqlite::upgrade::guarded(
+            &mut *conn,
+            |_| Ok(Probe::Due(())),
+            |conn, (), leave| receipt_steps(conn, format, leave),
+        );
+        conn.pragma_update(None, "query_only", false)?;
+        let would_write = match ran {
+            Ok(()) => false,
+            Err(SqliteError::Backend(error))
+                if error
+                    .code()
+                    .is_some_and(|code| code.primary == rusqlite::ffi::SQLITE_READONLY) =>
+            {
+                true
+            }
+            Err(other) => return Err(other),
+        };
+        Ok(Before { due, would_write })
+    }
+
+    /// The probe answers due exactly when a step would write, and current
+    /// once the door ran.
+    pub(super) fn after_receipt_steps(
+        conn: &Connection,
+        format: BoardFormat,
+        before: Before,
+    ) -> Result<(), SqliteError> {
+        assert_eq!(
+            before.due, before.would_write,
+            "{format:?}: the receipt probe found a step due: {}; a step would write: {}",
+            before.due, before.would_write
+        );
+        assert_eq!(
+            receipt_probe(conn, format)?,
+            Probe::Current,
+            "{format:?}: the receipt door left a step due"
+        );
+        Ok(())
+    }
 }
 
 /// Holds the schema probe to what the steps do, at every open a test makes.
