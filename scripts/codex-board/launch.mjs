@@ -1,0 +1,349 @@
+#!/usr/bin/env node
+// Runs a stock Codex TUI that Hylla board events can wake.
+//
+//   node scripts/codex-board/launch.mjs --board-name <name> [options] [--] [codex args...]
+//
+// It reads the `hylla_board` MCP server entry of the person's Codex config
+// with `codex mcp get hylla_board --json` and wraps it: Codex runs mcp-tee.mjs,
+// and the tee runs the entry's own command. Only the entry's command and args
+// change; env, cwd, timeouts, tool filters and approval keys stay as they are.
+// Then it starts, in a private folder (mode 0700) under TMPDIR:
+//   1. one `codex app-server --listen unix://<dir>/as.sock` with that entry;
+//   2. the relay on <dir>/tui.sock (WebSocket, for the TUI) and <dir>/ev.sock
+//      (board events from mcp-tee);
+//   3. the stock `codex --remote unix://<dir>/tui.sock [codex args...]` in this
+//      terminal.
+// When the TUI exits, or this process is stopped, it stops the app-server,
+// waits for the board server under it to leave the relay, closes the relay and
+// removes the folder.
+//
+// Options:
+//   --board-name <name>   the board name the serve claims and events are addressed to
+//                         (required unless the serve command names --board-channel,
+//                         as two words or as --board-channel=<name>)
+//   --alias <name>        another name of this session (repeatable): an item
+//                         addressed to it wakes the terminal too
+//   --serve-json <json>   the serve command as a JSON array of strings, in place of
+//                         the entry's command and args (default: the entry's; with
+//                         no entry, ["hylla","serve","--board-channel",<name>])
+//   --mcp-env <KEY>       the name of an environment variable the serve gets from
+//                         this process's environment (repeatable; never a value;
+//                         HYLLA_DATA_DIR is passed on when set)
+//   --codex <path>        the codex program (default: CODEX_BIN, else the newest of
+//                         "codex" on PATH and the releases of Codex's app-server daemon)
+// Each option that takes a value may also be written --option=<value>.
+// Codex config options after -- (-c, --config, --enable, --disable) also go to
+// the app-server and to `codex mcp get`; --profile is refused, as codex
+// app-server does not take it.
+//   --print-entry         print the board server entry Codex would use, as
+//                         `codex mcp get --json` shows it, and start nothing
+
+import { spawn } from 'node:child_process';
+import { mkdtempSync, chmodSync, rmSync, openSync, closeSync, readFileSync, appendFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import net from 'node:net';
+import { startRelay } from './relay.mjs';
+import { pickCodex, describePick, defaultCodexHome } from './codex-pick.mjs';
+
+const HERE = fileURLToPath(new URL('.', import.meta.url));
+// The TUI does not shorten a socket path; macOS allows 103 bytes.
+const MAX_SOCKET_PATH = 100;
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// The MCP server name: the one Hylla's agents and the board's instructions use.
+const SERVER = 'hylla_board';
+// How long the board server under the app-server may take to stop.
+const TEE_STOP_MS = 8000;
+// How long the TUI may ignore SIGTERM before it is killed.
+const TUI_KILL_MS = 3000;
+// A TUI disconnect this long before the TUI exits was not its own exit.
+const DISCONNECT_BEFORE_EXIT_MS = 3000;
+
+class UsageError extends Error {}
+
+// The last --board-channel a command names, in either spelling.
+function boardChannel(cmd) {
+  let served;
+  for (let i = 0; i < cmd.length; i++) {
+    if (cmd[i] === '--board-channel') served = cmd[i + 1];
+    else if (cmd[i].startsWith('--board-channel=')) served = cmd[i].slice('--board-channel='.length);
+  }
+  return served;
+}
+
+// Launcher options that take a value, as two words or as --flag=value.
+const VALUE_OPTIONS = new Set(['--board-name', '--alias', '--serve-json', '--codex', '--mcp-env']);
+// Codex options after -- that change its config: the app-server and `codex mcp
+// get` get them too, so all three read one config.
+const CODEX_CONFIG = new Set(['-c', '--config', '--enable', '--disable']);
+// Other codex options that take a value, skipped so a value is never read as an option.
+const CODEX_VALUE = new Set(['-i', '--image', '-m', '--model', '--local-provider', '-s', '--sandbox', '-C', '--cd', '--add-dir', '-a', '--ask-for-approval', '--remote', '--remote-auth-token-env']);
+
+// The config options in the codex arguments, as written.
+function codexConfigArgs(rest) {
+  const out = [];
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (a === '--') break;
+    const eq = a.startsWith('--') ? a.indexOf('=') : -1;
+    const flag = eq > 0 ? a.slice(0, eq) : a;
+    if (flag === '-p' || flag === '--profile' || /^-p./.test(a)) {
+      throw new UsageError(a + ': codex app-server does not take --profile, so the app-server and the board server under it would run without your profile; give its settings as -c options after --');
+    }
+    if (CODEX_CONFIG.has(flag)) {
+      if (eq > 0) out.push(a);
+      else if (i + 1 >= rest.length) throw new UsageError(a + ' needs a value');
+      else out.push(a, rest[++i]);
+    } else if (/^-c./.test(a)) out.push(a);
+    else if (eq < 0 && CODEX_VALUE.has(a)) i++;
+  }
+  return out;
+}
+
+function parseArgs(argv) {
+  const o = { aliases: [], envNames: [], rest: [] };
+  for (let i = 0; i < argv.length; i++) {
+    let a = argv[i], inline;
+    const eq = a.indexOf('=');
+    if (a.startsWith('--') && eq > 2 && VALUE_OPTIONS.has(a.slice(0, eq))) { inline = a.slice(eq + 1); a = a.slice(0, eq); }
+    const value = () => {
+      if (inline !== undefined) return inline;
+      if (i + 1 >= argv.length) throw new UsageError(a + ' needs a value');
+      return argv[++i];
+    };
+    const name = () => { const v = value(); if (!v) throw new UsageError(a + ' needs a non-empty name'); return v; };
+    if (a === '--') { o.rest.push(...argv.slice(i + 1)); break; }
+    if (a === '--board-name') o.name = name();
+    else if (a === '--alias') o.aliases.push(name());
+    else if (a === '--print-entry') o.printEntry = true;
+    else if (a === '--serve-json') {
+      const raw = value();
+      try { o.serve = JSON.parse(raw); } catch (e) { throw new UsageError('--serve-json is not JSON (' + e.message + '); give the serve command as a JSON array of strings'); }
+      if (!Array.isArray(o.serve) || o.serve.length === 0 || !o.serve.every((s) => typeof s === 'string' && s.length > 0)) throw new UsageError('--serve-json must be a JSON array of non-empty strings');
+    }
+    else if (a === '--codex') { o.codex = value(); if (!o.codex) throw new UsageError('--codex needs a path'); }
+    else if (a === '--mcp-env') {
+      const k = value();
+      if (!ENV_NAME.test(k)) throw new UsageError('--mcp-env takes the name of a variable, never KEY=VALUE: export it in this shell and pass its name');
+      o.envNames.push(k);
+    }
+    else if (a.startsWith('-')) throw new UsageError('unknown option ' + a + (a.startsWith('--board') || a.startsWith('--alias') ? '' : '; put codex options after --'));
+    else o.rest.push(a);
+  }
+  o.codexCfg = codexConfigArgs(o.rest);
+  if (o.serve) resolveName(o, o.serve);
+  o.explicitCodex = o.codex ?? process.env.CODEX_BIN;
+  if (process.env.HYLLA_DATA_DIR && !o.envNames.includes('HYLLA_DATA_DIR')) o.envNames.push('HYLLA_DATA_DIR');
+  for (const k of o.envNames) if (process.env[k] === undefined) throw new UsageError('--mcp-env ' + k + ': it is not set in this environment');
+  return o;
+}
+
+function privateDir() {
+  for (const base of [tmpdir(), '/tmp']) {
+    const dir = mkdtempSync(join(base, 'cxb-'));
+    if (join(dir, 'tui.sock').length <= MAX_SOCKET_PATH) { chmodSync(dir, 0o700); return dir; }
+    rmSync(dir, { recursive: true, force: true });
+  }
+  throw new Error('no temporary folder with a short enough path for a unix socket');
+}
+
+// The board name: --board-name, else the --board-channel the serve command
+// names. A serve that claims another name must be given as an alias.
+function resolveName(o, cmd) {
+  const served = boardChannel(cmd);
+  o.name ??= served;
+  if (!o.name) throw new UsageError('--board-name <name> is required: the board server command names no --board-channel');
+  if (served !== undefined && served !== o.name && !o.aliases.includes(served)) {
+    throw new UsageError('the serve claims --board-channel ' + served + ' but --board-name is ' + o.name + '; give the same name, or --alias ' + served);
+  }
+  o.unchecked = served === undefined;
+}
+
+// `codex [cfg] mcp get hylla_board --json`: Codex's own view of the entry,
+// with its config layers and the -c keys merged.
+function mcpGet(cfg) {
+  return new Promise((resolve) => {
+    const c = preflight = spawn(o.codex, [...o.codexCfg, ...cfg, 'mcp', 'get', SERVER, '--json'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '', err = '';
+    c.stdout.on('data', (d) => { out += d; });
+    c.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
+    const t = setTimeout(() => c.kill('SIGKILL'), 20000);
+    c.on('error', (e) => { clearTimeout(t); resolve({ fail: 'cannot run ' + o.codex + ': ' + e.message }); });
+    c.on('close', (code) => {
+      clearTimeout(t);
+      if (code !== 0) {
+        if (/No MCP server named/.test(err)) return resolve({ entry: null });
+        return resolve({ fail: 'codex cannot read the board server entry (' + SERVER + '): ' + (err.trim().split('\n').slice(-3).join(' ') || 'exit ' + code) });
+      }
+      try { resolve({ entry: JSON.parse(out) }); } catch { resolve({ fail: 'codex mcp get printed no JSON' }); }
+    });
+  });
+}
+
+// The entry without the keys the launcher sets, to compare before and after.
+const kept = (entry) => { const { command, args, env_vars, ...tr } = entry?.transport ?? {}; return JSON.stringify({ ...entry, transport: tr }); };
+const envVarName = (v) => (typeof v === 'string' ? v : v?.name);
+
+// Wraps the person's entry: only command and args (and env_vars, when
+// --mcp-env names a variable the entry does not pass) are set. Resolves the
+// -c keys and the merged entry, or { usage | fail: why }.
+async function wrapEntry(evSocket) {
+  const before = await mcpGet([]);
+  if (before.fail) return before;
+  const entry = before.entry, tr = entry?.transport;
+  if (entry) {
+    if (entry.enabled === false) return { usage: 'your Codex config has [mcp_servers.' + SERVER + '] with enabled = false; enable it, or run with CODEX_HOME set to another config' };
+    if (tr?.type !== 'stdio' || typeof tr.command !== 'string') return { usage: 'your [mcp_servers.' + SERVER + '] entry is a ' + (tr?.type ?? 'unknown') + ' server; the launcher can only wrap a stdio command' };
+  }
+  let serve = o.serve;
+  if (!serve && entry) serve = [tr.command, ...(tr.args ?? [])];
+  try {
+    if (serve) resolveName(o, serve);
+    else {
+      if (!o.name) throw new UsageError('--board-name <name> is required: your Codex config has no [mcp_servers.' + SERVER + '] entry to take it from');
+      serve = ['hylla', 'serve', '--board-channel', o.name];
+      process.stderr.write('codex-board: your Codex config has no [mcp_servers.' + SERVER + '] entry; using ' + serve.join(' ') + '\n');
+    }
+  } catch (e) { if (e instanceof UsageError) return { usage: e.message }; throw e; }
+  if (o.unchecked) process.stderr.write('codex-board: the serve command names no --board-channel; events must be addressed to ' + [o.name, ...o.aliases].join(' or ') + '\n');
+  const teeArgs = [join(HERE, 'mcp-tee.mjs'), '--relay', evSocket, ...[o.name, ...o.aliases].flatMap((n) => ['--recipient', n]), '--', ...serve];
+  const cfg = ['-c', 'mcp_servers.' + SERVER + '.command=' + JSON.stringify(process.execPath), '-c', 'mcp_servers.' + SERVER + '.args=' + JSON.stringify(teeArgs)];
+  const had = tr?.env_vars ?? [];
+  const add = o.envNames.filter((k) => !had.some((v) => envVarName(v) === k));
+  let envVars = had;
+  if (add.length) {
+    if (!had.every((v) => typeof v === 'string')) return { usage: 'your [mcp_servers.' + SERVER + '] env_vars holds tables; add ' + add.join(', ') + ' to it yourself instead of --mcp-env' };
+    envVars = [...had, ...add];
+    // Names only: the app-server passes these variables from its own environment.
+    cfg.push('-c', 'mcp_servers.' + SERVER + '.env_vars=' + JSON.stringify(envVars));
+  }
+  const after = await mcpGet(cfg);
+  if (after.fail) return after;
+  const got = after.entry, gt = got?.transport ?? {}, wrong = [];
+  if (!got) wrong.push('the entry is gone');
+  else {
+    if (gt.command !== process.execPath) wrong.push('command');
+    if (JSON.stringify(gt.args ?? []) !== JSON.stringify(teeArgs)) wrong.push('args');
+    if (JSON.stringify(gt.env_vars ?? []) !== JSON.stringify(envVars)) wrong.push('env_vars');
+    if (entry && kept(got) !== kept(entry)) wrong.push('other keys');
+  }
+  if (wrong.length) return { fail: 'codex did not merge the board server entry as expected (' + wrong.join(', ') + ')' };
+  return { cfg, entry: got };
+}
+
+const canConnect = (path) => new Promise((r) => { const s = net.connect(path); s.on('connect', () => { s.destroy(); r(true); }); s.on('error', () => r(false)); });
+const alive = (c) => c && c.exitCode === null && c.signalCode === null;
+// Signals what is left of the app-server's process group; false when none is.
+const signalGroup = (sig) => { if (!server?.pid) return false; try { process.kill(-server.pid, sig); return true; } catch { return false; } };
+
+let o;
+try { o = parseArgs(process.argv.slice(2)); }
+catch (e) {
+  process.stderr.write('codex-board: ' + e.message + '\n');
+  process.exit(e instanceof UsageError ? 2 : 1);
+}
+
+let dir, p, logFd, relay, server, tui, preflight, serverClosed, finished = false, tuiStarted = false, tuiExitAt = null;
+const log = (s) => { if (!finished && p) { try { appendFileSync(p.log, 'relay: ' + s + '\n'); } catch {} } };
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const cleanup = async (code) => {
+  if (finished) return; finished = true;
+  if (alive(tui)) {
+    const gone = new Promise((r) => tui.once('exit', r));
+    tui.kill('SIGTERM');
+    await Promise.race([gone, new Promise((r) => setTimeout(r, 3000))]);
+  }
+  if (alive(server)) {
+    server.kill('SIGTERM');
+    const t = setTimeout(() => { if (alive(server)) server.kill('SIGKILL'); }, 5000);
+    await serverClosed; clearTimeout(t);
+  }
+  // The tee leaves the event socket only after the serve under it has closed,
+  // so the board name is free once it is gone. A tee still there is asked to
+  // stop through the app-server's own process group.
+  let teeStuck = false;
+  if (relay) {
+    const waitTee = async (ms) => { const until = Date.now() + ms; while (relay.eventClients() > 0 && Date.now() < until) await sleep(50); return relay.eventClients() > 0; };
+    teeStuck = await waitTee(TEE_STOP_MS);
+    if (teeStuck && signalGroup('SIGTERM')) teeStuck = await waitTee(2000);
+  }
+  relay?.close();
+  let tail = '';
+  try { tail = readFileSync(p.log, 'utf8').split('\n').slice(-20).join('\n'); } catch {}
+  if (logFd !== undefined) { try { closeSync(logFd); } catch {} }
+  if (dir) rmSync(dir, { recursive: true, force: true });
+  const s = relay?.stats;
+  if (s) {
+    let line = 'codex-board: delivered ' + s.delivered + ' board event(s)';
+    if (s.refused) line += '; events stopped: ' + s.refused;
+    else if (s.stopped && tuiExitAt !== null && tuiExitAt - s.stoppedAt > DISCONNECT_BEFORE_EXIT_MS) {
+      line += '; delivery ended: the TUI lost its connection ' + Math.round((tuiExitAt - s.stoppedAt) / 1000) + ' s before it exited, and a reconnect is refused';
+    }
+    if (s.failed) line += '; ' + s.failed + ' not delivered (' + s.lost.join(', ') + ')';
+    if (s.unreadCount) line += '; ' + s.unreadCount + ' not read here (' + s.unread.join(', ') + ')';
+    if (s.failed || s.unreadCount) line += '; read each with hylla_card_get and ack it with hylla_card_ack';
+    if (teeStuck) line += '; gave up waiting ' + TEE_STOP_MS / 1000 + ' s for the board server to stop: it may still run and hold the board name';
+    process.stderr.write(line + '\n');
+  }
+  if (code && tail.trim()) process.stderr.write(tail + '\n');
+  process.exit(code);
+};
+
+// Installed before anything starts, so no exit path leaves the folder or a child.
+process.on('SIGINT', () => { if (!tuiStarted) cleanup(130); });
+// The TUI's exit runs the cleanup; a TUI that ignores SIGTERM is killed.
+let tuiKillTimer = null;
+for (const sig of ['SIGTERM', 'SIGHUP']) process.on(sig, () => {
+  if (!alive(tui)) return cleanup(1);
+  tui.kill('SIGTERM');
+  tuiKillTimer ??= setTimeout(() => { if (alive(tui)) tui.kill('SIGKILL'); }, TUI_KILL_MS);
+});
+process.on('uncaughtException', (e) => { process.stderr.write('codex-board: ' + (e?.message ?? e) + '\n'); cleanup(1); });
+process.on('unhandledRejection', (e) => { process.stderr.write('codex-board: ' + (e?.message ?? e) + '\n'); cleanup(1); });
+// The last resort, synchronous: whatever is still running is killed, the folder goes.
+process.on('exit', () => {
+  for (const c of [tui, server, preflight]) if (alive(c)) { try { c.kill('SIGKILL'); } catch {} }
+  signalGroup('SIGKILL');
+  if (dir) { try { rmSync(dir, { recursive: true, force: true }); } catch {} }
+});
+
+async function main() {
+  const pick = await pickCodex({ explicit: o.explicitCodex, pathEnv: process.env.PATH, codexHome: defaultCodexHome(process.env) });
+  if (finished) return;
+  if (pick.error) { process.stderr.write('codex-board: ' + pick.error + '\n'); return cleanup(1); }
+  process.stderr.write(describePick(pick));
+  o.codex = pick.bin;
+  dir = privateDir();
+  p = { as: join(dir, 'as.sock'), tui: join(dir, 'tui.sock'), ev: join(dir, 'ev.sock'), log: join(dir, 'launch.log') };
+  logFd = openSync(p.log, 'a', 0o600);
+  const w = await wrapEntry(p.ev);
+  if (finished) return;
+  if (w.usage || w.fail) { process.stderr.write('codex-board: ' + (w.usage ?? w.fail) + '\n'); return cleanup(w.usage ? 2 : 1); }
+  if (o.printEntry) { process.stdout.write(JSON.stringify(w.entry, null, 2) + '\n'); return cleanup(0); }
+  const { cfg } = w;
+  const names = [o.name, ...o.aliases];
+  relay = await startRelay({ tuiSocket: p.tui, upstreamSocket: p.as, eventSocket: p.ev, recipients: names, log });
+  if (finished) return;
+  // Its own process group: a ^C in this terminal reaches the TUI's group, never
+  // the app-server or the board server under it.
+  server = spawn(o.codex, ['app-server', ...o.codexCfg, '--listen', 'unix://' + p.as, ...cfg], { stdio: ['ignore', logFd, logFd], detached: true });
+  serverClosed = new Promise((r) => server.on('close', r));
+  server.on('error', (e) => { process.stderr.write('codex-board: cannot start codex app-server: ' + e.message + '\n'); cleanup(1); });
+  const until = Date.now() + 20000;
+  while (!(await canConnect(p.as))) {
+    if (finished) return;
+    if (!alive(server) || Date.now() > until) { process.stderr.write('codex-board: codex app-server did not start\n'); return cleanup(1); }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  if (finished) return;
+  // From here the TUI owns the terminal and reads ^C as a key.
+  tuiStarted = true;
+  tui = spawn(o.codex, ['--remote', 'unix://' + p.tui, ...o.rest], { stdio: 'inherit' });
+  tui.on('error', (e) => { process.stderr.write('codex-board: cannot start codex: ' + e.message + '\n'); cleanup(1); });
+  tui.on('exit', (code, signal) => { tuiExitAt = Date.now(); clearTimeout(tuiKillTimer); cleanup(code ?? (signal ? 1 : 0)); });
+}
+
+main().catch((e) => { process.stderr.write('codex-board: ' + e.message + '\n'); cleanup(1); });
