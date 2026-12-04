@@ -136,6 +136,9 @@
 //!              (heavy_run.rs)
 //!   nightly-timer <install [--holder <operator>]|remove|status>: the launchd timer that hands
 //!              `heavy run-job nightly` to the run service every other night (nightly_timer.rs)
+//!   explain-serve [--port 8765] [--lan] [--root <folder>]: serve the explainer pages of the main
+//!              checkout's `.hylla/explain/site` to a browser, with an index of their `meta.json`;
+//!              127.0.0.1 alone unless `--lan` (explain_serve.rs)
 //! ```
 
 mod advisory_ignores;
@@ -155,6 +158,7 @@ mod doc_foundation;
 mod doctor;
 mod env_guard;
 mod exact_pins;
+mod explain_serve;
 mod feature_checks;
 mod fmt_gate;
 mod foundation;
@@ -316,6 +320,10 @@ fn main() -> Result<()> {
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
+        Some("explain-serve") => explain_serve::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         // The run's own exit code is the program's, so it leaves through `exit`, not `Result`.
         Some("heavy-run") => std::process::exit(xtask::heavy_run::run(
             &workspace_root()?,
@@ -342,6 +350,7 @@ fn main() -> Result<()> {
                  [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]\
                  |gate-proof [--docs-only|--install-script|--tooling] <commit> | gate-proof --hosted <host/owner/name> <commit>\
                  |gate-overlap --main <path>... --branch <path>...\
+                 |explain-serve [--port 8765] [--lan] [--root <folder>]\
                  |heavy-run --holder <name> [--wait] -- <program> [args...] | heavy-run --status\
                  |check-mine [--base <rev>] [--list] [--only <check>[,<check>...]]... [--fail-fast]\
                  |nightly-timer <install [--holder <operator>]|remove|status>>",

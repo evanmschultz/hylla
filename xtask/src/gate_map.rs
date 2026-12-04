@@ -491,6 +491,16 @@ pub const RULES: &[Rule] = &[
         why: "`cargo xtask board-db-report`, a report a person runs",
     },
     Rule {
+        pat: Pat::File("xtask/src/explain_serve.rs"),
+        effects: &[PackageAt("xtask/"), LocalTool],
+        why: "`cargo xtask explain-serve`, the explainer pages' server a person runs",
+    },
+    Rule {
+        pat: Pat::Under("xtask/src/explain_serve/"),
+        effects: &[PackageAt("xtask/"), LocalTool],
+        why: "`cargo xtask explain-serve`, the explainer pages' server a person runs",
+    },
+    Rule {
         pat: Pat::File("xtask/src/coverage.rs"),
         effects: &[PackageAt("xtask/"), LocalTool],
         why: "the coverage floor's judge, which only `cargo xtask ci` runs",
@@ -637,6 +647,13 @@ pub const RULES: &[Rule] = &[
         pat: Pat::Under(".hylla/lane/"),
         effects: &[Owner, LocalTool],
         why: "the git-write tool, a workspace package",
+    },
+    // The explainer kit builds pages by hand into a git-ignored folder. It is code only this Mac
+    // runs, a tool as `gate_proof` counts it; no build or test of the gate reads it.
+    Rule {
+        pat: Pat::Under(".hylla/explain-kit/"),
+        effects: &[LocalTool],
+        why: "the explainer kit, which only an agent building a page runs",
     },
     Rule {
         pat: Pat::File(".config/wt.toml"),

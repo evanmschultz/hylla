@@ -191,9 +191,9 @@ enum Command {
         install_script: bool,
         /// Land a tooling change with no gate round, once lint and the tool's own tests pass on
         /// the exact commit. Tooling is xtask/, .claude/hooks/, .hylla/lane/, .hylla/build-clean/,
-        /// .hylla/launcher/ and scripts/ other than the install script. Refuses (77) right before
-        /// the merge when origin/main moved since the commit under xtask/ or under a tool folder
-        /// the change changes too.
+        /// .hylla/launcher/, .hylla/explain-kit/ and scripts/ other than the install script.
+        /// Refuses (77) right before the merge when origin/main moved since the commit under
+        /// xtask/ or under a tool folder the change changes too.
         #[arg(long, conflicts_with = "hosted")]
         tooling: bool,
         /// Land on the hosted gate: push, open the pull request, then land only when the hosted
