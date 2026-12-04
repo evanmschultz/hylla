@@ -95,8 +95,8 @@ Decided and load-bearing:
   checker will return a verdict, a confidence and evidence; a summary is reused only on a confident
   "still valid"; the policy is fully configurable in MVP and the shipped default regenerates. The
   current behaviour stays until then.  (4) Path ids are relative to the ARTIFACT root — a code base, a paper or an ebook — never absolute.
-  (5) Ingest reads ONE branch: the one named, or else the branch the checkout has checked out;
-  never an unverified directory. (6) **EMBEDDING UNITS ARE PER-LANGUAGE DECLARED RULES**: function-level
+  (5) Ingest reads ONE DECLARED branch, default `main`, never an unverified
+  directory. (6) **EMBEDDING UNITS ARE PER-LANGUAGE DECLARED RULES**: function-level
   units embed their CONTENT, containers (modules, crates, packages and above) embed ONLY their
   summary, a summary is always embedded, and statement-level nodes are graph-only.
   (7) **CONTENT IS STORED ONCE**: a higher node holds a specific edge to the content below it, and the
