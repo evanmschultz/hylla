@@ -155,18 +155,23 @@ pub(crate) fn triggers_current(conn: &Connection) -> Result<bool, SqliteError> {
     Ok(true)
 }
 
+/// Whether [`ensure_board_embed_queue`] would write nothing: both tables,
+/// both indexes and every trigger as written, and the guard in place.
+pub(crate) fn current(conn: &Connection) -> Result<bool, SqliteError> {
+    Ok(objects_present(conn)?
+        && crate::board_embed_state::table_present(conn)?
+        && indexes_current(conn)?
+        && triggers_current(conn)?
+        && crate::board_embed_guard::guard_in_place(conn)?)
+}
+
 /// Makes the queue, the worker's state table and, on a file with vectors,
 /// the worker's guard on a board file. A file that has both tables, both
 /// indexes, every trigger as written and the guard in place takes no lock
 /// and no write. Otherwise one immediate transaction creates what is missing
 /// and remakes an index or a trigger whose text differs.
 pub(crate) fn ensure_board_embed_queue(conn: &mut Connection) -> Result<(), SqliteError> {
-    if objects_present(conn)?
-        && crate::board_embed_state::table_present(conn)?
-        && indexes_current(conn)?
-        && triggers_current(conn)?
-        && crate::board_embed_guard::guard_in_place(conn)?
-    {
+    if current(conn)? {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

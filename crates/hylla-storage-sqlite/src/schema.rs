@@ -48,6 +48,7 @@ use std::collections::BTreeSet;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
+use hylla_sqlite::upgrade::{Probe, UpgradeLeave};
 use hylla_storage::{BoardFormat, WORK_FORMAT_COMPACT};
 
 use crate::window::{window_closed, window_open};
@@ -72,6 +73,82 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Sqli
     Ok(table_columns(conn, table)?
         .iter()
         .any(|name| name == column))
+}
+
+/// One look of [`SqliteStorage::schema_looks`]: `true` when its step would
+/// write nothing on this file.
+pub(crate) type SchemaLook<'a> = Box<dyn Fn(&Connection) -> Result<bool, SqliteError> + 'a>;
+
+fn look<'a>(current: impl Fn(&Connection) -> Result<bool, SqliteError> + 'a) -> SchemaLook<'a> {
+    Box::new(current)
+}
+
+/// Whether `table` has every column of `wanted`.
+fn columns_present<'a>(
+    conn: &Connection,
+    table: &str,
+    wanted: impl IntoIterator<Item = &'a str>,
+) -> Result<bool, SqliteError> {
+    let present = table_columns(conn, table)?;
+    Ok(wanted
+        .into_iter()
+        .all(|column| present.iter().any(|name| name == column)))
+}
+
+/// Whether running `sql` would write nothing: every object it makes with
+/// `IF NOT EXISTS` is present by name, and every object it drops with
+/// `IF EXISTS` is absent. Such a statement never rewrites an object it
+/// finds, so the name decides.
+///
+/// # Errors
+/// [`SqliteError::Backend`] if the read fails.
+pub(crate) fn objects_current(conn: &Connection, sql: &str) -> Result<bool, SqliteError> {
+    let (made, dropped) = guarded_object_names(sql);
+    for name in made {
+        if !object_present(conn, name)? {
+            return Ok(false);
+        }
+    }
+    for name in dropped {
+        if object_present(conn, name)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn object_present(conn: &Connection, name: &str) -> Result<bool, SqliteError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1)",
+        [name],
+        |row| row.get(0),
+    )?)
+}
+
+/// The names `sql` makes with `IF NOT EXISTS` and the names it drops with
+/// `IF EXISTS`, read from its words. `--` comments are left out.
+pub(crate) fn guarded_object_names(sql: &str) -> (Vec<&str>, Vec<&str>) {
+    let words: Vec<&str> = sql
+        .lines()
+        .map(|line| line.split("--").next().unwrap_or_default())
+        .flat_map(|line| line.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_')))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let is = |at: usize, word: &str| {
+        words
+            .get(at)
+            .is_some_and(|found| found.eq_ignore_ascii_case(word))
+    };
+    let mut made = Vec::new();
+    let mut dropped = Vec::new();
+    for at in 0..words.len() {
+        if is(at, "IF") && is(at + 1, "NOT") && is(at + 2, "EXISTS") {
+            made.extend(words.get(at + 3).copied());
+        } else if is(at, "DROP") && is(at + 2, "IF") && is(at + 3, "EXISTS") {
+            dropped.extend(words.get(at + 4).copied());
+        }
+    }
+    (made, dropped)
 }
 
 /// One piece placement is all three span values or none.
@@ -723,86 +800,248 @@ CREATE INDEX IF NOT EXISTS idx_nodes_open
 );
 
 impl SqliteStorage {
-    /// Idempotently creates every table/index/trigger this adapter needs —
-    /// core (`artifacts`/`nodes`/`edges`), FTS5 keyword search (`nodes_fts` +
-    /// its sync triggers, `crate::search`), and the vector index
-    /// (`crate::vector`). Safe to call on an already-initialized database
-    /// (every statement across all three is `IF NOT EXISTS`), and this is
-    /// the ONE method any caller of this adapter should ever call: it is
-    /// what [`hylla_storage::Storage::ensure_schema`]'s trait impl delegates
-    /// to.
+    /// Brings the file to this build's schema: the core tables, the keyword
+    /// index and, at a configured width, the vector index. This is the one
+    /// schema door: [`hylla_storage::Storage::ensure_schema`] calls it, so a
+    /// call by dot syntax and one through the trait do the same.
     ///
-    /// Deliberately NOT split into "core schema only" here — an earlier
-    /// version of this method created only the three base tables, leaving
-    /// `nodes_fts`/the vector index uncreated for any caller that reached
-    /// this inherent method directly (rather than through
-    /// `<SqliteStorage as Storage>::ensure_schema`, which additionally ran
-    /// [`SqliteStorage::ensure_search_schema`]/[`SqliteStorage::ensure_vector_schema`]).
-    /// Because Rust resolves `some_sqlite_storage.ensure_schema()` to this
-    /// inherent method in preference to the trait method of the same name
-    /// (inherent methods always win method-resolution over trait methods,
-    /// regardless of which traits are in scope), every such call site
-    /// silently got a database with no `nodes_fts` table — `hylla_search`
-    /// then failed with `no such table: nodes_fts` the first time anything
-    /// tried to search a CLI-created database. Rather than trust every
-    /// present and future call site to remember "always go through the
-    /// trait", this method now performs the full DDL itself, making the two
-    /// entry points equivalent and the historical footgun structurally
-    /// impossible.
+    /// A change of the stored format goes through
+    /// [`hylla_sqlite::upgrade::guarded`]. The open first reads, in one read
+    /// transaction, whether any step is due ([`Self::schema_probe`]). A file
+    /// already in this build's shape is opened by reads alone and takes no
+    /// write lock. Only a due file runs the steps, and each step looks again
+    /// before it writes.
     ///
     /// # Errors
-    /// Returns [`SqliteError::Backend`] if any underlying `execute_batch`
-    /// call fails (malformed SQL, IO failure).
+    /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, or a
+    /// Compact file outside the board role, before anything is written; a
+    /// vector width the file cannot serve; [`SqliteError::Backend`] if a
+    /// statement fails.
     pub async fn ensure_schema(&self) -> Result<(), SqliteError> {
         let this = self.clone();
         self.conn
             .with_conn(move |conn| {
-                // Before any DDL: a newer build's file, or a Compact file
-                // outside the board role, is refused untouched.
-                let format = read_board_format(conn, this.role)?;
-                // This build's indexes and triggers name the snapshot columns
-                // by their current names, so an older file is renamed first.
-                ensure_snapshot_column_names(conn)?;
-                conn.execute_batch(SCHEMA_SQL)?;
-                ensure_enrichment_columns(conn)?;
-                ensure_snapshot_version_scheme_column(conn)?;
-                ensure_ingest_checkpoint_publication_columns(conn)?;
-                ensure_veracity_columns(conn)?;
-                ensure_edge_span_columns(conn)?;
-                ensure_embedding_rejected_column(conn)?;
-                ensure_external_calls_column(conn)?;
-                ensure_split_label_columns(conn)?;
-                ensure_structural_only_columns(conn)?;
-                // The rebuilds run after every additive column, so a legacy
-                // table already carries each column the full shape declares.
-                ensure_nodes_uuid(conn)?;
-                ensure_edge_span_check(conn)?;
-                ensure_external_facts_time(conn)?;
-                // Rebuilds replace the graph tables, so create their seek indexes after them.
-                conn.execute_batch(HIGH_WATER_INDEX_SQL)?;
-                conn.execute_batch(OPEN_NODE_INDEX_SQL)?;
-                ensure_open_edge_into_index(conn)?;
-                conn.execute_batch(ENRICHMENT_INDEX_SQL)?;
-                ensure_search_schema_for(conn, format)?;
-                this.ensure_vector_schema_ungated(conn)?;
-                for table in ["nodes", "edges"] {
-                    conn.execute_batch(&snapshot_trigger_sql(table))?;
-                }
-                // A Compact file keeps its stamp; only a Legacy file is
-                // brought up to the corpus version.
-                if format == BoardFormat::Legacy {
-                    stamp_schema_version(conn, this.role)?;
-                }
-                this.record_board_format(format);
+                // Before any other look: a newer build's file, or a Compact
+                // file outside the board role, is refused untouched.
+                let found = read_board_format(conn, this.role)?;
+                #[cfg(test)]
+                let steps_would_write = this.steps_would_write(conn)?;
+                let mut stepped = None;
+                hylla_sqlite::upgrade::guarded(
+                    &mut *conn,
+                    |conn| this.schema_probe(conn),
+                    |conn, _due, leave| {
+                        stepped = Some(this.schema_steps(conn, leave)?);
+                        Ok(())
+                    },
+                )?;
+                #[cfg(test)]
+                this.check_schema_probe(conn, steps_would_write, stepped.is_some())?;
+                this.record_board_format(stepped.unwrap_or(found));
                 // A write sweeps only what it closed, so an orphan an older
                 // build left is retired here, once per open. After the stamp,
-                // so its closes never take an upgrade's backfill time. A row it
-                // cannot repair, or any error that stops it, does not stop the
-                // open; it is held as a warning.
+                // so its closes never take an upgrade's backfill time. It
+                // repairs rows, not the format, so it runs at every open and
+                // takes the write lock only when it has a row to retire. A row
+                // it cannot repair, or any error that stops it, does not stop
+                // the open; it is held as a warning.
                 this.record_embedding_sweep_warning(crate::vector::embedding_sweep_at_open(conn)?);
                 Ok(())
             })
             .await
+    }
+
+    /// The schema steps, in order. Each looks before it writes, so a step the
+    /// file no longer owes writes nothing. [`Self::schema_looks`] holds the
+    /// same look for each step, and a step added here needs its look there.
+    fn schema_steps(
+        &self,
+        conn: &mut Connection,
+        _leave: &UpgradeLeave,
+    ) -> Result<BoardFormat, SqliteError> {
+        let format = read_board_format(conn, self.role)?;
+        // This build's indexes and triggers name the snapshot columns by
+        // their current names, so an older file is renamed first.
+        ensure_snapshot_column_names(conn)?;
+        conn.execute_batch(SCHEMA_SQL)?;
+        ensure_enrichment_columns(conn)?;
+        ensure_snapshot_version_scheme_column(conn)?;
+        ensure_ingest_checkpoint_publication_columns(conn)?;
+        ensure_veracity_columns(conn)?;
+        ensure_edge_span_columns(conn)?;
+        ensure_embedding_rejected_column(conn)?;
+        ensure_external_calls_column(conn)?;
+        ensure_split_label_columns(conn)?;
+        ensure_structural_only_columns(conn)?;
+        // The rebuilds run after every additive column, so a legacy table
+        // already carries each column the full shape declares.
+        ensure_nodes_uuid(conn)?;
+        ensure_edge_span_check(conn)?;
+        ensure_external_facts_time(conn)?;
+        // Rebuilds replace the graph tables, so create their seek indexes after them.
+        conn.execute_batch(HIGH_WATER_INDEX_SQL)?;
+        conn.execute_batch(OPEN_NODE_INDEX_SQL)?;
+        ensure_open_edge_into_index(conn)?;
+        conn.execute_batch(ENRICHMENT_INDEX_SQL)?;
+        ensure_search_schema_for(conn, format)?;
+        self.ensure_vector_schema_ungated(conn)?;
+        for table in ["nodes", "edges"] {
+            conn.execute_batch(&snapshot_trigger_sql(table))?;
+        }
+        // A Compact file keeps its stamp; only a Legacy file is brought up
+        // to the corpus version.
+        if format == BoardFormat::Legacy {
+            stamp_schema_version(conn, self.role)?;
+        }
+        Ok(format)
+    }
+
+    /// Whether the open owes the file a schema step: the first step whose
+    /// look finds something missing or old, or [`Probe::Current`]. Every
+    /// look only reads, inside one deferred transaction, so all of them see
+    /// one committed state and none takes the write lock.
+    ///
+    /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a stamp this build cannot read; a
+    /// vector width the steps would refuse, refused here the same way;
+    /// [`SqliteError::Backend`] if a read fails.
+    pub(crate) fn schema_probe(
+        &self,
+        conn: &Connection,
+    ) -> Result<Probe<&'static str>, SqliteError> {
+        let read = conn.unchecked_transaction()?;
+        let due = self.first_due_step(&read);
+        read.rollback()?;
+        Ok(due?.map_or(Probe::Current, Probe::Due))
+    }
+
+    fn first_due_step(&self, conn: &Connection) -> Result<Option<&'static str>, SqliteError> {
+        let format = read_board_format(conn, self.role)?;
+        for (step, current) in self.schema_looks(format) {
+            // A look runs only when every step before it is done, so it may
+            // read what those steps make.
+            if !current(conn)? {
+                return Ok(Some(step));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Each step of [`Self::schema_steps`] that can write, in its order, with
+    /// the look that answers `true` when the step would write nothing. A look
+    /// reads exactly what its step reads before it decides to write.
+    pub(crate) fn schema_looks(&self, format: BoardFormat) -> Vec<(&'static str, SchemaLook<'_>)> {
+        let role = self.role;
+        vec![
+            (
+                "snapshot column names",
+                look(|conn| Ok(snapshot_column_renames(conn)?.is_empty())),
+            ),
+            (
+                "core tables",
+                look(|conn| objects_current(conn, SCHEMA_SQL)),
+            ),
+            (
+                "enrichment columns",
+                look(|conn| {
+                    columns_present(
+                        conn,
+                        "nodes",
+                        ENRICHMENT_COLUMNS.iter().map(|(name, _, _)| *name),
+                    )
+                }),
+            ),
+            (
+                "snapshot_versions scheme column",
+                look(|conn| has_column(conn, "snapshot_versions", "scheme")),
+            ),
+            (
+                "checkpoint publication columns",
+                look(|conn| {
+                    columns_present(
+                        conn,
+                        "ingest_checkpoints",
+                        INGEST_CHECKPOINT_PUBLICATION_COLUMNS
+                            .iter()
+                            .map(|(name, _)| *name),
+                    )
+                }),
+            ),
+            (
+                "veracity columns",
+                look(|conn| {
+                    Ok(has_column(conn, "nodes", "veracity")?
+                        && has_column(conn, "edges", "veracity")?)
+                }),
+            ),
+            (
+                "edge span columns",
+                look(|conn| columns_present(conn, "edges", EDGE_SPAN_COLUMNS.iter().copied())),
+            ),
+            (
+                "embedding_rejected column",
+                look(|conn| has_column(conn, "nodes", "embedding_rejected")),
+            ),
+            (
+                "external_calls_json column",
+                look(|conn| has_column(conn, "nodes", "external_calls_json")),
+            ),
+            (
+                "split_label_json columns",
+                look(|conn| {
+                    Ok(has_column(conn, "nodes", "split_label_json")?
+                        && has_column(conn, "artifacts", "split_label_json")?)
+                }),
+            ),
+            (
+                "structural_only columns",
+                look(|conn| {
+                    Ok(has_column(conn, "nodes", "structural_only")?
+                        && has_column(conn, "artifacts", "structural_only")?)
+                }),
+            ),
+            ("nodes uuid", look(|conn| has_column(conn, "nodes", "uuid"))),
+            ("edges span check", look(edges_checked)),
+            (
+                "external_facts time",
+                look(|conn| has_column(conn, "external_facts", "uuid")),
+            ),
+            (
+                "high-water indexes",
+                look(|conn| objects_current(conn, HIGH_WATER_INDEX_SQL)),
+            ),
+            (
+                "open node index",
+                look(|conn| objects_current(conn, OPEN_NODE_INDEX_SQL)),
+            ),
+            ("open edge index", look(open_edge_into_index_current)),
+            (
+                "enrichment indexes",
+                look(|conn| objects_current(conn, ENRICHMENT_INDEX_SQL)),
+            ),
+            (
+                "keyword index",
+                look(move |conn| keyword_index_current(conn, format)),
+            ),
+            (
+                "vector index",
+                look(|conn| self.vector_schema_current(conn)),
+            ),
+            (
+                "snapshot triggers",
+                look(|conn| {
+                    Ok(objects_current(conn, &snapshot_trigger_sql("nodes"))?
+                        && objects_current(conn, &snapshot_trigger_sql("edges"))?)
+                }),
+            ),
+            (
+                "schema stamp",
+                look(move |conn| {
+                    Ok(format == BoardFormat::Compact
+                        || read_schema_version(conn, role)? == CORPUS_SCHEMA_VERSION)
+                }),
+            ),
+        ]
     }
 
     /// The schema version stamped on this file: 0 before this build first
@@ -1241,6 +1480,17 @@ pub(crate) fn ensure_search_schema_for(
         BoardFormat::Compact => {
             crate::board_text::ensure_board_text(conn)?;
             crate::board_embed_queue::ensure_board_embed_queue(conn)
+        }
+    }
+}
+
+/// Whether [`ensure_search_schema_for`] would write nothing on a file of
+/// `format`.
+fn keyword_index_current(conn: &Connection, format: BoardFormat) -> Result<bool, SqliteError> {
+    match format {
+        BoardFormat::Legacy => crate::search::search_schema_current(conn),
+        BoardFormat::Compact => {
+            Ok(crate::board_text::current(conn)? && crate::board_embed_queue::current(conn)?)
         }
     }
 }
@@ -2213,6 +2463,58 @@ fn ensure_enrichment_columns(conn: &Connection) -> Result<(), SqliteError> {
         )?;
     }
     Ok(())
+}
+
+/// Holds the schema probe to what the steps do, at every open a test makes.
+#[cfg(test)]
+impl SqliteStorage {
+    /// Runs the schema steps with every write refused and says whether one
+    /// tried to write. `None` for any other failure, which the open meets
+    /// itself.
+    fn steps_would_write(&self, conn: &mut Connection) -> Result<Option<bool>, SqliteError> {
+        conn.pragma_update(None, "query_only", true)?;
+        let ran = hylla_sqlite::upgrade::guarded(
+            &mut *conn,
+            |_| Ok(Probe::Due(())),
+            |conn, (), leave| self.schema_steps(conn, leave).map(drop),
+        );
+        conn.pragma_update(None, "query_only", false)?;
+        Ok(match ran {
+            Ok(()) => Some(false),
+            Err(SqliteError::Backend(error))
+                if error
+                    .code()
+                    .is_some_and(|code| code.primary == rusqlite::ffi::SQLITE_READONLY) =>
+            {
+                Some(true)
+            }
+            Err(_) => None,
+        })
+    }
+
+    /// The probe answers due exactly when a step would write, and current
+    /// once the steps ran.
+    fn check_schema_probe(
+        &self,
+        conn: &Connection,
+        steps_would_write: Option<bool>,
+        stepped: bool,
+    ) -> Result<(), SqliteError> {
+        if let Some(would_write) = steps_would_write {
+            assert_eq!(
+                stepped, would_write,
+                "the schema probe ran the steps: {stepped}; a step would write: {would_write}"
+            );
+        }
+        if stepped {
+            assert_eq!(
+                self.schema_probe(conn)?,
+                Probe::Current,
+                "the steps left a step due"
+            );
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

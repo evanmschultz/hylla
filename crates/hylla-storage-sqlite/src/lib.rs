@@ -42,6 +42,8 @@ pub mod promote;
 pub mod reads;
 pub mod reconcile;
 pub mod schema;
+#[cfg(test)]
+mod schema_probe_tests;
 pub mod search;
 pub mod snapshot_time;
 mod text;
