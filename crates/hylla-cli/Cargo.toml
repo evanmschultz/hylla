@@ -20,6 +20,7 @@ hylla-blob-fs = { path = "../hylla-blob-fs" }
 hylla-doc = { path = "../hylla-doc" }
 camino = { workspace = true }
 hylla-ingest = { path = "../hylla-ingest" }
+hylla-ingest-host = { path = "../hylla-ingest-host" }
 hylla-search = { path = "../hylla-search" }
 hylla-skill = { path = "../hylla-skill" }
 hylla-enrich = { path = "../hylla-enrich" }
