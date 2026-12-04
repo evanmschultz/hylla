@@ -844,7 +844,12 @@ async fn answered_automatic_preparation_cost_is_measured_interleaved() {
         c
     })
     .unwrap();
-    for (changed, (dir, work, spy)) in [0, 10, 100].into_iter().zip(seeded_boards(500, 3).await) {
+    // The last fixture answers its edited cards the way an older build did.
+    let shapes = [(0, false), (10, false), (100, false), (10, true)];
+    for ((changed, older), (dir, work, spy)) in shapes
+        .into_iter()
+        .zip(seeded_boards(500, shapes.len()).await)
+    {
         let settings = seeded_settings().await;
         let head = work.head().await.unwrap();
         for (i, id) in head
@@ -871,9 +876,25 @@ async fn answered_automatic_preparation_cost_is_measured_interleaved() {
                     .await
                     .unwrap();
             }
-            work.answer(&question, author("developer"), "yes")
+            if older && i < changed {
+                // The row an older build wrote: an answer with no words kept.
+                work.create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Answer,
+                        key: format!("older-answer-{i}"),
+                        author: author("developer"),
+                        body: "yes".into(),
+                        to: Vec::new(),
+                    },
+                    &[(WorkEdgeKind::Answers, question.id.clone())],
+                )
                 .await
                 .unwrap();
+            } else {
+                work.answer(&question, author("developer"), "yes")
+                    .await
+                    .unwrap();
+            }
             if i < changed {
                 hylla_work::Board::new(&work, &settings)
                     .edit(
@@ -890,12 +911,13 @@ async fn answered_automatic_preparation_cost_is_measured_interleaved() {
         crate::work_board::kanban_board(&work, &settings, None, None)
             .await
             .unwrap();
-        fixtures.push((dir, work, spy, settings, changed, Vec::new()));
+        fixtures.push((dir, work, spy, settings, changed, older, Vec::new()));
     }
+    let count = fixtures.len();
     for round in 0..9 {
-        for offset in 0..3 {
-            let index = (round + offset) % 3;
-            let (_, work, spy, settings, changed, samples) = &mut fixtures[index];
+        for offset in 0..count {
+            let index = (round + offset) % count;
+            let (_, work, spy, settings, _, older, samples) = &mut fixtures[index];
             spy.take();
             let start = Instant::now();
             let board = crate::work_board::kanban_board(work, settings, None, None)
@@ -904,16 +926,18 @@ async fn answered_automatic_preparation_cost_is_measured_interleaved() {
             let elapsed = start.elapsed().as_secs_f64() * 1000.0;
             let (calls, drains) = spy.take();
             assert_eq!(board.free_cards.len(), 490);
-            // The mark, the open settings requests, and the batch of answered
-            // questions' history: the graph already holds the board itself.
-            assert_eq!((calls, drains), (2 + usize::from(*changed > 0), 0));
+            // The mark and the open settings requests. An answer keeps its
+            // question's words, so the read makes no history read; only an
+            // answer an older build wrote, with no words kept, makes the one
+            // batch read of history.
+            assert_eq!((calls, drains), (2 + usize::from(*older), 0));
             samples.push(elapsed);
         }
     }
-    for (_, _, _, _, changed, samples) in &mut fixtures {
+    for (_, _, _, _, changed, older, samples) in &mut fixtures {
         samples.sort_by(f64::total_cmp);
         eprintln!(
-            "ANSWER_MATCHED answered=200 changed={changed} samples={} mean_ms={:.3} median_ms={:.3} min_ms={:.3} max_ms={:.3}",
+            "ANSWER_MATCHED answered=200 changed={changed} older={older} samples={} mean_ms={:.3} median_ms={:.3} min_ms={:.3} max_ms={:.3}",
             samples.len(),
             samples.iter().sum::<f64>() / samples.len() as f64,
             samples[samples.len() / 2],
