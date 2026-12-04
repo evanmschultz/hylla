@@ -278,6 +278,17 @@ const APP_SRC_WALKERS: &[&str] = &[
     "app/src/styles/typeSizes.test.ts",
 ];
 
+const MODULE_CASE_TEST: &str = "app/src/moduleCase.test.ts";
+
+/// The case guard lists tracked module names. The plan has paths, not change statuses.
+fn module_case_reader(path: &str) -> Option<&'static str> {
+    let (_, ext) = path.rsplit_once('.')?;
+    let script = ext.strip_prefix(['c', 'm']).unwrap_or(ext);
+    (path.starts_with("app/src/")
+        && (ext == "json" || matches!(script, "js" | "jsx" | "ts" | "tsx")))
+    .then_some(MODULE_CASE_TEST)
+}
+
 pub struct Rule {
     pub pat: Pat,
     pub effects: &'static [Effect],
@@ -1019,6 +1030,35 @@ pub const RULES: &[Rule] = &[
         why: "how the e2e setup and the real-app driver raise an owned deadline's expiry",
     },
     Rule {
+        pat: Pat::File("app/tests/unmount-timers.setup.ts"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestFull(Project::App),
+            RealAppIfNative,
+        ],
+        why: "the app checkout's app and phone Vitest projects load this setup",
+    },
+    Rule {
+        pat: Pat::File("app/tests/serve-folder.ts"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestFull(Project::App),
+            RealAppIfNative,
+            T(Tier::E2e),
+        ],
+        why: "the app Vitest setup releases serve folders and the board-link view spec takes \
+              one via work-writes",
+    },
+    Rule {
+        pat: Pat::File("app/tests/serve-folder.setup.ts"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestFull(Project::App),
+            RealAppIfNative,
+        ],
+        why: "the app Vitest project loads this setup",
+    },
+    Rule {
         pat: Pat::Under("app/tests/"),
         effects: &[
             T(Tier::FrontendStatic),
@@ -1037,6 +1077,15 @@ pub const RULES: &[Rule] = &[
             T(Tier::RealApp),
         ],
         why: "app build config, lockfile, page or asset",
+    },
+    Rule {
+        pat: Pat::File("mobile/package.json"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestFull(Project::Mobile),
+            VitestTests(&["app/src/packageManager.test.ts"]),
+        ],
+        why: "phone dependencies and the package-manager pin the desktop test compares",
     },
     Rule {
         pat: Pat::Under("mobile/"),
@@ -1554,12 +1603,51 @@ fn builds_rust(path: &str) -> bool {
 }
 
 /// How much of one vitest project runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Vitest {
     None,
     /// Repo-relative paths whose dependent tests run.
     Related(BTreeSet<String>),
     Full,
+}
+
+/// The frontend unit selection passed between hosted jobs as one JSON value.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrontendSelection {
+    pub app: Vitest,
+    pub mobile: Vitest,
+    pub real_programs: bool,
+}
+
+// Leave room for the variable name and runner overhead in a single environment entry.
+const HOSTED_SELECTION_BYTES: usize = 32 * 1024;
+
+impl FrontendSelection {
+    fn hosted_json(mut self) -> String {
+        let json = serde_json::to_string(&self).expect("JSON frontend selection");
+        if json.len() <= HOSTED_SELECTION_BYTES {
+            return json;
+        }
+        for project in [&mut self.app, &mut self.mobile] {
+            if matches!(project, Vitest::Related(_)) {
+                *project = Vitest::Full;
+            }
+        }
+        self.real_programs |= self.app == Vitest::Full;
+        serde_json::to_string(&self).expect("JSON frontend selection")
+    }
+}
+
+impl From<&Plan> for FrontendSelection {
+    fn from(plan: &Plan) -> Self {
+        Self {
+            app: plan.app.clone(),
+            mobile: plan.mobile.clone(),
+            real_programs: plan.real_programs,
+        }
+    }
 }
 
 /// Which Playwright specs the e2e tier runs, so a change to specs alone pays for those specs only.
@@ -2525,7 +2613,7 @@ fn commit_of(root: &Path, rev: &str) -> Result<Option<String>> {
 }
 
 /// `gate-plan --github-output`: `<job>=true|false` per mapped job, with hyphens replaced by
-/// underscores, then `test_packages`, then `mac_crates`, `mac_packages` and `mac_in_nightly`
+/// underscores, then `test_packages`, `frontend_selection`, `mac_crates`, `mac_packages` and `mac_in_nightly`
 /// for the `mac-crates` job, then that job's hand-over scope in checkout `root`
 /// ([`mac_scope::github_output`]). `mac_in_nightly` is true when `rule` leaves reached macOS
 /// packages to the nightly.
@@ -2537,6 +2625,10 @@ pub fn github_output(root: &Path, pkgs: &Packages, p: &Plan, rule: &MacRule) -> 
         .map(|(job, r)| format!("{}={}", job.replace('-', "_"), r.is_ok()))
         .collect();
     out.push(format!("test_packages={}", test_packages(pkgs, p)));
+    out.push(format!(
+        "frontend_selection={}",
+        FrontendSelection::from(p).hosted_json()
+    ));
     let (mac, specific) = match rule {
         MacRule::Every => (mac_packages(pkgs, p), true),
         MacRule::Changed { reached, why } => (reached.clone(), why.is_some()),
@@ -2677,6 +2769,7 @@ pub fn plan_with(
             .iter()
             .filter(|(_, f)| f == path)
             .map(|(r, _)| *r)
+            .chain(module_case_reader(path))
             .collect();
         let Some(rule) = rule_for(path) else {
             force(
@@ -4408,7 +4501,10 @@ mod tests {
         }
         assert_eq!(
             p.app,
-            Vitest::Related(named(&["app/src/app/App.tsx"], APP_SRC_WALKERS))
+            Vitest::Related(named(
+                &["app/src/app/App.tsx", MODULE_CASE_TEST],
+                APP_SRC_WALKERS
+            ))
         );
     }
 
@@ -6540,6 +6636,10 @@ GATE_FLAKES=/owned/flakes
             "{unknown:?}"
         );
         assert_eq!(unknown["test_packages"], "--workspace");
+        assert_eq!(
+            unknown["frontend_selection"],
+            r#"{"app":"full","mobile":"full","real_programs":true}"#
+        );
         assert_eq!(unknown["mac_crates"], "true", "{unknown:?}");
         assert_eq!(
             unknown["mac_packages"],
@@ -7217,6 +7317,56 @@ GATE_FLAKES=/owned/flakes
         assert_eq!(page["tauri_suites"], "false", "{page:?}");
     }
 
+    #[test]
+    fn registered_vitest_setup_files_run_the_whole_app_checkout() {
+        let pkgs = real();
+        for (file, e2e) in [
+            ("app/tests/unmount-timers.setup.ts", false),
+            ("app/tests/serve-folder.setup.ts", false),
+            ("app/tests/serve-folder.ts", true),
+        ] {
+            let plan = of(&pkgs, &[file]);
+            assert_eq!(plan.app, Vitest::Full, "{file}");
+            // The phone's team-ID test independently reads every tracked non-prose change.
+            assert_eq!(plan.mobile, Vitest::Full, "{file}");
+            assert!(plan.real_programs, "{file}");
+            assert_eq!(run_set(&plan).contains("e2e"), e2e, "{file}");
+        }
+        let unit_test = "app/tests/serve-folder.test.ts";
+        assert!(!run_set(&of(&pkgs, &[unit_test])).contains("e2e"));
+    }
+
+    #[test]
+    fn hosted_selection_widens_only_above_the_serialized_byte_limit() {
+        let selection = |path: String| FrontendSelection {
+            app: Vitest::Related([path].into()),
+            mobile: Vitest::None,
+            real_programs: false,
+        };
+        let prefix = "app/src/é\"";
+        let overhead = serde_json::to_string(&selection(prefix.to_owned()))
+            .unwrap()
+            .len();
+        for extra in [0, 1] {
+            let path = format!(
+                "{prefix}{}",
+                "x".repeat(HOSTED_SELECTION_BYTES - overhead + extra)
+            );
+            let json = selection(path.clone()).hosted_json();
+            assert!(json.len() <= HOSTED_SELECTION_BYTES);
+            let actual: FrontendSelection = serde_json::from_str(&json).unwrap();
+            if extra == 0 {
+                assert_eq!(json.len(), HOSTED_SELECTION_BYTES);
+                assert_eq!(actual.app, Vitest::Related([path].into()));
+                assert!(!actual.real_programs);
+            } else {
+                assert_eq!(actual.app, Vitest::Full);
+                assert!(actual.real_programs);
+            }
+            assert_eq!(actual.mobile, Vitest::None);
+        }
+    }
+
     /// A browser setup change must run the browser tier, not only static checks.
     #[test]
     fn playwright_setup_changes_run_e2e() {
@@ -7389,7 +7539,10 @@ GATE_FLAKES=/owned/flakes
         // walkers, never the app/tests walkers.
         assert_eq!(
             of(&pkgs, &["app/src/app/App.tsx"]).app,
-            Vitest::Related(named(&["app/src/app/App.tsx"], APP_SRC_WALKERS))
+            Vitest::Related(named(
+                &["app/src/app/App.tsx", MODULE_CASE_TEST],
+                APP_SRC_WALKERS
+            ))
         );
     }
 
@@ -7772,9 +7925,15 @@ GATE_FLAKES=/owned/flakes
             ),
             ("mobile/src-tauri/build.rs", &[], &[unlock], Some(false)),
             (
+                "app/src/settings/settingLabels.json",
+                &[MODULE_CASE_TEST],
+                &[client],
+                None,
+            ),
+            (
                 "app/src/styles/globals.css",
                 &[flow, readable, shadcn, touch],
-                &[client],
+                &[client, MODULE_CASE_TEST],
                 None,
             ),
             (
