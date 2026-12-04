@@ -357,7 +357,7 @@ language whose server is not installed is refused, and the error names the serve
 
 ```sh
 ./target/debug/hylla ingest repo /path/project \
-  --artifact-id my-project --branch main --mode embeddings \
+  --artifact-id my-project --mode embeddings \
   --type code --prompt-profile default
 ```
 
@@ -366,9 +366,11 @@ language whose server is not installed is refused, and the error names the serve
 - **`--prompt-profile`** names the prompt set, which must serve that type. Required, every time.
 - **Files Hylla cannot parse** refuse the whole ingest before anything is written. Each is named.
   Leave them out with **`--ignore PATTERN`** (gitignore syntax, repeatable, not saved).
-- **`--artifact-id`** names the artifact; **`--branch`** names its line of development (default
-  `main`). The same source under a different artifact id gets its own history and its own embedding
-  work.
+- **`--artifact-id`** names the artifact (default: the repository's id from its origin address,
+  or the folder's name outside git). The branch is always the one the checkout has checked out;
+  there is no flag for it. So a worktree is ingested under its repository and its own branch, a
+  folder outside git under `main`, and a detached HEAD is refused. The same source under a
+  different artifact id gets its own history and its own embedding work.
 - **Git history.** On a clean git checkout, Hylla records the first-parent commit number and the
   commit hash; a shallow clone is refused. `--release-version MAJOR.MINOR.PATCH` records a release
   instead, and `--release-label TEXT` adds a display label. Non-git sources get no guessed release.
@@ -376,7 +378,7 @@ language whose server is not installed is refused, and the error names the serve
   provenance.
 - **`--doi`** attaches a DOI to a single document root. A DOI error can be reported after the
   structural ingest committed, so read the whole report.
-- **MCP ingest** (`hylla_ingest`) takes `repo`, `artifact_id`, `branch`, a bare semver `version`,
+- **MCP ingest** (`hylla_ingest`) takes `repo`, `artifact_id`, a bare semver `version`,
   `artifact_type`, `prompt_profile`, an optional `ignore` list, an optional `mode` (`full`,
   `embeddings`, `structural`) and an optional `blob_root`. It has no dirty-tree or git-history
   option.

@@ -100,14 +100,7 @@ impl Fixture {
         let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
             .env("HYLLA_DATA_DIR", &state)
             .args(["ingest", "repo", repo.to_str().expect("utf8")])
-            .args([
-                "--mode",
-                "embeddings",
-                "--artifact-id",
-                ARTIFACT,
-                "--branch",
-                BRANCH,
-            ])
+            .args(["--mode", "embeddings", "--artifact-id", ARTIFACT])
             .args(["--type", "code", "--prompt-profile", "default"])
             .output()
             .expect("run hylla ingest");

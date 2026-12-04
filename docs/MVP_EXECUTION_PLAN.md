@@ -32,8 +32,8 @@ exactly `KNOWN_RED.txt`, and that list only shrinks. Only the developer defers o
 drops a unit's scope. Each unit meets its ruled clause, never a narrower one:
 edges from the language server, a missing server refusing that language (item 1); level =
 dependency level, artifact always the top, container rule OPEN (item 2); every dependant
-re-summarised up to the artifact (item 3; interim until the summary checker design is ruled and built); artifact-root-relative ids (item 4); one declared branch
-(item 5); per-language embedding units — functions embed content, containers only a summary
+re-summarised up to the artifact (item 3; interim until the summary checker design is ruled and built); artifact-root-relative ids (item 4); one branch, the one the
+checkout has checked out (item 5); per-language embedding units — functions embed content, containers only a summary
 (item 6); content stored once and reproducible (item 7); exact search by default (item 8);
 benchmarks against known-good baselines including graphify (item 9). U-DOC's check is
 `cargo xtask doc-foundation`, run inside `cargo xtask ci`.

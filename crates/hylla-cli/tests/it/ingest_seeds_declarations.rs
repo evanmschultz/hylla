@@ -38,8 +38,6 @@ fn ingest(data_dir: &Path, repo: &Path, embed_base_url: &str) {
             "embeddings",
             "--artifact-id",
             "github.com/hylla-io/seed-on-ingest-fixture",
-            "--branch",
-            "main",
             "--type",
             "code",
             "--prompt-profile",

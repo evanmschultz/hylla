@@ -27,6 +27,7 @@
 //! [`From<Fault>`].
 
 pub mod admission;
+pub mod backup_copy;
 pub mod contention;
 pub mod upgrade;
 pub mod utc;

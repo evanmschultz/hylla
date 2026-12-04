@@ -326,7 +326,9 @@ mod tests {
     #[tokio::test]
     async fn addressed_publication_is_generation_checked_and_scope_complete() {
         use hylla_storage::WorkAddressedRoute;
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory_as(crate::StoreRole::Work)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .ensure_work_receipt_schema()
@@ -408,7 +410,9 @@ mod tests {
         use hylla_storage::{CasExpectation, CasIntent, WorkAddressedRoute};
         use std::collections::BTreeMap;
         for ready in [false, true] {
-            let storage = SqliteStorage::open_in_memory().await.expect("open");
+            let storage = SqliteStorage::open_in_memory_as(crate::StoreRole::Work)
+                .await
+                .expect("open");
             storage.ensure_schema().await.expect("schema");
             storage
                 .ensure_work_receipt_schema()
@@ -578,7 +582,9 @@ mod tests {
         use hylla_storage::{CasExpectation, CasIntent};
         use std::collections::BTreeMap;
 
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory_as(crate::StoreRole::Work)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .ensure_work_receipt_schema()
@@ -814,7 +820,9 @@ mod tests {
 
     #[tokio::test]
     async fn publication_refuses_stale_generation_and_preserves_scope() {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory_as(crate::StoreRole::Work)
+            .await
+            .expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .ensure_work_receipt_schema()

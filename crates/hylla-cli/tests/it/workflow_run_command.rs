@@ -619,18 +619,32 @@ impl Ingested {
         declare_embedding(&settings, &embed).await;
         drop(settings);
 
+        // A checkout on `BRANCH`: an ingest is stored under the branch the
+        // checkout has checked out.
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(&repo).expect("create the repo");
         hylla_test_support::fixtures::write_rust_crate(
             &repo,
             "pub fn workflowruncommandtarget() -> u32 {\n    7\n}\n",
         );
+        let read = |name: &str| std::fs::read(repo.join(name)).expect("read the fixture");
+        let (manifest, lib) = (
+            read(hylla_test_support::fixtures::RUST_CRATE_MANIFEST),
+            read("lib.rs"),
+        );
+        let files: &[(&str, &[u8])] = &[
+            (hylla_test_support::fixtures::RUST_CRATE_MANIFEST, &manifest),
+            ("lib.rs", &lib),
+        ];
+        let git = hylla_fe_api::testing::git_repo::GitRepo::init(&repo);
+        git.commit(BRANCH, None, files);
+        git.checkout(BRANCH, files);
         crate::settings_rows::declare_no_language_server(config.as_std_path()).await;
         let out = Command::new(hylla_bin())
             .env("HYLLA_DATA_DIR", &config)
             .args(["ingest", "repo", repo.to_str().expect("utf8")])
             .args(["--mode", "embeddings", "--artifact-id", ARTIFACT])
-            .args(["--branch", BRANCH, "--type", "code"])
+            .args(["--type", "code"])
             .args(["--prompt-profile", "default"])
             .output()
             .expect("run hylla ingest");
