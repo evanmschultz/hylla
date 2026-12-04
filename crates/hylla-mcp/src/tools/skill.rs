@@ -2305,6 +2305,16 @@ mod tests {
             "keyword_terms_at",
             Inherited::Refuses("work-board-read-unsupported"),
         ),
+        // The paged keyword walk's few-row reads, siblings of
+        // `keyword_terms_at`: a work-board read the view does not offer.
+        (
+            "keyword_hits_of",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
+        (
+            "keyword_terms_of",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
         (
             "work_entry_hits",
             Inherited::Refuses("work-entry-hits-unsupported"),
@@ -2868,6 +2878,35 @@ mod tests {
                     "keyword_terms_at",
                     view.keyword_terms_at(&scope, &[], Some("probe"), band)
                         .await,
+                ),
+                "work-board-read-unsupported",
+            ),
+            (
+                door(
+                    "keyword_hits_of",
+                    view.keyword_hits_of(
+                        SearchQuery {
+                            query: "probe".to_owned(),
+                            scope: Some(scope.clone()),
+                            snapshot: Some(hylla_model::SnapshotPredicate::At(band)),
+                            ..SearchQuery::default()
+                        },
+                        std::slice::from_ref(&probe.core.id),
+                    )
+                    .await,
+                ),
+                "work-board-read-unsupported",
+            ),
+            (
+                door(
+                    "keyword_terms_of",
+                    view.keyword_terms_of(
+                        &scope,
+                        &["probe".to_owned()],
+                        std::slice::from_ref(&probe.core.id),
+                        band,
+                    )
+                    .await,
                 ),
                 "work-board-read-unsupported",
             ),
