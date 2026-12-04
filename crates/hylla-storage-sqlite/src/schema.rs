@@ -832,8 +832,9 @@ impl SqliteStorage {
                 if found == BoardFormat::Lean {
                     // A Lean file gets its own tables and nothing below: no
                     // Legacy table, rebuild, snapshot trigger, vector set-up,
-                    // sweep or stamp. Its door looks before it writes.
-                    ensure_lean_schema(conn)?;
+                    // sweep or stamp. Its door looks before it writes, and
+                    // writes only inside the upgrade guard's leave.
+                    lean_door(conn, &UpgradeGuard)?;
                     this.record_board_format(found);
                     return Ok(());
                 }
@@ -1293,7 +1294,7 @@ fn first_due(
 /// Runs `first_due` inside one deferred read transaction, so every look sees
 /// one committed state and none takes the write lock. A failed look keeps its
 /// own error even when the rollback fails too.
-fn probe_in_one_read(
+pub(crate) fn probe_in_one_read(
     conn: &Connection,
     first_due: impl FnOnce(&Connection) -> Result<Option<&'static str>, SqliteError>,
 ) -> Result<Probe<&'static str>, SqliteError> {
@@ -1303,6 +1304,53 @@ fn probe_in_one_read(
     let due = due?;
     rolled_back?;
     Ok(due.map_or(Probe::Current, Probe::Due))
+}
+
+/// Whom a door asks for leave to change a stored format: the upgrade guard,
+/// or in a test a stand-in that counts the asks or refuses them.
+pub(crate) trait AskLeave {
+    /// Runs `steps` inside a leave when `probe` finds the file due.
+    ///
+    /// # Errors
+    /// Whatever `probe` or `steps` fail with, or the refusal of the leave.
+    fn ask_leave(
+        &self,
+        conn: &mut Connection,
+        probe: &dyn Fn(&Connection) -> Result<Probe<&'static str>, SqliteError>,
+        steps: &mut dyn FnMut(&mut Connection, &UpgradeLeave) -> Result<(), SqliteError>,
+    ) -> Result<(), SqliteError>;
+}
+
+/// The upgrade guard: [`hylla_sqlite::upgrade::guarded`].
+pub(crate) struct UpgradeGuard;
+
+impl AskLeave for UpgradeGuard {
+    fn ask_leave(
+        &self,
+        conn: &mut Connection,
+        probe: &dyn Fn(&Connection) -> Result<Probe<&'static str>, SqliteError>,
+        steps: &mut dyn FnMut(&mut Connection, &UpgradeLeave) -> Result<(), SqliteError>,
+    ) -> Result<(), SqliteError> {
+        hylla_sqlite::upgrade::guarded(conn, probe, |conn, _due, leave| steps(conn, leave))
+    }
+}
+
+/// A door that writes only behind `guard`. A file `probe` finds current is
+/// left as it was: no write lock is taken and no leave is asked. A due file
+/// has `steps` run inside the leave, and the guard probes it again first.
+///
+/// # Errors
+/// Whatever `probe`, `guard` or `steps` fail with, unchanged.
+pub(crate) fn door(
+    conn: &mut Connection,
+    guard: &dyn AskLeave,
+    probe: &dyn Fn(&Connection) -> Result<Probe<&'static str>, SqliteError>,
+    steps: &mut dyn FnMut(&mut Connection, &UpgradeLeave) -> Result<(), SqliteError>,
+) -> Result<(), SqliteError> {
+    if probe(conn)? == Probe::Current {
+        return Ok(());
+    }
+    guard.ask_leave(conn, probe, steps)
 }
 
 /// The column a stored card row holds a place in: its own, or for a run's card the one
@@ -1780,6 +1828,26 @@ const LEAN_OWN_OBJECTS: [&str; 23] = [
     "work_notices",
 ];
 
+/// The Lean door: a Lean file's tables are made only inside `guard`'s
+/// leave, and a file that holds them all is left as it was.
+///
+/// # Errors
+/// As [`ensure_lean_schema`], or the guard's refusal.
+pub(crate) fn lean_door(conn: &mut Connection, guard: &dyn AskLeave) -> Result<(), SqliteError> {
+    door(conn, guard, &lean_probe, &mut ensure_lean_schema)
+}
+
+/// Whether the Lean door owes the file its tables. It only reads, inside one
+/// deferred transaction, so it takes no write lock.
+///
+/// # Errors
+/// [`SqliteError::Backend`] if a read fails.
+pub(crate) fn lean_probe(conn: &Connection) -> Result<Probe<&'static str>, SqliteError> {
+    probe_in_one_read(conn, |read| {
+        Ok((!keyword_index_current(read, BoardFormat::Lean)?).then_some("lean tables"))
+    })
+}
+
 /// Makes a Lean file's tables: its own (`LEAN_TABLES_SQL`), the receipt
 /// table, change floor and notices table it shares with Compact, then the
 /// keyword index and embedding queue, whose triggers sit on its `nodes`. No
@@ -1788,7 +1856,10 @@ const LEAN_OWN_OBJECTS: [&str; 23] = [
 /// its own takes no lock; otherwise one immediate transaction makes them, so
 /// a file whose `nodes` is not Lean-shaped fails the index on `changed_seq`
 /// and is left as it was.
-pub(crate) fn ensure_lean_schema(conn: &mut Connection) -> Result<(), SqliteError> {
+pub(crate) fn ensure_lean_schema(
+    conn: &mut Connection,
+    _leave: &UpgradeLeave,
+) -> Result<(), SqliteError> {
     if !lean_objects_present(conn)? {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(LEAN_TABLES_SQL)?;
@@ -1825,7 +1896,7 @@ pub(crate) fn ensure_search_schema_for(
             crate::board_text::ensure_board_text(conn)?;
             crate::board_embed_queue::ensure_board_embed_queue(conn)
         }
-        BoardFormat::Lean => ensure_lean_schema(conn),
+        BoardFormat::Lean => lean_door(conn, &UpgradeGuard),
     }
 }
 
@@ -2334,7 +2405,7 @@ pub(crate) fn ensure_snapshot_column_names(conn: &mut Connection) -> Result<(), 
 
 /// Each `(table, old name, new name)` rename [`ensure_snapshot_column_names`]
 /// still owes this file.
-fn snapshot_column_renames(
+pub(crate) fn snapshot_column_renames(
     conn: &Connection,
 ) -> Result<Vec<(&'static str, &'static str, &'static str)>, SqliteError> {
     let mut renames = Vec::new();
