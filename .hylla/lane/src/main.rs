@@ -40,7 +40,12 @@ change: under xtask/ or .github/, or in a crate the head's change reaches, as th
 xtask says (cargo run --locked --quiet --package xtask -- gate-overlap); merge main into the lane \
 with lane sync, then --push-head pushes the lane's head for a new gate run. --tooling refuses the \
 same way when main moved under xtask/ or a tool folder the change changes too. It never deletes \
-a branch, never forces a push and never passes --admin or --auto. After the merge it syncs every \
+a branch, never forces a push and never passes --admin or --auto; --hosted --batch removes only \
+the batch branch it made. --hosted --batch <lane> <lane>... lands several lanes' open pull \
+requests on one hosted run of origin/main with each head merged in, through one batch pull \
+request merged with a merge commit; the main-moved check is not asked there, since the run \
+tests the exact tree main gets. A red batch stays open; --drop with --batch removes its branch and \
+closes its pull request. After the merge it syncs every \
 other lane as lane sync --all does and, when the merge changed .hylla/constitutions.json, runs the rules \
 install (cargo run --locked --quiet --package xtask -- constitution install --root <checkout>, \
 answered yes unless its list names a generated file a person changed) from the main checkout for \
@@ -50,13 +55,16 @@ uses), unless --keep-build; lane free does the same by hand for a lane whose bra
 folder left or a freeing that fails never changes the landing's exit code.
 
 Exit codes: 0 done; 1 failure; 2 usage; 3 sync skipped, aborted or kept a conflict in a lane, or \
-land's sync or rules install after its merge left work, which it prints, or free left a build \
+land's sync or rules install after its merge left work, which it prints, or a pull request of \
+a --batch that GitHub does not show merged after the batch merge, or free left a build \
 folder; 75 land --hosted found \
 no hosted gate verdict yet (no run, its gate check queued or running, or its run in flight \
 again) or --wait ran out, and \
 merged nothing; 77 refused by a rule, land --hosted's refused pushed head and a lane ahead of a \
 pushed head whose run may still land (no job of it failed or timed out yet) included, with \
-nothing pushed, and a head main moved past where the two changes meet, with nothing merged.";
+nothing pushed, and a head main moved past where the two changes meet, with nothing merged, and with \
+--batch one lane alone, a lane not ready, a conflict, a red batch (left open), a batch pull \
+request closed while its branch is left, and a batch branch that does not hold the batch.";
 
 #[derive(Parser)]
 #[command(name = TOOL, version = version(), about = ABOUT)]
@@ -250,6 +258,33 @@ enum Command {
         /// the merge.
         #[arg(long)]
         keep_build: bool,
+        /// With --hosted: land the open pull requests of these lanes (two or more absolute
+        /// paths, in this order) on one hosted run. It merges each lane's pushed head into
+        /// origin/main without a worktree, pushes the result to a new branch batch-<9 hex digits
+        /// of a hash of main and the heads>, and opens one pull request for it; a conflict refuses (77) and pushes
+        /// nothing. Green, with main and every head as they were, it merges that pull request
+        /// with a merge commit and checks that GitHub shows each lane's pull request merged (3
+        /// when one does not); red or with no hosted proof, it refuses (77) and leaves the batch
+        /// pull request and its branch open, so a job that failed before our code ran can run
+        /// again on GitHub and the same command lands it, or --drop drops it; no verdict yet
+        /// exits 75. A batch built on a main or a head that moved since is closed and built
+        /// again. The branch is named after main and the pull requests and heads, so the same
+        /// command run again, by any git identity, finds the same batch. It runs from any
+        /// checkout.
+        #[arg(
+            long,
+            value_name = "LANE",
+            num_args = 1..,
+            requires = "hosted",
+            conflicts_with_all = ["docs_only", "install_script", "tooling", "push_head", "pushed_head"]
+        )]
+        batch: Vec<Utf8PathBuf>,
+        /// With --batch: drop the batch of these lanes on origin/main as it is now. It removes
+        /// the batch branch first (GitHub closes a pull request whose branch is deleted), then
+        /// closes the batch pull request if it still reads open; each step is skipped when done,
+        /// and it says so when there is no such batch. It merges and lands nothing, and exits 0.
+        #[arg(long, requires = "batch", conflicts_with = "wait")]
+        drop: bool,
     },
     /// Orch only: give an existing worktree that worktrunk did not make (the stable app's
     /// checkout) the build settings a new lane gets.
@@ -350,6 +385,8 @@ impl Command {
                 wait,
                 push_head,
                 pushed_head,
+                batch,
+                drop,
                 ..
             } => (
                 Some(name),
@@ -358,9 +395,16 @@ impl Command {
                     .flag()
                     .map(|f| {
                         let mut words = vec![f.trim_start_matches('-')];
+                        if !batch.is_empty() {
+                            words.push("batch");
+                        }
+                        if *drop {
+                            words.push("drop");
+                        }
                         if *wait {
                             words.push("wait");
                         }
+                        words.extend(batch.iter().map(|p| p.as_str()));
                         if *push_head {
                             words.push("push-head");
                         }
@@ -490,9 +534,23 @@ fn run(command: Command, cwd: &Utf8Path) -> (Result<Done, Error>, Made) {
             push_head,
             pushed_head,
             keep_build,
+            batch,
+            drop,
         } => {
             let mode = land_mode(docs_only, install_script, tooling, hosted);
             let wait = wait.then(|| Duration::from_secs(wait_minutes * 60));
+            if !batch.is_empty() {
+                return match land::run_batch(cwd, &name, &batch, wait, keep_build, drop) {
+                    Ok((done, landed)) => (
+                        Ok(done),
+                        Made {
+                            commit: landed.merge,
+                            pr: landed.pr,
+                        },
+                    ),
+                    Err(e) => (Err(e), Made::default()),
+                };
+            }
             let pick = match (push_head, pushed_head) {
                 (true, _) => land::Pick::PushHead,
                 (false, true) => land::Pick::PushedHead,

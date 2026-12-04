@@ -14,6 +14,8 @@ use camino::Utf8PathBuf;
 use common::{Fixture, REFUSED, code, run_ok, stderr, stdout};
 use hylla_lane::free::{POLICY, Policy};
 
+mod batch;
+
 const FIELDS: &str = "number,state,headRefOid,baseRefName,baseRefOid,isCrossRepository,mergeCommit";
 
 /// The repository origin's URL names, as `lane land` passes it to gh.
@@ -29,7 +31,9 @@ const URL: &str = "https://github.invalid/o/r.git";
 /// `run-jobs` (what `run view --json=attempt,jobs` prints, `{"jobs":[]}` when absent), `run-view-fails`
 /// (its text is that read's error), `runs` (what `run list` prints, `[]` when absent),
 /// `run-list-fails` and `run-cancel-fails` (each's text is that call's error); and
-/// `prs/<n>/pinned` keeps a pull request's head from following its branch.
+/// `prs/<n>/pinned` keeps a pull request's head from following its branch. A merge of a pull
+/// request from a `batch-` branch marks every other open pull request whose head main now holds
+/// as merged, as GitHub does, unless `no-indirect.<n>` names it. `pr close` closes one.
 const GH: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$STUB_DIR/gh.log"
 case "$*" in *" --repo=github.invalid/o/r") ;; *) echo "stub gh: the last argument is not --repo" >&2; exit 2;; esac
@@ -119,7 +123,19 @@ case "$1 $2" in
   fi
   "$G" -C "$SEED" rev-parse HEAD > "$store/$n/merge"
   printf 'MERGED\n' > "$store/$n/state"
+  case "$(field "$n" branch)" in batch-*)
+    for k in $(numbers); do
+      [ "$(field "$k" state)" = OPEN ] || continue
+      [ -f "$STUB_DIR/no-indirect.$k" ] && continue
+      kh=$(live_head "$k")
+      "$G" --git-dir="$ORIGIN" merge-base --is-ancestor "$kh" refs/heads/main && printf 'MERGED\n' > "$store/$k/state"
+    done;;
+  esac
   echo "merged #$n";;
+"pr close")
+  live_head "$3" > /dev/null
+  printf 'CLOSED\n' > "$store/$3/state"
+  echo "closed #$3";;
 "run view")
   [ -f "$STUB_DIR/run-view-fails" ] && { cat "$STUB_DIR/run-view-fails" >&2; exit 1; }
   if [ -f "$STUB_DIR/run-jobs" ]; then cat "$STUB_DIR/run-jobs"; else echo '{"jobs":[]}'; fi;;
@@ -140,7 +156,9 @@ esac
 /// (`proof.<n>` for the n-th call when present, else `proof`); with `proof.<n>.signal` the n-th
 /// call kills itself, as a cargo whose xtask was replaced under it can end. With `origin-moves.<n>`, the
 /// n-th call puts a new commit on origin's main through the seed clone and fetches it into the
-/// main checkout, as another session's landing and fetch would while the proof runs. A
+/// main checkout, as another session's landing and fetch would while the proof runs. With
+/// `run.<n>`, the n-th call first runs that file with sh. `__HEAD__` in a proof line stands for the
+/// call's last argument, the commit it judges. A
 /// `gate-overlap` call is logged to `overlap.log` instead, takes no number, and prints
 /// `overlap.out` (`gate-overlap: none` when absent) with the exit in `overlap.code` (0 when absent).
 const CARGO: &str = r#"#!/bin/sh
@@ -167,10 +185,12 @@ if [ -f "$STUB_DIR/origin-moves.$n" ]; then
     && "$G" push -q origin main ) >&2 || exit 3
   "$G" fetch -q origin >&2 || exit 3
 fi
+[ -f "$STUB_DIR/run.$n" ] && { sh "$STUB_DIR/run.$n" >&2 || exit 3; }
 [ -f "$STUB_DIR/proof.$n.signal" ] && kill -KILL $$
 f="$STUB_DIR/proof.$n"
 [ -f "$f.out" ] || f="$STUB_DIR/proof"
-cat "$f.out"
+for a in "$@"; do last="$a"; done
+sed "s/__HEAD__/$last/g" "$f.out"
 [ -f "$f.err" ] && cat "$f.err" >&2
 exit "$(cat "$f.code")"
 "#;

@@ -27,7 +27,8 @@
 //! after a lost reply repeats none; a lane head that adds only clean merges of origin/main holds
 //! nothing to land and pushes nothing. An open pull request from the branch into another base
 //! refuses before any push. It never deletes a branch, never forces a push, and never
-//! passes `--admin` or `--auto`. Every gh call names origin's repository with `--repo`, so gh
+//! passes `--admin` or `--auto`; module `batch` lands several lanes on one hosted run, and
+//! removes only the batch branch it made itself. Every gh call names origin's repository with `--repo`, so gh
 //! never picks another remote.
 
 use std::cell::{Cell, OnceCell};
@@ -48,7 +49,10 @@ use crate::name::SessionName;
 use crate::rules::{Cmd, Refusal, decide};
 use crate::{DEFAULT_BRANCH, Done, Error, REMOTE, Result};
 
+mod batch;
 mod meet;
+
+pub use batch::run as run_batch;
 
 /// The pull request fields every gh read asks for.
 pub const PR_FIELDS: &str =
@@ -1039,9 +1043,15 @@ fn live_runs(runs: &[Run], branch: &str, head: &str) -> Vec<u64> {
 /// A failed read or cancel prints why and changes nothing else: the merge is done, and a run left
 /// alone ends by itself. `--hosted` never comes here, since its run is the proof.
 fn cancel_dead_runs(gh: &Gh<'_>, mode: Mode, branch: &str, head: &str) {
-    if !mode.leaves_a_dead_run() {
-        return;
+    if mode.leaves_a_dead_run() {
+        cancel_live_runs(gh, branch, head);
     }
+}
+
+/// Cancels each hosted gate run of `head`'s pull request from `branch` that has not completed, as
+/// [`cancel_dead_runs`] says, whatever the mode: a batch merge lands each lane's head while that
+/// lane's own run may still go on.
+fn cancel_live_runs(gh: &Gh<'_>, branch: &str, head: &str) {
     let why = |e: Error| {
         let text = e.to_string();
         one_sentence(text.lines().next().unwrap_or_default())
@@ -1262,10 +1272,27 @@ pub const RULES_DOCUMENT: &str = ".hylla/constitutions.json";
 /// the sync merged into. A failure here never undoes the landing: it prints what is left to do
 /// and the landing ends `Partial`. `landed` is H and `kept` says where the lane's HEAD stands.
 fn after_merge(here: &Here, main: &Utf8Path, merge: &str, landed: &str, kept: Kept<'_>) -> Done {
-    // The lane that landed is left out and keeps its HEAD, so a second run picks the same H and
-    // finds its pull request by head.
+    let top = here.top.as_path();
+    after_merges(here, main, merge, &[top], &[(top, landed, kept)])
+}
+
+/// [`after_merge`] for a merge that landed several lanes: the lanes in `left_out` are not synced,
+/// and each of `kept` (a lane, the head it landed and where its HEAD stands) gets its line.
+fn after_merges(
+    here: &Here,
+    main: &Utf8Path,
+    merge: &str,
+    left_out: &[&Utf8Path],
+    kept: &[(&Utf8Path, &str, Kept<'_>)],
+) -> Done {
+    // The lanes that landed are left out and keep their HEAD, so a second run picks the same H
+    // and finds its pull request by head.
     let synced = Repo::load(here).and_then(|repo| {
-        let lanes: Vec<_> = repo.lanes.iter().filter(|l| l.path != here.top).collect();
+        let lanes: Vec<_> = repo
+            .lanes
+            .iter()
+            .filter(|l| !left_out.contains(&l.path.as_path()))
+            .collect();
         sync_lanes(&repo, &lanes, false)
     });
     let outcomes = match synced {
@@ -1275,20 +1302,22 @@ fn after_merge(here: &Here, main: &Utf8Path, merge: &str, landed: &str, kept: Ke
             return Done::Partial;
         }
     };
-    let at = match kept {
-        Kept::Landed => "kept at the commit that landed".to_owned(),
-        Kept::CleanMerges(head) => format!(
-            "kept at its head {head}, which adds only clean merges of origin/main to the commit that landed"
-        ),
-        Kept::Unlanded(head) => format!(
-            "kept at its head {head}, which holds commits newer than {landed} that are not landed and not pushed"
-        ),
-    };
-    // lane cut --slot refuses the gate's checkout, so only another lane gets that advice.
-    if crate::lanes::is_gate(&here.top) {
-        println!("{} {at}", here.top);
-    } else {
-        println!("{} {at}; lane cut --slot starts its next branch", here.top);
+    for (top, landed, kept) in kept {
+        let at = match kept {
+            Kept::Landed => "kept at the commit that landed".to_owned(),
+            Kept::CleanMerges(head) => format!(
+                "kept at its head {head}, which adds only clean merges of origin/main to the commit that landed"
+            ),
+            Kept::Unlanded(head) => format!(
+                "kept at its head {head}, which holds commits newer than {landed} that are not landed and not pushed"
+            ),
+        };
+        // lane cut --slot refuses the gate's checkout, so only another lane gets that advice.
+        if crate::lanes::is_gate(top) {
+            println!("{top} {at}");
+        } else {
+            println!("{top} {at}; lane cut --slot starts its next branch");
+        }
     }
     let mut done = done_of(&outcomes);
     let rules = Git::at(main).run(&[

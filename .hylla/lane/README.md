@@ -153,7 +153,7 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
   a merge git redoes with no conflict to the same tree. It refuses the main checkout, the gate's
   checkout, and a lane with any change (untracked files too), as `lane release` does. It prints
   the lines step 8 prints, and exits 3 when a folder was left or left in part.
-- `lane land --as <orch> [--docs-only | --install-script | --tooling | --hosted [--wait [--wait-minutes <n>]] [--push-head | --pushed-head]] [--keep-build]`:
+- `lane land --as <orch> [--docs-only | --install-script | --tooling | --hosted [--wait [--wait-minutes <n>]] [--push-head | --pushed-head | [--drop] --batch <lane> <lane>...]] [--keep-build]`:
   lands the lane's HEAD (H; with `--hosted`, at times origin's tip of the branch, as below) on
   `main` through a pull request. Run it in the lane; the gate's checkout may land too. The lane must be clean, untracked
   files included, have a branch that is not `main`, and not be the main checkout. The steps:
@@ -475,8 +475,8 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
   origin/main`, not as holding commits outside it.
 
   Each step reads the state first and skips a write already done, so a second run after a lost
-  reply repeats none. It never deletes a branch, never passes `--admin` or `--auto`, and never
-  forces a push. gh runs with prompts and update checks off; every value goes as `--flag=value`.
+  reply repeats none. It never deletes a branch (`--batch` removes only its own batch branch, as
+  below), never passes `--admin` or `--auto`, and never forces a push. gh runs with prompts and update checks off; every value goes as `--flag=value`.
   The proof's `cargo run` builds the main checkout's xtask when it is stale: that is a cargo build
   outside the run service. A repository with required checks cannot land through `lane land`
   until they have passed: until then each run arms the merge, turns it off and fails. `--hosted`
@@ -532,6 +532,93 @@ again. Otherwise it prints `main moved N commit(s) since H, but not under xtask 
 change changes; landing it`. `--docs-only`, `--install-script` and a local gate receipt never ask.
 There is no flag that skips this check.
 
+## Landing several pull requests on one run (`--batch`)
+
+`lane land --as <orch> --hosted [--wait [--wait-minutes <n>]] [--keep-build] --batch <lane> <lane>...`
+lands the open pull requests of two or more lanes, in the order named, on one hosted gate run.
+It runs from any checkout of the repository and moves none. One lane alone refuses (77): run
+`lane land --hosted` in it. `--batch` takes `--hosted` only: with `--docs-only`,
+`--install-script`, `--tooling`, `--push-head` or `--pushed-head` it is a usage error (2).
+
+1. Each lane, before anything is written: a lane git lists, not the main checkout, named once,
+   on a branch other than `main`, in no merge or other operation, clean with untracked files
+   too. Its head is origin's tip of its branch, or that tip when the lane's head adds only clean
+   merges of `origin/main` to it, as a single landing judges it; it must have exactly one pull
+   request into `main` for that head, open. Anything else refuses (77) with `<lane> cannot go in
+   a batch: <why>; nothing was pushed or opened.`, the why naming what to do (push the head with
+   `lane land --hosted --push-head` in that lane, open its pull request, reopen a closed one).
+2. The batch commit, without a worktree: fetch `origin`, start at `origin/main` (M0), and for each
+   lane in turn run `git merge-tree --write-tree` of the batch so far and the lane's head, then
+   `git commit-tree --no-gpg-sign` with those two parents, `Merge pull request #n (<head>) into
+   the batch`. Its dates are the newest commit date of M0 and the heads. A conflict refuses the whole batch (77) and writes nothing but
+   git objects: `pull request #n conflicts with <main, #m, or the ones before it together> in
+   <files>`, the other side found by merging the head with main alone, then with each earlier
+   head alone.
+3. The batch branch is `batch-` and the first 9 hex digits of git's blob id
+   (`git hash-object --stdin`) of the text `main <M0>` and one line `<number> <head>` per pull
+   request, in order. It names main, the pull requests and their heads, never F, whose id depends
+   on the git identity that made it. When origin already holds that branch, its tip is taken as
+   F only when its first-parent line down to M0 is one two-parent commit per pull request, each
+   with that head as its second parent, in order, and its tree is the tree F has; anything else
+   refuses (77) with `origin's batch branch <branch> does not hold this batch: <why>; ...` and
+   names `--drop`. Otherwise it pushes F to that branch (never forced) and opens one pull request
+   into `main`, titled `Batch of #a #b`, whose body names each pull request with its head and
+   M0. It prints `opened batch pull request #b for #a #b: <url>`.
+4. The proof is the single landing's: the main checkout's `gate-proof --hosted` on F, with
+   `--wait` as there. No verdict yet exits 75, nothing merged. The same command run again, by
+   any git identity, with main and the heads unmoved, finds that branch and pull request (`found
+   batch pull request #b`) and pushes and opens nothing; no state file is kept. A batch pull
+   request that reads closed while its branch is still on origin (a person closed it) refuses
+   (77) and names `--drop`; once the branch is gone, a run opens a new one.
+5. Red, or no hosted proof: it refuses (77) and leaves the batch pull request and its branch as
+   they are: `batch pull request #b for #a #c has no passing hosted gate (<failed jobs and run>);
+   nothing landed; run the failed job again on GitHub if it failed before our code ran, or drop
+   the batch with: lane land --as <orch> --hosted --drop --batch <the same lanes>, then land them
+   one at a time to find the one at fault.` Nothing is merged. The same command run later judges
+   the same pull request again, and lands it when its run is then green.
+6. Green: it fetches again. When `origin/main` is no longer M0, or a lane's branch or pull request
+   no longer shows the head merged in, the batch is void: it prints `batch pull request #b is
+   void: <why>`, removes its branch, closes it if it still reads open, prints `building a new batch for #a #c` and starts
+   again at step 1 (at most 3 times in one run). Otherwise it reads the batch pull request, merges
+   it with `gh pr merge <b> --merge --match-head-commit=F` unless it already reads `MERGED` (a
+   lost reply never merges twice), and checks the merge M as a single landing does: `MERGED` with
+   head F, M and F in `origin/main`, `M^2` is F, `M^1` is M0, and M's tree is F's tree, the tree
+   the run tested.
+7. After the merge: the batch branch is removed. Each lane's pull request is read until GitHub
+   shows it `MERGED`, at most 4 more looks 30 s apart outside the `--wait` budget. Only then
+   does it print `landed <head> as <M> (#n) by batch #b`, and cancel each hosted gate run of that
+   pull request's own head and branch that has not completed, one line each, as a landing with no
+   hosted verdict does; a failed read or cancel prints why and never changes the exit code. One that still reads otherwise is named
+   (`pull request #n reads OPEN although its head <head> is in origin/main by batch #b; ...`),
+   never called landed, its lane left as it is, and the run exits 3. Then, once for the whole
+   batch, every other lane is synced and, when M changed `.hylla/constitutions.json`, the rules
+   install runs, as step 7 of a single landing says; the batch's lanes keep their heads. Last,
+   each landed lane's build output is freed as step 8 says, unless `--keep-build`.
+
+`lane land --as <orch> --hosted --drop --batch <lane> <lane>...` drops the batch of these lanes
+on `origin/main` as it is now. The lanes are checked as in step 1. It removes the batch branch
+first, since GitHub closes a pull request whose head branch is deleted, then closes each open pull
+request from it; each step is skipped when already done, so a run that ended between the two is
+finished by the next. It prints what it did, or `no batch of #a #c on this main to drop: ...`,
+and exits 0. It merges and lands nothing.
+
+A run after a lost reply finds every head in `origin/main` already: it merges nothing, names the
+commit on main's first-parent line that brought each head in, prints `already landed <head> as
+<M> (#n) by batch #b` for each pull request that reads `MERGED`, and does step 7 again. A head in
+`origin/main` while the others are not refuses (77): leave that lane out.
+
+The merge is always a merge commit, never a squash or a rebase: each head then stays reachable
+from `main`, and GitHub marks a pull request merged when its head commits become reachable from
+its base through another pull request's merge. GitHub's documentation says so; how soon it does
+is not documented, and this repository had no such merge before this command, so step 7 checks
+each one rather than trusting it.
+
+The main-moved check of a single landing ("Where main moved since H") is not asked in a batch:
+the hosted run tests the exact tree `main` gets, and a batch whose main moved before its merge
+is void instead. The batch branch is the only branch `lane land` ever deletes, by a plain push of
+the deletion (while it still holds F, except with `--drop`); a branch whose name is not `batch-`
+and 9 lowercase hex digits is never deleted.
+
 ## The log
 
 Every call that gets past argument parsing appends one line of JSON to
@@ -545,7 +632,8 @@ A line holds: `schema` (1), `at` (the start, UTC), `as` (the `--as` name, or nul
 `command`, `lane` and `branch` (where it ran), `target` (what else it acts on: a path, a branch
 and builder, `all`, `<path> keep-conflict` for a sync that keeps a conflict, `conclude-merge`
 for a commit that concludes a merge, or `docs-only`, `install-script`, `tooling`, `hosted` or `hosted wait` for a land, with
-` push-head` or ` pushed-head` added when that flag is passed), `result` (`done`, `partial`, `refused`, `pending` for `land --hosted` with no hosted verdict yet, or `failed`), `refusal` (its
+` push-head` or ` pushed-head` added when that flag is passed, and `hosted batch [drop] [wait] <lane>...`
+for a batch), `result` (`done`, `partial`, `refused`, `pending` for `land --hosted` with no hosted verdict yet, or `failed`), `refusal` (its
 variant name as `kind`, and its `sentence`), `error` (a failure's first line, at most 400
 characters), `commit` (the commit `lane commit` made or found, the merge commit `--conclude-merge` made, or the merge commit `lane land` made or found),
 `pr` (the pull request `lane land` merged or found) and `ms`.
@@ -571,20 +659,25 @@ service. When worktrunk deletes the branch during `lane release`, the record goe
 - 1: a real failure; the message names the command that failed.
 - 2: a usage error.
 - 3: `sync` skipped, aborted or kept a conflict in at least one lane; each is named. For
-  `land`, its merge landed but the sync or rules install after it left work; each is named. A
+  `land`, its merge landed but the sync or rules install after it left work; each is named; with
+  `--batch`, also a pull request GitHub does not show merged after the batch merge. A
   build folder that step 8 leaves never sets it. For `free`, a build folder was left, or left
   in part; each is named.
 - 75: `land --hosted` found no hosted gate verdict yet (no run, its `gate` check queued or
   running, or its run not yet completed), or `--wait` ran out, naming the jobs GitHub still queues
   or runs; the branch is pushed and the pull request open, and nothing failed or was merged. Run
-  it again later, or with `--wait` or a longer `--wait-minutes`.
+  it again later, or with `--wait` or a longer `--wait-minutes`. With `--batch`, the same for the
+  batch pull request; the same command finds it again.
 - 77: refused by a rule, the same code the run service uses for a denial. For `land` that
   includes a missing proof, a change that is not docs only, not the install script alone or not tooling only, a hosted gate that did not pass, a pushed head whose hosted proof refused or whose pull request was closed (nothing is pushed; `--push-head` pushes the lane's head instead), a lane ahead of a pushed head whose run passed or has no verdict yet and no failed or timed-out job (nothing is pushed; `--pushed-head` lands that head, `--push-head` pushes the lane's), `--pushed-head` with no pushed head to land, a main checkout not ready to run the
   proof, a diverged remote branch, a pull request that is closed, on another base or shows another
   head, several open pull requests from the branch, on every route but `--hosted`, an
   `origin/main` that moved during the proof and a GitHub `main` other than the one just proven,
   and, with `--hosted` or `--tooling`, a head that `origin/main` moved past where the two changes
-  meet (nothing is merged). The message is one
+  meet (nothing is merged), and with `--batch`: one lane alone, a lane not ready to go in a
+  batch, a conflict between the heads or with main, a red batch or one with no hosted proof (left
+  open, its branch kept), a batch pull request closed while its branch is still on origin, and a
+  batch branch that does not hold the batch. The message is one
   sentence that says what to do instead. Never retry with plain git.
 
 ## Install
