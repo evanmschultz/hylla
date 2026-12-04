@@ -1,8 +1,23 @@
-//! Turns stored settings into what an ingest needs: the language servers, the
-//! embedding units, the attaching kinds and the skip list settings.db
-//! declares, as the ingest crate's own types. It sits above hylla-ingest and
-//! hylla-settings and below hylla-core and the client crates, and never
-//! depends on a client crate, hylla-core or hylla-runtime.
+//! The steps every ingest host runs around an ingest, written once.
+//!
+//! It turns stored settings into what an ingest needs: the language servers,
+//! the embedding units, the attaching kinds and the skip list settings.db
+//! declares, the type and prompt set the ingest declared, and the PDF loader.
+//! After a published ingest it records the checkout root and the prompt set,
+//! and binds a DOI to the one paper root. It sits above hylla-ingest,
+//! hylla-settings, hylla-prompt and hylla-doc and below hylla-core and the
+//! client crates, and never depends on a client crate, hylla-core or
+//! hylla-runtime.
+
+mod declaration;
+mod doc_loader;
+mod doi;
+mod record;
+
+pub use declaration::{DeclarationError, resolve_ingest_declaration};
+pub use doc_loader::{DocLoaderError, bind_doc_loader, pdfium_lib_dir, resolve_doc_loader};
+pub use doi::{BindDoiError, DoiBindError, bind_doi_to_single_root};
+pub use record::{RecordError, record_ingested_artifact};
 
 use hylla_ingest::parser::Attaching;
 use hylla_ingest::settings_translation::{server_candidate, session_bounds};
