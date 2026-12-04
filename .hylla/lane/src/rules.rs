@@ -237,6 +237,30 @@ pub enum Refusal {
     )]
     BaseMoved,
     #[error(
+        "main has moved in {moved} since {head}, and gate never ran that with this change; merge main into the lane (lane sync --as <your name> --lane {lane}), then run lane land --hosted --push-head, which pushes the lane's head, and land when gate is green on it."
+    )]
+    MainMovedInReach {
+        head: String,
+        moved: String,
+        lane: String,
+    },
+    #[error(
+        "main has moved in {moved} since {head}, and gate never ran that with this change; the lane's head {local} holds main, so run lane land --hosted --push-head, which pushes it, and land when gate is green on it."
+    )]
+    MainMovedLaneHolds {
+        head: String,
+        moved: String,
+        local: String,
+    },
+    #[error(
+        "main has moved in {moved} since {head}, which is xtask or a tool this change changes too; merge main into the lane (lane sync --as <your name> --lane {lane}), run lint and the tool's own tests on the new head, then run lane land --tooling again."
+    )]
+    MainMovedUnderTool {
+        head: String,
+        moved: String,
+        lane: String,
+    },
+    #[error(
         "The main checkout {why}; it runs the proof, so put it on main at or behind origin/main with no tracked change and no untracked file under xtask, .hylla/launcher, crates or .cargo, then run lane land again."
     )]
     MainNotReady { why: String },
@@ -300,6 +324,9 @@ impl Refusal {
             Self::PrClosed { .. } => "PrClosed",
             Self::PrSeveral { .. } => "PrSeveral",
             Self::BaseMoved => "BaseMoved",
+            Self::MainMovedInReach { .. } => "MainMovedInReach",
+            Self::MainMovedLaneHolds { .. } => "MainMovedLaneHolds",
+            Self::MainMovedUnderTool { .. } => "MainMovedUnderTool",
             Self::MainNotReady { .. } => "MainNotReady",
             Self::InstallScriptWaits => "InstallScriptWaits",
         }
@@ -495,6 +522,21 @@ mod tests {
                 count: 2,
             },
             Refusal::BaseMoved,
+            Refusal::MainMovedInReach {
+                head: "h".into(),
+                moved: "hylla-mcp".into(),
+                lane: "/a".into(),
+            },
+            Refusal::MainMovedLaneHolds {
+                head: "h".into(),
+                moved: "xtask/".into(),
+                local: "l".into(),
+            },
+            Refusal::MainMovedUnderTool {
+                head: "h".into(),
+                moved: "xtask/".into(),
+                lane: "/a".into(),
+            },
             Refusal::MainNotReady { why: "w".into() },
             Refusal::InstallScriptWaits,
         ]
