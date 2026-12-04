@@ -27,12 +27,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-/// The adapter's file-opening constructors.
-const OPEN_TOKENS: [&str; 4] = [
+/// The adapter's opening constructors: the file opens and the in-memory open
+/// that takes a role.
+const OPEN_TOKENS: [&str; 5] = [
     concat!("SqliteStorage::", "open_local("),
     concat!("SqliteStorage::", "open_local_as("),
     concat!("SqliteStorage::", "open_read_only("),
     concat!("SqliteStorage::", "open_corpus_file("),
+    concat!("SqliteStorage::", "open_in_memory_as("),
 ];
 
 /// The board role. Only `hylla-work` opens in it.

@@ -1528,8 +1528,9 @@ impl SqliteStorage {
 pub enum StoreRole {
     /// The code corpus, `hylla.db`, and any store not named the board file.
     Corpus,
-    /// The board file, `work.db`. Set only by the board's own openers in
-    /// `hylla-work`; a guard test there holds every production open to them.
+    /// The board file, `work.db`. Production code opens in this role only
+    /// through `hylla-work`'s openers; the lint in
+    /// `xtask/src/board_open_sites.rs` holds that. Tests may open in it directly.
     Work,
 }
 
@@ -1561,7 +1562,16 @@ impl SqliteStorage {
     /// Returns [`SqliteError::Backend`] if SQLite fails to open the
     /// in-memory database.
     pub async fn open_in_memory() -> Result<Self, SqliteError> {
-        Ok(Self::over(Conn::open_in_memory().await?, StoreRole::Corpus))
+        Self::open_in_memory_as(StoreRole::Corpus).await
+    }
+
+    /// [`open_in_memory`](Self::open_in_memory) in the given `role`, so a
+    /// test that uses its store as a board opens it as the board.
+    ///
+    /// # Errors
+    /// As [`open_in_memory`](Self::open_in_memory).
+    pub async fn open_in_memory_as(role: StoreRole) -> Result<Self, SqliteError> {
+        Ok(Self::over(Conn::open_in_memory().await?, role))
     }
 
     /// Opens (creating if absent) a local on-disk database file in the
@@ -2801,6 +2811,17 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(mode, "memory");
+    }
+
+    /// A board test opens its in-memory store in the board role; the store
+    /// stays in memory and keeps the role it was given.
+    #[tokio::test]
+    async fn open_in_memory_as_keeps_the_role_and_stays_in_memory() {
+        for (case, role) in [("corpus", StoreRole::Corpus), ("work", StoreRole::Work)] {
+            let store = SqliteStorage::open_in_memory_as(role).await.expect(case);
+            assert_eq!(store.role(), role, "{case}");
+            assert_eq!(store.conn.database(), ":memory:", "{case}");
+        }
     }
 
     #[tokio::test]
