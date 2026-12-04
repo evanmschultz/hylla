@@ -57,8 +57,12 @@ pub struct ChangeSet {
     /// declares closes too, while an edge another surface authored survives
     /// (the `eviction_*` cases in `hylla-test-support`'s storage contract).
     /// A batch closes one open edge of a node it does not restate by carrying
-    /// that edge closed, from its open row's own start: the row closes in
-    /// place, evicting or not, and the node's other edges stay as they are.
+    /// that edge closed, from its open row's own start, and the node's other
+    /// edges stay as they are. The ingest checkpoint path (a candidate with a
+    /// declared version) closes such a row in place. A plain apply takes its
+    /// batch version from the largest row start, so a batch of only closing
+    /// rows with evictions is not a shape any caller sends and is not
+    /// supported.
     /// This does not make a dangling edge impossible: a batch may still add an
     /// edge to an endpoint that never existed, so reads keep filtering edges
     /// whose endpoint is absent at HEAD.

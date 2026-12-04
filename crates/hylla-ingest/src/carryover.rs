@@ -26,8 +26,9 @@
 //! those where a summary is at stake. A node whose own text changed
 //! is written anyway, its row differing from the open one. A node owed only
 //! through what it depends on, its dependency targets changed included, gets a
-//! new generation when its open row holds a summary, which the new row drops. One that holds none keeps its row: nothing
-//! of it changed, and with no summary on it the feed offers it already. A
+//! new generation when its open row holds a summary, which the new row
+//! drops. One that holds none keeps its row and only its edges change; with
+//! no summary on it the feed offers it already. A
 //! summary submit anchors the generation of each direct dependency at the pin
 //! its context was read at, so a submit whose pin is older than a dependency's
 //! change is refused. A submit that reads its context at HEAD anchors HEAD, so
@@ -501,6 +502,11 @@ pub(crate) fn owed(
         } else if replay {
             continue;
         }
+        // A node owed only through changed dependency targets and holding no
+        // summary gets no new row. A summary read before this re-ingest can
+        // still be submitted for it, because the submit check compares
+        // generations and not the set of dependencies. This rare race is
+        // accepted for the MVP (card a4c2b209-de95-494e-9c04-d3597e0330d3).
         owed.summaries.insert(node.core.id.clone());
     }
     owed
