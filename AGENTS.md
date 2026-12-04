@@ -334,8 +334,8 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   `lane land --hosted`, which can still refuse when main has moved (the bullet on `lane land` above
   says when). Several ready pull requests may land on one run instead:
   `lane land --hosted --batch <lane> <lane> ...` opens one pull request of all of them merged
-  onto main, and its green `gate` check is the proof for each, because main then gets exactly the
-  tree that run tested. When main moves under a batch, the tool makes a new one. A red batch
+  onto main, and the green `gate` check on that pull request's exact head commit is the proof for
+  each. When main moves under a batch where the batch reaches, the tool makes a new one. A red batch
   lands nothing; orch drops it (`--drop --batch`) and lands them one at a time. No gate round runs on this Mac. A docs or rules change, the install script
   and a tooling change land with no `gate` check, as the bullets below say. (cards
   a62797e3-da9f-46eb-b543-914352be7c02, 24e55a62-e4d6-48f7-9cc9-9f9ec417096d)
