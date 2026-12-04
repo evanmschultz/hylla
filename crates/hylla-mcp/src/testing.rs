@@ -1403,9 +1403,11 @@ mod tests {
 
     #[tokio::test]
     async fn the_fault_wrapper_forwards_durable_embedding_jobs_with_a_row_fault_armed() {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .unwrap();
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .unwrap();
         storage
             .configure_embedding_dim(NonZeroU32::new(3).unwrap())
             .unwrap();

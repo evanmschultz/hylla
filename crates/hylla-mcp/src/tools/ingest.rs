@@ -4456,7 +4456,9 @@ mod tests {
     /// trait method reddens this until it is forwarded.
     #[tokio::test]
     async fn the_ingest_adapter_forwards_durable_embedding_jobs() {
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+            .await
+            .unwrap();
         storage
             .configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
             .unwrap();

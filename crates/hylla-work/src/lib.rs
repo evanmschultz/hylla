@@ -2926,9 +2926,10 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
 /// write-contention policy `cascade` declares.
 ///
 /// This and [`WorkGraph`]'s own second handles are the only production opens
-/// of the board file, and the only ones in the [`StoreRole::Work`] role, which
-/// lets the schema open accept a Compact stamp. The lint check
-/// `cargo xtask board-open-sites` fails when another production open appears.
+/// of the board file. With [`open_in_memory`] they are the only production
+/// opens in the [`StoreRole::Work`] role, which lets the schema open accept a
+/// Compact stamp. The lint check `cargo xtask board-open-sites` fails when
+/// another production open appears.
 ///
 /// Separate handles and processes share one `work.db`; without a declared lock
 /// wait a rival's write surfaces as an error instead of a wait, and the adapter
@@ -2958,6 +2959,17 @@ pub async fn open_sqlite_at(
         .await
         .map_err(StorageError::from)?;
     Ok(storage)
+}
+
+/// Opens an in-memory board: the adapter in the [`StoreRole::Work`] role with
+/// no file behind it, for a host that serves a board it does not keep.
+///
+/// # Errors
+/// Storage open failure.
+pub async fn open_in_memory() -> Result<SqliteStorage, WorkError> {
+    Ok(SqliteStorage::open_in_memory_as(StoreRole::Work)
+        .await
+        .map_err(StorageError::from)?)
 }
 
 /// The refusal of `feature` on a Lean board file, whose reads and writes are
@@ -7969,6 +7981,42 @@ impl WorkGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The in-memory board opens in the Work role, as `open_sqlite_at` does,
+    /// and each open is its own store: a card made on one is not on another.
+    #[tokio::test]
+    async fn the_in_memory_board_opens_in_the_work_role_and_holds_its_own_cards() {
+        let first = open_in_memory().await.expect("open");
+        let second = open_in_memory().await.expect("open");
+        assert_eq!(first.role(), StoreRole::Work);
+        assert_eq!(second.role(), StoreRole::Work);
+        let first = WorkGraph::from_storage(Arc::new(first))
+            .await
+            .expect("schema");
+        let second = WorkGraph::from_storage(Arc::new(second))
+            .await
+            .expect("schema");
+        let columns = DeclaredColumns::new(["todo"]).expect("columns");
+        let made = first
+            .create_card(
+                NewCard {
+                    key: "only-here".to_owned(),
+                    author: Author::new("orchestrator").expect("author"),
+                    title: "only here".to_owned(),
+                    column: "todo".to_owned(),
+                    body: "body".to_owned(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        assert!(first.node(&made.id).await.is_ok());
+        assert!(matches!(
+            second.node(&made.id).await,
+            Err(WorkError::Storage(StorageError::NodeNotFound { .. }))
+        ));
+    }
 
     /// A payload names no unknown-field refusal, so a build reads a row a
     /// newer build wrote with a field it does not know, as an older build

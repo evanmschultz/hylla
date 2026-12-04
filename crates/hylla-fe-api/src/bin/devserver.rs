@@ -160,7 +160,7 @@ async fn open_work(dirs: Option<&DataDirs>, cascade: &Cascade) -> Result<WorkGra
         }
         (None, Some(dirs)) => WorkGraph::open(dirs, cascade).await?,
         (None, None) => {
-            WorkGraph::from_storage(Arc::new(SqliteStorage::open_in_memory().await?)).await?
+            WorkGraph::from_storage(Arc::new(hylla_work::open_in_memory().await?)).await?
         }
     })
 }
@@ -1091,13 +1091,10 @@ mod tests {
 
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         let emitter = EventEmitter::new(settings.clone(), 16);
-        let work = WorkGraph::from_storage(Arc::new(
-            SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+        let work =
+            WorkGraph::from_storage(Arc::new(hylla_work::open_in_memory().await.expect("open")))
                 .await
-                .expect("open"),
-        ))
-        .await
-        .expect("work schema");
+                .expect("work schema");
         for (name, step) in [
             (EventName::RunStarted, None),
             (EventName::StepStarted, Some("s0")),
