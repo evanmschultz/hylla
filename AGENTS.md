@@ -297,8 +297,13 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   branch has landed, and refuses a lane with uncommitted files. The tool refuses when a worktrunk hook is unapproved: then ask the developer. The tool runs worktrunk
   and git for these itself. `lane land` pushes the branch, opens the pull request and merges it.
   With `--hosted` it lands a commit whose hosted check `gate` is green on the pull request's exact
-  head commit; `--wait` waits for that check. `--docs-only`, `--tooling` and `--install-script`
-  land the changes the bullets below name. (card a62797e3-da9f-46eb-b543-914352be7c02)
+  head commit; `--wait` waits for that check. It refuses (exit 77) when main gained commits since
+  that head that meet the head's own change: main changed `xtask/` or `.github/`, or a crate one
+  side changed is one the other side changed or depends on. Then orch merges main into the lane
+  with `lane sync`, pushes the lane's head with `lane land --hosted --push-head`, and lands on the
+  new green run. `--docs-only`,
+  `--tooling` and `--install-script` land the changes the bullets below name. (cards
+  a62797e3-da9f-46eb-b543-914352be7c02, 4057d59d-b5ef-44be-b911-e2b728846453)
 - No tool resolves a merge conflict. Orch runs `lane sync --keep-conflict <lane>`: the merge stays
   open and the tool names the conflicting files. The builder, or an Opus helper it briefs, resolves
   them by hand. The tests of the touched crates pass. A second helper reads the hand-made lines.
@@ -324,7 +329,8 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   a62797e3-da9f-46eb-b543-914352be7c02)
 - The merge gate is the hosted gate on GitHub: `.github/workflows/hosted-gate.yml`. Its check
   `gate` must be green on the pull request's exact head commit; then orch lands with
-  `lane land --hosted`. No gate round runs on this Mac. A docs or rules change, the install script
+  `lane land --hosted`, which can still refuse when main has moved (the bullet on `lane land` above
+  says when). No gate round runs on this Mac. A docs or rules change, the install script
   and a tooling change land with no `gate` check, as the bullets below say. (card a62797e3-da9f-46eb-b543-914352be7c02)
 - A red hosted run: the orch that opened the pull request reads the failed jobs. The builder fixes
   them on the same branch, and orch pushes again. A newer push cancels the older run. (card a62797e3-da9f-46eb-b543-914352be7c02)
@@ -343,7 +349,9 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   tools under `.hylla/`, and `scripts/` other than the install script. Orch lands it at once by
   its own pull request when `cargo xtask ci-job lint` and the tool's own tests pass on the exact
   commit, names both results on the card, and merges main into every worktree as for a docs
-  change. A pull request that also changes app or core code needs the green `gate` check.
+  change. `lane land --tooling` refuses when main gained commits since the branch's head under
+  `xtask/` or under a tool folder the change also changes; then orch merges main into the lane
+  and runs the lint job and the tool's tests again. A pull request that also changes app or core code needs the green `gate` check.
 - When the developer says "update AGENTS.md" or "update the constitutions", orch does the steps
   here without asking him again. The edit is surgical: it changes only what the order names.
   Before it lands, a new helper with no context of the edit reads each changed file whole and
