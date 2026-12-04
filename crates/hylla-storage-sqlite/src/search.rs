@@ -165,7 +165,7 @@ fn fts_ddl(conn: &Connection) -> Result<Option<String>, SqliteError> {
 
 /// Whether the schema step would write nothing: an external-content index,
 /// both `IF NOT EXISTS` triggers by name, and the update trigger as written.
-fn search_schema_current(conn: &Connection) -> Result<bool, SqliteError> {
+pub(crate) fn search_schema_current(conn: &Connection) -> Result<bool, SqliteError> {
     if classify_fts(fts_ddl(conn)?.as_deref()) != FtsShape::ExternalContent {
         return Ok(false);
     }

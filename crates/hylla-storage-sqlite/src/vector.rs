@@ -338,6 +338,50 @@ impl SqliteStorage {
             .await
     }
 
+    /// Whether [`Self::ensure_vector_schema_ungated`] would write nothing on
+    /// this file: the looks it makes before each write, in its order. A width
+    /// it refuses is refused here the same way, so an open that skips the
+    /// steps still fails where the steps would. The snapshot column names it
+    /// renames first are the schema probe's earlier look.
+    ///
+    /// # Errors
+    /// [`SqliteError::VectorDimMismatch`] for a table of another width than
+    /// the configured one; [`SqliteError::VectorSchemaUnparseable`] for a
+    /// width that cannot be read; [`SqliteError::Backend`] if a read fails.
+    pub(crate) fn vector_schema_current(&self, conn: &Connection) -> Result<bool, SqliteError> {
+        match (self.embedding_dim(), Self::existing_embedding_dim(conn)?) {
+            (Some(dim), Some(existing)) if existing != dim.get() as usize => {
+                return Err(SqliteError::VectorDimMismatch {
+                    existing,
+                    configured: dim.get() as usize,
+                });
+            }
+            (Some(_), Some(_)) => {}
+            // The create batch makes the table.
+            (Some(_), None) => return Ok(false),
+            (None, Some(existing)) => {
+                u32::try_from(existing)
+                    .ok()
+                    .and_then(NonZeroU32::new)
+                    .ok_or_else(|| SqliteError::VectorSchemaUnparseable {
+                        ddl: format!("node_embeddings embedding width {existing}"),
+                    })?;
+            }
+            (None, None) => return Ok(true),
+        }
+        let columns = embedding_table_columns(conn)?;
+        if classify_wg6(&columns) != Wg6Shape::Versioned
+            || classify_facet(&columns) != FacetShape::Keyed
+            || !columns.iter().any(|(name, _)| name == "uuid")
+        {
+            return Ok(false);
+        }
+        Ok(crate::schema::objects_current(
+            conn,
+            &crate::schema::snapshot_trigger_sql("node_embeddings"),
+        )? && crate::board_embed_guard::guard_in_place(conn)?)
+    }
+
     /// Vector-schema body for an operation that already holds the connection.
     pub(crate) fn ensure_vector_schema_ungated(
         &self,

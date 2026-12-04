@@ -177,13 +177,19 @@ fn triggers_current(conn: &Connection) -> Result<bool, SqliteError> {
     Ok(true)
 }
 
+/// Whether [`ensure_board_text`] would write nothing: the table, its word
+/// list and every trigger as written are in place.
+pub(crate) fn current(conn: &Connection) -> Result<bool, SqliteError> {
+    Ok(table_present(conn)? && vocab_present(conn)? && triggers_current(conn)?)
+}
+
 /// Makes the index, and its word list ([`VOCAB`]), on a Compact file. A file
 /// that has both with every trigger as written takes no lock and no write.
 /// Otherwise one immediate transaction creates what is missing and fills the
 /// index only when it made the table, so two handles opening one fresh file
 /// fill it once.
 pub(crate) fn ensure_board_text(conn: &mut Connection) -> Result<(), SqliteError> {
-    if table_present(conn)? && vocab_present(conn)? && triggers_current(conn)? {
+    if current(conn)? {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
