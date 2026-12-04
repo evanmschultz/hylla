@@ -130,10 +130,10 @@ pub struct LspCandidate {
     /// as they did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<LspWorkspace>,
-    /// This server's own limits on a code-navigation query, in place of the
-    /// session-wide `lsp.session_bounds` ones (each server's definition
-    /// carries the limit the user declares). `None` keeps the session-wide
-    /// limits. Left unset when `None`, so declarations written before it
+    /// This server's own limits on a code-navigation query and on loading its
+    /// project, in place of the session-wide `lsp.session_bounds` ones (each
+    /// server's definition carries the limit the user declares). `None` keeps
+    /// the session-wide limits. Left unset when `None`, so declarations written before it
     /// existed hash as they did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_bounds: Option<LspQueryBounds>,
@@ -153,11 +153,14 @@ pub struct LspMissingExecutablePattern {
     pub suffix: String,
 }
 
-/// One server's limits on a code-navigation query, in milliseconds.
+/// One server's own limits, in milliseconds, in place of the session-wide
+/// `lsp.session_bounds` ones.
 ///
-/// Both together, because they bound one wait: an attempt unanswered after
-/// `call_timeout_ms` is abandoned and asked again, so a deadline above a
-/// shorter attempt limit never lets the slow answer arrive.
+/// `call_timeout_ms` and `query_deadline_ms` are declared together, because
+/// they bound one wait: an attempt unanswered after `call_timeout_ms` is
+/// abandoned and asked again, so a deadline above a shorter attempt limit never
+/// lets the slow answer arrive. `ready_deadline_ms` bounds a different wait,
+/// the server loading its project, so it may be left out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LspQueryBounds {
@@ -165,6 +168,12 @@ pub struct LspQueryBounds {
     pub call_timeout_ms: u64,
     /// How long a query is asked again before the ingest refuses.
     pub query_deadline_ms: u64,
+    /// How long the server may take to load its project before the ingest
+    /// refuses; `None` keeps the session-wide `ready_deadline_ms`. Left unset
+    /// when `None`, so declarations written before it existed hash as they
+    /// did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_deadline_ms: Option<u64>,
     /// Why this server needs limits of its own, for the person reading the
     /// declaration. Never read by Hylla.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -473,10 +482,11 @@ impl LspDeclaration {
             }
             if let Some(bounds) = &c.query_bounds {
                 for (field, value) in [
-                    ("call_timeout_ms", bounds.call_timeout_ms),
-                    ("query_deadline_ms", bounds.query_deadline_ms),
+                    ("call_timeout_ms", Some(bounds.call_timeout_ms)),
+                    ("query_deadline_ms", Some(bounds.query_deadline_ms)),
+                    ("ready_deadline_ms", bounds.ready_deadline_ms),
                 ] {
-                    if value == 0 {
+                    if value == Some(0) {
                         return Err(InvalidLspDeclaration::ZeroQueryBound {
                             language,
                             position,
@@ -1321,25 +1331,26 @@ mod tests {
         }
     }
 
-    /// Only rust-analyzer declares query limits of its own, read back from the
-    /// seeded row: its first answer inside a large proc macro outlasts the
-    /// session-wide limit. Every other shipped server keeps that limit.
+    /// Only rust-analyzer declares limits of its own, read back from the
+    /// seeded row: its first answer inside a large proc macro, and its first
+    /// load of a large workspace, outlast the session-wide limits. Every other
+    /// shipped server keeps those.
     #[tokio::test]
     async fn only_rust_declares_its_own_query_limits() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         db.seed_default_lsp_servers().await.expect("seed");
         for decl in db.lsp_declarations(None).await.expect("list").items {
-            let own: Vec<Option<(u64, u64)>> = decl
+            let own: Vec<Option<(u64, u64, Option<u64>)>> = decl
                 .candidates()
                 .iter()
                 .map(|c| {
                     c.query_bounds
                         .as_ref()
-                        .map(|b| (b.call_timeout_ms, b.query_deadline_ms))
+                        .map(|b| (b.call_timeout_ms, b.query_deadline_ms, b.ready_deadline_ms))
                 })
                 .collect();
             if decl.language() == "rust" {
-                assert_eq!(own, [Some((600_000, 600_000))]);
+                assert_eq!(own, [Some((600_000, 600_000, Some(600_000)))]);
             } else {
                 assert!(
                     own.iter().all(Option::is_none),
@@ -1358,6 +1369,7 @@ mod tests {
         let bounds = LspQueryBounds {
             call_timeout_ms: 1_000,
             query_deadline_ms: 2_000,
+            ready_deadline_ms: Some(3_000),
             why: Some("slow macro".into()),
         };
         let candidate = LspCandidate {
@@ -1381,6 +1393,13 @@ mod tests {
                 "query_deadline_ms",
                 LspQueryBounds {
                     query_deadline_ms: 0,
+                    ..bounds.clone()
+                },
+            ),
+            (
+                "ready_deadline_ms",
+                LspQueryBounds {
+                    ready_deadline_ms: Some(0),
                     ..bounds.clone()
                 },
             ),
@@ -1917,6 +1936,57 @@ mod tests {
             assert_eq!(report.edited_kept, ["rust"], "{markers:?}");
             assert_eq!(db.lsp_declaration("rust").await.expect("rust"), edited);
         }
+    }
+
+    /// A rust row the release before rust's own ready bound wrote, recorded as
+    /// shipped, is unedited, so a re-seed moves it to the row declaring that
+    /// bound; the same row changed by the user stays as it is. The session-wide
+    /// ready bound every other server keeps is still 120 s.
+    #[tokio::test]
+    async fn an_unedited_rust_row_takes_its_own_ready_bound_and_the_session_wide_one_stays() {
+        const EARLIER_WHY: &str = "rust-analyzer expands a large proc macro the first time a position inside it is asked about, and answers only then: definition queries on the imports of a Tauri crate whose generate_handler![...] lists 217 commands took 84 to 241 s on a 12-core machine whose load reached about 130. 600 s is about 2.5 times the slowest answer measured, so a loaded machine still gets it, and a server that truly hangs still fails loudly within 10 minutes. Both limits move together because an attempt cut off sooner is asked again from the start.";
+        let shipped = shipped_lsp_declarations()
+            .expect("shipped seed parses")
+            .into_iter()
+            .find(|d| d.language() == "rust")
+            .expect("rust ships a server");
+        let mut earlier = shipped.clone();
+        earlier.candidates[0].query_bounds = Some(LspQueryBounds {
+            call_timeout_ms: 600_000,
+            query_deadline_ms: 600_000,
+            ready_deadline_ms: None,
+            why: Some(EARLIER_WHY.into()),
+        });
+        for (case, edited) in [("unedited", false), ("edited", true)] {
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            // Written as the earlier release seeded it: the row and its record.
+            db.seed_lsp_servers_from(vec![ShippedLsp {
+                decl: earlier.clone(),
+                previously_shipped: Vec::new(),
+            }])
+            .await
+            .expect("earlier seed");
+            let mut stored = earlier.clone();
+            if edited {
+                stored.candidates[0].args = vec!["--log-file".into()];
+                db.lsp_declare(&stored).await.expect("edited row");
+            }
+            let report = db.seed_default_lsp_servers().await.expect("seed");
+            let back = db.lsp_declaration("rust").await.expect("rust");
+            if edited {
+                assert_eq!(report.edited_kept, ["rust"], "{case}");
+                assert_eq!(back, stored, "{case}");
+            } else {
+                assert_eq!(report.updated, ["rust"], "{case}");
+                assert_eq!(back, shipped, "{case}");
+            }
+        }
+        assert_eq!(
+            crate::lsp_session::shipped_lsp_session_bounds()
+                .expect("shipped bounds")
+                .ready_deadline_ms,
+            120_000
+        );
     }
 
     /// The status declaration round-trips through the store on the primary AND

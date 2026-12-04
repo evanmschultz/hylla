@@ -338,6 +338,9 @@ pub fn rust_analyzer() -> crate::LanguageServers {
                     .map(|bounds| crate::QueryBounds {
                         call_timeout: std::time::Duration::from_millis(bounds.call_timeout_ms),
                         query_deadline: std::time::Duration::from_millis(bounds.query_deadline_ms),
+                        ready_deadline: bounds
+                            .ready_deadline_ms
+                            .map(std::time::Duration::from_millis),
                     }),
             })
             .collect(),
