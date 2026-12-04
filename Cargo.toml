@@ -109,6 +109,11 @@ h2 = "=0.4.19"
 http = "=1.4.2"
 tokio-rustls = { version = "=0.26.4", default-features = false, features = ["aws_lc_rs"] }
 
+[workspace.lints.rust]
+# cargo-llvm-cov sets `cfg(coverage)`; a test whose measured rows do not hold under coverage
+# instrumentation skips on it.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
+
 [workspace.lints.clippy]
 # -D warnings is applied in CI / xtask; these raise a few extras to warn locally.
 uninlined_format_args = "warn"
