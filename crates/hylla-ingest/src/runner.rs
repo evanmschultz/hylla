@@ -154,7 +154,7 @@ pub enum FileOutcome {
 /// [`DocLoadBuilder`] when `doc_loader` is configured, and is
 /// [`RunFileError::NoReader`] when it is not.
 ///
-/// The file's bytes come from `source` (the declared branch's blob, or the
+/// The file's bytes come from `source` (the checked-out branch's blob, or the
 /// disk file for a non-git root) and are keyed on root-relative
 /// `walked.path`, unless `held` carries them: a text-route file the caller
 /// already read and checked is built from those bytes and not read again.

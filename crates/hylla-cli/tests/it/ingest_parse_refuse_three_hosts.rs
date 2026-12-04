@@ -197,7 +197,6 @@ fn mcp_arguments(w: &World, call: &Call<'_>) -> Value {
     json!({
         "repo": w.repo.as_str(),
         "artifact_id": call.artifact,
-        "branch": "main",
         "version": "0.0.1",
         "mode": "embeddings",
         "blob_root": w.blobs.as_str(),
@@ -474,14 +473,17 @@ async fn request_trace_persistent_mcp_cold_then_warm_measurement() {
     for (run, version) in [("cold", "0.0.1"), ("warm", "0.0.2")] {
         let path = w.data_dir.join(format!("{run}.jsonl"));
         let started = std::time::Instant::now();
-        let response = host.request("tools/call", json!({
-            "name": "hylla_ingest", "arguments": {
-                "repo": w.repo.as_str(), "artifact_id": "trace-persistent-host", "branch": "main",
-                "version": version, "mode": "structural", "artifact_type": "code",
-                "prompt_profile": "default", "request_trace_path": path.as_str(),
-                "request_trace_capacity": 4096,
-            },
-        }));
+        let response = host.request(
+            "tools/call",
+            json!({
+                "name": "hylla_ingest", "arguments": {
+                    "repo": w.repo.as_str(), "artifact_id": "trace-persistent-host",
+                    "version": version, "mode": "structural", "artifact_type": "code",
+                    "prompt_profile": "default", "request_trace_path": path.as_str(),
+                    "request_trace_capacity": 4096,
+                },
+            }),
+        );
         assert!(response.get("error").is_none(), "{response}");
         assert_ne!(
             response.pointer("/result/isError"),
@@ -610,7 +612,7 @@ async fn request_trace_invalid_capacity_refuses_in_cli_and_mcp_without_evidence(
     let response = mcp_raw(
         &w,
         json!({
-            "repo": w.repo.as_str(), "artifact_id": artifact, "branch": "main",
+            "repo": w.repo.as_str(), "artifact_id": artifact,
             "version": "0.0.1", "mode": "structural", "artifact_type": "docs",
             "prompt_profile": "default", "request_trace_path": path.as_str(),
             "request_trace_capacity": capacity,
@@ -638,7 +640,7 @@ async fn request_trace_mcp_binary_refuses_existing_evidence_without_publication(
     let response = mcp_raw(
         &w,
         json!({
-            "repo": w.repo.as_str(), "artifact_id": artifact, "branch": "main",
+            "repo": w.repo.as_str(), "artifact_id": artifact,
             "version": "0.0.1", "mode": "structural", "artifact_type": "docs",
             "prompt_profile": "default", "request_trace_path": path.as_str(),
             "request_trace_capacity": 64,
@@ -991,7 +993,7 @@ async fn a_structural_ingest_splits_plain_text_on_every_host() {
     let response = mcp_raw(
         &w,
         json!({
-            "repo": w.repo.as_str(), "artifact_id": artifact, "branch": "main",
+            "repo": w.repo.as_str(), "artifact_id": artifact,
             "version": "0.0.1", "mode": "structural", "artifact_type": "code",
             "prompt_profile": "default",
         }),
@@ -1576,7 +1578,7 @@ async fn a_missing_type_or_prompt_set_is_refused_on_every_host() {
 
         let mut wire = json!({
             "repo": w.repo.as_str(),
-            "artifact": {"artifact_id": "github.com/hylla-io/missing", "branch": "main"},
+            "artifact": {"artifact_id": "github.com/hylla-io/missing"},
             "version": "0.0.1",
             "artifact_type": "code",
             "prompt_profile": "default",

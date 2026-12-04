@@ -379,7 +379,7 @@ fn drop_removes_the_batch_branch_first_then_closes_its_pull_request_and_a_second
     let out = t.batch(&["--drop"]);
     assert_eq!(code(&out), 0, "{}", out_text(&out));
     assert!(
-        stdout(&out).contains("no batch of #1 #2 on this main to drop"),
+        stdout(&out).contains("no batch of #1 #2 to drop"),
         "{}",
         stdout(&out)
     );
@@ -516,34 +516,257 @@ fn the_batch_is_found_under_another_identity_and_a_branch_holding_another_commit
     }
 }
 
+/// A commit on origin's main, made through the seed clone by the n-th cargo call as another
+/// landing would, changing `file`.
+fn main_moves_at(l: &Land, n: u32, file: &str) {
+    l.knob(&format!("run.{n}"), &main_moves(l, file));
+}
+
+/// The same commit on origin's main, made by the k-th `gate-overlap` ask: after the move that ask
+/// judges was read.
+fn main_moves_in_ask(l: &Land, k: u32, file: &str) {
+    l.knob(&format!("overlap-run.{k}"), &main_moves(l, file));
+}
+
+/// The script that puts a commit changing `file` on origin's main through the seed clone.
+fn main_moves(l: &Land, file: &str) -> String {
+    let seed = l.fx.seed.as_str();
+    format!(
+        "cd '{seed}' && git fetch -q origin && git checkout -q main && git reset -q --hard origin/main && mkdir -p \"$(dirname '{file}')\" && echo moved > '{file}' && git add '{file}' && git -c commit.gpgsign=false commit -qm 'chore: main moves' && git push -q origin main\n"
+    )
+}
+
 #[test]
-fn a_batch_whose_main_moved_before_its_green_verdict_is_void_and_built_again() {
+fn a_green_batch_whose_main_moved_merges_as_it_is_where_nothing_meets_and_is_void_where_it_meets() {
+    // Each case: its name, the file main's move changes, what the map says, the words of the
+    // void (none when the batch merges as it is), and how many gate-overlap asks the run makes.
+    let cases: &[(&str, &str, &str, Option<&str>, usize)] = &[
+        ("nothing meets", "moved.txt", "gate-overlap: none", None, 1),
+        (
+            "the map meets",
+            "moved.txt",
+            "gate-overlap: overlap hylla-mcp",
+            Some("where the batch reaches: hylla-mcp"),
+            1,
+        ),
+        (
+            "a gate folder moved",
+            ".github/moved.yml",
+            "gate-overlap: none",
+            Some("where the batch reaches: .github/"),
+            0,
+        ),
+    ];
+    for (case, file, map, void, asks) in cases {
+        let t = two();
+        let main0 = t.rev("refs/heads/main");
+        // The first proof's cargo moves origin's main, as another landing would.
+        main_moves_at(&t.l, 1, file);
+        t.l.map_says(map, 0);
+        let out = t.batch(&[]);
+        assert_eq!(code(&out), 0, "{case}: {}", out_text(&out));
+        let text = stdout(&out);
+        assert_eq!(t.l.overlap_calls().len(), *asks, "{case}: {text}");
+        let landed_by = if let Some(words) = void {
+            for line in [
+                "batch pull request #3 is void: origin/main moved from",
+                words,
+                "proof: the tested tree",
+            ] {
+                assert!(text.contains(line), "{case}: {line}: {text}");
+            }
+            assert!(!text.contains("does not reach"), "{case}: {text}");
+            assert_eq!(t.l.pr_state(3), "CLOSED", "{case}");
+            assert_eq!(t.calls("pr create").len(), 2, "{case}");
+            4
+        } else {
+            for line in [
+                "main moved 1 commit(s) since the batch was built, but in nothing this batch reaches; merging it".to_owned(),
+                format!("proof: main moved where the batch does not reach: 1 commit(s) since {main0}, in {file}"),
+            ] {
+                assert!(text.contains(&line), "{case}: {line}: {text}");
+            }
+            assert!(!text.contains("is void"), "{case}: {text}");
+            assert!(!text.contains("the tested tree"), "{case}: {text}");
+            assert_eq!(t.calls("pr create").len(), 1, "{case}");
+            3
+        };
+        let m = t.l.merged(landed_by);
+        let f = t.rev(&format!("{m}^2"));
+        assert_eq!(
+            t.calls("pr merge"),
+            vec![format!(
+                "pr merge {landed_by} --merge --match-head-commit={f}"
+            )],
+            "{case}"
+        );
+        // The merge sits on the main that moved, with the batch as its second parent.
+        let moved = t.rev(&format!("{m}^1"));
+        assert_ne!(moved, main0, "{case}");
+        assert_eq!(t.rev(&format!("{moved}^1")), main0, "{case}");
+        assert_eq!(t.rev(&format!("{f}^2")), t.h2, "{case}");
+        assert_eq!(t.rev(&format!("{f}^1^2")), t.l.head, "{case}");
+        for n in [1, 2, landed_by] {
+            assert_eq!(t.l.pr_state(n), "MERGED", "{case}: #{n}");
+        }
+        for (h, n) in [(&t.l.head, 1), (&t.h2, 2)] {
+            let line = format!("landed {h} as {m} (#{n}) by batch #{landed_by}");
+            assert!(text.contains(&line), "{case}: {line}: {text}");
+        }
+        assert_eq!(t.batch_refs(), "", "{case}: the batch branch is removed");
+    }
+}
+
+#[test]
+fn a_rerun_after_main_moved_finds_the_batch_it_opened_and_judges_that_one() {
+    // Each case: the file main's move changes, and the batch pull request that lands.
+    for (file, lands) in [("e.txt", 3), (".github/e.yml", 4)] {
+        let t = two();
+        t.l.proof(
+            &format!(
+                "gate-proof: hosted-pending __HEAD__: the gate check is in_progress; run {RUN}"
+            ),
+            3,
+        );
+        assert_eq!(code(&t.batch(&[])), 75, "{file}");
+        let branch = t.branch();
+        let main0 = t.rev("refs/heads/main");
+        t.l.fx.advance_origin(file, "main\n");
+
+        let out = t.batch(&[]);
+        assert_eq!(code(&out), 75, "{file}: {}", out_text(&out));
+        assert!(
+            stdout(&out).contains("found batch pull request #3 for #1 #2"),
+            "{file}: {}",
+            stdout(&out)
+        );
+        assert_eq!(t.calls("pr create").len(), 1, "{file}: no second batch");
+        assert_eq!(t.l.ref_updates(&branch), 1, "{file}: pushed once");
+        assert_eq!(t.l.pr_state(3), "OPEN", "{file}");
+        assert!(
+            t.l.overlap_calls().is_empty(),
+            "{file}: a pending batch asks no map"
+        );
+
+        t.l.proof(&format!("gate-proof: hosted __HEAD__ run {RUN}"), 0);
+        let out = t.batch(&[]);
+        assert_eq!(code(&out), 0, "{file}: {}", out_text(&out));
+        let text = stdout(&out);
+        assert_eq!(t.calls("pr merge").len(), 1, "{file}");
+        assert_eq!(t.l.pr_state(lands), "MERGED", "{file}");
+        let m = t.l.merged(lands);
+        if lands == 3 {
+            let line = format!(
+                "proof: main moved where the batch does not reach: 1 commit(s) since {main0}, in {file}"
+            );
+            assert!(text.contains(&line), "{file}: {line}: {text}");
+            assert_eq!(t.calls("pr create").len(), 1, "{file}");
+            assert_eq!(t.l.overlap_calls().len(), 1, "{file}");
+        } else {
+            assert!(
+                text.contains("batch pull request #3 is void: origin/main moved from"),
+                "{file}: {text}"
+            );
+            assert!(text.contains("proof: the tested tree"), "{file}: {text}");
+            assert_eq!(t.l.pr_state(3), "CLOSED", "{file}");
+            assert_eq!(t.calls("pr create").len(), 2, "{file}");
+            assert!(t.l.overlap_calls().is_empty(), "{file}");
+        }
+        assert_eq!(t.batch_refs(), "", "{file}");
+
+        // The run died after the merge: a run after the lost reply merges nothing again.
+        t.l.fx
+            .git(&t.l.fx.main, &["reset", "-q", "--hard", &format!("{m}^1")]);
+        let out = t.batch(&[]);
+        assert_eq!(code(&out), 0, "{file}: {}", out_text(&out));
+        assert_eq!(
+            t.calls("pr merge").len(),
+            1,
+            "{file}: no merge is made again"
+        );
+        for (h, n) in [(&t.l.head, 1), (&t.h2, 2)] {
+            let line = format!("already landed {h} as {m} (#{n}) by batch #{lands}");
+            assert!(
+                stdout(&out).contains(&line),
+                "{file}: {line}: {}",
+                stdout(&out)
+            );
+        }
+    }
+}
+
+#[test]
+fn drop_finds_a_red_batch_left_on_an_older_main_and_leaves_any_other_batch_branch() {
     let t = two();
-    // The first proof's cargo moves origin's main, as another landing would.
-    t.l.knob("origin-moves.1", "");
-    let out = t.batch(&[]);
+    t.l.proof(
+        &format!(
+            "gate-proof: not-hosted __HEAD__: the gate check concluded failure; failed jobs: lint; run {RUN}"
+        ),
+        1,
+    );
+    assert_eq!(code(&t.batch(&[])), REFUSED);
+    let branch = t.branch();
+    let f = t.rev(&format!("refs/heads/{branch}"));
+    let main0 = t.rev("refs/heads/main");
+    let origin = &t.l.fx.origin;
+    // Another batch branch at main, and one holding these heads under a name this batch never has.
+    let copy =
+        t.l.fx
+            .git_text(
+                origin,
+                &[
+                    "commit-tree",
+                    &format!("{f}^{{tree}}"),
+                    "-p",
+                    &format!("{f}^1"),
+                    "-p",
+                    &t.h2,
+                    "-m",
+                    "copy",
+                ],
+            )
+            .trim()
+            .to_owned();
+    for (n, name, at) in [
+        (9, "batch-0123456ab", main0.as_str()),
+        (10, "batch-abcdef012", copy.as_str()),
+    ] {
+        t.l.fx
+            .git(origin, &["update-ref", &format!("refs/heads/{name}"), at]);
+        open_pr(&t.l, n, name, at);
+    }
+    t.l.fx.advance_origin("e.txt", "main\n");
+
+    let out = t.batch(&["--drop"]);
+    assert_eq!(code(&out), 0, "{}", out_text(&out));
+    let text = stdout(&out);
+    let removed = text
+        .find(&format!("removed the batch branch {branch}"))
+        .unwrap_or_else(|| panic!("{text}"));
+    let closed = text
+        .find("closed batch pull request #3")
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(removed < closed, "{text}");
+    assert_eq!(t.l.pr_state(3), "CLOSED");
+    assert_eq!(
+        t.batch_refs(),
+        "refs/heads/batch-0123456ab\nrefs/heads/batch-abcdef012\n"
+    );
+    for n in [1, 2, 9, 10] {
+        assert_eq!(t.l.pr_state(n), "OPEN", "#{n}");
+    }
+    assert!(t.calls("pr merge").is_empty());
+    assert_eq!(t.calls("pr close"), vec!["pr close 3".to_owned()]);
+    assert!(t.l.overlap_calls().is_empty());
+
+    let out = t.batch(&["--drop"]);
     assert_eq!(code(&out), 0, "{}", out_text(&out));
     assert!(
-        stdout(&out).contains("batch pull request #3 is void: origin/main moved from"),
+        stdout(&out).contains("no batch of #1 #2 to drop"),
         "{}",
         stdout(&out)
     );
-    assert_eq!(t.l.pr_state(3), "CLOSED");
-    assert_eq!(t.calls("pr create").len(), 2);
-    assert_eq!(t.calls("pr merge").len(), 1);
-    assert_eq!(t.l.pr_state(4), "MERGED");
-    let m = t.l.merged(4);
-    assert!(t.l.in_origin_main(&t.l.head));
-    assert!(t.l.in_origin_main(&t.h2));
-    // The new batch sits on the main that moved.
-    let moved = t.rev(&format!("{m}^1"));
-    assert_eq!(
-        t.l.fx
-            .git_text(&t.l.fx.origin, &["log", "-1", "--format=%s", &moved])
-            .trim(),
-        "chore: main moves"
-    );
-    assert_eq!(t.batch_refs(), "");
+    assert_eq!(t.calls("pr close").len(), 1);
 }
 
 #[test]
@@ -572,6 +795,168 @@ fn a_batch_whose_head_moved_before_its_green_verdict_is_void_and_merges_nothing(
     assert_eq!(t.batch_refs(), "");
     assert!(t.calls("pr merge").is_empty());
     assert!(!t.l.in_origin_main(&t.l.head));
+}
+
+#[test]
+fn main_that_moves_again_while_its_move_is_judged_is_judged_again_before_the_merge() {
+    // Each case: the file main's second move changes, and whether that move voids the batch.
+    for (file, void) in [("again.txt", false), (".github/again.yml", true)] {
+        let t = two();
+        let main0 = t.rev("refs/heads/main");
+        main_moves_at(&t.l, 1, "moved.txt");
+        main_moves_in_ask(&t.l, 1, file);
+        t.l.map_says("gate-overlap: none", 0);
+        let out = t.batch(&[]);
+        assert_eq!(code(&out), 0, "{file}: {}", out_text(&out));
+        let text = stdout(&out);
+        assert!(
+            text.contains("after the batch was judged; judging the move again"),
+            "{file}: {text}"
+        );
+        let landed_by = if void {
+            assert!(
+                text.contains("batch pull request #3 is void: origin/main moved from"),
+                "{file}: {text}"
+            );
+            assert!(text.contains("proof: the tested tree"), "{file}: {text}");
+            assert_eq!(t.l.overlap_calls().len(), 1, "{file}");
+            assert_eq!(t.l.pr_state(3), "CLOSED", "{file}");
+            4
+        } else {
+            let line = format!(
+                "proof: main moved where the batch does not reach: 2 commit(s) since {main0}"
+            );
+            assert!(text.contains(&line), "{file}: {line}: {text}");
+            assert_eq!(t.l.overlap_calls().len(), 2, "{file}");
+            assert_eq!(t.calls("pr create").len(), 1, "{file}");
+            3
+        };
+        let m = t.l.merged(landed_by);
+        // The merge sits on main after both moves.
+        assert_eq!(t.rev(&format!("{m}^1^1^1")), main0, "{file}");
+        assert_eq!(t.calls("pr merge").len(), 1, "{file}");
+        for n in [1, 2, landed_by] {
+            assert_eq!(t.l.pr_state(n), "MERGED", "{file}: #{n}");
+        }
+    }
+}
+
+#[test]
+fn a_green_batch_whose_main_moved_only_into_the_batch_merges_with_the_tested_tree() {
+    let t = two();
+    let seed = t.l.fx.seed.as_str();
+    let h1 = t.l.head.clone();
+    // The first proof's cargo moves origin's main to #1's head, which the batch holds already.
+    t.l.knob(
+        "run.1",
+        &format!("cd '{seed}' && git fetch -q origin && git push -q origin {h1}:refs/heads/main\n"),
+    );
+    let out = t.batch(&[]);
+    assert_eq!(code(&out), 0, "{}", out_text(&out));
+    let text = stdout(&out);
+    assert!(text.contains("proof: the tested tree"), "{text}");
+    assert!(!text.contains("is void"), "{text}");
+    assert!(t.l.overlap_calls().is_empty(), "{text}");
+    assert_eq!(t.calls("pr create").len(), 1);
+    let m = t.l.merged(3);
+    assert_eq!(t.rev(&format!("{m}^1")), h1);
+    for n in 1..=3 {
+        assert_eq!(t.l.pr_state(n), "MERGED", "#{n}");
+    }
+}
+
+#[test]
+fn a_run_after_a_member_head_moved_drops_the_stale_batch_then_lands_a_new_one() {
+    let t = two();
+    t.l.proof(
+        &format!(
+            "gate-proof: not-hosted __HEAD__: the gate check concluded failure; failed jobs: lint; run {RUN}"
+        ),
+        1,
+    );
+    assert_eq!(code(&t.batch(&[])), REFUSED);
+    let old = t.branch();
+    // The builder fixes the second lane: its head moves, and its pull request follows it.
+    let h2 = t.l.fx.commit_in(&t.second, "fix.txt", "fix\n");
+    push_m(&t.l, &t.second, &h2);
+    t.l.proof(&format!("gate-proof: hosted __HEAD__ run {RUN}"), 0);
+    let out = t.batch(&[]);
+    assert_eq!(code(&out), 0, "{}", out_text(&out));
+    let text = stdout(&out);
+    let at = |line: &str| text.find(line).unwrap_or_else(|| panic!("{line}: {text}"));
+    let said = at("batch #3 was built on older heads of #1 #2; dropping it");
+    let removed = at(&format!("removed the batch branch {old}"));
+    let closed = at("closed batch pull request #3");
+    let opened = at("opened batch pull request #4 for #1 #2");
+    assert!(
+        said < removed && removed < closed && closed < opened,
+        "{text}"
+    );
+    assert_eq!(t.calls("pr close"), vec!["pr close 3".to_owned()]);
+    assert_eq!(t.l.pr_state(3), "CLOSED");
+    assert_eq!(t.l.pr_state(4), "MERGED");
+    assert!(t.l.in_origin_main(&h2));
+    assert_eq!(t.batch_refs(), "");
+}
+
+#[test]
+fn drop_finds_a_batch_whose_member_head_moved_by_its_body_and_leaves_any_other() {
+    let t = two();
+    t.l.proof(
+        &format!(
+            "gate-proof: not-hosted __HEAD__: the gate check concluded failure; failed jobs: lint; run {RUN}"
+        ),
+        1,
+    );
+    assert_eq!(code(&t.batch(&[])), REFUSED);
+    let branch = t.branch();
+    let f = t.rev(&format!("refs/heads/{branch}"));
+    let body = fs::read_to_string(t.l.fx.stub.join("prs/3/body")).expect("body");
+    assert!(
+        body.contains(&format!("#1 at {}, #2 at {}", t.l.head, t.h2)),
+        "{body}"
+    );
+    // A batch branch whose body names #1 and #5, and a branch not named as a batch whose body
+    // names #1 and #2.
+    for (n, name, text) in [
+        (9, "batch-0123456ab", body.replace("#2", "#5")),
+        (10, "feat-batch", body.clone()),
+    ] {
+        t.l.fx.git(
+            &t.l.fx.origin,
+            &["update-ref", &format!("refs/heads/{name}"), &f],
+        );
+        open_pr(&t.l, n, name, &f);
+        fs::write(t.l.fx.stub.join(format!("prs/{n}/body")), text).expect("body");
+    }
+    let h2 = t.l.fx.commit_in(&t.second, "fix.txt", "fix\n");
+    push_m(&t.l, &t.second, &h2);
+
+    let out = t.batch(&["--drop"]);
+    assert_eq!(code(&out), 0, "{}", out_text(&out));
+    let text = stdout(&out);
+    let removed = text
+        .find(&format!("removed the batch branch {branch}"))
+        .unwrap_or_else(|| panic!("{text}"));
+    let closed = text
+        .find("closed batch pull request #3")
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(removed < closed, "{text}");
+    assert_eq!(t.l.pr_state(3), "CLOSED");
+    assert_eq!(t.batch_refs(), "refs/heads/batch-0123456ab\n");
+    assert_eq!(t.rev("refs/heads/feat-batch"), f);
+    for n in [1, 2, 9, 10] {
+        assert_eq!(t.l.pr_state(n), "OPEN", "#{n}");
+    }
+    assert_eq!(t.calls("pr close"), vec!["pr close 3".to_owned()]);
+
+    let out = t.batch(&["--drop"]);
+    assert_eq!(code(&out), 0, "{}", out_text(&out));
+    assert!(
+        stdout(&out).contains("no batch of #1 #2 to drop"),
+        "{}",
+        stdout(&out)
+    );
 }
 
 #[test]

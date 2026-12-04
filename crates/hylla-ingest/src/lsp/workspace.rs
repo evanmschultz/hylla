@@ -168,7 +168,7 @@ struct Keyed {
 
 impl LspWorkspace {
     /// The keyed copy of `source` under `base/key`: the same place every
-    /// time, brought to the declared head by writing only what changed (see
+    /// time, brought to the checked-out head by writing only what changed (see
     /// [`SourceTree::sync_into`]), then the directories in `linked_dirs`
     /// linked as [`Self::open_linking`] does. Its home is made fresh.
     ///

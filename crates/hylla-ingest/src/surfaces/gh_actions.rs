@@ -41,7 +41,7 @@ pub trait SurfaceWalker {
     ) -> Result<BuildOutput, Self::Error>;
 
     /// [`SurfaceWalker::walk`] over an ingest's [`SourceTree`]: a git source
-    /// matches the declared head's tracked paths and reads their blobs; a
+    /// matches the checked-out head's tracked paths and reads their blobs; a
     /// directory source walks the disk as [`SurfaceWalker::walk`] does.
     fn walk_source(
         &self,

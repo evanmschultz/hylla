@@ -2541,7 +2541,9 @@ mod tests {
             view.work_receipts_changed_since(&scope, Snapshot::new(0)),
         )
         .await;
-        let work = SqliteStorage::open_in_memory().await.expect("work store");
+        let work = SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+            .await
+            .expect("work store");
         work.configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
             .expect("declared width");
         work.ensure_schema().await.expect("schema");

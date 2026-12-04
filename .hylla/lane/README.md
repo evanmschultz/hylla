@@ -564,10 +564,19 @@ It runs from any checkout of the repository and moves none. One lane alone refus
    names `--drop`. Otherwise it pushes F to that branch (never forced) and opens one pull request
    into `main`, titled `Batch of #a #b`, whose body names each pull request with its head and
    M0. It prints `opened batch pull request #b for #a #b: <url>`.
+   Before it builds, it lists the open pull requests into `main` from `batch-` branches and takes
+   the one whose branch holds this batch on M0 or an older main: its first-parent line is the
+   merges of these heads in order down to a commit M0' that `origin/main` holds, the branch's name
+   is the one step 3 gives on M0', and its tree is the tree these heads give on M0'. That batch is
+   judged from step 4 on, with M0' as its main, and nothing is built; two such refuse and name
+   `--drop`. An open one whose branch does not hold these heads, but whose body is the body this
+   step writes and lists exactly these pull requests, not all at their heads now, was built on
+   older heads: it prints `batch
+   #b was built on older heads of #a #c; dropping it`, drops it as `--drop` does, and goes on.
 4. The proof is the single landing's: the main checkout's `gate-proof --hosted` on F, with
    `--wait` as there. No verdict yet exits 75, nothing merged. The same command run again, by
-   any git identity, with main and the heads unmoved, finds that branch and pull request (`found
-   batch pull request #b`) and pushes and opens nothing; no state file is kept. A batch pull
+   any git identity, with the heads unmoved, finds that branch and pull request (`found batch
+   pull request #b`) and pushes and opens nothing, also after main moved; no state file is kept. A batch pull
    request that reads closed while its branch is still on origin (a person closed it) refuses
    (77) and names `--drop`; once the branch is gone, a run opens a new one.
 5. Red, or no hosted proof: it refuses (77) and leaves the batch pull request and its branch as
@@ -576,14 +585,28 @@ It runs from any checkout of the repository and moves none. One lane alone refus
    the batch with: lane land --as <orch> --hosted --drop --batch <the same lanes>, then land them
    one at a time to find the one at fault.` Nothing is merged. The same command run later judges
    the same pull request again, and lands it when its run is then green.
-6. Green: it fetches again. When `origin/main` is no longer M0, or a lane's branch or pull request
-   no longer shows the head merged in, the batch is void: it prints `batch pull request #b is
-   void: <why>`, removes its branch, closes it if it still reads open, prints `building a new batch for #a #c` and starts
-   again at step 1 (at most 3 times in one run). Otherwise it reads the batch pull request, merges
-   it with `gh pr merge <b> --merge --match-head-commit=F` unless it already reads `MERGED` (a
-   lost reply never merges twice), and checks the merge M as a single landing does: `MERGED` with
-   head F, M and F in `origin/main`, `M^2` is F, `M^1` is M0, and M's tree is F's tree, the tree
-   the run tested.
+6. Green: it fetches again. When a lane's branch or pull request no longer shows the head merged
+   in, the batch is void. When `origin/main` is no longer M0, it asks the main-moved rule of a
+   single landing ("Where main moved since H") of the batch's whole change, from M0 to F: a gate
+   folder main changed, or `cargo xtask gate-overlap` in the main checkout. A main that holds
+   nothing F lacks meets nothing. Where main's move meets the batch, the batch is void too. A void batch prints `batch pull request #b is void:
+   <why>` (`origin/main moved from <M0> to <now> where the batch reaches: <what>` for main's
+   move), removes its branch, closes it if it still reads open, prints `building a new batch for
+   #a #c` and starts again at step 1 (at most 3 times in one run). Where main's move meets nothing,
+   it prints `main moved <n> commit(s) since the batch was built, but in nothing this batch
+   reaches; merging it`. Then it fetches again: when `origin/main` moved while the move was
+   judged, it prints `origin/main moved from <a> to <b> after the batch was judged; judging the
+   move again` and judges the new move from M0 the same way, at most 3 times in one run, after
+   which it stops with nothing merged. Then it reads the batch pull request, merges it with `gh pr merge <b>
+   --merge --match-head-commit=F` unless it already reads `MERGED` (a lost reply never merges
+   twice), and checks the merge M as a single landing does: `MERGED` with head F, M and F in
+   `origin/main`, `M^2` is F, and `M^1` is the `origin/main` it read just before the merge.
+   It prints which proof the merge had: `batch pull request #b merged as <M>; proof: the tested
+   tree` when main had not moved or holds nothing F lacks, after it checks that M's tree is F's tree, the tree the run
+   tested; or `...; proof: main moved where the batch does not reach: <n> commit(s) since <M0>, in
+   <paths>`. When main moves between that read and GitHub's merge, the merge has landed but the
+   check of `M^1` fails the run loudly, as a single landing's does. A green batch asks the map at
+   most once per pass, and only when main moved; a pending, red or unmoved one never asks it.
 7. After the merge: the batch branch is removed. Each lane's pull request is read until GitHub
    shows it `MERGED`, at most 4 more looks 30 s apart outside the `--wait` budget. Only then
    does it print `landed <head> as <M> (#n) by batch #b`, and cancel each hosted gate run of that
@@ -595,12 +618,16 @@ It runs from any checkout of the repository and moves none. One lane alone refus
    install runs, as step 7 of a single landing says; the batch's lanes keep their heads. Last,
    each landed lane's build output is freed as step 8 says, unless `--keep-build`.
 
-`lane land --as <orch> --hosted --drop --batch <lane> <lane>...` drops the batch of these lanes
-on `origin/main` as it is now. The lanes are checked as in step 1. It removes the batch branch
-first, since GitHub closes a pull request whose head branch is deleted, then closes each open pull
-request from it; each step is skipped when already done, so a run that ended between the two is
-finished by the next. It prints what it did, or `no batch of #a #c on this main to drop: ...`,
-and exits 0. It merges and lands nothing.
+`lane land --as <orch> --hosted --drop --batch <lane> <lane>...` drops every batch of these lanes:
+each open pull request from a `batch-` branch whose branch holds this batch on any main that
+`origin/main` holds (its first-parent line and name as step 3 checks them), each whose body lists
+exactly these pull requests (a batch built on older heads), and the batch on
+`origin/main` as it is now, also when only its branch is left. The lanes are checked as in step 1.
+For each it removes the batch branch first, while it still holds the batch commit, since GitHub
+closes a pull request whose head branch is deleted, then closes the pull request if it still reads
+open; each step is skipped when already done, so a run that ended between the two is finished by
+the next. It prints what it did, or `no batch of #a #c to drop: ...`, and exits 0. It merges and
+lands nothing, and asks no map.
 
 A run after a lost reply finds every head in `origin/main` already: it merges nothing, names the
 commit on main's first-parent line that brought each head in, prints `already landed <head> as
@@ -610,14 +637,16 @@ commit on main's first-parent line that brought each head in, prints `already la
 The merge is always a merge commit, never a squash or a rebase: each head then stays reachable
 from `main`, and GitHub marks a pull request merged when its head commits become reachable from
 its base through another pull request's merge. GitHub's documentation says so; how soon it does
-is not documented, and this repository had no such merge before this command, so step 7 checks
-each one rather than trusting it.
+is not documented, so step 7 checks each one rather than trusting it.
 
-The main-moved check of a single landing ("Where main moved since H") is not asked in a batch:
-the hosted run tests the exact tree `main` gets, and a batch whose main moved before its merge
-is void instead. The batch branch is the only branch `lane land` ever deletes, by a plain push of
-the deletion (while it still holds F, except with `--drop`); a branch whose name is not `batch-`
-and 9 lowercase hex digits is never deleted.
+The hosted run tests the tree `main` gets while main stays at M0. A batch whose main moved
+before its merge is judged by the main-moved check of a single landing (step 6), with F as the head
+and M0 as its base, and merges only where main's move meets nothing it changes. The batch branch
+is the only branch `lane land` ever deletes, by a plain push of the deletion (while it still holds
+F, or the head its pull request shows, except for the batch on `origin/main` as it is now with
+`--drop`); a branch whose name is not `batch-` and 9 lowercase hex digits is never deleted, and
+neither is one whose pull request's body does not list exactly these pull requests, unless its
+first-parent line holds their heads.
 
 ## The log
 

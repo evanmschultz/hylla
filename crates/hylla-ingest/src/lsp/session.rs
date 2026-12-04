@@ -106,7 +106,7 @@ pub enum LanguageServerSessionError {
     SessionInUse {
         /// The artifact id.
         artifact_id: String,
-        /// The declared branch.
+        /// The checked-out branch.
         branch: String,
         /// The source root the session was keyed by.
         root: Utf8PathBuf,

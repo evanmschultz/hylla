@@ -306,7 +306,7 @@ async fn column_history_reads_of_a_card_write_are_flat_across_card_history() {
     use rusqlite::StatementStatus::{FullscanStep, Run, VmStep};
 
     let dir = tempfile::tempdir().expect("scratch dir");
-    let storage = SqliteStorage::open_local(dir.path().join("work.db"))
+    let storage = SqliteStorage::open_local_as(dir.path().join("work.db"), crate::StoreRole::Work)
         .await
         .expect("open");
     storage.ensure_schema().await.expect("schema");
@@ -530,7 +530,9 @@ async fn the_embedding_sweep_of_a_card_write_is_flat_across_open_embeddings() {
 
     let mut measured: Vec<(usize, Vec<SweepWork>)> = Vec::new();
     for open in OPEN_EMBEDDINGS {
-        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory_as(crate::StoreRole::Work)
+            .await
+            .expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(EMBEDDING_DIM).expect("non-zero"))
             .expect("declare the vector width");

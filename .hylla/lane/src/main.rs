@@ -267,10 +267,12 @@ enum Command {
         /// when one does not); red or with no hosted proof, it refuses (77) and leaves the batch
         /// pull request and its branch open, so a job that failed before our code ran can run
         /// again on GitHub and the same command lands it, or --drop drops it; no verdict yet
-        /// exits 75. A batch built on a main or a head that moved since is closed and built
-        /// again. The branch is named after main and the pull requests and heads, so the same
-        /// command run again, by any git identity, finds the same batch. It runs from any
-        /// checkout.
+        /// exits 75. A batch built on a head that moved since, or on a main that moved since
+        /// where it meets the batch's change (the main-moved rule of a single landing), is
+        /// closed and built again; a main that moved where it meets nothing merges it as it
+        /// is, and the run names which proof the merge had. The branch is named after main and
+        /// the pull requests and heads, so the same command run again, by any git identity,
+        /// finds the same batch, also on an older main. It runs from any checkout.
         #[arg(
             long,
             value_name = "LANE",
@@ -279,10 +281,11 @@ enum Command {
             conflicts_with_all = ["docs_only", "install_script", "tooling", "push_head", "pushed_head"]
         )]
         batch: Vec<Utf8PathBuf>,
-        /// With --batch: drop the batch of these lanes on origin/main as it is now. It removes
-        /// the batch branch first (GitHub closes a pull request whose branch is deleted), then
-        /// closes the batch pull request if it still reads open; each step is skipped when done,
-        /// and it says so when there is no such batch. It merges and lands nothing, and exits 0.
+        /// With --batch: drop every batch of these lanes, on origin/main as it is now or on an
+        /// older main, and on their current heads or on older ones. For each it removes the batch branch first (GitHub closes a pull request
+        /// whose branch is deleted), then closes the batch pull request if it still reads open;
+        /// each step is skipped when done, and it says so when there is no such batch. It merges
+        /// and lands nothing, and exits 0.
         #[arg(long, requires = "batch", conflicts_with = "wait")]
         drop: bool,
     },
