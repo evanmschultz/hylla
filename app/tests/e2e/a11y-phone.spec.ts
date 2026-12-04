@@ -243,8 +243,8 @@ const PHONE_SETTINGS_TABS = [
 
 /**
  * The paired phone's settings sheet, opened the way a person opens it: the
- * bar's Sidebar, then Settings at the sidebar's foot (DL-556 item 3: the top
- * bar's menu moved there). Served by the phone build, so the sheet is the embedded
+ * bar's Sidebar, then Settings at the sidebar's foot (the top bar's menu
+ * moved there). Served by the phone build, so the sheet is the embedded
  * settings with the phone's own classes and phone-only tab list. The page
  * under it is the desktop App the phone carries over its link, loaded here
  * straight rather than over a link; settings rows come from the live
@@ -770,7 +770,7 @@ async function openPhoneMarkup(
               return {
                 at_seq: 1,
                 cards: [],
-                matched: 0,
+                matched: { exactly: 0 },
                 truncated: false,
                 next_cursor: null,
                 modes: ["keyword"],
@@ -952,8 +952,8 @@ test("phone text holds its design size where iOS Text Size does not exist", asyn
     heading: getComputedStyle(document.querySelector("h1") as Element).fontSize,
   }));
   // The shipped base, 12: the root stays the browser's own, and the page
-  // title is the page role, 1.5 times the phone's text base, 14 (DL-598,
-  // `PHONE_TEXT_SCALE`).
+  // title is the page role, 1.5 times the phone's text base, 14
+  // (`PHONE_TEXT_SCALE`).
   expect(sizes).toEqual({ root: "16px", heading: "21px" });
 });
 

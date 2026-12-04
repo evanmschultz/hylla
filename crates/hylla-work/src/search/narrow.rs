@@ -37,18 +37,23 @@ use hylla_storage::StorageError;
 use super::steps::{Part, SearchStep, SearchSteps};
 use super::{
     Asked, Board, BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, Card, CardKind,
-    CardState, KEYWORD_ONE_PAGE_ROWS, MatchField, MatchReason, Piece, best_first, fuse, hit,
-    kept_by, matches, page_end, page_of, text_piece,
+    CardState, KEYWORD_ONE_PAGE_ROWS, MatchCount, MatchField, MatchReason, Piece, best_first, fuse,
+    hit, kept_by, matches, page_end, page_of, text_piece,
 };
 use crate::embed::BoardVectors;
 use crate::settings_request::DecisionsAhead;
 use crate::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
 mod vector;
+mod walk;
 
 /// One page of cards, each with its score and reasons, out of how many
 /// matched, and where the page ends.
-type Paged = (Vec<(usize, Option<f64>, Vec<MatchReason>)>, usize, usize);
+type Paged = (
+    Vec<(usize, Option<f64>, Vec<MatchReason>)>,
+    MatchCount,
+    usize,
+);
 
 /// The longest way from a piece to its card: a file on an answer, the
 /// answer's question, the question's card.
@@ -290,15 +295,22 @@ impl WorkGraph {
         }
         steps.read(Part::Narrow, narrow.rows_read);
         steps.ended(SearchStep::NarrowRead, narrow_started);
-        // A page of a keyword search is read from the index where the file
-        // lists its words; any other search reads each hit's row.
+        // A page of a keyword search reads its hits best first and stops once
+        // the page is sure; where the store cannot read so, it is read from
+        // the index where the file lists its words; any other search reads
+        // each hit's row.
         let listed = match (query, req.limit) {
-            (Some(BoardQuery::Keyword(text)), Some(_)) => {
+            (Some(BoardQuery::Keyword(text)), Some(limit)) => {
                 let started = Instant::now();
                 let before = narrow.rows_read;
-                let listed = self
-                    .listed_keyword_page(&mut narrow, text, offset, &mut report)
+                let mut listed = self
+                    .walked_keyword_page(&mut narrow, text, offset, limit, &mut report)
                     .await?;
+                if listed.is_none() {
+                    listed = self
+                        .listed_keyword_page(&mut narrow, text, offset, &mut report)
+                        .await?;
+                }
                 if listed.is_some() {
                     steps.read(Part::Keyword, narrow.rows_read - before);
                     steps.read(Part::KeywordHits, report.keyword_hits_read);
@@ -353,6 +365,7 @@ impl WorkGraph {
                 let matched = matches(&narrow.board, ranked, &mut report);
                 let total = matched.len();
                 let end = page_end(req.limit, offset, total);
+                let total = MatchCount::Exactly(total);
                 let mut page: Vec<_> = matched
                     .into_iter()
                     .skip(offset)
@@ -569,7 +582,7 @@ impl WorkGraph {
             .map(|idx| (idx, Some(listed.scores[&idx]), Vec::new()))
             .collect();
         self.listed_reasons(narrow, &listed, &mut page).await?;
-        Ok(Some((page, total, end)))
+        Ok(Some((page, MatchCount::Exactly(total), end)))
     }
 
     /// The keyword part ranked as [`Self::narrow_keyword`] ranks it, from the

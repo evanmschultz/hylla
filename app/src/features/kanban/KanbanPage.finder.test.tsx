@@ -65,7 +65,7 @@ beforeEach(() => {
   answer = () => ({
     at_seq: 1,
     cards: [],
-    matched: 0,
+    matched: { exactly: 0 },
     truncated: false,
     next_cursor: null,
     modes: ["keyword"],
@@ -152,7 +152,7 @@ function page() {
   );
 }
 
-/** The header row's magnifier opens the finder in that row (DL-557). */
+/** The header row's magnifier opens the finder in that row. */
 async function openFinder(): Promise<void> {
   fireEvent.click(await screen.findByRole("button", { name: "Search cards" }));
 }
@@ -165,7 +165,7 @@ async function searchBox(): Promise<HTMLElement> {
   return screen.getByRole("searchbox", { name: "Search cards" });
 }
 
-describe("the board's finder (DL-517, DL-557)", () => {
+describe("the board's finder", () => {
   it("opens in the board's one header row, above the columns, in a row that holds at the top", async () => {
     const { container } = page();
     await openFinder();
@@ -213,7 +213,7 @@ describe("the board's finder (DL-517, DL-557)", () => {
     expect(sort.querySelector("svg[aria-hidden='true']")).toBeTruthy();
   });
 
-  // DL-557, DL-546 item 1: the search's options sit inside ONE fold under
+  // The search's options sit inside ONE fold under
   // the field, folded at first, behind the shared arrow, on every size.
   it("keeps sort and filters in one fold under the field, folded at first, and shows each filter on as a chip that takes it off", async () => {
     page();
@@ -266,7 +266,7 @@ describe("the board's finder (DL-517, DL-557)", () => {
   }, 60_000);
 });
 
-describe("the search box asks the one board search (DL-531)", () => {
+describe("the search box asks the one board search", () => {
   const shownIds = () =>
     [...document.querySelectorAll("[data-column] [data-board-card-id]")].map(
       (e) => e.getAttribute("data-board-card-id")?.split("/").pop(),
@@ -288,7 +288,7 @@ describe("the search box asks the one board search (DL-531)", () => {
               },
             ]
           : [],
-      matched: request.query === "heron sighting" ? 1 : 0,
+      matched: { exactly: request.query === "heron sighting" ? 1 : 0 },
       truncated: false,
       next_cursor: null,
       modes: ["keyword"],
@@ -328,13 +328,13 @@ describe("the search box asks the one board search (DL-531)", () => {
     answer = (request) => ({
       at_seq: 1,
       cards: request.mode === "vector" ? ranked : [],
-      matched: request.mode === "vector" ? 3 : 0,
+      matched: { exactly: request.mode === "vector" ? 3 : 0 },
       truncated: false,
       next_cursor: null,
       modes: ["keyword", "vector", "mixed"],
     });
     page();
-    // Opened from its magnifier in the header row (DL-557 item 1), its
+    // Opened from its magnifier in the header row, its
     // options from their fold.
     await searchBox();
     fireEvent.click(await screen.findByTestId("kanban-filters-toggle"));
@@ -357,7 +357,7 @@ describe("the search box asks the one board search (DL-531)", () => {
     });
   }, 60_000);
 
-  it("shows the cards holding the words at once, then adds and marks what it found only in a thread (DL-560)", async () => {
+  it("shows the cards holding the words at once, then adds and marks what it found only in a thread", async () => {
     board.free_cards[0] = { ...board.free_cards[0], title: "Heron count" };
     const hit = (key: string, field: "title" | "comment") => ({
       id: `hylla.work@main/card/${key}`,
@@ -377,7 +377,7 @@ describe("the search box asks the one board search (DL-531)", () => {
       at_seq: 1,
       cards:
         request.query === "her" ? [hit("a", "title"), hit("d", "comment")] : [],
-      matched: request.query === "her" ? 2 : 0,
+      matched: { exactly: request.query === "her" ? 2 : 0 },
       truncated: false,
       next_cursor: null,
       modes: ["keyword"],
@@ -429,7 +429,7 @@ describe("the search box asks the one board search (DL-531)", () => {
         },
       ],
     })),
-    matched: keys.length,
+    matched: { exactly: keys.length },
     truncated: false,
     next_cursor: null,
     modes: ["keyword"],
@@ -969,7 +969,7 @@ describe("the search box asks the one board search (DL-531)", () => {
     expect(screen.queryByTestId("kanban-search-mode")).toBeNull();
   }, 60_000);
 
-  it("shows no answer for other words: a space after the last word searches again (DL-560)", async () => {
+  it("shows no answer for other words: a space after the last word searches again", async () => {
     const whole = held();
     answer = (request) => {
       if (request.query === "pel") return finding("d");
@@ -1039,7 +1039,7 @@ describe("the search box asks the one board search (DL-531)", () => {
   }, 60_000);
 });
 
-describe("what waits on you is a column, not a section (DL-531 item 1)", () => {
+describe("what waits on you is a column, not a section", () => {
   it("shows no list of asking cards above the columns, even for a card in Done", async () => {
     board.columns = [
       { name: "waiting_on_human", label: "Waiting on you", position: 0 },

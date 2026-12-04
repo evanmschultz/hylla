@@ -495,6 +495,22 @@ impl Storage for CallCount {
     ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
         self.inner.keyword_terms_at(scope, words, prefix, at).await
     }
+    async fn keyword_hits_of(
+        &self,
+        q: SearchQuery,
+        rows: &[NodeId],
+    ) -> Result<Vec<SearchHit>, StorageError> {
+        self.inner.keyword_hits_of(q, rows).await
+    }
+    async fn keyword_terms_of(
+        &self,
+        scope: &Scope,
+        words: &[String],
+        rows: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
+        self.inner.keyword_terms_of(scope, words, rows, at).await
+    }
     async fn work_entry_hits(
         &self,
         scope: &Scope,
