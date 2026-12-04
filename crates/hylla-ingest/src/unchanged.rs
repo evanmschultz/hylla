@@ -14,10 +14,10 @@
 //! not carry. A node under no walked file is kept on the same test alone.
 //!
 //! A node whose dependency changed is restated though its own row is
-//! identical: it owes a new generation and a new row id, and a new
-//! summary all the way up to the artifact, whether or not it
-//! held one. Which nodes those are is [`crate::carryover::restated`]'s answer,
-//! handed in, so the keep and the summary carry-over never disagree.
+//! identical when its open row holds a summary: the summary no longer holds,
+//! so it owes a new generation and a new row id. One that holds no summary
+//! keeps its row. Which nodes those are is the carry-over's answer, handed
+//! in, so the keep and the summary carry-over never disagree.
 
 use std::collections::{HashMap, HashSet};
 

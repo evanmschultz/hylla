@@ -576,6 +576,13 @@ pub enum CasIntent {
         /// replaced child is drift — and every anchored child to still match its
         /// own [`EnrichmentChildAnchor`].
         children: BTreeMap<NodeId, EnrichmentChildAnchor>,
+        /// The `snapshot_start` each direct dependency-ordering target held at
+        /// the pin the submit's context was read at, keyed by its [`NodeId`].
+        /// Each one's open row must still start there. A re-ingest keeps the
+        /// row of a target that holds no summary when only a dependency
+        /// changed, so the target's own anchor cannot see that change; this
+        /// one does, for a context read at a pin older than the change.
+        dependencies: BTreeMap<NodeId, Snapshot>,
     },
     /// Closes a set of nodes together with every edge touching them, leaving
     /// no open edge that names a closed node. The dangling-edge check runs in
@@ -4740,6 +4747,7 @@ mod tests {
                                 .unwrap(),
                             expected_prior_enrichment: None,
                             children: BTreeMap::new(),
+                            dependencies: BTreeMap::new(),
                         },
                     },
                     vec![0.0; 8],

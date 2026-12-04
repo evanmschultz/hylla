@@ -2990,6 +2990,7 @@ mod tests {
                                 expected_content_fingerprint: probe.core.content_fingerprint(),
                                 expected_prior_enrichment: None,
                                 children: std::collections::BTreeMap::new(),
+                                dependencies: std::collections::BTreeMap::new(),
                             },
                         },
                         Vec::new(),

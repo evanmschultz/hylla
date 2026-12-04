@@ -216,6 +216,7 @@ async fn assert_contained_pair_round_trips(
             expected_content_fingerprint: parent.core.content_fingerprint(),
             expected_prior_enrichment: None,
             children,
+            dependencies: BTreeMap::new(),
         },
     };
     let mut submitted = parent.clone();

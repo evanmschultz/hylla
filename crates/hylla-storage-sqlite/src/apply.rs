@@ -3669,8 +3669,9 @@ fn gate_initialize_content(
 ///   `content_fingerprint` + EXACT typed prior enrichment (the in-place anchor
 ///   `snapshot_start` cannot supply), then on a set-equal live `contains` child
 ///   frontier — each anchored child re-checked on its own version, content hash,
-///   and prior enrichment. Any missing/duplicate/working/changed/added/removed
-///   target, edge, or child is `CasDrift` with zero writes.
+///   and prior enrichment — then each anchored dependency on its version. Any
+///   missing/duplicate/working/changed/added/removed target, edge, child or
+///   dependency is `CasDrift` with zero writes.
 ///
 /// `region_hash`/content live inside the `locator_json`/`content` columns (not a
 /// dedicated hash column), so they are compared in-code after reading the stored
@@ -3843,6 +3844,7 @@ fn cas_gate(
             expected_content_fingerprint,
             expected_prior_enrichment,
             children,
+            dependencies,
         } => {
             // (1) TARGET: exactly one committed open row (open_cas_row raises
             //     CasDrift for missing OR duplicate), never a live working row —
@@ -3984,6 +3986,32 @@ fn cas_gate(
                         cause: CasDriftCause::AnchorDrift,
                         detail: "child enrichment drifted (the summary was grounded in a superseded child summary)"
                             .to_string(),
+                    });
+                }
+            }
+
+            // (4) Each anchored dependency still at the generation the summary
+            //     was grounded in: a dependency written again since then owes
+            //     the target a new summary, whether or not the target's own
+            //     row moved.
+            for (dependency_id, expected_start) in dependencies {
+                let dependency = open_cas_row(tx, scope_kind, artifact_id, branch, dependency_id)?;
+                reject_working_clobber(
+                    dependency_id.as_str(),
+                    dependency.snapshot_start,
+                    WindowBound::Start,
+                    "enrichment submit CAS dependency",
+                    ClobberRemedy::EnrichmentSubmit,
+                )?;
+                if dependency.snapshot_start != expected_start.value() {
+                    return Err(SqliteError::CasDrift {
+                        id: dependency_id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
+                        detail: format!(
+                            "dependency version_start expected {} but open row is {} (dependency re-ingested since grounding)",
+                            expected_start.value(),
+                            dependency.snapshot_start
+                        ),
                     });
                 }
             }
@@ -10177,6 +10205,7 @@ mod tests {
                         expected_content_fingerprint,
                         expected_prior_enrichment: None,
                         children: BTreeMap::new(),
+                        dependencies: BTreeMap::new(),
                     },
                 },
             )
@@ -11932,6 +11961,7 @@ mod tests {
                 expected_content_fingerprint: parent.core.content_fingerprint(),
                 expected_prior_enrichment: prior,
                 children,
+                dependencies: BTreeMap::new(),
             },
         }
     }
@@ -12255,6 +12285,55 @@ mod tests {
         assert!(
             matches!(&err, SqliteError::CasDrift { id, .. } if *id == parent.core.id),
             "typed CasDrift naming the target, got {err:?}"
+        );
+        assert_eq!(
+            enriched_row_count(&storage).await,
+            0,
+            "the rejected submit wrote no enrichment"
+        );
+
+        // (d) an anchored dependency's open row is in the working band: the
+        //     refusal names the remedy, not a plain drift.
+        let storage = store().await;
+        let (parent, child, edge) = enrichment_seed(committed);
+        let mut working_dependency = plain_node("esubmit-dependency", working);
+        working_dependency.core.content = Some("dependency body".to_string());
+        storage
+            .seed_raw(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), child.clone(), working_dependency.clone()],
+                edges: vec![edge],
+            })
+            .await
+            .expect("seed working-band dependency raw");
+        let mut expectation = enrichment_expectation(&parent, &child, None);
+        let CasIntent::EnrichmentSubmit { dependencies, .. } = &mut expectation.intent else {
+            unreachable!("enrichment_expectation builds an enrichment submit");
+        };
+        dependencies.insert(
+            working_dependency.core.id.clone(),
+            Snapshot::committed(1).unwrap(),
+        );
+        let err = storage
+            .apply_cas(
+                enrichment_submit_cs(&parent, submit_enrichment(1, "s")),
+                expectation,
+            )
+            .await
+            .expect_err("a working-band dependency must be rejected");
+        assert!(
+            matches!(
+                &err,
+                SqliteError::CasDrift {
+                    id,
+                    cause: CasDriftCause::WorkingBandClobber {
+                        remedy: ClobberRemedy::EnrichmentSubmit
+                    },
+                    ..
+                } if *id == working_dependency.core.id
+            ),
+            "the clobber refusal naming the working-band dependency, got {err:?}"
         );
         assert_eq!(
             enriched_row_count(&storage).await,

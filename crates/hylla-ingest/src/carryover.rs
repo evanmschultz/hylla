@@ -22,9 +22,16 @@
 //! and on to the artifact node. It never goes down from a container to what
 //! it holds, and never along a use no edge carries.
 //!
-//! The same set is what the unchanged-row keep must restate: a dependant owes
-//! a new generation, and with it a new row id, whether or not it held a
-//! summary.
+//! The developer's ruling decides which of those nodes get a new row: only
+//! those where a summary is at stake. A node that changed itself
+//! is written anyway, its row differing from the open one. A node owed only
+//! through what it depends on gets a new generation when its open row holds a
+//! summary, which the new row drops. One that holds none keeps its row: nothing
+//! of it changed, and with no summary on it the feed offers it already. A
+//! summary submit anchors the generation of each direct dependency at the pin
+//! its context was read at, so a submit whose pin is older than a dependency's
+//! change is refused. A submit that reads its context at HEAD anchors HEAD, so
+//! the guard covers only a pinned read.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -379,7 +386,7 @@ fn changed_files<'a>(
         .collect()
 }
 
-/// Every candidate node that owes a new generation: new, changed, depending on
+/// Every candidate node that owes a new summary: new, changed, depending on
 /// other nodes than before, or depending — transitively — on one that is.
 #[must_use]
 pub fn restated(
@@ -388,6 +395,39 @@ pub fn restated(
     nodes: &[Node],
     edges: &[Edge],
 ) -> HashSet<NodeId> {
+    owed(previous, previous_edges, nodes, edges, false).summaries
+}
+
+/// What a re-ingest owes, as [`owed`] finds it.
+#[derive(Debug, Default)]
+pub(crate) struct Owed {
+    /// Every node that owes a new summary: [`restated`]'s answer.
+    pub(crate) summaries: HashSet<NodeId>,
+    /// The nodes that owe a new row though their row may read as unchanged:
+    /// each seed, and each owing node whose previous row holds a summary.
+    pub(crate) rows: HashSet<NodeId>,
+}
+
+/// The summaries and the rows a re-ingest owes.
+///
+/// A node owed only through what it depends on, whose previous row holds no
+/// summary, is in `summaries` and not in `rows`: a new row only where a
+/// summary is at stake.
+///
+/// `replay` is true for a retry of a candidate whose first attempt applied.
+/// That attempt closed the base row of each node it gave a new row, and left
+/// open each one it kept. A summary may have landed in place on a kept row
+/// since, grounded in the candidate, so a replay reads the first attempt's
+/// choice from the row's window, not from its summary, and carries that
+/// summary forward: the retry writes what the first attempt wrote, and its
+/// digest matches.
+pub(crate) fn owed(
+    previous: &HashMap<NodeId, Node>,
+    previous_edges: &[Edge],
+    nodes: &[Node],
+    edges: &[Edge],
+    replay: bool,
+) -> Owed {
     let index: HashMap<&NodeId, usize> = nodes
         .iter()
         .enumerate()
@@ -405,6 +445,7 @@ pub fn restated(
     let mut same = SameBytes::default();
     let mut stale: Vec<bool> = Vec::with_capacity(nodes.len());
     for n in nodes {
+        // A seed: the node itself changed.
         stale.push(match previous.get(&n.core.id) {
             None => true,
             Some(prev) => {
@@ -422,6 +463,7 @@ pub fn restated(
         }
     }
 
+    let seeds = stale.clone();
     // A cycle (mutual recursion, an SCC of calls) settles because a node is
     // pushed only on the transition to stale.
     let mut frontier: Vec<usize> = stale
@@ -437,12 +479,26 @@ pub fn restated(
             }
         }
     }
-    nodes
-        .iter()
-        .zip(stale)
-        .filter(|(_, stale)| *stale)
-        .map(|(node, _)| node.core.id.clone())
-        .collect()
+    let mut owed = Owed::default();
+    for ((node, stale), seed) in nodes.iter().zip(stale).zip(seeds) {
+        if !stale {
+            continue;
+        }
+        let at_stake = previous.get(&node.core.id).is_some_and(|prev| {
+            if replay {
+                !prev.version.is_open()
+            } else {
+                prev.enrichment.is_some()
+            }
+        });
+        if seed || at_stake {
+            owed.rows.insert(node.core.id.clone());
+        } else if replay {
+            continue;
+        }
+        owed.summaries.insert(node.core.id.clone());
+    }
+    owed
 }
 
 /// Copies each previous summary onto its candidate node, except onto the
@@ -774,6 +830,100 @@ mod tests {
                 summaries_invalidated: 3,
             }
         );
+    }
+
+    /// A new row only where a summary is at stake. `callee` changed and holds
+    /// no summary: it is a seed and owes a new row. Of its callers, both owe a
+    /// summary; the one whose row holds a summary owes a new row, and the one
+    /// whose row holds none keeps it.
+    #[test]
+    fn a_dependant_owes_a_new_row_only_where_a_summary_is_at_stake() {
+        let previous = previous_of(vec![
+            node("callee", "old"),
+            summarized("summarised", "summarised body"),
+            node("bare", "bare body"),
+            node("unrelated", "unrelated body"),
+        ]);
+        let candidate = vec![
+            node("callee", "new"),
+            node("summarised", "summarised body"),
+            node("bare", "bare body"),
+            node("unrelated", "unrelated body"),
+        ];
+        let edges = vec![
+            edge("summarised", "callee", EdgeFamily::DependsOn, Some("calls")),
+            edge("bare", "callee", EdgeFamily::DependsOn, Some("calls")),
+        ];
+        let owed = owed(&previous, &edges, &candidate, &edges, false);
+        let mut wrong = Vec::new();
+        for (name, summary, row) in [
+            ("callee", true, true),
+            ("summarised", true, true),
+            ("bare", true, false),
+            ("unrelated", false, false),
+        ] {
+            if owed.summaries.contains(&id(name)) != summary {
+                wrong.push(format!("{name} owes a summary: {}", !summary));
+            }
+            if owed.rows.contains(&id(name)) != row {
+                wrong.push(format!("{name} owes a row: {}", !row));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A replay of an applied candidate makes the first attempt's choice
+    /// again. That attempt closed the base rows of `callee` and of
+    /// `replaced`, and kept the rows of `kept` and `bare`. A summary
+    /// landed on `kept` since, grounded in the candidate: the replay keeps
+    /// the row and carries the summary, as it would read the same rows.
+    #[test]
+    fn a_replay_reads_the_first_attempts_row_choice_from_the_window() {
+        let closed = |mut n: Node| {
+            n.version = window()
+                .close(Snapshot::committed(PIN + 1).expect("committed candidate"))
+                .expect("close at the candidate");
+            n
+        };
+        let previous = previous_of(vec![
+            closed(node("callee", "old")),
+            closed(summarized("replaced", "replaced body")),
+            summarized("kept", "kept body"),
+            node("bare", "bare body"),
+        ]);
+        let mut candidate = vec![
+            node("callee", "new"),
+            node("replaced", "replaced body"),
+            node("kept", "kept body"),
+            node("bare", "bare body"),
+        ];
+        let edges: Vec<Edge> = ["replaced", "kept", "bare"]
+            .into_iter()
+            .map(|caller| edge(caller, "callee", EdgeFamily::DependsOn, Some("calls")))
+            .collect();
+        let owed = owed(&previous, &edges, &candidate, &edges, true);
+        let mut wrong = Vec::new();
+        for (name, summary, row) in [
+            ("callee", true, true),
+            ("replaced", true, true),
+            ("kept", false, false),
+            ("bare", false, false),
+        ] {
+            if owed.summaries.contains(&id(name)) != summary {
+                wrong.push(format!("{name} owes a summary: {}", !summary));
+            }
+            if owed.rows.contains(&id(name)) != row {
+                wrong.push(format!("{name} owes a row: {}", !row));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        let _carried = carry(&previous, &mut candidate, &owed.summaries);
+        assert_eq!(
+            summary_of(&candidate, "kept").as_deref(),
+            Some("summary of kept"),
+            "the summary written after the first attempt is carried"
+        );
+        assert_eq!(summary_of(&candidate, "replaced"), None);
     }
 
     /// `cites` shares the family but carries no ordering, so a change on the
