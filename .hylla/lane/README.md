@@ -220,7 +220,9 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
   5. Check the pull request targets `main` and shows H, fetch, check the main checkout again, read
      `origin/main` (P), ask for the proof again, and read `origin/main` again: if it moved during
      the proof, as another session's fetch can move it, it refuses. Then read the pull request again: it must still show H, and its
-     `baseRefOid` must be the `origin/main` P just proven (an empty one refuses). Then
+     `baseRefOid` must be the `origin/main` P just proven (an empty one refuses). With
+     `--hosted` or `--tooling`, it then asks where `origin/main` moved since H and refuses (77)
+     where that meets H's own change, as "Where main moved since H" below says. Then
      `gh pr merge N --merge --match-head-commit=H`. With `--hosted` the proof judges H alone, so
      P is not read and compared: only the pull request read after the proof must still show H.
   6. Check the pull request reads merged with head H, and that `origin/main` holds a merge commit
@@ -228,8 +230,8 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
      proof and the merge, M sits on another base: the merge cannot be undone, so it fails loudly
      and the log keeps the error. A main that moves during `gh pr merge` is detected after the
      fact, not prevented. With `--hosted` M's first parent is not checked: a main that moved
-     before, during or after the proof or the merge fails nothing, and step 7 follows in the same
-     run. If the merge only armed auto-merge (pending required checks), it turns
+     during the proof fails nothing once step 5 found it meets nothing H's change reaches, a main
+     that moved during the merge fails nothing, and step 7 follows in the same run. If the merge only armed auto-merge (pending required checks), it turns
      auto-merge off with `gh pr merge N --disable-auto` and fails, so nothing lands unproven
      later. Print `landed H as M (#N)`.
   7. First, with `--docs-only`, `--install-script` or `--tooling`, after every merge this run
@@ -324,10 +326,11 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
   receipt is asked. Step 2 checks the main checkout but runs no proof yet; steps 3 and 4 push H and
   open or reuse its pull request; then, before step 5, the main checkout's xtask runs
   `gate-proof --hosted <host/owner/name> H`. xtask is the one judge of every proof, so a branch
-  never judges itself, here too. A green `gate` on H itself is the whole proof: an `origin/main`
-  that moved since H's merge base, by code too, is no reason to refuse and asks for no merge of
-  main first. Main's own run after the merge sees two changes that break together, and GitHub
-  still refuses a merge that conflicts. It reads with `gh api` the hosted gate's pull request runs for H
+  never judges itself, here too. A green `gate` on H itself proves H's own change. An `origin/main`
+  that moved since H's merge base in nothing H's change reaches asks for no merge of main first;
+  one that meets H's change refuses, as "Where main moved since H" below says. Main's own run
+  after the merge is the net for two changes that break together where the map sees no meeting,
+  and GitHub still refuses a merge that conflicts. It reads with `gh api` the hosted gate's pull request runs for H
   (`actions/workflows/hosted-gate.yml/runs?head_sha=H&event=pull_request`) and H's check runs
   (`commits/H/check-runs`, every page). Only the newest such run counts, and of the check runs
   only one named `gate` (the workflow's fan-in job), made by the `github-actions` app in that
@@ -481,6 +484,42 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
   hold it. A required merge queue is not handled and not
   verified: `lane land` must not be used on a repository with one.
 
+## Where main moved since H
+
+A green `gate` judges H alone. When `origin/main` holds commits H lacks, `lane land --hosted`
+asks, right before the merge, whether they meet H's own change, since the gate never ran the two
+together. It reads, in the lane, `git rev-list --count H..origin/main`; none means H holds main
+and it goes on as before. Otherwise it takes the paths main changed (`git diff --name-only
+--no-renames <merge-base> origin/main`) and the paths H changed (`<merge-base> H`), and:
+
+- refuses (77) when main changed anything under `xtask/` (the gate and its change map) or
+  `.github/` (hosted CI), and asks nothing more;
+- else asks the main checkout's change map:
+  `cargo run --locked --quiet --package xtask -- gate-overlap --main <path>... --branch <path>...`.
+  It plans each side as the hosted gate plans a pull request, and the two meet where one side
+  changes a crate the other side reaches (the same crate, or a crate that depends on the other's,
+  either way), where main's side runs every tier (a path no rule names, a root manifest or lock),
+  where both sides run the app's vitest project, or where one side changes an e2e spec or a path
+  every spec shares and the other side's e2e specs run. Two crates that only share a dependent,
+  such as `hylla-cli` or `hylla-fe-api`, do not meet, and neither do two sides whose e2e specs run
+  only because each reaches `hylla-fe-api`. It prints one line, `gate-overlap: none` or
+  `gate-overlap: overlap <what>`; any other answer or exit fails the landing (1), nothing merged;
+- refuses (77) on an overlap, naming it: merge main into the lane (`lane sync`), then
+  `lane land --hosted --push-head` pushes the lane's head, whose new gate run judges the two
+  together. When the lane's head already holds main (a green pushed head under clean merges of
+  main, as step 1 picks it), the refusal says so, and `--push-head` pushes that head in the
+  same run;
+- with no overlap, prints `main moved N commit(s) since H, but in nothing this change reaches;
+  landing it` and merges.
+
+`--tooling` has no gate run, so it asks no map: it refuses (77) when main changed anything under
+`xtask/` (the lint that judged the change), or under a tool folder H's change changes too
+(`scripts/`, or two folders deep under a dot-folder, such as `.hylla/lane/` or
+`.claude/hooks/`): merge main in, run lint and the tool's own tests on the new head, and land
+again. Otherwise it prints `main moved N commit(s) since H, but not under xtask or a tool this
+change changes; landing it`. `--docs-only`, `--install-script` and a local gate receipt never ask.
+There is no flag that skips this check.
+
 ## The log
 
 Every call that gets past argument parsing appends one line of JSON to
@@ -530,8 +569,10 @@ service. When worktrunk deletes the branch during `lane release`, the record goe
 - 77: refused by a rule, the same code the run service uses for a denial. For `land` that
   includes a missing proof, a change that is not docs only, not the install script alone or not tooling only, a hosted gate that did not pass, a pushed head whose hosted proof refused or whose pull request was closed (nothing is pushed; `--push-head` pushes the lane's head instead), a lane ahead of a pushed head whose run passed or has no verdict yet and no failed or timed-out job (nothing is pushed; `--pushed-head` lands that head, `--push-head` pushes the lane's), `--pushed-head` with no pushed head to land, a main checkout not ready to run the
   proof, a diverged remote branch, a pull request that is closed, on another base or shows another
-  head, several open pull requests from the branch, and, on every route but `--hosted`, an
-  `origin/main` that moved during the proof and a GitHub `main` other than the one just proven. The message is one
+  head, several open pull requests from the branch, on every route but `--hosted`, an
+  `origin/main` that moved during the proof and a GitHub `main` other than the one just proven,
+  and, with `--hosted` or `--tooling`, a head that `origin/main` moved past where the two changes
+  meet (nothing is merged). The message is one
   sentence that says what to do instead. Never retry with plain git.
 
 ## Install
