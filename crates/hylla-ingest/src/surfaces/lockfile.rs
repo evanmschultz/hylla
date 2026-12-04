@@ -305,7 +305,7 @@ impl LockfileWalker {
     }
 
     /// [`Self::discover`] over an ingest's [`SourceTree`]: a git source matches
-    /// the declared head's tracked lockfiles and reads their blobs, so an
+    /// the checked-out head's tracked lockfiles and reads their blobs, so an
     /// untracked lockfile is not part of the branch and is not read.
     fn discover_source(
         &self,
@@ -409,7 +409,7 @@ impl LockfileWalker {
     }
 
     /// [`Self::walk_surface`] over an ingest's [`SourceTree`] under the
-    /// ingest's declared `skip` list; a git source reads the declared head's
+    /// ingest's declared `skip` list; a git source reads the checked-out head's
     /// tracked lockfiles only.
     ///
     /// # Errors

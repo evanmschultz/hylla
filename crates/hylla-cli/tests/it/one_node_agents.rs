@@ -160,14 +160,7 @@ impl Sandbox {
         let out = self
             .hylla()
             .args(["ingest", "repo", repo.to_str().expect("utf8")])
-            .args([
-                "--mode",
-                "embeddings",
-                "--artifact-id",
-                artifact,
-                "--branch",
-                BRANCH,
-            ])
+            .args(["--mode", "embeddings", "--artifact-id", artifact])
             .args(["--type", "code", "--prompt-profile", "default"])
             .output()
             .expect("run hylla ingest");

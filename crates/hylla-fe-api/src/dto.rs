@@ -603,9 +603,10 @@ pub struct IngestRequest {
     /// `crate::api::run_code_ingest`'s doc for the code-only-route
     /// limitation this covers).
     pub repo: Utf8PathBuf,
-    /// The artifact identity to ingest this repo state under. Each field left
-    /// out is decided by the core from the checkout:
-    /// [`hylla_ingest::checkout_artifact()`]. `null` reads as left out.
+    /// The artifact id to ingest this repo state under; left out, the core
+    /// reads it from the checkout. The branch is always the one the checkout
+    /// has checked out: [`hylla_ingest::checkout_artifact()`]. `null` reads as
+    /// left out.
     #[serde(default, deserialize_with = "null_as_default")]
     pub artifact: IngestArtifact,
     /// Caller-supplied RELEASE identity for this ingest as a bare
@@ -639,23 +640,27 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-/// The artifact an [`IngestRequest`] names. A field left out is decided by
-/// the core from the checkout; a named one wins.
+/// The artifact an [`IngestRequest`] names: only its id. The branch is the
+/// one the checkout has checked out.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct IngestArtifact {
     /// The artifact id, or `None` for the repository's id.
     #[serde(default)]
     pub artifact_id: Option<String>,
-    /// The branch, or `None` for the branch the checkout has checked out.
-    #[serde(default)]
-    pub branch: Option<String>,
+    /// The `branch` an older client still sends. It never names the branch:
+    /// [`hylla_ingest::artifact_for_ingest()`] ignores it when it is the
+    /// checkout's and refuses the ingest when it is not.
+    #[serde(default, rename = "branch")]
+    pub sent_branch: Option<String>,
 }
 
+/// Names `artifact`'s id and sends no branch: the core reads the branch from
+/// the checkout.
 impl From<ArtifactRef> for IngestArtifact {
     fn from(artifact: ArtifactRef) -> Self {
         Self {
             artifact_id: Some(artifact.artifact_id.to_string()),
-            branch: Some(artifact.branch.to_string()),
+            sent_branch: None,
         }
     }
 }

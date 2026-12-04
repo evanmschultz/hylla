@@ -104,7 +104,8 @@ impl Report {
         }
     }
 
-    fn human(&self) -> String {
+    /// The text [`Self::print`] writes when `--json` is not given.
+    pub(crate) fn human(&self) -> String {
         match self {
             Report::Ingest(r) => {
                 let mut line = format!(
@@ -285,6 +286,10 @@ impl Report {
                         r.ingest.carried_summary_vectors
                     ));
                 }
+                line.push_str(&format!(
+                    "\nstored under artifact `{}`, branch `{}`",
+                    r.artifact.artifact_id, r.artifact.branch
+                ));
                 match &r.ingest.request_trace_path {
                     Some(path) => line.push_str(&format!("\nLSP request trace: {path}")),
                     None => line.push_str("\nLSP request trace disabled: no path declared."),
@@ -668,6 +673,10 @@ mod tests {
 
     fn ingest_report(r: IngestRunReport) -> Report {
         Report::Ingest(Box::new(r))
+    }
+
+    fn stored_under() -> hylla_model::ArtifactRef {
+        hylla_model::ArtifactRef::new("github.com/a/b", "main").unwrap()
     }
 
     #[test]
@@ -1132,6 +1141,7 @@ mod tests {
                 ..Default::default()
             },
             doi_bind_error: None,
+            artifact: stored_under(),
         });
         let line = report.human();
         assert!(
@@ -1152,6 +1162,7 @@ mod tests {
                     ..Default::default()
                 },
                 doi_bind_error: None,
+                artifact: stored_under(),
             });
             let human = report.human();
             assert_eq!(human.matches("LSP request trace").count(), 1);
@@ -1176,6 +1187,7 @@ mod tests {
                 ..Default::default()
             },
             doi_bind_error: None,
+            artifact: stored_under(),
         });
         let line = report.human();
         assert!(!line.contains("skipped"), "no ingest skips a file: {line}");
@@ -1230,6 +1242,7 @@ mod tests {
                 ..Default::default()
             },
             doi_bind_error: None,
+            artifact: stored_under(),
         });
         let line = report.human();
         assert!(
@@ -1264,6 +1277,7 @@ mod tests {
                 ..Default::default()
             },
             doi_bind_error: None,
+            artifact: stored_under(),
         })
         .human();
         assert!(
@@ -1276,6 +1290,7 @@ mod tests {
         let embedded = ingest_report(crate::cmd::ingest::IngestRunReport {
             ingest: hylla_ingest::IngestReport::default(),
             doi_bind_error: None,
+            artifact: stored_under(),
         })
         .human();
         assert!(!embedded.contains("WARNING"), "{embedded}");
@@ -1299,6 +1314,7 @@ mod tests {
                 ..Default::default()
             },
             doi_bind_error: None,
+            artifact: stored_under(),
         });
         let human = report.human();
         assert!(
@@ -1339,6 +1355,7 @@ mod tests {
         let report = ingest_report(IngestRunReport {
             ingest: hylla_ingest::IngestReport::default(),
             doi_bind_error: None,
+            artifact: stored_under(),
         });
         let human = report.human();
         assert!(!human.contains("WEAKER RESULT"), "{human}");
@@ -1362,6 +1379,7 @@ mod tests {
                 ..Default::default()
             },
             doi_bind_error: None,
+            artifact: stored_under(),
         });
         let line = report.human();
         assert!(
@@ -1392,6 +1410,7 @@ mod tests {
                 ..Default::default()
             },
             doi_bind_error: None,
+            artifact: stored_under(),
         });
         let line = report.human();
         assert!(
@@ -1415,6 +1434,7 @@ mod tests {
                 ..Default::default()
             },
             doi_bind_error: None,
+            artifact: stored_under(),
         });
         let line = report.human();
         assert!(
@@ -1444,6 +1464,7 @@ mod tests {
                 ..Default::default()
             },
             doi_bind_error: None,
+            artifact: stored_under(),
         });
         let text = report.human();
         assert!(
@@ -1465,6 +1486,7 @@ mod tests {
         let signalled = ingest_report(crate::cmd::ingest::IngestRunReport {
             ingest: hylla_ingest::IngestReport::default(),
             doi_bind_error: None,
+            artifact: stored_under(),
         })
         .human();
         assert!(!signalled.contains("ready signal"), "{signalled}");
@@ -1494,6 +1516,7 @@ mod tests {
                 ..Default::default()
             },
             doi_bind_error: None,
+            artifact: stored_under(),
         });
         let line = report.human();
         assert!(
@@ -1511,6 +1534,7 @@ mod tests {
                 ..Default::default()
             },
             doi_bind_error: None,
+            artifact: stored_under(),
         });
         assert!(!report.human().contains("split into"));
     }
@@ -1525,6 +1549,7 @@ mod tests {
                     ..Default::default()
                 },
                 doi_bind_error: None,
+                artifact: stored_under(),
             })
             .human()
         };
@@ -1545,6 +1570,7 @@ mod tests {
                 ..Default::default()
             },
             doi_bind_error: None,
+            artifact: stored_under(),
         });
         assert!(
             !report.human().contains("cross-file edges for"),
@@ -1566,6 +1592,7 @@ mod tests {
                 ..Default::default()
             },
             doi_bind_error: None,
+            artifact: stored_under(),
         });
         let line = report.human();
         assert!(
@@ -1586,6 +1613,7 @@ mod tests {
                 ..Default::default()
             },
             doi_bind_error: None,
+            artifact: stored_under(),
         });
         let line = report.human();
         assert!(line.contains("WARNING: NO body found"), "{line}");
@@ -1607,6 +1635,7 @@ mod tests {
                 ..Default::default()
             },
             doi_bind_error: None,
+            artifact: stored_under(),
         });
         let line = report.human();
         assert!(
@@ -1640,6 +1669,7 @@ mod tests {
                 ..Default::default()
             },
             doi_bind_error: None,
+            artifact: stored_under(),
         });
         let line = report.human();
         assert!(

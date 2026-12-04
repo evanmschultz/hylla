@@ -89,8 +89,6 @@ fn ingest(data_dir: &Path, repo: &Path, json: bool) -> Output {
             "embeddings",
             "--artifact-id",
             ARTIFACT_ID,
-            "--branch",
-            "main",
             "--type",
             "code",
             "--prompt-profile",

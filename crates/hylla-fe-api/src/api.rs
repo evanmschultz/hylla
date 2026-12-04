@@ -181,12 +181,14 @@ impl IntoResponse for FeError {
             | FeError::VectorModeUndeclaredEmbedding
             | FeError::StructuralOnlyArtifact { .. }
             | FeError::StructuralOnlyInCorpus { .. } => StatusCode::BAD_REQUEST,
-            // The caller fixes these: check out a branch, or name the value
-            // the core could not decide. A git folder it cannot read stays 500.
+            // The caller fixes these: check out a branch, name the id the core
+            // could not decide, or leave out a branch an older client sent.
+            // A git folder it cannot read stays 500.
             FeError::CheckoutArtifact(
                 hylla_ingest::CheckoutArtifactError::DetachedHead { .. }
                 | hylla_ingest::CheckoutArtifactError::NotOnABranch { .. }
                 | hylla_ingest::CheckoutArtifactError::NoFolderName { .. }
+                | hylla_ingest::CheckoutArtifactError::SentBranchDiffers { .. }
                 | hylla_ingest::CheckoutArtifactError::Invalid(_)
                 | hylla_ingest::CheckoutArtifactError::Repository {
                     source:
@@ -1275,12 +1277,13 @@ impl LiveFeApi {
             }
             _ => {}
         }
-        // The core names whatever the request left out; nothing is decided here.
-        let artifact = hylla_ingest::checkout_artifact(
+        // The core names the artifact and checks a branch an older client
+        // still sends; nothing is decided here.
+        let artifact = hylla_ingest::artifact_for_ingest(
             &hylla_ingest::GitCheckout,
             &req.repo,
             req.artifact.artifact_id.as_deref(),
-            req.artifact.branch.as_deref(),
+            req.artifact.sent_branch.as_deref(),
         )
         .map_err(|error| match error {
             hylla_ingest::CheckoutArtifactError::Invalid(invalid) => FeError::InvalidInput(invalid),
@@ -1522,7 +1525,7 @@ impl FeApi for LiveFeApi {
                 ),
                 None => (
                     req.artifact.artifact_id.clone().unwrap_or_default(),
-                    req.artifact.branch.clone().unwrap_or_default(),
+                    req.artifact.sent_branch.clone().unwrap_or_default(),
                 ),
             };
             tracing::warn!(
@@ -3621,28 +3624,27 @@ mod tests {
         }
     }
 
-    /// The core names what the request leaves out: the repository's id from
-    /// its `origin`, and the branch the checkout has checked out. A named
-    /// value wins. The summary says what was stored under.
+    /// The core reads the repository's id from its `origin` unless the
+    /// request names it, and the branch is always the one the checkout has
+    /// checked out. The summary says what was stored under.
     #[tokio::test]
-    async fn ingest_start_stores_under_the_checkouts_repository_and_branch_unless_named() {
+    async fn ingest_start_stores_under_the_checkouts_branch_and_its_repository_unless_named() {
         let storage = embedding_store().await;
         let api = embedding_api(storage.clone()).await;
         let dir = TempDir::new().expect("tempdir");
         let (root, _repo) = checkout_on_feature_x(&dir);
         let cases = [
-            ("nothing named", None, None, ("github.com/a/b", "feature-x")),
+            ("nothing named", None, ("github.com/a/b", "feature-x")),
             (
                 "the id named",
                 Some("github.com/hylla-io/named"),
-                None,
                 ("github.com/hylla-io/named", "feature-x"),
             ),
         ];
-        for (name, artifact_id, branch, (want_id, want_branch)) in cases {
+        for (name, artifact_id, (want_id, want_branch)) in cases {
             let named = crate::dto::IngestArtifact {
                 artifact_id: artifact_id.map(str::to_owned),
-                branch: branch.map(str::to_owned),
+                ..Default::default()
             };
             let summary = api
                 .ingest_start(naming(root.clone(), named))
@@ -3658,10 +3660,10 @@ mod tests {
         }
     }
 
-    /// A detached `HEAD` with no branch named is refused before anything
-    /// else, as the caller's to fix: a typed 400 naming the commit.
+    /// A detached `HEAD` is refused before anything else, as the caller's to
+    /// fix: a typed 400 naming the commit.
     #[tokio::test]
-    async fn ingest_start_refuses_a_detached_head_when_no_branch_is_named() {
+    async fn ingest_start_refuses_a_detached_head() {
         let dir = TempDir::new().expect("tempdir");
         let (root, repo) = checkout_on_feature_x(&dir);
         let commit = repo.tip("feature-x").expect("a tip");
@@ -3681,7 +3683,82 @@ mod tests {
         assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
     }
 
-    /// The wire may leave out the artifact, or either of its fields.
+    /// An older client may still send a branch. The one the checkout has is
+    /// ignored; any other is refused as the caller's to fix, and nothing is
+    /// stored under it.
+    #[tokio::test]
+    async fn ingest_start_ignores_a_sent_branch_the_checkout_has_and_refuses_another() {
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone()).await;
+        let dir = TempDir::new().expect("tempdir");
+        let (checkout, _repo) = checkout_on_feature_x(&dir);
+        let plain =
+            Utf8PathBuf::from_path_buf(dir.path().join("plain-folder")).expect("utf8 folder");
+        std::fs::create_dir_all(&plain).expect("the plain folder");
+        std::fs::write(plain.join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n").expect("a file");
+        // (name, folder, the id it stores under, the branch sent, whether it is stored)
+        let cases = [
+            (
+                "the checkout's branch",
+                &checkout,
+                "github.com/a/b",
+                "feature-x",
+                true,
+            ),
+            ("another branch", &checkout, "github.com/a/b", "main", false),
+            ("a plain folder, main", &plain, "plain-folder", "main", true),
+            (
+                "a plain folder, another",
+                &plain,
+                "plain-folder",
+                "dev",
+                false,
+            ),
+        ];
+        for (name, folder, id, sent, stored) in cases {
+            let request: IngestRequest = serde_json::from_value(serde_json::json!({
+                "repo": folder,
+                "artifact": {"branch": sent},
+                "version": "0.0.1",
+                "artifact_type": "code",
+                "prompt_profile": "default",
+            }))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let got = api.ingest_start(request).await;
+            let sent_artifact = ArtifactRef::new(id, sent).unwrap();
+            if stored {
+                let summary = got.unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(summary.artifact, sent_artifact, "{name}");
+                continue;
+            }
+            let error = got.expect_err(name);
+            let shown = error.to_string();
+            for want in [sent, folder.as_str(), "leave the branch out"] {
+                assert!(shown.contains(want), "{name}: {want:?} not in {shown}");
+            }
+            assert!(
+                matches!(
+                    error,
+                    FeError::CheckoutArtifact(
+                        hylla_ingest::CheckoutArtifactError::SentBranchDiffers { .. }
+                    )
+                ),
+                "{name}: {error:?}"
+            );
+            assert_eq!(
+                error.into_response().status(),
+                StatusCode::BAD_REQUEST,
+                "{name}"
+            );
+            assert!(
+                storage.get_artifact(&sent_artifact).await.is_err(),
+                "{name}: stored under the sent branch"
+            );
+        }
+    }
+
+    /// The wire may leave out the artifact, or either of its fields. A
+    /// `branch` an older client sends is read only as the branch it sent.
     #[test]
     fn an_ingest_request_may_leave_out_the_artifact_and_each_of_its_fields() {
         // `None` leaves the key out; `Some(null)` sends it as `null`.
@@ -3720,7 +3797,11 @@ mod tests {
             let request: IngestRequest =
                 serde_json::from_value(wire).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(request.artifact.artifact_id.as_deref(), want_id, "{name}");
-            assert_eq!(request.artifact.branch.as_deref(), want_branch, "{name}");
+            assert_eq!(
+                request.artifact.sent_branch.as_deref(),
+                want_branch,
+                "{name}"
+            );
         }
     }
 
@@ -5132,9 +5213,12 @@ mod tests {
             prompt_profile: "default".into(),
             ignore: Vec::new(),
             repo: missing_repo.clone(),
-            artifact: ArtifactRef::new("github.com/hylla-io/logged-refusal", "main")
-                .unwrap()
-                .into(),
+            // The branch an older client sends: with no checkout read, the emit
+            // names the request's own values.
+            artifact: crate::dto::IngestArtifact {
+                artifact_id: Some("github.com/hylla-io/logged-refusal".into()),
+                sent_branch: Some("main".into()),
+            },
             version: "0.0.1".into(),
         })
         .await

@@ -1,6 +1,6 @@
 //! The bytes one ingest reads.
 //!
-//! A git root is read from the DECLARED branch's committed tree, never from
+//! A git root is read from the checked-out branch's committed tree, never from
 //! the work tree: an ingest records one branch, and bytes that exist only on
 //! disk — an edit to a tracked file, or an untracked one — are not part of it.
 //!
@@ -28,13 +28,13 @@ pub enum SourceError {
     /// The repository could not be opened or read.
     #[error(transparent)]
     Git(#[from] GitError),
-    /// The declared branch has no `refs/heads/<branch>` ref, or it does not
+    /// The checked-out branch has no `refs/heads/<branch>` ref, or it does not
     /// peel to a commit.
-    #[error("declared branch `{branch}` does not resolve to a commit in {root}: {detail}")]
+    #[error("the checked-out branch `{branch}` does not resolve to a commit in {root}: {detail}")]
     BranchNotFound {
         /// The repository root.
         root: Utf8PathBuf,
-        /// The declared branch.
+        /// The checked-out branch.
         branch: String,
         /// The gix cause.
         detail: String,
@@ -44,7 +44,7 @@ pub enum SourceError {
     Tree {
         /// The repository root.
         root: Utf8PathBuf,
-        /// The declared branch.
+        /// The checked-out branch.
         branch: String,
         /// The head commit.
         commit: String,
@@ -54,7 +54,7 @@ pub enum SourceError {
     /// A tracked path is not UTF-8; every Hylla id and locator is UTF-8.
     #[error("tracked path in `{branch}` is not UTF-8: {path:?}")]
     NonUtf8Path {
-        /// The declared branch.
+        /// The checked-out branch.
         branch: String,
         /// The raw path, lossily rendered for the operator.
         path: String,
@@ -82,15 +82,15 @@ pub enum SourceError {
     /// would not be what the artifact declares.
     #[error("`{path}` in `{branch}` cannot be applied: {detail}")]
     IgnoreFile {
-        /// The declared branch.
+        /// The checked-out branch.
         branch: String,
         /// The root-relative path of the `.ignore` file.
         path: Utf8PathBuf,
         /// What is wrong with it.
         detail: String,
     },
-    /// A checkout of the declared head could not be written.
-    #[error("check out declared branch into {path}: {source}")]
+    /// A copy of the checked-out head could not be written.
+    #[error("copy the checked-out branch into {path}: {source}")]
     Materialize {
         /// The checkout path being written.
         path: Utf8PathBuf,
@@ -192,7 +192,7 @@ fn copy_dir(from: &Utf8Path, dest: &Utf8Path) -> Result<(), SourceError> {
     Ok(())
 }
 
-/// A declared branch's committed tree, its blobs read once at open.
+/// A checked-out branch's committed tree, its blobs read once at open.
 ///
 /// Blobs are held rather than the repository: the gix build here keeps its
 /// object store thread-local, and ingest reads every tracked file anyway —
@@ -228,7 +228,7 @@ impl std::fmt::Debug for GitSource {
 
 /// Where a checked source path's bytes are.
 enum Located<'a> {
-    /// The blob at the declared head, already in memory.
+    /// The blob at the checked-out head, already in memory.
     Blob(&'a [u8]),
     /// The canonical file on disk, inside the root.
     Disk(std::path::PathBuf),
@@ -237,7 +237,7 @@ enum Located<'a> {
 /// Where one ingest's bytes come from.
 #[derive(Debug)]
 pub enum SourceTree {
-    /// The declared branch's head tree in a git work tree.
+    /// The checked-out branch's head tree in a git work tree.
     Git(GitSource),
     /// A directory with no git repository at its root.
     Dir(Utf8PathBuf),
@@ -387,7 +387,7 @@ impl SourceTree {
         }
     }
 
-    /// The bytes of root-relative `path`: its blob at the declared head for a
+    /// The bytes of root-relative `path`: its blob at the checked-out head for a
     /// git source, its disk bytes for a directory source.
     ///
     /// Returns [`io::Error`] so every builder's existing read variant carries
@@ -483,7 +483,7 @@ impl SourceTree {
     }
 
     /// Whether root-relative `path` is a file (or a link to one) at the
-    /// declared head for a git source, on disk for a directory source. A path
+    /// checked-out head for a git source, on disk for a directory source. A path
     /// that [`Self::read`] would refuse is never a file here.
     #[must_use]
     pub fn has_file(&self, path: &Utf8Path) -> bool {
@@ -503,7 +503,7 @@ impl SourceTree {
         matches!(self, Self::Git(_))
     }
 
-    /// The declared branch, for a git source.
+    /// The checked-out branch, for a git source.
     #[must_use]
     pub fn branch(&self) -> Option<&str> {
         match self {
@@ -520,7 +520,7 @@ impl SourceTree {
     /// is rooted at a copy this produces rather than at the user's checkout,
     /// which ingest must leave exactly as it found it.
     ///
-    /// A git source writes the DECLARED head's blobs, executable bits and
+    /// A git source writes the checked-out head's blobs, executable bits and
     /// symlinks, so the server reads the branch rather than whatever is on
     /// disk and untracked files never reach it; a directory source has no
     /// committed tree and copies the directory, git's own state excluded.
@@ -555,7 +555,7 @@ impl SourceTree {
     }
 
     /// Brings `into`, a copy an earlier sync of this source wrote, to the
-    /// declared head: writes only what differs from it, and removes each of
+    /// checked-out head: writes only what differs from it, and removes each of
     /// `previous` — the paths the earlier sync wrote — that the head no longer
     /// holds. Anything else in `into` is left as it is.
     ///

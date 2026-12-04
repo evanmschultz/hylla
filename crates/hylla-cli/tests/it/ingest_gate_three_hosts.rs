@@ -170,7 +170,6 @@ fn mcp_ingest_from(s: &Setup, blob_root: Option<&Utf8PathBuf>, cwd: &std::path::
     let mut arguments = json!({
         "repo": s.repo.as_str(),
         "artifact_id": ARTIFACT,
-        "branch": "main",
         "version": "0.0.1",
         "mode": "structural",
         "artifact_type": "code",

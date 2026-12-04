@@ -81,8 +81,6 @@ fn ingest_two_level_fixture(dir: &Path, config_path: &Path) {
             "embeddings",
             "--artifact-id",
             ARTIFACT,
-            "--branch",
-            "main",
             "--type",
             "code",
             "--prompt-profile",

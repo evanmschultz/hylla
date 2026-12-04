@@ -54,6 +54,8 @@ use crate::cmd::retraction::RetractionArgs;
 #[derive(Debug, Subcommand)]
 pub enum IngestAction {
     /// Ingest a repo/artifact/doc into the graph (`hylla ingest repo <repo>`).
+    /// The branch is always the one the checkout has checked out; a folder
+    /// outside git is stored under `main`.
     /// WARNING: ingestion runs language servers, which EXECUTE code from the
     /// ingested source. Ingest only trusted code.
     /// Hylla does not check language project-config files such as
@@ -84,7 +86,9 @@ pub struct AbandonArgs {
     /// Stable artifact identifier of the wedged artifact.
     #[arg(long)]
     pub artifact_id: String,
-    /// Branch line the retained checkpoint is scoped to.
+    /// Branch line the retained checkpoint is scoped to. Defaults to `main`:
+    /// this command reads no checkout, so an artifact ingested from another
+    /// branch needs `--branch` naming it.
     #[arg(long, default_value = "main")]
     pub branch: String,
     /// Packed candidate snapshot, copied verbatim from the refusal. An IDENTITY
@@ -220,12 +224,12 @@ pub struct IngestArgs {
     #[arg(long, value_enum, default_value_t = IngestMode::Full)]
     pub mode: IngestMode,
     /// Stable artifact identifier (e.g. a repo URL) — part of the
-    /// identity-triple foundation key every node/edge is scoped to.
+    /// identity-triple foundation key every node/edge is scoped to. Left out,
+    /// the core names it: the repository's id from its origin address, or the
+    /// folder's name outside git. The branch is never named: it is the one
+    /// the checkout has checked out.
     #[arg(long)]
-    pub artifact_id: String,
-    /// The branch/edition/revision line this ingest pins to.
-    #[arg(long, default_value = "main")]
-    pub branch: String,
+    pub artifact_id: Option<String>,
     /// Semantic release version (`major.minor.patch`) to record for this
     /// ingest's auto snapshot in the snapshot↔version mapping (F9). Optional;
     /// when given it takes precedence and records a `SemverDecimal` release
@@ -324,9 +328,16 @@ pub struct IngestRunReport {
     /// still printed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doi_bind_error: Option<String>,
+    /// The artifact the ingest is stored under, as the core named it: the id
+    /// and the branch the checkout has checked out. Flattened, so `--json`
+    /// carries `artifact_id` and `branch` at the top level.
+    #[serde(flatten)]
+    pub artifact: ArtifactRef,
 }
 
-/// Ingests `args.repo` at `args.artifact_id`/`args.branch` through the storage
+/// Ingests `args.repo` under the artifact [`hylla_ingest::checkout_artifact()`]
+/// names: `args.artifact_id`, or the repository's id when it is left out, and
+/// the branch the checkout has checked out. It goes through the storage
 /// backend `env` and its rows declare, at the auto ingest-count snapshot, then
 /// records the optional snapshot↔version mapping.
 pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<IngestRunReport> {
@@ -374,8 +385,19 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     // fails loud here, before any corpus file exists, and the blob root below
     // reuses this exact resolved set rather than rebuilding a second cascade.
     let (dirs, cascade, embedding_dim) = common::resolve_dirs_and_embedding_dim(env).await?;
-    let artifact = ArtifactRef::new(&args.artifact_id, &args.branch)
-        .context("construct ArtifactRef from --artifact-id/--branch")?;
+    // The core names the artifact; nothing is decided here.
+    let artifact = hylla_ingest::artifact_for_ingest(
+        &hylla_ingest::GitCheckout,
+        &args.repo,
+        args.artifact_id.as_deref(),
+        None,
+    )
+    .map_err(|error| match error {
+        hylla_ingest::CheckoutArtifactError::Invalid(invalid) => {
+            anyhow::Error::new(invalid).context("the artifact id is not valid")
+        }
+        other => anyhow::Error::new(other),
+    })?;
     // Opening seeds the shipped unit rules and server declarations, so the data
     // dir an ingest writes never lacks the declarations its graph is read by.
     let settings = common::open_settings_db(env).await?;
@@ -575,6 +597,7 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     Ok(IngestRunReport {
         ingest: report,
         doi_bind_error,
+        artifact,
     })
 }
 
@@ -783,8 +806,7 @@ mod tests {
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/cli-ingest-fixture".to_string(),
-                branch: "main".to_string(),
+                artifact_id: Some("github.com/hylla-io/cli-ingest-fixture".to_string()),
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,
@@ -843,8 +865,7 @@ mod tests {
         IngestArgs {
             repo,
             mode: IngestMode::Embeddings,
-            artifact_id: artifact_id.to_string(),
-            branch: "main".to_string(),
+            artifact_id: Some(artifact_id.to_string()),
             release_version: None,
             release_label: None,
             allow_dirty: false,
@@ -1018,8 +1039,7 @@ mod tests {
             IngestArgs {
                 repo: papers_dir,
                 mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/pdf-wiring-fixture".to_string(),
-                branch: "main".to_string(),
+                artifact_id: Some("github.com/hylla-io/pdf-wiring-fixture".to_string()),
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,
@@ -1098,8 +1118,7 @@ mod tests {
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/pdf-gate-row".to_string(),
-                branch: "main".to_string(),
+                artifact_id: Some("github.com/hylla-io/pdf-gate-row".to_string()),
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,
@@ -1143,8 +1162,7 @@ mod tests {
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
-                artifact_id: String::new(),
-                branch: "main".to_string(),
+                artifact_id: Some(String::new()),
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,
@@ -1240,6 +1258,13 @@ mod tests {
     }
 
     #[test]
+    fn file_db_config_leaves_nothing_behind_after_a_lane_ingest() {
+        assert_file_db_config_leaves_nothing_behind(
+            "a_lane_ingests_under_the_main_checkouts_id_and_its_own_branch",
+        );
+    }
+
+    #[test]
     fn file_db_config_leaves_nothing_behind_after_release_version() {
         assert_file_db_config_leaves_nothing_behind(
             "release_version_decimal_into_a_write_once_mapping_row",
@@ -1262,6 +1287,67 @@ mod tests {
         (repo_dir, repo)
     }
 
+    /// A lane is a linked worktree of the repository on its own branch. With
+    /// no `--artifact-id` given, the command line stores
+    /// the main checkout under the repository's id and `main`, and the lane
+    /// under the SAME id and its own branch, read back from the corpus. The
+    /// command tells the user both on its report.
+    #[tokio::test]
+    async fn a_lane_ingests_under_the_main_checkouts_id_and_its_own_branch() {
+        use hylla_fe_api::testing::git_repo::GitRepo;
+
+        let temp = tempfile::tempdir().unwrap();
+        let main_root = temp.path().join("checkout");
+        std::fs::create_dir_all(&main_root).unwrap();
+        let git = GitRepo::init(&main_root);
+        let on_main: &[(&str, &[u8])] = &[("NOTES.md", b"# Notes\n\nOne paragraph.\n")];
+        git.commit("main", None, on_main);
+        git.checkout("main", on_main);
+        git.set_origin("https://github.com/a/b.git");
+        let on_lane: &[(&str, &[u8])] = &[
+            ("NOTES.md", b"# Notes\n\nOne paragraph.\n"),
+            ("LANE.md", b"# Lane\n\nOnly on the lane.\n"),
+        ];
+        git.commit("feature-x", Some("main"), on_lane);
+        let lane_root = temp.path().join("lane");
+        git.add_worktree(&lane_root, "feature-x", on_lane);
+
+        let data_dir = tempfile::tempdir().unwrap();
+        let (_config_dir, config_path) =
+            write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
+        for (root, branch) in [(main_root, "main"), (lane_root, "feature-x")] {
+            let cli = crate::cmd::Cli::parse_from([
+                "hylla",
+                "ingest",
+                "repo",
+                root.to_str().unwrap(),
+                "--mode",
+                "embeddings",
+                "--type",
+                "code",
+                "--prompt-profile",
+                "default",
+            ]);
+            let crate::cmd::Commands::Ingest {
+                action: IngestAction::Repo(args),
+            } = cli.command
+            else {
+                panic!("expected ingest repo");
+            };
+            let report = run(&config_path, args)
+                .await
+                .unwrap_or_else(|e| panic!("{branch}: {e:#}"));
+            let shown = crate::report::Report::Ingest(Box::new(report)).human();
+            let told = format!("stored under artifact `github.com/a/b`, branch `{branch}`");
+            assert!(shown.contains(&told), "{branch}: {told:?} not in {shown}");
+            let storage = common::open_storage(&config_path).await.unwrap();
+            let artifact = ArtifactRef::new("github.com/a/b", branch).unwrap();
+            Storage::get_artifact(&storage, &artifact)
+                .await
+                .unwrap_or_else(|e| panic!("{branch}: not stored under {artifact}: {e}"));
+        }
+    }
+
     /// Default snapshot = ingest-count (NOT the killed unix-timestamp): two
     /// successive ingests of the same repo into ONE real on-disk SQLite db
     /// advance the artifact's recorded snapshot by exactly one committed band
@@ -1276,8 +1362,7 @@ mod tests {
         let mk = || IngestArgs {
             repo: repo.clone(),
             mode: IngestMode::Embeddings,
-            artifact_id: "github.com/hylla-io/monotonic".to_string(),
-            branch: "main".to_string(),
+            artifact_id: Some("github.com/hylla-io/monotonic".to_string()),
             release_version: None,
             release_label: None,
             allow_dirty: false,
@@ -1330,8 +1415,7 @@ mod tests {
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/release".to_string(),
-                branch: "main".to_string(),
+                artifact_id: Some("github.com/hylla-io/release".to_string()),
                 release_version: Some("1.2.3".to_string()),
                 release_label: None,
                 allow_dirty: false,
@@ -1378,8 +1462,7 @@ mod tests {
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/labelled".to_string(),
-                branch: "main".to_string(),
+                artifact_id: Some("github.com/hylla-io/labelled".to_string()),
                 release_version: None,
                 release_label: Some("rc.1".to_string()),
                 allow_dirty: false,
@@ -1421,8 +1504,7 @@ mod tests {
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/dirty".to_string(),
-                branch: "main".to_string(),
+                artifact_id: Some("github.com/hylla-io/dirty".to_string()),
                 release_version: Some("9.9.9".to_string()),
                 release_label: Some("rc.1".to_string()),
                 allow_dirty: true,
@@ -1464,8 +1546,7 @@ mod tests {
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/overflow".to_string(),
-                branch: "main".to_string(),
+                artifact_id: Some("github.com/hylla-io/overflow".to_string()),
                 release_version: Some("9223.0.0".to_string()),
                 release_label: None,
                 allow_dirty: false,
@@ -1527,8 +1608,7 @@ mod tests {
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/badver".to_string(),
-                branch: "main".to_string(),
+                artifact_id: Some("github.com/hylla-io/badver".to_string()),
                 release_version: Some("1.2.x".to_string()),
                 release_label: None,
                 allow_dirty: false,
@@ -1782,8 +1862,7 @@ mod tests {
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/doi-nofatal".to_string(),
-                branch: "main".to_string(),
+                artifact_id: Some("github.com/hylla-io/doi-nofatal".to_string()),
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,
