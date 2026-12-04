@@ -33,7 +33,9 @@ const URL: &str = "https://github.invalid/o/r.git";
 /// `run-list-fails` and `run-cancel-fails` (each's text is that call's error); and
 /// `prs/<n>/pinned` keeps a pull request's head from following its branch. A merge of a pull
 /// request from a `batch-` branch marks every other open pull request whose head main now holds
-/// as merged, as GitHub does, unless `no-indirect.<n>` names it. `pr close` closes one.
+/// as merged, as GitHub does, unless `no-indirect.<n>` names it. `pr close` closes one. `pr list`
+/// with no `--head` lists the pull requests from every branch, into `--base` when given. Each
+/// pull request shows the body `pr create` gave it, or `prs/<n>/body`.
 const GH: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$STUB_DIR/gh.log"
 case "$*" in *" --repo=github.invalid/o/r") ;; *) echo "stub gh: the last argument is not --repo" >&2; exit 2;; esac
@@ -61,8 +63,9 @@ json() {
     [ -f "$STUB_DIR/view-head" ] && h=$(cat "$STUB_DIR/view-head")
     [ -f "$STUB_DIR/view-head.$v" ] && h=$(cat "$STUB_DIR/view-head.$v")
   fi
-  printf '{"number":%s,"state":"%s","headRefName":"%s","headRefOid":"%s","baseRefName":"%s","baseRefOid":"%s","isCrossRepository":%s,"mergeCommit":%s}' \
-    "$1" "$(field "$1" state)" "$(field "$1" branch)" "$h" "$(field "$1" base)" "$b" "$(field "$1" cross)" "$mc"
+  body=$(field "$1" body | sed 's/\\/\\\\/g; s/"/\\"/g')
+  printf '{"number":%s,"state":"%s","headRefName":"%s","headRefOid":"%s","baseRefName":"%s","baseRefOid":"%s","isCrossRepository":%s,"mergeCommit":%s,"body":"%s"}' \
+    "$1" "$(field "$1" state)" "$(field "$1" branch)" "$h" "$(field "$1" base)" "$b" "$(field "$1" cross)" "$mc" "$body"
 }
 numbers() { ls "$store" | sort -n; }
 case "$1 $2" in
@@ -70,10 +73,11 @@ case "$1 $2" in
   k=$(( $(cat "$STUB_DIR/list.count" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$STUB_DIR/list.count"
   [ -f "$STUB_DIR/list-fails.$k" ] && { cat "$STUB_DIR/list-fails.$k" >&2; exit 1; }
   shift 2
-  want=$(opt head "$@"); state=$(opt state "$@")
+  want=$(opt head "$@"); state=$(opt state "$@"); into=$(opt base "$@")
   sep=''; printf '['
   for n in $(numbers); do
-    [ "$(field "$n" branch)" = "$want" ] || continue
+    [ -z "$want" ] || [ "$(field "$n" branch)" = "$want" ] || continue
+    [ -z "$into" ] || [ "$(field "$n" base)" = "$into" ] || continue
     s=$(field "$n" state)
     case "$state" in all) ;; merged) [ "$s" = MERGED ] || continue;; open) [ "$s" = OPEN ] || continue;; esac
     printf '%s' "$sep"; json "$n"; sep=','
@@ -90,6 +94,7 @@ case "$1 $2" in
   mkdir -p "$store/$n"
   printf 'OPEN\n' > "$store/$n/state"; printf '%s\n' "$branch" > "$store/$n/branch"
   opt base "$@" > "$store/$n/base"; printf 'false\n' > "$store/$n/cross"; printf '%s\n' "$h" > "$store/$n/head"
+  opt body "$@" > "$store/$n/body"
   echo "https://github.invalid/o/r/pull/$n";;
 "pr view")
   case "$*" in
@@ -159,11 +164,14 @@ esac
 /// main checkout, as another session's landing and fetch would while the proof runs. With
 /// `run.<n>`, the n-th call first runs that file with sh. `__HEAD__` in a proof line stands for the
 /// call's last argument, the commit it judges. A
-/// `gate-overlap` call is logged to `overlap.log` instead, takes no number, and prints
-/// `overlap.out` (`gate-overlap: none` when absent) with the exit in `overlap.code` (0 when absent).
+/// `gate-overlap` call is logged to `overlap.log` instead, takes no cargo number, and prints
+/// `overlap.out` (`gate-overlap: none` when absent) with the exit in `overlap.code` (0 when absent);
+/// with `overlap-run.<k>`, the k-th `gate-overlap` call first runs that file with sh.
 const CARGO: &str = r#"#!/bin/sh
 case "$*" in *" gate-overlap "*)
   printf '%s|%s\n' "$PWD" "$*" >> "$STUB_DIR/overlap.log"
+  k=$(( $(cat "$STUB_DIR/overlap.count" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$STUB_DIR/overlap.count"
+  [ -f "$STUB_DIR/overlap-run.$k" ] && { sh "$STUB_DIR/overlap-run.$k" >&2 || exit 3; }
   if [ -f "$STUB_DIR/overlap.out" ]; then cat "$STUB_DIR/overlap.out"; else echo "gate-overlap: none"; fi
   exit "$(cat "$STUB_DIR/overlap.code" 2>/dev/null || echo 0)";;
 esac
