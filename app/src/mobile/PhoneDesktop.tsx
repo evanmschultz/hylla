@@ -679,7 +679,7 @@ export function PhoneDesktop({
         });
       link.onClose((reason) => down(reason.message, reason.close));
       // Before the app first draws: its first screen names the computer as
-      // the computer names itself, never "your computer" (DL-686 item 3).
+      // the computer names itself, never "your computer".
       // `learnComputerNameWithin` says how long that is waited for.
       if (!mountedRef.current) {
         const { alive } = await decl;
@@ -1017,7 +1017,7 @@ export function PhoneDesktop({
     ...(blockedLine ? [blockedLine] : []),
     ...(reason ? [`The link said: ${reason}`] : []),
   ];
-  // The sidebar shows the link, its key, Pause and Forget (DL-578 item 2).
+  // The sidebar shows the link, its key, Pause and Forget.
   // The lines are compared as text, so a render that changes nothing tells
   // the sidebar nothing.
   const latest = React.useRef({ detail, actions });
@@ -1050,7 +1050,7 @@ export function PhoneDesktop({
     setLinkRemoved(removed);
     return () => setLinkRemoved(false);
   }, [removed]);
-  // Nothing shows while the link is up (DL-578 item 2, B3): the app is the
+  // Nothing shows while the link is up: the app is the
   // proof. Every other state keeps its line until the app is up.
   const rowShown = !band && !(tone === "live" && App !== null);
 
