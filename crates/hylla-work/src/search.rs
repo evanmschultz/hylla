@@ -711,10 +711,21 @@ struct Asked {
 
 impl Asked {
     fn of(text: &str) -> Self {
+        Self::read(text, false)
+    }
+
+    /// As [`Self::of`], but the last word, while nothing follows it, is a
+    /// beginning however many words come before it, as a picker reads what
+    /// is typed.
+    fn last_typed(text: &str) -> Self {
+        Self::read(text, true)
+    }
+
+    fn read(text: &str, last_of_several: bool) -> Self {
         let mut list = word_list(text);
-        // Typing one word when the text ends inside a word that holds a
-        // letter or digit.
-        let typing = list.len() == 1
+        // Typing when the text ends inside a word that holds a letter or
+        // digit, and that word is the only one unless `last_of_several`.
+        let typing = (last_of_several || list.len() == 1)
             && text
                 .rsplit(|c: char| !fold::in_word(c))
                 .next()

@@ -27,9 +27,9 @@ pub struct EntriesFound {
     pub rows: HashMap<NodeId, WorkNode>,
 }
 
-/// The words a picker query asks for, read as a keyword board search reads
-/// them: a query of one word, while nothing follows it, is the start of a
-/// word; every word of a longer query is whole.
+/// The words a picker query asks for: the last word, while nothing follows
+/// it, is the start of a word, however many words come before it; every
+/// other word is whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryWords(Asked);
 
@@ -37,7 +37,7 @@ impl EntryWords {
     /// The words `text` asks for.
     #[must_use]
     pub fn of(text: &str) -> Self {
-        Self(Asked::of(text))
+        Self(Asked::last_typed(text))
     }
 
     /// Whether `text` asks for no word at all.
@@ -47,7 +47,7 @@ impl EntryWords {
     }
 
     /// Whether the ask is worth a search across the board: some word asked
-    /// has `fewest` characters or more, and so has a lone word when it is
+    /// has `fewest` characters or more, and so has the last word when it is
     /// still being typed. A shorter beginning starts nearly every word, and
     /// on the old format the index names every line break for a lone `n`.
     #[must_use]
@@ -260,17 +260,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_lone_word_typed_is_a_beginning_and_several_words_are_whole() {
-        let asked = EntryWords::of("pl");
+    fn the_last_word_typed_is_a_beginning() {
+        let asked = EntryWords::of("ready pl");
         assert!(asked.held_by("The plan is ready."));
-        assert!(!asked.held_by("The set."));
+        assert!(!asked.held_by("The plan is set."));
         assert!(asked.touches("a plan"));
+        assert!(asked.touches("ready now"));
         assert!(!asked.touches("nothing here"));
-        let several = EntryWords::of("ready pl");
-        assert!(!several.held_by("The plan is ready."));
-        assert!(several.held_by("Ready, pl."));
-        assert!(several.touches("ready now"));
-        assert!(!several.touches("a plan"));
+        let whole = EntryWords::of("ready pl ");
+        assert!(!whole.held_by("The plan is ready."));
+        assert!(whole.held_by("Ready, pl."));
         assert!(EntryWords::of(" -- ").is_empty());
         assert!(!EntryWords::of("pl").is_empty());
     }
