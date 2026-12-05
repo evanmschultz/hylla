@@ -39,8 +39,9 @@ pub(crate) trait Records: Send + Sync + 'static {
 /// The end a record keeps when its terminal's shell ended as `exited`. This path sees the shell,
 /// never the agent's program, so it never writes an exit code: a shell that exited by itself
 /// says nothing of how the program ended (`hylla launch` may have been killed while its shell
-/// lived on), so the end is unknown. A signal that ended the shell, as a closed tab sends, ended
-/// the program under it too, so the record keeps that signal.
+/// lived on), so the end is unknown. A signal that ended the shell, as a closed tab sends, is
+/// the end this path knows, so the record keeps that signal; the program under it may still be
+/// stopping, and `hylla launch` writes the program's own end over it once it has one.
 fn exit_of(exited: Exited) -> AgentExit {
     match exited.signal {
         Some(signal) => AgentExit::Signalled(signal),
