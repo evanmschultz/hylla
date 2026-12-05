@@ -427,6 +427,19 @@ mod tests {
         assert_eq!(removed.enrichment_kind_rules().await.expect("read"), None);
     }
 
+    /// The reason a person reads beside these kinds says how a search meets them.
+    #[test]
+    fn the_shipped_reason_says_a_default_search_leaves_these_kinds_out() {
+        let shipped = shipped_enrichment_kind_rules().expect("shipped");
+        let why = shipped.why.get("not_summarized").expect("a reason");
+        for phrase in [
+            "A default search leaves out lock file and package nodes",
+            "name their kind to find them",
+        ] {
+            assert!(why.contains(phrase), "{phrase:?} is missing from {why:?}");
+        }
+    }
+
     #[test]
     fn a_kind_under_both_classes_is_refused() {
         let rules = EnrichmentKindRules {

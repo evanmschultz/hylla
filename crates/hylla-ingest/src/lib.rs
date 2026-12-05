@@ -8,6 +8,7 @@ pub mod carryover;
 pub mod checkout_artifact;
 pub mod code_only;
 mod committed_ignore;
+mod content_reuse;
 pub mod content_runtime;
 pub mod doc_links;
 pub mod embedding;
