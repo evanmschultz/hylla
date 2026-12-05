@@ -84,16 +84,16 @@ const INSTALL_SCRIPT_PATHS: [&str; 2] = [
     "scripts/stable-install.test.sh",
 ];
 
-/// The folders `--tooling` takes paths under, beside the docs paths `--docs-only` takes: xtask, the Claude Code hooks, the three tool crates
-/// and the explainer kit under `.hylla/` by name, and `scripts/` (less [`INSTALL_SCRIPT_PATHS`]).
-/// Nothing else under `.hylla/` is tooling: its other files feed the app build, the gate or the
-/// rules.
-const TOOLING_PREFIXES: [&str; 7] = [
+/// The folders `--tooling` takes paths under, beside the docs paths `--docs-only` takes: xtask, the
+/// Claude Code hooks, the two tool crates and the explainer kit under `.hylla/` by name, and
+/// `scripts/` (less [`INSTALL_SCRIPT_PATHS`]). Nothing else under `.hylla/` is tooling: its other
+/// files feed the app build, the gate or the rules. The agent launcher (`.hylla/launcher/`) is
+/// product, not a local tool, so its change takes the gate.
+const TOOLING_PREFIXES: [&str; 6] = [
     "xtask/",
     ".claude/hooks/",
     ".hylla/lane/",
     ".hylla/build-clean/",
-    ".hylla/launcher/",
     ".hylla/explain-kit/",
     "scripts/",
 ];
@@ -958,13 +958,12 @@ mod tests {
         commit(root, ".hylla/lane/src/main.rs", "fn main() {}\n");
         commit(root, ".hylla/lane/README.md", "lane\n");
         commit(root, ".hylla/build-clean/src/main.rs", "fn main() {}\n");
-        commit(root, ".hylla/launcher/src/main.rs", "fn main() {}\n");
         commit(root, ".hylla/Cargo.toml", "[workspace]\n");
         commit(root, ".hylla/Cargo.lock", "version = 4\n");
         let head = commit(root, "scripts/sign-stable.sh", "#!/bin/sh\n");
         let v = judge(root, Mode::Tooling, &head).unwrap();
         assert!(v.landable, "{}", v.line);
-        assert_eq!(v.line, format!("gate-proof: tooling {head} 9 path(s)"));
+        assert_eq!(v.line, format!("gate-proof: tooling {head} 8 path(s)"));
 
         for (file, text) in [
             ("src/lib.rs", "pub fn e() {}\n"),
@@ -976,6 +975,7 @@ mod tests {
             (".hylla/heavy-run.toml", "lock_root = \"/x\"\n"),
             (".hylla/lanex/src/main.rs", "fn main() {}\n"),
             (".hylla/Cargo.toml.orig", "[workspace]\n"),
+            (".hylla/launcher/src/main.rs", "fn main() {}\n"),
             ("Cargo.lock", "version = 4\n"),
         ] {
             git(root, &["switch", "-q", "-C", "mixed", &head]);
