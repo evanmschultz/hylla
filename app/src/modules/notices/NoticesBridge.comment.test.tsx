@@ -138,6 +138,7 @@ describe("a comment someone else writes", () => {
       <NoticesBridge
         tabs={[]}
         activeId={1}
+        activeSpaceId="default"
         onActivate={vi.fn()}
         onShowTab={vi.fn()}
         loadBoard={loadNoticeBoard}
@@ -187,6 +188,7 @@ describe("a comment someone else writes", () => {
       <NoticesBridge
         tabs={[]}
         activeId={1}
+        activeSpaceId="default"
         onActivate={vi.fn()}
         onShowTab={vi.fn()}
         loadBoard={loadNoticeBoard}
@@ -246,6 +248,7 @@ describe("a comment someone else writes", () => {
       <NoticesBridge
         tabs={[]}
         activeId={1}
+        activeSpaceId="default"
         onActivate={vi.fn()}
         onShowTab={vi.fn()}
         loadBoard={loadNoticeBoard}
@@ -335,6 +338,7 @@ describe("being added to a card", () => {
       <NoticesBridge
         tabs={[]}
         activeId={1}
+        activeSpaceId="default"
         onActivate={vi.fn()}
         onShowTab={vi.fn()}
         loadBoard={loadNoticeBoard}
@@ -413,6 +417,7 @@ describe("being added to a card", () => {
       <NoticesBridge
         tabs={[]}
         activeId={1}
+        activeSpaceId="default"
         onActivate={vi.fn()}
         onShowTab={vi.fn()}
         loadBoard={loadNoticeBoard}
@@ -483,6 +488,7 @@ describe("a card archived and restored", () => {
       <NoticesBridge
         tabs={[]}
         activeId={1}
+        activeSpaceId="default"
         onActivate={vi.fn()}
         onShowTab={vi.fn()}
         loadBoard={loadNoticeBoard}

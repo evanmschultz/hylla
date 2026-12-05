@@ -1,3 +1,4 @@
+import { lookingAt } from "@/modules/notices/looking";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import type { Tab } from "@/modules/tabs";
 import { hasLeaf, leafIdForPty, subscribeAnyPtyId } from "@/modules/terminal";
@@ -13,6 +14,7 @@ type Activate = (tabId: number, leafId: number) => void;
 type Ctx = {
   tabs: Tab[];
   activeId: number;
+  activeSpaceId: string;
   focused: boolean;
   onActivate: Activate;
 };
@@ -47,7 +49,7 @@ function route(
     title: heading,
     body: info?.title,
     focused: ctx.focused,
-    visible: ctx.activeId === session.tabId,
+    visible: lookingAt(ctx, session.tabId, session.leafId),
     // Stop fires every turn, so finished only updates the bell; attention toasts.
     allowToast: kind === "attention",
     tabId: session.tabId,
@@ -200,15 +202,23 @@ function handleSignal(
 export function AgentNotificationsBridge({
   tabs,
   activeId,
+  activeSpaceId,
   onActivate,
 }: {
   tabs: Tab[];
   activeId: number;
+  activeSpaceId: string;
   onActivate: Activate;
 }) {
   const focused = useWindowFocus();
-  const ctxRef = useRef<Ctx>({ tabs, activeId, focused, onActivate });
-  ctxRef.current = { tabs, activeId, focused, onActivate };
+  const ctxRef = useRef<Ctx>({
+    tabs,
+    activeId,
+    activeSpaceId,
+    focused,
+    onActivate,
+  });
+  ctxRef.current = { tabs, activeId, activeSpaceId, focused, onActivate };
 
   // By the desktop's terminal id: a signal for a terminal no pane here
   // shows yet is kept, and the pane takes it up once there is one.

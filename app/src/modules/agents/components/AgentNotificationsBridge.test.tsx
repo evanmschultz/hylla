@@ -92,6 +92,8 @@ const SIGNAL = "hylla:agent-signal";
 /** The pty the desktop gives the agent's terminal, and its pane. */
 const PTY = 1;
 const LEAF = 5;
+/** The space the agent's tab sits in. */
+const SPACE = "default";
 
 afterEach(async () => {
   cleanup();
@@ -122,6 +124,12 @@ function posted(): Record<string, unknown>[] {
     .map((a) => (a as { request: Record<string, unknown> }).request);
 }
 
+/** The latest notice request handed the desktop. */
+function lastPosted(): Record<string, unknown> | undefined {
+  const all = posted();
+  return all[all.length - 1];
+}
+
 /** Every system notice the page asked the desktop to show. */
 function banners(): unknown[] {
   return ipc.argsOf("hylla_system_notice");
@@ -141,6 +149,7 @@ function tabs(extra: Record<string, unknown> = {}): Tab[] {
       title: "api",
       paneTree: { kind: "leaf", id: LEAF },
       activeLeafId: LEAF,
+      spaceId: SPACE,
       ...extra,
     },
   ] as unknown as Tab[];
@@ -152,6 +161,10 @@ function tabs(extra: Record<string, unknown> = {}): Tab[] {
  */
 async function started(
   t: Tab[],
+  shown: { activeId: number; activeSpaceId: string } = {
+    activeId: 9,
+    activeSpaceId: SPACE,
+  },
 ): Promise<(payload: Record<string, unknown>) => void> {
   held.ptys.push(PTY);
   await renderPane({ leafId: LEAF });
@@ -161,7 +174,12 @@ async function started(
   render(
     <>
       <Toaster />
-      <AgentNotificationsBridge tabs={t} activeId={9} onActivate={vi.fn()} />
+      <AgentNotificationsBridge
+        tabs={t}
+        activeId={shown.activeId}
+        activeSpaceId={shown.activeSpaceId}
+        onActivate={vi.fn()}
+      />
     </>,
   );
   await waitFor(() => expect(ipc.listening(SIGNAL)).toBe(before + 1));
@@ -235,6 +253,44 @@ describe("terminal attention as a notice", () => {
     expect(posted().map((r) => r.windowFocused)).toEqual([false, true]);
   });
 
+  it("a waiting terminal whose pane the window shows is one the person is looking at", async () => {
+    const signal = await started(tabs(), { activeId: 2, activeSpaceId: SPACE });
+
+    signal({ id: PTY, kind: "attention" });
+
+    expect(lastPosted()?.looking).toBe(true);
+  });
+
+  // A switch to an empty space leaves the old space's tab as the active one;
+  // the person no longer sees it.
+  it("a waiting terminal in another space is not one the person is looking at", async () => {
+    const signal = await started(tabs(), { activeId: 2, activeSpaceId: "b" });
+
+    signal({ id: PTY, kind: "attention" });
+
+    expect(lastPosted()?.looking).toBe(false);
+  });
+
+  it("a waiting terminal in a split pane the person is not in is not one the person is looking at", async () => {
+    const split = tabs({
+      paneTree: {
+        kind: "split",
+        id: 4,
+        dir: "row",
+        children: [
+          { kind: "leaf", id: LEAF },
+          { kind: "leaf", id: 6 },
+        ],
+      },
+      activeLeafId: 6,
+    });
+    const signal = await started(split, { activeId: 2, activeSpaceId: SPACE });
+
+    signal({ id: PTY, kind: "attention" });
+
+    expect(lastPosted()?.looking).toBe(false);
+  });
+
   it("shows the agent's own toast when the desktop keeps it in the app", async () => {
     held.outcome = { ...held.outcome, desktop: "in_app" };
     const signal = await started(tabs());
@@ -267,7 +323,12 @@ async function listening(
   if (pane) await bindPane();
   const before = ipc.listening(SIGNAL);
   render(
-    <AgentNotificationsBridge tabs={t} activeId={9} onActivate={vi.fn()} />,
+    <AgentNotificationsBridge
+      tabs={t}
+      activeId={9}
+      activeSpaceId={SPACE}
+      onActivate={vi.fn()}
+    />,
   );
   await waitFor(() => expect(ipc.listening(SIGNAL)).toBe(before + 1));
   return (payload) => act(() => ipc.emit(SIGNAL, payload));
@@ -379,7 +440,12 @@ describe("a desktop agent's wait on the phone", () => {
 
     const before = ipc.listening(SIGNAL);
     const bridge = (t: Tab[]) => (
-      <AgentNotificationsBridge tabs={t} activeId={9} onActivate={vi.fn()} />
+      <AgentNotificationsBridge
+        tabs={t}
+        activeId={9}
+        activeSpaceId={SPACE}
+        onActivate={vi.fn()}
+      />
     );
     const { rerender } = render(bridge([]));
     await waitFor(() => expect(ipc.listening(SIGNAL)).toBe(before + 1));

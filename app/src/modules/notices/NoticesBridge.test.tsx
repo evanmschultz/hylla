@@ -220,6 +220,7 @@ function mount(opts: {
       <NoticesBridge
         tabs={opts.tabs ?? []}
         activeId={1}
+        activeSpaceId="default"
         onActivate={opts.onActivate ?? (() => {})}
         onShowTab={(tabId) => shown.push(tabId)}
         loadBoard={loadNoticeBoard}
