@@ -12820,13 +12820,7 @@ mod tests {
                         .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
                         .with_session_pool_policy(warm(std::time::Duration::ZERO)),
                 )
-                // `commit_files` writes no index, so git reports the tree dirty.
-                .ingest_allow_dirty(
-                    &root,
-                    artifact.clone(),
-                    Snapshot::committed(at).unwrap(),
-                    true,
-                )
+                .ingest(&root, artifact.clone(), Snapshot::committed(at).unwrap())
                 .await
                 .unwrap_or_else(|e| panic!("ingest {at}: {e}"));
             let calls = open_calls(&storage, &artifact).await;
