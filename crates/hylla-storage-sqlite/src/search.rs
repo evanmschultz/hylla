@@ -203,7 +203,8 @@ impl SqliteStorage {
                 // The stamp decides which index the file keeps, so a Compact
                 // file never gets the Legacy one from this door either.
                 let format = crate::schema::read_board_format(conn, role)?;
-                crate::schema::ensure_search_schema_for(conn, format)
+                let layout = crate::schema::layout_of(format);
+                crate::schema::ensure_search_schema_for(conn, layout, format)
             })
             .await
     }
