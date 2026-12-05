@@ -18,7 +18,6 @@ use crate::builder::code::{BuildError, CodeBuilder};
 use crate::builder::doc::{DocBuildError, DocBuilder, HtmlAnchor, MarkdownSection};
 use crate::builder::docload::{DocLoadBuildError, DocLoadBuilder};
 use crate::builder::plain::{self, TextRouteError};
-use crate::builder::registry::NodeLookup;
 use crate::doc_links::DocLinks;
 use crate::parser::{FileFacts, FileParser, ParseFileError, ParsedFile};
 use crate::plan::MintedKinds;
@@ -28,13 +27,11 @@ use crate::split::SplitSize;
 use crate::walker::WalkedFile;
 
 /// Errors running one walked file through its route's builder. Generic over
-/// the store-backed slot registry's error type `RE` and the configured
-/// `DocLoader`'s error type `LE` — both propagated verbatim from whichever
-/// concrete builder produced them, never re-wrapped into a fresh string.
+/// the configured `DocLoader`'s error type `LE`, propagated verbatim from
+/// the builder that produced it, never re-wrapped into a fresh string.
 #[derive(Debug, Error)]
-pub enum RunFileError<RE, LE>
+pub enum RunFileError<LE>
 where
-    RE: std::error::Error + Send + Sync + 'static,
     LE: std::error::Error + Send + Sync + 'static,
 {
     /// [`FileParser::parse_file`] failed for a bage-routed non-markdown file.
@@ -47,10 +44,10 @@ where
     },
     /// [`CodeBuilder::build_file`] failed.
     #[error(transparent)]
-    Code(#[from] BuildError<RE>),
+    Code(#[from] BuildError),
     /// [`DocBuilder::build_file`] (markdown) failed.
     #[error(transparent)]
-    Doc(#[from] DocBuildError<RE>),
+    Doc(#[from] DocBuildError),
     /// [`DocLoadBuilder::build_file`] (PDF/EPUB) failed.
     #[error(transparent)]
     DocLoad(#[from] DocLoadBuildError<LE>),
@@ -81,10 +78,7 @@ where
 /// `Send`-safe error across the task boundary; folds back into
 /// [`RunFileError`] via [`From`] on the serial edge.
 #[derive(Debug, Error)]
-pub enum BageBuildError<RE>
-where
-    RE: std::error::Error + Send + Sync + 'static,
-{
+pub enum BageBuildError {
     /// [`FileParser::parse_file`] failed for a bage-routed non-markdown file.
     #[error("parse {path}: {source}")]
     Parse {
@@ -95,18 +89,17 @@ where
     },
     /// [`CodeBuilder::build_file`] failed.
     #[error(transparent)]
-    Code(#[from] BuildError<RE>),
+    Code(#[from] BuildError),
     /// [`DocBuilder::build_file`] (markdown) failed.
     #[error(transparent)]
-    Doc(#[from] DocBuildError<RE>),
+    Doc(#[from] DocBuildError),
 }
 
-impl<RE, LE> From<BageBuildError<RE>> for RunFileError<RE, LE>
+impl<LE> From<BageBuildError> for RunFileError<LE>
 where
-    RE: std::error::Error + Send + Sync + 'static,
     LE: std::error::Error + Send + Sync + 'static,
 {
-    fn from(err: BageBuildError<RE>) -> Self {
+    fn from(err: BageBuildError) -> Self {
         match err {
             BageBuildError::Parse { path, source } => RunFileError::Parse { path, source },
             BageBuildError::Code(e) => RunFileError::Code(e),
@@ -121,7 +114,7 @@ pub struct FileBuildOutput {
     /// Every node this file contributed (file node, decl/section nodes, or
     /// the `doc.Doc`/`doc.Page` spine).
     pub nodes: Vec<Node>,
-    /// Every edge this file contributed (`contains`/`imports`/`renamed-to`).
+    /// Every edge this file contributed (`contains`/`imports`).
     pub edges: Vec<Edge>,
     /// Content-addressed blobs stored while building this file — always `0`
     /// for `Route::Bage` files (code/markdown carry no blob content),
@@ -165,9 +158,8 @@ pub enum FileOutcome {
 /// Propagates [`RunFileError`] from whichever builder this route dispatches
 /// to.
 #[allow(clippy::too_many_arguments)]
-pub async fn run_file<R, L, B>(
+pub async fn run_file<L, B>(
     parser: &FileParser,
-    code_reader: &R,
     doc_loader: Option<&L>,
     blobs: &B,
     artifact: &ArtifactRef,
@@ -177,9 +169,8 @@ pub async fn run_file<R, L, B>(
     held: Option<Vec<u8>>,
     split: SplitSize,
     splitter: Splitter,
-) -> Result<FileOutcome, RunFileError<R::Error, L::Error>>
+) -> Result<FileOutcome, RunFileError<L::Error>>
 where
-    R: NodeLookup,
     L: DocLoader,
     B: BlobStore,
 {
@@ -209,9 +200,9 @@ where
                 doc_links: None,
             }))
         }
-        FileBuilder::Section | FileBuilder::Code => Ok(FileOutcome::Built(
-            run_bage_file(parser, code_reader, artifact, version, source, walked).await?,
-        )),
+        FileBuilder::Section | FileBuilder::Code => Ok(FileOutcome::Built(run_bage_file(
+            parser, artifact, version, source, walked,
+        )?)),
         text_route @ (FileBuilder::PlainText | FileBuilder::Jsonl | FileBuilder::Dotenv) => {
             let src = match held {
                 Some(src) => src,
@@ -270,14 +261,11 @@ pub(crate) fn builder_for(route: Route) -> FileBuilder {
 /// Every kind building `walked` would store, read by the same parse the build
 /// runs and with nothing written. The error is the one the build raises for
 /// the same file.
-pub(crate) fn minted_kinds<RE>(
+pub(crate) fn minted_kinds(
     parser: &FileParser,
     read: &dyn Fn(&Utf8Path) -> std::io::Result<Vec<u8>>,
     walked: &WalkedFile,
-) -> Result<MintedKinds, BageBuildError<RE>>
-where
-    RE: std::error::Error + Send + Sync + 'static,
-{
+) -> Result<MintedKinds, BageBuildError> {
     match builder_for(walked.route) {
         FileBuilder::Section => {
             let src = read(&walked.path).map_err(|source| DocBuildError::Read {
@@ -335,19 +323,15 @@ where
 /// # Errors
 /// Propagates [`BageBuildError`] from whichever builder this file dispatches
 /// to.
-pub async fn run_bage_file<R>(
+pub fn run_bage_file(
     parser: &FileParser,
-    code_reader: &R,
     artifact: &ArtifactRef,
     version: Snapshot,
     source: &SourceTree,
     walked: &WalkedFile,
-) -> Result<FileBuildOutput, BageBuildError<R::Error>>
-where
-    R: NodeLookup,
-{
+) -> Result<FileBuildOutput, BageBuildError> {
     let parsed = parse_bage_file(parser, source, walked, |_| None)?;
-    build_bage_file(code_reader, artifact, version, walked, &parsed).await
+    build_bage_file(artifact, version, walked, &parsed)
 }
 
 /// One `Route::Bage` file read and parsed: the CPU half of
@@ -395,14 +379,11 @@ type MarkdownParts = (Vec<MarkdownSection>, Vec<Link>, Vec<HtmlAnchor>);
 /// The [`MarkdownParts`] of the Markdown `src` at `path`, read off one tree
 /// parsed through `parser`, so it is counted with every other the ingest
 /// builds.
-fn markdown_read<RE>(
+fn markdown_read(
     parser: &FileParser,
     path: &Utf8Path,
     src: &[u8],
-) -> Result<MarkdownParts, DocBuildError<RE>>
-where
-    RE: std::error::Error + Send + Sync + 'static,
-{
+) -> Result<MarkdownParts, DocBuildError> {
     let tree = parser
         .markdown_tree(src)
         .map_err(|source| DocBuildError::Parse {
@@ -427,14 +408,11 @@ where
 
 /// The heading sections of the Markdown `src`, read through `parser` so the
 /// tree is counted with every other the ingest builds.
-fn markdown_sections<RE>(
+fn markdown_sections(
     parser: &FileParser,
     path: &Utf8Path,
     src: &[u8],
-) -> Result<Vec<MarkdownSection>, DocBuildError<RE>>
-where
-    RE: std::error::Error + Send + Sync + 'static,
-{
+) -> Result<Vec<MarkdownSection>, DocBuildError> {
     parser
         .markdown_sections(src)
         .map_err(|source| DocBuildError::Parse {
@@ -449,15 +427,12 @@ where
 ///
 /// # Errors
 /// The read or parse failure, as [`run_bage_file`] raises it.
-pub(crate) fn parse_bage_file<'r, RE>(
+pub(crate) fn parse_bage_file<'r>(
     parser: &FileParser,
     source: &SourceTree,
     walked: &WalkedFile,
     re_exports: impl FnOnce(&str) -> Option<&'r ReExportRule>,
-) -> Result<ParsedBage, BageBuildError<RE>>
-where
-    RE: std::error::Error + Send + Sync + 'static,
-{
+) -> Result<ParsedBage, BageBuildError> {
     match builder_for(walked.route) {
         FileBuilder::Section => {
             let src = source
@@ -507,16 +482,12 @@ where
 /// # Errors
 /// Propagates [`BageBuildError`] from whichever builder this file dispatches
 /// to.
-pub(crate) async fn build_bage_file<R>(
-    code_reader: &R,
+pub(crate) fn build_bage_file(
     artifact: &ArtifactRef,
     version: Snapshot,
     walked: &WalkedFile,
     parsed: &ParsedBage,
-) -> Result<FileBuildOutput, BageBuildError<R::Error>>
-where
-    R: NodeLookup,
-{
+) -> Result<FileBuildOutput, BageBuildError> {
     match parsed {
         ParsedBage::Section {
             src,
@@ -524,9 +495,8 @@ where
             links,
             html_anchors,
         } => {
-            let out = DocBuilder::new(code_reader)
-                .build_sections(artifact, version, &walked.path, src, sections)
-                .await?;
+            let out =
+                DocBuilder::new().build_sections(artifact, version, &walked.path, src, sections)?;
             let file_id = crate::builder::code::file_node_id(artifact, walked.path.as_str());
             let doc_links = DocLinks::read(
                 &walked.path,
@@ -545,9 +515,7 @@ where
             })
         }
         ParsedBage::Code { parsed, .. } => {
-            let out = CodeBuilder::new(code_reader)
-                .build_file(artifact, version, parsed)
-                .await?;
+            let out = CodeBuilder::new().build_file(artifact, version, parsed)?;
             Ok(FileBuildOutput {
                 nodes: out.nodes,
                 edges: out.edges,
@@ -562,18 +530,12 @@ where
 #[cfg(test)]
 mod tests {
     use hylla_blob_fs::FsBlobStore;
-    use hylla_model::{ArtifactRef, Scope};
+    use hylla_model::ArtifactRef;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
 
     use super::*;
-    use crate::pipeline::StorageNodeLookup;
     use crate::router;
-
-    /// A first ingest's base: a real store holding nothing.
-    async fn fresh_store() -> StorageNodeLookup {
-        StorageNodeLookup::holding(&Scope::Artifact(artifact()), Vec::new()).await
-    }
 
     /// The shipped loader's type names `run_file`'s `L`; these tests pass no
     /// loader, so none is bound.
@@ -604,7 +566,6 @@ mod tests {
         std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n").unwrap();
         let path = camino::Utf8PathBuf::from("lib.rs");
 
-        let reader = fresh_store().await;
         let parser = FileParser::new();
         let (blobs, _blob_dir) = blob_store();
         let walked = WalkedFile {
@@ -612,9 +573,8 @@ mod tests {
             route: router::route(&path).expect("a parseable fixture"),
         };
 
-        let outcome = run_file::<_, NoLoader, _>(
+        let outcome = run_file::<NoLoader, _>(
             &parser,
-            &reader,
             None,
             &blobs,
             &artifact(),
@@ -645,7 +605,6 @@ mod tests {
         std::fs::write(dir.path().join("README.md"), "# Title\n\nBody.\n").unwrap();
         let path = camino::Utf8PathBuf::from("README.md");
 
-        let reader = fresh_store().await;
         let parser = FileParser::new();
         let (blobs, _blob_dir) = blob_store();
         let walked = WalkedFile {
@@ -653,9 +612,8 @@ mod tests {
             route: router::route(&path).expect("a parseable fixture"),
         };
 
-        let outcome = run_file::<_, NoLoader, _>(
+        let outcome = run_file::<NoLoader, _>(
             &parser,
-            &reader,
             None,
             &blobs,
             &artifact(),
@@ -692,7 +650,6 @@ mod tests {
     async fn held_plain_text_bytes_are_built_with_no_read() {
         let (_dir, root) = root();
         let path = camino::Utf8PathBuf::from("notes.txt");
-        let reader = fresh_store().await;
         let parser = FileParser::new();
         let (blobs, _blob_dir) = blob_store();
         let walked = WalkedFile {
@@ -706,9 +663,8 @@ mod tests {
         )
         .expect("under the cap");
         for (case, held) in [("held", Some(b"one\n\ntwo\n".to_vec())), ("not held", None)] {
-            let outcome = run_file::<_, NoLoader, _>(
+            let outcome = run_file::<NoLoader, _>(
                 &parser,
-                &reader,
                 None,
                 &blobs,
                 &artifact(),
@@ -742,7 +698,6 @@ mod tests {
         std::fs::write(dir.path().join("paper.pdf"), b"%PDF-1.4\n%%EOF").unwrap();
         let path = camino::Utf8PathBuf::from("paper.pdf");
 
-        let reader = fresh_store().await;
         let parser = FileParser::new();
         let (blobs, _blob_dir) = blob_store();
         let walked = WalkedFile {
@@ -751,9 +706,8 @@ mod tests {
         };
         assert_eq!(walked.route, Route::Doc);
 
-        let error = run_file::<_, NoLoader, _>(
+        let error = run_file::<NoLoader, _>(
             &parser,
-            &reader,
             None,
             &blobs,
             &artifact(),

@@ -36,9 +36,10 @@ use hylla_storage::{
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row, Rows, TransactionBehavior};
 
+use crate::apply::LayoutScope;
 use crate::distance::COS_DISTANCE_FN;
 use crate::search::parse_node_id;
-use crate::window::window_open;
+use crate::window::{Layout, PerLayout, per_layout};
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
@@ -324,14 +325,13 @@ impl SqliteStorage {
                 // The set-up and the sweep are shaped for Legacy and Compact
                 // tables, so a Lean file, or a stamp this build does not
                 // know, is refused before either runs.
-                crate::schema::refuse_lean(
-                    crate::schema::read_board_format(conn, this.role)?,
-                    "the vector index",
-                )?;
-                this.vector_schema_door(conn, &crate::schema::UpgradeGuard)?;
+                let format = crate::schema::read_board_format(conn, this.role)?;
+                crate::schema::refuse_lean(format, "the vector index")?;
+                let layout = crate::schema::layout_of(format);
+                this.vector_schema_door(conn, layout, &crate::schema::UpgradeGuard)?;
                 // Data repair, not the format: it runs after the door, outside
                 // the leave, as at the end of `ensure_schema`.
-                this.record_embedding_sweep_warning(embedding_sweep_at_open(conn)?);
+                this.record_embedding_sweep_warning(embedding_sweep_at_open(conn, layout)?);
                 Ok(())
             })
             .await
@@ -361,7 +361,11 @@ impl SqliteStorage {
     /// [`SqliteError::VectorDimMismatch`] for a table of another width than
     /// the configured one; [`SqliteError::VectorSchemaUnparseable`] for a
     /// width that cannot be read; [`SqliteError::Backend`] if a read fails.
-    pub(crate) fn vector_schema_current(&self, conn: &Connection) -> Result<bool, SqliteError> {
+    pub(crate) fn vector_schema_current(
+        &self,
+        conn: &Connection,
+        layout: Layout,
+    ) -> Result<bool, SqliteError> {
         match (self.embedding_dim(), Self::existing_embedding_dim(conn)?) {
             (Some(dim), Some(existing)) if existing != dim.get() as usize => {
                 return Err(SqliteError::VectorDimMismatch {
@@ -391,8 +395,8 @@ impl SqliteStorage {
         }
         Ok(crate::schema::objects_current(
             conn,
-            &crate::schema::snapshot_trigger_sql("node_embeddings"),
-        )? && crate::board_embed_guard::guard_in_place(conn)?)
+            &crate::schema::snapshot_trigger_sql(layout, "node_embeddings"),
+        )? && crate::board_embed_guard::guard_in_place(conn, layout)?)
     }
 
     /// The vector door: the vector index is set up only inside `guard`'s
@@ -403,13 +407,14 @@ impl SqliteStorage {
     pub(crate) fn vector_schema_door(
         &self,
         conn: &mut Connection,
+        layout: Layout,
         guard: &dyn crate::schema::AskLeave,
     ) -> Result<(), SqliteError> {
         crate::schema::door(
             conn,
             guard,
-            &|conn| self.vector_schema_probe(conn),
-            &mut |conn, _leave| self.ensure_vector_schema_ungated(conn),
+            &|conn| self.vector_schema_probe(conn, layout),
+            &mut |conn, _leave| self.ensure_vector_schema_ungated(conn, layout),
         )
     }
 
@@ -422,12 +427,13 @@ impl SqliteStorage {
     pub(crate) fn vector_schema_probe(
         &self,
         conn: &Connection,
+        layout: Layout,
     ) -> Result<Probe<&'static str>, SqliteError> {
         crate::schema::probe_in_one_read(conn, |read| {
             if !crate::schema::snapshot_column_renames(read)?.is_empty() {
                 return Ok(Some("snapshot column names"));
             }
-            Ok((!self.vector_schema_current(read)?).then_some("vector index"))
+            Ok((!self.vector_schema_current(read, layout)?).then_some("vector index"))
         })
     }
 
@@ -435,6 +441,7 @@ impl SqliteStorage {
     pub(crate) fn ensure_vector_schema_ungated(
         &self,
         conn: &mut Connection,
+        layout: Layout,
     ) -> Result<(), SqliteError> {
         // The shape checks below read the snapshot columns by their current
         // names, and this body also runs without `ensure_schema`.
@@ -487,8 +494,11 @@ impl SqliteStorage {
         }
 
         // After every rebuild above, which drops the table's triggers with it.
-        conn.execute_batch(&crate::schema::snapshot_trigger_sql("node_embeddings"))?;
-        crate::board_embed_guard::ensure_guard_at_open(conn)?;
+        conn.execute_batch(&crate::schema::snapshot_trigger_sql(
+            layout,
+            "node_embeddings",
+        ))?;
+        crate::board_embed_guard::ensure_guard_at_open(conn, layout)?;
         Ok(())
     }
 
@@ -890,6 +900,15 @@ impl SqliteStorage {
     }
 }
 
+/// The open vector rows of one node, every facet, as
+/// [`close_retired_embedding_windows`] reads them.
+pub(crate) const OPEN_FACETS_OF_NODE_SQL: PerLayout = per_layout!(|w| concat!(
+    "SELECT facet, snapshot_start FROM node_embeddings
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                       AND node_id = ?4 AND ",
+    w::open!()
+));
+
 /// Closes durable embedding windows for structurally retired nodes inside the
 /// caller's ordinary/candidate or committed Structural-CAS transaction.
 ///
@@ -904,6 +923,7 @@ impl SqliteStorage {
 /// structural transaction.
 pub(crate) fn close_retired_embedding_windows(
     tx: &Connection,
+    layout: Layout,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
@@ -931,12 +951,7 @@ pub(crate) fn close_retired_embedding_windows(
         // leak this close exists to prevent, whichever facet it is.
         let mut open: BTreeMap<EmbeddingFacet, i64> = BTreeMap::new();
         {
-            let mut stmt = tx.prepare(concat!(
-                "SELECT facet, snapshot_start FROM node_embeddings
-                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                       AND node_id = ?4 AND ",
-                window_open!()
-            ))?;
+            let mut stmt = tx.prepare(OPEN_FACETS_OF_NODE_SQL.get(layout))?;
             let mut rows =
                 stmt.query((scope_kind, artifact_id, branch, retirement.node_id.as_str()))?;
             while let Some(row) = rows.next()? {
@@ -1027,49 +1042,58 @@ fn node_embeddings_table_present(tx: &Connection) -> Result<bool, SqliteError> {
     Ok(present)
 }
 
+/// "The joined node row is open", in [`SqliteStorage::exact_top_k_on`]'s
+/// join on `nodes m`.
+pub(crate) const EXACT_TOP_K_M_OPEN: PerLayout = per_layout!(|w| w::open!("m."));
+
+/// The HEAD clause a vector search opens its filter with: the embedding row
+/// is open.
+pub(crate) const VECTOR_HEAD_SQL: PerLayout = per_layout!(|w| w::open!("n."));
+
 /// The start of one facet's open vector row; test writers only.
 #[cfg(test)]
-const OPEN_FACET_START_SQL: &str = concat!(
+pub(crate) const OPEN_FACET_START_SQL: PerLayout = per_layout!(|w| concat!(
     "SELECT snapshot_start FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND facet = ?5 AND ",
-    window_open!()
-);
+    w::open!()
+));
 
 /// Closes one facet's open vector row at `?6`; test writers only.
 #[cfg(test)]
-const CLOSE_OPEN_FACET_SQL: &str = concat!(
+pub(crate) const CLOSE_OPEN_FACET_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE node_embeddings SET snapshot_end = ?6
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND facet = ?5 AND ",
-    window_open!()
-);
+    w::open!()
+));
 
 /// Rewrites one facet's open vector in place to `?6`; test writers only.
 #[cfg(test)]
-const REWRITE_OPEN_FACET_SQL: &str = concat!(
+pub(crate) const REWRITE_OPEN_FACET_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE node_embeddings SET embedding = ?6
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND facet = ?5 AND ",
-    window_open!()
-);
+    w::open!()
+));
 
 /// "This identity has a vector row whose window holds `?5`", any facet. The
 /// four leading columns are the primary key's prefix, so each probe is one
 /// index seek.
-const VECTOR_OPEN_AT_SQL: &str = concat!(
+pub(crate) const VECTOR_OPEN_AT_SQL: PerLayout = per_layout!(|w| concat!(
     "SELECT 1 FROM node_embeddings
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
        AND snapshot_start <= ?5 AND (",
-    window_open!(),
+    w::open!(),
     " OR snapshot_end > ?5)
      LIMIT 1"
-);
+));
 
 /// The ids of `ids` holding a vector in `scope` at `at`; none when the store
 /// has no vector table.
 fn vectors_open_at_on(
     conn: &Connection,
+    layout: Layout,
     scope: &Scope,
     ids: &[NodeId],
     at: Snapshot,
@@ -1078,7 +1102,7 @@ fn vectors_open_at_on(
         return Ok(Vec::new());
     }
     let (scope_kind, artifact_id, branch) = scope_columns(scope);
-    let mut stmt = conn.prepare(VECTOR_OPEN_AT_SQL)?;
+    let mut stmt = conn.prepare(VECTOR_OPEN_AT_SQL.get(layout))?;
     let mut open = Vec::new();
     for id in ids {
         if stmt.exists((scope_kind, artifact_id, branch, id.as_str(), at.value()))? {
@@ -1217,7 +1241,7 @@ impl SweepOutcome {
 /// The candidate read [`open_embedding_windows_with_bounding_node`] runs,
 /// with `$identity` narrowing it to one `node_id` or to none.
 macro_rules! open_embedding_windows_sql {
-    ($identity:literal) => {
+    ($w:ident, $identity:literal) => {
         concat!(
             "SELECT e.node_id, e.snapshot_start, n.node_id IS NOT NULL,
                     n.snapshot_start, n.snapshot_end, e.facet
@@ -1229,7 +1253,7 @@ macro_rules! open_embedding_windows_sql {
               AND n.node_id = e.node_id
               AND n.snapshot_start <= e.snapshot_start
               AND (",
-            window_open!("n."),
+            $w::open!("n."),
             "
                    OR n.snapshot_end < 0
                    OR e.snapshot_start < n.snapshot_end)
@@ -1237,7 +1261,7 @@ macro_rules! open_embedding_windows_sql {
             $identity,
             "
                AND ",
-            window_open!("e."),
+            $w::open!("e."),
             "
              ORDER BY e.node_id, e.facet, e.snapshot_start, n.snapshot_start"
         )
@@ -1246,13 +1270,14 @@ macro_rules! open_embedding_windows_sql {
 
 /// The candidate read over every open embedding of a scope: the open-time
 /// sweep only.
-const OPEN_EMBEDDING_WINDOWS_SQL: &str = open_embedding_windows_sql!("");
+pub(crate) const OPEN_EMBEDDING_WINDOWS_SQL: PerLayout =
+    per_layout!(|w| open_embedding_windows_sql!(w, ""));
 
 /// The candidate read over one identity's open embeddings: what a write's
 /// sweep runs, once per identity it closed. Seeks the primary key, whose
 /// fourth column is `node_id`, so its work does not grow with the scope.
-pub(crate) const OPEN_EMBEDDING_WINDOWS_OF_NODE_SQL: &str =
-    open_embedding_windows_sql!("\n               AND e.node_id = ?4");
+pub(crate) const OPEN_EMBEDDING_WINDOWS_OF_NODE_SQL: PerLayout =
+    per_layout!(|w| open_embedding_windows_sql!(w, "\n               AND e.node_id = ?4"));
 
 /// THE orphan query, in one place: the open `node_embeddings` rows of the
 /// scope triple, or of one identity in it, each correlated to the single node
@@ -1279,23 +1304,27 @@ pub(crate) const OPEN_EMBEDDING_WINDOWS_OF_NODE_SQL: &str =
 /// [`SqliteError::Backend`] on a read failure.
 fn open_embedding_windows_with_bounding_node(
     tx: &Connection,
-    scope_kind: &str,
-    artifact_id: &str,
-    branch: &str,
+    scope: &LayoutScope<'_>,
     identity: Option<&NodeId>,
     bounded: &mut Vec<BoundedEmbeddingWindow>,
     multiplied: &mut BTreeMap<EmbeddingRowKey, String>,
 ) -> Result<(), SqliteError> {
+    let LayoutScope {
+        layout,
+        scope_kind,
+        artifact_id,
+        branch,
+    } = *scope;
     // Cached: a write runs this once per identity it closed, and the statement
     // cache is sized for it (`crate::apply::APPLY_STATEMENTS`).
     match identity {
         Some(id) => {
-            let mut stmt = tx.prepare_cached(OPEN_EMBEDDING_WINDOWS_OF_NODE_SQL)?;
+            let mut stmt = tx.prepare_cached(OPEN_EMBEDDING_WINDOWS_OF_NODE_SQL.get(layout))?;
             let rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
             classify_bounded_rows(rows, bounded, multiplied)
         }
         None => {
-            let mut stmt = tx.prepare(OPEN_EMBEDDING_WINDOWS_SQL)?;
+            let mut stmt = tx.prepare(OPEN_EMBEDDING_WINDOWS_SQL.get(layout))?;
             let rows = stmt.query((scope_kind, artifact_id, branch))?;
             classify_bounded_rows(rows, bounded, multiplied)
         }
@@ -1359,7 +1388,7 @@ fn describe_node_window(window: &BoundedEmbeddingWindow) -> String {
 /// The verification read [`open_embeddings_without_live_node`] runs, with
 /// `$identity` narrowing it to one `node_id` or to none.
 macro_rules! open_embeddings_without_live_node_sql {
-    ($identity:literal) => {
+    ($w:ident, $identity:literal) => {
         concat!(
             "SELECT e.node_id, e.snapshot_start, e.facet
              FROM node_embeddings AS e
@@ -1367,7 +1396,7 @@ macro_rules! open_embeddings_without_live_node_sql {
             $identity,
             "
                AND ",
-            window_open!("e."),
+            $w::open!("e."),
             "
                AND NOT EXISTS (
                  SELECT 1 FROM nodes AS n
@@ -1376,7 +1405,7 @@ macro_rules! open_embeddings_without_live_node_sql {
                    AND n.branch = e.branch
                    AND n.node_id = e.node_id
                    AND ",
-            window_open!("n."),
+            $w::open!("n."),
             "
                    AND n.snapshot_start <= e.snapshot_start
                )"
@@ -1386,12 +1415,14 @@ macro_rules! open_embeddings_without_live_node_sql {
 
 /// The verification read over every open embedding of a scope: the open-time
 /// sweep only.
-const OPEN_EMBEDDINGS_WITHOUT_LIVE_NODE_SQL: &str = open_embeddings_without_live_node_sql!("");
+pub(crate) const OPEN_EMBEDDINGS_WITHOUT_LIVE_NODE_SQL: PerLayout =
+    per_layout!(|w| open_embeddings_without_live_node_sql!(w, ""));
 
 /// The verification read over one identity's open embeddings: what a write's
 /// sweep runs, once per identity it closed.
-pub(crate) const OPEN_EMBEDDINGS_WITHOUT_LIVE_NODE_OF_NODE_SQL: &str =
-    open_embeddings_without_live_node_sql!("\n               AND e.node_id = ?4");
+pub(crate) const OPEN_EMBEDDINGS_WITHOUT_LIVE_NODE_OF_NODE_SQL: PerLayout = per_layout!(
+    |w| open_embeddings_without_live_node_sql!(w, "\n               AND e.node_id = ?4")
+);
 
 /// Every open embedding row in the scope triple, or of one identity in it,
 /// that NO open node window covers — the verification read, deliberately a
@@ -1417,6 +1448,7 @@ pub(crate) const OPEN_EMBEDDINGS_WITHOUT_LIVE_NODE_OF_NODE_SQL: &str =
 /// [`SqliteError::Backend`] on a read failure.
 fn open_embeddings_without_live_node(
     tx: &Connection,
+    layout: Layout,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
@@ -1425,12 +1457,13 @@ fn open_embeddings_without_live_node(
 ) -> Result<(), SqliteError> {
     match identity {
         Some(id) => {
-            let mut stmt = tx.prepare_cached(OPEN_EMBEDDINGS_WITHOUT_LIVE_NODE_OF_NODE_SQL)?;
+            let mut stmt =
+                tx.prepare_cached(OPEN_EMBEDDINGS_WITHOUT_LIVE_NODE_OF_NODE_SQL.get(layout))?;
             let rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
             collect_uncovered(rows, uncovered)
         }
         None => {
-            let mut stmt = tx.prepare(OPEN_EMBEDDINGS_WITHOUT_LIVE_NODE_SQL)?;
+            let mut stmt = tx.prepare(OPEN_EMBEDDINGS_WITHOUT_LIVE_NODE_SQL.get(layout))?;
             let rows = stmt.query((scope_kind, artifact_id, branch))?;
             collect_uncovered(rows, uncovered)
         }
@@ -1511,6 +1544,7 @@ enum SweepWrites {
 /// [`SqliteError::Backend`] on a driver failure.
 pub(crate) fn sweep_orphan_embedding_windows(
     tx: &Connection,
+    layout: Layout,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
@@ -1518,6 +1552,7 @@ pub(crate) fn sweep_orphan_embedding_windows(
 ) -> Result<usize, SqliteError> {
     let outcome = sweep_embedding_windows(
         tx,
+        layout,
         scope_kind,
         artifact_id,
         branch,
@@ -1546,12 +1581,14 @@ pub(crate) fn sweep_orphan_embedding_windows(
 /// [`SqliteError::Backend`] on a driver failure.
 pub(crate) fn sweep_every_orphan_embedding_window(
     tx: &Connection,
+    layout: Layout,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
 ) -> Result<SweepOutcome, SqliteError> {
     sweep_embedding_windows(
         tx,
+        layout,
         scope_kind,
         artifact_id,
         branch,
@@ -1587,6 +1624,7 @@ pub(crate) fn sweep_every_orphan_embedding_window(
 /// the open's warning.
 pub(crate) fn sweep_orphan_embedding_windows_at_open(
     conn: &mut Connection,
+    layout: Layout,
 ) -> Result<SweepOutcome, SqliteError> {
     if !node_embeddings_table_present(conn)? {
         return Ok(SweepOutcome::default());
@@ -1594,7 +1632,7 @@ pub(crate) fn sweep_orphan_embedding_windows_at_open(
     let counted = {
         // Deferred, and it only reads: one snapshot, no write lock.
         let read = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
-        let counted = sweep_open_scopes(&read, SweepWrites::CountOnly);
+        let counted = sweep_open_scopes(&read, layout, SweepWrites::CountOnly);
         read.rollback()?;
         counted
     };
@@ -1604,23 +1642,31 @@ pub(crate) fn sweep_orphan_embedding_windows_at_open(
         return Ok(outcome);
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let outcome = sweep_open_scopes(&tx, SweepWrites::Retire)?;
+    let outcome = sweep_open_scopes(&tx, layout, SweepWrites::Retire)?;
     tx.commit()?;
     Ok(outcome)
 }
 
+/// Every scope that holds an open vector row, in a fixed order, as
+/// [`sweep_open_scopes`] reads them.
+pub(crate) const OPEN_EMBEDDING_SCOPES_SQL: PerLayout = per_layout!(|w| concat!(
+    "SELECT DISTINCT scope_kind, artifact_id, branch FROM node_embeddings
+                 WHERE ",
+    w::open!(),
+    "
+                 ORDER BY scope_kind, artifact_id, branch"
+));
+
 /// The open-time sweep's body over every scope holding an open embedding,
 /// inside the caller's transaction.
-fn sweep_open_scopes(tx: &Connection, writes: SweepWrites) -> Result<SweepOutcome, SqliteError> {
+fn sweep_open_scopes(
+    tx: &Connection,
+    layout: Layout,
+    writes: SweepWrites,
+) -> Result<SweepOutcome, SqliteError> {
     let scopes: Vec<(String, String, String)> = {
         // Ordered so the scopes sweep, and fail, in the same order every open.
-        let mut stmt = tx.prepare(concat!(
-            "SELECT DISTINCT scope_kind, artifact_id, branch FROM node_embeddings
-                 WHERE ",
-            window_open!(),
-            "
-                 ORDER BY scope_kind, artifact_id, branch"
-        ))?;
+        let mut stmt = tx.prepare(OPEN_EMBEDDING_SCOPES_SQL.get(layout))?;
         let rows = stmt.query_map((), |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -1634,10 +1680,11 @@ fn sweep_open_scopes(tx: &Connection, writes: SweepWrites) -> Result<SweepOutcom
     for (scope_kind, artifact_id, branch) in &scopes {
         let swept = match writes {
             SweepWrites::Retire => {
-                sweep_every_orphan_embedding_window(tx, scope_kind, artifact_id, branch)?
+                sweep_every_orphan_embedding_window(tx, layout, scope_kind, artifact_id, branch)?
             }
             SweepWrites::CountOnly => sweep_embedding_windows(
                 tx,
+                layout,
                 scope_kind,
                 artifact_id,
                 branch,
@@ -1665,8 +1712,9 @@ fn sweep_open_scopes(tx: &Connection, writes: SweepWrites) -> Result<SweepOutcom
 /// the open's declared lock retry runs: a rival writer is not a fault here.
 pub(crate) fn embedding_sweep_at_open(
     conn: &mut Connection,
+    layout: Layout,
 ) -> Result<Option<EmbeddingSweepWarning>, SqliteError> {
-    match sweep_orphan_embedding_windows_at_open(conn) {
+    match sweep_orphan_embedding_windows_at_open(conn, layout) {
         Ok(outcome) => Ok(outcome.warning()),
         Err(error) if crate::contention::retries(&error) => Err(error),
         Err(error) => Ok(Some(EmbeddingSweepWarning {
@@ -1718,6 +1766,7 @@ fn refuse_row(
 
 fn sweep_embedding_windows(
     tx: &Connection,
+    layout: Layout,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
@@ -1736,6 +1785,12 @@ fn sweep_embedding_windows(
         return Ok(outcome);
     }
     let scope = (scope_kind, artifact_id, branch);
+    let layout_scope = LayoutScope {
+        layout,
+        scope_kind,
+        artifact_id,
+        branch,
+    };
 
     let mut candidates: Vec<BoundedEmbeddingWindow> = Vec::new();
     let mut multiplied: BTreeMap<EmbeddingRowKey, String> = BTreeMap::new();
@@ -1744,9 +1799,7 @@ fn sweep_embedding_windows(
             for id in identities.iter().copied() {
                 open_embedding_windows_with_bounding_node(
                     tx,
-                    scope_kind,
-                    artifact_id,
-                    branch,
+                    &layout_scope,
                     Some(id),
                     &mut candidates,
                     &mut multiplied,
@@ -1755,9 +1808,7 @@ fn sweep_embedding_windows(
         }
         SweepReach::WholeScope => open_embedding_windows_with_bounding_node(
             tx,
-            scope_kind,
-            artifact_id,
-            branch,
+            &layout_scope,
             None,
             &mut candidates,
             &mut multiplied,
@@ -1863,6 +1914,7 @@ fn sweep_embedding_windows(
             for id in identities.iter().copied() {
                 open_embeddings_without_live_node(
                     tx,
+                    layout,
                     scope_kind,
                     artifact_id,
                     branch,
@@ -1873,6 +1925,7 @@ fn sweep_embedding_windows(
         }
         SweepReach::WholeScope => open_embeddings_without_live_node(
             tx,
+            layout,
             scope_kind,
             artifact_id,
             branch,
@@ -1950,6 +2003,7 @@ impl SqliteStorage {
         k: NonZeroU32,
         scope: Option<&Scope>,
     ) -> Result<Vec<SearchHit>, SqliteError> {
+        let layout = self.layout();
         let (query, where_clause, scope_params) =
             self.vector_query_parts(conn, embedding, scope)?;
         // Lock files and their packages are never embedded; a vector an older
@@ -2001,7 +2055,7 @@ impl SqliteStorage {
                       scored.scope_kind ASC, scored.artifact_id ASC, scored.branch ASC,
                       scored.node_id ASC
              LIMIT ?2",
-            m_open = window_open!("m.")
+            m_open = EXACT_TOP_K_M_OPEN.get(layout)
         );
         let mut params: Vec<Value> = vec![Value::Blob(query), Value::Integer(i64::from(k.get()))];
         params.extend(scope_params);
@@ -2024,6 +2078,7 @@ impl SqliteStorage {
         embedding: &[f32],
         scope: Option<&Scope>,
     ) -> Result<(Vec<u8>, String, Vec<Value>), SqliteError> {
+        let layout = self.layout();
         let dim = self.require_vector_ready(conn)?;
         if embedding.len() != dim {
             return Err(SqliteError::EmbeddingDimensionMismatch {
@@ -2036,7 +2091,7 @@ impl SqliteStorage {
         // Scope binds explicitly at `?3..=?5` because `?1` (query) and `?2`
         // (`k`) may appear after this clause in the SQL, where an anonymous `?`
         // would be numbered onto them.
-        let mut clauses = vec![window_open!("n.").to_string()];
+        let mut clauses = vec![VECTOR_HEAD_SQL.get(layout).to_string()];
         let mut scope_params: Vec<Value> = Vec::new();
         if let Some(scope) = scope {
             let (scope_kind, artifact_id, branch) = scope_columns(scope);
@@ -2109,13 +2164,14 @@ impl VectorIndex for SqliteStorage {
         ids: &[NodeId],
         at: Snapshot,
     ) -> Result<Vec<NodeId>, StorageError> {
+        let layout = self.layout();
         if ids.is_empty() {
             return Ok(Vec::new());
         }
         let scope = scope.clone();
         let ids = ids.to_vec();
         self.conn
-            .with_read(move |conn| vectors_open_at_on(conn, &scope, &ids, at))
+            .with_read(move |conn| vectors_open_at_on(conn, layout, &scope, &ids, at))
             .await
             .map_err(StorageError::from)
     }
@@ -2145,6 +2201,62 @@ impl VectorIndex for SqliteStorage {
             .map_err(StorageError::from)
     }
 }
+
+/// The open node row a vector write checks against, as
+/// `write_prevalidated_embedding_outcomes` reads it.
+pub(crate) const EMBEDDING_TARGET_ROW_SQL: PerLayout = per_layout!(|w| concat!(
+    "SELECT snapshot_start, locator_json,
+                            CAST(kind AS BLOB) AS kind,
+                            CAST(name AS BLOB) AS name,
+                            CAST(content AS BLOB) AS content,
+                            enrichment_status,
+                            length(trim(json_extract(enrichment_json, '$.summary')))
+                     FROM nodes
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                       AND ",
+    w::open!()
+));
+
+/// The start of one facet's open vector row, as
+/// `write_prevalidated_embedding_outcomes` reads it.
+pub(crate) const OPEN_VECTOR_START_SQL: PerLayout = per_layout!(|w| concat!(
+    "SELECT snapshot_start FROM node_embeddings
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                       AND facet = ?5 AND ",
+    w::open!()
+));
+
+/// Rewrites one facet's open vector in place, as
+/// `write_prevalidated_embedding_outcomes` runs it.
+pub(crate) const REWRITE_OPEN_VECTOR_SQL: PerLayout = per_layout!(|w| concat!(
+    "UPDATE node_embeddings SET embedding = ?6
+                                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                                   AND node_id = ?4 AND facet = ?5 AND ",
+    w::open!()
+));
+
+/// Clears the content reject flag of a node's open row, as
+/// `write_prevalidated_embedding_outcomes` runs it.
+pub(crate) const CLEAR_EMBEDDING_REJECT_SQL: PerLayout = per_layout!(|w| concat!(
+    "UPDATE nodes SET embedding_rejected = 0
+                                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                                   AND node_id = ?4 AND snapshot_start = ?5
+                                   AND ",
+    w::open!(),
+    "
+                                 RETURNING 1"
+));
+
+/// Sets the content reject flag of a node's open row, as
+/// `write_prevalidated_embedding_outcomes` runs it.
+pub(crate) const SET_EMBEDDING_REJECT_SQL: PerLayout = per_layout!(|w| concat!(
+    "UPDATE nodes SET embedding_rejected = 1
+                             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                               AND node_id = ?4 AND snapshot_start = ?5 AND ",
+    w::open!(),
+    "
+                             RETURNING 1"
+));
 
 impl SqliteStorage {
     /// Validates and persists one scope's complete vector/reject fanout.
@@ -2285,6 +2397,7 @@ impl SqliteStorage {
         scope: &Scope,
         writes: &[EmbeddingWrite],
     ) -> Result<EmbeddingApplyReport, SqliteError> {
+        let layout = self.layout();
         if writes.is_empty() {
             return Ok(EmbeddingApplyReport::default());
         }
@@ -2299,18 +2412,7 @@ impl SqliteStorage {
                 // `name` is its whole source expression and its `content` is
                 // raw source, either of which may legally contain U+0000
                 // (`crate::text`).
-                concat!(
-                    "SELECT snapshot_start, locator_json,
-                            CAST(kind AS BLOB) AS kind,
-                            CAST(name AS BLOB) AS name,
-                            CAST(content AS BLOB) AS content,
-                            enrichment_status,
-                            length(trim(json_extract(enrichment_json, '$.summary')))
-                     FROM nodes
-                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND ",
-                    window_open!()
-                ),
+                EMBEDDING_TARGET_ROW_SQL.get(layout),
             )?;
             let mut rows = stmt.query((scope_kind, artifact_id, branch, write.node_id.as_str()))?;
             let Some(row) = rows.next()? else {
@@ -2408,12 +2510,7 @@ impl SqliteStorage {
                 }
             }
 
-            let mut vector_stmt = tx.prepare(concat!(
-                "SELECT snapshot_start FROM node_embeddings
-                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND facet = ?5 AND ",
-                window_open!()
-            ))?;
+            let mut vector_stmt = tx.prepare(OPEN_VECTOR_START_SQL.get(layout))?;
             let mut vector_rows = vector_stmt.query((
                 scope_kind,
                 artifact_id,
@@ -2498,12 +2595,7 @@ impl SqliteStorage {
                         }
                         Some(_) => {
                             tx.execute(
-                                concat!(
-                                    "UPDATE node_embeddings SET embedding = ?6
-                                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND facet = ?5 AND ",
-                                    window_open!()
-                                ),
+                                REWRITE_OPEN_VECTOR_SQL.get(layout),
                                 (
                                     scope_kind,
                                     artifact_id,
@@ -2534,15 +2626,7 @@ impl SqliteStorage {
                     if write.facet == EmbeddingFacet::Content {
                         let changed = returned_rows(
                             tx,
-                            concat!(
-                                "UPDATE nodes SET embedding_rejected = 0
-                                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND snapshot_start = ?5
-                                   AND ",
-                                window_open!(),
-                                "
-                                 RETURNING 1"
-                            ),
+                            CLEAR_EMBEDDING_REJECT_SQL.get(layout),
                             (
                                 scope_kind,
                                 artifact_id,
@@ -2593,14 +2677,7 @@ impl SqliteStorage {
                     }
                     let changed = returned_rows(
                         tx,
-                        concat!(
-                            "UPDATE nodes SET embedding_rejected = 1
-                             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                               AND node_id = ?4 AND snapshot_start = ?5 AND ",
-                            window_open!(),
-                            "
-                             RETURNING 1"
-                        ),
+                        SET_EMBEDDING_REJECT_SQL.get(layout),
                         (
                             scope_kind,
                             artifact_id,
@@ -2689,6 +2766,7 @@ impl SqliteStorage {
         snapshot: Snapshot,
         embedding: &[f32],
     ) -> Result<(), SqliteError> {
+        let layout = self.layout();
         use hylla_test_support::rows::{EmbeddingRow, ScopeKey, Window};
 
         let this = self.clone();
@@ -2744,7 +2822,7 @@ impl SqliteStorage {
 
                 // The identity's currently-open (HEAD) row's `snapshot_start`, if any.
                 let open_start: Option<i64> = {
-                    let mut stmt = tx.prepare(OPEN_FACET_START_SQL)?;
+                    let mut stmt = tx.prepare(OPEN_FACET_START_SQL.get(layout))?;
                     let mut rows =
                         stmt.query((scope_kind, artifact_id, branch, node_id.as_str(), facet))?;
                     match rows.next()? {
@@ -2758,7 +2836,7 @@ impl SqliteStorage {
                     // open a fresh row — the prior embedding survives as history.
                     Some(prior) if prior < snapshot.value() => {
                         tx.execute(
-                            CLOSE_OPEN_FACET_SQL,
+                            CLOSE_OPEN_FACET_SQL.get(layout),
                             (
                                 scope_kind,
                                 artifact_id,
@@ -2782,7 +2860,7 @@ impl SqliteStorage {
                     // HEAD without minting a spurious backward window.
                     Some(prior) if prior == snapshot.value() => {
                         tx.execute(
-                            REWRITE_OPEN_FACET_SQL,
+                            REWRITE_OPEN_FACET_SQL.get(layout),
                             (
                                 scope_kind,
                                 artifact_id,
@@ -2925,10 +3003,11 @@ mod tests {
     /// text they had, so the statement cache sees the same text.
     #[test]
     fn the_open_vector_reads_keep_their_text() {
+        let layout = crate::window::Layout::NullOpen;
         let cases = [
             (
                 "open at",
-                VECTOR_OPEN_AT_SQL,
+                VECTOR_OPEN_AT_SQL.get(layout),
                 "SELECT 1 FROM node_embeddings
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
        AND snapshot_start <= ?5 AND (snapshot_end IS NULL OR snapshot_end > ?5)
@@ -2936,21 +3015,21 @@ mod tests {
             ),
             (
                 "open start",
-                OPEN_FACET_START_SQL,
+                OPEN_FACET_START_SQL.get(layout),
                 "SELECT snapshot_start FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND facet = ?5 AND snapshot_end IS NULL",
             ),
             (
                 "close",
-                CLOSE_OPEN_FACET_SQL,
+                CLOSE_OPEN_FACET_SQL.get(layout),
                 "UPDATE node_embeddings SET snapshot_end = ?6
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND facet = ?5 AND snapshot_end IS NULL",
             ),
             (
                 "rewrite",
-                REWRITE_OPEN_FACET_SQL,
+                REWRITE_OPEN_FACET_SQL.get(layout),
                 "UPDATE node_embeddings SET embedding = ?6
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND facet = ?5 AND snapshot_end IS NULL",
@@ -3177,6 +3256,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_open_time_sweep_returns_a_real_writer_lock_instead_of_a_warning() {
+        let layout = crate::window::Layout::NullOpen;
         let artifact =
             ArtifactRef::new("github.com/hylla-io/sweep-open-lock", "main").expect("artifact");
         let scope = Scope::Artifact(artifact.clone());
@@ -3201,9 +3281,9 @@ mod tests {
                 .expect("hold writer lock");
             let result = store
                 .conn
-                .with_conn(|conn| {
+                .with_conn(move |conn| {
                     conn.busy_timeout(std::time::Duration::ZERO)?;
-                    embedding_sweep_at_open(conn)
+                    embedding_sweep_at_open(conn, layout)
                 })
                 .await;
             rival
@@ -3254,7 +3334,7 @@ mod tests {
         );
         let restored = storage
             .conn
-            .with_conn(embedding_sweep_at_open)
+            .with_conn(move |conn| embedding_sweep_at_open(conn, layout))
             .await
             .expect("the same sweep succeeds after the rival releases");
         assert_eq!(restored, None);
@@ -6812,6 +6892,7 @@ mod tests {
     /// history leaves the stale vector valid across the reopened generation.
     #[tokio::test]
     async fn a_first_generation_embedding_retires_at_its_own_bounding_close() {
+        let layout = crate::window::Layout::NullOpen;
         let artifact = ArtifactRef::new("github.com/hylla-io/sweep-generation", "main").unwrap();
         let storage = store_with_no_orphan_embeddings(&artifact).await;
         let scope = Scope::Artifact(artifact.clone());
@@ -6827,9 +6908,15 @@ mod tests {
                 close_node_raw(tx, &scope, &sound, s2.value());
                 insert_open_node_raw(tx, &scope, &sound, s3.value());
                 close_node_raw(tx, &scope, &sound, s4.value());
-                let swept =
-                    sweep_orphan_embedding_windows(tx, sk, aid, br, std::slice::from_ref(&sound))
-                        .expect("a bounded first-generation embedding is this sweep's work");
+                let swept = sweep_orphan_embedding_windows(
+                    tx,
+                    layout,
+                    sk,
+                    aid,
+                    br,
+                    std::slice::from_ref(&sound),
+                )
+                .expect("a bounded first-generation embedding is this sweep's work");
                 (swept, embedding_windows_in_tx(tx, &scope, &sound))
             }
         })
@@ -6848,6 +6935,7 @@ mod tests {
     /// though its identity's history also holds a closed window.
     #[tokio::test]
     async fn a_live_generation_embedding_survives_the_sweep() {
+        let layout = crate::window::Layout::NullOpen;
         let artifact = ArtifactRef::new("github.com/hylla-io/sweep-live-gen", "main").unwrap();
         let storage = store_with_no_orphan_embeddings(&artifact).await;
         let scope = Scope::Artifact(artifact.clone());
@@ -6862,9 +6950,15 @@ mod tests {
                 close_node_raw(tx, &scope, &sound, s2.value());
                 insert_open_node_raw(tx, &scope, &sound, s3.value());
                 rewrite_open_embedding_start(tx, &scope, &sound, s3.value());
-                let swept =
-                    sweep_orphan_embedding_windows(tx, sk, aid, br, std::slice::from_ref(&sound))
-                        .expect("a live generation is not an orphan");
+                let swept = sweep_orphan_embedding_windows(
+                    tx,
+                    layout,
+                    sk,
+                    aid,
+                    br,
+                    std::slice::from_ref(&sound),
+                )
+                .expect("a live generation is not an orphan");
                 (swept, embedding_windows_in_tx(tx, &scope, &sound))
             }
         })
@@ -6883,6 +6977,7 @@ mod tests {
     /// HEAD forever — silently, which is the worse of the two failures.
     #[tokio::test]
     async fn an_embedding_with_no_bounding_node_window_fails_loud() {
+        let layout = crate::window::Layout::NullOpen;
         let artifact = ArtifactRef::new("github.com/hylla-io/sweep-unparented", "main").unwrap();
         let storage = store_with_no_orphan_embeddings(&artifact).await;
         let scope = Scope::Artifact(artifact.clone());
@@ -6893,8 +6988,15 @@ mod tests {
             move |tx| {
                 let (sk, aid, br) = scope_columns(&scope);
                 delete_node_rows_raw(tx, &scope, &sound);
-                sweep_orphan_embedding_windows(tx, sk, aid, br, std::slice::from_ref(&sound))
-                    .expect_err("an unparented embedding row must fail loud")
+                sweep_orphan_embedding_windows(
+                    tx,
+                    layout,
+                    sk,
+                    aid,
+                    br,
+                    std::slice::from_ref(&sound),
+                )
+                .expect_err("an unparented embedding row must fail loud")
             }
         })
         .await;
@@ -6910,6 +7012,7 @@ mod tests {
     /// it fails loud instead of becoming a durable `snapshot_end`.
     #[tokio::test]
     async fn a_negative_bounding_close_fails_loud_rather_than_becoming_a_version_end() {
+        let layout = crate::window::Layout::NullOpen;
         let artifact =
             ArtifactRef::new("github.com/hylla-io/sweep-empty-negative", "main").unwrap();
         let storage = store_with_no_orphan_embeddings(&artifact).await;
@@ -6921,9 +7024,15 @@ mod tests {
             move |tx| {
                 let (sk, aid, br) = scope_columns(&scope);
                 close_node_raw(tx, &scope, &sound, -1);
-                let error =
-                    sweep_orphan_embedding_windows(tx, sk, aid, br, std::slice::from_ref(&sound))
-                        .expect_err("a corrupt endpoint must fail loud");
+                let error = sweep_orphan_embedding_windows(
+                    tx,
+                    layout,
+                    sk,
+                    aid,
+                    br,
+                    std::slice::from_ref(&sound),
+                )
+                .expect_err("a corrupt endpoint must fail loud");
                 (error, embedding_windows_in_tx(tx, &scope, &sound))
             }
         })
@@ -6946,6 +7055,7 @@ mod tests {
     /// that state.
     #[tokio::test]
     async fn a_working_band_node_close_endpoint_never_becomes_a_version_end() {
+        let layout = crate::window::Layout::NullOpen;
         let artifact = ArtifactRef::new("github.com/hylla-io/sweep-empty-working", "main").unwrap();
         let storage = store_with_no_orphan_embeddings(&artifact).await;
         let scope = Scope::Artifact(artifact.clone());
@@ -6957,9 +7067,15 @@ mod tests {
             move |tx| {
                 let (sk, aid, br) = scope_columns(&scope);
                 close_node_raw(tx, &scope, &sound, working.value());
-                let swept =
-                    sweep_orphan_embedding_windows(tx, sk, aid, br, std::slice::from_ref(&sound))
-                        .expect("a working-band overlay close is not this sweep's work");
+                let swept = sweep_orphan_embedding_windows(
+                    tx,
+                    layout,
+                    sk,
+                    aid,
+                    br,
+                    std::slice::from_ref(&sound),
+                )
+                .expect("a working-band overlay close is not this sweep's work");
                 (swept, embedding_windows_in_tx(tx, &scope, &sound))
             }
         })
@@ -6980,6 +7096,7 @@ mod tests {
     /// embedding belongs to, never of the identity as a whole.
     #[tokio::test]
     async fn a_reopened_identity_retires_its_stale_prior_generation_embedding() {
+        let layout = crate::window::Layout::NullOpen;
         let artifact = ArtifactRef::new("github.com/hylla-io/sweep-reopened", "main").unwrap();
         let storage = store_with_no_orphan_embeddings(&artifact).await;
         let scope = Scope::Artifact(artifact.clone());
@@ -6992,9 +7109,15 @@ mod tests {
                 let (sk, aid, br) = scope_columns(&scope);
                 close_node_raw(tx, &scope, &sound, reopen.value());
                 insert_open_node_raw(tx, &scope, &sound, reopen.value());
-                let swept =
-                    sweep_orphan_embedding_windows(tx, sk, aid, br, std::slice::from_ref(&sound))
-                        .expect("a bounded prior generation is this sweep's work");
+                let swept = sweep_orphan_embedding_windows(
+                    tx,
+                    layout,
+                    sk,
+                    aid,
+                    br,
+                    std::slice::from_ref(&sound),
+                )
+                .expect("a bounded prior generation is this sweep's work");
                 (swept, embedding_windows_in_tx(tx, &scope, &sound))
             }
         })
@@ -7303,6 +7426,7 @@ mod tests {
     /// broken upstream.
     #[tokio::test]
     async fn an_embedding_inside_two_node_windows_fails_loud_rather_than_being_picked() {
+        let layout = crate::window::Layout::NullOpen;
         let artifact = ArtifactRef::new("github.com/hylla-io/sweep-overlap", "main").unwrap();
         let storage = store_with_no_orphan_embeddings(&artifact).await;
         let scope = Scope::Artifact(artifact.clone());
@@ -7321,9 +7445,15 @@ mod tests {
                 close_node_raw(tx, &scope, &sound, s4.value());
                 insert_open_node_raw(tx, &scope, &sound, s3.value());
                 rewrite_open_embedding_start(tx, &scope, &sound, s3.value());
-                let error =
-                    sweep_orphan_embedding_windows(tx, sk, aid, br, std::slice::from_ref(&sound))
-                        .expect_err("an embedding inside two node windows must fail loud");
+                let error = sweep_orphan_embedding_windows(
+                    tx,
+                    layout,
+                    sk,
+                    aid,
+                    br,
+                    std::slice::from_ref(&sound),
+                )
+                .expect_err("an embedding inside two node windows must fail loud");
                 (error, embedding_windows_in_tx(tx, &scope, &sound))
             }
         })
@@ -7352,6 +7482,7 @@ mod tests {
     /// whole-scope sweep refuses each one once and stamps neither.
     #[tokio::test]
     async fn two_multiplied_embeddings_are_each_refused_however_their_matches_are_ordered() {
+        let layout = crate::window::Layout::NullOpen;
         let artifact =
             ArtifactRef::new("github.com/hylla-io/sweep-overlap-interleaved", "main").unwrap();
         let storage = store().await;
@@ -7386,7 +7517,7 @@ mod tests {
                 }
                 // The whole-scope read: per-identity reads never interleave
                 // two identities' matches, so only it can grade the keying.
-                let outcome = sweep_every_orphan_embedding_window(tx, sk, aid, br);
+                let outcome = sweep_every_orphan_embedding_window(tx, layout, sk, aid, br);
                 // Read the swept state BEFORE unwrapping, so a detection that
                 // processes the multiplied rows as distinct is observed by the
                 // WINDOW assertion rather than only by an `expect_err` panic
@@ -7765,6 +7896,7 @@ mod tests {
     /// change that makes such an identity silently reappear is caught.
     #[tokio::test]
     async fn a_reopened_identity_leaves_head_recall_until_it_is_re_embedded() {
+        let layout = crate::window::Layout::NullOpen;
         let artifact =
             ArtifactRef::new("github.com/hylla-io/sweep-reopened-recall", "main").unwrap();
         let storage = store_with_no_orphan_embeddings(&artifact).await;
@@ -7778,8 +7910,15 @@ mod tests {
                 let (sk, aid, br) = scope_columns(&scope);
                 close_node_raw(tx, &scope, &sound, reopen.value());
                 insert_open_node_raw(tx, &scope, &sound, reopen.value());
-                sweep_orphan_embedding_windows(tx, sk, aid, br, std::slice::from_ref(&sound))
-                    .expect("a bounded prior generation is this sweep's work")
+                sweep_orphan_embedding_windows(
+                    tx,
+                    layout,
+                    sk,
+                    aid,
+                    br,
+                    std::slice::from_ref(&sound),
+                )
+                .expect("a bounded prior generation is this sweep's work")
             }
         })
         .await;
@@ -7807,6 +7946,7 @@ mod tests {
     /// that precedes its own start.
     #[tokio::test]
     async fn an_orphan_opening_after_its_own_node_close_is_typed_drift() {
+        let layout = crate::window::Layout::NullOpen;
         let artifact = ArtifactRef::new("github.com/hylla-io/sweep-drift", "main").unwrap();
         let storage = store_with_no_orphan_embeddings(&artifact).await;
         let scope = Scope::Artifact(artifact.clone());
@@ -7819,8 +7959,15 @@ mod tests {
                 let (sk, aid, br) = scope_columns(&scope);
                 insert_marker(tx, &scope, &marker);
                 close_node_raw(tx, &scope, &sound, s1().value() - 1);
-                sweep_orphan_embedding_windows(tx, sk, aid, br, std::slice::from_ref(&sound))
-                    .expect_err("an embedding open after its node close must fail loud")
+                sweep_orphan_embedding_windows(
+                    tx,
+                    layout,
+                    sk,
+                    aid,
+                    br,
+                    std::slice::from_ref(&sound),
+                )
+                .expect_err("an embedding open after its node close must fail loud")
             }
         })
         .await;

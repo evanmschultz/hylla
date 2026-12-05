@@ -2631,20 +2631,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hylla-build-clean"
-version = "0.0.22"
-dependencies = [
- "anyhow",
- "camino",
- "clap",
- "libc",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
 name = "hylla-chat-client"
 version = "0.0.22"
 dependencies = [
@@ -3023,20 +3009,6 @@ dependencies = [
  "pretty_assertions",
  "thiserror",
  "tokio",
-]
-
-[[package]]
-name = "hylla-lane"
-version = "0.0.22"
-dependencies = [
- "camino",
- "clap",
- "libc",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "toml",
 ]
 
 [[package]]

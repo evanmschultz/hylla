@@ -139,6 +139,24 @@
   fill: var(--flow-wait, var(--terminal-ansi-yellow));
 }
 
+/* How many links a line stands for, halfway along it. */
+.flow-edge-count {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 0 0.25rem;
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-size: max(var(--fs-body, 0.75rem), calc(var(--fs-small, 0.6875rem) / var(--flow-k, 1)));
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.flow-edge-count[data-dim] {
+  opacity: 0.3;
+}
+
 /* Blocks: one per separate chain. */
 
 .flow-block {
