@@ -493,6 +493,11 @@ describe("the in-app half of a notice", () => {
         toasts: 1,
       },
       {
+        label: "macOS still asking whether Hylla may show notices",
+        failure: { kind: "asking", message: "answer macOS's ask" },
+        toasts: 1,
+      },
+      {
         label: "the main thread did not take it in time",
         failure: { kind: "timed_out", message: "not in time" },
         toasts: 4,

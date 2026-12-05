@@ -170,9 +170,12 @@ fn hook_command(spec: &AgentSpec, event: &str) -> Result<String, String> {
         }
         // Every tool that ran marks working, a subagent's too: one that ends
         // a wait of the main agent costs at most one more notice for the
-        // agent's next ask, never a missed one. The input, a tool's whole
-        // result, is read to its end, so the agent's write of a long one
-        // never meets a closed pipe.
+        // agent's next ask, never a missed one. A parallel tool that ends
+        // after Claude began to wait may show the pane working while Claude
+        // still waits; the person was told of that wait once already. Rare
+        // edge, card 6690bb3f-fb1b-47b4-b11d-d4c60296437d. The input, a
+        // tool's whole result, is read to its end, so the agent's write of a
+        // long one never meets a closed pipe.
         Delivery::TerminalSequence if event == "working" => {
             let marker = claude_marker(event);
             Ok(format!(

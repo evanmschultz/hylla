@@ -53,7 +53,7 @@ export type PhoneRoute =
 
 /** Why a system notice did not show — mirror of `notices::PostError`. */
 export type PostFailure = {
-  kind: "no_centre" | "refused" | "timed_out" | "failed";
+  kind: "no_centre" | "refused" | "asking" | "timed_out" | "failed";
   message: string;
 };
 

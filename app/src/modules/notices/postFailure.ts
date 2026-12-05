@@ -21,18 +21,23 @@ export function postFailure(e: unknown): PostFailure {
 
 /**
  * Whether this run already said each standing reason. Notices turned off in
- * System Settings, or a run with no notification center, stay so until the
- * person or the build changes it, so saying it on every notice would only
- * repeat it. Shared by every system notice the app posts.
+ * System Settings, a run with no notification center, or macOS's ask still
+ * open stay so until the person or the build changes it, so saying it on
+ * every notice would only repeat it. Shared by every system notice the app
+ * posts.
  */
-const told = { refused: false, no_centre: false };
+const told = { refused: false, no_centre: false, asking: false };
 
 /**
  * Tells the person that this computer's notice did not show: a standing
  * reason once per run, any other failure each time.
  */
 export function sayPostFailure(failure: PostFailure): void {
-  if (failure.kind === "refused" || failure.kind === "no_centre") {
+  if (
+    failure.kind === "refused" ||
+    failure.kind === "no_centre" ||
+    failure.kind === "asking"
+  ) {
     if (told[failure.kind]) return;
     told[failure.kind] = true;
   }

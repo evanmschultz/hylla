@@ -104,6 +104,7 @@ afterEach(async () => {
     session.disposeSession(s.leafId);
   }
   useAgentStore.setState({ sessions: {}, notifications: [] });
+  sessionStorage.clear();
   await new Promise((r) => setTimeout(r, 0));
   held.outcome = {
     desktop: "system",
@@ -189,13 +190,17 @@ async function started(
   return signal;
 }
 
-/** Takes down the bridge, the terminal and the agent store, for a next case. */
+/**
+ * Takes down the bridge, the terminal, the agent store and what this
+ * browsing session told, for a next case.
+ */
 function startAfresh(): void {
   cleanup();
   for (const s of session.terminalDebugStats().sessions) {
     session.disposeSession(s.leafId);
   }
   useAgentStore.setState({ sessions: {}, notifications: [] });
+  sessionStorage.clear();
 }
 
 describe("terminal attention as a notice", () => {
@@ -280,9 +285,9 @@ describe("terminal attention as a notice", () => {
 
   // The desktop says where every terminal stands when the bridge asks, after
   // it listens: a standing it emitted before anyone listened, or before the
-  // page reloaded, is not lost. A page before this one may have told each
-  // wait, so every wait in the answer is one bell row and no notice; and an
-  // answer of no agent never ends a session the store holds.
+  // page reloaded, is not lost. A replayed wait is one bell row; a live wait
+  // no page of this browsing session told is told; and an answer of no
+  // agent never ends a session the store holds.
   it("asks the desktop where each terminal stands once it listens", async () => {
     const standing = (replayed: boolean) => ({
       id: PTY,
@@ -300,11 +305,12 @@ describe("terminal attention as a notice", () => {
         false,
         { posted: 0, bell: 1, status: "waiting" },
       ],
+      // A notice told lands in the bell too.
       [
-        "a wait a page before the reload told",
+        "a live wait no page told",
         [standing(false)],
         false,
-        { posted: 0, bell: 1, status: "waiting" },
+        { posted: 1, bell: 1, status: "waiting" },
       ],
       [
         "no agent, for a session the store holds",
@@ -359,58 +365,159 @@ describe("terminal attention as a notice", () => {
     );
   });
 
-  // A live signal heard while the ask is out may be newer than the answer:
-  // the answer never rolls the pane back, and the agent's next ask is told.
-  it("an answer older than a live signal never rolls the pane back", async () => {
-    let answer: (standings: unknown) => void = () => {};
-    ipc.answer = (cmd, args) =>
-      cmd === "pty_agent_standings"
-        ? new Promise((r) => {
-            answer = r;
-          })
-        : desktop(cmd, args);
-    held.ptys.push(PTY);
-    await renderPane({ leafId: LEAF });
-    await waitFor(() => expect(session.ptyIdForLeaf(LEAF)).toBe(PTY));
-    render(
+  // A live signal heard while the ask is out is newer than the answer and
+  // was told itself: the answer tells nothing more and never rolls the pane
+  // back. It only names the agent the live signals do not, so the agent's
+  // next ask is told; a live wait no session could take is told once then.
+  it("an answer older than a live signal tells nothing a live signal told", async () => {
+    const cases = [
+      ["a live wait the page told", "agent", ["attention"], [], 1, "waiting"],
+      ["a live wait no session took", null, ["attention"], [], 1, "waiting"],
+      [
+        "live working, then a wait",
+        null,
+        ["working"],
+        ["attention"],
+        0,
+        "working",
+      ],
+    ] as const;
+    const seen: Record<string, unknown> = {};
+    for (const [name, holds, before, after] of cases) {
+      let answer: (standings: unknown) => void = () => {};
+      ipc.answer = (cmd, args) =>
+        cmd === "pty_agent_standings"
+          ? new Promise((r) => {
+              answer = r;
+            })
+          : desktop(cmd, args);
+      held.ptys.push(PTY);
+      await renderPane({ leafId: LEAF });
+      await waitFor(() => expect(session.ptyIdForLeaf(LEAF)).toBe(PTY));
+      if (holds) useAgentStore.getState().start(LEAF, 2, holds);
+      render(
+        <AgentNotificationsBridge
+          tabs={tabs()}
+          activeId={9}
+          activeSpaceId={SPACE}
+          onActivate={vi.fn()}
+        />,
+      );
+      await waitFor(() =>
+        expect(ipc.argsOf("pty_agent_standings")).toHaveLength(1),
+      );
+      const signal = (kind: string) =>
+        act(() =>
+          ipc.emit(SIGNAL, { id: PTY, kind, agent: null, idle: false }),
+        );
+
+      for (const kind of before) signal(kind);
+      await act(async () => {
+        answer([
+          {
+            id: PTY,
+            kind: "now",
+            agent: "codex",
+            state: "attention",
+            idle: false,
+            replayed: false,
+          },
+        ]);
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      const answered = {
+        status: useAgentStore.getState().sessions[LEAF]?.status,
+        agent: useAgentStore.getState().sessions[LEAF]?.agent,
+        posted: posted().length,
+      };
+      for (const kind of after) signal(kind);
+      seen[name] = { answered, posted: posted().length };
+      startAfresh();
+      ipc.reset(desktop);
+    }
+
+    expect(seen).toEqual(
+      Object.fromEntries(
+        cases.map(([name, , , , answeredPosted, status]) => [
+          name,
+          {
+            answered: { status, agent: "codex", posted: answeredPosted },
+            posted: 1,
+          },
+        ]),
+      ),
+    );
+  });
+
+  // A reload loses the page, not what this browsing session told: a wait
+  // told before it is one bell row after it, and a wait that began after
+  // the agent worked or finished is told.
+  it("a wait told before a reload is a bell row after it, and a later wait is told", async () => {
+    const cases = [
+      ["told, then the reload", ["attention"], { posted: 1, bell: 2 }],
+      [
+        "told, worked, then the reload",
+        ["attention", "working"],
+        { posted: 2, bell: 2 },
+      ],
+      [
+        "told, finished, then the reload",
+        ["attention", "finished"],
+        { posted: 2, bell: 2 },
+      ],
+    ] as const;
+    const seen: Record<string, unknown> = {};
+    const bridge = () => (
       <AgentNotificationsBridge
         tabs={tabs()}
         activeId={9}
         activeSpaceId={SPACE}
         onActivate={vi.fn()}
-      />,
+      />
     );
-    await waitFor(() =>
-      expect(ipc.argsOf("pty_agent_standings")).toHaveLength(1),
-    );
-    const signal = (payload: Record<string, unknown>) =>
-      act(() => ipc.emit(SIGNAL, payload));
-
-    signal({ id: PTY, kind: "working", agent: null, idle: false });
-    await act(async () => {
-      answer([
-        {
-          id: PTY,
-          kind: "now",
-          agent: "codex",
-          state: "attention",
-          idle: false,
-          replayed: false,
-        },
-      ]);
+    for (const [name, signals] of cases) {
+      held.ptys.push(PTY);
+      await renderPane({ leafId: LEAF });
+      await waitFor(() => expect(session.ptyIdForLeaf(LEAF)).toBe(PTY));
+      const before = ipc.listening(SIGNAL);
+      const page = render(bridge());
+      await waitFor(() => expect(ipc.listening(SIGNAL)).toBe(before + 1));
+      const signal = (kind: string, agent: string | null = null) =>
+        act(() => ipc.emit(SIGNAL, { id: PTY, kind, agent, idle: false }));
+      signal("started", "codex");
+      for (const kind of signals) signal(kind);
+      page.unmount();
+      useAgentStore.setState({ sessions: {} });
+      ipc.answer = (cmd, args) =>
+        cmd === "pty_agent_standings"
+          ? [
+              {
+                id: PTY,
+                kind: "now",
+                agent: "codex",
+                state: "attention",
+                idle: false,
+              },
+            ]
+          : desktop(cmd, args);
+      render(bridge());
+      await waitFor(() =>
+        expect(ipc.argsOf("pty_agent_standings")).toHaveLength(2),
+      );
       await new Promise((r) => setTimeout(r, 0));
-    });
-    const answered = {
-      status: useAgentStore.getState().sessions[LEAF]?.status,
-      posted: posted().length,
-      bell: useAgentStore.getState().notifications.length,
-    };
-    signal({ id: PTY, kind: "attention", agent: null, idle: false });
+      seen[name] = {
+        posted: posted().filter((r) => r.kind === "attention").length,
+        bell: useAgentStore
+          .getState()
+          .notifications.filter((n) => n.kind === "attention").length,
+      };
+      startAfresh();
+      ipc.reset(desktop);
+    }
 
-    expect({ answered, posted: posted().length }).toEqual({
-      answered: { status: "working", posted: 0, bell: 0 },
-      posted: 1,
-    });
+    expect(seen).toEqual(
+      Object.fromEntries(cases.map(([name, , want]) => [name, want])),
+    );
   });
 
   it("in a private tab carries the fixed words and is marked private", async () => {
@@ -596,6 +703,15 @@ describe("a desktop agent's wait on the phone", () => {
     signal({ id: PTY, kind: "attention", agent: null, idle: false });
 
     expect(waitingByTab()).toEqual([[2, 1]]);
+  });
+
+  // The phone's link refuses the desktop's list of standings, so the phone
+  // never asks for it.
+  it("never asks the desktop where every terminal stands", async () => {
+    await listening(tabs(), { pane: true });
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(ipc.argsOf("pty_agent_standings")).toEqual([]);
   });
 
   // The agent store is shared: a session let go of there while the desktop's

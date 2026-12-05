@@ -407,12 +407,13 @@ impl Session {
     /// agent. Called once the session is in the map, so a page that listens
     /// hears it and one that asks after reads it. A live signal since then
     /// was told itself and ends the replayed standing, so nothing is told.
+    /// The host is told with the agent's lock free, so the reader never
+    /// waits on it.
     pub(super) fn tell_replayed(&self, id: u32) {
         let Some(tell) = lock(&self.on_standing).take() else {
             return;
         };
-        let now = lock(&self.agent);
-        let told = AgentNowSignal::standing(id, now.as_ref());
+        let told = self.standing(id);
         if !told.replayed {
             return;
         }
@@ -1880,6 +1881,29 @@ mod tests {
         assert_eq!(live, Ok(()));
         // The close, the release and the drop's own release.
         assert_eq!(before.0.load(Ordering::SeqCst), 3);
+    }
+
+    /// The host is told a replayed wait with the agent's lock free: the
+    /// reader takes that lock for every live signal, and a host that waits
+    /// on anything would stall it.
+    #[cfg(unix)]
+    #[test]
+    fn a_replayed_wait_is_told_with_the_agent_free() {
+        let session = local_with(Counting::default(), Arc::default());
+        let mark = format!("\x1b]777;{}attention\x07", crate::modules::agent::MARKER);
+        let (_, now) = AgentDetector::from_replay(mark.as_bytes(), 7);
+        *lock(&session.agent) = now;
+        let agent = session.agent.clone();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let into = told.clone();
+        *lock(&session.on_standing) = Some(Box::new(move |s: AgentNowSignal| {
+            lock(&into).push((s.state, agent.try_lock().is_ok()));
+        }));
+
+        session.tell_replayed(7);
+        session.tell_replayed(7);
+
+        assert_eq!(*lock(&told), [(Some("attention"), true)]);
     }
 
     use super::super::fanout::{Delivery, Replay, Subscriber};

@@ -107,6 +107,39 @@ function standingAfter(
 }
 
 /**
+ * The desktop terminals whose current wait a page of this browsing session
+ * told. Kept in `sessionStorage`, so a reload keeps it and a relaunch does
+ * not. A standing names no wait, so each terminal's mark lasts until it is
+ * heard doing anything but wait.
+ */
+const TOLD_KEY = "hylla:agent-waits-told";
+
+function toldWaits(): Set<number> {
+  try {
+    const raw = sessionStorage.getItem(TOLD_KEY);
+    const ids: unknown = raw === null ? [] : JSON.parse(raw);
+    return new Set(
+      Array.isArray(ids) ? ids.filter((id) => typeof id === "number") : [],
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+function markTold(pty: number, told: boolean): void {
+  const ids = toldWaits();
+  if (ids.has(pty) === told) return;
+  if (told) ids.add(pty);
+  else ids.delete(pty);
+  try {
+    if (ids.size === 0) sessionStorage.removeItem(TOLD_KEY);
+    else sessionStorage.setItem(TOLD_KEY, JSON.stringify([...ids]));
+  } catch {
+    // Without storage a reload tells the wait once more, never misses it.
+  }
+}
+
+/**
  * Says a terminal waits for the person, from the desktop only. The desktop
  * owns the shells and the Notices choices, and a phone hears by push: a
  * notice the phone sent too would reach the person twice, about a tab the
@@ -115,12 +148,14 @@ function standingAfter(
  * already have told it.
  */
 function tellWait(
+  pty: number,
   session: AgentSession,
   ctx: Ctx,
   idle: boolean,
   replayed = false,
 ): void {
   if (isPhoneBuild()) return;
+  if (!replayed) markTold(pty, true);
   route(session, "attention", ctx, idle, replayed);
 }
 
@@ -130,7 +165,7 @@ function tellWait(
  * listened is shown without being told again. A replayed wait is one bell
  * row and stays unclaimed: the agent's first live ask for it is told.
  */
-function catchUp(leafId: number, now: Standing, ctx: Ctx): void {
+function catchUp(pty: number, leafId: number, now: Standing, ctx: Ctx): void {
   const store = useAgentStore.getState();
   const had = store.sessions[leafId];
   if (now === null) {
@@ -154,7 +189,7 @@ function catchUp(leafId: number, now: Standing, ctx: Ctx): void {
     : store.claimAttention(leafId);
   if (!claimed) return;
   const session = useAgentStore.getState().sessions[leafId];
-  if (session) tellWait(session, ctx, now.idle, now.replayed);
+  if (session) tellWait(pty, session, ctx, now.idle, now.replayed);
 }
 
 /**
@@ -177,7 +212,7 @@ function leafFor(pty: number, tabs: Tab[]): number | null {
 function catchUpAll(standing: Map<number, Standing>, ctx: Ctx): void {
   for (const [pty, now] of standing) {
     const leafId = leafFor(pty, ctx.tabs);
-    if (leafId !== null) catchUp(leafId, now, ctx);
+    if (leafId !== null) catchUp(pty, leafId, now, ctx);
   }
 }
 
@@ -188,6 +223,10 @@ function handleSignal(
 ): void {
   const now = standingAfter(standing.get(sig.id), sig);
   if (now !== undefined) standing.set(sig.id, now);
+  // Anything but a wait ends the one told: the next is a new wait.
+  const waits =
+    sig.kind === "now" ? sig.state === "attention" : sig.kind === "attention";
+  if (!waits) markTold(sig.id, false);
   const leafId = leafFor(sig.id, ctx.tabs);
   if (leafId === null) return;
   const store = useAgentStore.getState();
@@ -197,7 +236,7 @@ function handleSignal(
     sig.kind === "now" ||
     (sig.kind !== "started" && sig.kind !== "exited" && !store.sessions[leafId])
   ) {
-    if (now !== undefined) catchUp(leafId, now, ctx);
+    if (now !== undefined) catchUp(sig.id, leafId, now, ctx);
     return;
   }
 
@@ -217,7 +256,7 @@ function handleSignal(
       // A wait they answered is reported as `working` before the next ask.
       if (!store.claimAttention(leafId)) return;
       const session = useAgentStore.getState().sessions[leafId];
-      if (session) tellWait(session, ctx, sig.idle);
+      if (session) tellWait(sig.id, session, ctx, sig.idle);
       return;
     }
     case "finished": {
@@ -236,12 +275,12 @@ function handleSignal(
 
 /**
  * Takes up what the desktop answered when the page asked where every
- * terminal stands. An earlier page may have told each wait already, so a
- * wait is only a bell row, and the agent's next live ask is told. `heard`
- * holds the last live signal for each terminal since the ask went out: the
- * answer may be older than it, so only the agent it names is taken, and
- * only when no live signal named one. An answer of no agent never ends a
- * session the store holds.
+ * terminal stands. A wait a page of this browsing session told, or one
+ * rebuilt from a replay, is only a bell row, and the agent's next live ask
+ * is told; any other wait is told. `heard` holds the last live signal for
+ * each terminal since the ask went out: the answer may be older than it, so
+ * it only names the agent (see {@link nameAgent}). An answer of no agent
+ * never ends a session the store holds.
  */
 function takeAnswer(
   sig: AgentSignal,
@@ -252,21 +291,7 @@ function takeAnswer(
   if (sig.kind !== "now") return;
   const live = heard.get(sig.id);
   if (live) {
-    // Only a start or a standing names the agent, and either is known here.
-    if (
-      sig.agent === null ||
-      standing.get(sig.id) !== undefined ||
-      live.kind === "now" ||
-      live.kind === "started" ||
-      live.kind === "exited"
-    ) {
-      return;
-    }
-    handleSignal(
-      { ...sig, state: live.kind, idle: live.idle, replayed: false },
-      ctx,
-      standing,
-    );
+    nameAgent(sig, live, ctx, standing);
     return;
   }
   if (sig.agent === null) {
@@ -275,7 +300,50 @@ function takeAnswer(
     handleSignal(sig, ctx, standing);
     return;
   }
-  handleSignal({ ...sig, replayed: true }, ctx, standing);
+  const replayed = sig.replayed === true || toldWaits().has(sig.id);
+  handleSignal({ ...sig, replayed }, ctx, standing);
+}
+
+/**
+ * Gives a terminal heard live since the ask the agent name only the answer
+ * carries, in the bridge's standing and the store's session, so the agent's
+ * next live ask is told. Each live signal was taken up itself, so this tells
+ * nothing a live signal told. A live wait no session here could take was
+ * told by nothing, so it is told now, as any wait is.
+ */
+function nameAgent(
+  sig: Extract<AgentSignal, { kind: "now" }>,
+  live: AgentSignal,
+  ctx: Ctx,
+  standing: Map<number, Standing>,
+): void {
+  // Only a start or a standing names the agent, and either is known here.
+  if (
+    sig.agent === null ||
+    standing.get(sig.id) !== undefined ||
+    live.kind === "now" ||
+    live.kind === "started" ||
+    live.kind === "exited"
+  ) {
+    return;
+  }
+  const now: Standing = {
+    agent: sig.agent,
+    state: live.kind,
+    idle: live.idle,
+    replayed: toldWaits().has(sig.id),
+  };
+  standing.set(sig.id, now);
+  const leafId = leafFor(sig.id, ctx.tabs);
+  if (leafId === null) return;
+  if (!useAgentStore.getState().sessions[leafId]) {
+    catchUp(sig.id, leafId, now, ctx);
+    return;
+  }
+  const agent = sig.agent;
+  useAgentStore.setState((s) => ({
+    sessions: { ...s.sessions, [leafId]: { ...s.sessions[leafId], agent } },
+  }));
 }
 
 export function AgentNotificationsBridge({
@@ -318,6 +386,8 @@ export function AgentNotificationsBridge({
           return;
         }
         unlisten = u;
+        // The phone's link refuses this ask.
+        if (isPhoneBuild()) return;
         // Asked only once listening, so no change falls between the answer
         // and the signals: a standing the desktop emitted before this page
         // listened, or before it reloaded, is not lost.
