@@ -6,8 +6,13 @@
 //! as no end ([`end_from_stored`]), and every statement about closed rows or
 //! the high water leaves it out ([`open_end`], [`not_open_end`]). The tests
 //! "this row is open", "this row is closed" and a reader's snapshot predicate
-//! are spelled here, once, with the working-band test. A statement that compares a window with a bound or with another row's
-//! window in its own way still writes that comparison where it is used.
+//! are spelled here, once, with the working-band test. A statement that
+//! compares a window with a bound or with another row's window in its own way
+//! still writes that comparison where it is used.
+//!
+//! Each fragment is spelled once for each [`Layout`] ([`null_open`],
+//! [`max_open`]), and a statement takes the fragments of its file's layout
+//! through [`per_layout`] or [`in_layout`].
 //!
 //! The text these items produce is load-bearing, byte for byte:
 //! - a partial index is used only by a query that repeats its predicate as the
@@ -30,59 +35,199 @@ pub(crate) const START: &str = "snapshot_start";
 /// The column a window ends at; NULL or [`OPEN`] while the row is open.
 pub(crate) const END: &str = "snapshot_end";
 
-/// "This row is open", as SQL text, for a `const` or a `concat!`.
-///
-/// With no argument the column is unqualified; with a literal such as `"n."`
-/// it is qualified by that table alias.
-macro_rules! window_open {
-    () => {
-        "snapshot_end IS NULL"
+/// How a file keeps the end of an open window, read from its stamp. Every
+/// statement about an open or a closed row, and every index and trigger that
+/// names one, is rendered in the file's layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Layout {
+    /// An open end is NULL.
+    NullOpen,
+    /// An open end is [`OPEN`]. Until a format writes it, it renders the
+    /// text of [`Layout::NullOpen`].
+    MaxOpen,
+}
+
+impl Layout {
+    /// Every layout, in the order [`PerLayout`] holds them.
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 2] = [Self::NullOpen, Self::MaxOpen];
+
+    /// This layout's place in a [`PerLayout`].
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::NullOpen => 0,
+            Self::MaxOpen => 1,
+        }
+    }
+}
+
+/// One statement's text in each [`Layout`], made by [`per_layout`] at
+/// compile time.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PerLayout([&'static str; 2]);
+
+impl PerLayout {
+    /// The texts in the order of [`Layout::index`].
+    pub(crate) const fn new(texts: [&'static str; 2]) -> Self {
+        Self(texts)
+    }
+
+    /// The text in `layout`.
+    pub(crate) const fn get(self, layout: Layout) -> &'static str {
+        self.0[layout.index()]
+    }
+}
+
+/// A statement in each [`Layout`], as a [`PerLayout`]: `per_layout!(|w| body)`
+/// renders `body` once for each layout, with `w` naming that layout's
+/// fragments ([`null_open`], [`max_open`]). `body` is a `concat!` or a
+/// literal; use it in a `const`.
+macro_rules! per_layout {
+    (|$w:ident| $body:expr) => {
+        $crate::window::PerLayout::new([
+            {
+                use $crate::window::null_open as $w;
+                $body
+            },
+            {
+                use $crate::window::max_open as $w;
+                $body
+            },
+        ])
     };
-    ($qualifier:literal) => {
-        concat!($qualifier, "snapshot_end IS NULL")
+}
+pub(crate) use per_layout;
+
+/// `body` in `layout`, with `w` naming that layout's fragments, as in
+/// [`per_layout`]: `in_layout!(layout, |w| w::open!("n."))`. A `format!`
+/// cannot take a fragment inside its own literal this way; it takes the
+/// fragment as an argument instead.
+macro_rules! in_layout {
+    ($layout:expr, |$w:ident| $body:expr) => {
+        match $layout {
+            $crate::window::Layout::NullOpen => {
+                use $crate::window::null_open as $w;
+                $body
+            }
+            $crate::window::Layout::MaxOpen => {
+                use $crate::window::max_open as $w;
+                $body
+            }
+        }
+    };
+}
+pub(crate) use in_layout;
+
+/// The window fragments of [`Layout::NullOpen`], as SQL text for a `const`
+/// or a `concat!`. With no argument a fragment's column is unqualified; with
+/// a literal such as `"n."` it is qualified by that table alias.
+pub(crate) mod null_open {
+    /// "This row is open".
+    macro_rules! open {
+        ($($qualifier:literal)?) => {
+            concat!($($qualifier,)? "snapshot_end IS NULL")
+        };
+    }
+    pub(crate) use open;
+
+    /// "This row is closed".
+    macro_rules! closed {
+        ($($qualifier:literal)?) => {
+            concat!($($qualifier,)? "snapshot_end IS NOT NULL")
+        };
+    }
+    pub(crate) use closed;
+
+    /// The open end: the literal of [`OPEN`](hylla_model::axes::OPEN). A
+    /// literal, never a bound value, so a statement's text, and with it the
+    /// statement cache and its plan, is the same on every call.
+    macro_rules! open_end {
+        () => {
+            "9223372036854775807"
+        };
+    }
+    pub(crate) use open_end;
+
+    /// "This row's end is not the open end". A statement about closed rows or
+    /// about the high water adds it beside [`closed`], so a row whose end
+    /// holds [`OPEN`](hylla_model::axes::OPEN) never counts as closed. A NULL
+    /// end fails it as well, so it never stands alone where an open NULL row
+    /// must still count. It is `<`, not `<>`: no end lies above the open
+    /// end, so both say the same, but only `<` bounds a range on an index
+    /// whose last column is the end, so a seek on the closed rows stops short
+    /// of the open-end entries.
+    macro_rules! not_open_end {
+        ($($qualifier:literal)?) => {
+            concat!(
+                $($qualifier,)?
+                "snapshot_end < ",
+                $crate::window::null_open::open_end!()
+            )
+        };
+    }
+    pub(crate) use not_open_end;
+}
+
+/// The window fragments of [`Layout::MaxOpen`], spelled as in
+/// [`null_open`]. Each renders the [`null_open`] text until a format keeps
+/// an open end as [`OPEN`].
+pub(crate) mod max_open {
+    /// "This row is open".
+    macro_rules! open {
+        ($($qualifier:literal)?) => {
+            $crate::window::null_open::open!($($qualifier)?)
+        };
+    }
+    pub(crate) use open;
+
+    /// "This row is closed".
+    macro_rules! closed {
+        ($($qualifier:literal)?) => {
+            $crate::window::null_open::closed!($($qualifier)?)
+        };
+    }
+    pub(crate) use closed;
+
+    /// "This row's end is not the open end".
+    macro_rules! not_open_end {
+        ($($qualifier:literal)?) => {
+            $crate::window::null_open::not_open_end!($($qualifier)?)
+        };
+    }
+    pub(crate) use not_open_end;
+}
+
+/// "This row is open" in the [`Layout::NullOpen`] text, for a statement that
+/// does not take a layout yet.
+macro_rules! window_open {
+    ($($qualifier:literal)?) => {
+        $crate::window::null_open::open!($($qualifier)?)
     };
 }
 pub(crate) use window_open;
 
-/// "This row is closed", as SQL text, for a `const` or a `concat!`.
-///
-/// Takes a table alias as [`window_open`] does.
+/// "This row is closed" in the [`Layout::NullOpen`] text, as
+/// [`window_open`].
 macro_rules! window_closed {
-    () => {
-        "snapshot_end IS NOT NULL"
-    };
-    ($qualifier:literal) => {
-        concat!($qualifier, "snapshot_end IS NOT NULL")
+    ($($qualifier:literal)?) => {
+        $crate::window::null_open::closed!($($qualifier)?)
     };
 }
 pub(crate) use window_closed;
 
-/// The open end as SQL text: the literal of [`OPEN`], for a `concat!`.
-///
-/// A literal, never a bound value, so a statement's text, and with it the
-/// statement cache and its plan, is the same on every call.
+/// The open end, as [`window_open`].
 macro_rules! open_end {
     () => {
-        "9223372036854775807"
+        $crate::window::null_open::open_end!()
     };
 }
 pub(crate) use open_end;
 
-/// "This row's end is not the open end", as SQL text for a `concat!`.
-///
-/// A statement about closed rows or about the high water adds it beside
-/// [`window_closed`], so a row whose end holds [`OPEN`] never counts as
-/// closed. Takes a table alias as [`window_open`] does. A NULL end fails it
-/// as well, so it never stands alone where an open NULL row must still count.
-/// It is `<`, not `<>`: no end lies above [`OPEN`], so both say the same,
-/// but only `<` bounds a range on an index whose last column is the end, so
-/// a seek on the closed rows stops short of the open-end entries.
+/// "This row's end is not the open end" in the [`Layout::NullOpen`] text, as
+/// [`window_open`].
 macro_rules! not_open_end {
-    () => {
-        concat!("snapshot_end < ", $crate::window::open_end!())
-    };
-    ($qualifier:literal) => {
-        concat!($qualifier, "snapshot_end < ", $crate::window::open_end!())
+    ($($qualifier:literal)?) => {
+        $crate::window::null_open::not_open_end!($($qualifier)?)
     };
 }
 pub(crate) use not_open_end;
@@ -395,6 +540,53 @@ mod tests {
         for stored in [None, Some(OPEN), Some(OPEN - 1), Some(0)] {
             let test_support = hylla_test_support::rows::end_from_stored(stored);
             assert_eq!(test_support, end_from_stored(stored), "{stored:?}");
+        }
+    }
+
+    #[test]
+    fn each_layout_spells_the_fragments_as_today() {
+        for layout in Layout::ALL {
+            let cases = [
+                (
+                    "open",
+                    in_layout!(layout, |w| w::open!()),
+                    "snapshot_end IS NULL",
+                ),
+                (
+                    "qualified open",
+                    in_layout!(layout, |w| w::open!("n.")),
+                    "n.snapshot_end IS NULL",
+                ),
+                (
+                    "closed",
+                    in_layout!(layout, |w| w::closed!()),
+                    "snapshot_end IS NOT NULL",
+                ),
+                (
+                    "qualified closed",
+                    in_layout!(layout, |w| w::closed!("later.")),
+                    "later.snapshot_end IS NOT NULL",
+                ),
+                (
+                    "not the open end",
+                    in_layout!(layout, |w| w::not_open_end!()),
+                    "snapshot_end < 9223372036854775807",
+                ),
+                (
+                    "qualified not the open end",
+                    in_layout!(layout, |w| w::not_open_end!("c.")),
+                    "c.snapshot_end < 9223372036854775807",
+                ),
+            ];
+            for (name, rendered, today) in cases {
+                assert_eq!(rendered, today, "{name} in {layout:?}");
+            }
+            let open = per_layout!(|w| concat!("WHERE ", w::open!("e.")));
+            assert_eq!(
+                open.get(layout),
+                "WHERE e.snapshot_end IS NULL",
+                "{layout:?}"
+            );
         }
     }
 

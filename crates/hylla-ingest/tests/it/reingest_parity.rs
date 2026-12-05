@@ -7,8 +7,6 @@
 //! ([`IngestPipeline::with_every_pass_in_full`]). After each one, every open
 //! edge of the two graphs is compared by every stored field but its window,
 //! the fields the unchanged-file check compares, and every node by its core.
-//! An ingest again in a fresh world would not do: it mints a new id for a
-//! renamed declaration, where an ingest again keeps the first one.
 //!
 //! The second commit holds one case per way a filter could miss an edge. The
 //! project-file case changes `Cargo.toml` alone in a third commit: a changed
@@ -357,8 +355,7 @@ struct Case {
     name: &'static str,
     /// The commit that changes this case's files.
     at: Commit,
-    /// Whether the edge is new at `at`, so world B must lack it before. A
-    /// rename or a move may keep the first id, so its edge can stay the same.
+    /// Whether the edge is new at `at`, so world B must lack it before.
     absent_before: bool,
     files: &'static [FixtureFile],
     edge: CaseEdge,

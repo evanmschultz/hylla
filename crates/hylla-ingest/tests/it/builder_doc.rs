@@ -1,26 +1,16 @@
 //! Fast integration tier ("fast" = in-process SQLite, real bage parse,
 //! real markdown/PDF fixtures, no Docker) for U2.5's doc builders:
 //! [`hylla_ingest::builder::doc::DocBuilder`] (markdown section
-//! slug-chain, rename alias) against a REAL [`SqliteStorage`]-backed slot
-//! registry, and [`hylla_ingest::builder::docload::DocLoadBuilder`]
+//! slug-chain, ids by path) applied to a REAL [`SqliteStorage`], and
+//! [`hylla_ingest::builder::docload::DocLoadBuilder`]
 //! (`doc.Doc`->`doc.Page` spine) against a REAL `PdfiumDocLoader` +
 //! `FsBlobStore` wherever the native pdfium library is present.
 
 use camino::Utf8PathBuf;
-use hylla_ingest::StorageNodeLookup;
 use hylla_ingest::builder::{DocBuilder, DocLoadBuilder};
 use hylla_model::{ArtifactRef, NodeId, Scope, Snapshot};
 use hylla_storage_sqlite::SqliteStorage;
 use tempfile::TempDir;
-
-/// The lookup every ingest builds with, read from `storage` as it stands now.
-/// It is a snapshot of the base, so each build reads a fresh one: a build
-/// after an `apply` must see that apply's rows.
-async fn base(storage: &SqliteStorage, artifact: &ArtifactRef) -> StorageNodeLookup {
-    StorageNodeLookup::read(storage, &Scope::Artifact(artifact.clone()), None)
-        .await
-        .expect("read the base")
-}
 
 async fn store() -> SqliteStorage {
     let storage = SqliteStorage::open_in_memory().await.expect("open");
@@ -36,7 +26,6 @@ fn write_markdown(dir: &TempDir, content: &str) -> Utf8PathBuf {
 
 #[tokio::test]
 async fn builder_doc_markdown_fixture_yields_a_nested_section_chain_with_slugs() {
-    let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/doc", "main").unwrap();
     let dir = TempDir::new().unwrap();
 
@@ -45,9 +34,8 @@ async fn builder_doc_markdown_fixture_yields_a_nested_section_chain_with_slugs()
         "# Title\n\nIntro.\n\n## Installation\n\nSteps.\n\n### Quick Start\n\nGo.\n\n## Usage\n\nUse it.\n",
     );
 
-    let out = DocBuilder::new(&base(&storage, &artifact).await)
+    let out = DocBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &path)
-        .await
         .expect("build markdown file");
 
     let sections: Vec<_> = out
@@ -98,11 +86,10 @@ async fn builder_doc_markdown_fixture_yields_a_nested_section_chain_with_slugs()
 /// Regression for the phantom-preamble-section bug: tree-sitter-md wraps
 /// ANY content preceding the first heading in its own synthetic `section`
 /// node with no `*_heading` child. `DocBuilder` must skip that wrapper
-/// entirely (no empty-slug `doc.Section`, no ordinal shift) rather than
+/// entirely (no empty-slug `doc.Section`) rather than
 /// mint it as sibling 0 ahead of the real "Title" section.
 #[tokio::test]
 async fn builder_doc_preamble_before_first_heading_does_not_mint_a_phantom_section() {
-    let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/doc-preamble", "main").unwrap();
     let dir = TempDir::new().unwrap();
 
@@ -111,9 +98,8 @@ async fn builder_doc_preamble_before_first_heading_does_not_mint_a_phantom_secti
         "![badge](https://example.com/badge.svg)\n\nSome preamble text.\n\n# Title\n\nBody.\n",
     );
 
-    let out = DocBuilder::new(&base(&storage, &artifact).await)
+    let out = DocBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &path)
-        .await
         .expect("build markdown file with preamble");
 
     let sections: Vec<_> = out
@@ -135,7 +121,7 @@ async fn builder_doc_preamble_before_first_heading_does_not_mint_a_phantom_secti
     assert_eq!(title.core.name.as_str(), "Title");
     assert!(
         title.core.id.as_str().ends_with("/title"),
-        "the real heading keeps ordinal 0's slug segment, not shifted past a phantom: {}",
+        "the real heading's slug segment is its own title, not shifted past a phantom: {}",
         title.core.id
     );
     assert!(
@@ -158,14 +144,13 @@ async fn builder_doc_a_heading_of_tags_only_gives_a_named_section_that_applies()
     for (n, (name, src)) in cases.iter().enumerate() {
         let storage = store().await;
         let artifact = ArtifactRef::new(format!("github.com/me/doc-tags-{n}"), "main").unwrap();
-        let out = DocBuilder::new(&base(&storage, &artifact).await)
+        let out = DocBuilder::new()
             .build_bytes(
                 &artifact,
                 Snapshot::new(1),
                 camino::Utf8Path::new("README.md"),
                 src.as_bytes(),
             )
-            .await
             .unwrap_or_else(|e| panic!("{name}: build: {e}"));
         let titles: Vec<&str> = out
             .nodes
@@ -192,15 +177,13 @@ async fn builder_doc_a_heading_of_tags_only_gives_a_named_section_that_applies()
 /// empty-slug phantom whose id is the file id with a bare trailing slash.
 #[tokio::test]
 async fn builder_doc_headless_markdown_yields_no_phantom_section() {
-    let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/doc-headless", "main").unwrap();
     let dir = TempDir::new().unwrap();
 
     let path = write_markdown(&dir, "Just a paragraph, no heading at all.\n");
 
-    let out = DocBuilder::new(&base(&storage, &artifact).await)
+    let out = DocBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &path)
-        .await
         .expect("build headless markdown file");
 
     let sections: Vec<_> = out
@@ -214,85 +197,67 @@ async fn builder_doc_headless_markdown_yields_no_phantom_section() {
     );
 }
 
+/// A renamed heading is a new node at its new path: its id and its child's
+/// change, and no alias edge is minted.
 #[tokio::test]
-async fn builder_doc_heading_rename_reingest_keeps_the_primary_id_and_mints_an_alias_edge() {
-    let storage = store().await;
+async fn builder_doc_heading_rename_reingest_opens_a_new_id_and_mints_no_alias_edge() {
     let artifact = ArtifactRef::new("github.com/me/doc-rename", "main").unwrap();
-    let scope = Scope::Artifact(artifact.clone());
     let dir = TempDir::new().unwrap();
+    let section = |out: &hylla_ingest::builder::DocBuildOutput, name: &str| -> NodeId {
+        out.nodes
+            .iter()
+            .find(|n| n.core.kind.as_str() == "doc.Section" && n.core.name.as_str() == name)
+            .unwrap_or_else(|| panic!("{name} section present"))
+            .core
+            .id
+            .clone()
+    };
 
-    let path_v1 = write_markdown(&dir, "# Title\n\n## Overview\n\nBody.\n");
-    let out_v1 = DocBuilder::new(&base(&storage, &artifact).await)
+    let path_v1 = write_markdown(&dir, "# Title\n\n## Overview\n\n### Detail\n\nBody.\n");
+    let out_v1 = DocBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &path_v1)
-        .await
         .expect("build v1");
-    let overview_id = out_v1
-        .nodes
-        .iter()
-        .find(|n| n.core.kind.as_str() == "doc.Section" && n.core.name.as_str() == "Overview")
-        .expect("Overview section present")
-        .core
-        .id
-        .clone();
-
-    storage
-        .apply(hylla_model::ChangeSet {
-            scope: scope.clone(),
-            evict_file_paths: Vec::new(),
-            nodes: out_v1.nodes,
-            edges: out_v1.edges,
-        })
-        .await
-        .expect("apply v1");
 
     // v2 renames "Overview" -> "Summary" in place.
-    let path_v2 = write_markdown(&dir, "# Title\n\n## Summary\n\nBody.\n");
-    let out_v2 = DocBuilder::new(&base(&storage, &artifact).await)
+    let path_v2 = write_markdown(&dir, "# Title\n\n## Summary\n\n### Detail\n\nBody.\n");
+    let out_v2 = DocBuilder::new()
         .build_file(&artifact, Snapshot::new(2), &path_v2)
-        .await
         .expect("build v2");
 
-    let renamed_id = out_v2
-        .nodes
-        .iter()
-        .find(|n| n.core.kind.as_str() == "doc.Section" && n.core.name.as_str() == "Summary")
-        .expect("renamed section present")
-        .core
-        .id
-        .clone();
+    let (overview, summary) = (section(&out_v1, "Overview"), section(&out_v2, "Summary"));
+    assert!(overview.as_str().ends_with("/title/overview"), "{overview}");
+    assert!(summary.as_str().ends_with("/title/summary"), "{summary}");
+    let (detail_v1, detail_v2) = (section(&out_v1, "Detail"), section(&out_v2, "Detail"));
+    assert_eq!(detail_v1.as_str(), format!("{overview}/detail"));
     assert_eq!(
-        renamed_id, overview_id,
-        "the primary id stays anchored to the first-encountered slug across a rename"
+        detail_v2.as_str(),
+        format!("{summary}/detail"),
+        "a child's path holds its renamed parent"
     );
-
-    let alias_edges: Vec<_> = out_v2
-        .edges
-        .iter()
-        .filter(|e| e.label() == "renamed-to")
-        .collect();
-    assert_eq!(alias_edges.len(), 1, "exactly one rename alias edge");
-    assert_eq!(alias_edges[0].from, overview_id);
-    assert_ne!(alias_edges[0].to, overview_id);
+    assert_eq!(section(&out_v1, "Title"), section(&out_v2, "Title"));
+    assert!(
+        out_v2.edges.iter().all(|e| e.label() != "renamed-to"),
+        "no alias edge: {:?}",
+        out_v2.edges
+    );
 }
 
-/// A heading renamed again and again keeps its first id, and the alias edge
-/// each build mints runs from that id; renamed back, it mints none.
+/// A heading renamed again and again is, each time, the node at the path its
+/// current title mints; renamed back, it is the first node again.
 #[tokio::test]
-async fn builder_doc_heading_renamed_repeatedly_keeps_its_first_id() {
+async fn builder_doc_heading_renamed_repeatedly_is_the_node_at_each_new_path() {
     let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/doc-renames", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     let path = camino::Utf8Path::new("README.md");
 
-    let mut first_id: Option<NodeId> = None;
     for (n, title) in ["Overview", "Summary", "Recap", "Digest", "Overview"]
         .into_iter()
         .enumerate()
     {
         let src = format!("# Title\n\n## {title}\n\nBody.\n");
-        let out = DocBuilder::new(&base(&storage, &artifact).await)
+        let out = DocBuilder::new()
             .build_bytes(&artifact, Snapshot::new(n as i64 + 1), path, src.as_bytes())
-            .await
             .unwrap_or_else(|e| panic!("build {title}: {e}"));
         let id = out
             .nodes
@@ -302,31 +267,18 @@ async fn builder_doc_heading_renamed_repeatedly_keeps_its_first_id() {
             .core
             .id
             .clone();
-        let first = first_id.get_or_insert_with(|| id.clone()).clone();
-        assert_eq!(id, first, "{title} keeps the first id");
-
-        let aliases: Vec<_> = out
-            .edges
-            .iter()
-            .filter(|e| e.label() == "renamed-to")
-            .map(|e| (e.from.clone(), e.to.clone()))
-            .collect();
-        if title == "Overview" {
-            assert!(aliases.is_empty(), "{title}: {aliases:?}");
-        } else {
-            assert_eq!(aliases.len(), 1, "{title}: {aliases:?}");
-            assert_eq!(
-                aliases[0].0, first,
-                "{title}: the alias runs from the first id"
-            );
-            assert!(
-                aliases[0]
-                    .1
-                    .as_str()
-                    .ends_with(&format!("/{}", title.to_lowercase())),
-                "{title}: the alias runs to the current name: {aliases:?}"
-            );
-        }
+        assert_eq!(
+            id.as_str(),
+            format!(
+                "github.com/me/doc-renames@main/README.md/title/{}",
+                title.to_lowercase()
+            ),
+            "{title} is the node at its own path"
+        );
+        assert!(
+            out.edges.iter().all(|e| e.label() != "renamed-to"),
+            "{title}: no alias edge"
+        );
 
         storage
             .apply(hylla_model::ChangeSet {
@@ -337,6 +289,11 @@ async fn builder_doc_heading_renamed_repeatedly_keeps_its_first_id() {
             })
             .await
             .unwrap_or_else(|e| panic!("apply {title}: {e}"));
+        let head = storage
+            .get_node(&scope, &id)
+            .await
+            .unwrap_or_else(|e| panic!("{title} is open at head: {e}"));
+        assert_eq!(head.core.name.as_str(), title);
     }
 }
 

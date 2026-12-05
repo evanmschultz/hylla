@@ -489,10 +489,10 @@ and runs only what it selects.
   each `cargo xtask` command a hosted workflow starts (`ci-job`, `gate-plan`, `build-trim`), every
   module that code names, `main.rs`, `lib.rs` and `Cargo.toml`. Every other xtask file reaches
   xtask alone, as a leaf package's file does, but `check-mine` and `build-empty`, which the local
-  plan still judges by every tier: the run service (except `config.rs`,
-  `operator_job.rs`, `service.rs` and `fixture_runner.rs`, which define what the gate checkout
-  takes from it), `heavy-run`, the programs under `xtask/src/bin/`, the mutant watchdog,
-  `gate-proof` and the other commands no hosted job starts, the coverage floor's judge, the
+  plan still judges by every tier: the run service (except `config.rs` and `operator_job.rs`,
+  which define the constants the gate checkout takes from it), `heavy-run`, the programs under
+  `xtask/src/bin/`, the mutant watchdog, `gate-proof` and the other commands no hosted job
+  starts, the coverage floor's judge, the
   scratch root's check, the test-program check that only xtask's own tests run, and
   `xtask/tests/`. Each is a rule in `RULES`. `xtask/src/gate_map/hosted_reach.rs` fails when a
   hosted job's code reaches a narrowed file or a workflow starts xtask in a form it cannot trace.
@@ -504,10 +504,10 @@ and runs only what it selects.
   helper are) brings the macOS test job
   (`mac-crates`), as a file that holds such a gate itself does.
 - **Local tools keep only the hosted checks that still read them.** Some paths are tools only
-  this Mac runs, and nothing of Hylla uses them for users: the git-write tool (`.hylla/lane/`),
-  the build-folder cleaner (`.hylla/build-clean/`) with worktrunk's hooks (`.config/wt.toml`,
-  `.worktreeinclude`), the explainer kit (`.hylla/explain-kit/`), the contributor configuration
-  and hooks (`.claude/`, `.githooks/`), xtask's
+  this Mac runs, and nothing of Hylla uses them for users: worktrunk's hooks (`.config/wt.toml`,
+  whose hooks run the build-folder cleaner) and the list of ignored files a new worktree copies
+  (`.worktreeinclude`), the explainer kit (`.hylla/explain-kit/`), the contributor
+  configuration and hooks (`.claude/`, `.githooks/`), xtask's
   commands no hosted job starts (the narrowed ones above, `check-mine` and `build-empty`), and
   the run service's and the mutant watchdog's tests under `xtask/tests/`. Their rules carry
   `LocalTool`. Hosted lint still compiles the whole workspace and runs the hook suites, the
@@ -517,7 +517,9 @@ and runs only what it selects.
   package) and the phone suite's team-id search (`frontend-unit`); an xtask file also brings the
   macOS test job for xtask when it holds macOS code. It reaches no other package and never every
   job, and a local tool outside xtask never brings the macOS test job. The local plan
-  (`ci-job changed`, `check-mine`, this recipe) selects for them what it selected before. A
+  (`ci-job changed`, `check-mine`, this recipe) selects for them what it selected before, but for
+  worktrunk's two files: their hooks' test lives in the local tools' own repository (`tools/`),
+  so in this repository they reach no package and nothing here tests them. A
   change that touches other paths too keeps their whole plan. The agent launcher
   (`.hylla/launcher/`), `scripts/`, `AGENTS.md` and `.hylla/constitutions.json` are not local
   tools. `LOCAL_TOOL_MODULES` in `xtask/src/gate_map/hosted_reach.rs` names each local xtask
@@ -966,9 +968,9 @@ corpus.** Standalone is the requirement: ingest is language-server-first and the
 of the ingest root alone, so a workspace member would seed a copy whose manifest inherits keys no
 workspace supplies (`seed_fixture_repo`, `crates/hylla-fe-api/src/bin/devserver.rs`).
 `search.spec.ts` and `graph-scale.spec.ts` measure against `hylla@main` and therefore
-SKIP, naming the absent scope and what is served (`skipUnlessDogfoodCorpus`,
-`app/tests/e2e/corpus-scope.ts`), unless the devserver is run with `--db` on the fixture
-(`docs/fixtures/FE3B_E4C0_FIXTURE.json`) and reused. **Those two specs guard nothing in a default
+SKIP, naming the absent scope, what is served and card `graph-scale-test-without-fe3b-db-2026-11-08`
+(`skipUnlessDogfoodCorpus`, `app/tests/e2e/corpus-scope.ts`): the fixture database they were pinned to
+is deleted, and `docs/fixtures/FE3B_E4C0_FIXTURE.json` keeps only its retired identity. **Those two specs guard nothing in a default
 run; a green `step e2e` is not evidence for FE2 search or FE3b scale.** An unreachable or erroring
 backend THROWS there rather than skipping — a dead backend must never launder into a pass.
 **THE SEED IS ONE ARTIFACT, AND THE CORPUS IS SHARED AND MUTABLE — a spec that needs a second
@@ -1024,14 +1026,9 @@ Local properties that need care:
     (`reaches_workspace_builds` in `xtask/src/gate_map.rs`). Its guards still run: each reads the
     whole tree. Its hook suites run only when a hook input changed (above). The Tauri crates are outside the workspace: `tauri-suites` runs their clippy and tests, and the nightly's `docs` job their rustdoc check.
     `ci-job lint` and `all` keep both builds.
-  - On GitHub only, lint's whole-workspace clippy and rustdoc check leave out `hylla-lane` and
-    `hylla-build-clean` (`--exclude`, from `gate_map::MAC_LEFT_OUT`), the developer's own machine
-    tools: GitHub runs nothing against them. The hosted lint step sets
-    `XTASK_LINT_LEAVES_OUT_LOCAL_TOOLS: "1"` (`ci_job::LINT_LEAVES_OUT_LOCAL_TOOLS_ENV`), and
-    the nightly's `docs` job passes the same two `--exclude` flags. A `cargo xtask ci-job lint`
-    on this Mac has the key unset and checks both tools; `ci-job changed` refuses the key, as it
-    refuses every key that narrows a merge proof. `cargo xtask check-mine` runs their clippy by
-    `-p` when a change reaches them.
+  - The git-write tool (`lane`) and the build-folder cleaner (`hylla-build`) live in the local
+    tools' own git repository at `tools/` in the main checkout, which this repository's
+    `.gitignore` ignores. No gate, hosted or local, builds, lints or tests them.
   - **A gate round leaves the docs build out of `lint`.** In `ci-job changed` in the gate's
     checkout, `lint` drops its whole-workspace rustdoc check (`cargo doc --locked --workspace
     --all-features --no-deps` under `RUSTDOC_FLAGS`). It prints `lint: <step label> is not selected: not in a
@@ -1160,7 +1157,7 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
 - **The nightly runs on GitHub's hosted runners.** `.github/workflows/nightly.yml` runs once a
   night (10:37 UTC, night in US Pacific time) and on demand (`workflow_dispatch`), never on a push
   or a pull request. It has eight jobs, each on a free standard runner: `docs` (`cargo doc` with
-  warnings denied, the two machine tools left out), `hook-suites` and `timing` on `ubuntu-24.04`,
+  warnings denied), `hook-suites` and `timing` on `ubuntu-24.04`,
   and `real-app`, `mac-crates`, `mac-tauri`, `browser-build` and `browser` on `macos-26`. The two
   browser jobs run on macOS because the product runs only there for now: elsewhere every board
   write warns that Hylla could not check who holds a name (`crates/hylla-work/src/queue_holder.rs`),
@@ -1203,8 +1200,9 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   Mac jobs), and only while the repository is public. `cargo xtask gate-plan` selects its jobs from
   the changed files; a change to local tools alone (above) runs only the checks that still read
   them. It runs the format and lock checks, the dependency scans, `cargo xtask ci-job
-  lint`, the gate's test build once as a nextest archive and six hashed partitions of it side by
-  side, the two front-end jobs, the tests of the crates with macOS code and `ci-job tauri-suites` on
+  lint`, the gate's test build once as a nextest archive and hashed partitions of it side by
+  side (one when the plan selects at most `gate_map::ONE_PART_MAX_PACKAGES` packages, else six),
+  the two front-end jobs, the tests of the crates with macOS code and `ci-job tauri-suites` on
   a Mac runner. The partitions compile nothing: their test step sets `TEST_PROGRAMS_PREBUILT`
   (`hylla_config::test_programs_env`), so a stand-in program that a test starts through
   `hylla_test_support` comes from the archive as it is, and a missing one fails its test. Every
@@ -1247,7 +1245,7 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   (`gate_map::mac_scope`), and its summary then says "hand-over tests left out"; the nightly runs
   them every night. The filter names the tests' own program only while
   `crates/hylla-sessions/tests/handover.rs` exists in the checkout. Its job `gate` is the one check to
-  require. On a pull request a job, the test build with its six partitions as one group, or one
+  require. On a pull request a job, the test build with every partition of its run's split as one group, or one
   of the frontend job's two steps, that an earlier run of the same pull request passed on an
   ancestor head does not run again when the map's plan of the change from that head to the tree
   under test, main's changes included, does not select it. A frontend step is judged by its own
@@ -1314,8 +1312,7 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   saves none, since its half-built cache recorded as built on its commit would test stale code. A
   job saves only when it builds the same set in every run; the hosted `mac-crates` tests only the
   packages a change reaches, so it never saves, and the nightly's `mac-crates`, which tests every
-  package, is that cache's only saver; it saves when its build step passed, whatever its tests then say. It leaves out the tests of `hylla-lane` and `hylla-build-clean`, the developer's
-  own machine tools, which name programs at his Mac's paths. Its `gate` check, green on a pull
+  package, is that cache's only saver; it saves when its build step passed, whatever its tests then say. Its `gate` check, green on a pull
   request's exact head commit, is the merge gate (AGENTS.md, "Git and worktrees").
 - **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the
   launchd timer `io.hylla.nightly` into `~/Library/LaunchAgents/io.hylla.nightly.plist` and loads

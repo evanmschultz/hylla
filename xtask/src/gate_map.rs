@@ -452,16 +452,6 @@ pub const RULES: &[Rule] = &[
               here",
     },
     Rule {
-        pat: Pat::File("xtask/src/heavy_queue/service.rs"),
-        effects: &[Everything],
-        why: "the run service; the gate checkout reads the process table through it",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/heavy_queue/fixture_runner.rs"),
-        effects: &[Everything],
-        why: "the process-table read the gate checkout reaches through the run service",
-    },
-    Rule {
         pat: Pat::Under("xtask/src/heavy_queue/"),
         effects: &[PackageAt("xtask/"), LocalTool],
         why: "the local run service, which no hosted job runs",
@@ -485,6 +475,12 @@ pub const RULES: &[Rule] = &[
         pat: Pat::File("xtask/src/mutant_watch.rs"),
         effects: &[PackageAt("xtask/"), LocalTool],
         why: "the mutant watchdog, which no hosted job runs",
+    },
+    Rule {
+        pat: Pat::File("xtask/src/nightly_timer.rs"),
+        effects: &[PackageAt("xtask/"), LocalTool],
+        why: "the launchd timer that hands the nightly job to the run service, which no hosted job \
+              runs",
     },
     Rule {
         pat: Pat::File("xtask/src/gate_proof.rs"),
@@ -646,23 +642,11 @@ pub const RULES: &[Rule] = &[
         effects: &[T(Tier::Lint), T(Tier::GateTests), LocalTool],
         why: "contributor configuration reaches the native gate's checks",
     },
-    // The contributor tools are workspace members: a change reaches the tool and its dependents.
-    // The build-folder cleaner and the git-write tool are local tools: on GitHub they reach no
-    // package and keep only the checks that still read them; the agent launcher is not marked.
+    // The agent launcher is a workspace member: a change reaches it and its dependents.
     Rule {
         pat: Pat::Under(".hylla/launcher/"),
         effects: &[Owner],
         why: "the agent launcher, a workspace package",
-    },
-    Rule {
-        pat: Pat::Under(".hylla/build-clean/"),
-        effects: &[Owner, LocalTool],
-        why: "the build-folder cleaner, a workspace package",
-    },
-    Rule {
-        pat: Pat::Under(".hylla/lane/"),
-        effects: &[Owner, LocalTool],
-        why: "the git-write tool, a workspace package",
     },
     // The explainer kit builds pages by hand into a git-ignored folder. It is code only this Mac
     // runs, a tool as `gate_proof` counts it; no build or test of the gate reads it.
@@ -671,15 +655,17 @@ pub const RULES: &[Rule] = &[
         effects: &[LocalTool],
         why: "the explainer kit, which only an agent building a page runs",
     },
+    // Worktrunk's hooks run the build-folder cleaner, which lives in the local tools' own
+    // repository (`tools/build-clean`, outside this one); no build or test here reads either file.
     Rule {
         pat: Pat::File(".config/wt.toml"),
-        effects: &[PackageAt(".hylla/build-clean/"), LocalTool],
+        effects: &[LocalTool],
         why: "worktrunk's hooks, which run the build-folder cleaner",
     },
     Rule {
         pat: Pat::File(".worktreeinclude"),
-        effects: &[PackageAt(".hylla/build-clean/"), LocalTool],
-        why: "which ignored files a new worktree copies; the cleaner's hook tests read it",
+        effects: &[LocalTool],
+        why: "which ignored files a new worktree copies",
     },
     // `licence lists current` (frontend-static) reads both Tauri graphs through cargo metadata;
     // the root lock feeds neither, so it does not select frontend-static.
@@ -1196,6 +1182,11 @@ pub const READS: &[(&str, &str)] = &[
 /// a test-support file runs every test that imports it. A folder an app test walks is a
 /// [`RULES`] entry instead. [`app_test_problems`] holds this to the source.
 pub const VITEST_READS: &[(&str, &str)] = &[
+    // The React Compiler is run on the card detail's source, read as text.
+    (
+        "app/src/features/kanban/KanbanCardDetail.compiled.test.ts",
+        "app/src/features/kanban/KanbanCardDetail.tsx",
+    ),
     // The seeded workflow event names, byte-equal to the Rust golden.
     (
         "app/src/lib/hylla/client.test.ts",
@@ -1569,8 +1560,7 @@ pub fn rule_for(path: &str) -> Option<&'static Rule> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Local,
-    /// Gives a local tool's path ([`Effect::LocalTool`]) only [`hosted_local_effects`], and
-    /// leaves out every local tool's package.
+    /// Gives a local tool's path ([`Effect::LocalTool`]) only [`hosted_local_effects`].
     Hosted,
 }
 
@@ -1602,11 +1592,6 @@ pub fn hosted_mac_paths(changed: &[String]) -> Vec<String> {
 /// none.
 pub fn is_local_tool(path: &str) -> bool {
     rule_for(path).is_some_and(|r| r.effects.iter().any(|e| matches!(e, LocalTool)))
-}
-
-/// Whether `p` is a local tool's package: its manifest's rule marks it one.
-pub fn is_local_package(p: &Package) -> bool {
-    p.graph == Graph::Workspace && is_local_tool(&format!("{}Cargo.toml", p.dir))
 }
 
 /// Whether the real-app and e2e tiers may run on the base's prebuilt binaries:
@@ -2137,6 +2122,30 @@ pub fn test_packages(pkgs: &Packages, p: &Plan) -> String {
     names.into_iter().collect::<Vec<_>>().join(" ")
 }
 
+/// The hosted gate's `rust-tests` parts for a wide selection: hashed partitions side by side.
+pub const HOSTED_TEST_PARTS: u32 = 6;
+
+/// The most packages a selection holds and still runs its hosted tests as one part. Each part
+/// pays about six minutes of runner set-up before its first test. xtask's own tests, the most
+/// common narrow selection, take under a minute in one part; fifteen packages take about ten
+/// minutes and the whole workspace about twelve, too near nextest's 20-minute run ceiling.
+pub const ONE_PART_MAX_PACKAGES: usize = 4;
+
+/// The hosted `rust-tests` matrix for `packages` (as [`test_packages`] names them): `[1]` for a
+/// selection of one to [`ONE_PART_MAX_PACKAGES`] packages, every part up to [`HOSTED_TEST_PARTS`]
+/// for a wider one, `--workspace` or a blank list (the workflow's Tests step runs the whole
+/// workspace for a blank list).
+pub fn hosted_test_parts(packages: &str) -> String {
+    let count = packages.split_whitespace().count();
+    let parts = if count == 0 || packages.trim() == "--workspace" || count > ONE_PART_MAX_PACKAGES {
+        HOSTED_TEST_PARTS
+    } else {
+        1
+    };
+    let list: Vec<String> = (1..=parts).map(|k| k.to_string()).collect();
+    format!("[{}]", list.join(","))
+}
+
 /// The workspace packages whose sources or manifest hold a platform gate that sets macOS apart
 /// from Linux (`MAC_GATES`). The hosted gate's Linux partitions run only the Linux side of such a
 /// gate, so its `mac-crates` job runs these packages' tests on macOS.
@@ -2165,12 +2174,6 @@ pub const MAC_GATES: [&str; 3] = [
     r#"target_vendor="apple""#,
     r#"target_os="linux""#,
 ];
-
-/// The developer's own machine tools: no hosted job runs their tests, since they name programs at
-/// his Mac's paths, and on GitHub lint's workspace clippy and rustdoc check leave them out
-/// (`ci_job::LINT_LEAVES_OUT_LOCAL_TOOLS_ENV`). `cargo xtask check-mine` lints them by `-p` when
-/// they change.
-pub const MAC_LEFT_OUT: &[&str] = &["hylla-lane", "hylla-build-clean"];
 
 /// The packages of [`MAC_PACKAGES`] the plan's test packages reach, space-separated: all of them
 /// when every tier runs.
@@ -2692,7 +2695,8 @@ fn commit_of(root: &Path, rev: &str) -> Result<Option<String>> {
 }
 
 /// `gate-plan --github-output`: `<job>=true|false` per mapped job, with hyphens replaced by
-/// underscores, then `test_packages`, `frontend_selection`, `mac_crates`, `mac_packages` and `mac_in_nightly`
+/// underscores, then `test_parts` (the `rust-tests` matrix, [`hosted_test_parts`]), `test_packages`,
+/// `frontend_selection`, `mac_crates`, `mac_packages` and `mac_in_nightly`
 /// for the `mac-crates` job, then that job's hand-over scope in checkout `root`
 /// ([`mac_scope::github_output`]). `mac_in_nightly` is true when `rule` leaves reached macOS
 /// packages to the nightly.
@@ -2703,7 +2707,9 @@ pub fn github_output(root: &Path, pkgs: &Packages, p: &Plan, rule: &MacRule) -> 
         .into_iter()
         .map(|(job, r)| format!("{}={}", job.replace('-', "_"), r.is_ok()))
         .collect();
-    out.push(format!("test_packages={}", test_packages(pkgs, p)));
+    let tests = test_packages(pkgs, p);
+    out.push(format!("test_parts={}", hosted_test_parts(&tests)));
+    out.push(format!("test_packages={tests}"));
     out.push(format!(
         "frontend_selection={}",
         FrontendSelection::from(p).hosted_json()
@@ -2809,7 +2815,7 @@ fn workspace_package(pkgs: &Packages, name: &str) -> Option<usize> {
 }
 
 /// `forced` selects every tier whatever changed, naming why. The hosted plan leaves out each local
-/// tool's path and package ([`Target::Hosted`]).
+/// tool's path ([`Target::Hosted`]).
 pub fn plan_with(
     pkgs: &Packages,
     changed: &[String],
@@ -3088,17 +3094,11 @@ pub fn plan_with(
     }
 
     let mut touched: BTreeSet<usize> = roots.union(&direct).copied().collect();
-    if target == Target::Hosted {
-        touched.retain(|i| !is_local_package(&pkgs.0[*i]));
-    }
     let reached: BTreeSet<usize> = if everything.is_some() {
         (0..pkgs.0.len()).collect()
     } else {
         let mut r = pkgs.dependents_closure(&roots);
         r.extend(direct);
-        if target == Target::Hosted {
-            r.retain(|i| !is_local_package(&pkgs.0[*i]));
-        }
         r
     };
     if everything.is_some() {
@@ -4838,8 +4838,7 @@ mod tests {
         }
     }
 
-    /// The contributor tools are workspace packages: a change to one, to the worktrunk hooks that
-    /// run the cleaner, or to the include list those hooks copy, reaches that package and its
+    /// The agent launcher is a workspace package: a change to it reaches that package and its
     /// dependents, never every tier.
     #[test]
     fn contributor_tool_paths_select_their_own_package() {
@@ -4852,12 +4851,6 @@ mod tests {
                 "hylla-agent-launch",
             ),
             (".hylla/launcher/tests/roles.rs", "hylla-agent-launch"),
-            (".hylla/build-clean/src/lib.rs", "hylla-build-clean"),
-            (".hylla/build-clean/wt.toml.example", "hylla-build-clean"),
-            (".hylla/lane/src/lib.rs", "hylla-lane"),
-            (".hylla/lane/tests/commit.rs", "hylla-lane"),
-            (".config/wt.toml", "hylla-build-clean"),
-            (".worktreeinclude", "hylla-build-clean"),
         ] {
             let p = of(&pkgs, &[f]);
             assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
@@ -4876,6 +4869,19 @@ mod tests {
             for t in ["vitest-app", "tauri-test", "real-app", "e2e"] {
                 assert!(!runs.contains(t), "{f} selects {t}: {runs:?}");
             }
+        }
+    }
+
+    /// Worktrunk's hooks and the include list they copy are local tools that no package here
+    /// builds or tests: a change to one reaches no package and never every tier.
+    #[test]
+    fn worktrunk_files_are_local_tools_that_reach_no_package() {
+        let pkgs = real();
+        for f in [".config/wt.toml", ".worktreeinclude"] {
+            assert!(is_local_tool(f), "{f}");
+            let p = of(&pkgs, &[f]);
+            assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
+            assert!(p.reached.is_empty(), "{f}: {:?}", p.reached);
         }
     }
 
@@ -7328,14 +7334,10 @@ GATE_FLAKES=/owned/flakes
             MAC_PACKAGES.join(" "),
             "{unknown:?}"
         );
-        let leaf = outputs(&pkgs, &of(&pkgs, &[".hylla/build-clean/src/lib.rs"]));
-        assert_eq!(leaf["test"], "true");
-        assert_eq!(leaf["tauri_suites"], "false", "{leaf:?}");
-        assert_eq!(leaf["test_packages"], "xtask", "{leaf:?}");
-        let lane = outputs(&pkgs, &of(&pkgs, &[".hylla/lane/src/lib.rs"]));
-        assert_eq!(lane["test"], "true");
-        assert_eq!(lane["tauri_suites"], "false", "{lane:?}");
-        assert_eq!(lane["test_packages"], "xtask", "{lane:?}");
+        let tool = outputs(&pkgs, &of(&pkgs, &[".config/wt.toml"]));
+        assert_eq!(tool["test"], "true");
+        assert_eq!(tool["tauri_suites"], "false", "{tool:?}");
+        assert_eq!(tool["test_packages"], "xtask", "{tool:?}");
         let mapeq = outputs(&pkgs, &of(&pkgs, &["crates/mapeq/src/lib.rs"]));
         let names: BTreeSet<&str> = mapeq["test_packages"].split(' ').collect();
         assert!(
@@ -7343,6 +7345,44 @@ GATE_FLAKES=/owned/flakes
             "{names:?}"
         );
         assert!(!names.contains("hylla-model"), "{names:?}");
+        // A blank package list is the wide split; the `rust-tests` job is skipped when `test` is false.
+        assert_eq!(docs["test"], "false", "{docs:?}");
+        assert_eq!(docs["test_parts"], all_parts(), "{docs:?}");
+        assert_eq!(tool["test_parts"], "[1]", "{tool:?}");
+        assert_eq!(unknown["test_parts"], all_parts(), "{unknown:?}");
+    }
+
+    /// The matrix list of every hosted test part, `[1,...,HOSTED_TEST_PARTS]`.
+    fn all_parts() -> String {
+        let list: Vec<String> = (1..=HOSTED_TEST_PARTS).map(|k| k.to_string()).collect();
+        format!("[{}]", list.join(","))
+    }
+
+    /// A narrow selection runs its hosted tests as one part; a wide one, every package or a blank
+    /// list as `HOSTED_TEST_PARTS`.
+    #[test]
+    fn the_hosted_test_parts_follow_the_selection_size() {
+        let six = all_parts();
+        let six = six.as_str();
+        let cases: &[(&str, &str, &str)] = &[
+            ("nothing selected", "", six),
+            ("xtask alone", "xtask", "[1]"),
+            ("two packages", "mapeq xtask", "[1]"),
+            (
+                "the most for one part",
+                "hylla-cli hylla-core hylla-mcp xtask",
+                "[1]",
+            ),
+            (
+                "one more than one part holds",
+                "hylla-cli hylla-core hylla-ingest hylla-mcp xtask",
+                six,
+            ),
+            ("every package", "--workspace", six),
+        ];
+        for (name, packages, want) in cases {
+            assert_eq!(hosted_test_parts(packages), *want, "{name}");
+        }
     }
 
     /// The macOS job runs exactly the reached packages that hold a macOS gate, and nothing when
@@ -7398,7 +7438,7 @@ GATE_FLAKES=/owned/flakes
             let Some(pkg) = pkgs.owner(path).map(|i| &pkgs.0[i]) else {
                 continue;
             };
-            if pkg.graph != Graph::Workspace || MAC_LEFT_OUT.contains(&pkg.name.as_str()) {
+            if pkg.graph != Graph::Workspace {
                 continue;
             }
             // A tracked file deleted in the working tree holds no gate.

@@ -38,6 +38,7 @@ mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
 mod sight;
+mod terminal_authority;
 mod unbounded_text;
 mod user_read;
 pub mod write_counter;
@@ -114,6 +115,7 @@ pub use search::{
 };
 pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
 pub use sight::{Place, Reader, Sight, SightHead, Subject};
+pub use terminal_authority::{TerminalAuthority, terminal_authority};
 pub use user_read::{ReadDevice, UserReadAction, UserReadRecord, UserReadState};
 
 use camino::Utf8Path;
@@ -2229,6 +2231,12 @@ pub enum WorkError {
     /// Mixed search was asked with both leg weights 0, so nothing could rank.
     #[error("mixed board search weighs both keyword and vector at 0, so it can rank nothing")]
     NoWeightedSearchLeg,
+    /// The keyword index named a page of hits it had returned already, so
+    /// reading every hit cannot go on and a list would be short.
+    #[error(
+        "the keyword index named a page of hits it had already returned, so the search cannot read every hit"
+    )]
+    KeywordCursorRepeats,
     /// The corpus search stage the board search runs through failed.
     #[error(transparent)]
     Search(#[from] hylla_search::SearchError),

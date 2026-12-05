@@ -44,11 +44,6 @@ pub const VITEST_PROJECTS: &[&str] = &["app", "mobile"];
 /// separated by spaces, or `--workspace`. Unset or empty runs the whole workspace, so a missing
 /// selection never narrows a run.
 pub const TEST_PACKAGES_ENV: &str = "XTASK_CI_TEST_PACKAGES";
-/// `1` leaves [`gate_map::MAC_LEFT_OUT`] out of lint's workspace clippy and rustdoc check
-/// ([`workspace_clippy`], [`workspace_doc`]). Only the hosted workflows set it, where lint runs:
-/// GitHub runs nothing against the developer's own machine tools. Unset, as on his Mac, lint
-/// checks them too. A merge proof refuses it ([`refuse_merge_narrowing`]).
-pub const LINT_LEAVES_OUT_LOCAL_TOOLS_ENV: &str = "XTASK_LINT_LEAVES_OUT_LOCAL_TOOLS";
 /// The phone's team-id test, the one vitest file lint runs.
 pub(crate) const TEAM_ID_TEST: &str = "scripts/team-id-not-tracked.test.ts";
 
@@ -1412,35 +1407,20 @@ fn bans_files(root: &Path) -> Result<()> {
     dep_hygiene::bans_files_check(root)
 }
 
-/// Lint's whole-workspace clippy, less [`gate_map::MAC_LEFT_OUT`] when `leave_out`
-/// ([`lint_leaves_out_local_tools`]). The local gate runs `lint` without it ([`LINT_NO_CLIPPY`])
+/// Lint's whole-workspace clippy. The local gate runs `lint` without it ([`LINT_NO_CLIPPY`])
 /// and runs the same clippy as its own `clippy` tier only when the change reaches a workspace
 /// package; `ci-job lint` run by name keeps it.
-fn workspace_clippy(leave_out: bool) -> Vec<&'static str> {
-    let mut args = vec![
+fn workspace_clippy() -> Vec<&'static str> {
+    vec![
         "clippy",
         "--locked",
         "--all-targets",
         "--all-features",
         "--workspace",
-    ];
-    args.extend(left_out_of_lint(leave_out));
-    args.extend(["--", "-D", "warnings"]);
-    args
-}
-
-/// Whether [`LINT_LEAVES_OUT_LOCAL_TOOLS_ENV`] is `1`.
-fn lint_leaves_out_local_tools() -> bool {
-    std::env::var_os(LINT_LEAVES_OUT_LOCAL_TOOLS_ENV).is_some_and(|v| v == "1")
-}
-
-/// `--exclude <package>` for each of [`gate_map::MAC_LEFT_OUT`] when `leave_out`, for a
-/// `--workspace` build.
-fn left_out_of_lint(leave_out: bool) -> impl Iterator<Item = &'static str> {
-    gate_map::MAC_LEFT_OUT
-        .iter()
-        .filter(move |_| leave_out)
-        .flat_map(|package| ["--exclude", *package])
+        "--",
+        "-D",
+        "warnings",
+    ]
 }
 
 /// The rustdoc check: every intra-doc link resolves, private ones included, since these docs are
@@ -1451,13 +1431,15 @@ pub(crate) const RUSTDOC_FLAGS: &str =
     "-D warnings --document-private-items -A rustdoc::private_intra_doc_links";
 
 /// Lint's whole-workspace rustdoc check, run under [`RUSTDOC_FLAGS`] with every feature, as its
-/// clippy is: a link behind a feature or `cfg` breaks only in the build that turns it on. It
-/// leaves out [`gate_map::MAC_LEFT_OUT`] when `leave_out`, as [`workspace_clippy`] does.
-fn workspace_doc(leave_out: bool) -> Vec<&'static str> {
-    let mut args = vec!["doc", "--locked", "--workspace"];
-    args.extend(left_out_of_lint(leave_out));
-    args.extend(["--all-features", "--no-deps"]);
-    args
+/// clippy is: a link behind a feature or `cfg` breaks only in the build that turns it on.
+fn workspace_doc() -> Vec<&'static str> {
+    vec![
+        "doc",
+        "--locked",
+        "--workspace",
+        "--all-features",
+        "--no-deps",
+    ]
 }
 
 /// `ci-job lint-no-clippy`: every `lint` step but its two whole-workspace builds,
@@ -1468,20 +1450,15 @@ pub const LINT_NO_CLIPPY: &str = "lint-no-clippy";
 fn is_workspace_build(s: &Step) -> bool {
     matches!(&s.action, Action::Cmd { program, args, .. }
         if program.as_os_str() == "cargo"
-            && [false, true]
-                .into_iter()
-                .flat_map(|leave_out| [workspace_clippy(leave_out), workspace_doc(leave_out)])
+            && [workspace_clippy(), workspace_doc()]
+                .iter()
                 .any(|build| args.iter().map(String::as_str).eq(build.iter().copied())))
 }
 
 /// The lint steps that build or run suites, after the manifest-only guards.
 fn lint_build_steps(root: &Path) -> Vec<Step> {
     vec![
-        cmd(
-            root,
-            "cargo",
-            &workspace_clippy(lint_leaves_out_local_tools()),
-        ),
+        cmd(root, "cargo", &workspace_clippy()),
         workspace_doc_step(root),
     ]
     .into_iter()
@@ -1494,7 +1471,7 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
 /// [`DOCS`] job.
 fn workspace_doc_step(root: &Path) -> Step {
     with_env(
-        cmd(root, "cargo", &workspace_doc(lint_leaves_out_local_tools())),
+        cmd(root, "cargo", &workspace_doc()),
         "RUSTDOCFLAGS",
         RUSTDOC_FLAGS,
     )
@@ -4164,7 +4141,6 @@ fn refuse_merge_narrowing(present: impl Fn(&str) -> bool) -> Result<()> {
         FRONTEND_UNIT_SHARD_ENV,
         FRONTEND_SELECTION_ENV,
         TEST_PACKAGES_ENV,
-        LINT_LEAVES_OUT_LOCAL_TOOLS_ENV,
     ] {
         if present(key) {
             bail!("ci-job changed: merge proof refuses environment override {key} (even empty)");
@@ -4585,7 +4561,6 @@ pub(crate) mod tests {
             FRONTEND_UNIT_SHARD_ENV,
             FRONTEND_SELECTION_ENV,
             TEST_PACKAGES_ENV,
-            LINT_LEAVES_OUT_LOCAL_TOOLS_ENV,
         ] {
             assert_eq!(
                 refuse_merge_narrowing(|present| present == key)
@@ -6365,7 +6340,7 @@ pub(crate) mod tests {
         let pkgs = gate_map::Packages::load(&root).unwrap();
         let test = job(TEST).unwrap();
         for (files, foundation_runs) in [
-            (vec![".hylla/build-clean/src/lib.rs".to_owned()], false),
+            (vec![".hylla/launcher/src/lib.rs".to_owned()], false),
             (vec!["xtask/src/ci_job.rs".to_owned()], true),
         ] {
             let plan = gate_map::plan(&pkgs, &files);
@@ -6386,8 +6361,8 @@ pub(crate) mod tests {
                     .any(|s| s == &format!("cargo {}", TEST_BUILD.join(" ")))
             );
             if !foundation_runs {
-                assert_eq!(packages, "hylla-build-clean xtask");
-                let filter = gate_map::gate_filterset(&["hylla-build-clean", "xtask"]);
+                assert_eq!(packages, "hylla-agent-launch xtask");
+                let filter = gate_map::gate_filterset(&["hylla-agent-launch", "xtask"]);
                 assert!(labels.iter().any(|s| s.contains(&format!("-E {filter}"))));
                 assert!(
                     !labels
@@ -8603,14 +8578,13 @@ pub(crate) mod tests {
             .filter(|s| is_workspace_build(s))
             .map(|s| &s.label)
             .collect();
-        let leave_out = lint_leaves_out_local_tools();
         assert_eq!(
             dropped,
             [
-                format!("cargo {}", workspace_clippy(leave_out).join(" ")),
+                format!("cargo {}", workspace_clippy().join(" ")),
                 format!(
                     "RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo {}",
-                    workspace_doc(leave_out).join(" ")
+                    workspace_doc().join(" ")
                 ),
             ]
             .iter()
@@ -9141,7 +9115,7 @@ pub(crate) mod tests {
             doc,
             format!(
                 "RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo {}",
-                workspace_doc(lint_leaves_out_local_tools()).join(" ")
+                workspace_doc().join(" ")
             )
         );
         assert!(steps(lint, &root()).iter().any(|s| s.label == doc));
@@ -9631,110 +9605,43 @@ pub(crate) mod tests {
         assert_eq!(steps.len(), 3 + HOOK_GUARD_SUITES.len());
         assert_eq!(
             steps[0].label,
-            format!(
-                "cargo {}",
-                workspace_clippy(lint_leaves_out_local_tools()).join(" ")
-            )
+            format!("cargo {}", workspace_clippy().join(" "))
         );
         assert_eq!(
             steps[1].label,
             format!(
                 "RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo {}",
-                workspace_doc(lint_leaves_out_local_tools()).join(" ")
+                workspace_doc().join(" ")
             )
         );
     }
 
-    /// Lint's workspace clippy and rustdoc check build `--workspace`. With
-    /// [`LINT_LEAVES_OUT_LOCAL_TOOLS_ENV`] they leave out each of [`gate_map::MAC_LEFT_OUT`] by
-    /// `--exclude`, before any `--`; without it they leave out nothing, so a lint on the
-    /// developer's Mac still checks his machine tools. Both forms count as a workspace build.
+    /// Lint's workspace clippy and rustdoc check build the whole workspace, leave no package out,
+    /// and count as workspace builds; the rustdoc step runs exactly [`workspace_doc`].
     #[test]
-    fn lint_workspace_builds_leave_out_the_machine_tools_only_when_asked() {
-        assert!(!gate_map::MAC_LEFT_OUT.is_empty());
-        for leave_out in [true, false] {
-            for (name, args) in [
-                ("clippy", workspace_clippy(leave_out)),
-                ("doc", workspace_doc(leave_out)),
-            ] {
-                let cargo_args: Vec<&str> =
-                    args.iter().copied().take_while(|a| *a != "--").collect();
-                assert!(cargo_args.contains(&"--workspace"), "{name}: {args:?}");
-                for package in gate_map::MAC_LEFT_OUT {
-                    assert_eq!(
-                        cargo_args.windows(2).any(|w| w == ["--exclude", *package]),
-                        leave_out,
-                        "{name}, leave_out {leave_out}, {package}: {args:?}"
-                    );
-                }
-                assert_eq!(
-                    args.contains(&"--exclude"),
-                    leave_out,
-                    "{name}, leave_out {leave_out}: {args:?}"
-                );
-                assert!(
-                    is_workspace_build(&cmd(&root(), "cargo", &args)),
-                    "{name}, leave_out {leave_out}: not seen as a workspace build"
-                );
-            }
+    fn lint_workspace_builds_cover_the_whole_workspace() {
+        for (name, args) in [("clippy", workspace_clippy()), ("doc", workspace_doc())] {
+            let cargo_args: Vec<&str> = args.iter().copied().take_while(|a| *a != "--").collect();
+            assert!(cargo_args.contains(&"--workspace"), "{name}: {args:?}");
+            assert!(!args.contains(&"--exclude"), "{name}: {args:?}");
+            assert!(
+                is_workspace_build(&cmd(&root(), "cargo", &args)),
+                "{name}: not seen as a workspace build"
+            );
         }
         let doc = workspace_doc_step(&root());
         let Action::Cmd { args, .. } = &doc.action else {
             panic!("the workspace rustdoc step is not a command");
         };
-        assert!(
-            args.iter()
-                .map(String::as_str)
-                .eq(workspace_doc(lint_leaves_out_local_tools()))
-        );
+        assert!(args.iter().map(String::as_str).eq(workspace_doc()));
     }
 
-    /// Every hosted step that runs lint sets [`LINT_LEAVES_OUT_LOCAL_TOOLS_ENV`] to `1` in its own
-    /// `env:`, and the nightly's `docs` job, which runs lint's rustdoc check by hand, runs
-    /// [`workspace_doc`] with the machine tools left out, under [`RUSTDOC_FLAGS`].
+    /// The nightly's `docs` job, which runs lint's rustdoc check by hand, runs [`workspace_doc`]
+    /// under [`RUSTDOC_FLAGS`].
     #[test]
-    fn the_hosted_lint_and_the_nightly_docs_leave_out_the_machine_tools() {
-        let read = |w: &str| std::fs::read_to_string(root().join(w)).unwrap();
-        let set = format!("{LINT_LEAVES_OUT_LOCAL_TOOLS_ENV}: \"1\"");
-        let mut lint_steps = 0;
-        for workflow in [
-            ".github/workflows/hosted-gate.yml",
-            ".github/workflows/nightly.yml",
-        ] {
-            let yml = read(workflow);
-            for step in yml.split("\n            - name: ").skip(1) {
-                // Any run line, one-line or in a block, that calls lint, with or without further
-                // arguments; a comment line does not count.
-                let runs_lint = step
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.starts_with('#'))
-                    .any(|l| {
-                        let words: Vec<&str> = l.split_whitespace().collect();
-                        words
-                            .windows(4)
-                            .any(|w| w == ["cargo", "xtask", "ci-job", "lint"])
-                    });
-                if runs_lint {
-                    lint_steps += 1;
-                    let (_, rest) = step
-                        .split_once("\n              env:\n")
-                        .unwrap_or_else(|| panic!("{workflow}: a lint step has no env: {step}"));
-                    let env: Vec<&str> = rest
-                        .lines()
-                        .take_while(|l| l.starts_with("                  "))
-                        .map(str::trim)
-                        .collect();
-                    assert!(
-                        env.contains(&set.as_str()),
-                        "{workflow}: {env:?} lacks {set}"
-                    );
-                }
-            }
-        }
-        assert_eq!(lint_steps, 1, "the hosted gate's lint step");
-
-        let nightly = read(".github/workflows/nightly.yml");
+    fn the_nightly_docs_run_lints_workspace_rustdoc_check() {
+        let nightly =
+            std::fs::read_to_string(root().join(".github/workflows/nightly.yml")).unwrap();
         let (_, docs) = nightly
             .split_once("\n    docs:\n")
             .expect("the nightly has a docs job");
@@ -9744,7 +9651,7 @@ pub(crate) mod tests {
         let step = step.split("\n            - name: ").next().unwrap();
         let lines: Vec<&str> = step.lines().map(str::trim).collect();
         assert!(
-            lines.contains(&format!("run: cargo {}", workspace_doc(true).join(" ")).as_str()),
+            lines.contains(&format!("run: cargo {}", workspace_doc().join(" ")).as_str()),
             "{lines:?}"
         );
         assert!(
@@ -10291,7 +10198,7 @@ pub(crate) mod tests {
     /// does, the whole app suite holds the real-programs run.
     fn plan_with_vitest(app: gate_map::Vitest, mobile: gate_map::Vitest) -> gate_map::Plan {
         let pkgs = gate_map::Packages::load(&root()).unwrap();
-        let mut plan = gate_map::plan(&pkgs, &[".hylla/build-clean/src/lib.rs".to_owned()]);
+        let mut plan = gate_map::plan(&pkgs, &[".hylla/launcher/src/lib.rs".to_owned()]);
         plan.real_programs = app == gate_map::Vitest::Full;
         plan.app = app;
         plan.mobile = mobile;

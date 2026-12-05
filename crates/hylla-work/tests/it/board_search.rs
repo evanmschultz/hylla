@@ -581,17 +581,17 @@ async fn every_word_keeps_only_cards_holding_all_the_words_on(format: BoardForma
     assert_eq!(all.report.not_matched, 1);
 }
 
-/// Searching as one types: the last word, while nothing follows it, finds
-/// every word it begins, in any piece of a card's thread; every other word,
-/// and a last word with a space after it, matches whole.
+/// Searching as one types: a query of one word, while nothing follows it,
+/// finds every word it begins, in any piece of a card's thread; a word with a
+/// space after it, and every word of a query of several, matches whole.
 #[tokio::test]
-async fn the_last_word_typed_matches_as_a_prefix_and_the_others_whole() {
+async fn a_one_word_query_typed_matches_as_a_prefix_and_longer_ones_whole() {
     for format in BOARD_FORMATS {
-        the_last_word_typed_matches_as_a_prefix_on(format).await;
+        a_one_word_query_typed_matches_as_a_prefix_on(format).await;
     }
 }
 
-async fn the_last_word_typed_matches_as_a_prefix_on(format: BoardFormat) {
+async fn a_one_word_query_typed_matches_as_a_prefix_on(format: BoardFormat) {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open_as(&dir, format).await;
     let bird = card(&work, "bird", "backlog", "Fix the pelican", "x").await;
@@ -638,7 +638,7 @@ async fn the_last_word_typed_matches_as_a_prefix_on(format: BoardFormat) {
             .expect("ended");
         assert!(page.cards.is_empty(), "{done:?}: {:?}", keys(&page));
     }
-    // Only the last word is a beginning; an earlier one matches whole.
+    // In a query of several words, no word is a beginning.
     let earlier = work
         .search_board(
             &BoardSearch {
@@ -651,32 +651,57 @@ async fn the_last_word_typed_matches_as_a_prefix_on(format: BoardFormat) {
         .await
         .expect("earlier");
     assert!(earlier.cards.is_empty(), "{:?}", keys(&earlier));
-    // Every word asked, the beginning among them, across the thread.
-    let every = work
-        .search_board(
-            &BoardSearch {
-                query: keyword("fix pela"),
-                every_word: true,
-                ..BoardSearch::default()
-            },
-            None,
-        )
+    let every = |text: &str| BoardSearch {
+        query: keyword(text),
+        every_word: true,
+        ..BoardSearch::default()
+    };
+    // Every word asked, whole, across the thread.
+    let whole = work
+        .search_board(&every("fix pelagic"), None)
         .await
         .expect("every");
-    assert_eq!(keys(&every), vec!["bird"]);
-    // Control: without "pela" on the board, every-word keeps nothing.
-    let none = work
-        .search_board(
-            &BoardSearch {
-                query: keyword("fix pex"),
-                every_word: true,
-                ..BoardSearch::default()
-            },
-            None,
-        )
+    assert_eq!(keys(&whole), vec!["bird"]);
+    // The last of several words typed in part is no beginning.
+    let begun = work
+        .search_board(&every("fix pela"), None)
         .await
-        .expect("none");
-    assert!(none.cards.is_empty(), "{:?}", keys(&none));
+        .expect("begun");
+    assert!(begun.cards.is_empty(), "{:?}", keys(&begun));
+}
+
+/// The developer's rule: only a query of one word takes that word as the
+/// start of a word; in a query of several words every word matches whole, so
+/// a long query never reads the words its last word begins.
+#[tokio::test]
+async fn only_a_one_word_query_matches_the_start_of_a_word() {
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open_as(&dir, format).await;
+        card(&work, "merging", "backlog", "merge the lane", "x").await;
+        card(&work, "whole", "backlog", "a mer heading", "y").await;
+        let found = |page: &BoardSearchPage| -> BTreeSet<String> {
+            keys(page).into_iter().map(str::to_owned).collect()
+        };
+        let one = work
+            .search_board(&search(keyword("mer")), None)
+            .await
+            .expect("one word");
+        assert_eq!(
+            found(&one),
+            BTreeSet::from(["merging".to_owned(), "whole".to_owned()]),
+            "{format:?}: \"mer\" begins \"merge\""
+        );
+        let three = work
+            .search_board(&search(keyword("alpha beta mer")), None)
+            .await
+            .expect("three words");
+        assert_eq!(
+            found(&three),
+            BTreeSet::from(["whole".to_owned()]),
+            "{format:?}: the last of three words matches whole"
+        );
+    }
 }
 
 /// One letter can begin hundreds of the board's words; every one is asked

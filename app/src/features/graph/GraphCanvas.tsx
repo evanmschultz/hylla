@@ -50,6 +50,7 @@ import {
   mapHoverPlace,
   mapHoverWords,
   moveFromOver,
+  type Rect,
 } from "./mapHover";
 import { motionMs } from "./motion";
 import { pointerReachesHost } from "./pointerReach";
@@ -327,6 +328,67 @@ export interface GraphCanvasProps {
    * lower part of the screen, so the camera keeps the selection clear of it.
    * A ref object, so the camera measures a box mounted in the same commit. */
   sheet?: React.RefObject<HTMLElement | null>;
+}
+
+/** The info box `info` over the canvas `host`, in the canvas's own pixels; null with no info box. */
+function coverOver(
+  host: Element,
+  info: Element | null | undefined,
+): Rect | null {
+  if (info === null || info === undefined) return null;
+  const hostBox = host.getBoundingClientRect();
+  const box = info.getBoundingClientRect();
+  return {
+    left: box.left - hostBox.left,
+    top: box.top - hostBox.top,
+    right: box.right - hostBox.left,
+    bottom: box.bottom - hostBox.top,
+  };
+}
+
+function sameRect(a: Rect | null, b: Rect | null): boolean {
+  if (a === null || b === null) return a === b;
+  return (
+    a.left === b.left &&
+    a.top === b.top &&
+    a.right === b.right &&
+    a.bottom === b.bottom
+  );
+}
+
+/**
+ * While `on`, measures the info box `sheet` holds again each time its size
+ * changes and tells `onCover` where it now lies over the canvas `host`: a
+ * sheet whose detail loads grows over the canvas while the hover box shows.
+ */
+export function useCoverWhile(
+  on: boolean,
+  host: React.RefObject<HTMLElement | null>,
+  sheet: React.RefObject<React.RefObject<HTMLElement | null> | undefined>,
+  onCover: (cover: Rect | null) => void,
+): void {
+  useEffect(() => {
+    const canvas = host.current;
+    if (!on || canvas === null || typeof ResizeObserver === "undefined") return;
+    let watched: HTMLElement | null = null;
+    // A sheet put in the old one's place is the one measured from then on.
+    const follow = () => {
+      const info = sheet.current?.current ?? null;
+      if (info === watched) return;
+      if (watched !== null) observer.unobserve(watched);
+      watched = info;
+      if (info !== null) observer.observe(info);
+    };
+    const observer = new ResizeObserver(() => {
+      follow();
+      // A sheet out of the page measures 0 by 0: it covers nothing.
+      onCover(
+        watched?.isConnected === true ? coverOver(canvas, watched) : null,
+      );
+    });
+    follow();
+    return () => observer.disconnect();
+  }, [on, host, sheet, onCover]);
 }
 
 function loadProjection(cosmos: Graph, input: CosmosInput): void {
@@ -861,8 +923,9 @@ function colorAt(colors: Float32Array, index: number): Rgba | null {
 
 /**
  * The edges the status box counts as not drawn: those this canvas could not
- * draw, and those the core left out with the packages. The client's dropped
- * edges are the wire's two dangling buckets, counted here.
+ * draw, and those the core left out with the background kinds (packages and
+ * lock files). The client's dropped edges are the wire's two dangling
+ * buckets, counted here.
  */
 export function notDrawnEdgeCount(
   droppedEdges: number,
@@ -1079,10 +1142,8 @@ export function GraphCanvas({
           (cosmos.getPointRadiusByIndex(point.index) ?? 0) / 2,
         );
         const radius = Number.isFinite(r) ? r : 0;
-        // A new selection is new data and ends the box, so the info box
-        // measured here stays where it is while the box shows.
-        const hostBox = host.getBoundingClientRect();
-        const info = sheetRef.current?.current?.getBoundingClientRect();
+        // A new selection is new data and ends the box; the info box is
+        // measured again while the box shows (`useCoverWhile`).
         setHoverShown({
           point,
           ...words,
@@ -1093,21 +1154,19 @@ export function GraphCanvas({
             bottom: y + radius,
           },
           room: { w: host.clientWidth, h: host.clientHeight },
-          cover:
-            info === undefined
-              ? null
-              : {
-                  left: info.left - hostBox.left,
-                  top: info.top - hostBox.top,
-                  right: info.right - hostBox.left,
-                  bottom: info.bottom - hostBox.top,
-                },
+          cover: coverOver(host, sheetRef.current?.current),
         });
       },
       () => projectionReadyRef.current && settledRef.current,
     ),
   );
   useEffect(() => () => mapHover.clear(), [mapHover]);
+  const setHoverCover = useCallback((cover: Rect | null) => {
+    setHoverShown((s) =>
+      s === null || sameRect(s.cover, cover) ? s : { ...s, cover },
+    );
+  }, []);
+  useCoverWhile(hoverShown !== null, hostRef, sheetRef, setHoverCover);
 
   const [readyGeneration, setReadyGeneration] = useState(0);
   const [layingOut, setLayingOut] = useState(true);
@@ -1123,7 +1182,8 @@ export function GraphCanvas({
   // two dangling buckets are the same edges counted server-side, and they are
   // carried only as the CAUSE split behind the disclosure. One number on
   // screen, one place it comes from.
-  // The core leaves package edges out of the view; they are not drawn either.
+  // The core leaves the edges of background kinds (packages and lock files)
+  // out of the view; they are not drawn either.
   const notDrawnEdges = notDrawnEdgeCount(
     graph.getAttribute("droppedEdges"),
     excluded,
