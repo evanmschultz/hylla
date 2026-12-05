@@ -55,6 +55,8 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SERVER = 'hylla_board';
 // How long the board server under the app-server may take to stop.
 const TEE_STOP_MS = 8000;
+// How long the launcher waits, once the tee has left the relay, for its report.
+const REPORT_WAIT_MS = 3000;
 // How long the TUI may ignore SIGTERM before it is killed.
 const TUI_KILL_MS = 3000;
 // A TUI disconnect this long before the TUI exits was not its own exit.
@@ -207,7 +209,9 @@ async function wrapEntry(evSocket) {
     }
   } catch (e) { if (e instanceof UsageError) return { usage: e.message }; throw e; }
   if (o.unchecked) process.stderr.write('codex-board: the serve command names no --board-channel; events must be addressed to ' + [o.name, ...o.aliases].join(' or ') + '\n');
-  const teeArgs = [join(HERE, 'mcp-tee.mjs'), '--relay', evSocket, ...[o.name, ...o.aliases].flatMap((n) => ['--recipient', n]), '--', ...serve];
+  // The entry's tool filters bind the tee's own reads too.
+  const filters = [['--enabled-tools', entry?.enabled_tools], ['--disabled-tools', entry?.disabled_tools]].filter(([, v]) => Array.isArray(v)).flatMap(([f, v]) => [f, JSON.stringify(v)]);
+  const teeArgs = [join(HERE, 'mcp-tee.mjs'), '--relay', evSocket, ...[o.name, ...o.aliases].flatMap((n) => ['--recipient', n]), ...filters, '--report', p.teeReport, '--', ...serve];
   const cfg = ['-c', 'mcp_servers.' + SERVER + '.command=' + JSON.stringify(process.execPath), '-c', 'mcp_servers.' + SERVER + '.args=' + JSON.stringify(teeArgs)];
   const had = tr?.env_vars ?? [];
   const add = o.envNames.filter((k) => !had.some((v) => envVarName(v) === k));
@@ -270,21 +274,44 @@ const cleanup = async (code) => {
     teeStuck = await waitTee(TEE_STOP_MS);
     if (teeStuck && signalGroup('SIGTERM')) teeStuck = await waitTee(2000);
   }
+  // Each tee that said hello ends its report with `tee <pid> ended`. It writes
+  // the report before it leaves the relay, but a tee with no live link at its
+  // end leaves no sign of that, so the launcher waits for the line, a while.
+  const readReport = () => { try { return readFileSync(p.teeReport, 'utf8'); } catch { return ''; } };
+  if (relay && p) {
+    const until = Date.now() + REPORT_WAIT_MS;
+    const ended = () => { const r = readReport(); return relay.teePids().every((pid) => r.includes('tee ' + pid + ' ended\n')); };
+    while (!ended() && Date.now() < until) await sleep(50);
+  }
   relay?.close();
-  let tail = '';
+  let tail = '', unconfirmed = [], dropped = [];
   try { tail = readFileSync(p.log, 'utf8').split('\n').slice(-20).join('\n'); } catch {}
+  // The tee's report names the items the relay never confirmed, and the items
+  // it dropped while the relay was away.
+  if (p) {
+    const r = readReport();
+    for (const m of r.matchAll(/^\d+ item\(s\) handed to the relay without its receipt: (.*)$/gm)) unconfirmed.push(...m[1].split(', '));
+    for (const m of r.matchAll(/^(\d+) item\(s\) dropped while the relay was away: (.*)$/gm)) dropped.push({ count: Number(m[1]), ids: m[2] ? m[2].split(', ') : [] });
+  }
   if (logFd !== undefined) { try { closeSync(logFd); } catch {} }
   if (dir) rmSync(dir, { recursive: true, force: true });
   const s = relay?.stats;
   if (s) {
-    let line = 'codex-board: delivered ' + s.delivered + ' board event(s)';
+    // A started turn is not a read: only the model's own ack says it read an item.
+    let line = 'codex-board: ' + s.turnsStarted + ' board event turn(s) started; ' + s.acked + ' item(s) acked by the model';
     if (s.refused) line += '; events stopped: ' + s.refused;
     else if (s.stopped && tuiExitAt !== null && tuiExitAt - s.stoppedAt > DISCONNECT_BEFORE_EXIT_MS) {
       line += '; delivery ended: the TUI lost its connection ' + Math.round((tuiExitAt - s.stoppedAt) / 1000) + ' s before it exited, and a reconnect is refused';
     }
     if (s.failed) line += '; ' + s.failed + ' not delivered (' + s.lost.join(', ') + ')';
+    if (s.unknown) line += '; ' + s.unknown + ' unknown, may or may not have reached the model (' + s.unknownIds.join(', ') + ')';
     if (s.unreadCount) line += '; ' + s.unreadCount + ' not read here (' + s.unread.join(', ') + ')';
-    if (s.failed || s.unreadCount) line += '; read each with hylla_card_get and ack it with hylla_card_ack';
+    if (unconfirmed.length) line += '; ' + unconfirmed.length + ' handed by the board server without the relay\'s receipt (' + unconfirmed.join(', ') + ')';
+    const droppedCount = dropped.reduce((n, d) => n + d.count, 0);
+    if (droppedCount) line += '; ' + droppedCount + ' dropped by the board server while the relay was away (' + dropped.flatMap((d) => d.ids).join(', ') + ')';
+    if (s.failed || s.unknown || s.unreadCount || unconfirmed.length || droppedCount) line += '; read each with hylla_card_get and ack it with hylla_card_ack if it is not acked';
+    // Never read here, and never to be acked here: the names show whether an alias is missing.
+    if (s.notForUs) line += '; not for this session: ' + s.notForUsItems.map((i) => i.itemId + ' to ' + (i.to.length ? i.to.join(',') : 'no name')).join(', ') + '; add --alias if one is ours';
     if (teeStuck) line += '; gave up waiting ' + TEE_STOP_MS / 1000 + ' s for the board server to stop: it may still run and hold the board name';
     process.stderr.write(line + '\n');
   }
@@ -317,7 +344,7 @@ async function main() {
   process.stderr.write(describePick(pick));
   o.codex = pick.bin;
   dir = privateDir();
-  p = { as: join(dir, 'as.sock'), tui: join(dir, 'tui.sock'), ev: join(dir, 'ev.sock'), log: join(dir, 'launch.log') };
+  p = { as: join(dir, 'as.sock'), tui: join(dir, 'tui.sock'), ev: join(dir, 'ev.sock'), log: join(dir, 'launch.log'), teeReport: join(dir, 'tee-report') };
   logFd = openSync(p.log, 'a', 0o600);
   const w = await wrapEntry(p.ev);
   if (finished) return;

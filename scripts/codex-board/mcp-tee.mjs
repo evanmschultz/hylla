@@ -4,18 +4,45 @@
 // `notifications/claude/channel` line, which Codex ignores, is also read back
 // through the serve's own structured read and sent to the relay socket.
 //
-// An item it cannot read, or one whose `to` names none of its names, is sent to
-// the relay as `board_unread`, so the person is told: the serve hands an item to
-// a session once.
+// An item it cannot read is sent to the relay as `board_unread`, so the person
+// is told: the serve hands an item to a session once. An item whose `to`, or
+// whose read-back `to`, names none of its names is not for this session: it is
+// only logged (`board_skipped`), never reported as one to read.
+//
+// A read the session's tool filters (--enabled-tools, --disabled-tools: JSON
+// arrays, as the Codex entry has them) forbid is never made; the event then
+// carries only what the notification says, marked unverified.
+//
+// The tee keeps each item it hands to the relay until the relay sends a
+// `received` line for it, sends it again after a reconnect, and names the
+// items still without one on its last stderr line. A `hylla_card_ack` that
+// passes through it and succeeds, or an ack item of a `hylla_card_ack_batch` or
+// `hylla_board_batch` call, is told to the relay as `board_acked`.
 //
 // Usage: node mcp-tee.mjs --relay <event socket> --recipient <name> [--recipient <alias>...]
-//          [--read-timeout-ms <ms>] -- <serve command...>
+//          [--read-timeout-ms <ms>] [--enabled-tools <json>] [--disabled-tools <json>]
+//          [--report <file>] [--max-kept <n>] -- <serve command...>
+// --report names a file the tee appends its report to, before it leaves the
+// relay socket: the items without a receipt, the items dropped while the relay
+// was away, and last a line `tee <pid> ended`. The app-server does not pass a
+// board server's stderr on, and the launcher reads the file. --max-kept lowers
+// the number of items kept for a relay that is away (for tests).
 
 import { spawn } from 'node:child_process';
 import net from 'node:net';
-import { CHANNEL_METHOD, decodeChannelEvent } from './board-event.mjs';
+import { appendFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { CHANNEL_METHOD, decodeChannelEvent, toolFilter } from './board-event.mjs';
 
-const PRIVATE_ID = 'hylla-tee-';
+// The tee's own request ids: a random part per run, so no id Codex sends is
+// taken for one; a reply is swallowed only when its id is one the tee sent.
+const PRIVATE_ID = 'hylla-tee-' + randomBytes(6).toString('hex') + '-';
+// How long the tee waits at its end for the relay's receipts.
+const RECEIPT_WAIT_MS = 1000;
+// Items kept for a relay that is away; more are dropped, and the report names them.
+const MAX_KEPT = 1000;
+// Item ids the report names per list.
+const MAX_REPORT_IDS = 100;
 // A read with no reply would hold every later event behind it.
 const READ_TIMEOUT_MS = 10000;
 // How long the serve may outlive the end of this process's input.
@@ -24,16 +51,25 @@ const CHILD_GRACE_MS = 5000;
 const MAX_TIMED_OUT = 64;
 
 function parseArgs(argv) {
-  const out = { cmd: [], names: [], readTimeoutMs: READ_TIMEOUT_MS };
+  const out = { cmd: [], names: [], readTimeoutMs: READ_TIMEOUT_MS, enabled: null, disabled: null, maxKept: MAX_KEPT };
+  const list = (flag, raw) => {
+    let v; try { v = JSON.parse(raw); } catch { throw new Error(flag + ' takes a JSON array of tool names'); }
+    if (v !== null && !(Array.isArray(v) && v.every((s) => typeof s === 'string'))) throw new Error(flag + ' takes a JSON array of tool names');
+    return v;
+  };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--') { out.cmd = argv.slice(i + 1); break; }
     if (argv[i] === '--relay') out.relay = argv[++i];
     else if (argv[i] === '--recipient') out.names.push(argv[++i]);
     else if (argv[i] === '--read-timeout-ms') out.readTimeoutMs = Number(argv[++i]);
+    else if (argv[i] === '--enabled-tools') out.enabled = list(argv[i], argv[++i]);
+    else if (argv[i] === '--disabled-tools') out.disabled = list(argv[i], argv[++i]);
+    else if (argv[i] === '--report') out.report = argv[++i];
+    else if (argv[i] === '--max-kept') out.maxKept = Number(argv[++i]);
     else throw new Error('unknown argument ' + argv[i]);
   }
-  if (!out.relay || out.names.length === 0 || !out.names.every(Boolean) || out.cmd.length === 0 || !(out.readTimeoutMs > 0)) {
-    throw new Error('usage: mcp-tee.mjs --relay <socket> --recipient <name> [--recipient <alias>...] [--read-timeout-ms <ms>] -- <serve command...>');
+  if (!out.relay || out.names.length === 0 || !out.names.every(Boolean) || out.cmd.length === 0 || !(out.readTimeoutMs > 0) || !(Number.isInteger(out.maxKept) && out.maxKept > 0)) {
+    throw new Error('usage: mcp-tee.mjs --relay <socket> --recipient <name> [--recipient <alias>...] [--read-timeout-ms <ms>] [--enabled-tools <json>] [--disabled-tools <json>] [--report <file>] [--max-kept <n>] -- <serve command...>');
   }
   return out;
 }
@@ -53,32 +89,106 @@ function parse(bytes) { try { return JSON.parse(bytes.toString('utf8')); } catch
 
 const warn = (s) => process.stderr.write('hylla mcp-tee: ' + s + '\n');
 
-function relayLink(path) {
-  let sock = null, backlog = [], stopped = false, timer = null;
+// The link to the relay. An item (send with receipt) is kept until the relay's
+// `received` line names its seq, and is written again on each new connection.
+// Each connection starts with a `tee_hello` line naming this process, so the
+// launcher knows whose report to wait for.
+function relayLink(path, maxKept) {
+  let sock = null, backlog = [], stopped = false, timer = null, seq = 0, onSettled = null;
+  const kept = new Map();
+  // Items dropped because `kept` was full: their count and the first ids.
+  const dropped = { count: 0, ids: [] };
   const connect = () => {
     if (stopped) return;
     const s = net.connect(path);
-    s.on('connect', () => { sock = s; for (const l of backlog) s.write(l); backlog = []; });
+    s.on('connect', () => {
+      sock = s;
+      s.write(JSON.stringify({ type: 'tee_hello', pid: process.pid }) + '\n');
+      for (const k of kept.values()) s.write(k.line);
+      for (const l of backlog) s.write(l);
+      backlog = [];
+    });
+    lines(s, (bytes) => {
+      const m = parse(bytes);
+      if (m?.type === 'received' && kept.delete(m.seq) && kept.size === 0) onSettled?.();
+    });
     s.on('error', () => {});
     s.on('close', () => { if (sock === s) sock = null; if (!stopped) { timer = setTimeout(connect, 500); timer.unref(); } });
   };
   connect();
   return {
-    send(obj) { const l = JSON.stringify(obj) + '\n'; if (sock) sock.write(l); else if (backlog.length < 1000) backlog.push(l); else warn('relay unreachable; dropped ' + (obj.event?.itemId ?? obj.itemId ?? 'an event')); },
-    // Resolves once what was written is out, or after a short cap.
-    stop() {
+    dropped,
+    unresolved: () => [...kept.values()].map((k) => k.itemId),
+    send(obj, receipt = false) {
+      const what = obj.event?.itemId ?? obj.itemId ?? 'an event';
+      if (receipt) {
+        if (kept.size >= maxKept) {
+          dropped.count++;
+          if (dropped.ids.length < MAX_REPORT_IDS) dropped.ids.push(what);
+          return warn('relay unreachable; dropped ' + what);
+        }
+        obj = { ...obj, seq: ++seq };
+        const line = JSON.stringify(obj) + '\n';
+        kept.set(obj.seq, { line, itemId: what });
+        if (sock) sock.write(line);
+        return;
+      }
+      const l = JSON.stringify(obj) + '\n';
+      if (sock) sock.write(l); else if (backlog.length < maxKept) backlog.push(l); else warn('relay unreachable; dropped ' + what);
+    },
+    // Waits a short while for the receipts still owed, calls beforeEnd with the
+    // ids of the items the relay never confirmed, then ends the link: the
+    // launcher stops waiting once the link is gone, so the report comes first.
+    async stop(beforeEnd) {
+      if (kept.size && sock) await new Promise((r) => { const t = setTimeout(r, RECEIPT_WAIT_MS); onSettled = () => { clearTimeout(t); r(); }; });
       stopped = true; clearTimeout(timer);
-      if (!sock) return Promise.resolve();
-      const s = sock;
-      return new Promise((r) => { const t = setTimeout(r, 1000); s.end(() => { clearTimeout(t); r(); }); });
+      beforeEnd([...kept.values()].map((k) => k.itemId));
+      if (sock) { const s = sock; await new Promise((r) => { const t = setTimeout(r, 1000); s.end(() => { clearTimeout(t); r(); }); }); }
     },
   };
+}
+
+// The items an ack call acks: hylla_card_ack's one, each of
+// hylla_card_ack_batch's items, and each `ack` item of hylla_board_batch with
+// its place in the batch.
+function ackItems(name, a) {
+  const one = (i, index) => (typeof i?.item_id === 'string' && i.item_id ? [{ itemId: i.item_id, cardId: i.card_key, index }] : []);
+  if (name === 'hylla_card_ack') return one(a);
+  if (name === 'hylla_card_ack_batch' && Array.isArray(a?.items)) return a.items.flatMap((i) => one(i));
+  if (name === 'hylla_board_batch' && Array.isArray(a?.items)) return a.items.flatMap((i, index) => (i?.op === 'ack' ? one(i, index) : []));
+  return [];
+}
+
+// The acks a successful reply landed. A board batch names each item's status;
+// an ack counts only when its own item landed.
+function landed(acked, result) {
+  let outcomes = result?.structuredContent?.items;
+  if (!Array.isArray(outcomes)) { try { outcomes = JSON.parse(result?.content?.find?.((c) => c.type === 'text')?.text).items; } catch { outcomes = undefined; } }
+  return acked.filter((a) => a.index === undefined || !Array.isArray(outcomes) || outcomes.find((o) => o?.index === a.index)?.status === 'landed');
 }
 
 function main() {
   const args = parseArgs(process.argv.slice(2));
   const child = spawn(args.cmd[0], args.cmd.slice(1), { stdio: ['pipe', 'pipe', 'inherit'] });
-  const relay = relayLink(args.relay);
+  const relay = relayLink(args.relay, args.maxKept);
+  const canCall = toolFilter(args.enabled, args.disabled);
+  // Codex's ack calls on their way, by request id: the items they ack and a
+  // timer that forgets a call with no reply.
+  const ackCalls = new Map();
+  let reported = false;
+  // The report, written once: on the way out, or at once on a signal, since a
+  // tee stopped by one may not get to the end.
+  function report(unresolved) {
+    if (reported) return;
+    reported = true;
+    const lines = [];
+    if (unresolved.length) lines.push(unresolved.length + ' item(s) handed to the relay without its receipt: ' + unresolved.join(', '));
+    const d = relay.dropped;
+    if (d.count) lines.push(d.count + ' item(s) dropped while the relay was away: ' + d.ids.join(', '));
+    for (const l of lines) warn(l);
+    if (!args.report) return;
+    try { appendFileSync(args.report, [...lines, 'tee ' + process.pid + ' ended'].join('\n') + '\n', { mode: 0o600 }); } catch (e) { warn('cannot write ' + args.report + ': ' + e.message); }
+  }
   const pending = new Map();
   const timedOut = new Set();
   let seq = 0, ready = false, childGone = false, graceTimer = null;
@@ -112,12 +222,20 @@ function main() {
   function onChannel(note) {
     const itemId = note.params?.meta?.item_id, cardId = note.params?.meta?.card_id;
     const unread = (reason) => {
-      if (typeof itemId === 'string' && itemId && typeof cardId === 'string' && cardId) relay.send({ type: 'board_unread', cardId, itemId, reason });
+      if (typeof itemId === 'string' && itemId && typeof cardId === 'string' && cardId) relay.send({ type: 'board_unread', cardId, itemId, reason }, true);
     };
     const run = async () => {
       if (!ready) await new Promise((r) => waiting.push(r));
-      const { event, drop } = await decodeChannelEvent(note, args.names, call);
-      if (event) return relay.send({ type: 'board_event', event });
+      const { event, drop, notForUs, to } = await decodeChannelEvent(note, args.names, call, { canCall });
+      if (event) {
+        if (event.unverified) warn(event.itemId + ' not read back: ' + event.unverified);
+        return relay.send({ type: 'board_event', event }, true);
+      }
+      if (notForUs) {
+        warn('not for us: ' + (itemId ?? '') + ': ' + drop);
+        if (typeof itemId === 'string' && typeof cardId === 'string') relay.send({ type: 'board_skipped', cardId, itemId, to: to ?? [], reason: drop });
+        return;
+      }
       warn('dropped ' + (itemId ?? '') + ': ' + drop);
       unread(drop);
     };
@@ -127,6 +245,16 @@ function main() {
   const flushIn = lines(process.stdin, (bytes) => {
     const msg = parse(bytes);
     if (!childGone) child.stdin.write(bytes);
+    if (msg?.method === 'tools/call' && msg.id != null) {
+      const acked = ackItems(msg.params?.name, msg.params?.arguments);
+      if (acked.length) {
+        const key = JSON.stringify(msg.id);
+        clearTimeout(ackCalls.get(key)?.timer);
+        const timer = setTimeout(() => ackCalls.delete(key), args.readTimeoutMs);
+        timer.unref();
+        ackCalls.set(key, { acked, timer });
+      }
+    }
     if (msg?.method === 'notifications/initialized' && !ready) { ready = true; for (const r of waiting.splice(0)) r(); }
   });
   process.stdin.on('end', () => {
@@ -138,13 +266,20 @@ function main() {
 
   const flushOut = lines(child.stdout, (bytes) => {
     const msg = parse(bytes);
-    // A reply to the tee's own read never reaches Codex, whether it is awaited, late or stray.
-    if (msg && msg.method === undefined && typeof msg.id === 'string' && msg.id.startsWith(PRIVATE_ID)) {
+    // A reply to the tee's own read never reaches Codex, whether it is awaited
+    // or late. Every other reply does, whatever its id looks like.
+    if (msg && msg.method === undefined && typeof msg.id === 'string') {
       const cb = pending.get(msg.id);
-      if (cb) { pending.delete(msg.id); cb(msg); }
-      else if (timedOut.delete(msg.id)) warn('late reply to ' + msg.id + ' dropped');
-      else warn('reply to unknown ' + msg.id + ' dropped');
-      return;
+      if (cb) { pending.delete(msg.id); cb(msg); return; }
+      if (timedOut.delete(msg.id)) { warn('late reply to ' + msg.id + ' dropped'); return; }
+    }
+    if (msg && msg.method === undefined && msg.id != null) {
+      const key = JSON.stringify(msg.id), call = ackCalls.get(key);
+      if (call) {
+        ackCalls.delete(key);
+        clearTimeout(call.timer);
+        if (!msg.error && !msg.result?.isError) for (const a of landed(call.acked, msg.result)) relay.send({ type: 'board_acked', itemId: a.itemId, cardId: a.cardId });
+      }
     }
     process.stdout.write(bytes);
     if (msg?.method === CHANNEL_METHOD) onChannel(msg);
@@ -153,8 +288,8 @@ function main() {
   child.stdin.on('error', () => {});
   process.stdout.on('error', () => child.kill('SIGTERM'));
 
-  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => child.kill('SIGTERM'));
-  child.on('error', (e) => { warn('cannot start the serve: ' + e.message); childGone = true; relay.stop(); process.exit(127); });
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { report(relay.unresolved()); child.kill('SIGTERM'); });
+  child.on('error', (e) => { warn('cannot start the serve: ' + e.message); childGone = true; relay.stop(report).then(() => process.exit(127)); });
   child.on('exit', () => { childGone = true; });
   // 'close' comes after the serve's stdout has ended, so its last lines, a
   // reply to a pending read among them, are out: only then do reads fail.
@@ -165,7 +300,9 @@ function main() {
     process.exitCode = code ?? (signal ? 1 : 0);
     // Let the reads failed just above tell the relay, then flush every pipe before exiting.
     const settled = Promise.race([chain, new Promise((r) => setTimeout(r, 1000))]);
-    settled.then(() => relay.stop()).then(() => process.stderr.write('', () => process.stdout.write('', () => process.exit())));
+    settled.then(() => relay.stop(report)).then(() => {
+      process.stderr.write('', () => process.stdout.write('', () => process.exit()));
+    });
   });
 }
 

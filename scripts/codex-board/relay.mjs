@@ -3,8 +3,8 @@
 // WebSocket frames both ways unchanged, binds the thread the TUI itself
 // started, and starts one turn on that thread for each board event addressed
 // to the recipient, on the TUI's own upstream connection. The turn's
-// notifications reach the TUI as its own; the relay swallows only the reply to
-// its own request.
+// notifications reach the TUI as its own; the relay swallows only the replies
+// to its own requests, matched by exact id.
 
 import net from 'node:net';
 import { createHash, randomBytes } from 'node:crypto';
@@ -17,8 +17,10 @@ const MAX_ATTEMPTS = 3;
 // The first pause after a refusal; each later one doubles.
 const RETRY_BASE_MS = 1000;
 // A thread that looks busy but sends nothing for this long may have lost its
-// end notification: one turn/start is tried anyway.
+// end notification: the relay asks the server for its status.
 const STALE_BUSY_MS = 60000;
+// How long a turn/start or a thread/read of the relay's own may go unanswered.
+const INJECT_REPLY_MS = 15000;
 // After a TUI request whose turn may live on another thread, how long the relay
 // waits for that turn's turn/started before it treats the thread as idle.
 const AWAIT_START_MS = 2000;
@@ -29,6 +31,7 @@ const MAX_NOTICE_ITEMS = 20;
 const MAX_EARLY_WARNINGS = 20;
 // Requests by which the TUI starts work on its thread.
 const TURN_STARTERS = new Set(['turn/start', 'review/start', 'thread/compact/start']);
+// The start of the relay's own request ids; a random part per launch follows.
 const PRIVATE_ID = 'hylla-relay-';
 // Headers the relay strips from the TUI's upgrade so the server sends plain
 // text frames the relay can read.
@@ -83,28 +86,59 @@ function readHead(sock, onHead) {
   sock.on('data', onData);
 }
 
-export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recipient, recipients, log = () => {}, retryBaseMs = RETRY_BASE_MS, staleBusyMs = STALE_BUSY_MS, lossNotices = true }) {
+export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recipient, recipients, log = () => {}, retryBaseMs = RETRY_BASE_MS, staleBusyMs = STALE_BUSY_MS, injectReplyMs = INJECT_REPLY_MS, lossNotices = true }) {
   const names = nameSet(recipients ?? recipient);
   if (!names) throw new Error('relay needs a recipient');
-  const stats = { bound: false, threadId: null, refused: null, stopped: null, stoppedAt: null, injected: 0, delivered: 0, duplicates: 0, wrongRecipient: 0, invalid: 0, failed: 0, lost: [], unread: [], unreadCount: 0, rejectedConnections: 0, tuiConnected: false, notices: 0 };
-  // Dedup is by item id, and only once a turn/start for it was accepted. The
-  // serve hands an item over once per session, so an item that failed here is
-  // not offered again: the TUI is told to read it by hand.
-  const deliveredIds = new Set();
+  // accepted: turn/starts the server answered with a turn. turnsStarted: those
+  // whose turn then started on the bound thread. acked: items the model acked
+  // through the board server. None of them says the model read an item.
+  const stats = { bound: false, threadId: null, refused: null, stopped: null, stoppedAt: null, injected: 0, accepted: 0, turnsStarted: 0, acked: 0, ackedIds: [], duplicates: 0, wrongRecipient: 0, notForUs: 0, notForUsItems: [], invalid: 0, failed: 0, lost: [], unknown: 0, unknownIds: [], unread: [], unreadCount: 0, rejectedConnections: 0, tuiConnected: false, notices: 0 };
+  // The relay's own request ids: a random part per launch and a counter.
+  const privateId = PRIVATE_ID + randomBytes(6).toString('hex') + '-';
+  // Items a turn/start was accepted for, or whose turn/start may have run: the
+  // relay never sends them again. The serve hands an item over once per
+  // session, so an item that failed here is not offered again either: the TUI
+  // is told to read it by hand.
+  const handledIds = new Set();
   const pendingIds = new Set();
+  const unreadIds = new Set();
+  const ackedIds = new Set();
+  const notForUsIds = new Set();
+  // The tee processes that said hello on the event socket, by pid.
+  const teePids = new Set();
   const queue = [];
   const activeTurns = new Set();
   const completedTurns = new Set();
+  // Turns seen starting on the bound thread, for a reply that comes after its turn/started.
+  const startedTurns = new Set();
+  // Accepted turn/starts whose turn has not yet started on the bound thread, by turn id.
+  const validating = new Map();
+  // Turns running on another thread, by turn id: their thread.
+  const foreignTurns = new Map();
   // TUI requests that start work on the bound thread, by id: their method.
   const tuiTurnRequests = new Map();
   // Turns a TUI request started that may run on another thread, by turn id: a timer.
   const awaitingStart = new Map();
+  // The relay's thread/read requests, by id: { threadId, timer }.
+  const probes = new Map();
+  // Ids of the relay's requests that got no reply in time, so a late reply is swallowed.
+  const abandoned = new Set();
   let pendingStart, thread, refused = false, statusActive = false;
+  // After a turn/start that got no reply in time, the bound thread counts as
+  // busy until the server shows it idle: that turn may still run.
+  let awaitIdle = false;
+  // A thread other than the bound one that the TUI's last thread-scoped request
+  // named, when the TUI last named one, and whether the TUI was told items wait.
+  let elsewhere = null, elsewhereAt = 0, elsewhereWarned = false;
+  // Threads whose systemError status the TUI was told of.
+  const errorWarned = new Set();
   let inject = null, seq = 0, retryTimer = null, retryAt = 0, staleTimer = null, lastActivity = 0;
   let notice = null, noticesQueued = 0;
   const earlyWarnings = [];
   let tui = null, upstream = null, upstreamReady = false, tuiMidMessage = false, tuiUsed = false, tuiUpgraded = false, closed = false;
   const eventConns = new Set();
+  const nextId = () => privateId + (++seq);
+  const forget = (id) => { abandoned.add(id); if (abandoned.size > 64) abandoned.delete(abandoned.values().next().value); };
 
   // A warning the TUI draws: the app-server's own `warning` notification.
   function warnTui(message) {
@@ -141,6 +175,8 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
 
   function lose(event, why) {
     pendingIds.delete(event.itemId);
+    // The serve does not offer it again: a resend of it is only a duplicate.
+    handledIds.add(event.itemId);
     stats.failed++;
     if (stats.lost.length < 100) stats.lost.push(event.itemId);
     log('item ' + event.itemId + ' not delivered: ' + why);
@@ -154,17 +190,63 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     else lose(entry.event, why);
   }
 
-  // An item the tee could not read back, or that named none of this session's
-  // names: it never reached the relay's queue.
+  // A turn/start whose fate the relay cannot know: it may or may not have run.
+  // It is never sent again, and the person is told to check the item.
+  function unknown(entry, why) {
+    if (entry.notice) { log('loss notice for ' + entry.items.map((i) => i.itemId).join(', ') + ': unknown whether it ran: ' + why); return; }
+    const e = entry.event;
+    pendingIds.delete(e.itemId);
+    handledIds.add(e.itemId);
+    stats.unknown++;
+    if (stats.unknownIds.length < 100) stats.unknownIds.push(e.itemId);
+    log('item ' + e.itemId + ' unknown: ' + why + '; it may or may not have reached the model, and is not sent again');
+    warnTui('Hylla board item ' + e.itemId + ' on card ' + e.cardId + ' may or may not have reached the model (' + String(why).slice(0, 200)
+      + '); it is not sent again. Check it with hylla_card_get (card_id ' + e.cardId + ', include_threads true), and ack it with hylla_card_ack (card_key '
+      + e.cardId + ', item_id ' + e.itemId + ') if it is not acked yet.');
+  }
+
+  // A turn/start the server took, once its turn started on the bound thread.
+  function turnStarted(entry, turnId) {
+    if (entry.notice) stats.notices++;
+    else stats.turnsStarted++;
+    log('turn ' + turnId + ' started for ' + label(entry));
+  }
+
+  // An item the tee could not read back: it never reached the relay's queue.
   function unread(n) {
     if (!n || typeof n.cardId !== 'string' || !n.cardId || typeof n.itemId !== 'string' || !n.itemId) { stats.invalid++; return; }
     const why = typeof n.reason === 'string' && n.reason ? n.reason : 'not read';
-    if (deliveredIds.has(n.itemId) || pendingIds.has(n.itemId)) { log('item ' + n.itemId + ' already here; ignored: ' + why); return; }
+    if (handledIds.has(n.itemId) || pendingIds.has(n.itemId) || unreadIds.has(n.itemId)) { log('item ' + n.itemId + ' already here; ignored: ' + why); return; }
+    unreadIds.add(n.itemId);
     stats.unreadCount++;
     if (stats.unread.length < 100) stats.unread.push(n.itemId);
     log('item ' + n.itemId + ' on card ' + n.cardId + ' not read: ' + why);
     warnUnread(n.cardId, n.itemId, why);
     noticeLoss(n.cardId, n.itemId, why);
+  }
+
+  // An item this session is not a recipient of: never read here, and neither
+  // the TUI nor the model is asked to ack it. The TUI gets one warning naming
+  // it and its names, as an alias missing from --alias is the usual cause.
+  function skipped(n) {
+    const itemId = typeof n?.itemId === 'string' && n.itemId ? n.itemId : null;
+    if (itemId && notForUsIds.has(itemId)) return;
+    if (itemId) notForUsIds.add(itemId);
+    const to = Array.isArray(n?.to) ? n.to.filter((x) => typeof x === 'string' && x).map((x) => x.slice(0, 100)).slice(0, 20) : [];
+    stats.notForUs++;
+    if (stats.notForUsItems.length < 100) stats.notForUsItems.push({ itemId: itemId ?? 'unknown', to });
+    log('not for us: item ' + String(n?.itemId) + ' on card ' + String(n?.cardId) + ': ' + String(n?.reason ?? '').slice(0, 200));
+    warnTui('Hylla board item ' + (itemId ?? 'unknown') + ' on card ' + String(n?.cardId ?? 'unknown') + ' is not for this session: it is addressed to '
+      + (to.length ? to.join(',') : 'no name') + ', none of ' + [...names].join(',') + '; add --alias if one is ours.');
+  }
+
+  // The model acked an item through the board server.
+  function acked(n) {
+    if (typeof n?.itemId !== 'string' || !n.itemId || ackedIds.has(n.itemId)) return;
+    ackedIds.add(n.itemId);
+    stats.acked++;
+    if (stats.ackedIds.length < 100) stats.ackedIds.push(n.itemId);
+    log('the model acked item ' + n.itemId);
   }
 
   // The first call stops delivery. A later one with the connection gone still
@@ -177,17 +259,25 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
       if (!disconnected) warnTui('Hylla board events no longer reach this terminal: ' + reason + '. Start codex-board again to receive them.');
       clearTimeout(retryTimer); clearTimeout(staleTimer); staleTimer = null;
     }
-    // With the connection gone, a turn/start on its way gets no reply. Without
-    // a disconnect, its reply still says whether it was delivered.
-    if (disconnected && inject) { const entry = inject.entry; inject = null; drop(entry, reason + ' while its turn/start was on its way'); }
+    // With the connection gone, a turn/start on its way gets no reply, and an
+    // accepted turn never shows its start: whether they ran is unknown.
+    // Without a disconnect, a reply may still come.
+    if (disconnected) {
+      if (inject) { const entry = inject.entry; clearTimeout(inject.timer); inject = null; unknown(entry, reason + ' while its turn/start was on its way'); }
+      for (const [turnId, entry] of validating) { validating.delete(turnId); unknown(entry, reason + ' before its turn ' + turnId + ' was seen to start'); }
+      for (const p of probes.values()) clearTimeout(p.timer);
+      probes.clear();
+    }
     for (const entry of queue.splice(0)) drop(entry, reason);
   }
 
   // Work in flight that a reply or a short timer ends.
-  const inFlight = () => !!inject || tuiTurnRequests.size > 0 || awaitingStart.size > 0;
-  // A turn the thread reports, which only its end notification ends.
-  const threadBusy = () => activeTurns.size > 0 || statusActive;
-  const busy = () => inFlight() || threadBusy();
+  const inFlight = () => !!inject || tuiTurnRequests.size > 0 || awaitingStart.size > 0 || probes.size > 0;
+  // A turn the bound thread reports, which only its end, or the thread's own idle, ends.
+  const threadBusy = () => activeTurns.size > 0 || statusActive || awaitIdle;
+  // Work the TUI sees on another thread.
+  const foreignBusy = () => foreignTurns.size > 0;
+  const busy = () => inFlight() || threadBusy() || foreignBusy() || elsewhere !== null;
   const markActive = (id) => { if (typeof id === 'string' && !completedTurns.has(id)) activeTurns.add(id); };
   const markCompleted = (id) => {
     activeTurns.delete(id);
@@ -195,6 +285,12 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     // Only a late turn/started for a recent turn needs this; keep it small.
     if (completedTurns.size > 64) completedTurns.delete(completedTurns.values().next().value);
   };
+  // The bound thread is idle by the server's word: no tracked turn runs on it
+  // now. A later turn/started still marks its turn active: only turn/completed
+  // says a turn is over.
+  const clearBound = () => { activeTurns.clear(); statusActive = false; awaitIdle = false; };
+  const clearElsewhere = () => { elsewhere = null; elsewhereWarned = false; setImmediate(drain); };
+  const clearForeign = (threadId) => { for (const [id, t] of foreignTurns) if (t === threadId) foreignTurns.delete(id); };
 
   const label = (entry) => entry.notice ? 'the loss notice for ' + entry.items.map((i) => i.itemId).join(', ') : 'item ' + entry.event.itemId;
 
@@ -204,52 +300,112 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     clearTimeout(retryTimer); retryTimer = setTimeout(() => drain(), ms);
   }
 
-  // While the thread looks busy, a timer checks that it still sends something.
-  // If it sent nothing for staleBusyMs, its end notification may be lost, so one
-  // turn/start is tried; the next such try waits another staleBusyMs.
+  // While a thread looks busy, a timer checks that it still sends something.
+  // Silence is not idle: after staleBusyMs of it, the relay asks the server for
+  // the status of each busy thread (thread/read), and clears what the server
+  // reports idle. A thread the server reports active, or does not answer for,
+  // gets no turn/start; the next ask waits another staleBusyMs.
+  // The same holds while the TUI names another thread: once it has named none
+  // for staleBusyMs and the server says the bound thread is idle, delivery goes on.
+  const quietSince = () => Math.max(lastActivity, elsewhere !== null ? elsewhereAt : 0);
   function armStale() {
     if (staleTimer || closed || refused) return;
     staleTimer = setTimeout(() => {
       staleTimer = null;
       if (closed || refused || queue.length === 0) return;
-      if (!threadBusy()) return drain();
-      const quiet = Date.now() - lastActivity;
-      if (inFlight() || quiet < staleBusyMs) return armStale();
-      log('the thread looks busy but sent nothing for ' + Math.round(quiet / 1000) + ' s; trying once');
-      lastActivity = Date.now();
-      drain(true);
-    }, Math.max(50, lastActivity + staleBusyMs - Date.now()));
+      if (!threadBusy() && !foreignBusy() && elsewhere === null) return drain();
+      const quiet = Date.now() - quietSince();
+      // A probe never goes inside a TUI message: its frames would split it.
+      if (inFlight() || tuiMidMessage || quiet < staleBusyMs) return armStale();
+      probe(quiet);
+    }, Math.max(50, quietSince() + staleBusyMs - Date.now()));
   }
 
-  // stale: the thread looks busy but has been quiet; nothing of the relay's
-  // own or the TUI's may still be in flight.
-  function drain(stale = false) {
+  function probe(quiet) {
+    if (tuiMidMessage || !upstreamReady) return armStale();
+    const threads = new Set(foreignTurns.values());
+    if (threadBusy() || elsewhere !== null) threads.add(thread);
+    log((elsewhere !== null ? 'the TUI named no other thread' : 'a busy thread sent nothing') + ' for ' + Math.round(quiet / 1000) + ' s; asking the server for the status of ' + [...threads].join(', '));
+    const sentAt = Date.now();
+    lastActivity = sentAt;
+    for (const threadId of threads) {
+      const id = nextId();
+      probes.set(id, { threadId, sentAt, timer: setTimeout(() => onProbe(id, null), injectReplyMs) });
+      upstream.write(encodeFrame(JSON.stringify({ id, method: 'thread/read', params: { threadId } }), true));
+    }
+  }
+
+  function onProbe(id, msg) {
+    const p = probes.get(id);
+    if (!p) return;
+    probes.delete(id);
+    clearTimeout(p.timer);
+    if (!msg) forget(id);
+    const type = msg?.result?.thread?.status?.type;
+    // A thread the server has not loaded runs no turn: as idle, for what the relay tracks.
+    if (type === 'idle' || type === 'notLoaded') {
+      log('the server says thread ' + p.threadId + ' is ' + type + '; its tracked turns are cleared');
+      if (p.threadId === thread) {
+        clearBound();
+        // The TUI named no other thread since the probe went out: it is back.
+        if (elsewhere !== null && elsewhereAt <= p.sentAt) { log('the TUI named no other thread for ' + staleBusyMs + ' ms; delivery goes on'); clearElsewhere(); }
+      } else clearForeign(p.threadId);
+    } else {
+      log('the server says thread ' + p.threadId + ' is ' + (type ?? (msg ? 'unreadable: ' + JSON.stringify(msg.error ?? null) : 'silent: no reply in ' + injectReplyMs + ' ms')) + '; no turn/start is tried');
+      if (type === 'systemError' && !errorWarned.has(p.threadId)) {
+        errorWarned.add(p.threadId);
+        warnTui('Hylla board items wait: the app-server says thread ' + p.threadId + ' is in systemError, so no board turn starts while it looks busy.');
+      }
+    }
+    if (probes.size === 0) { lastActivity = Date.now(); setImmediate(drain); }
+  }
+
+  function drain() {
     if (closed || refused || !thread || !upstreamReady || tuiMidMessage || inFlight() || queue.length === 0) return;
-    if (!stale && threadBusy()) return armStale();
+    // The TUI is on another thread: delivery waits until a request of its names
+    // the bound one, or until it is quiet and the bound thread reads idle.
+    if (elsewhere !== null) {
+      if (!elsewhereWarned) {
+        elsewhereWarned = true;
+        warnTui('Hylla board items wait while this terminal works on thread ' + elsewhere + '; they go once it is back on thread ' + thread
+          + ', or once it names no other thread for ' + Math.round(staleBusyMs / 1000) + ' s and the server says thread ' + thread + ' is idle.');
+      }
+      return armStale();
+    }
+    if (threadBusy() || foreignBusy()) return armStale();
     const wait = retryAt - Date.now();
     if (wait > 0) { clearTimeout(retryTimer); retryTimer = setTimeout(() => drain(), wait); return; }
     const entry = queue.shift();
-    const id = PRIVATE_ID + (++seq);
-    inject = { id, entry, stale };
+    const id = nextId();
+    inject = { id, entry, timer: setTimeout(() => onInjectTimeout(id), injectReplyMs) };
     entry.attempts++;
     stats.injected++;
     const toolOutput = entry.notice ? lossToolOutput(entry.items) : eventToolOutput(entry.event);
     const msg = { id, method: 'turn/start', params: { threadId: thread, input: [], toolOutput } };
     upstream.write(encodeFrame(JSON.stringify(msg), true));
-    log('turn/start ' + id + ' for ' + label(entry) + ' (try ' + entry.attempts + (stale ? ', the thread looked stale' : '') + ')');
+    log('turn/start ' + id + ' for ' + label(entry) + ' (try ' + entry.attempts + ')');
   }
 
-  // A refused turn/start. While the thread is busy it waits for idle and does
-  // not count as a try, however long the turn runs. A refusal while idle backs
-  // off. A refused try on a thread that only looked busy counts, and the next
-  // one waits another quiet period, so an item that is always refused is lost
-  // and named, never left at the head of the queue. The third counted refusal
-  // gives up.
-  function onRefused(entry, error, stale) {
+  // A turn/start with no reply in time may still run: it is never sent again.
+  function onInjectTimeout(id) {
+    if (!inject || inject.id !== id) return;
+    const { entry } = inject;
+    inject = null;
+    forget(id);
+    // Its turn may still start: nothing more goes until the server shows the thread idle.
+    awaitIdle = true;
+    lastActivity = Date.now();
+    unknown(entry, 'its turn/start got no reply in ' + injectReplyMs + ' ms');
+    setImmediate(drain);
+  }
+
+  // A refused turn/start. While a turn runs, or the TUI works elsewhere, it
+  // waits and does not count as a try, however long that lasts. A refusal
+  // while idle backs off; the third counted refusal gives up.
+  function onRefused(entry, error) {
     log('turn/start for ' + label(entry) + ' refused: ' + JSON.stringify(error));
     if (refused) return drop(entry, 'refused: ' + JSON.stringify(error));
-    // A stale try counts unless the TUI started work meanwhile.
-    if (stale ? inFlight() : busy()) {
+    if (busy()) {
       entry.attempts--; entry.busyRetries++;
       queue.unshift(entry);
       log(label(entry) + ' waits for the running turn to end');
@@ -257,8 +413,7 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     }
     if (entry.attempts < MAX_ATTEMPTS) {
       queue.unshift(entry);
-      if (stale && threadBusy()) log(label(entry) + ' waits for another quiet period');
-      else retryLater(retryBaseMs * 2 ** (entry.attempts - 1));
+      retryLater(retryBaseMs * 2 ** (entry.attempts - 1));
       return;
     }
     drop(entry, 'refused ' + entry.attempts + ' times; last: ' + JSON.stringify(error));
@@ -267,7 +422,7 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
   function offer(event) {
     if (!validEvent(event)) { stats.invalid++; log('invalid event dropped'); return 'invalid'; }
     if (!addressedTo(event.to, names)) { stats.wrongRecipient++; log('event ' + event.itemId + ' for ' + event.to.join(',') + ' dropped'); return 'wrong recipient'; }
-    if (deliveredIds.has(event.itemId) || pendingIds.has(event.itemId)) { stats.duplicates++; log('duplicate ' + event.itemId + ' dropped'); return 'duplicate'; }
+    if (handledIds.has(event.itemId) || pendingIds.has(event.itemId)) { stats.duplicates++; log('duplicate ' + event.itemId + ' dropped'); return 'duplicate'; }
     if (refused) { lose(event, 'delivery stopped: ' + stats.stopped); return 'refused'; }
     pendingIds.add(event.itemId);
     queue.push({ event, attempts: 0, busyRetries: 0 });
@@ -281,7 +436,20 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
       if (msg.method !== 'thread/start') return refuse('the TUI sent ' + msg.method);
       if (pendingStart !== undefined || thread || msg.id == null) return refuse('the TUI started a second thread');
       pendingStart = msg.id;
-    } else if (TURN_STARTERS.has(msg.method) && msg.id != null && thread && msg.params?.threadId === thread) {
+      return;
+    }
+    const named = msg.params?.threadId;
+    if (thread && typeof msg.method === 'string' && typeof named === 'string' && named) {
+      if (named !== thread) {
+        if (elsewhere !== named) log('the TUI works on thread ' + named + ' (' + msg.method + '); delivery waits until it is back on ' + thread);
+        elsewhere = named;
+        elsewhereAt = Date.now();
+      } else if (elsewhere !== null) {
+        log('the TUI is back on ' + thread + ' (' + msg.method + ')');
+        clearElsewhere();
+      }
+    }
+    if (TURN_STARTERS.has(msg.method) && msg.id != null && thread && named === thread) {
       tuiTurnRequests.set(msg.id, msg.method);
     }
   }
@@ -290,25 +458,33 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
   function fromServer(msg) {
     if (msg.method === undefined && msg.id !== undefined) {
       if (inject && msg.id === inject.id) {
-        const { entry, stale } = inject;
+        const { entry } = inject;
+        clearTimeout(inject.timer);
         inject = null;
-        if (msg.error) onRefused(entry, msg.error, stale);
+        if (msg.error) onRefused(entry, msg.error);
         else {
-          // Accepted while it looked busy: that busy state was stale.
-          if (stale) { activeTurns.clear(); statusActive = false; log('a stale busy state was cleared'); }
-          if (entry.notice) stats.notices++;
+          const turn = msg.result?.turn, turnId = turn?.id;
+          if (typeof turnId !== 'string' || !turnId) unknown(entry, 'its turn/start reply named no turn');
+          else if (turn.status === 'failed') { unknown(entry, 'its turn ' + turnId + ' failed at once: ' + JSON.stringify(turn.error ?? null).slice(0, 200)); }
           else {
-            pendingIds.delete(entry.event.itemId);
-            deliveredIds.add(entry.event.itemId);
-            stats.delivered++;
+            stats.accepted++;
+            if (!entry.notice) { pendingIds.delete(entry.event.itemId); handledIds.add(entry.event.itemId); }
+            markActive(turnId);
+            if (startedTurns.has(turnId)) turnStarted(entry, turnId);
+            else validating.set(turnId, entry);
           }
-          markActive(msg.result?.turn?.id);
         }
         setImmediate(drain);
         return false;
       }
+      if (probes.has(msg.id)) { onProbe(msg.id, msg); return false; }
       // A late reply to the relay's own request is never the TUI's.
-      if (typeof msg.id === 'string' && msg.id.startsWith(PRIVATE_ID)) return false;
+      if (abandoned.has(msg.id)) {
+        abandoned.delete(msg.id);
+        log('late reply to ' + msg.id + ' dropped: ' + (msg.error ? 'refused' : 'turn ' + (msg.result?.turn?.id ?? 'none')));
+        if (!msg.error) markActive(msg.result?.turn?.id);
+        return false;
+      }
       if (pendingStart !== undefined && msg.id === pendingStart) {
         pendingStart = undefined;
         const id = msg.result?.thread?.id;
@@ -319,11 +495,11 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
         tuiTurnRequests.delete(msg.id);
         const turnId = msg.result?.turn?.id;
         // A turn/start's turn runs on the thread it names. Another request's
-        // turn (a review) may run on another thread: it counts only once its
-        // turn/started names the bound thread.
+        // turn (a review) may run on another thread; until its turn/started
+        // says where, it holds delivery for a short while.
         if (!msg.error && typeof turnId === 'string') {
           if (method === 'turn/start') markActive(turnId);
-          else if (!completedTurns.has(turnId) && !activeTurns.has(turnId)) {
+          else if (!completedTurns.has(turnId) && !activeTurns.has(turnId) && !foreignTurns.has(turnId)) {
             awaitingStart.set(turnId, setTimeout(() => { awaitingStart.delete(turnId); drain(); }, AWAIT_START_MS));
           }
         }
@@ -332,15 +508,37 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
       return true;
     }
     const p = msg.params;
-    if ((msg.method === 'turn/started' || msg.method === 'turn/completed') && awaitingStart.has(p?.turn?.id)) {
-      clearTimeout(awaitingStart.get(p.turn.id)); awaitingStart.delete(p.turn.id);
-      if (p.threadId !== thread) setImmediate(drain);
+    const turnId = p?.turn?.id;
+    if ((msg.method === 'turn/started' || msg.method === 'turn/completed') && awaitingStart.has(turnId)) {
+      clearTimeout(awaitingStart.get(turnId)); awaitingStart.delete(turnId);
+      setImmediate(drain);
     }
-    if (!thread || p?.threadId !== thread) return true;
+    // An accepted turn counts once it is seen starting on the bound thread,
+    // even after delivery stopped.
+    if (msg.method === 'turn/started' && typeof turnId === 'string' && p.threadId === stats.threadId) {
+      startedTurns.add(turnId);
+      if (startedTurns.size > 64) startedTurns.delete(startedTurns.values().next().value);
+      const entry = validating.get(turnId);
+      if (entry) { validating.delete(turnId); turnStarted(entry, turnId); }
+    }
+    if (!thread || typeof p?.threadId !== 'string') return true;
+    if (p.threadId !== thread) {
+      // Work on another thread holds delivery until it ends.
+      if (msg.method === 'turn/started' && typeof turnId === 'string') { foreignTurns.set(turnId, p.threadId); lastActivity = Date.now(); }
+      else if (msg.method === 'turn/completed') { if (foreignTurns.delete(turnId)) setImmediate(drain); }
+      else if (msg.method === 'thread/status/changed' && p.status?.type === 'idle') { clearForeign(p.threadId); setImmediate(drain); }
+      else if (foreignTurns.size && [...foreignTurns.values()].includes(p.threadId)) lastActivity = Date.now();
+      return true;
+    }
     lastActivity = Date.now();
-    if (msg.method === 'turn/started') markActive(p.turn?.id);
-    else if (msg.method === 'turn/completed') { markCompleted(p.turn?.id); setImmediate(drain); }
-    else if (msg.method === 'thread/status/changed') { statusActive = p.status?.type === 'active'; if (!statusActive) setImmediate(drain); }
+    if (msg.method === 'turn/started') markActive(turnId);
+    else if (msg.method === 'turn/completed') { markCompleted(turnId); setImmediate(drain); }
+    else if (msg.method === 'thread/status/changed') {
+      statusActive = p.status?.type === 'active';
+      // The server's own idle ends every turn the relay still tracks, so a lost end notification holds nothing.
+      if (p.status?.type === 'idle') clearBound();
+      if (!statusActive) setImmediate(drain);
+    }
     return true;
   }
 
@@ -433,6 +631,12 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
       let m; try { m = JSON.parse(line); } catch { stats.invalid++; return; }
       if (m?.type === 'board_event') offer(m.event);
       else if (m?.type === 'board_unread') unread(m);
+      else if (m?.type === 'board_skipped') return skipped(m);
+      else if (m?.type === 'board_acked') return acked(m);
+      else if (m?.type === 'tee_hello') { if (Number.isInteger(m.pid) && m.pid > 0 && teePids.size < 64) teePids.add(m.pid); return; }
+      else return;
+      // The tee keeps an item until this receipt names it.
+      sock.write(JSON.stringify({ type: 'received', seq: m.seq, itemId: m.event?.itemId ?? m.itemId }) + '\n');
     });
   }
 
@@ -450,6 +654,8 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     warn: warnTui,
     // Open connections on the event socket: the tee holds one while it runs.
     eventClients: () => eventConns.size,
+    // The pids of the tees that said hello: the launcher waits for their reports.
+    teePids: () => [...teePids],
     close() {
       if (closed) return;
       closed = true;

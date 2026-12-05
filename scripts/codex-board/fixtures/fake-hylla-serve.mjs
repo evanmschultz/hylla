@@ -3,21 +3,25 @@
 // stdio MCP server that emits board channel notifications on command and
 // answers the structured reads from a fixture table. Commands arrive as JSON
 // lines on the control socket: {"entries": {...}}, {"cards": {...}}, {"emit": params},
-// {"hold": [ids]} (reads of these never get a reply), {"calls": true}, {"pid": true},
+// {"hold": [ids]} (reads of these, and acks of these item ids, get no reply), {"calls": true}, {"pid": true},
 // {"env": name}, {"cwd": true}, {"argv": true}, {"sayAndExit": message}, {"release": [ids]} (held reads of these
 // are answered now) or {"answerHeldAndExit": true} (every held read is answered,
 // then the serve exits at once). With --ignore-eof it keeps running
-// after its input ends, as a stuck serve would.
+// after its input ends, as a stuck serve would; with --ignore-term it ignores SIGTERM.
+// hylla_board_batch answers each item as landed.
 
 import net from 'node:net';
 import { createInterface } from 'node:readline';
 
 const control = process.argv[process.argv.indexOf('--control') + 1];
 const ignoreEof = process.argv.includes('--ignore-eof');
+if (process.argv.includes('--ignore-term')) process.on('SIGTERM', () => {});
+const ACKS = new Set(['hylla_card_ack', 'hylla_card_ack_batch']);
 let entries = {}, cards = {}, hold = new Set();
 const calls = [];
 const held = [];
 function answer(id, name, a) {
+  if (ACKS.has(name)) return result(id, { acked: true });
   const found = name === 'hylla_board_entry_get' ? entries[a.entry_id] : name === 'hylla_card_get' ? cards[a.card_id] : undefined;
   if (found) result(id, found);
   else send({ id, result: { isError: true, content: [{ type: 'text', text: 'not found' }] } });
@@ -36,7 +40,8 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', (line)
   } else if (m.method === 'tools/call') {
     const { name, arguments: a } = m.params;
     calls.push({ id: m.id, name, a });
-    if (hold.has(a.entry_id ?? a.card_id)) { held.push({ id: m.id, name, a }); return; }
+    if (name === 'hylla_board_batch') return result(m.id, { items: a.items.map((it, index) => ({ index, tool: 'hylla_card_' + it.op, status: 'landed' })) });
+    if (hold.has(a.entry_id ?? a.card_id ?? a.item_id)) { held.push({ id: m.id, name, a }); return; }
     answer(m.id, name, a);
   } else if (m.method === 'ping') {
     send({ id: m.id, result: {} });
@@ -53,7 +58,7 @@ const server = net.createServer((sock) => {
     if (c.emit) send({ method: 'notifications/claude/channel', params: c.emit });
     if (c.hold) hold = new Set([...hold, ...c.hold]);
     if (c.sayAndExit) { sock.write('{"ok":true}\n'); process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...c.sayAndExit }) + '\n', () => process.exit(3)); return; }
-    if (c.release) for (const h of held.splice(0)) { if (c.release.includes(h.a.entry_id ?? h.a.card_id)) answer(h.id, h.name, h.a); else held.push(h); }
+    if (c.release) for (const h of held.splice(0)) { if (c.release.includes(h.a.entry_id ?? h.a.card_id ?? h.a.item_id)) answer(h.id, h.name, h.a); else held.push(h); }
     if (c.answerHeldAndExit) {
       sock.write('{"ok":true}\n');
       const last = held.splice(0).map((h) => { const f = h.name === 'hylla_board_entry_get' ? entries[h.a.entry_id] : cards[h.a.card_id]; return JSON.stringify({ jsonrpc: '2.0', id: h.id, result: { content: [{ type: 'text', text: JSON.stringify(f) }], structuredContent: f } }) + '\n'; }).join('');

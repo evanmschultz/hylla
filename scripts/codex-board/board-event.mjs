@@ -22,7 +22,12 @@ export const addressedTo = (to, names) => Array.isArray(to) && to.some((n) => na
 // call(tool, args) resolves the tool's structured result or throws.
 // `names` is the session's board name and its aliases: the serve routes an
 // item to the session under any of them, and writes the item's own `to`.
-export async function decodeChannelEvent(note, names, call) {
+// canCall(tool) says whether the session's tool filters let that tool run; a
+// read the filters forbid is never made, and the event then carries only what
+// the notification says, marked unverified.
+// A drop with notForUs set is an item the session is not a recipient of, and
+// `to` the names it is addressed to: it is never reported as one to read.
+export async function decodeChannelEvent(note, names, call, { canCall = () => true } = {}) {
   if (note?.method !== CHANNEL_METHOD) return { drop: 'not a channel event' };
   const mine = nameSet(names);
   if (!mine) return { drop: 'no recipient' };
@@ -32,26 +37,37 @@ export async function decodeChannelEvent(note, names, call) {
     return { drop: 'malformed meta' };
   }
   const metaTo = meta.to.split(',').map((s) => s.trim()).filter(Boolean);
-  if (!addressedTo(metaTo, mine)) return { drop: 'addressed to ' + meta.to + ', none of ' + shown + ' (an alias missing from --alias?)', itemId: meta.item_id };
+  if (!addressedTo(metaTo, mine)) return { drop: 'addressed to ' + meta.to + ', none of ' + shown + ' (an alias missing from --alias?)', itemId: meta.item_id, notForUs: true, to: metaTo };
+  const tool = meta.kind === 'card' ? 'hylla_card_get' : ENTRY_KINDS.has(meta.kind) ? 'hylla_board_entry_get' : null;
+  if (!tool) return { drop: 'unknown kind ' + meta.kind, itemId: meta.item_id };
+  if (!canCall(tool)) {
+    const event = { kind: meta.kind, cardId: meta.card_id, itemId: meta.item_id, author: text(meta.author) ? meta.author : 'unknown (not read back)', to: metaTo, text: typeof note.params.content === 'string' ? note.params.content : '', unverified: tool + ' is off in this session\'s tool filters' };
+    for (const [k, name] of Object.entries(META_EXTRAS)) if (text(meta[k])) event[name] = meta[k];
+    return { event };
+  }
   let entry;
   if (meta.kind === 'card') {
     const card = await call('hylla_card_get', { card_id: meta.card_id });
     if (card?.card_id !== meta.card_id || card?.node_id !== meta.item_id) return { drop: 'card read does not match the event', itemId: meta.item_id };
     entry = { author: card.author, body: card.body, to: card.to ?? [], title: card.title };
-  } else if (ENTRY_KINDS.has(meta.kind)) {
+  } else {
     const read = await call('hylla_board_entry_get', { entry_id: meta.item_id });
     const e = read?.entry;
     if (read?.card_id !== meta.card_id || e?.node_id !== meta.item_id) return { drop: 'entry read does not match the event', itemId: meta.item_id };
     entry = { author: e.author, body: e.body, to: e.to ?? [], title: e.title };
-  } else {
-    return { drop: 'unknown kind ' + meta.kind, itemId: meta.item_id };
   }
-  if (!addressedTo(entry.to, mine)) return { drop: 'entry not addressed to any of ' + shown, itemId: meta.item_id };
+  if (!addressedTo(entry.to, mine)) return { drop: 'entry not addressed to any of ' + shown, itemId: meta.item_id, notForUs: true, to: Array.isArray(entry.to) ? entry.to.filter(text) : [] };
   if (!text(entry.author) || typeof entry.body !== 'string') return { drop: 'entry has no author or text', itemId: meta.item_id };
   const event = { kind: meta.kind, cardId: meta.card_id, itemId: meta.item_id, author: entry.author, to: [...entry.to], text: entry.body };
   if (text(entry.title)) event.title = entry.title;
   for (const [k, name] of Object.entries(META_EXTRAS)) if (text(meta[k])) event[name] = meta[k];
   return { event };
+}
+
+// Codex's tool filters: enabled_tools, when set, lists the tools that run;
+// disabled_tools then removes some.
+export function toolFilter(enabled, disabled) {
+  return (name) => (!Array.isArray(enabled) || enabled.includes(name)) && !(Array.isArray(disabled) && disabled.includes(name));
 }
 
 export function validEvent(e) {
@@ -65,6 +81,8 @@ export function eventToolOutput(e) {
   const board_event = { kind: e.kind, card_id: e.cardId, item_id: e.itemId, author: e.author, to: e.to, text: e.text };
   if (e.title) board_event.title = e.title;
   for (const k of ['action', 'questionId', 'answerId', 'followUpId']) if (e[k]) board_event[k] = e[k];
+  // Display text the serve's own read did not confirm.
+  if (typeof e.unverified === 'string' && e.unverified) board_event.unverified = e.unverified;
   return {
     name: EVENT_TOOL,
     output: JSON.stringify({
