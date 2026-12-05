@@ -9,7 +9,7 @@
 //! re-ingest re-spends the whole corpus's tokens.
 //!
 //! A node is a seed when it is new or its own text changed
-//! ([`own_text_changed`]): its kind, name, content, file or own span hash, or
+//! (`own_text_changed`): its kind, name, content, file or own span hash, or
 //! the block directly above it back to the nearest blank line, in any syntax.
 //! A container's own text is its whole span: its span hash covers its header
 //! and every piece it holds. A node is a seed too when its dependency targets
