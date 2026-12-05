@@ -220,6 +220,9 @@ export interface FlowSurfaceProps {
   readonly onRevealed?: (seq: number) => void;
   /** A pin draws only the pinned box's chain, so the help says so. */
   readonly pinShowsChain?: boolean;
+  /** The caller names the pinned box itself, so the strip under a narrow
+   * drawing does not name it again. */
+  readonly pinNamed?: boolean;
   /** The hover box shows for this box: a pointer rested on it, or the keys. */
   readonly onNodeHover?: (id: string) => void;
   /** The hover box went. */
@@ -515,6 +518,7 @@ export function FlowSurface({
   reveal,
   onRevealed,
   pinShowsChain = false,
+  pinNamed = false,
   onNodeHover,
   onHoverEnd,
   stripAction,
@@ -691,6 +695,8 @@ export function FlowSurface({
     selectedTitle === null
       ? null
       : `${selected === pinned ? "Pinned" : "Selected"}: ${selectedTitle}`;
+  // The strip leaves out a pinned box the caller names already.
+  const stripTitle = pinNamed && selected === pinned ? null : titleText;
   const [corner, setCorner] = useState<KeyCorner>("bottom-left");
   const litEdgeList = useMemo(() => {
     const out: number[] = [];
@@ -2139,12 +2145,15 @@ export function FlowSurface({
           )
         )}
       </div>
-      {folded && titleText !== null && selected != null && (
-        <div ref={stripRef} className="flow-strip-row">
-          <p className="flow-strip">{titleText}</p>
-          {stripAction?.(selected)}
-        </div>
-      )}
+      {folded &&
+        titleText !== null &&
+        selected != null &&
+        (stripTitle !== null || stripAction !== undefined) && (
+          <div ref={stripRef} className="flow-strip-row">
+            {stripTitle !== null && <p className="flow-strip">{stripTitle}</p>}
+            {stripAction?.(selected)}
+          </div>
+        )}
     </section>
   );
 }

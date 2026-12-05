@@ -28,6 +28,7 @@ use hylla_model::{
 use hylla_settings::LspServer;
 use hylla_storage::{CasExpectation, Storage, StorageError};
 use hylla_storage_sqlite::SqliteStorage;
+use hylla_test_support::rows::open_sql;
 use tempfile::TempDir;
 
 pub const ARTIFACT_ID: &str = "hylla-foundation/fixture";
@@ -390,23 +391,18 @@ impl Foundation {
     }
 
     /// The real `hylla ingest repo --mode embeddings` path for the declared
-    /// artifact and branch.
+    /// artifact, on the branch the fixture has checked out.
     pub async fn ingest(&self) -> anyhow::Result<IngestRunReport> {
-        self.ingest_with(BRANCH, false).await
+        self.ingest_with(false).await
     }
 
-    pub async fn ingest_with(
-        &self,
-        branch: &str,
-        allow_dirty: bool,
-    ) -> anyhow::Result<IngestRunReport> {
+    pub async fn ingest_with(&self, allow_dirty: bool) -> anyhow::Result<IngestRunReport> {
         hylla_cli::cmd::ingest::run(
             &self.config,
             IngestArgs {
                 repo: self.git.root.clone(),
                 mode: IngestMode::Embeddings,
-                artifact_id: ARTIFACT_ID.to_owned(),
-                branch: branch.to_owned(),
+                artifact_id: Some(ARTIFACT_ID.to_owned()),
                 release_version: None,
                 release_label: None,
                 allow_dirty,
@@ -931,7 +927,10 @@ pub fn relations_summary(edges: &[Edge]) -> BTreeMap<String, usize> {
 /// Number of vector rows the corpus holds for `node` at HEAD.
 pub fn vector_rows(conn: &rusqlite::Connection, node: &NodeId) -> i64 {
     conn.query_row(
-        "SELECT count(node_id) FROM node_embeddings WHERE node_id = ?1 AND snapshot_end IS NULL",
+        &format!(
+            "SELECT count(node_id) FROM node_embeddings WHERE node_id = ?1 AND {open}",
+            open = open_sql("")
+        ),
         [node.as_str()],
         |row| row.get(0),
     )
@@ -947,9 +946,10 @@ pub fn nonzero(k: u32) -> NonZeroU32 {
 /// embeds is itself the missing capability.
 pub fn facets(conn: &rusqlite::Connection, node: &NodeId) -> Result<BTreeSet<String>, String> {
     let read = || -> rusqlite::Result<BTreeSet<String>> {
-        conn.prepare(
-            "SELECT facet FROM node_embeddings WHERE node_id = ?1 AND snapshot_end IS NULL",
-        )?
+        conn.prepare(&format!(
+            "SELECT facet FROM node_embeddings WHERE node_id = ?1 AND {open}",
+            open = open_sql("")
+        ))?
         .query_map([node.as_str()], |row| row.get(0))?
         .collect()
     };

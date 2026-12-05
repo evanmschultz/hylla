@@ -16,6 +16,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use hylla_fe_api::{FeApi, FeError, IngestRequest, LiveFeApi, SettingsPromptGate};
 use hylla_model::ArtifactRef;
 use hylla_settings::{LspServer, ProfileName, SettingsDb};
+use hylla_test_support::rows::open_sql;
 use serde_json::{Value, json};
 
 const ABSENT_SERVER: &str = "hylla-absent-rust-analyzer";
@@ -196,7 +197,6 @@ fn mcp_arguments(w: &World, call: &Call<'_>) -> Value {
     json!({
         "repo": w.repo.as_str(),
         "artifact_id": call.artifact,
-        "branch": "main",
         "version": "0.0.1",
         "mode": "embeddings",
         "blob_root": w.blobs.as_str(),
@@ -245,7 +245,7 @@ async fn fe(w: &World, call: &Call<'_>) -> Result<hylla_fe_api::IngestSummary, F
         .await
         .ingest_start(IngestRequest {
             repo: w.repo.clone(),
-            artifact: ArtifactRef::new(call.artifact, "main").expect("ref"),
+            artifact: ArtifactRef::new(call.artifact, "main").expect("ref").into(),
             version: "0.0.1".into(),
             artifact_type: call.artifact_type.into(),
             prompt_profile: call.prompt_set.into(),
@@ -473,14 +473,17 @@ async fn request_trace_persistent_mcp_cold_then_warm_measurement() {
     for (run, version) in [("cold", "0.0.1"), ("warm", "0.0.2")] {
         let path = w.data_dir.join(format!("{run}.jsonl"));
         let started = std::time::Instant::now();
-        let response = host.request("tools/call", json!({
-            "name": "hylla_ingest", "arguments": {
-                "repo": w.repo.as_str(), "artifact_id": "trace-persistent-host", "branch": "main",
-                "version": version, "mode": "structural", "artifact_type": "code",
-                "prompt_profile": "default", "request_trace_path": path.as_str(),
-                "request_trace_capacity": 4096,
-            },
-        }));
+        let response = host.request(
+            "tools/call",
+            json!({
+                "name": "hylla_ingest", "arguments": {
+                    "repo": w.repo.as_str(), "artifact_id": "trace-persistent-host",
+                    "version": version, "mode": "structural", "artifact_type": "code",
+                    "prompt_profile": "default", "request_trace_path": path.as_str(),
+                    "request_trace_capacity": 4096,
+                },
+            }),
+        );
         assert!(response.get("error").is_none(), "{response}");
         assert_ne!(
             response.pointer("/result/isError"),
@@ -609,7 +612,7 @@ async fn request_trace_invalid_capacity_refuses_in_cli_and_mcp_without_evidence(
     let response = mcp_raw(
         &w,
         json!({
-            "repo": w.repo.as_str(), "artifact_id": artifact, "branch": "main",
+            "repo": w.repo.as_str(), "artifact_id": artifact,
             "version": "0.0.1", "mode": "structural", "artifact_type": "docs",
             "prompt_profile": "default", "request_trace_path": path.as_str(),
             "request_trace_capacity": capacity,
@@ -637,7 +640,7 @@ async fn request_trace_mcp_binary_refuses_existing_evidence_without_publication(
     let response = mcp_raw(
         &w,
         json!({
-            "repo": w.repo.as_str(), "artifact_id": artifact, "branch": "main",
+            "repo": w.repo.as_str(), "artifact_id": artifact,
             "version": "0.0.1", "mode": "structural", "artifact_type": "docs",
             "prompt_profile": "default", "request_trace_path": path.as_str(),
             "request_trace_capacity": 64,
@@ -653,10 +656,11 @@ async fn request_trace_mcp_binary_refuses_existing_evidence_without_publication(
 fn node_files(w: &World, artifact: &str) -> Vec<String> {
     let mut out: Vec<String> = rusqlite::Connection::open(w.corpus.as_std_path())
         .expect("open corpus file")
-        .prepare(
+        .prepare(&format!(
             "SELECT DISTINCT file_path FROM nodes \
-             WHERE artifact_id = ?1 AND snapshot_end IS NULL AND file_path IS NOT NULL",
-        )
+             WHERE artifact_id = ?1 AND {open} AND file_path IS NOT NULL",
+            open = open_sql("")
+        ))
         .expect("prepare")
         .query_map([artifact], |row| row.get(0))
         .expect("query")
@@ -824,10 +828,11 @@ async fn cli_plain_text_by_default_publishes_real_chunks_and_reports_every_path(
         }
         let conn = rusqlite::Connection::open(w.corpus.as_std_path()).expect("corpus");
         let chunks: Vec<(String, String)> = conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT file_path, content FROM nodes WHERE artifact_id = ?1 \
-                 AND snapshot_end IS NULL AND kind = 'plain-text.Chunk' ORDER BY file_path",
-            )
+                 AND {open} AND kind = 'plain-text.Chunk' ORDER BY file_path",
+                open = open_sql("")
+            ))
             .expect("prepare chunks")
             .query_map([artifact], |row| Ok((row.get(0)?, row.get(1)?)))
             .expect("read chunks")
@@ -905,10 +910,11 @@ async fn cli_plain_text_keeps_real_server_code_as_code() {
     );
     let conn = rusqlite::Connection::open(w.corpus.as_std_path()).expect("corpus");
     let kinds: Vec<String> = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT kind FROM nodes WHERE artifact_id = ?1 \
-             AND snapshot_end IS NULL AND file_path = 'lib.rs'",
-        )
+             AND {open} AND file_path = 'lib.rs'",
+            open = open_sql("")
+        ))
         .expect("prepare code rows")
         .query_map([artifact], |row| row.get(0))
         .expect("read code rows")
@@ -929,8 +935,11 @@ async fn cli_plain_text_keeps_real_server_code_as_code() {
         count(
             &w,
             "nodes",
-            "SELECT count(node_id) FROM nodes WHERE artifact_id = ?1 \
-             AND snapshot_end IS NULL AND kind = 'plain-text.Chunk' AND file_path = 'notes.txt'",
+            &format!(
+                "SELECT count(node_id) FROM nodes WHERE artifact_id = ?1 \
+             AND {open} AND kind = 'plain-text.Chunk' AND file_path = 'notes.txt'",
+                open = open_sql("")
+            ),
             artifact,
         ),
         1,
@@ -948,8 +957,11 @@ async fn a_structural_ingest_splits_plain_text_on_every_host() {
         count(
             &w,
             "nodes",
-            "SELECT count(node_id) FROM nodes WHERE artifact_id = ?1 \
-             AND snapshot_end IS NULL AND kind = 'plain-text.Chunk' AND file_path = 'notes.txt'",
+            &format!(
+                "SELECT count(node_id) FROM nodes WHERE artifact_id = ?1 \
+             AND {open} AND kind = 'plain-text.Chunk' AND file_path = 'notes.txt'",
+                open = open_sql("")
+            ),
             artifact,
         )
     };
@@ -981,7 +993,7 @@ async fn a_structural_ingest_splits_plain_text_on_every_host() {
     let response = mcp_raw(
         &w,
         json!({
-            "repo": w.repo.as_str(), "artifact_id": artifact, "branch": "main",
+            "repo": w.repo.as_str(), "artifact_id": artifact,
             "version": "0.0.1", "mode": "structural", "artifact_type": "code",
             "prompt_profile": "default",
         }),
@@ -1566,7 +1578,7 @@ async fn a_missing_type_or_prompt_set_is_refused_on_every_host() {
 
         let mut wire = json!({
             "repo": w.repo.as_str(),
-            "artifact": {"artifact_id": "github.com/hylla-io/missing", "branch": "main"},
+            "artifact": {"artifact_id": "github.com/hylla-io/missing"},
             "version": "0.0.1",
             "artifact_type": "code",
             "prompt_profile": "default",
@@ -1783,8 +1795,11 @@ async fn open_edit_session(w: &World, artifact: &str) -> hylla_model::NodeId {
     let located: String = rusqlite::Connection::open(w.corpus.as_std_path())
         .expect("open corpus file")
         .query_row(
-            "SELECT node_id FROM nodes WHERE artifact_id = ?1 \
-             AND snapshot_end IS NULL AND file_path IS NOT NULL ORDER BY node_id LIMIT 1",
+            &format!(
+                "SELECT node_id FROM nodes WHERE artifact_id = ?1 \
+             AND {open} AND file_path IS NOT NULL ORDER BY node_id LIMIT 1",
+                open = open_sql("")
+            ),
             [artifact],
             |row| row.get(0),
         )
@@ -1819,7 +1834,10 @@ fn assert_edit_survives(w: &World, host: &str, id: &hylla_model::NodeId) {
     let content: Option<String> = rusqlite::Connection::open(w.corpus.as_std_path())
         .expect("open corpus file")
         .query_row(
-            "SELECT content FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
+            &format!(
+                "SELECT content FROM nodes WHERE node_id = ?1 AND {open}",
+                open = open_sql("")
+            ),
             [id.as_str()],
             |row| row.get(0),
         )
@@ -1892,7 +1910,7 @@ async fn an_open_edit_session_refuses_with_one_typed_object_on_every_host() {
         .await
         .ingest_start(IngestRequest {
             repo: w.repo.clone(),
-            artifact: ArtifactRef::new(fe_artifact, "main").expect("ref"),
+            artifact: ArtifactRef::new(fe_artifact, "main").expect("ref").into(),
             version: "0.0.2".into(),
             artifact_type: "code".into(),
             prompt_profile: "default".into(),

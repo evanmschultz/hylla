@@ -6,6 +6,7 @@ use crate::board_embed_rig as rig;
 
 use hylla_model::NodeId;
 use hylla_settings::{SettingsChangeSet, SettingsDecision};
+use hylla_test_support::rows::open_sql;
 use hylla_work::board_embed::{
     FailedPage, FailedPiece, FailedPieceKind, board_embed_failed, board_embed_retry,
 };
@@ -329,7 +330,10 @@ async fn a_card_whose_rule_cannot_be_read_is_neither_listed_nor_retried() {
         .expect("question id");
     let broken = rig::raw(&rig.path)
         .execute(
-            "UPDATE nodes SET content = 'not json' WHERE node_id = ?1 AND snapshot_end IS NULL",
+            &format!(
+                "UPDATE nodes SET content = 'not json' WHERE node_id = ?1 AND {open}",
+                open = open_sql("")
+            ),
             [question.as_str()],
         )
         .expect("break the request");

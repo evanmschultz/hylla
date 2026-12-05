@@ -17,7 +17,10 @@
 //! The uses inside one macro call are one group: a server expands the call
 //! before it answers any of them, so the first is asked in one chunk, beside
 //! uses outside every call, and the rest of the call in a later chunk
-//! (`symbols::ask_grouped`).
+//! (`symbols::ask_grouped`). Every document the pass asks about is opened
+//! before its first ask (`symbols::open_first`): a document message makes
+//! rust-analyzer start a call's expansion over, so none is sent while an ask
+//! into a call is out.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -536,6 +539,13 @@ fn definitions(
     // declaring nothing has no declaration to judge readiness at, and each
     // use its server leaves in the file is reported unresolved below.
     ready.wait(scope, client, root, None)?;
+    symbols::open_first(
+        client,
+        root,
+        plan.queries
+            .iter()
+            .map(|query| (query.path.as_path(), query.document.text())),
+    )?;
     let mut progress = symbols::QueryProgress::new(PASS, scope.label(), plan.queries.len());
     let answers = reached(root, &plan.queries, in_flight, &mut progress, |asked| {
         symbols::definition_many(client, root, asked, in_flight)

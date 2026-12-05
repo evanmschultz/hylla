@@ -36,6 +36,7 @@ use crate::settings_rows;
 use crate::witness;
 
 use common::{ServeIo, response_ceiling, send_line};
+use hylla_test_support::rows::open_sql;
 
 /// Tools that change `settings.db` rows without asking the person, each with
 /// why. Nothing else may.
@@ -2156,11 +2157,14 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
                 .expect("busy timeout");
             let forged = conn
                 .execute(
-                    "UPDATE nodes SET content = json_set(content, '$.author', 'probe-forged') \
+                    &format!(
+                        "UPDATE nodes SET content = json_set(content, '$.author', 'probe-forged') \
                      WHERE artifact_id = 'hylla.work' AND node_id LIKE 'hylla.work@main/column/%' \
-                     AND snapshot_end IS NULL AND snapshot_start = (SELECT snapshot_start \
+                     AND {open} AND snapshot_start = (SELECT snapshot_start \
                      FROM nodes WHERE artifact_id = 'hylla.work' AND node_id = ?1 \
-                     AND snapshot_end IS NULL)",
+                     AND {open})",
+                        open = open_sql("")
+                    ),
                     [card],
                 )
                 .expect("name another writer on the column the ask versioned");
@@ -2185,12 +2189,15 @@ fn the_oracle_goes_red_on_every_write_that_skips_the_person_or_outlives_a_refusa
             // The column version opened in the same write as the ask's card.
             let reordered = conn
                 .execute(
-                    "UPDATE nodes SET content = json_set(content, '$.order', \
+                    &format!(
+                        "UPDATE nodes SET content = json_set(content, '$.order', \
                      json_array('probe-reordered')) \
                      WHERE artifact_id = 'hylla.work' AND node_id LIKE 'hylla.work@main/column/%' \
-                     AND snapshot_end IS NULL AND snapshot_start = (SELECT snapshot_start \
+                     AND {open} AND snapshot_start = (SELECT snapshot_start \
                      FROM nodes WHERE artifact_id = 'hylla.work' AND node_id = ?1 \
-                     AND snapshot_end IS NULL)",
+                     AND {open})",
+                        open = open_sql("")
+                    ),
                     [card],
                 )
                 .expect("set an order on the column the ask versioned");

@@ -598,6 +598,30 @@ pub(crate) fn short_batch(
     ))
 }
 
+/// Opens at `root` each distinct document of `documents` (root-relative
+/// path and text) the server does not already hold with that text, before a
+/// pass's first ask goes out.
+///
+/// rust-analyzer answers an ask inside a big macro call only once it has
+/// expanded the call, and each document message it reads meanwhile makes it
+/// start the expansion over: opened one ask at a time, the pass's own opens
+/// could keep such an ask from ever ending. Opened first, no ask of the pass
+/// sends one, since bage opens an ask's document only when the server does
+/// not hold that text already.
+pub(crate) fn open_first<'d>(
+    client: &mut Client,
+    root: &Utf8Path,
+    documents: impl IntoIterator<Item = (&'d Utf8Path, &'d str)>,
+) -> Result<(), LspError> {
+    let mut opened: HashSet<&Utf8Path> = HashSet::new();
+    for (path, text) in documents {
+        if opened.insert(path) {
+            client.ensure_open(root.join(path).as_str(), text)?;
+        }
+    }
+    Ok(())
+}
+
 /// One chunk of go-to-definition asks, each file opened at `root`, up to
 /// `in_flight` outstanding at once: the `send` of [`ask_in_chunks`] for a
 /// definition pass.
@@ -1133,7 +1157,8 @@ pub(crate) fn innermost(symbols: &[Symbol], byte: u64) -> Option<&Symbol> {
         .min_by_key(|s| (std::cmp::Reverse(s.depth), s.end - s.start))
 }
 
-/// One file `path` holding `src`, as the parser and builder make it, with
+/// One file `path` holding `src`, as the parser a freshly seeded store
+/// declares and the builder make it, with
 /// the documents a pass reads it through; the folder lives as long as the
 /// returned guard.
 #[cfg(test)]
@@ -1149,7 +1174,7 @@ pub(crate) async fn built_one(
     let dir = tempfile::TempDir::new().expect("tempdir");
     let root = Utf8Path::from_path(dir.path()).expect("utf8").to_owned();
     std::fs::write(root.join(path), src).expect("write");
-    let parsed = crate::parser::FileParser::new()
+    let parsed = crate::testing::shipped_parser()
         .parse_bytes(Utf8Path::new(path), src.as_bytes())
         .expect("parse");
     let artifact = ArtifactRef::new("example/symbols", "main").expect("artifact");
@@ -2322,6 +2347,68 @@ class K {
         assert_eq!((queries[0].line, queries[0].character), (1, 7));
         assert_eq!(queries[0].node, named.id);
         assert_eq!(unasked, vec![unnamed.id]);
+    }
+
+    /// An item that took in the doc comment, attributes and `export` above it
+    /// is still asked about at its name, never at its widened start.
+    #[tokio::test]
+    async fn a_widened_item_is_asked_at_its_name() {
+        let mut got = Vec::new();
+        for (path, language, src, name) in [
+            (
+                "lib.rs",
+                "rust",
+                "/// d\n#[inline]\npub fn area() {}\n",
+                "area",
+            ),
+            (
+                "a.ts",
+                "typescript",
+                "/** d */\nexport function area() {}\n",
+                "area",
+            ),
+        ] {
+            let (_dir, documents, built) = built_one(path, src).await;
+            let names: HashMap<NodeId, u64> = built.name_starts.iter().cloned().collect();
+            let mut by_language = collect(
+                &HashSet::from([language.to_owned()]),
+                &crate::testing::shipped_embedding_units(),
+                &documents,
+                &names,
+                &built.nodes,
+                &ContainmentDepth::of(&built.edges),
+                EmbeddingUnits::is_unit as Select,
+                EmbeddingUnits::asks_call_hierarchy as Select,
+            )
+            .expect("collect");
+            let (plans, _) = plan(&mut by_language);
+            let at = src.find(&format!("{name}()")).expect("name");
+            let line = src[..at].matches('\n').count();
+            let character = at - src[..at].rfind('\n').map_or(0, |i| i + 1);
+            let start = plans[language]
+                .queries
+                .iter()
+                .map(|q| q.start)
+                .collect::<Vec<_>>();
+            got.push((
+                path,
+                plans[language]
+                    .queries
+                    .iter()
+                    .map(|q| (q.line as usize, q.character as usize))
+                    .collect::<Vec<_>>(),
+                start,
+                (line, character),
+            ));
+        }
+        for (path, queries, starts, name) in got {
+            assert_eq!(queries, vec![name], "{path}");
+            assert_eq!(
+                starts,
+                vec![0],
+                "{path}: the unit starts at its doc comment"
+            );
+        }
     }
 
     fn reports(total: usize) -> Vec<usize> {

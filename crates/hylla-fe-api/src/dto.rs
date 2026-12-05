@@ -285,6 +285,10 @@ pub enum FeError {
     /// that does not parse.
     #[error("not found: {0}")]
     IngestRunNotFound(String),
+    /// The core could not decide the artifact or branch an ingest left out:
+    /// a detached `HEAD`, say. The message names the fix.
+    #[error(transparent)]
+    CheckoutArtifact(hylla_ingest::CheckoutArtifactError),
     /// A FE-supplied [`ArtifactRef`] field held only whitespace.
     ///
     /// `(artifact_id, branch)` IS the corpus key, so a blank field names a scope
@@ -443,7 +447,9 @@ pub struct GraphViewQuery {
     pub kinds: Vec<String>,
     /// Whether the view draws package and lock file nodes and their edges,
     /// which the default leaves out; passed to the core unchanged (see
-    /// `hylla_search::analytics::left_out_by_default`).
+    /// `hylla_search::analytics::left_out_by_default`). It does nothing when
+    /// `kinds` is named: that list alone decides, and naming a package kind in
+    /// it draws those nodes.
     #[serde(default)]
     pub include_packages: bool,
     /// Whether to populate [`GraphView::concept_groups`] — left
@@ -599,8 +605,12 @@ pub struct IngestRequest {
     /// `crate::api::run_code_ingest`'s doc for the code-only-route
     /// limitation this covers).
     pub repo: Utf8PathBuf,
-    /// The artifact identity to ingest this repo state under.
-    pub artifact: ArtifactRef,
+    /// The artifact id to ingest this repo state under; left out, the core
+    /// reads it from the checkout. The branch is always the one the checkout
+    /// has checked out: [`hylla_ingest::checkout_artifact()`]. `null` reads as
+    /// left out.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub artifact: IngestArtifact,
     /// Caller-supplied RELEASE identity for this ingest as a bare
     /// `major.minor.patch` semver STRING (matching the CLI's `--release-version`
     /// UX), turned into the decimal release number by the shared
@@ -621,6 +631,40 @@ pub struct IngestRequest {
     /// Gitignore-style patterns to leave out of THIS ingest. Not saved.
     #[serde(default)]
     pub ignore: Vec<String>,
+}
+
+/// A value whose `null` reads as its default, as a missing key does.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// The artifact an [`IngestRequest`] names: only its id. The branch is the
+/// one the checkout has checked out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct IngestArtifact {
+    /// The artifact id, or `None` for the repository's id.
+    #[serde(default)]
+    pub artifact_id: Option<String>,
+    /// The `branch` an older client still sends. It never names the branch:
+    /// [`hylla_ingest::artifact_for_ingest()`] ignores it when it is the
+    /// checkout's and refuses the ingest when it is not.
+    #[serde(default, rename = "branch")]
+    pub sent_branch: Option<String>,
+}
+
+/// Names `artifact`'s id and sends no branch: the core reads the branch from
+/// the checkout.
+impl From<ArtifactRef> for IngestArtifact {
+    fn from(artifact: ArtifactRef) -> Self {
+        Self {
+            artifact_id: Some(artifact.artifact_id.to_string()),
+            sent_branch: None,
+        }
+    }
 }
 
 /// One artifact type the app offers, with the user's saved prompt set for it.
@@ -672,6 +716,9 @@ pub struct IngestTypeDefaultRequest {
 /// Counts from one completed ingest run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct IngestSummary {
+    /// The artifact and branch this ingest stored under, as named or as the
+    /// core decided them.
+    pub artifact: ArtifactRef,
     /// Every file the walk surfaced (before route/skip filtering).
     pub files_walked: u64,
     /// Files successfully parsed and built into graph content.

@@ -10,6 +10,7 @@ use hylla_storage_sqlite::{
     BoardEmbedGeneration, BoardEmbedPhase, BoardEmbedPublished, BoardEmbedRefused, SqliteStorage,
 };
 use hylla_test_support::board_format::BOARD_FORMATS;
+use hylla_test_support::rows::open_sql;
 use rusqlite::Connection;
 
 const RECEIPT: &str = "a receipt of no board text";
@@ -41,7 +42,10 @@ async fn publish(
 
 fn rejected(conn: &Connection, key: &str) -> i64 {
     conn.query_row(
-        "SELECT embedding_rejected FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
+        &format!(
+            "SELECT embedding_rejected FROM nodes WHERE node_id = ?1 AND {open}",
+            open = open_sql("")
+        ),
         [id(key)],
         |row| row.get(0),
     )

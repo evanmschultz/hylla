@@ -35,7 +35,8 @@
 //! names into the work graph; see [`board_seed`].
 //!
 //! `--db <path>` opens a persistent on-disk corpus at `path` instead of
-//! the default in-memory store, mirroring the Tauri shell's
+//! the default in-memory store (`--db :memory:` is refused: leave `--db` out
+//! for the in-memory store), mirroring the Tauri shell's
 //! `build_state_from` (`app/src-tauri/src/hylla.rs`) sequence —
 //! `create_dir_all` → `open_local` → `configure_embedding_dim` → fully-qualified
 //! `Storage::ensure_schema` — so the corpus survives process restarts (no
@@ -160,7 +161,7 @@ async fn open_work(dirs: Option<&DataDirs>, cascade: &Cascade) -> Result<WorkGra
         }
         (None, Some(dirs)) => WorkGraph::open(dirs, cascade).await?,
         (None, None) => {
-            WorkGraph::from_storage(Arc::new(SqliteStorage::open_in_memory().await?)).await?
+            WorkGraph::from_storage(Arc::new(hylla_work::open_in_memory().await?)).await?
         }
     })
 }
@@ -608,7 +609,7 @@ async fn seed_fixture(api: &dyn FeApi, repo: Utf8PathBuf) -> Result<(), BoxError
     let summary = api
         .ingest_start(IngestRequest {
             repo,
-            artifact: seed_fixture_artifact(),
+            artifact: seed_fixture_artifact().into(),
             version: "0.0.1".into(),
             // A Rust crate under the shipped prompt set, named as a user would.
             artifact_type: "code".into(),
@@ -1091,11 +1092,10 @@ mod tests {
 
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         let emitter = EventEmitter::new(settings.clone(), 16);
-        let work = WorkGraph::from_storage(Arc::new(
-            SqliteStorage::open_in_memory().await.expect("open"),
-        ))
-        .await
-        .expect("work schema");
+        let work =
+            WorkGraph::from_storage(Arc::new(hylla_work::open_in_memory().await.expect("open")))
+                .await
+                .expect("work schema");
         for (name, step) in [
             (EventName::RunStarted, None),
             (EventName::StepStarted, Some("s0")),
@@ -1457,6 +1457,24 @@ mod tests {
         assert!(
             !db_path.parent().expect("has parent").exists(),
             "no corpus parent directory was created"
+        );
+    }
+
+    /// `--db :memory:` fails loudly instead of opening two empty databases.
+    #[tokio::test]
+    async fn a_memory_db_argument_is_refused() {
+        let cascade =
+            explicit_cascade("[models.embed_content]\nmodel = \"openai/e\"\nembedding_dim = 8\n");
+        let err = match open_corpus_storage(&cascade, Some(&Utf8PathBuf::from(":memory:"))).await {
+            Err(err) => err,
+            Ok(_) => panic!("`:memory:` opened as a file"),
+        };
+        assert!(
+            matches!(
+                err.downcast_ref::<hylla_storage_sqlite::SqliteError>(),
+                Some(hylla_storage_sqlite::SqliteError::MemoryNameIsNoFile)
+            ),
+            "typed refusal naming open_in_memory, got {err}"
         );
     }
 

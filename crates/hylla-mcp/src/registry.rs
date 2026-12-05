@@ -193,8 +193,9 @@ pub const REGISTRY: &[ToolSpec] = &[
                   artifact ingested structural-only (no embeddings, no summaries). Vector search \
                   is exact unless the operator declared the approximate index. Every cut is \
                   counted in `cuts` and in each part's `truncated`. The graph part seeds from the \
-                  top text hits unless `seeds` is given; direction defaults to out. Records no \
-                  activation.",
+                  top text hits unless `seeds` is given; direction defaults to out. The graph \
+                  part leaves package and lock file nodes out unless graph.include_packages is \
+                  true, and counts them in cuts.packages_left_out. Records no activation.",
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::R,
@@ -968,16 +969,18 @@ pub const REGISTRY: &[ToolSpec] = &[
                   given columns and any of the given states (active, archived, waiting); omit \
                   both for every card. A query matches by keyword (any word in a card's title, \
                   text, comments, questions, answers, outcomes or file names, never in the \
-                  lines of its history such as a move, ranked by \
-                  relevance; the last word, with nothing after it, also matches words it \
-                  begins), vector (nearest meaning, only cards at or above the model's declared \
-                  similarity threshold) or mixed (both, fused by the declared keyword and vector \
-                  weights). Each card says why it matched: its 3 best-scoring reasons, with \
-                  more_reasons counting the rest; all_reasons true returns every reason. Every \
-                  match is returned unless limit \
-                  pages them; filtered counts what was left out, except a keyword hit only on a \
-                  row's stored metadata (such as its author, recipients or ids), which is neither returned nor \
-                  counted.",
+                  lines of its history such as a move, ranked by relevance; the last word, with \
+                  nothing after it, also matches words it begins), vector (nearest meaning, only \
+                  cards at or above the model's declared similarity threshold) or mixed (both, \
+                  fused by the declared keyword and vector weights). Each card says why it \
+                  matched: its 3 best-scoring reasons, with more_reasons counting the rest; \
+                  all_reasons true returns every reason. Every match is returned unless limit \
+                  pages them. A keyword search with a limit reads its hits best first and stops \
+                  once its page is sure, so matched is then at_least n with more to follow, and \
+                  not_matched counts only the cards whose every hit it read; otherwise matched \
+                  is exactly n. filtered counts what was left out, except a keyword hit only on \
+                  a row's stored metadata (such as its author, recipients or ids), which is \
+                  neither returned nor counted.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1559,7 +1562,9 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Privileged: ingests an artifact into the graph (full tier only). \
                   WARNING: ingestion runs language servers, which EXECUTE code from the \
                   ingested source. Ingest only trusted code. \
-                  Every call names artifact_type and prompt_profile. A text file Hylla has \
+                  Every call names artifact_type and prompt_profile. The branch is always \
+                  the one the checkout at repo has checked out (main for a folder \
+                  outside git); no argument names it. A text file Hylla has \
                   no parser for is split as plain text, at blank lines then line breaks, \
                   and named in plain_text. A file that is not UTF-8, a private key or a \
                   certificate is not read and is named in not_read. Any other file Hylla \

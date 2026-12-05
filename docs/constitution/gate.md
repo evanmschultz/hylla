@@ -506,7 +506,8 @@ and runs only what it selects.
 - **Local tools keep only the hosted checks that still read them.** Some paths are tools only
   this Mac runs, and nothing of Hylla uses them for users: the git-write tool (`.hylla/lane/`),
   the build-folder cleaner (`.hylla/build-clean/`) with worktrunk's hooks (`.config/wt.toml`,
-  `.worktreeinclude`), the contributor configuration and hooks (`.claude/`, `.githooks/`), xtask's
+  `.worktreeinclude`), the explainer kit (`.hylla/explain-kit/`), the contributor configuration
+  and hooks (`.claude/`, `.githooks/`), xtask's
   commands no hosted job starts (the narrowed ones above, `check-mine` and `build-empty`), and
   the run service's and the mutant watchdog's tests under `xtask/tests/`. Their rules carry
   `LocalTool`. Hosted lint still compiles the whole workspace and runs the hook suites, the
@@ -1057,15 +1058,20 @@ Local properties that need care:
   reaches it: `test:e2e` checks only the e2e project, so a `src` module no spec imports is
   type-checked by no other step.
 - `frontend-unit`: each vitest project runs independently, so a red project cannot hide the other's
-  verdict. With no shard variable, `ci-job frontend-unit` runs everything unsharded.
-  - Under `ci-job changed`, each project runs what the map's plan says for it: nothing, the
-    recipe's `vitest related --run` over the changed files, or the whole suite.
-    `ci-job frontend-unit` and `all` run both suites whole.
+  verdict. Without a shard setting, the selected suites run unsharded.
+  - The hosted gate passes the map's `frontend_selection` as JSON in `XTASK_CI_FRONTEND_SELECTION`.
+    As under `ci-job changed`, each project runs nothing, `vitest related --run` over the selected
+    paths, or its whole suite. If the JSON exceeds 32 KiB, every related selection widens to its
+    whole suite. A whole app suite includes real-programs, even when widened. A full fallback
+    runs both suites and real-programs. A partial run earns no carry credit for the frontend unit
+    group. An enabled job rejects a selection with no runs or an empty related list or path.
+    Without a selection, a plain
+    `ci-job frontend-unit` or `all` runs both suites whole.
   - Last comes the app's real-programs run: `XTASK_VITEST_REAL_PROGRAMS=1 vitest run
     --allowOnly=false --project=real-programs` in `app/`, on the first shard. Its specs start real
     Node and Playwright programs, so they run alone, on one worker, never beside the unit run's
     workers; the project exists only under that variable. It runs with every whole app suite, and
-    under `ci-job changed` when a changed path is one it reads (the map's `VitestRealPrograms`).
+    under the hosted gate or `ci-job changed` when a changed path is one it reads (the map's `VitestRealPrograms`).
     A test of it that times out is rerun alone, twice, like any other. Its page-server leak check
     runs `app/tests/page-server.test.ts` nested and reads that run's report: a nested test that
     only timed out fails the check as an owned bound's expiry, so the gate reads a timeout; a
@@ -1261,7 +1267,7 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   plan is trusted, the changes job reads the changed paths with plain git, and a change under
   `.github/` or to a file the plan is built from (the workflow's Plan step names each), or a git
   error, runs every job as a run by hand does, carries nothing and checks that each selection is
-  true. A push to main runs only what changed since the newest push run of main that passed, as
+  true and that both frontend suites and real-programs run whole. A push to main runs only what changed since the newest push run of main that passed, as
   a pull request runs what changed since its base: `gate-plan --since-green` reads at most twenty
   completed push runs of main, newest first, and plans from the head of the first whose own
   `gate` job passed on the run's first attempt and is an ancestor of the pushed head

@@ -18,7 +18,7 @@ use rusqlite::{Connection, Row, Statement};
 use crate::conn::ReadSteps;
 use crate::reads::{count_payload, parse_node_id, row_to_work_receipt, scope_high_water};
 use crate::text::blob_text;
-use crate::window::window_closed;
+use crate::window::{not_open_end, window_closed};
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
 /// The kinds a board item can be. Only their opened versions carry routing.
@@ -90,20 +90,22 @@ fn nodes_opened_sql(addressed: &str) -> String {
     )
 }
 
-const NODES_CLOSED_SQL: &str = concat!(
+pub(crate) const NODES_CLOSED_SQL: &str = concat!(
     "SELECT node_id, CAST(kind AS BLOB), snapshot_end, 0 \
     FROM nodes INDEXED BY idx_nodes_closed \
     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 \
     AND ",
     window_closed!(),
+    " AND ",
+    not_open_end!(),
     " AND snapshot_end > ?4 \
     AND kind != 'work.receipt' \
     ORDER BY snapshot_end, node_id LIMIT ?6"
 );
 
-fn edges_sql(index: &str, column: &str) -> String {
+pub(crate) fn edges_sql(index: &str, column: &str) -> String {
     let open_guard = if column == "snapshot_end" {
-        concat!("AND ", window_closed!(), " ")
+        concat!("AND ", window_closed!(), " AND ", not_open_end!(), " ")
     } else {
         ""
     };
@@ -207,7 +209,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// [`SqliteError::BoardFormatUnread`] before a schema open read the
-    /// format; [`SqliteError::WorkReceiptsNeedArtifactScope`] for the corpus
+    /// format; [`SqliteError::NotBuiltForLean`] on a Lean file;
+    /// [`SqliteError::WorkReceiptsNeedArtifactScope`] for the corpus
     /// scope of a Compact file; a corrupt stored row; storage failure.
     pub async fn work_changes_since(
         &self,
@@ -217,6 +220,7 @@ impl SqliteStorage {
         limit: NonZeroU32,
     ) -> Result<WorkChanges, SqliteError> {
         let format = self.board_format().ok_or(SqliteError::BoardFormatUnread)?;
+        self.refuse_on_lean("the changes since a write")?;
         if format == BoardFormat::Compact && matches!(scope, Scope::Corpus) {
             return Err(SqliteError::WorkReceiptsNeedArtifactScope);
         }

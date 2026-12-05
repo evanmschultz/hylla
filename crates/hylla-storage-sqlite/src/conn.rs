@@ -164,8 +164,13 @@ impl Conn {
     /// read or locked until the first operation.
     ///
     /// # Errors
+    /// [`SqliteError::MemoryNameIsNoFile`] for `:memory:`, whose write and
+    /// read connections would each get their own empty database;
     /// [`SqliteError::Backend`] if SQLite refuses the open.
     pub(crate) async fn open_local(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
+        if path.as_ref() == Path::new(IN_MEMORY) {
+            return Err(SqliteError::MemoryNameIsNoFile);
+        }
         let path = path.as_ref().to_path_buf();
         let database = path.display().to_string().into();
         let write_path = path.clone();
@@ -246,7 +251,8 @@ impl Conn {
     /// # Errors
     /// Contention errors as [`with_conn`](Self::with_conn);
     /// [`SqliteError::SchemaTooNew`] for a stamp this build does not know in
-    /// `role`, with the transaction left for the pair's clean-up to roll back.
+    /// `role`, and [`SqliteError::NotBuiltForLean`] for a Lean file, with the
+    /// transaction left for the pair's clean-up to roll back.
     pub(crate) fn begin_publication(
         &self,
         conn: &Connection,
@@ -258,7 +264,10 @@ impl Conn {
             &self.database,
             Some(&self.retry_counters),
         )?;
-        crate::schema::read_board_format(conn, role)?;
+        crate::schema::refuse_lean(
+            crate::schema::read_board_format(conn, role)?,
+            "a board publication",
+        )?;
         Ok(())
     }
 
@@ -1260,29 +1269,39 @@ mod tests {
     }
 
     /// The publication turn reads the stamp under its lock, as every other
-    /// write does, and refuses one this build does not know.
+    /// write does, and refuses one this build does not know, and a Lean one,
+    /// which has no publication yet.
     #[tokio::test]
-    async fn a_publication_turn_refuses_a_stamp_this_build_does_not_know() {
-        let newer = hylla_storage::WORK_FORMAT_COMPACT + 1;
-        let store = Conn::open_in_memory().await.unwrap();
-        let owned = store.clone();
-        let refused = store
-            .seam
-            .with_conn(move |conn| {
-                conn.pragma_update(None, "user_version", newer)?;
-                let result = owned.begin_publication(conn, crate::StoreRole::Work);
-                if !conn.is_autocommit() {
-                    conn.execute_batch("ROLLBACK")?;
-                }
-                result
-            })
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(refused, SqliteError::SchemaTooNew { found, supported }
-                if found == newer && supported == hylla_storage::WORK_FORMAT_COMPACT),
-            "{refused:?}"
-        );
+    async fn a_publication_turn_refuses_a_stamp_this_build_does_not_know_or_lean() {
+        let newer = hylla_storage::WORK_FORMAT_LEAN + 1;
+        type Refused = fn(&SqliteError) -> bool;
+        let cases: [(&str, i64, Refused); 2] = [
+            ("newer", newer, |refused| {
+                matches!(refused, SqliteError::SchemaTooNew { found, supported }
+                    if *found == hylla_storage::WORK_FORMAT_LEAN + 1
+                        && *supported == hylla_storage::WORK_FORMAT_LEAN)
+            }),
+            ("lean", hylla_storage::WORK_FORMAT_LEAN, |refused| {
+                matches!(refused, SqliteError::NotBuiltForLean { .. })
+            }),
+        ];
+        for (name, stamp, expected) in cases {
+            let store = Conn::open_in_memory().await.unwrap();
+            let owned = store.clone();
+            let refused = store
+                .seam
+                .with_conn(move |conn| {
+                    conn.pragma_update(None, "user_version", stamp)?;
+                    let result = owned.begin_publication(conn, crate::StoreRole::Work);
+                    if !conn.is_autocommit() {
+                        conn.execute_batch("ROLLBACK")?;
+                    }
+                    result
+                })
+                .await
+                .unwrap_err();
+            assert!(expected(&refused), "{name}: {refused:?}");
+        }
     }
 
     /// The declared bound, spent: every attempt refused, then the typed

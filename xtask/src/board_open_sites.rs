@@ -27,12 +27,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-/// The adapter's file-opening constructors.
-const OPEN_TOKENS: [&str; 4] = [
+/// The adapter's opening constructors: the file opens and the in-memory open
+/// that takes a role.
+const OPEN_TOKENS: [&str; 5] = [
     concat!("SqliteStorage::", "open_local("),
     concat!("SqliteStorage::", "open_local_as("),
     concat!("SqliteStorage::", "open_read_only("),
     concat!("SqliteStorage::", "open_corpus_file("),
+    concat!("SqliteStorage::", "open_in_memory_as("),
 ];
 
 /// The board role. Only `hylla-work` opens in it.
@@ -44,6 +46,10 @@ const WORK_OPEN: &str = concat!(
     "open_local_as(path.as_std_path(), StoreRole::",
     "Work)"
 );
+
+/// The one open the in-memory board opener makes, in the work role.
+const WORK_OPEN_IN_MEMORY: &str =
+    concat!("SqliteStorage::", "open_in_memory_as(StoreRole::", "Work)");
 
 /// Where the board role may be named in production: the adapter that defines
 /// and reads it, and the board's openers.
@@ -58,8 +64,12 @@ const MIN_FILES: usize = 200;
 
 /// Every production open site, `(file, open count, what it opens)`.
 const INVENTORY: &[(&str, usize, &str)] = &[
-    // The board: `open_sqlite_at`, in the work role.
-    ("crates/hylla-work/src/lib.rs", 1, "work.db, board role"),
+    // The board: `open_sqlite_at` and `open_in_memory`, in the work role.
+    (
+        "crates/hylla-work/src/lib.rs",
+        2,
+        "work.db and an in-memory board, board role",
+    ),
     // The corpus the CLI and its serve resolve.
     ("crates/hylla-cli/src/cmd/common.rs", 1, "hylla.db, corpus"),
     // The desktop app's corpus file. Its `:memory:` sentinel opens no file.
@@ -106,8 +116,10 @@ struct Scan {
     opens: BTreeMap<String, Vec<usize>>,
     /// `file:line` of each production line naming the board role outside its homes.
     role_named: Vec<String>,
-    /// How often the board's opener opens in the work role.
+    /// How often the board's file opener opens in the work role.
     work_opens: usize,
+    /// How often the in-memory board opener opens in the work role.
+    work_memory_opens: usize,
 }
 
 fn scan(root: &Path) -> Result<Scan> {
@@ -119,6 +131,7 @@ fn scan(root: &Path) -> Result<Scan> {
         opens: BTreeMap::new(),
         role_named: Vec::new(),
         work_opens: 0,
+        work_memory_opens: 0,
     };
     for src in source_dirs(&root)? {
         for (file, kept) in production_files(crate_roots(&src)?)? {
@@ -137,6 +150,7 @@ fn scan(root: &Path) -> Result<Scan> {
                 }
                 if name == WORK_OPENERS {
                     scan.work_opens += text.matches(WORK_OPEN).count();
+                    scan.work_memory_opens += text.matches(WORK_OPEN_IN_MEMORY).count();
                 }
             }
         }
@@ -186,9 +200,17 @@ fn problems(scan: &Scan, inventory: &[(&str, usize, &str)], min_files: usize) ->
     }
     if scan.work_opens != 1 {
         out.push(format!(
-            "{WORK_OPENERS}: the board opener must open in the work role once (`{WORK_OPEN}`); \
-             found {}",
+            "{WORK_OPENERS}: the board opener must open in the work role once (`{WORK_OPEN}`; \
+             hylla_work::open_sqlite_at and hylla_work::open_in_memory both open in it); found {}",
             scan.work_opens
+        ));
+    }
+    if scan.work_memory_opens != 1 {
+        out.push(format!(
+            "{WORK_OPENERS}: the in-memory board opener must open in the work role once \
+             (`{WORK_OPEN_IN_MEMORY}`; hylla_work::open_sqlite_at and hylla_work::open_in_memory \
+             both open in it); found {}",
+            scan.work_memory_opens
         ));
     }
     for site in &scan.role_named {
@@ -474,7 +496,7 @@ mod tests {
         );
     }
 
-    const BOARD_OPENER: &str = "pub fn open() {\n    SqliteStorage::open_local_as(path.as_std_path(), StoreRole::Work);\n}\n";
+    const BOARD_OPENER: &str = "pub fn open() {\n    SqliteStorage::open_local_as(path.as_std_path(), StoreRole::Work);\n    SqliteStorage::open_in_memory_as(StoreRole::Work);\n}\n";
 
     /// A small repository: the board opener, the adapter, the shells, and the
     /// files a case adds.
@@ -498,7 +520,7 @@ mod tests {
         dir
     }
 
-    const WORK: (&str, usize, &str) = ("crates/hylla-work/src/lib.rs", 1, "board");
+    const WORK: (&str, usize, &str) = ("crates/hylla-work/src/lib.rs", 2, "board");
     const CLI: (&str, usize, &str) = ("crates/hylla-cli/src/lib.rs", 1, "corpus");
 
     #[test]
@@ -613,6 +635,25 @@ mod tests {
             e.contains("the board opener must open in the work role once"),
             "{e}"
         );
+    }
+
+    /// The in-memory board opener must open in the work role: one that opens
+    /// in the corpus role is refused. Without the in-memory check this passes,
+    /// because the file opener's token alone is still found once.
+    #[test]
+    fn the_in_memory_board_opener_must_open_in_the_work_role() {
+        let dir = tree(&[]);
+        std::fs::write(
+            dir.path().join("crates/hylla-work/src/lib.rs"),
+            "pub fn open() {\n    SqliteStorage::open_local_as(path.as_std_path(), StoreRole::Work);\n    SqliteStorage::open_in_memory_as(StoreRole::Corpus);\n}\n",
+        )
+        .expect("write");
+        let e = format!("{:#}", check_with(dir.path(), &[], 1).expect_err("passed"));
+        assert!(
+            e.contains("the in-memory board opener must open in the work role once"),
+            "{e}"
+        );
+        assert!(e.contains("hylla_work::open_in_memory"), "{e}");
     }
 
     /// The repository itself passes, and this file names no open in its

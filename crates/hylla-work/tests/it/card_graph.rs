@@ -328,7 +328,9 @@ async fn card_graph_of_a_card_the_reader_may_not_see_is_none() {
 
 /// A board in memory, with the store kept to count the rows a read takes.
 async fn memory() -> (SqliteStorage, WorkGraph) {
-    let store = SqliteStorage::open_in_memory().await.expect("store");
+    let store = SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+        .await
+        .expect("store");
     let work = WorkGraph::from_storage(Arc::new(store.clone()))
         .await
         .expect("work graph");

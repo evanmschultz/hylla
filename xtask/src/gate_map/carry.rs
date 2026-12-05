@@ -1552,12 +1552,19 @@ mod tests {
             if let Some((step, _)) = g.step {
                 assert_eq!(g.keys.len(), 1, "{step}: a step is run by one output");
                 assert_eq!(g.jobs.len(), 1, "{step}: a step is in one job");
-                let want = format!("needs.changes.outputs.{} == 'true'", g.keys[0]);
+                let want = if step == "Frontend unit" {
+                    "steps.unit.outcome == 'success' && fromJSON(needs.changes.outputs.frontend_selection).app == 'full' && fromJSON(needs.changes.outputs.frontend_selection).mobile == 'full' && fromJSON(needs.changes.outputs.frontend_selection).real_programs".to_owned()
+                } else {
+                    format!("needs.changes.outputs.{} == 'true'", g.keys[0])
+                };
                 let block = &blocks[g.jobs[0]];
                 let at = block
                     .find(&format!("- name: {step}\n"))
                     .unwrap_or_else(|| panic!("no step {step}"));
                 let gate_line = block[at..].lines().nth(1).unwrap_or_default();
+                if step == "Frontend unit" {
+                    assert_eq!(gate_line.trim(), format!("if: ${{{{ {want} }}}}"));
+                }
                 assert!(
                     gate_line.trim().starts_with("if:") && gate_line.contains(&want),
                     "{step}: its `if:` does not read {want}: {gate_line}"
@@ -1605,8 +1612,15 @@ mod tests {
                 let job_if = line.starts_with("        if:") && !line.starts_with("         ");
                 let step_if = trimmed.starts_with("if:") && judged.contains(&step);
                 let since = step == "Tests" && since_judged.iter().any(|l| l == trimmed);
+                let unit = *job == "frontend"
+                    && step == "Run selected frontend tests"
+                    && matches!(
+                        trimmed,
+                        "if: ${{ !cancelled() && needs.changes.outputs.frontend_unit == 'true' }}"
+                            | "XTASK_CI_FRONTEND_SELECTION: ${{ needs.changes.outputs.frontend_selection }}"
+                    );
                 assert!(
-                    job_if || step_if || since || scope.contains(&trimmed),
+                    job_if || step_if || since || unit || scope.contains(&trimmed),
                     "{job}: step {step:?} reads the plan where the carry does not judge it: {trimmed}"
                 );
             }
@@ -1622,6 +1636,37 @@ mod tests {
             }
         }
         let changes = &blocks["changes"];
+        assert!(
+            changes.contains("frontend_selection: ${{ steps.plan.outputs.frontend_selection }}")
+        );
+        let own_guard = changes
+            .split_once("if [ -n \"$own\" ]; then")
+            .unwrap()
+            .1
+            .split_once("elif [ \"$EVENT\" = pull_request ]; then")
+            .unwrap()
+            .0;
+        assert!(own_guard.contains(concat!(
+            "if [[ \"$(grep '^frontend_selection=' \"$RUNNER_TEMP/plan\")\" != ",
+            "'frontend_selection={\"app\":\"full\",\"mobile\":\"full\",\"real_programs\":true}' ]]; then\n",
+            "                          echo \"::error::the full plan must run both frontend suites and real-programs\"\n",
+            "                          exit 1"
+        )));
+        let unit_step = blocks["frontend"]
+            .split("- name: Run selected frontend tests\n")
+            .nth(1)
+            .unwrap()
+            .split("- name:")
+            .next()
+            .unwrap();
+        for line in [
+            "id: unit",
+            "if: ${{ !cancelled() && needs.changes.outputs.frontend_unit == 'true' }}",
+            "XTASK_CI_FRONTEND_SELECTION: ${{ needs.changes.outputs.frontend_selection }}",
+            "run: cargo xtask ci-job frontend-unit",
+        ] {
+            assert!(unit_step.lines().any(|l| l.trim() == line), "{line}");
+        }
         assert!(
             changes.contains("actions: read"),
             "changes cannot read earlier runs"

@@ -920,6 +920,15 @@ pub enum StorageError {
         feature: &'static str,
     },
 
+    /// `feature` has no Lean-format path yet, and the board file is Lean
+    /// ([`crate::BoardFormat::Lean`]). Nothing was read or written. Lean
+    /// files are made only by tests until their reads and writes are built.
+    #[error("{feature} is not built for a Lean board file yet; nothing was read or written")]
+    NotBuiltForLean {
+        /// What the caller asked for.
+        feature: &'static str,
+    },
+
     /// A keyword read pinned at write `pin` of a Compact board file found a
     /// row of card text closed since the pin. The Compact index holds open
     /// rows only, so it can no longer answer at that pin; the caller reads
@@ -992,6 +1001,62 @@ pub enum StorageError {
         index: usize,
         /// `"recipient"` or `"at"`.
         field: &'static str,
+    },
+
+    /// The trait default of [`crate::traits::Storage::lean_board_write`]: a
+    /// store or wrapper that does not forward it. Nothing was written.
+    #[error("{method} is not supported by this storage adapter; a wrapper must forward it")]
+    LeanWritesUnsupported {
+        /// Stable name of the refused [`crate::traits::Storage`] method.
+        method: &'static str,
+    },
+
+    /// `feature` exists only on a Lean board file, and this store is a
+    /// Legacy or Compact board file or a corpus. Nothing was read or written.
+    #[error("{feature} exists only on a Lean board file; nothing was read or written")]
+    LeanOnly {
+        /// What the caller asked for.
+        feature: &'static str,
+    },
+
+    /// A Lean board write found `item` other than the writer read it:
+    /// `expected` is the `changed_seq` the writer gave (`None`: the item
+    /// must not exist), `found` the stored one (`None`: no such row).
+    /// Nothing was written; the writer reads again.
+    #[error(
+        "board item {item} changed since it was read (expected {expected:?}, found {found:?}); nothing was written, read it again"
+    )]
+    LeanWriteDrift {
+        /// The item.
+        item: String,
+        /// What the writer expected.
+        expected: Option<i64>,
+        /// What the file holds.
+        found: Option<i64>,
+    },
+
+    /// A Lean board write found the link `link` other than the writer read
+    /// it: `expected` is the write number the writer read it opening at
+    /// (`None`: the link must not exist), `found` the stored one (`None`:
+    /// no such link). Nothing was written; the writer reads again.
+    #[error(
+        "board link {link} changed since it was read (expected it to open at {expected:?}, found {found:?}); nothing was written, read it again"
+    )]
+    LeanLinkDrift {
+        /// The link: its source, target, family and relation.
+        link: String,
+        /// The opening write number the writer gave.
+        expected: Option<i64>,
+        /// The stored one.
+        found: Option<i64>,
+    },
+
+    /// A Lean board write that breaks a rule of the write itself: `reason`
+    /// names it. Nothing was written.
+    #[error("a Lean board write was refused: {reason}; nothing was written")]
+    LeanWriteInvalid {
+        /// The rule the write broke.
+        reason: String,
     },
 
     /// A read-only [`crate::traits::Storage`] VIEW refused `method`: the view

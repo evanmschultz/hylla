@@ -29,6 +29,7 @@ use hylla_model::{
 };
 use hylla_storage::{CasExpectation, Storage, StorageError};
 use hylla_storage_sqlite::SqliteStorage;
+use hylla_test_support::rows::open_sql;
 use tempfile::TempDir;
 
 const ARTIFACT: &str = "hylla-enrich/carried-summary-vector";
@@ -261,10 +262,11 @@ impl World {
     fn open_summary_vectors(&self, node: &NodeId) -> Vec<i64> {
         rusqlite::Connection::open(self.db.as_std_path())
             .expect("setup: open corpus file")
-            .prepare(
+            .prepare(&format!(
                 "SELECT snapshot_start FROM node_embeddings
-                 WHERE node_id = ?1 AND facet = 'summary' AND snapshot_end IS NULL",
-            )
+                 WHERE node_id = ?1 AND facet = 'summary' AND {open}",
+                open = open_sql("")
+            ))
             .expect("setup: prepare the summary vector read")
             .query_map([node.as_str()], |row| row.get(0))
             .expect("setup: read summary vector rows")
@@ -276,10 +278,11 @@ impl World {
     fn open_summary_components(&self, node: &NodeId) -> Vec<Vec<f32>> {
         let blobs: Vec<Vec<u8>> = rusqlite::Connection::open(self.db.as_std_path())
             .expect("setup: open corpus file")
-            .prepare(
+            .prepare(&format!(
                 "SELECT embedding FROM node_embeddings
-                 WHERE node_id = ?1 AND facet = 'summary' AND snapshot_end IS NULL",
-            )
+                 WHERE node_id = ?1 AND facet = 'summary' AND {open}",
+                open = open_sql("")
+            ))
             .expect("setup: prepare the summary blob read")
             .query_map([node.as_str()], |row| row.get(0))
             .expect("setup: read summary vector blobs")

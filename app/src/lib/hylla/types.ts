@@ -358,7 +358,12 @@ export interface ArtifactSummary {
  */
 export interface IngestRequest {
   repo: string;
-  artifact: ArtifactRef;
+  /**
+   * The artifact id to store under. Left out, the core reads the
+   * repository's id from the checkout. The branch is always the one the
+   * checkout has checked out; no field names it.
+   */
+  artifact?: { artifact_id?: string };
   version: string;
   /** What the artifact is (`code`, `docs`, …). Required. */
   artifact_type: string;
@@ -401,6 +406,8 @@ export interface IngestTypeDefaultRequest {
 
 /** Terminal counts from one completed ingest — `hylla_fe_api::IngestSummary`. */
 export interface IngestSummary {
+  /** The artifact and branch the ingest stored under. */
+  artifact: ArtifactRef;
   files_walked: number;
   files_ingested: number;
   files_skipped: number;
@@ -1960,12 +1967,18 @@ export interface BoardSearchHit {
   reasons: BoardMatchReason[];
 }
 
+/** How many cards a board search matched — mirror of `hylla_work::MatchCount`. */
+export type BoardSearchMatched = { exactly: number } | { at_least: number };
+
 /** One page of a board search — mirror of `hylla_work::BoardSearchAnswer`. */
 export interface BoardSearchAnswer {
   at_seq: number;
   cards: BoardSearchHit[];
-  /** Every card that matched, across all pages. */
-  matched: number;
+  /**
+   * How many cards matched, across all pages: every one, or at least so many
+   * when a paged keyword search stopped reading once its page was sure.
+   */
+  matched: BoardSearchMatched;
   /** True when more matches follow this page. */
   truncated: boolean;
   next_cursor: string | null;

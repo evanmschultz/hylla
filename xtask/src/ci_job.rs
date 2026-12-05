@@ -705,6 +705,42 @@ const FRONTEND_UNIT_SHARDS: u32 = 3;
 /// Unset or empty runs every suite unsharded, as a local `ci-job frontend-unit` and the gate want.
 pub const FRONTEND_UNIT_SHARD_ENV: &str = "XTASK_CI_FRONTEND_UNIT_SHARD";
 
+const FRONTEND_SELECTION_ENV: &str = "XTASK_CI_FRONTEND_SELECTION";
+
+fn hosted_frontend_selection() -> Result<Option<gate_map::FrontendSelection>> {
+    match std::env::var(FRONTEND_SELECTION_ENV) {
+        Ok(value) => Ok(Some(parse_hosted_frontend_selection(&value)?)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn parse_hosted_frontend_selection(value: &str) -> Result<gate_map::FrontendSelection> {
+    use gate_map::Vitest;
+    let selection: gate_map::FrontendSelection =
+        serde_json::from_str(value).with_context(|| format!("invalid {FRONTEND_SELECTION_ENV}"))?;
+    if selection.app == Vitest::None && selection.mobile == Vitest::None && !selection.real_programs
+    {
+        bail!("{FRONTEND_SELECTION_ENV} selects no tests for the enabled job");
+    }
+    for project in [&selection.app, &selection.mobile] {
+        if let Vitest::Related(files) = project
+            && (files.is_empty() || files.iter().any(String::is_empty))
+        {
+            bail!("{FRONTEND_SELECTION_ENV} has an empty related selection");
+        }
+    }
+    if selection.app == Vitest::Full && !selection.real_programs {
+        bail!("{FRONTEND_SELECTION_ENV} omits real-programs from the whole app suite");
+    }
+    Ok(selection)
+}
+
+fn frontend_selection_refused(_: &Path) -> Result<()> {
+    hosted_frontend_selection()?;
+    bail!("{FRONTEND_SELECTION_ENV} changed while the job ran")
+}
+
 /// The vitest project whose spec files every shard splits. The rest run whole, on the first shard.
 const FRONTEND_UNIT_SPLIT_PROJECT: &str = "app";
 
@@ -738,7 +774,7 @@ fn frontend_unit_shard_refused(_: &Path) -> Result<()> {
 fn frontend_unit_steps(
     root: &Path,
     shard: Option<(u32, u32)>,
-    mapped: Option<&Mapped>,
+    mapped: Option<&gate_map::FrontendSelection>,
 ) -> Vec<Step> {
     let first = shard.is_none_or(|(i, _)| i == 1);
     let vitest = VITEST_PROJECTS.iter().filter_map(|p| {
@@ -1696,10 +1732,7 @@ pub(crate) fn job_steps(name: &str, root: &Path) -> Vec<(String, StepView)> {
 struct Mapped<'a> {
     packages: &'a str,
     e2e: &'a gate_map::E2eSpecs,
-    app: &'a gate_map::Vitest,
-    mobile: &'a gate_map::Vitest,
-    /// [`gate_map::Plan::real_programs`]: whether the app's real-programs run runs.
-    real_programs: bool,
+    frontend: gate_map::FrontendSelection,
     /// [`gate_map::reaches_workspace_builds`]: false drops [`workspace_clippy`] and
     /// [`workspace_doc`] from `lint`, as [`LINT_NO_CLIPPY`] does.
     workspace_builds: bool,
@@ -1717,13 +1750,13 @@ struct Mapped<'a> {
     gate_round: bool,
 }
 
-impl Mapped<'_> {
+impl gate_map::FrontendSelection {
     /// What the map decided for vitest project `project`; `None` for a project it does not
     /// decide, which runs whole.
     fn vitest(&self, project: &str) -> Option<&gate_map::Vitest> {
         [
-            (gate_map::Project::App, self.app),
-            (gate_map::Project::Mobile, self.mobile),
+            (gate_map::Project::App, &self.app),
+            (gate_map::Project::Mobile, &self.mobile),
         ]
         .into_iter()
         .find(|(p, _)| p.dir() == project)
@@ -1736,9 +1769,7 @@ fn mapped<'a>(packages: &'a str, plan: &'a gate_map::Plan) -> Mapped<'a> {
     Mapped {
         packages,
         e2e: &plan.e2e,
-        app: &plan.app,
-        mobile: &plan.mobile,
-        real_programs: plan.real_programs,
+        frontend: plan.into(),
         workspace_builds: gate_map::reaches_workspace_builds(plan),
         secret_guard_inputs: secret_guard_inputs_changed(plan),
         hook_suites_inputs: hook_suites_inputs_changed(plan),
@@ -1884,7 +1915,13 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             FRONTEND_UNIT_SHARD_ENV,
             std::env::var(FRONTEND_UNIT_SHARD_ENV).ok().as_deref(),
         ) {
-            Ok(shard) => frontend_unit_steps(root, shard, mapped),
+            Ok(shard) => match mapped {
+                Some(m) => frontend_unit_steps(root, shard, Some(&m.frontend)),
+                None => match hosted_frontend_selection() {
+                    Ok(selection) => frontend_unit_steps(root, shard, selection.as_ref()),
+                    Err(_) => vec![task("frontend selection", frontend_selection_refused)],
+                },
+            },
             Err(_) => vec![task("frontend unit shard", frontend_unit_shard_refused)],
         },
         // `--all-vulns` so nothing is filtered as unimportant: any finding, a MAL- malicious-package
@@ -4125,6 +4162,7 @@ fn refuse_merge_narrowing(present: impl Fn(&str) -> bool) -> Result<()> {
         TEST_SHARD_ENV,
         E2E_SHARD_ENV,
         FRONTEND_UNIT_SHARD_ENV,
+        FRONTEND_SELECTION_ENV,
         TEST_PACKAGES_ENV,
         LINT_LEAVES_OUT_LOCAL_TOOLS_ENV,
     ] {
@@ -4545,6 +4583,7 @@ pub(crate) mod tests {
             TEST_SHARD_ENV,
             E2E_SHARD_ENV,
             FRONTEND_UNIT_SHARD_ENV,
+            FRONTEND_SELECTION_ENV,
             TEST_PACKAGES_ENV,
             LINT_LEAVES_OUT_LOCAL_TOOLS_ENV,
         ] {
@@ -10262,6 +10301,245 @@ pub(crate) mod tests {
     /// The real-programs run's directory, arguments and environment.
     fn real_programs_run(root: &Path) -> (PathBuf, Vec<String>) {
         (root.join("app"), gate_map::vitest_real_programs_args())
+    }
+
+    #[test]
+    fn hosted_frontend_env_dispatches_the_unit_job() {
+        const CASE: &str = "XTASK_TEST_FRONTEND_ENV_CASE";
+        if let Ok(case) = std::env::var(CASE) {
+            let root = root();
+            let scheduled = steps(job(FRONTEND_UNIT).unwrap(), &root);
+            match case.as_str() {
+                "absent" | "sharded" => {
+                    let shard = (case == "sharded").then_some((2, 3));
+                    assert_eq!(
+                        vitest_runs(&scheduled),
+                        vitest_runs(&frontend_unit_steps(&root, shard, None))
+                    );
+                }
+                // A mobile-only plan has work, but its second shard has no suite.
+                "mapped-shard" => {
+                    assert_eq!(scheduled.len(), 1);
+                    assert_eq!(scheduled[0].label, "vitest projects");
+                }
+                "mobile" => assert_eq!(
+                    vitest_runs(&scheduled),
+                    [(
+                        root.join("mobile"),
+                        vec!["run".to_owned(), "--allowOnly=false".to_owned()]
+                    )]
+                ),
+                "invalid" => {
+                    assert_eq!(scheduled.len(), 1);
+                    let Action::Task(refuse) = scheduled[0].action else {
+                        panic!("expected a refusal")
+                    };
+                    assert!(
+                        refuse(&root)
+                            .unwrap_err()
+                            .to_string()
+                            .contains(FRONTEND_SELECTION_ENV)
+                    );
+                }
+                _ => panic!("unknown case {case}"),
+            }
+            return;
+        }
+        // Each child reads its own real environment; parallel jobs keep theirs untouched.
+        let test = concat!(
+            module_path!(),
+            "::hosted_frontend_env_dispatches_the_unit_job"
+        );
+        let (_, name) = test.split_once("::").unwrap();
+        for (case, value) in [
+            ("absent", None),
+            ("sharded", None),
+            (
+                "mapped-shard",
+                Some(r#"{"app":"none","mobile":"full","real_programs":false}"#),
+            ),
+            (
+                "mobile",
+                Some(r#"{"app":"none","mobile":"full","real_programs":false}"#),
+            ),
+            ("invalid", Some("{")),
+            (
+                "invalid",
+                Some(r#"{"app":"none","mobile":"none","real_programs":false}"#),
+            ),
+            (
+                "invalid",
+                Some(r#"{"app":{"related":[]},"mobile":"full","real_programs":false}"#),
+            ),
+            (
+                "invalid",
+                Some(r#"{"app":"none","mobile":{"related":[""]},"real_programs":false}"#),
+            ),
+            (
+                "invalid",
+                Some(r#"{"app":"full","mobile":"none","real_programs":false}"#),
+            ),
+        ] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", name])
+                .env(CASE, case)
+                .env_remove(FRONTEND_UNIT_SHARD_ENV)
+                .env_remove(FRONTEND_SELECTION_ENV);
+            if matches!(case, "sharded" | "mapped-shard") {
+                child.env(FRONTEND_UNIT_SHARD_ENV, "2/3");
+            }
+            if let Some(value) = value {
+                child.env(FRONTEND_SELECTION_ENV, value);
+            }
+            let result = child.output().unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && stdout.contains("1 passed"),
+                "{case}: {stdout} {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn hosted_frontend_selection_reaches_the_vitest_commands() {
+        use gate_map::Vitest;
+        let root = root();
+        let pkgs = gate_map::Packages::load(&root).unwrap();
+        let related = "app/src/a '$(x)=\n.ts";
+        let upper = "app/src/features/kanban/ArchivedLane.tsx";
+        let lower = "app/src/features/kanban/archivedLane.ts";
+        for path in [
+            upper,
+            "app/tests/serve-folder.ts",
+            "app/tests/serve-folder.test.ts",
+            ".claude/settings.json",
+            related,
+            "mobile/package.json",
+            "app/package.json",
+            "package.json",
+            "app/tests/page-server.mjs",
+            "app/pnpm-lock.yaml",
+        ] {
+            let mut changed = vec![path.to_owned()];
+            if path == upper {
+                changed.push(lower.to_owned());
+            }
+            let plan = gate_map::plan_with(
+                &pkgs,
+                &changed,
+                gate_map::READS,
+                &gate_map::RootDelta::unknown("no base"),
+                None,
+                gate_map::Target::Hosted,
+            );
+            let lines = gate_map::github_output(&root, &pkgs, &plan, &gate_map::MacRule::Every);
+            let json = lines
+                .iter()
+                .find_map(|line| line.strip_prefix("frontend_selection="))
+                .unwrap();
+            assert_eq!(json.lines().count(), 1);
+            let selection = parse_hosted_frontend_selection(json).unwrap();
+            let runs = vitest_runs(&frontend_unit_steps(&root, None, Some(&selection)));
+            let mapped = gate_map::FrontendSelection::from(&plan);
+            for shard in [None, Some((2, 3))] {
+                assert_eq!(
+                    vitest_runs(&frontend_unit_steps(&root, shard, Some(&selection))),
+                    vitest_runs(&frontend_unit_steps(&root, shard, Some(&mapped))),
+                    "{path} {shard:?}"
+                );
+            }
+            match path {
+                p if p == upper || p == "app/tests/serve-folder.test.ts" => {
+                    let (dir, args) = &runs[0];
+                    assert_eq!(dir, &root.join("app"));
+                    assert_eq!(args[0], "related");
+                    assert!(args.contains(&root.join(path).display().to_string()));
+                    let reader = root
+                        .join("app/src/moduleCase.test.ts")
+                        .display()
+                        .to_string();
+                    assert_eq!(args.contains(&reader), p == upper);
+                    if p == upper {
+                        assert!(args.contains(&root.join(lower).display().to_string()));
+                    }
+                }
+                "app/tests/serve-folder.ts" => {
+                    for project in ["app", "mobile"] {
+                        assert!(runs.contains(&(
+                            root.join(project),
+                            vec!["run".into(), "--allowOnly=false".into()]
+                        )));
+                    }
+                    assert!(runs.contains(&real_programs_run(&root)));
+                }
+                ".claude/settings.json" => {
+                    assert_eq!(runs.len(), 1);
+                    assert_eq!(runs[0].0, root.join("mobile"));
+                }
+                p if p == related => {
+                    assert!(runs[0].1.contains(&root.join(p).display().to_string()));
+                }
+                "mobile/package.json" => {
+                    let reader = root.join("app/src/packageManager.test.ts");
+                    assert!(runs.contains(&(
+                        root.join("app"),
+                        vec![
+                            "related".into(),
+                            "--run".into(),
+                            "--allowOnly=false".into(),
+                            "--passWithNoTests".into(),
+                            reader.display().to_string(),
+                        ],
+                    )));
+                    assert!(runs.contains(&(
+                        root.join("mobile"),
+                        vec!["run".into(), "--allowOnly=false".into()]
+                    )));
+                }
+                "app/tests/page-server.mjs" => assert!(runs.contains(&real_programs_run(&root))),
+                _ => {
+                    assert_eq!(selection.app, Vitest::Full);
+                    assert!(selection.real_programs);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hosted_unit_accepts_widened_app_and_real_programs_only_plans() {
+        use gate_map::Vitest;
+        let root = root();
+        let pkgs = gate_map::Packages::load(&root).unwrap();
+        let files = (0..2048)
+            .map(|i| format!("app/src/feature-{i}.ts"))
+            .collect();
+        let whole = (
+            root.join("app"),
+            vec!["run".into(), "--allowOnly=false".into()],
+        );
+        for (app, real_programs, expected) in [
+            (
+                Vitest::Related(files),
+                false,
+                vec![whole, real_programs_run(&root)],
+            ),
+            (Vitest::None, true, vec![real_programs_run(&root)]),
+        ] {
+            let mut plan = plan_with_vitest(app, Vitest::None);
+            plan.real_programs = real_programs;
+            let lines = gate_map::github_output(&root, &pkgs, &plan, &gate_map::MacRule::Every);
+            let json = lines
+                .iter()
+                .find_map(|s| s.strip_prefix("frontend_selection="))
+                .unwrap();
+            let selection = parse_hosted_frontend_selection(json).unwrap();
+            assert_eq!(
+                vitest_runs(&frontend_unit_steps(&root, None, Some(&selection))),
+                expected
+            );
+        }
     }
 
     /// A plan the map gave the real-programs run alone runs it alone, after no app suite, with

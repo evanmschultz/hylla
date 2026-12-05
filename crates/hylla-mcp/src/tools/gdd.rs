@@ -2700,6 +2700,14 @@ impl HyllaServer {
         // gate resolved (finding 8), never the raw locator alias.
         self.lsp_gate(plan.target_path().unwrap_or(disk_path.as_str()))
             .await?;
+        // The fold re-parses the edited file into items as ingest cuts them,
+        // by the attaching kinds the store's unit rules declare. Read before
+        // `reserve`, so a failed read leaves nothing pinned.
+        let attaching = match self.trust() {
+            Some(gate) => gate.unit_attaching().await,
+            None => hylla_ingest_host::shipped_attaching(),
+        }
+        .map_err(GddToolError::Trust)?;
 
         // bage addresses files on disk, so it is handed the resolved path; the
         // graph keeps the relative one, and the fold below puts it back.
@@ -2795,6 +2803,7 @@ impl HyllaServer {
                 &file_nodes,
                 &edit_result,
                 &applied.post_bytes,
+                &attaching,
             )?;
             self.storage()
                 .advance_working_set(ops)
@@ -14796,7 +14805,7 @@ mod tests {
             .run_ingest(crate::tools::ingest::IngestParams {
                 repo: repo.path().to_str().unwrap().to_string(),
                 artifact_id: artifact.artifact_id.to_string(),
-                branch: "main".into(),
+                sent_branch: None,
                 version: "0.0.1".into(),
                 blob_root: Some(blobs.path().to_str().unwrap().to_string()),
                 mode: crate::tools::ingest::IngestMode::Embeddings,

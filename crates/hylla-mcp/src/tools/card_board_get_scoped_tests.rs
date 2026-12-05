@@ -217,6 +217,7 @@ type Case<'a> = (&'static str, &'a Measured, &'a Measured, u64);
 fn cases<'a>(format: BoardFormat, small: &'a PageReads, large: &'a PageReads) -> [Case<'a>; 3] {
     let ceiling = match format {
         BoardFormat::Legacy => LEGACY_CEILING,
+        BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
         BoardFormat::Compact => COMPACT_CEILING,
     };
     [

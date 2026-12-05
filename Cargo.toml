@@ -7,7 +7,7 @@ members = ["crates/*", "xtask", ".hylla/launcher", ".hylla/build-clean", ".hylla
 exclude = ["app/src-tauri", "mobile/src-tauri"]
 
 [workspace.package]
-version = "0.0.18"
+version = "0.0.21"
 edition = "2024"
 # WHY equal to rust-toolchain.toml: the only compiler we build and test with is the declared floor.
 rust-version = "1.99.0"
@@ -49,7 +49,7 @@ smol_str = { version = "=0.3.6", features = ["serde"] }
 # SQLite into the binary so every platform, the phone included, runs one known version; `functions`
 # registers the vector-distance function. The versions match the pair already proven on iOS in
 # mobile/src-tauri.
-rusqlite = { version = "=0.41.1", features = ["bundled", "functions"] }
+rusqlite = { version = "=0.41.1", features = ["backup", "bundled", "functions"] }
 # parsing + region-anchored edit (library-first Rust crate) — contract: HYLLA_NODE_CONTRACT.md at this tag
 bage = { git = "https://github.com/hylla-io/bage", tag = "v0.25.0" }
 # graph algorithms (enrichment dep-leveling / SCC collapse, analytics)

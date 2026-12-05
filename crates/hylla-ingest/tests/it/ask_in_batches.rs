@@ -11,7 +11,7 @@
 
 use crate::common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
 use camino::Utf8PathBuf;
@@ -113,6 +113,31 @@ fn implements_edges() -> Edges {
             .map(|n| (format!("S{n}"), "Shape".to_owned()))
             .chain([("Many".to_owned(), "Many".to_owned())]),
     )
+}
+
+/// Every `implements` edge the pass wrote, as (from, to) node names, with how
+/// many edges each pair names: the three impl blocks of `Many` share a name,
+/// so only a count tells three edges from one.
+async fn implements_counts(ingest: &common::Traced) -> BTreeMap<(String, String), usize> {
+    let mut counts = BTreeMap::new();
+    for edge in ingest.pass_edges(LSP_IMPLEMENTS_PROVENANCE).await {
+        if edge.verb.as_deref() == Some("implements") {
+            *counts.entry((edge.from, edge.to)).or_default() += 1;
+        }
+    }
+    counts
+}
+
+/// [`implements_edges`], counted: one edge from each `S`, and one for each of
+/// `Many`'s three inherent impls.
+fn implements_edge_counts() -> BTreeMap<(String, String), usize> {
+    implements_edges()
+        .into_iter()
+        .map(|pair| {
+            let count = if pair.0 == "Many" { 3 } else { 1 };
+            (pair, count)
+        })
+        .collect()
 }
 
 /// The scripted server's implementation table for [`implements_fixture`]:
@@ -377,10 +402,7 @@ async fn a_site_several_implements_queries_name_is_followed_once() {
         NonZeroUsize::new(2).expect("nonzero"),
     )
     .await;
-    assert_eq!(
-        ingest.edges(LSP_IMPLEMENTS_PROVENANCE, "implements").await,
-        implements_edges()
-    );
+    assert_eq!(implements_counts(&ingest).await, implements_edge_counts());
     let followed = asked(&log, &files, "textDocument/definition", "pub struct Many");
     assert_eq!(followed, ["src/lib.rs:34:11"], "Many's site, asked once");
 }
@@ -552,9 +574,9 @@ async fn a_real_rust_analyzer_answers_every_batched_pass_several_at_a_time() {
         "the root re-exports every name it exposes"
     );
     assert_eq!(
-        ingest.edges(LSP_IMPLEMENTS_PROVENANCE, "implements").await,
-        implements_edges(),
-        "every struct `S` implements `Shape`, and `Many` each of its inherent impls"
+        implements_counts(&ingest).await,
+        implements_edge_counts(),
+        "every struct `S` implements `Shape`, and `Many` has one edge for each of its inherent impls"
     );
     for phase in [
         "lsp.declared_bodies",

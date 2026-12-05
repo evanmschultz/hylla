@@ -2,8 +2,9 @@
 //! function-level UNITS (content + summary embedded), CONTAINERS (summary
 //! embedded only) or GRAPH-ONLY (never summarized, never embedded); and, in
 //! `unit_language_rules`, whether a language's code is ingested only with a
-//! runnable language server; and, in one `settings` row per language, which
-//! unit kinds that server's call hierarchy is asked about.
+//! runnable language server; and, in `settings` rows per language, which
+//! unit kinds that server's call hierarchy is asked about, where the language
+//! re-exports, and which syntax kinds belong to the item they sit on.
 //!
 //! A DECLARATION, never a compiled table: the shipped defaults are data
 //! (`seed/unit_kind_rules.json`) written by
@@ -60,6 +61,9 @@ struct SeedLanguage {
     /// Absent for a language with no re-export a server can place.
     #[serde(default)]
     re_exports: Option<SeedReExports>,
+    /// Absent for a language whose items take in no block of their own kind.
+    #[serde(default)]
+    attaches: Option<SeedAttaches>,
     #[serde(flatten)]
     classes: BTreeMap<String, Vec<String>>,
 }
@@ -86,6 +90,20 @@ struct SeedReExports {
 /// The `settings` key holding `language`'s re-export rule.
 fn re_exports_key(language: &str) -> String {
     format!("unit_rules.re_exports.{language}")
+}
+
+/// The syntax kinds whose bytes belong to the item they sit on or hold, with
+/// why, contestable where it is made.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedAttaches {
+    kinds: Vec<String>,
+    why: String,
+}
+
+/// The `settings` key holding `language`'s attaching kinds.
+fn attaches_key(language: &str) -> String {
+    format!("unit_rules.attaches.{language}")
 }
 
 /// The unit kinds a language's call hierarchy is asked about.
@@ -204,9 +222,17 @@ fn parse_seed(src: &str) -> Result<Vec<SeedDeclaration>, SettingsError> {
             }),
             None => None,
         };
+        let attaches = match declared.attaches {
+            Some(a) if a.why.trim().is_empty() => {
+                return Err(corrupt(format!("{language} attaches has no `why`")));
+            }
+            Some(a) => a.kinds,
+            None => Vec::new(),
+        };
         let rules = UnitRules::new(language.to_ascii_lowercase(), pairs)
             .map_err(|e| SettingsError::CorruptRow(format!("shipped unit-rule seed: {e}")))?
             .with_call_hierarchy(call_kinds)
+            .with_attaches(attaches)
             .with_re_exports(re_exports)
             .map_err(|e| corrupt(format!("{e}")))?;
         rules
@@ -316,18 +342,21 @@ impl SettingsDb {
         self.assemble(language, pairs).await
     }
 
-    /// One language's rows joined with its call-hierarchy and re-export rows.
+    /// One language's rows joined with its call-hierarchy, attaching and
+    /// re-export rows.
     async fn assemble(
         &self,
         language: String,
         pairs: Vec<(String, UnitClass)>,
     ) -> Result<UnitRules, SettingsError> {
         let calls = self.unit_call_hierarchy(&language).await?;
+        let attaches = self.unit_attaches(&language).await?;
         let re_exports = self.unit_re_exports(&language).await?;
         let key = re_exports_key(&language);
         UnitRules::new(language, pairs)
             .map_err(|e| SettingsError::CorruptRow(format!("unit_kind_rules: {e}")))?
             .with_call_hierarchy(calls)
+            .with_attaches(attaches)
             .with_re_exports(re_exports)
             .map_err(|e| SettingsError::CorruptRow(format!("settings `{key}`: {e}")))
     }
@@ -371,6 +400,39 @@ impl SettingsDb {
             }
             None => self.setting_delete(&key).await.map(|_| ()),
         }
+    }
+
+    /// `language`'s declared attaching kinds; empty when no row declares any.
+    ///
+    /// # Errors
+    /// [`SettingsError::CorruptRow`] for a row that is not an array of kinds;
+    /// driver failures.
+    pub async fn unit_attaches(&self, language: &str) -> Result<Vec<String>, SettingsError> {
+        let key = attaches_key(&language.to_ascii_lowercase());
+        let Some(entry) = self.setting_get(&key).await? else {
+            return Ok(Vec::new());
+        };
+        serde_json::from_value(entry.value)
+            .map_err(|e| SettingsError::CorruptRow(format!("settings `{key}`: {e}")))
+    }
+
+    /// Declares the syntax kinds whose bytes belong to `language`'s items,
+    /// replacing any earlier declaration; an empty list removes it. The row
+    /// holds each kind once, sorted, as the seed writes it.
+    ///
+    /// # Errors
+    /// Serialization, timestamp, or driver failures.
+    pub async fn unit_attaches_set(
+        &self,
+        language: &str,
+        kinds: &[String],
+    ) -> Result<(), SettingsError> {
+        let key = attaches_key(&language.to_ascii_lowercase());
+        let kinds: BTreeSet<&String> = kinds.iter().collect();
+        if kinds.is_empty() {
+            return self.setting_delete(&key).await.map(|_| ());
+        }
+        self.setting_set(&key, &serde_json::to_value(kinds)?).await
     }
 
     /// `language`'s declared call-hierarchy kinds; empty when no row declares
@@ -679,6 +741,12 @@ impl SettingsDb {
                     serde_json::to_string(rule)?,
                 ));
             }
+            if !rules.attaches().is_empty() {
+                setting_rows.push(setting_row(
+                    attaches_key(rules.language()),
+                    serde_json::to_string(rules.attaches())?,
+                ));
+            }
         }
         let settings = seed_set(
             self.conn(),
@@ -724,7 +792,7 @@ impl SettingsDb {
     }
 
     /// Every shipped language whose stored declaration — its kind rows, its
-    /// requirement row and its call-hierarchy and re-export settings — is not
+    /// requirement row and its call-hierarchy, re-export and attaching settings — is not
     /// what this release ships. A language the user removed whole is not
     /// listed: removing it was their choice. A part removed alone, such as one
     /// kind row, is listed, since a reset would bring it back.
@@ -804,7 +872,13 @@ impl SettingsDb {
         };
         let calls = self.setting_get(&call_hierarchy_key(language)).await?;
         let re_exports = self.setting_get(&re_exports_key(language)).await?;
-        if kinds.is_empty() && requirement.is_none() && calls.is_none() && re_exports.is_none() {
+        let attaches = self.setting_get(&attaches_key(language)).await?;
+        if kinds.is_empty()
+            && requirement.is_none()
+            && calls.is_none()
+            && re_exports.is_none()
+            && attaches.is_none()
+        {
             return Ok(None);
         }
         let (requires_server, above_file) = requirement.unwrap_or((Json::Null, Json::Null));
@@ -817,11 +891,15 @@ impl SettingsDb {
                 .filter(|v| v.as_array().is_none_or(|kinds| !kinds.is_empty()))
                 .unwrap_or(Json::Null),
             re_exports.map_or(Json::Null, |e| e.value),
+            attaches
+                .map(|e| e.value)
+                .filter(|v| v.as_array().is_none_or(|kinds| !kinds.is_empty()))
+                .unwrap_or(Json::Null),
         )))
     }
 
     /// Writes this release's whole declaration for `language` — its kind
-    /// rows, its requirement row and its call-hierarchy and re-export settings
+    /// rows, its requirement row and its call-hierarchy, re-export and attaching settings
     /// — over what is stored, bringing back one the user removed. The seed
     /// never rewrites a key it recorded, so this is the one way back.
     ///
@@ -885,11 +963,15 @@ impl SettingsDb {
                 if let Some(rule) = rules.re_exports() {
                     settings.push((re_exports_key(&key), serde_json::to_string(rule)?));
                 }
+                if !rules.attaches().is_empty() {
+                    settings.push((attaches_key(&key), serde_json::to_string(rules.attaches())?));
+                }
                 tx.execute(
-                    "DELETE FROM settings WHERE key IN (?1, ?2)",
+                    "DELETE FROM settings WHERE key IN (?1, ?2, ?3)",
                     [
                         Value::Text(call_hierarchy_key(&key)),
                         Value::Text(re_exports_key(&key)),
+                        Value::Text(attaches_key(&key)),
                     ],
                 )
                 .seal()?;
@@ -945,12 +1027,18 @@ fn shipped_review_body(declared: &SeedDeclaration) -> Result<Json, SettingsError
         Some(rule) => serde_json::to_value(rule)?,
         None => Json::Null,
     };
+    let attaches = if rules.attaches().is_empty() {
+        Json::Null
+    } else {
+        serde_json::to_value(rules.attaches())?
+    };
     Ok(review_body(
         kinds,
         Json::Bool(declared.requires_server),
         above_file,
         calls,
         re_exports,
+        attaches,
     ))
 }
 
@@ -961,6 +1049,7 @@ fn review_body(
     above_file: Json,
     call_hierarchy: Json,
     re_exports: Json,
+    attaches: Json,
 ) -> Json {
     serde_json::json!({
         "kinds": kinds,
@@ -968,6 +1057,7 @@ fn review_body(
         "above_file": above_file,
         "call_hierarchy": call_hierarchy,
         "re_exports": re_exports,
+        "attaches": attaches,
     })
 }
 
@@ -1774,6 +1864,72 @@ mod tests {
         assert_eq!(
             db.unit_rules("text").await.expect("load").classify("line"),
             Ok(UnitClass::GraphOnly)
+        );
+    }
+
+    /// The shipped attaching kinds reach a freshly seeded store, and a store
+    /// an earlier build seeded without them gains them on its next seed.
+    #[tokio::test]
+    async fn attaching_kinds_reach_a_new_store_and_an_earlier_one() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_unit_rules().await.expect("seed");
+        let attaches = |rules: UnitRules| rules.attaches().iter().cloned().collect::<Vec<_>>();
+        for (language, kinds) in [
+            ("rust", vec!["attribute_item"]),
+            ("python", vec!["decorated_definition"]),
+            ("typescript", vec!["decorator", "export_statement"]),
+            ("go", vec![]),
+        ] {
+            assert_eq!(
+                attaches(db.unit_rules(language).await.expect("load")),
+                kinds,
+                "{language}"
+            );
+        }
+        // An earlier build seeded every other row and recorded no attaching key.
+        for sql in [
+            "DELETE FROM settings WHERE key = 'unit_rules.attaches.rust'",
+            "DELETE FROM shipped_seed_rows WHERE seed_key = 'unit_rules.attaches.rust'",
+        ] {
+            db.conn().execute(sql, ()).await.expect("earlier store");
+        }
+        assert!(attaches(db.unit_rules("rust").await.expect("load")).is_empty());
+        assert_eq!(db.seed_default_unit_rules().await.expect("re-seed"), 1);
+        assert_eq!(
+            attaches(db.unit_rules("rust").await.expect("load")),
+            ["attribute_item"]
+        );
+    }
+
+    /// A declared list replaces the attaching kinds, each held once and
+    /// sorted, and an empty one removes them, so the language's items take in
+    /// no block of their own kind.
+    #[tokio::test]
+    async fn attaching_kinds_are_replaced_and_removed() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_unit_rules().await.expect("seed");
+        db.unit_attaches_set(
+            "rust",
+            &[
+                "macro_invocation".into(),
+                "attribute_item".into(),
+                "macro_invocation".into(),
+            ],
+        )
+        .await
+        .expect("set");
+        assert_eq!(
+            db.unit_attaches("rust").await.expect("read"),
+            ["attribute_item", "macro_invocation"]
+        );
+        db.unit_attaches_set("rust", &[]).await.expect("remove");
+        assert!(db.unit_attaches("rust").await.expect("read").is_empty());
+        assert!(
+            db.unit_rules("rust")
+                .await
+                .expect("load")
+                .attaches()
+                .is_empty()
         );
     }
 

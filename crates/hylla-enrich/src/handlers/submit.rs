@@ -171,6 +171,14 @@ pub async fn submit_summary<S: EnrichmentSubmitStore>(
             )
         })
         .collect::<BTreeMap<_, _>>();
+    // A dependency whose generation moved has changed since the summary was
+    // grounded, and the target's own row need not move with it: a re-ingest
+    // writes a new row only where a summary is at stake.
+    let dependencies = context
+        .dependencies
+        .iter()
+        .map(|dependency| (dependency.id.clone(), dependency.snapshot_start))
+        .collect::<BTreeMap<_, _>>();
     let expected_content_fingerprint = context.node.core.content_fingerprint();
     let expected_prior_enrichment = context.node.enrichment.clone();
     let expected_snapshot_start = context.node.version.snapshot_start;
@@ -200,6 +208,7 @@ pub async fn submit_summary<S: EnrichmentSubmitStore>(
                     expected_content_fingerprint,
                     expected_prior_enrichment,
                     children,
+                    dependencies,
                 },
             },
             summary_embedding,
@@ -244,10 +253,9 @@ async fn submit_one<S: EnrichmentSubmitStore>(
             node,
             target_eligibility,
             children,
-            // The write gate's acceptance is containment-completeness only.
-            // Carrying dependency grounding here would put `imports` targets
-            // into the CAS child-anchor set and make a submit fail on an
-            // unrelated dependency's concurrent edit.
+            // The write gate's acceptance is containment-completeness only,
+            // and this path reads at HEAD, so no earlier grounding read exists
+            // for a dependency anchor to hold: it anchors none.
             dependencies: Vec::new(),
             // Grounding text is for the agent writing a summary; the write
             // path reads none of it.
@@ -715,6 +723,115 @@ mod tests {
         assert_eq!(outcomes.len(), 2);
         assert!(matches!(outcomes[0], SubmitOutcome::Rejected { .. }));
         assert!(matches!(outcomes[1], SubmitOutcome::Accepted { .. }));
+    }
+
+    /// A re-ingest keeps the row of a caller that holds no summary when only
+    /// its callee changed, so the caller's own anchor cannot see the change.
+    /// A summary grounded in the callee's old generation is refused; one
+    /// submitted before the callee moved lands.
+    #[tokio::test]
+    async fn a_summary_grounded_in_a_dependency_that_moved_is_refused() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = fixture_policy();
+        let first = Snapshot::committed(1).expect("committed fixture snapshot");
+        let calls = |from: &str| Edge {
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("calls".into()),
+            ..contains_edge(&artifact, from, "callee", first.value())
+        };
+        let callee = node(&artifact, "callee", "code.Function", first.value());
+        let early = node(&artifact, "early", "code.Function", first.value());
+        let late = node(&artifact, "late", "code.Function", first.value());
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![callee.clone(), early.clone(), late.clone()],
+                edges: vec![calls("early"), calls("late")],
+            })
+            .await
+            .expect("seed the callee and its callers");
+        let outcomes = submit_summaries(
+            &storage,
+            &policy,
+            &embedder(),
+            &scope,
+            vec![submission(callee.core.id.clone())],
+        )
+        .await;
+        assert!(matches!(outcomes[0], SubmitOutcome::Accepted { .. }));
+        let mut contexts = Vec::new();
+        for caller in [&early, &late] {
+            let context = crate::handlers::context::enrichment_context(
+                &storage,
+                &policy,
+                &scope,
+                &caller.core.id,
+                hylla_model::SnapshotPredicate::at(first),
+            )
+            .await
+            .expect("caller context");
+            let grounded: Vec<&NodeId> = context.dependencies.iter().map(|d| &d.id).collect();
+            assert_eq!(
+                grounded,
+                [&callee.core.id],
+                "the context grounds the caller in its callee"
+            );
+            contexts.push(context);
+        }
+        let late_context = contexts.pop().expect("late");
+        let early_context = contexts.pop().expect("early");
+
+        submit_summary(
+            &storage,
+            &embedder(),
+            &scope,
+            early_context,
+            submission(early.core.id.clone()),
+        )
+        .await
+        .expect("the callee has not moved: the summary lands");
+
+        // The callee written again at a new generation, as a re-ingest of a
+        // body edit writes it; neither caller's row moves.
+        let second = Snapshot::committed(2).expect("committed fixture snapshot");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![node(&artifact, "callee", "code.Function", second.value())],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("re-ingest the callee");
+        let err = submit_summary(
+            &storage,
+            &embedder(),
+            &scope,
+            late_context,
+            submission(late.core.id.clone()),
+        )
+        .await
+        .expect_err("a summary grounded in the old callee must drift");
+        assert!(
+            matches!(
+                &err,
+                HandlerError::Store(hylla_storage_sqlite::SqliteError::CasDrift {
+                    id,
+                    cause: hylla_storage::CasDriftCause::AnchorDrift,
+                    ..
+                }) if *id == callee.core.id
+            ),
+            "{err:?}"
+        );
+        let late_row = storage.get_node(&scope, &late.core.id).await.expect("late");
+        assert_eq!(
+            (late_row.version.snapshot_start, late_row.enrichment),
+            (first, None),
+            "the refused summary wrote nothing"
+        );
     }
 
     #[tokio::test]

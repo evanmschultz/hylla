@@ -2131,6 +2131,7 @@ mod tests {
             StorageError::CompactReceiptsUnsupported { .. } => "compact-receipts-unsupported",
             StorageError::WorkChangesUnsupported { .. } => "work-changes-unsupported",
             StorageError::WorkEntryHitsUnsupported { .. } => "work-entry-hits-unsupported",
+            StorageError::LeanWritesUnsupported { .. } => "lean-writes-unsupported",
             _ => "some other variant",
         }
     }
@@ -2305,6 +2306,16 @@ mod tests {
             "keyword_terms_at",
             Inherited::Refuses("work-board-read-unsupported"),
         ),
+        // The paged keyword walk's few-row reads, siblings of
+        // `keyword_terms_at`: a work-board read the view does not offer.
+        (
+            "keyword_hits_of",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
+        (
+            "keyword_terms_of",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
         (
             "work_entry_hits",
             Inherited::Refuses("work-entry-hits-unsupported"),
@@ -2393,6 +2404,12 @@ mod tests {
         (
             "work_changes_since",
             Inherited::Refuses("work-changes-unsupported"),
+        ),
+        // A Lean board write is live board state: it lands above everything
+        // recorded, so a view held to one committed snapshot may not make it.
+        (
+            "lean_board_write",
+            Inherited::Refuses("lean-writes-unsupported"),
         ),
         // A row's dated window names the snapshot that CLOSED it, which may lie
         // above the pin, and a uuid or node lookup is not narrowed to the
@@ -2524,7 +2541,9 @@ mod tests {
             view.work_receipts_changed_since(&scope, Snapshot::new(0)),
         )
         .await;
-        let work = SqliteStorage::open_in_memory().await.expect("work store");
+        let work = SqliteStorage::open_in_memory_as(hylla_storage_sqlite::StoreRole::Work)
+            .await
+            .expect("work store");
         work.configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
             .expect("declared width");
         work.ensure_schema().await.expect("schema");
@@ -2790,6 +2809,20 @@ mod tests {
                 "work-changes-unsupported",
             ),
             (
+                door(
+                    "lean_board_write",
+                    view.lean_board_write(
+                        &scope,
+                        &hylla_storage::LeanBoardWrite {
+                            ops: Vec::new(),
+                            changes: Vec::new(),
+                        },
+                    )
+                    .await,
+                ),
+                "lean-writes-unsupported",
+            ),
+            (
                 door("work_validation_nodes_at", validation_nodes),
                 "node-identity-read-unsupported",
             ),
@@ -2868,6 +2901,35 @@ mod tests {
                     "keyword_terms_at",
                     view.keyword_terms_at(&scope, &[], Some("probe"), band)
                         .await,
+                ),
+                "work-board-read-unsupported",
+            ),
+            (
+                door(
+                    "keyword_hits_of",
+                    view.keyword_hits_of(
+                        SearchQuery {
+                            query: "probe".to_owned(),
+                            scope: Some(scope.clone()),
+                            snapshot: Some(hylla_model::SnapshotPredicate::At(band)),
+                            ..SearchQuery::default()
+                        },
+                        std::slice::from_ref(&probe.core.id),
+                    )
+                    .await,
+                ),
+                "work-board-read-unsupported",
+            ),
+            (
+                door(
+                    "keyword_terms_of",
+                    view.keyword_terms_of(
+                        &scope,
+                        &["probe".to_owned()],
+                        std::slice::from_ref(&probe.core.id),
+                        band,
+                    )
+                    .await,
                 ),
                 "work-board-read-unsupported",
             ),
@@ -2990,6 +3052,7 @@ mod tests {
                                 expected_content_fingerprint: probe.core.content_fingerprint(),
                                 expected_prior_enrichment: None,
                                 children: std::collections::BTreeMap::new(),
+                                dependencies: std::collections::BTreeMap::new(),
                             },
                         },
                         Vec::new(),

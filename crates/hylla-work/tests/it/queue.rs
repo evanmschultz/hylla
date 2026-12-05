@@ -10,6 +10,7 @@ use hylla_settings::{
     SettingsDb, shipped_board_queue, shipped_board_settled,
 };
 use hylla_test_support::lock::HeldWriteLock;
+use hylla_test_support::rows::{closed_sql, open_sql};
 use hylla_work::queue_holes::HoleEvidence;
 use hylla_work::{
     Assignment, AssignmentError, AssignmentSet, Author, Board, BoardColumns, DeclaredColumns,
@@ -4054,7 +4055,8 @@ fn store_content(dir: &tempfile::TempDir, id: &str, change: &str) {
     let changed = plain
         .execute(
             &format!(
-                "UPDATE nodes SET content = {change} WHERE node_id = ?1 AND snapshot_end IS NULL"
+                "UPDATE nodes SET content = {change} WHERE node_id = ?1 AND {open}",
+                open = open_sql("")
             ),
             [id],
         )
@@ -6692,7 +6694,10 @@ async fn a_bad_row_is_finished_by_its_holder_and_keeps_its_old_bytes() {
     let open_bytes = |plain: &rusqlite::Connection| -> String {
         plain
             .query_row(
-                "SELECT content FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
+                &format!(
+                    "SELECT content FROM nodes WHERE node_id = ?1 AND {open}",
+                    open = open_sql("")
+                ),
                 [bad.id.as_str()],
                 |row| row.get(0),
             )
@@ -6729,7 +6734,10 @@ async fn a_bad_row_is_finished_by_its_holder_and_keeps_its_old_bytes() {
         "control: these are the bytes that could not be read: {bytes}"
     );
     let mut closed_read = plain
-        .prepare("SELECT content FROM nodes WHERE node_id = ?1 AND snapshot_end IS NOT NULL")
+        .prepare(&format!(
+            "SELECT content FROM nodes WHERE node_id = ?1 AND {closed}",
+            closed = closed_sql("")
+        ))
         .expect("the read");
     let closed: Vec<String> = closed_read
         .query_map([bad.id.as_str()], |row| row.get(0))
@@ -6805,11 +6813,12 @@ async fn a_bad_row_stops_no_look_and_the_look_names_it() {
 fn open_edge_rows(dir: &tempfile::TempDir, id: &NodeId) -> Vec<(String, String, String, i64)> {
     let plain = rusqlite::Connection::open(dir.path().join("work.db")).expect("plain connection");
     let mut read = plain
-        .prepare(
+        .prepare(&format!(
             "SELECT from_id, to_id, relation_kind, snapshot_start FROM edges
-             WHERE snapshot_end IS NULL AND (from_id = ?1 OR to_id = ?1)
+             WHERE {open} AND (from_id = ?1 OR to_id = ?1)
              ORDER BY from_id, to_id, relation_kind",
-        )
+            open = open_sql("")
+        ))
         .expect("query");
     read.query_map([id.as_str()], |row| {
         Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))

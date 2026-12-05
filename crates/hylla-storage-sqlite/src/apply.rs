@@ -17,7 +17,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use hylla_model::{
     ApplyReport, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus,
-    Locator, Node, NodeId, Scope, Snapshot, SnapshotWindow, scope::evict_id_bounds,
+    INGEST_OWNED_OUTBOUND_KINDS, Locator, Node, NodeId, Scope, Snapshot, SnapshotWindow,
+    scope::evict_id_bounds,
 };
 use hylla_storage::traits::InitializeContentExpected;
 use hylla_storage::{
@@ -32,7 +33,7 @@ use crate::{
         bump_mutation_epoch, mutation_epoch_in_transaction, reject_applied_checkpoint,
     },
     edge_rows, node_rows, scope_columns,
-    window::{window_closed, window_open},
+    window::{not_open_end, window_closed, window_open},
 };
 
 /// One structurally retired node plus the exact snapshot that closes its
@@ -2213,7 +2214,8 @@ fn validate_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, SqliteError> {
 }
 
 /// [`validate_batch`] for a caller that knows the version its batch writes
-/// at: an eviction-only batch closes at `declared` instead of being refused.
+/// at: an eviction-only batch closes at `declared` instead of being refused,
+/// and no row that starts before it closes the batch's evictions earlier.
 fn validate_batch_at(
     cs: &ChangeSet,
     declared: Option<Snapshot>,
@@ -2239,14 +2241,16 @@ fn validate_batch_at(
 
     // The version this batch writes at, derived from its own content — an
     // eviction with no accompanying nodes/edges has no version to close prior
-    // windows at, so it is rejected rather than guessed.
+    // windows at, so it is rejected rather than guessed. A declared version
+    // counts as one more row: an ingest candidate's edge row that closes in
+    // place starts before it, and must not pull the eviction back.
     let batch_version: Option<Snapshot> = cs
         .nodes
         .iter()
         .map(|n| n.version.snapshot_start)
         .chain(cs.edges.iter().map(|e| e.version.snapshot_start))
-        .max()
-        .or(declared);
+        .chain(declared)
+        .max();
 
     if !cs.evict_file_paths.is_empty() && batch_version.is_none() {
         return Err(SqliteError::EvictionRequiresVersion);
@@ -2795,92 +2799,6 @@ fn open_rows_in_scope<P: rusqlite::Params>(
     Ok(open.into_iter().collect())
 }
 
-/// Structural-ingest-OWNED OUTBOUND edge kinds — the `(edge_family, relation_kind)`
-/// pairs a structural re-ingest RE-EMITS from nodes it re-states (code/doc/chunk
-/// file+decl nodes AND `deps.Package` nodes), so a non-restated one is a genuine
-/// DROP the readded-open incident close must retire (fixB QA-MAJOR + fixB4). `""`
-/// relation_kind = the family's null verb ([`EdgeFamily::Contains`]).
-///
-/// SINGLE SOURCE for the readded-open ownership gate (no scattered literals).
-/// Each IN pair has a test that a dropped edge of it closes: the port contract
-/// tests in hylla-test-support `contract.rs` (both backends), and
-/// `a_reingest_that_drops_a_doc_link_closes_its_edge` in this file for
-/// `links-to`. A new pair gets such a test.
-///
-/// # COMPLETENESS — EXHAUSTIVE classification of EVERY outbound
-/// `(edge_family, relation_kind)` any structural-ingest-folded surface authors FROM
-/// a node a re-ingest re-states. Silent omission of a re-emitted kind = this EXACT
-/// bug class (stale edge left OPEN at HEAD after a re-ingest drops it).
-///
-/// IN (re-emitted each ingest from a re-stated node ⇒ a drop must retire):
-/// - `("contains","")` — code/doc/chunk `Contains` (builder `code.rs`, `doc.rs`,
-///   `chunk.rs`, `docload.rs`), authored FROM the file/parent node.
-/// - `("depends_on","imports")` — cross-file import edges (builder `code.rs`),
-///   authored FROM the file node.
-/// - `("depends_on","references")` — language-server edges (hylla-ingest `lsp/`):
-///   from a body-less container declaration to the body another file holds
-///   (`bodies.rs`), and from a unit to another unit of its own file that one of
-///   its imported names reaches (`imports.rs`). Both are re-asked every ingest.
-/// - `("depends_on", "calls"|"implements"|"re-exports")` — language-server edges
-///   (hylla-ingest `lsp/`), authored FROM a unit, type or re-exporting node every
-///   ingest re-states and re-asked every ingest: an answer that no longer comes is
-///   a drop.
-/// - `("depends_on","depends_on")` — within-corpus lockfile dep edges (hylla-deps
-///   `nav.rs` `DEPENDS_ON_KIND`, folded via `surfaces/lockfile` into the SAME
-///   evicting `apply`), authored FROM a `deps.Package` node. Its id holds the
-///   version, so it is the same id only while that version stays locked. A
-///   cargo-update re-ingest that keeps package X at its version re-states X
-///   (same `dep_package_id` ⇒ `readded_present`) while the lockfile DROPS
-///   X→Y-old, so that stale `depends_on` closes here; a package whose version
-///   moved is a new node, and the old one closes when the ingest evicts its id
-///   path. Falsifier-safe: the lockfile walker re-states ALL current dep
-///   edges each ingest, so the batch-restatement skip protects the live ones.
-/// - `("depends_on","links-to")` — Markdown link edges (hylla-ingest
-///   `doc_links.rs`), authored FROM the doc block that holds the link. Every
-///   ingest reads the links from the file's bytes again, so a link no longer
-///   there is a drop.
-///
-/// EXCLUDED (a re-ingest never re-states these ⇒ they MUST survive; true reason each):
-/// - `("depends_on","renamed-to")` — rename alias (builder `code.rs`/`doc.rs`
-///   `rename_edge`), authored FROM the KEPT stable decl id but PERSISTENT-BY-DESIGN
-///   (the "rename alias edges" rule): the slug registry makes the next stable
-///   re-ingest resolve `Stable` and NOT re-state the alias, so restatement-keyed
-///   retirement would erase rename history one ingest after every rename.
-/// - `("depends_on", "retracts"|"corrects"|"concern"|"reinstates")` — retraction verb
-///   edges (`retraction/apply.rs`), authored FROM an `external.RetractionNotice` node
-///   in the retraction pipeline's OWN `apply`; a structural code/doc re-ingest never
-///   re-states a notice node (never `readded_present` here). Cross-surface, must survive.
-/// - `("depends_on","flags")` — dep-drift / SARIF finding edges (hylla-deps `join.rs`,
-///   hylla-checks), authored FROM a `deps.Finding`/finding node in a separate JOIN
-///   landing pass; never re-stated by a structural re-ingest.
-/// - concept `expresses`/`analogous-to` (hylla-concept) — cross-surface, authored FROM
-///   concept nodes a structural ingest never re-states.
-/// - `defines_value_of` (any verb) — NOT EMITTED by any ingest surface yet; adding an
-///   emitter FROM a re-stated node must revisit this const.
-///
-/// WHY an allowlist and not the `algo_provenance` column: structural ingest spreads
-/// its edges across MANY provenance namespaces (`hylla-ingest.*`, `retraction-ingest@*`,
-/// `structural-ingest@*`, `hylla-deps@*`) with version suffixes, so no single
-/// provenance prefix cleanly separates ingest-owned from cross-surface — the schema
-/// has NO usable single ownership discriminator column. D-GROUP FOLLOW-UP (see
-/// open_questions): a dedicated edge-owner/surface discriminator COLUMN on `edges`
-/// retires both this const and its self-test mirror.
-///
-/// MAINTENANCE INVARIANT: any NEW ingest-folded outbound `(edge_family,
-/// relation_kind)` emitted FROM a re-stated node ⇒ MUST be classified here — added to
-/// the IN list, or documented EXCLUDED above with its true survival reason. Silent
-/// omission = this exact bug class.
-const INGEST_OWNED_OUTBOUND_KINDS: &[(&str, &str)] = &[
-    ("contains", ""),
-    ("depends_on", "imports"),
-    ("depends_on", "references"),
-    ("depends_on", "calls"),
-    ("depends_on", "implements"),
-    ("depends_on", "re-exports"),
-    ("depends_on", "depends_on"),
-    ("depends_on", hylla_model::edge::LINKS_TO_VERB),
-];
-
 /// Immutable scope + seed inputs for [`close_incident_edges`], bundled into ONE
 /// struct so the fn stays under the arg-count lint WITHOUT an `#[allow]` (fixB
 /// QA / sol-d1-c). The two seed sets carry DISTINCT probe semantics documented on
@@ -3289,7 +3207,7 @@ fn reject_existing_edges_from(
     let edge_family: String = row.get(1)?;
     let relation_kind: String = row.get(2)?;
     let snapshot_start: i64 = row.get(3)?;
-    let snapshot_end: Option<i64> = row.get(4)?;
+    let snapshot_end = crate::window::end_from_stored(row.get(4)?);
     Err(SqliteError::CasDrift {
         id: node_id.clone(),
         cause: CasDriftCause::AnchorDrift,
@@ -3554,7 +3472,7 @@ fn gate_initialize_content(
     let mut open_row: Option<(i64, Option<String>)> = None;
     while let Some(row) = rows.next()? {
         physical_rows += 1;
-        let snapshot_end: Option<i64> = row.get(1)?;
+        let snapshot_end = crate::window::end_from_stored(row.get(1)?);
         if snapshot_end.is_none() {
             if open_row.is_some() {
                 return Err(SqliteError::CasDrift {
@@ -3671,8 +3589,9 @@ fn gate_initialize_content(
 ///   `content_fingerprint` + EXACT typed prior enrichment (the in-place anchor
 ///   `snapshot_start` cannot supply), then on a set-equal live `contains` child
 ///   frontier — each anchored child re-checked on its own version, content hash,
-///   and prior enrichment. Any missing/duplicate/working/changed/added/removed
-///   target, edge, or child is `CasDrift` with zero writes.
+///   and prior enrichment — then each anchored dependency on its version. Any
+///   missing/duplicate/working/changed/added/removed target, edge, child or
+///   dependency is `CasDrift` with zero writes.
 ///
 /// `region_hash`/content live inside the `locator_json`/`content` columns (not a
 /// dedicated hash column), so they are compared in-code after reading the stored
@@ -3845,6 +3764,7 @@ fn cas_gate(
             expected_content_fingerprint,
             expected_prior_enrichment,
             children,
+            dependencies,
         } => {
             // (1) TARGET: exactly one committed open row (open_cas_row raises
             //     CasDrift for missing OR duplicate), never a live working row —
@@ -3986,6 +3906,32 @@ fn cas_gate(
                         cause: CasDriftCause::AnchorDrift,
                         detail: "child enrichment drifted (the summary was grounded in a superseded child summary)"
                             .to_string(),
+                    });
+                }
+            }
+
+            // (4) Each anchored dependency still at the generation the summary
+            //     was grounded in: a dependency written again since then owes
+            //     the target a new summary, whether or not the target's own
+            //     row moved.
+            for (dependency_id, expected_start) in dependencies {
+                let dependency = open_cas_row(tx, scope_kind, artifact_id, branch, dependency_id)?;
+                reject_working_clobber(
+                    dependency_id.as_str(),
+                    dependency.snapshot_start,
+                    WindowBound::Start,
+                    "enrichment submit CAS dependency",
+                    ClobberRemedy::EnrichmentSubmit,
+                )?;
+                if dependency.snapshot_start != expected_start.value() {
+                    return Err(SqliteError::CasDrift {
+                        id: dependency_id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
+                        detail: format!(
+                            "dependency version_start expected {} but open row is {} (dependency re-ingested since grounding)",
+                            expected_start.value(),
+                            dependency.snapshot_start
+                        ),
                     });
                 }
             }
@@ -4869,12 +4815,15 @@ fn describe_window(start: i64, end: Option<i64>) -> String {
     )
 }
 
-/// The closed-history read [`reject_closed_window_overlap`] makes.
+/// The closed-history read [`reject_closed_window_overlap`] makes. A row whose
+/// end is the open end is no closed row, so it is left out.
 pub(crate) const CLOSED_WINDOW_OVERLAP_SQL: &str = concat!(
     "SELECT snapshot_start, snapshot_end FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND ",
     window_closed!(),
+    " AND ",
+    not_open_end!(),
     "
                AND snapshot_start <> ?5
                AND ?5 < snapshot_end
@@ -5238,7 +5187,7 @@ pub(crate) static FULL_OPEN_NODE_WINDOWS_SQL: std::sync::LazyLock<String> =
 /// [`CLOSED_WINDOW_OVERLAP_SQL`] for a chunk of `rows` identities: every
 /// closed window each incoming window overlaps, earliest first, by the
 /// identity's index in the chunk.
-fn closed_node_overlaps_sql(rows: usize) -> String {
+pub(crate) fn closed_node_overlaps_sql(rows: usize) -> String {
     format!(
         concat!(
             "WITH b(b_i, b_id, b_s, b_e) AS (VALUES {}) ",
@@ -5248,6 +5197,8 @@ fn closed_node_overlaps_sql(rows: usize) -> String {
             // read searches by identity, never along the scope's closed rows.
             "AND n.node_id = b.b_id AND +",
             window_closed!("n."),
+            " AND +",
+            not_open_end!("n."),
             " ",
             "AND n.snapshot_start <> b.b_s AND b.b_s < +n.snapshot_end ",
             "AND (b.b_e IS NULL OR n.snapshot_start < b.b_e) ",
@@ -5320,7 +5271,7 @@ fn closed_node_overlaps(
 }
 
 /// One node's row, in [`NODE_UPSERT_SQL`]'s column order.
-fn node_row(
+pub(crate) fn node_row(
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
@@ -5394,6 +5345,24 @@ fn node_row(
     ])
 }
 
+/// The closed-history read [`reject_closed_edge_window_overlap`] makes, on
+/// the same terms as [`CLOSED_WINDOW_OVERLAP_SQL`].
+pub(crate) const CLOSED_EDGE_WINDOW_OVERLAP_SQL: &str = concat!(
+    "SELECT snapshot_start, snapshot_end FROM edges
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
+               AND ",
+    window_closed!(),
+    " AND ",
+    not_open_end!(),
+    "
+               AND snapshot_start <> ?8
+               AND ?8 < snapshot_end
+               AND (?9 IS NULL OR snapshot_start < ?9)
+             ORDER BY snapshot_start
+             LIMIT 1"
+);
+
 /// Edge counterpart of [`reject_closed_window_overlap`], keyed on the edge
 /// identity tuple. [`close_open_edge_window`] shares the node function's
 /// open-only blind spot, so an edge write landing inside its identity's closed
@@ -5418,19 +5387,7 @@ fn reject_closed_edge_window_overlap(
     new_start: i64,
     new_end: Option<i64>,
 ) -> Result<(), SqliteError> {
-    let mut stmt = tx.prepare_cached(concat!(
-        "SELECT snapshot_start, snapshot_end FROM edges
-             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-               AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
-               AND ",
-        window_closed!(),
-        "
-               AND snapshot_start <> ?8
-               AND ?8 < snapshot_end
-               AND (?9 IS NULL OR snapshot_start < ?9)
-             ORDER BY snapshot_start
-             LIMIT 1"
-    ))?;
+    let mut stmt = tx.prepare_cached(CLOSED_EDGE_WINDOW_OVERLAP_SQL)?;
     let mut rows = stmt.query(rusqlite::params![
         scope_kind,
         artifact_id,
@@ -5681,7 +5638,7 @@ pub(crate) static FULL_OPEN_EDGE_WINDOWS_SQL: std::sync::LazyLock<String> =
 /// The closed-history read of [`reject_closed_edge_window_overlap`] for a
 /// chunk of `rows` edge identities: every closed window each incoming window
 /// overlaps, earliest first, by the identity's index in the chunk.
-fn closed_edge_overlaps_sql(rows: usize) -> String {
+pub(crate) fn closed_edge_overlaps_sql(rows: usize) -> String {
     format!(
         concat!(
             "WITH b(b_i, b_from, b_to, b_family, b_relation, b_s, b_e) AS (VALUES {}) ",
@@ -5693,6 +5650,8 @@ fn closed_edge_overlaps_sql(rows: usize) -> String {
             // every index.
             "AND +",
             window_closed!("e."),
+            " AND +",
+            not_open_end!("e."),
             " ",
             "AND e.snapshot_start <> b.b_s AND b.b_s < +e.snapshot_end ",
             "AND (b.b_e IS NULL OR e.snapshot_start < b.b_e) ",
@@ -5775,7 +5734,7 @@ fn closed_edge_overlaps(
 
 /// One edge's row, in [`EDGE_UPSERT_SQL`]'s column order. Both the row-by-row
 /// and the many-row write bind this, so the two cannot store different values.
-fn edge_row(
+pub(crate) fn edge_row(
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
@@ -6063,7 +6022,7 @@ mod tests {
         ArtifactRef, EdgeFamily, Enrichment, EnrichmentStatus, HashHex, NodeCore, NodeIdBuilder,
         Scope, SnapshotWindow, corpus_concept_namespace,
     };
-    use hylla_test_support::rows::{EmbeddingRow, ScopeKey, Window};
+    use hylla_test_support::rows::{EmbeddingRow, ScopeKey, Window, end_from_stored, open_sql};
     use pretty_assertions::assert_eq;
     use rusqlite::TransactionBehavior;
     use tokio::sync::Barrier;
@@ -6088,6 +6047,7 @@ mod tests {
                     "SELECT b.b_i, n.snapshot_start, n.snapshot_end FROM b CROSS JOIN nodes AS n ",
                     "WHERE n.scope_kind = ?1 AND n.artifact_id = ?2 AND n.branch = ?3 ",
                     "AND n.node_id = b.b_id AND +n.snapshot_end IS NOT NULL ",
+                    "AND +n.snapshot_end < 9223372036854775807 ",
                     "AND n.snapshot_start <> b.b_s AND b.b_s < +n.snapshot_end ",
                     "AND (b.b_e IS NULL OR n.snapshot_start < b.b_e) ",
                     "ORDER BY b.b_i, n.snapshot_start"
@@ -6105,6 +6065,7 @@ mod tests {
                     "AND e.from_id = b.b_from AND e.to_id = b.b_to ",
                     "AND e.edge_family = b.b_family AND e.relation_kind = b.b_relation ",
                     "AND +e.snapshot_end IS NOT NULL ",
+                    "AND +e.snapshot_end < 9223372036854775807 ",
                     "AND e.snapshot_start <> b.b_s AND b.b_s < +e.snapshot_end ",
                     "AND (b.b_e IS NULL OR e.snapshot_start < b.b_e) ",
                     "ORDER BY b.b_i, e.snapshot_start"
@@ -6223,7 +6184,7 @@ mod tests {
             .await
             .expect("fresh mint");
         let end: Option<i64> = storage.conn.with_read(move |conn| {
-            conn.query_row("SELECT snapshot_end FROM node_embeddings WHERE scope_kind='corpus' AND node_id=?", [orphan_id.as_str()], |row| row.get(0)).map_err(SqliteError::from)
+            conn.query_row("SELECT snapshot_end FROM node_embeddings WHERE scope_kind='corpus' AND node_id=?", [orphan_id.as_str()], |row| row.get(0).map(end_from_stored)).map_err(SqliteError::from)
         }).await.expect("embedding window");
         assert_eq!(
             end, None,
@@ -6303,7 +6264,7 @@ mod tests {
                 conn.query_row(
                     "SELECT snapshot_end FROM node_embeddings WHERE scope_kind='corpus' AND node_id=?",
                     [read_id.as_str()],
-                    |row| row.get(0),
+                    |row| row.get(0).map(end_from_stored),
                 )
                 .map_err(SqliteError::from)
             })
@@ -6334,7 +6295,7 @@ mod tests {
         while let Some(row) = rows.next().await.expect("embedding window row") {
             windows.push((
                 row.get(0).expect("version_start"),
-                row.get(1).expect("version_end"),
+                end_from_stored(row.get(1).expect("version_end")),
             ));
         }
         windows
@@ -6523,7 +6484,7 @@ mod tests {
 
         let first = rows.next().await.unwrap().expect("first row present");
         let first_start: i64 = first.get(0).unwrap();
-        let first_end: Option<i64> = first.get(1).unwrap();
+        let first_end: Option<i64> = end_from_stored(first.get(1).unwrap());
         assert_eq!(first_start, 1);
         assert_eq!(
             first_end,
@@ -6533,7 +6494,7 @@ mod tests {
 
         let second = rows.next().await.unwrap().expect("second row present");
         let second_start: i64 = second.get(0).unwrap();
-        let second_end: Option<i64> = second.get(1).unwrap();
+        let second_end: Option<i64> = end_from_stored(second.get(1).unwrap());
         assert_eq!(second_start, 2);
         assert_eq!(second_end, None, "second row must still be open (HEAD)");
 
@@ -6584,7 +6545,7 @@ mod tests {
             windows.push((
                 row.get(0).expect("branch"),
                 row.get(1).expect("version_start"),
-                row.get(2).expect("version_end"),
+                end_from_stored(row.get(2).expect("version_end")),
             ));
         }
         windows
@@ -6796,7 +6757,7 @@ mod tests {
                     .as_str()
             );
             assert_eq!(row.get::<i64>(1).unwrap(), 3);
-            assert_eq!(row.get::<Option<i64>>(2).unwrap(), None);
+            assert_eq!(end_from_stored(row.get(2).unwrap()), None);
             assert!(rows.next().await.unwrap().is_none());
         }
     }
@@ -7675,7 +7636,7 @@ mod tests {
         while let Some(row) = rows.next().await.expect("node window row") {
             windows.push((
                 row.get(0).expect("version_start"),
-                row.get(1).expect("version_end"),
+                end_from_stored(row.get(1).expect("version_end")),
             ));
         }
         windows
@@ -7789,7 +7750,7 @@ mod tests {
         while let Some(row) = rows.next().await.expect("edge window row") {
             windows.push((
                 row.get(0).expect("version_start"),
-                row.get(1).expect("version_end"),
+                end_from_stored(row.get(1).expect("version_end")),
             ));
         }
         windows
@@ -7913,7 +7874,7 @@ mod tests {
             .unwrap()
             .expect("exactly one row survives");
         let start: i64 = only.get(0).unwrap();
-        let end: Option<i64> = only.get(1).unwrap();
+        let end: Option<i64> = end_from_stored(only.get(1).unwrap());
         assert_eq!(start, 5, "the original v5 row must be untouched");
         assert_eq!(end, None, "the original v5 row must still be open");
         assert!(
@@ -8302,7 +8263,7 @@ mod tests {
         while let Some(row) = rows.next().await.expect("next physical row") {
             out.push((
                 row.get(0).unwrap(),
-                row.get(1).unwrap(),
+                end_from_stored(row.get(1).unwrap()),
                 row.get(2).unwrap(),
                 row.get(3).unwrap(),
                 row.get(4).unwrap(),
@@ -8633,7 +8594,7 @@ mod tests {
                 row.get(0).unwrap(),
                 row.get(1).unwrap(),
                 row.get(2).unwrap(),
-                row.get(3).unwrap(),
+                end_from_stored(row.get(3).unwrap()),
             ));
         }
 
@@ -8655,7 +8616,7 @@ mod tests {
             edges.push((
                 row.get(0).unwrap(),
                 row.get(1).unwrap(),
-                row.get(2).unwrap(),
+                end_from_stored(row.get(2).unwrap()),
             ));
         }
         (nodes, edges)
@@ -9081,9 +9042,12 @@ mod tests {
         let mut concept_rows = a
             .conn
             .query(
-                "SELECT COUNT(*) FROM nodes
+                &format!(
+                    "SELECT COUNT(*) FROM nodes
                  WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
-                   AND node_id = ?1 AND snapshot_end IS NULL",
+                   AND node_id = ?1 AND {open}",
+                    open = open_sql("")
+                ),
                 [concept_id.as_str()],
             )
             .await
@@ -9092,9 +9056,12 @@ mod tests {
         let mut membership_rows = a
             .conn
             .query(
-                "SELECT COUNT(*) FROM edges
+                &format!(
+                    "SELECT COUNT(*) FROM edges
                  WHERE to_id = ?1 AND edge_family = 'depends_on'
-                   AND relation_kind = 'expresses' AND snapshot_end IS NULL",
+                   AND relation_kind = 'expresses' AND {open}",
+                    open = open_sql("")
+                ),
                 [concept_id.as_str()],
             )
             .await
@@ -10179,6 +10146,7 @@ mod tests {
                         expected_content_fingerprint,
                         expected_prior_enrichment: None,
                         children: BTreeMap::new(),
+                        dependencies: BTreeMap::new(),
                     },
                 },
             )
@@ -10598,7 +10566,7 @@ mod tests {
             .expect("query rows");
         let only = rows.next().await.unwrap().expect("one row");
         let start: i64 = only.get(0).unwrap();
-        let end: Option<i64> = only.get(1).unwrap();
+        let end: Option<i64> = end_from_stored(only.get(1).unwrap());
         let veracity: Option<f64> = only.get(2).unwrap();
         assert_eq!(start, working, "the working-band row is untouched");
         assert_eq!(end, None, "still open");
@@ -11477,7 +11445,10 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT COUNT(*) FROM edges WHERE snapshot_start = ?1 AND snapshot_end IS NULL",
+                &format!(
+                    "SELECT COUNT(*) FROM edges WHERE snapshot_start = ?1 AND {open}",
+                    open = open_sql("")
+                ),
                 [working],
             )
             .await
@@ -11535,7 +11506,10 @@ mod tests {
         let mut rows = storage
             .conn
             .query(
-                "SELECT to_id FROM edges WHERE from_id = ?1 AND snapshot_end IS NULL",
+                &format!(
+                    "SELECT to_id FROM edges WHERE from_id = ?1 AND {open}",
+                    open = open_sql("")
+                ),
                 [block.core.id.as_str()],
             )
             .await
@@ -11578,7 +11552,13 @@ mod tests {
     async fn open_node_ids(storage: &SqliteStorage) -> BTreeSet<String> {
         let mut rows = storage
             .conn
-            .query("SELECT node_id FROM nodes WHERE snapshot_end IS NULL", ())
+            .query(
+                &format!(
+                    "SELECT node_id FROM nodes WHERE {open}",
+                    open = open_sql("")
+                ),
+                (),
+            )
             .await
             .expect("open node query");
         let mut ids = BTreeSet::new();
@@ -11934,6 +11914,7 @@ mod tests {
                 expected_content_fingerprint: parent.core.content_fingerprint(),
                 expected_prior_enrichment: prior,
                 children,
+                dependencies: BTreeMap::new(),
             },
         }
     }
@@ -12263,6 +12244,55 @@ mod tests {
             0,
             "the rejected submit wrote no enrichment"
         );
+
+        // (d) an anchored dependency's open row is in the working band: the
+        //     refusal names the remedy, not a plain drift.
+        let storage = store().await;
+        let (parent, child, edge) = enrichment_seed(committed);
+        let mut working_dependency = plain_node("esubmit-dependency", working);
+        working_dependency.core.content = Some("dependency body".to_string());
+        storage
+            .seed_raw(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), child.clone(), working_dependency.clone()],
+                edges: vec![edge],
+            })
+            .await
+            .expect("seed working-band dependency raw");
+        let mut expectation = enrichment_expectation(&parent, &child, None);
+        let CasIntent::EnrichmentSubmit { dependencies, .. } = &mut expectation.intent else {
+            unreachable!("enrichment_expectation builds an enrichment submit");
+        };
+        dependencies.insert(
+            working_dependency.core.id.clone(),
+            Snapshot::committed(1).unwrap(),
+        );
+        let err = storage
+            .apply_cas(
+                enrichment_submit_cs(&parent, submit_enrichment(1, "s")),
+                expectation,
+            )
+            .await
+            .expect_err("a working-band dependency must be rejected");
+        assert!(
+            matches!(
+                &err,
+                SqliteError::CasDrift {
+                    id,
+                    cause: CasDriftCause::WorkingBandClobber {
+                        remedy: ClobberRemedy::EnrichmentSubmit
+                    },
+                    ..
+                } if *id == working_dependency.core.id
+            ),
+            "the clobber refusal naming the working-band dependency, got {err:?}"
+        );
+        assert_eq!(
+            enriched_row_count(&storage).await,
+            0,
+            "the rejected submit wrote no enrichment"
+        );
     }
 
     /// How many rows currently carry any enrichment blob — the zero-write probe
@@ -12304,11 +12334,11 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
-                                    locator_json, content, snapshot_start, snapshot_end,
+                                    locator_json, content, snapshot_start,
                                     enrichment_json, enrichment_status, review_due, review_pass,
                                     veracity, embedding_rejected)
                  VALUES ('artifact', ?1, ?2, ?3, 'code.Function', 'esubmit-child',
-                         NULL, 'child body', ?4, NULL, NULL, NULL, NULL, NULL, NULL, 0)",
+                         NULL, 'child body', ?4, NULL, NULL, NULL, NULL, NULL, 0)",
                 (
                     a.artifact_id.as_str(),
                     a.branch.as_str(),
@@ -12363,15 +12393,18 @@ mod tests {
         storage
             .conn
             .execute(
-                "INSERT INTO edges
+                &format!(
+                    "INSERT INTO edges
                     (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
-                     algo_provenance, confidence, confidence_tier, veracity, snapshot_start, snapshot_end)
+                     algo_provenance, confidence, confidence_tier, veracity, snapshot_start)
                  SELECT scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
-                        algo_provenance, confidence, confidence_tier, veracity, ?5, NULL
+                        algo_provenance, confidence, confidence_tier, veracity, ?5
                  FROM edges
                  WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                    AND from_id = ?3 AND to_id = ?4 AND edge_family = 'contains'
-                   AND snapshot_start = ?6 AND snapshot_end IS NULL",
+                   AND snapshot_start = ?6 AND {open}",
+                    open = open_sql("")
+                ),
                 (
                     a.artifact_id.as_str(),
                     a.branch.as_str(),

@@ -385,9 +385,11 @@ mod tests {
 
     async fn seeded() -> Seeded {
         let store = Arc::new(
-            hylla_storage_sqlite::SqliteStorage::open_in_memory()
-                .await
-                .expect("open work.db"),
+            hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+                hylla_storage_sqlite::StoreRole::Work,
+            )
+            .await
+            .expect("open work.db"),
         );
         let work = graph(&store).await;
         let beside = card(&work, "beside", "todo").await.id;

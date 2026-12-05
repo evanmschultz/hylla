@@ -18,6 +18,7 @@ use hylla_audit::AuditDb;
 use hylla_model::{ArtifactRef, NodeId, Scope};
 use hylla_runtime::admission::mint_and_record_root;
 use hylla_settings::{AgentRouteRow, ProfileName, SettingsDb};
+use hylla_test_support::rows::open_sql;
 use hylla_workflow::{
     DEFINITION_SCHEMA_VERSION, Graph, Inputs, Node, PromptKey, WorkflowDefinition,
 };
@@ -159,14 +160,7 @@ impl Sandbox {
         let out = self
             .hylla()
             .args(["ingest", "repo", repo.to_str().expect("utf8")])
-            .args([
-                "--mode",
-                "embeddings",
-                "--artifact-id",
-                artifact,
-                "--branch",
-                BRANCH,
-            ])
+            .args(["--mode", "embeddings", "--artifact-id", artifact])
             .args(["--type", "code", "--prompt-profile", "default"])
             .output()
             .expect("run hylla ingest");
@@ -1345,10 +1339,11 @@ fn extract_feed(s: &Sandbox, artifact: &str) -> Vec<String> {
 fn corpus_edges(s: &Sandbox, kind: &str) -> Vec<(String, f64)> {
     rusqlite::Connection::open(&s.db_path)
         .expect("open the corpus")
-        .prepare(
+        .prepare(&format!(
             "SELECT algo_provenance, confidence FROM edges \
-             WHERE relation_kind = ?1 AND snapshot_end IS NULL",
-        )
+             WHERE relation_kind = ?1 AND {open}",
+            open = open_sql("")
+        ))
         .expect("prepare the edge read")
         .query_map([kind], |row| Ok((row.get(0)?, row.get(1)?)))
         .expect("edges")

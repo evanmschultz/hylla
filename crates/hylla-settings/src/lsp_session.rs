@@ -432,17 +432,53 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf-8 path");
-        let db = SettingsDb::open_before_command_step(&path)
+        let conn = crate::db::Connection::open(path.as_std_path())
             .await
             .expect("open");
-        db.setting_set(key, row)
-            .await
-            .expect("the old row is written");
-        db.conn()
-            .execute_batch(&format!("PRAGMA user_version = {}", step - 1))
+        crate::migrate::migrate_to(&conn, step - 1)
             .await
             .expect("the file predates the step");
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, json(?2), ?3)",
+            [key, row.to_string().as_str(), "2026-10-06T00:00:00Z"],
+        )
+        .await
+        .expect("the old row is written");
         (dir, path)
+    }
+
+    /// The helper's file is what a release left one step before: stamped
+    /// there, with every table and column the earlier steps made.
+    #[tokio::test]
+    async fn before_step_leaves_a_file_a_release_left_one_step_earlier() {
+        let step = crate::migrate::LSP_POOL_IDLE_STEP;
+        let (_dir, path) = before_step(
+            LSP_SESSION_POOL_KEY,
+            &serde_json::json!({"idle_timeout_ms": OLD_SHIPPED_IDLE_MS}),
+            step,
+        )
+        .await;
+        let conn = crate::db::Connection::open(path.as_std_path())
+            .await
+            .expect("raw open");
+        // (what is read, its query, what a release left there)
+        for (probe, sql, want) in [
+            ("the version stamp", "PRAGMA user_version", step - 1),
+            (
+                "a table of the command step",
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'command_outbox'",
+                1,
+            ),
+            (
+                "agent_records.host_boot, of the step before",
+                "SELECT count(*) FROM pragma_table_info('agent_records') WHERE name = 'host_boot'",
+                1,
+            ),
+        ] {
+            let mut rows = conn.query(sql, ()).await.expect("query");
+            let got = rows.next().expect("a row").get::<i64>(0).expect("integer");
+            assert_eq!(got, want, "{probe}");
+        }
     }
 
     /// An install whose pool row predates `query_in_flight` keeps reading
@@ -487,7 +523,6 @@ mod tests {
                 .idle_timeout_ms,
             7_200_000
         );
-        assert_eq!(TWO_HOURS_MS, 7_200_000);
     }
 
     /// A fresh install is seeded with two hours and the idle-time step finds

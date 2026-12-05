@@ -149,6 +149,7 @@ async fn a_stage_is_recorded_once_with_one_id_and_its_first_time() {
                 assert_eq!(record.to, READER, "{format}");
                 assert!(stored.is_ok(), "{format}: {stored:?}");
             }
+            BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
             BoardFormat::Compact => {
                 assert!(
                     matches!(stored, Err(StorageError::NodeNotFound { .. })),

@@ -245,7 +245,7 @@ async fn an_old_fence_cannot_release_or_publish_after_a_release_and_a_new_claim(
 
 #[tokio::test]
 async fn a_retained_writer_cannot_release_a_matching_lease_after_a_newer_stamp() {
-    use hylla_storage::WORK_FORMAT_COMPACT;
+    use hylla_storage::WORK_FORMAT_LEAN;
 
     for format in BOARD_FORMATS {
         let dir = tempfile::tempdir().expect("dir");
@@ -262,13 +262,13 @@ async fn a_retained_writer_cannot_release_a_matching_lease_after_a_newer_stamp()
         let original: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("original stamp");
-        let newer = WORK_FORMAT_COMPACT + 1;
+        let newer = WORK_FORMAT_LEAN + 1;
         conn.pragma_update(None, "user_version", newer)
             .expect("set newer stamp");
         let release = store.board_embed_release(&scope(), &fence).await;
         assert!(
             matches!(release, Err(SqliteError::SchemaTooNew { found, supported })
-                if found == newer && supported == WORK_FORMAT_COMPACT),
+                if found == newer && supported == WORK_FORMAT_LEAN),
             "{format:?}: {release:?}"
         );
 

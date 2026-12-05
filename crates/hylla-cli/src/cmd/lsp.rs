@@ -106,10 +106,10 @@ pub enum LspAction {
         /// restarts a server kept warm. Omit to declare none.
         #[arg(long = "workspace")]
         workspace: Option<String>,
-        /// This server's own limits on a code-navigation query, as JSON
-        /// `{"call_timeout_ms": <ms>, "query_deadline_ms": <ms>, "why"?: "…"}`,
-        /// in place of the session-wide `lsp.session_bounds` ones. Omit to keep
-        /// those.
+        /// This server's own limits on a code-navigation query and on loading
+        /// its project, as JSON `{"call_timeout_ms": <ms>, "query_deadline_ms":
+        /// <ms>, "ready_deadline_ms"?: <ms>, "why"?: "…"}`, in place of the
+        /// session-wide `lsp.session_bounds` ones. Omit to keep those.
         #[arg(long = "query-bounds")]
         query_bounds: Option<String>,
         /// Missing-tool delimiters as JSON {"prefix": "…", "suffix": "…"}.
@@ -258,7 +258,7 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
                 .transpose()
                 .context(
                     "--query-bounds: expected {\"call_timeout_ms\": <ms>, \"query_deadline_ms\": \
-                     <ms>, \"why\"?: <text>}",
+                     <ms>, \"ready_deadline_ms\"?: <ms>, \"why\"?: <text>}",
                 )?;
             let workspace: Option<LspWorkspace> = workspace
                 .map(|raw| serde_json::from_str(&raw))
@@ -912,6 +912,7 @@ mod tests {
         let kept = LspQueryBounds {
             call_timeout_ms: 600_000,
             query_deadline_ms: 700_000,
+            ready_deadline_ms: None,
             why: Some("slow macro".into()),
         };
         assert_eq!(entry.query_bounds, Some(kept.clone()));

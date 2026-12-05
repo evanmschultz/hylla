@@ -25,7 +25,7 @@ use hylla_model::{Scope, SnapshotPredicate};
 use rusqlite::{Connection, TransactionBehavior};
 
 use crate::conn::ReadSteps;
-use crate::window::window_closed;
+use crate::window::{not_open_end, window_closed};
 use crate::{SqliteError, scope_columns};
 
 /// The index's name. It does not begin `nodes_fts`, the Legacy index's
@@ -177,13 +177,19 @@ fn triggers_current(conn: &Connection) -> Result<bool, SqliteError> {
     Ok(true)
 }
 
+/// Whether [`ensure_board_text`] would write nothing: the table, its word
+/// list and every trigger as written are in place.
+pub(crate) fn current(conn: &Connection) -> Result<bool, SqliteError> {
+    Ok(table_present(conn)? && vocab_present(conn)? && triggers_current(conn)?)
+}
+
 /// Makes the index, and its word list ([`VOCAB`]), on a Compact file. A file
 /// that has both with every trigger as written takes no lock and no write.
 /// Otherwise one immediate transaction creates what is missing and fills the
 /// index only when it made the table, so two handles opening one fresh file
 /// fill it once.
 pub(crate) fn ensure_board_text(conn: &mut Connection) -> Result<(), SqliteError> {
-    if table_present(conn)? && vocab_present(conn)? && triggers_current(conn)? {
+    if current(conn)? {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -211,10 +217,12 @@ pub(crate) fn ensure_board_text(conn: &mut Connection) -> Result<(), SqliteError
 /// pin on, so it reads only what closed since.
 ///
 /// Only a closed row can have closed after the pin, so the check names the
-/// closed test itself rather than leaning on how the open end is stored.
-const OUTRUN_SQL: &str = concat!(
+/// closed test itself, and leaves out a row whose end is the open end.
+pub(crate) const OUTRUN_SQL: &str = concat!(
     "SELECT EXISTS(SELECT 1 FROM nodes WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND ",
     window_closed!(),
+    " AND ",
+    not_open_end!(),
     " AND snapshot_end > ?4 AND kind IN ('work.card','work.comment','work.question','work.answer','work.outcome','work.attachment'))"
 );
 

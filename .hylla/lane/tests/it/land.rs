@@ -14,6 +14,8 @@ use camino::Utf8PathBuf;
 use common::{Fixture, REFUSED, code, run_ok, stderr, stdout};
 use hylla_lane::free::{POLICY, Policy};
 
+mod batch;
+
 const FIELDS: &str = "number,state,headRefOid,baseRefName,baseRefOid,isCrossRepository,mergeCommit";
 
 /// The repository origin's URL names, as `lane land` passes it to gh.
@@ -29,7 +31,11 @@ const URL: &str = "https://github.invalid/o/r.git";
 /// `run-jobs` (what `run view --json=attempt,jobs` prints, `{"jobs":[]}` when absent), `run-view-fails`
 /// (its text is that read's error), `runs` (what `run list` prints, `[]` when absent),
 /// `run-list-fails` and `run-cancel-fails` (each's text is that call's error); and
-/// `prs/<n>/pinned` keeps a pull request's head from following its branch.
+/// `prs/<n>/pinned` keeps a pull request's head from following its branch. A merge of a pull
+/// request from a `batch-` branch marks every other open pull request whose head main now holds
+/// as merged, as GitHub does, unless `no-indirect.<n>` names it. `pr close` closes one. `pr list`
+/// with no `--head` lists the pull requests from every branch, into `--base` when given. Each
+/// pull request shows the body `pr create` gave it, or `prs/<n>/body`.
 const GH: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$STUB_DIR/gh.log"
 case "$*" in *" --repo=github.invalid/o/r") ;; *) echo "stub gh: the last argument is not --repo" >&2; exit 2;; esac
@@ -57,8 +63,9 @@ json() {
     [ -f "$STUB_DIR/view-head" ] && h=$(cat "$STUB_DIR/view-head")
     [ -f "$STUB_DIR/view-head.$v" ] && h=$(cat "$STUB_DIR/view-head.$v")
   fi
-  printf '{"number":%s,"state":"%s","headRefName":"%s","headRefOid":"%s","baseRefName":"%s","baseRefOid":"%s","isCrossRepository":%s,"mergeCommit":%s}' \
-    "$1" "$(field "$1" state)" "$(field "$1" branch)" "$h" "$(field "$1" base)" "$b" "$(field "$1" cross)" "$mc"
+  body=$(field "$1" body | sed 's/\\/\\\\/g; s/"/\\"/g')
+  printf '{"number":%s,"state":"%s","headRefName":"%s","headRefOid":"%s","baseRefName":"%s","baseRefOid":"%s","isCrossRepository":%s,"mergeCommit":%s,"body":"%s"}' \
+    "$1" "$(field "$1" state)" "$(field "$1" branch)" "$h" "$(field "$1" base)" "$b" "$(field "$1" cross)" "$mc" "$body"
 }
 numbers() { ls "$store" | sort -n; }
 case "$1 $2" in
@@ -66,10 +73,11 @@ case "$1 $2" in
   k=$(( $(cat "$STUB_DIR/list.count" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$STUB_DIR/list.count"
   [ -f "$STUB_DIR/list-fails.$k" ] && { cat "$STUB_DIR/list-fails.$k" >&2; exit 1; }
   shift 2
-  want=$(opt head "$@"); state=$(opt state "$@")
+  want=$(opt head "$@"); state=$(opt state "$@"); into=$(opt base "$@")
   sep=''; printf '['
   for n in $(numbers); do
-    [ "$(field "$n" branch)" = "$want" ] || continue
+    [ -z "$want" ] || [ "$(field "$n" branch)" = "$want" ] || continue
+    [ -z "$into" ] || [ "$(field "$n" base)" = "$into" ] || continue
     s=$(field "$n" state)
     case "$state" in all) ;; merged) [ "$s" = MERGED ] || continue;; open) [ "$s" = OPEN ] || continue;; esac
     printf '%s' "$sep"; json "$n"; sep=','
@@ -86,6 +94,7 @@ case "$1 $2" in
   mkdir -p "$store/$n"
   printf 'OPEN\n' > "$store/$n/state"; printf '%s\n' "$branch" > "$store/$n/branch"
   opt base "$@" > "$store/$n/base"; printf 'false\n' > "$store/$n/cross"; printf '%s\n' "$h" > "$store/$n/head"
+  opt body "$@" > "$store/$n/body"
   echo "https://github.invalid/o/r/pull/$n";;
 "pr view")
   case "$*" in
@@ -119,7 +128,19 @@ case "$1 $2" in
   fi
   "$G" -C "$SEED" rev-parse HEAD > "$store/$n/merge"
   printf 'MERGED\n' > "$store/$n/state"
+  case "$(field "$n" branch)" in batch-*)
+    for k in $(numbers); do
+      [ "$(field "$k" state)" = OPEN ] || continue
+      [ -f "$STUB_DIR/no-indirect.$k" ] && continue
+      kh=$(live_head "$k")
+      "$G" --git-dir="$ORIGIN" merge-base --is-ancestor "$kh" refs/heads/main && printf 'MERGED\n' > "$store/$k/state"
+    done;;
+  esac
   echo "merged #$n";;
+"pr close")
+  live_head "$3" > /dev/null
+  printf 'CLOSED\n' > "$store/$3/state"
+  echo "closed #$3";;
 "run view")
   [ -f "$STUB_DIR/run-view-fails" ] && { cat "$STUB_DIR/run-view-fails" >&2; exit 1; }
   if [ -f "$STUB_DIR/run-jobs" ]; then cat "$STUB_DIR/run-jobs"; else echo '{"jobs":[]}'; fi;;
@@ -140,9 +161,21 @@ esac
 /// (`proof.<n>` for the n-th call when present, else `proof`); with `proof.<n>.signal` the n-th
 /// call kills itself, as a cargo whose xtask was replaced under it can end. With `origin-moves.<n>`, the
 /// n-th call puts a new commit on origin's main through the seed clone and fetches it into the
-/// main checkout, as another session's landing and fetch would while the proof runs.
+/// main checkout, as another session's landing and fetch would while the proof runs. With
+/// `run.<n>`, a proof call numbered n first runs that file with sh. `__HEAD__` in a proof line stands for the
+/// call's last argument, the commit it judges. A
+/// `gate-overlap` call is logged to `overlap.log` instead, takes no cargo number, and prints
+/// `overlap.out` (`gate-overlap: none` when absent) with the exit in `overlap.code` (0 when absent);
+/// with `overlap-run.<k>`, the k-th `gate-overlap` call first runs that file with sh.
 /// Cleanup calls never start a worker. They exit zero unless `cleanup-error` names a failure.
 const CARGO: &str = r#"#!/bin/sh
+case "$*" in *" gate-overlap "*)
+  printf '%s|%s\n' "$PWD" "$*" >> "$STUB_DIR/overlap.log"
+  k=$(( $(cat "$STUB_DIR/overlap.count" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$STUB_DIR/overlap.count"
+  [ -f "$STUB_DIR/overlap-run.$k" ] && { sh "$STUB_DIR/overlap-run.$k" >&2 || exit 3; }
+  if [ -f "$STUB_DIR/overlap.out" ]; then cat "$STUB_DIR/overlap.out"; else echo "gate-overlap: none"; fi
+  exit "$(cat "$STUB_DIR/overlap.code" 2>/dev/null || echo 0)";;
+esac
 n=$(( $(cat "$STUB_DIR/cargo.count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$STUB_DIR/cargo.count"
 printf '%s|%s\n' "$PWD" "$*" >> "$STUB_DIR/cargo.log"
@@ -167,10 +200,12 @@ if [ -f "$STUB_DIR/origin-moves.$n" ]; then
     && "$G" push -q origin main ) >&2 || exit 3
   "$G" fetch -q origin >&2 || exit 3
 fi
+[ -f "$STUB_DIR/run.$n" ] && { sh "$STUB_DIR/run.$n" >&2 || exit 3; }
 [ -f "$STUB_DIR/proof.$n.signal" ] && kill -KILL $$
 f="$STUB_DIR/proof.$n"
 [ -f "$f.out" ] || f="$STUB_DIR/proof"
-cat "$f.out"
+for a in "$@"; do last="$a"; done
+sed "s/__HEAD__/$last/g" "$f.out"
 [ -f "$f.err" ] && cat "$f.err" >&2
 exit "$(cat "$f.code")"
 "#;
@@ -1831,13 +1866,20 @@ fn the_hosted_route_pushes_and_opens_first_then_merges_on_a_passing_gate_check()
 }
 
 #[test]
-fn a_lane_behind_main_is_pushed_and_lands_on_its_own_green_gate_with_no_merge_of_main() {
+fn a_lane_behind_main_lands_on_its_own_green_gate_when_main_moved_in_nothing_it_reaches() {
     let l = Land::new();
     let h = l.head.clone();
     l.fx.advance_origin("d.txt", "d\n");
     l.proof(&format!("gate-proof: hosted {h} run {RUN}"), 0);
     let out = l.land(&["--as", "orch", "--hosted"]);
     assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    assert!(
+        stdout(&out).contains(&format!(
+            "main moved 1 commit(s) since {h}, but in nothing this change reaches; landing it"
+        )),
+        "{}",
+        stdout(&out)
+    );
     assert_eq!(l.origin_ref("feat-l").as_deref(), Some(h.as_str()));
     let m = l.merged(1);
     let second =
@@ -2308,7 +2350,8 @@ fn hosted_proof(l: &Land, h: &str) -> String {
 
 #[test]
 fn a_lane_with_only_merges_of_main_on_its_pushed_head_lands_that_head_and_pushes_nothing() {
-    // Main moved by a change of its own since R's base; R's own green gate is the whole proof.
+    // Main moved by a change of its own since R's base, which meets nothing R's change reaches,
+    // so R's own green gate is the whole proof.
     let l = Land::new();
     let r = l.head.clone();
     let local = l.merge_main_on_top();
@@ -3325,4 +3368,510 @@ fn a_wait_survives_a_fetch_that_lost_a_ref_lock_after_it_and_still_lands() {
     assert_eq!(l.pr_state(1), "MERGED");
     assert_eq!(l.cargo_calls(), vec![hosted_proof(&l, h); 3]);
     assert!(l.fx.fetch_calls() >= 4, "{}", l.fx.fetch_calls());
+}
+
+impl Land {
+    /// Commits each of `files` in the lane in one commit, as a builder's change; the lane's head
+    /// becomes the head that lands.
+    fn change(&mut self, files: &[&str]) {
+        for f in files {
+            self.fx.write(&self.lane, f, &format!("{f}\n"));
+            self.fx.git(&self.lane, &["add", f]);
+        }
+        self.fx
+            .git(&self.lane, &["commit", "-q", "-m", "test: the change"]);
+        self.head = self.fx.head(&self.lane);
+    }
+
+    /// Commits each of `files` to origin's main, one commit each, as other landings do.
+    fn main_moves(&self, files: &[&str]) {
+        for f in files {
+            self.fx.advance_origin(f, &format!("main's {f}\n"));
+        }
+    }
+
+    /// Every `gate-overlap` call the stub cargo saw, with the folder it ran in.
+    fn overlap_calls(&self) -> Vec<String> {
+        self.lines("overlap.log")
+    }
+
+    /// The map's answer: `out` on stdout and exit `code`.
+    fn map_says(&self, out: &str, code: i32) {
+        self.knob("overlap.out", &format!("{out}\n"));
+        self.knob("overlap.code", &format!("{code}\n"));
+    }
+
+    fn merged_nothing(&self) -> bool {
+        !self.in_origin_main(&self.head)
+            && !self.gh_calls().iter().any(|c| c.starts_with("pr merge"))
+    }
+}
+
+/// How a row of the table below ends. `{h}` stands for the head and `{lane}` for the lane.
+enum Ends {
+    /// Lands, with this line on stdout, or with no line naming main's move when `None`.
+    Lands(Option<&'static str>),
+    /// Refuses (77) with these words and merges nothing.
+    Refused(&'static str),
+    /// Fails (1) with these words and merges nothing.
+    Fails(&'static str),
+}
+
+/// A row of the table below: the case, the route, what main gained, what the branch changed
+/// (beside the fixture's c.txt), the map's answer, whether the map is asked, and how it ends.
+type Row<'a> = (
+    &'a str,
+    &'a str,
+    &'a [&'a str],
+    &'a [&'a str],
+    Option<(&'a str, i32)>,
+    bool,
+    Ends,
+);
+
+#[test]
+fn a_landing_refuses_when_main_moved_since_its_head_where_its_change_reaches() {
+    let sqlite = "crates/hylla-storage-sqlite/src/schema.rs";
+    let mcp = "crates/hylla-mcp/src/tools.rs";
+    let glossary = "crates/hylla-glossary/src/lib.rs";
+    let tool = ".claude/hooks/guard.sh";
+    let apart = "main moved 1 commit(s) since {h}, but in nothing this change reaches; landing it";
+    let rows: &[Row<'_>] = &[
+        (
+            "the head holds main",
+            "--hosted",
+            &[],
+            &[mcp],
+            None,
+            false,
+            Ends::Lands(None),
+        ),
+        (
+            "main moved in an unrelated crate",
+            "--hosted",
+            &[glossary],
+            &[mcp],
+            Some(("gate-overlap: none", 0)),
+            true,
+            Ends::Lands(Some(apart)),
+        ),
+        (
+            "pull requests 641 and 644: main moved in the same crate",
+            "--hosted",
+            &["crates/hylla-storage-sqlite/src/probe.rs"],
+            &[sqlite],
+            Some(("gate-overlap: overlap hylla-storage-sqlite", 0)),
+            true,
+            Ends::Refused(
+                "main has moved in hylla-storage-sqlite since {h}, and gate never ran that with this change; merge main into the lane (lane sync --as <your name> --lane {lane}), then run lane land --hosted --push-head, which pushes the lane's head, and land when gate is green on it.",
+            ),
+        ),
+        (
+            "pull requests 632 and 635: main moved in a crate the branch's crate depends on",
+            "--hosted",
+            &["crates/hylla-storage-sqlite/src/lib.rs"],
+            &[mcp],
+            Some(("gate-overlap: overlap hylla-mcp", 0)),
+            true,
+            Ends::Refused("main has moved in hylla-mcp since {h}"),
+        ),
+        (
+            "main moved in a crate the branch reaches only through its dependents",
+            "--hosted",
+            &["crates/hylla-cli/src/main.rs"],
+            &[sqlite],
+            Some(("gate-overlap: overlap hylla-cli", 0)),
+            true,
+            Ends::Refused("main has moved in hylla-cli since {h}"),
+        ),
+        (
+            "pull request 603: main moved under xtask, the map asked nothing",
+            "--hosted",
+            &["xtask/src/guard.rs"],
+            &[mcp],
+            None,
+            false,
+            Ends::Refused("main has moved in xtask/ since {h}"),
+        ),
+        (
+            "main moved hosted CI",
+            "--hosted",
+            &[".github/workflows/hosted-gate.yml"],
+            &[mcp],
+            None,
+            false,
+            Ends::Refused("main has moved in .github/ since {h}"),
+        ),
+        (
+            "the map fails",
+            "--hosted",
+            &[glossary],
+            &[mcp],
+            Some(("", 1)),
+            true,
+            Ends::Fails("gate-overlap"),
+        ),
+        (
+            "the map gives no answer",
+            "--hosted",
+            &[glossary],
+            &[mcp],
+            Some(("gate-overlap: maybe", 0)),
+            true,
+            Ends::Fails(
+                "xtask gate-overlap gave no one answer of none or overlap: gate-overlap: maybe",
+            ),
+        ),
+        (
+            "a tooling change after main moved under xtask",
+            "--tooling",
+            &["xtask/src/guard.rs"],
+            &[tool],
+            None,
+            false,
+            Ends::Refused(
+                "main has moved in xtask/ since {h}, which is xtask or a tool this change changes too; merge main into the lane (lane sync --as <your name> --lane {lane}), run lint and the tool's own tests on the new head, then run lane land --tooling again.",
+            ),
+        ),
+        (
+            "a tooling change after main moved in the same tool",
+            "--tooling",
+            &[".claude/hooks/README.md"],
+            &[tool],
+            None,
+            false,
+            Ends::Refused("main has moved in .claude/hooks/ since {h}"),
+        ),
+        (
+            "a tooling change after main moved elsewhere",
+            "--tooling",
+            &[mcp, "scripts/other.sh"],
+            &[tool],
+            None,
+            false,
+            Ends::Lands(Some(
+                "main moved 2 commit(s) since {h}, but not under xtask or a tool this change changes; landing it",
+            )),
+        ),
+        (
+            "a docs change after main moved under xtask",
+            "--docs-only",
+            &["xtask/src/guard.rs"],
+            &["docs/notes.md"],
+            None,
+            false,
+            Ends::Lands(None),
+        ),
+    ];
+    for (case, flag, main, branch, map, asks, ends) in rows {
+        let mut l = Land::new();
+        l.change(branch);
+        l.main_moves(main);
+        let h = l.head.clone();
+        let proof = match *flag {
+            "--hosted" => format!("gate-proof: hosted {h} run {RUN}"),
+            "--tooling" => format!("gate-proof: tooling {h} 2 path(s)"),
+            _ => format!("gate-proof: docs-only {h} 1 path(s)"),
+        };
+        l.proof(&proof, 0);
+        if let Some((out, code)) = map {
+            l.map_says(out, *code);
+        }
+        let out = l.land(&["--as", "orch", flag]);
+        let words = |w: &str| w.replace("{h}", &h).replace("{lane}", l.lane.as_str());
+        let (text, err) = (stdout(&out), stderr(&out));
+        match ends {
+            Ends::Lands(line) => {
+                assert_eq!(code(&out), 0, "{case}: {text}\n{err}");
+                assert!(l.in_origin_main(&h), "{case}");
+                match line {
+                    Some(line) => assert!(text.contains(&words(line)), "{case}: {text}"),
+                    None => assert!(!text.contains("main moved"), "{case}: {text}"),
+                }
+            }
+            Ends::Refused(w) => {
+                assert_eq!(code(&out), REFUSED, "{case}: {text}\n{err}");
+                assert!(err.contains(&words(w)), "{case}: {err}");
+                assert!(l.merged_nothing(), "{case}");
+            }
+            Ends::Fails(w) => {
+                assert_eq!(code(&out), 1, "{case}: {text}\n{err}");
+                assert!(err.contains(w), "{case}: {err}");
+                assert!(l.merged_nothing(), "{case}");
+            }
+        }
+        let calls = l.overlap_calls();
+        if *asks {
+            let side = |flag: &str, paths: &[&str]| -> String {
+                paths.iter().map(|p| format!(" {flag} {p}")).collect()
+            };
+            let mut mine = vec!["c.txt"];
+            mine.extend_from_slice(branch);
+            mine.sort_unstable();
+            let mut theirs = main.to_vec();
+            theirs.sort_unstable();
+            let want = format!(
+                "{}|run --locked --quiet --package xtask -- gate-overlap{}{}",
+                l.fx.main,
+                side("--main", &theirs),
+                side("--branch", &mine)
+            );
+            assert_eq!(calls, vec![want], "{case}");
+        } else {
+            assert!(calls.is_empty(), "{case}: {calls:?}");
+        }
+    }
+}
+
+#[test]
+fn a_pushed_head_older_than_main_where_they_meet_refuses_and_push_head_pushes_the_lanes_head() {
+    // Each case: whether --push-head is passed, and whether main moved again after the lane
+    // merged it, so the lane's head lacks the newest main.
+    for (push_head, behind) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("push-head {push_head}, behind {behind}");
+        let l = Land::new();
+        let r = l.head.clone();
+        let local = l.merge_main_on_top();
+        if behind {
+            l.fx.advance_origin("e.txt", "e\n");
+        }
+        l.map_says("gate-overlap: overlap hylla-mcp", 0);
+        l.proof_at(1, &format!("gate-proof: hosted {r} run {RUN}"), 0);
+        l.proof(&format!("gate-proof: hosted {local} run {RUN}"), 0);
+        let mut args = vec!["--as", "orch", "--hosted"];
+        if push_head {
+            args.push("--push-head");
+        }
+        let out = l.land(&args);
+        let (text, err) = (stdout(&out), stderr(&out));
+        if push_head && !behind {
+            assert_eq!(code(&out), 0, "{case}: {text}\n{err}");
+            assert!(
+                text.contains(&format!(
+                    "the pushed head {r} is green, but main has moved in hylla-mcp since it; pushing the lane's head {local}, as --push-head asks"
+                )),
+                "{case}: {text}"
+            );
+            assert_eq!(l.ref_updates("feat-l"), 2, "{case}");
+            let m = l.merged(1);
+            let second =
+                l.fx.git_text(&l.fx.origin, &["rev-parse", &format!("{m}^2")]);
+            assert_eq!(second.trim(), local, "{case}");
+            // The lane's head holds main, so only the pushed head was asked about.
+            assert_eq!(l.overlap_calls().len(), 1, "{case}");
+            continue;
+        }
+        assert_eq!(code(&out), REFUSED, "{case}: {text}\n{err}");
+        let want = if behind {
+            format!(
+                "main has moved in hylla-mcp since {r}, and gate never ran that with this change; merge main into the lane (lane sync --as <your name> --lane {})",
+                l.lane
+            )
+        } else {
+            format!(
+                "main has moved in hylla-mcp since {r}, and gate never ran that with this change; the lane's head {local} holds main, so run lane land --hosted --push-head, which pushes it, and land when gate is green on it."
+            )
+        };
+        assert!(err.contains(&want), "{case}: {err}");
+        assert_eq!(l.ref_updates("feat-l"), 1, "{case}: only the push by hand");
+        assert!(
+            !l.gh_calls().iter().any(|c| c.starts_with("pr merge")),
+            "{case}: {:?}",
+            l.gh_calls()
+        );
+        assert!(!l.in_origin_main(&r), "{case}");
+    }
+}
+
+/// What R's run with no verdict yet does in a case of the table below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stale {
+    /// The lane's merged head is pushed, with this run's line.
+    Pushes,
+    /// Nothing is pushed, and exit 75 names main's move and --push-head.
+    Says,
+    /// Nothing is pushed, and exit 75 says what it said before main's move was asked.
+    AsBefore,
+    /// The lane holds a real commit over R: what --hosted does over such a head, asked nothing.
+    Ahead,
+}
+
+#[test]
+fn a_pushed_head_with_no_verdict_yet_under_main_that_moved_where_it_meets_pushes_the_merged_head_with_push_head()
+ {
+    // (flag, whether main's move meets R's change, whether the lane holds a real commit, exit,
+    // map asks, what happens)
+    #[rustfmt::skip]
+    let cases = [
+        (Some("--push-head"), true, false, 75, 1, Stale::Pushes),
+        (None, true, false, 75, 1, Stale::Says),
+        (Some("--pushed-head"), true, false, 75, 1, Stale::Says),
+        (Some("--push-head"), false, false, 75, 1, Stale::AsBefore),
+        (None, false, false, 75, 1, Stale::AsBefore),
+        (None, true, true, REFUSED, 0, Stale::Ahead),
+        (Some("--push-head"), true, true, 75, 0, Stale::Ahead),
+    ];
+    for (flag, meet, real, exit, asks, ends) in cases {
+        let case = format!("{flag:?} meets {meet} real commit {real}");
+        let l = Land::new();
+        let r = l.head.clone();
+        let local = if real {
+            l.fx.advance_origin("d.txt", "d\n");
+            l.commit_over_pushed_head()
+        } else {
+            l.merge_main_on_top()
+        };
+        if meet {
+            l.map_says("gate-overlap: overlap hylla-mcp", 0);
+        }
+        let running = "the gate check is in_progress";
+        // --push-head over a real commit pushes with no look at R, so its first proof is L's.
+        if !(real && flag.is_some()) {
+            l.proof_at(
+                1,
+                &format!("gate-proof: hosted-pending {r}: {running}; run {RUN}"),
+                3,
+            );
+        }
+        l.proof(
+            &format!("gate-proof: hosted-pending {local}: {running}; run {RUN}"),
+            3,
+        );
+        let mut args = vec!["--as", "orch", "--hosted"];
+        args.extend(flag);
+        let out = l.land(&args);
+        let text = format!("{}{}", stdout(&out), stderr(&out));
+        assert_eq!(code(&out), exit, "{case}: {text}");
+        assert_eq!(
+            l.overlap_calls().len(),
+            asks,
+            "{case}: {:?}",
+            l.overlap_calls()
+        );
+        let pushed_line = format!(
+            "the pushed head {r}'s hosted run is not finished, but main has moved in hylla-mcp since it, so its verdict could not land; pushing the lane's head {local}, as --push-head asks"
+        );
+        let clause = format!(
+            "main has already moved in hylla-mcp since it, so its verdict could not land, and lane land --hosted --push-head pushes the lane's merged head {local} now"
+        );
+        match ends {
+            Stale::Pushes => {
+                assert!(text.contains(&pushed_line), "{case}: {text}");
+                assert_eq!(
+                    l.origin_ref("feat-l").as_deref(),
+                    Some(local.as_str()),
+                    "{case}"
+                );
+                assert_eq!(l.ref_updates("feat-l"), 2, "{case}");
+                assert!(
+                    text.contains(&format!(
+                        "{local} has no hosted gate verdict yet ({running}"
+                    )),
+                    "{case}: {text}"
+                );
+                assert_eq!(
+                    l.cargo_calls(),
+                    vec![hosted_proof(&l, &r), hosted_proof(&l, &local)],
+                    "{case}"
+                );
+            }
+            Stale::Says | Stale::AsBefore => {
+                assert!(!text.contains("pushing the lane's head"), "{case}: {text}");
+                assert_eq!(
+                    l.origin_ref("feat-l").as_deref(),
+                    Some(r.as_str()),
+                    "{case}"
+                );
+                assert_eq!(l.ref_updates("feat-l"), 1, "{case}: only the push by hand");
+                assert!(
+                    text.contains(&format!("{r} has no hosted gate verdict yet ({running}")),
+                    "{case}: {text}"
+                );
+                assert_eq!(
+                    text.contains(&clause),
+                    ends == Stale::Says,
+                    "{case}: {text}"
+                );
+                assert_eq!(l.cargo_calls(), vec![hosted_proof(&l, &r)], "{case}");
+            }
+            Stale::Ahead => {
+                let words = if flag.is_some() {
+                    format!(
+                        "pushing the lane's head {local} over the pushed head {r}, as --push-head asks"
+                    )
+                } else {
+                    format!(
+                        "the lane's head {local} holds commits newer than the pushed head {r}, whose hosted gate has no verdict yet"
+                    )
+                };
+                assert!(text.contains(&words), "{case}: {text}");
+                assert!(!text.contains("main has already moved"), "{case}: {text}");
+            }
+        }
+        assert!(!l.in_origin_main(&r), "{case}");
+        assert_eq!(l.fx.head(&l.lane), local, "{case}: the lane keeps its head");
+    }
+}
+
+#[test]
+fn a_wait_with_push_head_pushes_the_merged_head_after_one_look_at_a_stale_pushed_head() {
+    let l = Land::new();
+    let r = l.head.clone();
+    let local = l.merge_main_on_top();
+    l.map_says("gate-overlap: overlap hylla-mcp", 0);
+    l.proof_at(
+        1,
+        &format!("gate-proof: hosted-pending {r}: the gate check is in_progress; run {RUN}"),
+        3,
+    );
+    l.proof(&format!("gate-proof: hosted {local} run {RUN}"), 0);
+    let out = l.land(&["--as", "orch", "--hosted", "--wait", "--push-head"]);
+    let text = stdout(&out);
+    assert_eq!(code(&out), 0, "{text}\n{}", stderr(&out));
+    assert!(
+        text.contains(&format!(
+            "the pushed head {r}'s hosted run is not finished, but main has moved in hylla-mcp since it, so its verdict could not land; pushing the lane's head {local}, as --push-head asks"
+        )),
+        "{text}"
+    );
+    assert!(
+        !text.contains("hosted gate: the gate check is in_progress"),
+        "R's run is never waited on: {text}"
+    );
+    let m = l.merged(1);
+    let second =
+        l.fx.git_text(&l.fx.origin, &["rev-parse", &format!("{m}^2")]);
+    assert_eq!(second.trim(), local);
+    // One look at R, then L's wait and its proof before the merge; L holds main, so the map
+    // is asked only about R.
+    assert_eq!(
+        l.cargo_calls(),
+        vec![
+            hosted_proof(&l, &r),
+            hosted_proof(&l, &local),
+            hosted_proof(&l, &local)
+        ]
+    );
+    assert_eq!(l.overlap_calls().len(), 1);
+}
+
+#[test]
+fn pushed_head_refuses_a_pushed_head_older_than_main_where_they_meet() {
+    let l = Land::new();
+    let r = l.head.clone();
+    let local = l.commit_over_pushed_head();
+    l.fx.advance_origin("d.txt", "d\n");
+    l.map_says("gate-overlap: overlap hylla-mcp", 0);
+    l.proof(&format!("gate-proof: hosted {r} run {RUN}"), 0);
+    let out = l.land(&["--as", "orch", "--hosted", "--pushed-head"]);
+    assert_refused(
+        &out,
+        &format!(
+            "main has moved in hylla-mcp since {r}, and gate never ran that with this change; merge main into the lane (lane sync --as <your name> --lane {})",
+            l.lane
+        ),
+    );
+    assert_eq!(l.origin_ref("feat-l").as_deref(), Some(r.as_str()));
+    assert_eq!(l.fx.head(&l.lane), local);
+    assert!(!l.in_origin_main(&r));
 }

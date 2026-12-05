@@ -16,10 +16,10 @@
 //! stale: it is removed, and nothing is signalled.
 //!
 //! On top of that, the pass ends no process that is this daemon, pid 0 or 1, or the record's own
-//! owner, matches a record only within the boot it was written in, and ends a server only once the
-//! daemon that started it is gone. It reads the records folder only while that folder is a plain
-//! folder of this user that no one else may open, and each record only while the opened file is a
-//! plain file of this user.
+//! owner, matches a record only within the boot it was written in (a boot time within a minute of
+//! this boot's counts as this boot), and ends a server only once the daemon that started it is
+//! gone. It reads the records folder only while that folder is a plain folder of this user that no
+//! one else may open, and each record only while the opened file is a plain file of this user.
 //!
 //! A server's children inherit the mark. This pass ends only the recorded pid; a later end of a
 //! server's whole tree can find its children by the mark.
@@ -96,7 +96,7 @@ pub struct ServerRecord {
     /// The daemon that started it.
     pub owner: Owner,
     /// The boot it was started in, as [`Processes::boot`] names it: a pid is matched only within
-    /// one boot.
+    /// one boot. A boot time within a minute of this boot's counts as this boot.
     pub boot: u64,
 }
 
@@ -572,9 +572,9 @@ pub fn record_started(
     }
 }
 
-/// Removes every record whose pid no longer runs a process with its mark in this boot, and every
-/// file a writer left half written whose pid is gone. Nothing is signalled. Returns the pids whose
-/// records went.
+/// Removes every record whose pid no longer runs a process with its mark in this boot (a boot time
+/// within a minute of this boot's counts as this boot), and every file a writer left half written
+/// whose pid is gone. Nothing is signalled. Returns the pids whose records went.
 pub fn prune(records: &Records, processes: &dyn Processes) -> Vec<u32> {
     let Ok(read) = records.read_all() else {
         return Vec::new();
@@ -583,7 +583,7 @@ pub fn prune(records: &Records, processes: &dyn Processes) -> Vec<u32> {
     let mut gone = Vec::new();
     for (path, read) in read {
         match read {
-            Ok(record) if Some(record.boot) == boot && marked(&record, processes).is_some() => {}
+            Ok(record) if same_boot(record.boot, boot) && marked(&record, processes).is_some() => {}
             Ok(record) => {
                 Records::remove(&path);
                 gone.push(record.pid);
@@ -600,6 +600,18 @@ pub fn prune(records: &Records, processes: &dyn Processes) -> Vec<u32> {
         }
     }
     gone
+}
+
+/// How far a record's boot time may be from this boot's and still be this boot, in microseconds:
+/// macOS may move its boot time a little after a clock step or a wake. A reboot is far more than
+/// a minute apart.
+const BOOT_TOLERANCE_MICROS: u64 = 60_000_000;
+
+/// Whether a record written in the boot that began at `written` is of this boot, which began at
+/// `now`: the two differ by at most [`BOOT_TOLERANCE_MICROS`]. Never when the system will not say
+/// when this boot began.
+fn same_boot(written: u64, now: Option<u64>) -> bool {
+    now.is_some_and(|now| written.abs_diff(now) <= BOOT_TOLERANCE_MICROS)
 }
 
 /// The instance the process `record` names runs as now, when that process carries the exact mark
@@ -693,8 +705,9 @@ enum Hold {
 /// Ends the servers recorded in `records` whose daemon is gone, and removes their records. A
 /// record whose daemon still runs, and is not `me`, waits for it at most `bounds.owner_wait`;
 /// then it is kept and nothing is signalled. A record of `me` is this daemon's own and is never
-/// ended here. A record of another boot is stale, and one naming a process no record may end is
-/// removed; neither is signalled. A record whose pid runs no process with its mark is stale.
+/// ended here. A record of another boot (one whose boot time is more than a minute from this
+/// boot's) is stale, and one naming a process no record may end is removed; neither is signalled.
+/// A record whose pid runs no process with its mark is stale.
 /// Only `records` is read, and only while it is a folder of this user's alone: another data
 /// root's records are never seen. Once `stop` is set, no signal starts and the records not yet
 /// ended are kept.
@@ -722,7 +735,7 @@ pub fn reap_orphans(
                 Records::remove(&path);
                 reaped.forbidden.push(record.pid);
             }
-            Ok(record) if Some(record.boot) != boot => {
+            Ok(record) if !same_boot(record.boot, boot) => {
                 Records::remove(&path);
                 reaped.stale.push(record.pid);
             }
@@ -1421,27 +1434,72 @@ mod tests {
         }
     }
 
-    /// A record matches only within the boot it was written in: one of another boot, or one
-    /// read when the system will not say its boot, is stale, removed, and signals nothing, even
-    /// though its pid runs a process with its mark. Catches: a record left from before a reboot
-    /// ending a new process.
+    /// A record matches only within the boot it was written in, read as this boot's when the two
+    /// boot times differ by at most a minute: macOS may move its boot time a little after a clock
+    /// step or a wake. Within it, the pass ends the gone daemon's server and a prune keeps this
+    /// daemon's record. Outside it, or when the system will not say its boot, the record is stale,
+    /// removed, and signals nothing, even though its pid runs a process with its mark. Each row
+    /// names its case. Catches: a record left from before a reboot ending a new process, a record
+    /// of a live server dropped because the boot time moved, or an overflow at the ends of the
+    /// range.
     #[test]
-    fn a_record_of_another_boot_signals_nothing() {
-        let rows: [(&str, Option<u64>); 2] =
-            [("another boot", Some(BOOT + 1)), ("the boot unknown", None)];
-        for (name, now) in rows {
-            let world = World::default();
-            let (_dir, records) = records();
-            world.server(100, owner(GONE), 1, Some(0));
-            records.write(&record(100, 1, owner(GONE))).unwrap();
-            *lock(&world.boot) = Some(now);
+    fn a_record_matches_within_a_minute_of_this_boot() {
+        const MINUTE: u64 = 60_000_000;
+        let rows: [(&str, u64, Option<u64>, bool); 11] = [
+            ("equal", BOOT, Some(BOOT), true),
+            ("a microsecond later", BOOT, Some(BOOT + 1), true),
+            ("a microsecond earlier", BOOT, Some(BOOT - 1), true),
+            ("a minute later", BOOT, Some(BOOT + MINUTE), true),
+            ("a minute earlier", BOOT, Some(BOOT - MINUTE), true),
+            ("over a minute later", BOOT, Some(BOOT + MINUTE + 1), false),
+            (
+                "over a minute earlier",
+                BOOT,
+                Some(BOOT - MINUTE - 1),
+                false,
+            ),
+            ("the boot unknown", BOOT, None, false),
+            ("a record at zero, now at the top", 0, Some(u64::MAX), false),
+            ("a record at the top, now at zero", u64::MAX, Some(0), false),
+            ("both at the top", u64::MAX, Some(u64::MAX - MINUTE), true),
+        ];
+        for (name, written, now, same) in rows {
+            {
+                let world = World::default();
+                let (_dir, records) = records();
+                world.server(100, owner(GONE), 1, Some(0));
+                let mut orphan = record(100, 1, owner(GONE));
+                orphan.boot = written;
+                records.write(&orphan).unwrap();
+                *lock(&world.boot) = Some(now);
 
-            let reaped = reap(&world, &records);
+                let reaped = reap(&world, &records);
 
-            assert_eq!(world.signals(), vec![], "{name}");
-            assert_eq!(reaped.stale, vec![100], "{name}");
-            assert!(world.alive(100), "{name}");
-            assert_eq!(files(&records), Vec::<String>::new(), "{name}");
+                if same {
+                    assert_eq!(world.signals(), vec![(100, Signal::Term)], "{name}");
+                    assert_eq!(reaped.ended, vec![100], "{name}: {reaped:?}");
+                    assert!(!world.alive(100), "{name}");
+                } else {
+                    assert_eq!(world.signals(), vec![], "{name}");
+                    assert_eq!(reaped.stale, vec![100], "{name}: {reaped:?}");
+                    assert!(world.alive(100), "{name}");
+                }
+                assert_eq!(files(&records), Vec::<String>::new(), "{name}");
+            }
+            {
+                let world = World::default();
+                let (_dir, records) = records();
+                world.server(100, me(), 1, Some(0));
+                let mut own = record(100, 1, me());
+                own.boot = written;
+                records.write(&own).unwrap();
+                *lock(&world.boot) = Some(now);
+
+                let pruned = prune(&records, &world);
+
+                assert_eq!(pruned.is_empty(), same, "{name}: {pruned:?}");
+                assert_eq!(world.signals(), vec![], "{name}");
+            }
         }
     }
 
@@ -1658,7 +1716,7 @@ mod tests {
         .unwrap();
         fs::write(records.dir().join("odd.json.writing"), b"{").unwrap();
         let mut old = record(101, 2, me());
-        old.boot = BOOT - 1;
+        old.boot = BOOT - 60_000_001;
         records.write(&old).unwrap();
 
         assert_eq!(prune(&records, &world), vec![101]);

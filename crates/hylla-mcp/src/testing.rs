@@ -1107,6 +1107,14 @@ impl Storage for Faulty {
             .await
     }
 
+    async fn lean_board_write(
+        &self,
+        scope: &Scope,
+        write: &hylla_storage::LeanBoardWrite,
+    ) -> Result<hylla_storage::LeanBoardWritten, StorageError> {
+        self.inner.lean_board_write(scope, write).await
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         if q.kinds.is_empty() || q.kinds.iter().any(|kind| kind == "work.card") {
             self.bulk_reads
@@ -1252,6 +1260,24 @@ impl Storage for Faulty {
         self.inner.keyword_terms_at(scope, words, prefix, at).await
     }
 
+    async fn keyword_hits_of(
+        &self,
+        q: SearchQuery,
+        rows: &[NodeId],
+    ) -> Result<Vec<SearchHit>, StorageError> {
+        self.inner.keyword_hits_of(q, rows).await
+    }
+
+    async fn keyword_terms_of(
+        &self,
+        scope: &Scope,
+        words: &[String],
+        rows: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
+        self.inner.keyword_terms_of(scope, words, rows, at).await
+    }
+
     async fn work_entry_hits(
         &self,
         scope: &Scope,
@@ -1385,9 +1411,11 @@ mod tests {
 
     #[tokio::test]
     async fn the_fault_wrapper_forwards_durable_embedding_jobs_with_a_row_fault_armed() {
-        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .unwrap();
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
+            hylla_storage_sqlite::StoreRole::Work,
+        )
+        .await
+        .unwrap();
         storage
             .configure_embedding_dim(NonZeroU32::new(3).unwrap())
             .unwrap();

@@ -39,6 +39,8 @@ const desktop = vi.hoisted(() => ({
   readyMounts: 0,
   /** How many flow layouts were asked for. */
   layouts: 0,
+  /** Whether the flow's reads never end. */
+  flowHangs: false,
 }));
 await vi.hoisted(async () => {
   const { mockIPC } = await import("@tauri-apps/api/mocks");
@@ -70,6 +72,7 @@ await vi.hoisted(async () => {
       }
       if (cmd === "hylla_flow_view") {
         desktop.flows.push(args);
+        if (desktop.flowHangs) return new Promise(() => {});
         // The answer names the focus it was asked for, as the core does.
         const asked = (args as { query: { request: { focus: string } } }).query
           .request.focus;
@@ -198,6 +201,7 @@ beforeEach(() => {
   desktop.layout = "flow";
   desktop.readyMounts = 0;
   desktop.layouts = 0;
+  desktop.flowHangs = false;
 });
 afterEach(async () => {
   cleanup();
@@ -345,6 +349,30 @@ describe("the graph page in the Flow layout", () => {
     } finally {
       rect.mockRestore();
     }
+  });
+
+  it("mounts nothing of the map while a kept Flow layout is read", async () => {
+    render(<GraphPage />);
+    // The kept layout is not read yet: the map's spinner is not shown first.
+    expect(screen.queryByRole("status", { name: "Loading graph" })).toBeNull();
+    expect(screen.queryByTestId("graph-canvas-root")).toBeNull();
+    await waitFor(() => expect(boxes()).toEqual(["leaf", "root"]));
+    expect(screen.queryByRole("status", { name: "Loading graph" })).toBeNull();
+  });
+
+  it("hands focus to the flow when the info box closes with no drawing shown", async () => {
+    desktop.flowHangs = true;
+    render(<GraphPage />);
+    await waitFor(() => expect(desktop.flows).toHaveLength(1));
+    expect(document.querySelector("section.flow-surface")).toBeNull();
+    const close = screen.getByRole("button", { name: "Close node detail" });
+    close.focus();
+    expect(document.activeElement).toBe(close);
+    fireEvent.click(close);
+    await waitFor(() =>
+      expect(screen.queryByTestId("node-detail-panel")).toBeNull(),
+    );
+    expect(document.activeElement).toBe(screen.getByTestId("graph-flow-root"));
   });
 
   it("offers the search field, so a node can be picked in Flow", async () => {

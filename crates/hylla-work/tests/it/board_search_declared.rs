@@ -608,7 +608,10 @@ async fn cold_published_search(mode: SearchMode) {
                 expected_keys,
                 "exact keyword membership for {query}"
             );
-            assert_eq!(answer.matched, expected_keys.len());
+            assert_eq!(
+                answer.matched,
+                hylla_work::MatchCount::Exactly(expected_keys.len())
+            );
             assert!(!answer.truncated);
             assert!(
                 calls.lock().expect("HTTP log").is_empty(),
@@ -946,7 +949,7 @@ async fn the_shared_search_pages_past_twenty_and_reports_every_cut() {
         .expect("all");
     assert_eq!(
         (all.matched, all.cards.len(), all.truncated),
-        (45, 45, false)
+        (hylla_work::MatchCount::Exactly(45), 45, false)
     );
 
     let mut req = BoardSearchRequest {
@@ -958,7 +961,7 @@ async fn the_shared_search_pages_past_twenty_and_reports_every_cut() {
         let page = search_board_as_declared(&work, Some(&db), None, req.clone())
             .await
             .expect("page");
-        assert_eq!(page.matched, 45);
+        assert_eq!(page.matched, hylla_work::MatchCount::Exactly(45));
         assert_eq!(page.truncated, page.next_cursor.is_some());
         sizes.push(page.cards.len());
         match page.next_cursor {

@@ -23,6 +23,7 @@ use hylla_storage::{
     ArtifactMeta, CasExpectation, GraphHead, Storage, StorageError, VectorIndex, WorkCardFacts,
 };
 use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board_file};
+use hylla_test_support::rows::{end_from_stored, open_sql};
 use hylla_work::{
     AttachPolicy, AttachmentFile, Author, BoardChange, BoardQuery, BoardSearch, BoardSearchPage,
     CardChange, CardKind, ChangeLine, DeclaredColumns, MatchField, NewCard, NewWorkNode,
@@ -171,7 +172,12 @@ fn qualifying_rowids(path: &Utf8PathBuf) -> Vec<i64> {
         .expect("nodes");
     let rows: Vec<(i64, String, Option<i64>, Option<String>)> = stmt
         .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                end_from_stored(row.get(2)?),
+                row.get(3)?,
+            ))
         })
         .expect("rows")
         .collect::<Result<_, _>>()
@@ -229,6 +235,7 @@ async fn a_word_only_at_a_line_start_is_found_whole_and_begun() {
         ] {
             let page = find(&work, text).await;
             match format {
+                BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
                 BoardFormat::Compact => {
                     assert_eq!(keys(&page), vec!["lined"], "{format} {text:?}");
                     let reasons = &page.cards[0].reasons;
@@ -303,6 +310,7 @@ async fn metadata_words_find_nothing_on_a_compact_board() {
                 keys(&page)
             );
             match format {
+                BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
                 BoardFormat::Compact => {
                     assert_eq!(page.report.metadata_only_hits, 0, "{format} {text:?}");
                     assert_eq!(page.report.keyword_hits_read, 0, "{format} {text:?}");
@@ -524,7 +532,10 @@ fn rowid_of(path: &Utf8PathBuf, id: &NodeId) -> i64 {
     rusqlite::Connection::open(path.as_std_path())
         .expect("raw")
         .query_row(
-            "SELECT rowid FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
+            &format!(
+                "SELECT rowid FROM nodes WHERE node_id = ?1 AND {open}",
+                open = open_sql("")
+            ),
             [id.as_str()],
             |row| row.get(0),
         )
@@ -917,6 +928,7 @@ async fn a_close_after_the_pin_retries_and_answers_at_the_new_pin() {
         assert!(after > before, "control: the write landed");
         assert_eq!(keys(&page), vec!["raced"], "{format}");
         match format {
+            BoardFormat::Lean => unreachable!("no board suite runs over Lean"),
             BoardFormat::Compact => {
                 assert_eq!(
                     store.searches.load(Ordering::SeqCst),

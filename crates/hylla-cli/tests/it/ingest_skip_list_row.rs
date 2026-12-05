@@ -45,8 +45,6 @@ fn ingest(data_dir: &Path, repo: &Path, json: bool) -> Output {
         "embeddings",
         "--artifact-id",
         "github.com/hylla-io/skip-row-fixture",
-        "--branch",
-        "main",
         "--type",
         "code",
         "--prompt-profile",

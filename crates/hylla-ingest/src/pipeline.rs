@@ -302,16 +302,16 @@ where
         /// The committed snapshot that commit already maps to.
         existing_snapshot: i64,
     },
-    /// The commit the declared branch names reaches the newest commit this
-    /// branch line ingested only through a merged side: it came from a side
-    /// line. Raised before any write.
+    /// The commit the branch names reaches the newest commit this branch line
+    /// ingested only through a merged side: it came from a side line. Raised
+    /// before any write.
     #[error(
-        "ingest refused: commit {commit} on branch {branch} came from a side line: the newest commit ingested on that branch, {newest}, is in its history only through a merge, not on its first-parent line. Nothing was written. Ingest it under its own branch: check it out on a branch of its own, then run `hylla ingest repo {repo} --artifact-id {artifact_id} --branch <that branch>`",
+        "ingest refused: commit {commit} on branch {branch} came from a side line: the newest commit ingested on that branch, {newest}, is in its history only through a merge, not on its first-parent line. Nothing was written. Ingest it under its own branch: check it out on a branch of its own, then run `hylla ingest repo {repo} --artifact-id {artifact_id}`",
         branch = .artifact.branch,
         artifact_id = .artifact.artifact_id
     )]
     SideCommit {
-        /// The commit the declared branch names.
+        /// The commit the checked-out branch names.
         commit: String,
         /// The newest commit ingested on the branch line.
         newest: String,
@@ -320,17 +320,17 @@ where
         /// The artifact and branch line the ingest targeted.
         artifact: ArtifactRef,
     },
-    /// The declared branch's history was rewritten (amended, rebased or
-    /// reset): commits this branch line ingested are no longer on its
-    /// first-parent line. Raised before any write.
+    /// The branch's history was rewritten (amended, rebased or reset):
+    /// commits this branch line ingested are no longer on its first-parent
+    /// line. Raised before any write.
     #[error(
-        "ingest refused: the history of branch {branch} was rewritten: its tip {tip} no longer has these ingested commits on its first-parent line: {lost}. Nothing was written. Ingest it under its own branch: check it out on a branch of its own, then run `hylla ingest repo {repo} --artifact-id {artifact_id} --branch <that branch>`",
+        "ingest refused: the history of branch {branch} was rewritten: its tip {tip} no longer has these ingested commits on its first-parent line: {lost}. Nothing was written. Ingest it under its own branch: check it out on a branch of its own, then run `hylla ingest repo {repo} --artifact-id {artifact_id}`",
         branch = .artifact.branch,
         artifact_id = .artifact.artifact_id,
         lost = .lost.join(", ")
     )]
     HistoryRewritten {
-        /// The commit the declared branch names.
+        /// The commit the checked-out branch names.
         tip: String,
         /// Every ingested commit off the tip's first-parent line, in the
         /// order they were ingested.
@@ -340,7 +340,7 @@ where
         /// The artifact and branch line the ingest targeted.
         artifact: ArtifactRef,
     },
-    /// The commit the declared branch names is older than the newest commit
+    /// The commit the checked-out branch names is older than the newest commit
     /// this branch line ingested, on that commit's first-parent line.
     /// Raised before any write. A stopgap until an older commit can slide in
     /// between ingested ones (card
@@ -350,7 +350,7 @@ where
         "ingest refused: commit {commit} is older than {newest}, the newest commit ingested on branch {branch}. Ingesting an older commit between ingested ones (slide-in) is not built yet; card three-axes-the-tickets-git-by-time-decimal-semver-slide-in-2026-11-30. Nothing was written"
     )]
     OlderCommit {
-        /// The commit the declared branch names.
+        /// The commit the checked-out branch names.
         commit: String,
         /// The newest commit ingested on the branch line.
         newest: String,
@@ -518,7 +518,7 @@ where
     /// a rejected ingest is a pure no-op (no rows, no mapping). Pass
     /// `allow_dirty` to ingest anyway (which records NO mapping row, F11).
     #[error(
-        "ingest rejected: git work tree at {repo} is dirty (uncommitted/untracked changes in {} path(s): {}); commit or remove them, or pass allow_dirty to ingest the declared branch without recording a snapshot↔version mapping",
+        "ingest rejected: git work tree at {repo} is dirty (uncommitted/untracked changes in {} path(s): {}); commit or remove them, or pass allow_dirty to ingest the branch without recording a snapshot↔version mapping",
         paths.len(),
         paths.join(", ")
     )]
@@ -528,23 +528,24 @@ where
         /// Every dirty path, root-relative, in path order.
         paths: Vec<String>,
     },
-    /// The work tree is not on the declared branch. An ingest records one
-    /// branch; reading another's bytes under its name would publish a graph of
-    /// work that branch does not hold. Raised before any write.
+    /// The work tree is not on the artifact's branch: `HEAD` moved after the
+    /// branch was read, or a caller passed another artifact. An ingest records
+    /// one branch; reading another's bytes under its name would publish a graph
+    /// of work that branch does not hold. Raised before any write.
     #[error(
-        "ingest refused: declared branch `{declared}` but {checked_out} is checked out at {repo}; check out `{declared}` or declare the branch that is checked out"
+        "ingest refused: the ingest is for branch `{declared}` but {checked_out} is checked out at {repo}; an ingest is stored under the branch the checkout has checked out, so ingest again"
     )]
     BranchNotCheckedOut {
         /// The repo root that was probed.
         repo: Utf8PathBuf,
-        /// The branch the ingest declared.
+        /// The artifact's branch.
         declared: String,
         /// What `HEAD` actually names.
         checked_out: crate::git::CheckedOut,
     },
-    /// The declared branch's committed tree could not be opened or compared
+    /// The checked-out branch's committed tree could not be opened or compared
     /// with the checkout. Raised before any write.
-    #[error("ingest refused: read declared branch at {repo}: {source}")]
+    #[error("ingest refused: read the checked-out branch at {repo}: {source}")]
     Source {
         /// The repo root.
         repo: Utf8PathBuf,
@@ -812,6 +813,9 @@ where
     language_containers: LanguageContainers,
     session_pool: Arc<LspSessionPool>,
     embedding_units: EmbeddingUnits,
+    /// The attaching kinds the host declared apart from its unit declaration;
+    /// `None` takes the ones `embedding_units` declares.
+    attaching: Option<crate::parser::Attaching>,
     plan_gate: Option<Arc<dyn PlanGate>>,
     call_ignore: CallIgnore,
     artifact_type: Option<ArtifactTypeCover>,
@@ -891,6 +895,7 @@ where
             language_containers: LanguageContainers::default(),
             session_pool: LspSessionPool::new(),
             embedding_units: EmbeddingUnits::default(),
+            attaching: None,
             plan_gate: None,
             call_ignore: CallIgnore::none(),
             artifact_type: None,
@@ -993,10 +998,33 @@ where
     /// The caller's per-language unit declaration. With content embedding
     /// enabled, only parser nodes whose kind it declares `unit` get a content
     /// vector, and a parser kind it does not classify fails the ingest before
-    /// any provider call; without this call nothing is declared.
+    /// any provider call; without this call nothing is declared. Its attaching
+    /// kinds decide which blocks are part of their items, unless
+    /// [`Self::with_attaching`] declared them apart.
     #[must_use]
     pub fn with_embedding_units(mut self, units: EmbeddingUnits) -> Self {
         self.embedding_units = units;
+        self.rebuild_parser()
+    }
+
+    /// The attaching kinds this ingest cuts items by, apart from the unit
+    /// declaration: a host that holds no settings.db declares no units but
+    /// still cuts items by the shipped kinds, as the GDD re-parse of the same
+    /// store does. Without this call the unit declaration's kinds apply.
+    #[must_use]
+    pub fn with_attaching(mut self, attaching: crate::parser::Attaching) -> Self {
+        self.attaching = Some(attaching);
+        self.rebuild_parser()
+    }
+
+    /// Rebuilds the parser on the attaching kinds now declared, whichever of
+    /// [`Self::with_embedding_units`] and [`Self::with_attaching`] came last.
+    fn rebuild_parser(mut self) -> Self {
+        let attaching = self
+            .attaching
+            .clone()
+            .unwrap_or_else(|| self.embedding_units.attaching());
+        self.parser = Arc::new(FileParser::with_attaching(attaching));
         self
     }
 
@@ -1179,7 +1207,7 @@ where
     /// `allow_dirty == false` (the default every other entry point here passes)
     /// REJECTS a dirty git work tree with [`IngestError::DirtyTree`] BEFORE any
     /// walk/build/apply. `allow_dirty == true` admits the dirty tree: ingest
-    /// and its servers read the declared branch's objects, so neither an
+    /// and its servers read the checked-out branch's objects, so neither an
     /// untracked file nor an edit to a tracked one reaches the graph. A
     /// non-git root has no dirtiness notion and is always admitted regardless
     /// of this flag.
@@ -1683,7 +1711,7 @@ where
             source,
         };
         // Disk edits are not compared: ingest and its servers both read the
-        // declared branch's objects, so nothing on disk reaches the graph.
+        // checked-out branch's objects, so nothing on disk reaches the graph.
         let source = Arc::new(SourceTree::open(repo, &artifact.branch).map_err(source_error)?);
         source_phase.finish(source.tracked_files().map_or(0, Iterator::count));
 
@@ -1768,7 +1796,7 @@ where
         }
 
         // A branch line moves forward along first parents only, so the
-        // declared branch's tip must follow the newest commit it ingested.
+        // checked-out branch's tip must follow the newest commit it ingested.
         if git_root {
             let recorded = self
                 .storage
@@ -2818,10 +2846,15 @@ where
         // reads is the complete one, and before the request digest, so a
         // checkpoint authenticates the summaries it would replay.
         let phase = PhaseClock::start(timings, &artifact, "carryover");
-        let restated =
-            crate::carryover::restated(&reader.nodes, &prior_edges, &cs.nodes, &cs.edges);
-        let carried = crate::carryover::carry(&reader.nodes, &mut cs.nodes, &restated);
-        phase.finish(restated.len());
+        let owed = crate::carryover::owed(
+            &reader.nodes,
+            &prior_edges,
+            &cs.nodes,
+            &cs.edges,
+            same_candidate_checkpoint.is_some(),
+        );
+        let carried = crate::carryover::carry(&reader.nodes, &mut cs.nodes, &owed.summaries);
+        phase.finish(owed.summaries.len());
         if carried.summaries_carried > 0 || carried.summaries_invalidated > 0 {
             tracing::info!(
                 artifact = %artifact,
@@ -2862,14 +2895,16 @@ where
             }
             _ => None,
         };
-        // On the carry-over's own set, so every node owing a new summary also
-        // gets a new generation; before the embedding plan is final and before
-        // the digest, so neither covers a row left open.
+        // On the carry-over's rows, so every node that changed, and every one
+        // whose summary is owed, gets a new generation. A node owing a first
+        // summary is not named, so it keeps its row unless its file is restated
+        // or its row differs. Before the embedding plan is final and before the
+        // digest, so neither covers a row left open.
         let phase = PhaseClock::start(timings, &artifact, "unchanged");
         let keeps = kept_against
             .as_ref()
             .is_some_and(|base| base.keeps_vectors_under(&declaration));
-        let mut restated = restated;
+        let mut restated = owed.rows;
         // A kept row keeps its open vector, so a row whose kind is never
         // embedded is kept only when it holds none. The store is asked about
         // those rows alone, as they stood at the base, so a retry of this
@@ -2886,7 +2921,13 @@ where
             }
         }
         let unchanged = if keeps {
-            crate::unchanged::keep_unchanged(&mut cs, &reader.nodes, &prior_edges, &restated)
+            crate::unchanged::keep_unchanged(
+                &mut cs,
+                &reader.nodes,
+                &prior_edges,
+                &restated,
+                version,
+            )
         } else {
             if !reader.nodes.is_empty() {
                 tracing::info!(
@@ -4936,7 +4977,7 @@ mod tests {
         );
     }
 
-    /// A detached HEAD is on no branch, so no declared branch can match it; the
+    /// A detached HEAD is on no branch, so no artifact's branch can match it; the
     /// refusal names the commit and writes nothing, `allow_dirty` or not.
     #[tokio::test]
     async fn detached_head_is_refused_naming_it_before_any_write() {
@@ -5028,7 +5069,7 @@ mod tests {
     }
 
     /// The explicit `allow_dirty` override admits a tree dirty only with
-    /// untracked files, and ingest reads the declared branch's objects: the
+    /// untracked files, and ingest reads the checked-out branch's objects: the
     /// untracked file is not part of `main` and never reaches the graph.
     #[tokio::test]
     async fn allow_dirty_override_ingests_the_branch_and_ignores_untracked_files() {
@@ -5322,7 +5363,7 @@ mod tests {
         );
     }
 
-    /// Ingest and its language servers both read the declared branch's
+    /// Ingest and its language servers both read the checked-out branch's
     /// objects, so a tracked file edited on disk changes
     /// nothing the graph holds: under `allow_dirty` the edit is admitted and
     /// the graph carries the committed bytes, never the edit.
@@ -5515,7 +5556,9 @@ mod tests {
         assert!(message.contains(&c2), "names the lost commit: {message}");
         assert!(
             message.contains("Nothing was written")
-                && message.contains("--artifact-id github.com/me/amended --branch"),
+                && message.contains("check it out on a branch of its own")
+                && message.contains("--artifact-id github.com/me/amended`")
+                && !message.contains("--branch"),
             "says the corpus is untouched and how to ingest it apart: {message}"
         );
         assert_eq!(
@@ -6939,6 +6982,13 @@ mod tests {
     /// it is still loading and then answers every call hierarchy empty, so a
     /// test's edges would depend on how busy the machine is.
     fn rust_analyzer() -> LanguageServers {
+        rust_analyzer_declared(|candidate| candidate)
+    }
+
+    /// [`rust_analyzer`] with `declare` applied to each shipped candidate.
+    fn rust_analyzer_declared(
+        declare: impl Fn(crate::lsp::detect::ServerCandidate) -> crate::lsp::detect::ServerCandidate,
+    ) -> LanguageServers {
         let shipped = hylla_settings::shipped_lsp_declarations().expect("shipped seed parses");
         let rust = shipped
             .iter()
@@ -6946,7 +6996,11 @@ mod tests {
             .expect("rust ships a server");
         LanguageServers::new([(
             "rust".to_owned(),
-            rust.candidates().iter().map(as_declared).collect(),
+            rust.candidates()
+                .iter()
+                .map(as_declared)
+                .map(declare)
+                .collect(),
         )])
         .with_root_markers([(
             "rust".to_owned(),
@@ -7045,6 +7099,7 @@ mod tests {
                 .map(|b| crate::lsp::detect::QueryBounds {
                     call_timeout: std::time::Duration::from_millis(b.call_timeout_ms),
                     query_deadline: std::time::Duration::from_millis(b.query_deadline_ms),
+                    ready_deadline: b.ready_deadline_ms.map(std::time::Duration::from_millis),
                 }),
         }
     }
@@ -8243,7 +8298,9 @@ mod tests {
     }
 
     /// Ingests `root` with the real rust-analyzer under a declared ready
-    /// deadline, returning the store so a caller can read what was published.
+    /// deadline, declared session-wide and as the shipped server's own, which
+    /// is the one its session runs under; returns the store so a caller can
+    /// read what was published.
     async fn ingest_on_rust_analyzer(
         root: &Utf8Path,
         artifact: &ArtifactRef,
@@ -8262,10 +8319,18 @@ mod tests {
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
-                rust_analyzer()
-                    .in_workspace_root(workspace)
-                    .with_session_bounds(bounds)
-                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+                rust_analyzer_declared(|candidate| crate::lsp::detect::ServerCandidate {
+                    query_bounds: candidate.query_bounds.map(|own| {
+                        crate::lsp::detect::QueryBounds {
+                            ready_deadline: Some(ready_deadline),
+                            ..own
+                        }
+                    }),
+                    ..candidate
+                })
+                .in_workspace_root(workspace)
+                .with_session_bounds(bounds)
+                .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
             .ingest(root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await;
@@ -8969,6 +9034,67 @@ mod tests {
         );
     }
 
+    /// A server's own declared ready bound, not the session-wide one, is the
+    /// wait for its load: a server slower than the session-wide bound but
+    /// within its own passes, and one that outlasts its own shorter bound is
+    /// refused naming that bound where its declaration holds it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_servers_own_ready_bound_is_the_wait_for_its_load() {
+        let ms = std::time::Duration::from_millis;
+        for (case, session_wide, own, load, passes) in [
+            (
+                "slower than the session-wide bound, within its own",
+                ms(300),
+                ms(60_000),
+                ms(1_500),
+                true,
+            ),
+            (
+                "slower than its own bound, within the session-wide one",
+                ms(60_000),
+                ms(300),
+                ms(3_600_000),
+                false,
+            ),
+        ] {
+            let artifact = ArtifactRef::new("github.com/me/own-ready", "main").unwrap();
+            let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+            bounds.ready_deadline = session_wide;
+            let (call_timeout, query_deadline) = (bounds.call_timeout, bounds.query_deadline);
+            let servers = loading_server_declared(load, "", move |candidate| {
+                crate::lsp::detect::ServerCandidate {
+                    query_bounds: Some(crate::lsp::detect::QueryBounds {
+                        call_timeout,
+                        query_deadline,
+                        ready_deadline: Some(own),
+                    }),
+                    ..quiescent_signal(candidate)
+                }
+            });
+            let (_storage, outcome) = ingest_with_loading_server(servers, bounds, &artifact).await;
+            if passes {
+                outcome.unwrap_or_else(|e| panic!("{case}: {e}"));
+                continue;
+            }
+            let error = outcome.expect_err(case);
+            let IngestError::CallEdges(CallEdgeError::TimedOut(timed)) = &error else {
+                panic!("{case}: expected a call-edge time-bound refusal, got {error:?}");
+            };
+            assert_eq!(
+                (timed.bound, timed.after, timed.own_bound),
+                ("ready_deadline_ms", own, true),
+                "{case}"
+            );
+            let text = error.to_string();
+            assert!(
+                text.contains(
+                    "`rust` server declaration's query_bounds.ready_deadline_ms = 300 ms"
+                ),
+                "{case}: {text}"
+            );
+        }
+    }
+
     /// A server with NO declared ready signal is gated by the probe alone, and
     /// one whose probe never resolves REFUSES the ingest by the same declared
     /// ready deadline a held-back signal does: the refusal names the bound and
@@ -9554,8 +9680,9 @@ mod tests {
 
     /// A crate one directory below the ingest root, ingested three times by one
     /// warm server. Unchanged bytes write no row. A change to `shapes.rs`
-    /// restates its own rows, the artifact, and the rows of `lib.rs`, which
-    /// depends on it through the calls into it the server finds.
+    /// restates its own rows. `lib.rs` depends on it through the calls into
+    /// it the server finds, but no row holds a summary, so none is at stake
+    /// and `lib.rs` keeps its rows.
     #[tokio::test(flavor = "multi_thread")]
     async fn unchanged_rows_are_kept_and_a_one_file_change_writes_only_what_depends_on_it() {
         let dir = TempDir::new().expect("tempdir");
@@ -9686,11 +9813,9 @@ mod tests {
                 .count()
         );
 
-        // One file changed. Its rows are written, and so are the rows of the
-        // crate root that holds the module above it — a dependant of the
-        // change, restated with its whole file — and
-        // the artifact above both. Every row of a file holding no dependant
-        // keeps the window it opened at snapshot 1.
+        // One file changed. Its rows are written, and the artifact's may be.
+        // Every other row keeps the window it opened at snapshot 1, the rows
+        // of the dependant `lib.rs` too: none of them holds a summary.
         commit(&edited_shapes);
         let third = ingest(3).await;
         assert_eq!(
@@ -9711,33 +9836,32 @@ mod tests {
         let stray: Vec<&str> = rewritten
             .iter()
             .filter(|n| {
-                !under(n, "rust/src/shapes.rs")
-                    && !under(n, "rust/src/lib.rs")
-                    && n.core.id.as_str() != artifact.to_string()
+                !under(n, "rust/src/shapes.rs") && n.core.id.as_str() != artifact.to_string()
             })
             .map(|n| n.core.id.as_str())
             .collect();
         assert!(
             stray.is_empty(),
-            "rows depending on nothing that changed were rewritten: {stray:?}"
+            "rows outside the changed file were rewritten: {stray:?}"
         );
         assert_eq!(
             u64::try_from(rewritten.len()).expect("fits"),
             third.nodes_written,
             "the report counts exactly the rows the store opened"
         );
-        let extra_rows: Vec<&Node> = open
-            .iter()
-            .filter(|n| under(n, "rust/src/extra.rs"))
-            .collect();
-        assert!(!extra_rows.is_empty());
-        assert!(
-            extra_rows
+        for file in ["rust/src/extra.rs", "rust/src/lib.rs"] {
+            let rows: Vec<&Node> = open
                 .iter()
-                .all(|n| n.version.snapshot_start == Snapshot::committed(1).unwrap()),
-            "a file holding no dependant of the change was rewritten"
-        );
-        assert_eq!(third.unchanged.files, first.files_ingested - 2, "{third:?}");
+                .filter(|n| under(n, file) && !under(n, "rust/src/shapes.rs"))
+                .collect();
+            assert!(!rows.is_empty(), "{file} has rows");
+            assert!(
+                rows.iter()
+                    .all(|n| n.version.snapshot_start == Snapshot::committed(1).unwrap()),
+                "{file} holds no summary and no change, yet was rewritten"
+            );
+        }
+        assert_eq!(third.unchanged.files, first.files_ingested - 1, "{third:?}");
     }
 
     /// Writes `summary` onto `id`'s open row the way enrichment does: one CAS
@@ -9791,6 +9915,7 @@ mod tests {
                         expected_content_fingerprint: node.core.content_fingerprint(),
                         expected_prior_enrichment: node.enrichment.clone(),
                         children,
+                        dependencies: BTreeMap::new(),
                     },
                 },
                 crate::testing::expected_vector(),
@@ -9874,14 +9999,30 @@ mod tests {
         );
     }
 
-    /// `f` and `k` call `g`, each from a file of its own; `lone` calls nothing.
-    /// `g` changes and no byte of `f`, `k` or `lone` does. `f`, summarised,
-    /// and `k`, never summarised, are both dependants of a change: each is
-    /// written again with a new row, `f` without the summary it no
-    /// longer earns, so it is offered for one again. `lone`
-    /// and its file are kept.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_dependant_of_a_changed_node_is_restated_and_owes_a_new_summary() {
+    /// The id of the unit `name` of the tree [`ingest_a_callee_edit`] reads.
+    fn dependant_unit(artifact: &ArtifactRef, name: &str) -> NodeId {
+        let file = match name {
+            "f" => "a",
+            "g" => "b",
+            "k" => "c",
+            _ => "d",
+        };
+        hylla_model::NodeIdBuilder::new(artifact)
+            .segment(format!("rust/src/{file}.rs"))
+            .segment(name)
+            .build()
+    }
+
+    /// `f` and `k` call `g`, each from a file of its own; `lone` calls
+    /// nothing. Ingests the tree at snapshot 1, summarises each unit of
+    /// `summarised` as enrichment does, changes only `g`'s body and ingests
+    /// again at snapshot 2: structural when `structural`, else with content
+    /// vectors. Returns the store, the artifact and the second report.
+    async fn ingest_a_callee_edit(
+        structural: bool,
+        summarised: &[&str],
+        replay_after_summary_of: Option<&str>,
+    ) -> (SqliteStorage, ArtifactRef, IngestReport) {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
         let mut fixture = [
@@ -9915,7 +10056,6 @@ mod tests {
         let bounds = session_bounds(std::time::Duration::from_secs(60));
         let pool = crate::LspSessionPool::new();
         let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-            .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
                 server
@@ -9925,17 +10065,10 @@ mod tests {
                     .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
             )
             .with_session_pool(pool.clone());
-        let unit = |name: &str| {
-            let file = match name {
-                "f" => "a",
-                "g" => "b",
-                "k" => "c",
-                _ => "d",
-            };
-            hylla_model::NodeIdBuilder::new(&artifact)
-                .segment(format!("rust/src/{file}.rs"))
-                .segment(name)
-                .build()
+        let pipeline = if structural {
+            pipeline.with_structural_only()
+        } else {
+            pipeline.with_content_embedding(crate::testing::content_embedding_runtime())
         };
 
         // `commit_files` writes no index, so git reports the tree dirty.
@@ -9956,7 +10089,10 @@ mod tests {
                 "the fixture needs {caller} -> g: {calls:?}"
             );
         }
-        summarize(&storage, &scope, &unit("f"), "f returns g").await;
+        for name in summarised {
+            let summary = format!("{name} returns g");
+            summarize(&storage, &scope, &dependant_unit(&artifact, name), &summary).await;
+        }
 
         fixture[3].1 = "pub fn g() -> i32 {\n    2\n}\n";
         commit_files(&root, &fixture);
@@ -9974,17 +10110,63 @@ mod tests {
             1,
             "the warm server follows the new head: the second ingest started none"
         );
-
-        let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
-        for name in ["f", "k"] {
-            let open = storage.get_node(&scope, &unit(name)).await.expect("open");
-            assert_eq!(
-                open.version.snapshot_start,
-                at(2),
-                "`{name}` depends on the changed `g`: it owes a new row"
-            );
+        if let Some(name) = replay_after_summary_of {
+            let summary = format!("{name} returns the new g");
+            summarize(&storage, &scope, &dependant_unit(&artifact, name), &summary).await;
+            let replayed = pipeline
+                .ingest_allow_dirty(
+                    &root,
+                    artifact.clone(),
+                    Snapshot::committed(2).unwrap(),
+                    true,
+                )
+                .await
+                .expect("an exact retry of the finalized candidate replays it");
+            assert_eq!(replayed.nodes_written, second.nodes_written, "{replayed:?}");
         }
+        (storage, artifact, second)
+    }
+
+    /// The open rows the second ingest of [`ingest_a_callee_edit`] wrote, by
+    /// id, and whether any open row lies outside `files`.
+    async fn rows_written_again(
+        storage: &SqliteStorage,
+        scope: &Scope,
+        files: &[&str],
+    ) -> (Vec<String>, Vec<String>) {
+        let again = Snapshot::committed(2).unwrap();
+        let mut inside = Vec::new();
+        let mut outside = Vec::new();
+        for node in node_rows(storage, scope, None).await {
+            if node.version.snapshot_start != again {
+                continue;
+            }
+            let id = node.core.id.to_string();
+            if files.iter().any(|file| id.contains(file)) {
+                inside.push(id);
+            } else {
+                outside.push(id);
+            }
+        }
+        (inside, outside)
+    }
+
+    /// The developer's ruling: a new row only where a summary is at stake.
+    /// `g` changes and no byte of `f`, `k` or `lone` does. `f` held a
+    /// summary that described the old `g`: it is written again with a new
+    /// row and no summary, so the feed offers it again. `k` held none: it
+    /// keeps its row and its call, and the feed offers it as before. Nothing
+    /// outside the files of `g` and `f` is written, so nothing else is
+    /// embedded again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_summarised_dependant_is_restated_and_an_unsummarised_one_keeps_its_row() {
+        let (storage, artifact, second) = ingest_a_callee_edit(false, &["f"], None).await;
+        let scope = Scope::Artifact(artifact.clone());
+        let unit = |name: &str| dependant_unit(&artifact, name);
+        let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
+
         let f = storage.get_node(&scope, &unit("f")).await.expect("f");
+        assert_eq!(f.version.snapshot_start, at(2), "f's summary is at stake");
         assert_eq!(f.enrichment, None, "f's summary described the old g");
         let history = all_committed_rows(&storage, &scope).await;
         assert!(
@@ -9993,13 +10175,251 @@ mod tests {
                 && n.enrichment.is_some()),
             "the summarised row closed at the change, summary and all"
         );
-        let lone = storage.get_node(&scope, &unit("lone")).await.expect("lone");
+        let g = storage.get_node(&scope, &unit("g")).await.expect("g");
         assert_eq!(
-            lone.version.snapshot_start,
-            at(1),
-            "nothing lone needs changed"
+            (g.version.snapshot_start, g.enrichment),
+            (at(2), None),
+            "g changed"
         );
-        assert!(second.unchanged.files >= 1, "d.rs is kept: {second:?}");
+        for name in ["k", "lone"] {
+            let open = storage.get_node(&scope, &unit(name)).await.expect("open");
+            assert_eq!(
+                (open.version.snapshot_start, open.enrichment),
+                (at(1), None),
+                "`{name}` holds no summary: it keeps its row"
+            );
+        }
+        let calls: BTreeSet<(String, String)> =
+            call_edges(&storage, &artifact).await.into_iter().collect();
+        assert_eq!(
+            calls,
+            [("f", "g"), ("k", "g")]
+                .map(|(a, b)| (a.to_owned(), b.to_owned()))
+                .into(),
+            "every call is still open"
+        );
+        let (inside, outside) =
+            rows_written_again(&storage, &scope, &["rust/src/a.rs", "rust/src/b.rs"]).await;
+        assert!(!inside.is_empty(), "the two files are written");
+        assert!(outside.is_empty(), "written outside them: {outside:?}");
+        assert!(
+            second.unchanged.files >= 2,
+            "c.rs and d.rs are kept: {second:?}"
+        );
+    }
+
+    /// A structural re-ingest with no summary anywhere: `g`'s body changes,
+    /// and only `g`'s file is written again. Its callers keep their rows and
+    /// their calls.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_structural_re_ingest_of_a_body_edit_writes_only_the_edited_file() {
+        let (storage, artifact, second) = ingest_a_callee_edit(true, &[], None).await;
+        let scope = Scope::Artifact(artifact.clone());
+        let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
+        for name in ["f", "k", "lone"] {
+            let open = storage
+                .get_node(&scope, &dependant_unit(&artifact, name))
+                .await
+                .expect("open");
+            assert_eq!(open.version.snapshot_start, at(1), "`{name}` keeps its row");
+        }
+        let calls: BTreeSet<(String, String)> =
+            call_edges(&storage, &artifact).await.into_iter().collect();
+        assert_eq!(
+            calls,
+            [("f", "g"), ("k", "g")]
+                .map(|(a, b)| (a.to_owned(), b.to_owned()))
+                .into(),
+            "every call is still open"
+        );
+        let (inside, outside) = rows_written_again(&storage, &scope, &["rust/src/b.rs"]).await;
+        assert!(
+            inside.contains(&dependant_unit(&artifact, "g").to_string()),
+            "g is written: {inside:?}"
+        );
+        assert!(outside.is_empty(), "written outside b.rs: {outside:?}");
+        assert!(second.unchanged.nodes > 0, "{second:?}");
+    }
+
+    /// The developer's words: "a node that doesn't change may have different
+    /// edges per version". No byte changes between the ingests: only what the
+    /// server answers for `k` does. `k` keeps its row and its call to `g`.
+    /// The call it no longer makes closes, and nothing else of its file is
+    /// written. A retry of that candidate replays it. When the call comes back,
+    /// only that call opens.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unchanged_node_keeps_its_row_when_only_one_outbound_edge_changes() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        commit_files(
+            &root,
+            &[
+                (
+                    "rust/Cargo.toml",
+                    "[package]\nname = \"edges\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+                ),
+                ("rust/src/lib.rs", "pub mod b;\npub mod c;\npub mod d;\n"),
+                ("rust/src/b.rs", "pub fn g() -> i32 {\n    1\n}\n"),
+                (
+                    "rust/src/c.rs",
+                    "pub fn k() -> i32 {\n    crate::b::g() + crate::d::lone()\n}\n\npub fn sibling() -> i32 {\n    2\n}\n",
+                ),
+                ("rust/src/d.rs", "pub fn lone() -> i32 {\n    7\n}\n"),
+            ],
+        );
+        let (_ws, workspace) = workspace_base();
+        let artifact = ArtifactRef::new("github.com/me/edges", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (_blobs, blob_dir) = blob_store();
+        let blob_root = utf8_root(&blob_dir);
+        let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
+        let unit = |file: &str, name: &str| {
+            hylla_model::NodeIdBuilder::new(&artifact)
+                .segment(format!("rust/src/{file}.rs"))
+                .segment(name)
+                .build()
+        };
+        // Each ingest asks a server of its own, so each may answer
+        // differently for bytes that did not change.
+        let ingest = |snapshot: i64, answer: &'static [(&'static str, &'static str)]| {
+            let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(
+                storage.clone(),
+                None,
+                FsBlobStore::new(blob_root.clone()),
+            )
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(
+                warm_rust_server(&[&calls(answer)])
+                    .in_workspace_root(workspace.clone())
+                    .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
+                    // Closed at release: the next ingest starts its own.
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+            )
+            .with_structural_only();
+            let root = root.clone();
+            let artifact = artifact.clone();
+            async move {
+                pipeline
+                    // `commit_files` writes no index, so git reports the tree dirty.
+                    .ingest_allow_dirty(&root, artifact, at(snapshot), true)
+                    .await
+                    .expect("ingest")
+            }
+        };
+        // Every row ever written, closed history included.
+        let history = || async {
+            let nodes = all_committed_rows(&storage, &scope).await;
+            let mut edges = Vec::new();
+            let mut rows = storage.edges(hylla_model::EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(hylla_model::SnapshotPredicate::AtOrAfter(
+                    Snapshot::committed(0).expect("band zero"),
+                )),
+                ..Default::default()
+            });
+            while let Some(edge) = rows.next().await {
+                edges.push(edge.expect("edge row"));
+            }
+            (nodes, edges)
+        };
+        let both: &'static [(&'static str, &'static str)] = &[("k", "g"), ("k", "lone")];
+        let one: &'static [(&'static str, &'static str)] = &[("k", "g")];
+        let k = unit("c", "k");
+        let dropped = |edge: &hylla_model::Edge| edge.from == k && edge.to == unit("d", "lone");
+
+        ingest(1, both).await;
+        let (nodes_before, edges_before) = history().await;
+        assert!(
+            edges_before.iter().any(dropped)
+                && edges_before
+                    .iter()
+                    .any(|e| e.from == k && e.to == unit("b", "g")),
+            "the fixture needs k -> g and k -> lone: {edges_before:?}"
+        );
+
+        let second = ingest(2, one).await;
+        for (file, name) in [("c", "k"), ("c", "sibling"), ("b", "g"), ("d", "lone")] {
+            let open = storage
+                .get_node(&scope, &unit(file, name))
+                .await
+                .expect("open");
+            assert_eq!(open.version.snapshot_start, at(1), "`{name}` keeps its row");
+        }
+        let (nodes_after, edges_after) = history().await;
+        assert_eq!(
+            nodes_after.len(),
+            nodes_before.len(),
+            "a node row was written: {second:?}"
+        );
+        assert_eq!(second.nodes_written, 0, "{second:?}");
+        assert_eq!(
+            edges_after.len(),
+            edges_before.len(),
+            "the dropped call closes in place; no edge row is added"
+        );
+        assert_eq!(
+            second.windows_closed, 1,
+            "only the dropped call closes: {second:?}"
+        );
+        for edge in &edges_after {
+            let expected = if dropped(edge) {
+                hylla_model::SnapshotWindow::open(at(1))
+                    .close(at(2))
+                    .expect("forward")
+            } else {
+                hylla_model::SnapshotWindow::open(at(1))
+            };
+            assert_eq!(edge.version, expected, "{edge:?}");
+        }
+
+        let replayed = ingest(2, one).await;
+        assert_eq!(
+            replayed.nodes_written, 0,
+            "a retry replays the candidate: {replayed:?}"
+        );
+
+        let third = ingest(3, both).await;
+        assert_eq!(third.nodes_written, 0, "{third:?}");
+        assert_eq!(third.windows_closed, 0, "{third:?}");
+        let (nodes_last, edges_last) = history().await;
+        assert_eq!(
+            nodes_last.len(),
+            nodes_before.len(),
+            "a node row was written"
+        );
+        assert_eq!(
+            edges_last.len(),
+            edges_before.len() + 1,
+            "only the call that came back opens"
+        );
+        let reopened: Vec<&hylla_model::Edge> = edges_last
+            .iter()
+            .filter(|e| dropped(e) && e.version.is_open())
+            .collect();
+        assert_eq!(reopened.len(), 1, "{edges_last:?}");
+        assert_eq!(reopened[0].version.snapshot_start, at(3));
+    }
+
+    /// A retry of the finalized candidate after a summary landed in place on
+    /// `k`, the caller whose row the first attempt kept, replays the
+    /// candidate: it reads the first attempt's choice from the row's window,
+    /// so it writes what that attempt wrote and its digest matches. `k`'s
+    /// summary was grounded in the new `g` and stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_retry_after_a_summary_lands_on_a_kept_dependant_replays() {
+        let (storage, artifact, _second) = ingest_a_callee_edit(false, &[], Some("k")).await;
+        let scope = Scope::Artifact(artifact.clone());
+        let k = storage
+            .get_node(&scope, &dependant_unit(&artifact, "k"))
+            .await
+            .expect("k");
+        assert_eq!(k.version.snapshot_start, Snapshot::committed(1).unwrap());
+        assert_eq!(
+            k.enrichment.map(|e| e.summary),
+            Some("k returns the new g".to_owned()),
+            "the summary written after the first attempt stays"
+        );
     }
 
     /// The tree the own-bytes rows ingest: `lib.rs` declares `shared`,

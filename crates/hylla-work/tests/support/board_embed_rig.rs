@@ -17,6 +17,7 @@ use hylla_storage_sqlite::BoardEmbedClock;
 use hylla_test_support::fixture_server::{
     EmbeddingsCall, EmbeddingsReply, bag_of_words_vector, spawn_embeddings_server,
 };
+use hylla_test_support::rows::open_sql;
 use hylla_work::board_embed::{
     BoardEmbedPorts, BoardEmbedWorker, CurrentCascade, DeclaredEmbedders, RequestCounts,
     board_embed_worker, worker_settings,
@@ -225,7 +226,10 @@ impl Rig {
         hylla_model::Snapshot::new(
             self.raw()
                 .query_row(
-                    "SELECT snapshot_start FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
+                    &format!(
+                        "SELECT snapshot_start FROM nodes WHERE node_id = ?1 AND {open}",
+                        open = open_sql("")
+                    ),
                     [id.as_str()],
                     |row| row.get(0),
                 )
@@ -401,8 +405,11 @@ impl Rig {
     pub fn open_vectors(&self, id: &NodeId) -> i64 {
         self.raw()
             .query_row(
-                "SELECT count(*) FROM node_embeddings
-                 WHERE node_id = ?1 AND facet = 'content' AND snapshot_end IS NULL",
+                &format!(
+                    "SELECT count(*) FROM node_embeddings
+                 WHERE node_id = ?1 AND facet = 'content' AND {open}",
+                    open = open_sql("")
+                ),
                 [id.as_str()],
                 |row| row.get(0),
             )
@@ -413,10 +420,11 @@ impl Rig {
     pub fn open_vector_bytes(&self) -> Vec<(String, Vec<u8>)> {
         let conn = self.raw();
         let mut stmt = conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT node_id, embedding FROM node_embeddings
-                 WHERE facet = 'content' AND snapshot_end IS NULL ORDER BY node_id",
-            )
+                 WHERE facet = 'content' AND {open} ORDER BY node_id",
+                open = open_sql("")
+            ))
             .expect("prepare");
         stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
             .expect("query")
@@ -427,7 +435,10 @@ impl Rig {
     pub fn all_open_vectors(&self) -> i64 {
         self.raw()
             .query_row(
-                "SELECT count(*) FROM node_embeddings WHERE facet = 'content' AND snapshot_end IS NULL",
+                &format!(
+                    "SELECT count(*) FROM node_embeddings WHERE facet = 'content' AND {open}",
+                    open = open_sql("")
+                ),
                 [],
                 |row| row.get(0),
             )

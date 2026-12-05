@@ -6,6 +6,7 @@
 use crate::board_embed_rig as rig;
 
 use hylla_model::NodeId;
+use hylla_test_support::rows::{closed_sql, open_sql};
 use rig::{Rig, orch, until_idle};
 
 const VECTORS: &str = "node_embeddings";
@@ -20,14 +21,16 @@ fn print_counts(rig: &Rig, id: &NodeId, kind: &str, step: &str) -> i64 {
         conn.query_row(sql, [id.as_str()], |r| r.get(0))
             .expect("count")
     };
-    let open = count(
+    let open = count(&format!(
         "SELECT count(*) FROM node_embeddings
-         WHERE node_id = ?1 AND facet = 'content' AND snapshot_end IS NULL",
-    );
-    let closed = count(
+         WHERE node_id = ?1 AND facet = 'content' AND {open}",
+        open = open_sql("")
+    ));
+    let closed = count(&format!(
         "SELECT count(*) FROM node_embeddings
-         WHERE node_id = ?1 AND facet = 'content' AND snapshot_end IS NOT NULL",
-    );
+         WHERE node_id = ?1 AND facet = 'content' AND {closed}",
+        closed = closed_sql("")
+    ));
     let node_rows = count("SELECT count(*) FROM nodes WHERE node_id = ?1");
     let rows: i64 = conn
         .query_row(&format!("SELECT count(*) FROM {VECTORS}"), [], |r| r.get(0))

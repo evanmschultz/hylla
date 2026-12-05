@@ -81,6 +81,7 @@ impl WorkGraph {
         match self.format {
             BoardFormat::Legacy => self.record_receipt_nodes(items, recipient, stage).await,
             BoardFormat::Compact => self.stamp_receipts(items, recipient, stage).await,
+            BoardFormat::Lean => Err(crate::lean_not_built("a board receipt")),
         }
     }
 

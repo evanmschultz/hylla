@@ -49,8 +49,9 @@ pub struct RetractionArgs {
     /// (the papers a matched retraction fact grounds live under this artifact).
     #[arg(long)]
     pub artifact_id: String,
-    /// The branch/edition line the veracity writes pin to — mirrors
-    /// `hylla ingest repo`'s `--branch`.
+    /// The branch/edition line the veracity writes pin to. Defaults to `main`:
+    /// this command reads no checkout, so papers ingested from another branch
+    /// need `--branch` naming it.
     #[arg(long, default_value = "main")]
     pub branch: String,
     /// Local Retraction Watch CSV to parse (offline PRIMARY source): a dump or

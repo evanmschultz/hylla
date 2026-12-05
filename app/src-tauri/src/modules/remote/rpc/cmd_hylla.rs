@@ -946,14 +946,22 @@ mod tests {
                     "prompt_profile": "default",
                 })
             };
-            let r = p
+            let mut r = p
                 .call("hylla_ingest_start", json!({"request": ingest(&art_a)}))
                 .await;
-            let d = seen_typed(hylla::hylla_ingest_start(st(), from(&ingest(&art_b))).await);
+            let mut d = seen_typed(hylla::hylla_ingest_start(st(), from(&ingest(&art_b))).await);
             assert!(
                 matches!(&r, Ok(v) if v["nodes_written"].as_u64() > Some(0)),
                 "the phone's ingest wrote nothing: {r:?}"
             );
+            // Each summary names the artifact its own call ingested, A or B:
+            // check each, then compare the rest of the two answers.
+            for (answer, artifact) in [(&mut r, &art_a), (&mut d, &art_b)] {
+                let Ok(Value::Object(summary)) = answer else {
+                    panic!("an ingest answers a summary: {answer:?}");
+                };
+                assert_eq!(summary.remove("artifact").as_ref(), Some(artifact));
+            }
             pairs.push(("hylla_ingest_start", r, d));
 
             let r = p.call("hylla_ingest_choices", json!({})).await;

@@ -181,6 +181,22 @@ impl IntoResponse for FeError {
             | FeError::VectorModeUndeclaredEmbedding
             | FeError::StructuralOnlyArtifact { .. }
             | FeError::StructuralOnlyInCorpus { .. } => StatusCode::BAD_REQUEST,
+            // The caller fixes these: check out a branch, name the id the core
+            // could not decide, or leave out a branch an older client sent.
+            // A git folder it cannot read stays 500.
+            FeError::CheckoutArtifact(
+                hylla_ingest::CheckoutArtifactError::DetachedHead { .. }
+                | hylla_ingest::CheckoutArtifactError::NotOnABranch { .. }
+                | hylla_ingest::CheckoutArtifactError::NoFolderName { .. }
+                | hylla_ingest::CheckoutArtifactError::SentBranchDiffers { .. }
+                | hylla_ingest::CheckoutArtifactError::Invalid(_)
+                | hylla_ingest::CheckoutArtifactError::Repository {
+                    source:
+                        hylla_ingest::RepositoryIdError::UnreadableRemote { .. }
+                        | hylla_ingest::RepositoryIdError::NoMainCheckout { .. },
+                    ..
+                },
+            ) => StatusCode::BAD_REQUEST,
             // Retained checkpoint this build cannot read: the REQUEST is
             // well-formed and the server is healthy, so neither 400 nor 500
             // names the fix. The conflict is with the artifact's persisted
@@ -400,8 +416,9 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
 /// `report.embedding.embedded()` — NO new report type, and the
 /// `Vectorless`/`Unknown` → `None` collapse is the SOURCE's, not this
 /// projection's. Three-state semantics: [`IngestSummary::embedded`].
-fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
+fn ingest_summary(report: hylla_ingest::IngestReport, artifact: ArtifactRef) -> IngestSummary {
     IngestSummary {
+        artifact,
         files_walked: report.files_walked,
         files_ingested: report.files_ingested,
         files_skipped: report.files_skipped,
@@ -1223,7 +1240,13 @@ impl LiveFeApi {
     /// that method holds ONE emit point every `Err` must pass — a body with
     /// several `return Err` arms cannot log once without duplicating the emit
     /// per arm, which is how an arm added later ships silent.
-    async fn ingest_start_inner(&self, req: &IngestRequest) -> Result<IngestSummary, FeError> {
+    /// The ingest; `decided` holds the artifact the core decided once it has,
+    /// so a later refusal can name it.
+    async fn ingest_start_inner(
+        &self,
+        req: &IngestRequest,
+        decided: &mut Option<ArtifactRef>,
+    ) -> Result<IngestSummary, FeError> {
         // The root is user-typed FE input. Reaching the walk turns a malformed
         // path into an opaque storage-backend error the mapper answers 500,
         // reporting a caller mistake as a server fault. Only kinds a caller
@@ -1254,6 +1277,20 @@ impl LiveFeApi {
             }
             _ => {}
         }
+        // The core names the artifact and checks a branch an older client
+        // still sends; nothing is decided here.
+        let artifact = hylla_ingest::artifact_for_ingest(
+            &hylla_ingest::GitCheckout,
+            &req.repo,
+            req.artifact.artifact_id.as_deref(),
+            req.artifact.sent_branch.as_deref(),
+        )
+        .map_err(|error| match error {
+            hylla_ingest::CheckoutArtifactError::Invalid(invalid) => FeError::InvalidInput(invalid),
+            other => FeError::CheckoutArtifact(other),
+        })?;
+        *decided = Some(artifact.clone());
+        checked_artifact(&artifact)?;
         // Deferred refusal, BEFORE any write: a declaration that failed to
         // resolve surfaces its OWN cause here. Falling through would run the
         // pipeline's no-declaration guard and name a missing declaration that is
@@ -1292,8 +1329,7 @@ impl LiveFeApi {
         // into the pipeline request and atomically published with finalization, so
         // changed repo OR release bytes cannot replay a different winner and a
         // returned success can never precede mapping durability.
-        let snapshot =
-            select_release_candidate(self.storage.as_ref(), &req.artifact, release).await?;
+        let snapshot = select_release_candidate(self.storage.as_ref(), &artifact, release).await?;
         let mapping = exact_release_mapping(snapshot, release);
         // Without a source nothing is declared: an embedding ingest refuses any
         // parser node rather than guessing its class.
@@ -1331,7 +1367,7 @@ impl LiveFeApi {
             .with_artifact_type(declared.artifact_type)
             .with_plan_gate(declared.gate);
         let report = pipeline
-            .ingest_with_publication(&req.repo, req.artifact.clone(), snapshot, Some(mapping))
+            .ingest_with_publication(&req.repo, artifact.clone(), snapshot, Some(mapping))
             .await
             .map_err(map_code_ingest_error)?;
 
@@ -1353,15 +1389,15 @@ impl LiveFeApi {
                         )
                     })
                 })?;
-            sink.record_artifact_root(&req.artifact, &root).await?;
+            sink.record_artifact_root(&artifact, &root).await?;
         }
         // Recorded AFTER publication, as the CLI and MCP hosts do: the corpus
         // and settings are separate databases.
         declarations
-            .record_prompt_set(&req.artifact, &declared.prompt_set)
+            .record_prompt_set(&artifact, &declared.prompt_set)
             .await?;
 
-        Ok(ingest_summary(report))
+        Ok(ingest_summary(report, artifact))
     }
 }
 
@@ -1475,12 +1511,26 @@ impl FeApi for LiveFeApi {
         // the desktop's log see nothing otherwise — and an emit per storage
         // call, or in `into_response` (which holds only the error), could
         // neither name the request nor stay singular. `IngestRequest` carries a
-        // root, an artifact identity and a semver string: no env value, so no
-        // field here can carry a secret.
-        self.ingest_start_inner(&req).await.inspect_err(|error| {
+        // root, the artifact identity it names, if any, and a semver string: no
+        // env value, so no field here can carry a secret.
+        let mut decided = None;
+        let result = self.ingest_start_inner(&req, &mut decided).await;
+        result.inspect_err(|error| {
+            // The artifact the core decided, when the refusal came after it;
+            // the request's own values otherwise, empty where it left one out.
+            let (artifact_id, branch) = match &decided {
+                Some(artifact) => (
+                    artifact.artifact_id.to_string(),
+                    artifact.branch.to_string(),
+                ),
+                None => (
+                    req.artifact.artifact_id.clone().unwrap_or_default(),
+                    req.artifact.sent_branch.clone().unwrap_or_default(),
+                ),
+            };
             tracing::warn!(
-                artifact_id = %req.artifact.artifact_id,
-                branch = %req.artifact.branch,
+                artifact_id = %artifact_id,
+                branch = %branch,
                 root = %req.repo,
                 error = %error,
                 "ingest refused"
@@ -1642,6 +1692,7 @@ mod tests {
             query_bounds: Some(hylla_settings::LspQueryBounds {
                 call_timeout_ms: 1_500,
                 query_deadline_ms: 2_500,
+                ready_deadline_ms: None,
                 why: Some("slow macro".into()),
             }),
             ..hylla_settings::LspCandidate::new("srv", vec![])
@@ -1651,6 +1702,7 @@ mod tests {
             Some(hylla_ingest::QueryBounds {
                 call_timeout: std::time::Duration::from_millis(1_500),
                 query_deadline: std::time::Duration::from_millis(2_500),
+                ready_deadline: None,
             })
         );
         let none = hylla_settings::LspCandidate::new("srv", vec![]);
@@ -3544,6 +3596,217 @@ mod tests {
         );
     }
 
+    /// A clean checkout of `files` on `feature-x` at `<dir>/checkout`, whose
+    /// `origin` is `https://GitHub.com/a/b.git`.
+    fn checkout_on_feature_x(
+        dir: &TempDir,
+    ) -> (Utf8PathBuf, hylla_ingest::testing::git_repo::GitRepo) {
+        let root = dir.path().join("checkout");
+        std::fs::create_dir_all(&root).expect("the checkout");
+        let repo = hylla_ingest::testing::git_repo::GitRepo::init(&root);
+        let files: &[(&str, &[u8])] = &[("lib.rs", b"fn foo() -> i32 {\n    1\n}\n")];
+        repo.commit("feature-x", None, files);
+        repo.checkout("feature-x", files);
+        let config = root.join(".git/config");
+        let mut text = std::fs::read_to_string(&config).expect("the config");
+        text.push_str("[remote \"origin\"]\n\turl = https://GitHub.com/a/b.git\n");
+        std::fs::write(&config, text).expect("write the config");
+        let root = Utf8PathBuf::from_path_buf(root).expect("utf8 checkout");
+        (root, repo)
+    }
+
+    fn naming(repo: Utf8PathBuf, artifact: crate::dto::IngestArtifact) -> IngestRequest {
+        IngestRequest {
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
+            repo,
+            artifact,
+            version: "0.0.1".into(),
+        }
+    }
+
+    /// The core reads the repository's id from its `origin` unless the
+    /// request names it, and the branch is always the one the checkout has
+    /// checked out. The summary says what was stored under.
+    #[tokio::test]
+    async fn ingest_start_stores_under_the_checkouts_branch_and_its_repository_unless_named() {
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone()).await;
+        let dir = TempDir::new().expect("tempdir");
+        let (root, _repo) = checkout_on_feature_x(&dir);
+        let cases = [
+            ("nothing named", None, ("github.com/a/b", "feature-x")),
+            (
+                "the id named",
+                Some("github.com/hylla-io/named"),
+                ("github.com/hylla-io/named", "feature-x"),
+            ),
+        ];
+        for (name, artifact_id, (want_id, want_branch)) in cases {
+            let named = crate::dto::IngestArtifact {
+                artifact_id: artifact_id.map(str::to_owned),
+                ..Default::default()
+            };
+            let summary = api
+                .ingest_start(naming(root.clone(), named))
+                .await
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let want = ArtifactRef::new(want_id, want_branch).unwrap();
+            assert_eq!(summary.artifact, want, "{name}");
+            assert!(summary.nodes_written > 0, "{name}");
+            storage
+                .get_artifact(&want)
+                .await
+                .unwrap_or_else(|e| panic!("{name}: not stored: {e}"));
+        }
+    }
+
+    /// A detached `HEAD` is refused before anything else, as the caller's to
+    /// fix: a typed 400 naming the commit.
+    #[tokio::test]
+    async fn ingest_start_refuses_a_detached_head() {
+        let dir = TempDir::new().expect("tempdir");
+        let (root, repo) = checkout_on_feature_x(&dir);
+        let commit = repo.tip("feature-x").expect("a tip");
+        std::fs::write(root.join(".git/HEAD"), format!("{commit}\n")).expect("detach HEAD");
+        let error = LiveFeApi::new(store().await)
+            .ingest_start(naming(root, crate::dto::IngestArtifact::default()))
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(
+                error,
+                FeError::CheckoutArtifact(hylla_ingest::CheckoutArtifactError::DetachedHead { .. })
+            ),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains(&commit), "{error}");
+        assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// An older client may still send a branch. The one the checkout has is
+    /// ignored; any other is refused as the caller's to fix, and nothing is
+    /// stored under it.
+    #[tokio::test]
+    async fn ingest_start_ignores_a_sent_branch_the_checkout_has_and_refuses_another() {
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone()).await;
+        let dir = TempDir::new().expect("tempdir");
+        let (checkout, _repo) = checkout_on_feature_x(&dir);
+        let plain =
+            Utf8PathBuf::from_path_buf(dir.path().join("plain-folder")).expect("utf8 folder");
+        std::fs::create_dir_all(&plain).expect("the plain folder");
+        std::fs::write(plain.join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n").expect("a file");
+        // (name, folder, the id it stores under, the branch sent, whether it is stored)
+        let cases = [
+            (
+                "the checkout's branch",
+                &checkout,
+                "github.com/a/b",
+                "feature-x",
+                true,
+            ),
+            ("another branch", &checkout, "github.com/a/b", "main", false),
+            ("a plain folder, main", &plain, "plain-folder", "main", true),
+            (
+                "a plain folder, another",
+                &plain,
+                "plain-folder",
+                "dev",
+                false,
+            ),
+        ];
+        for (name, folder, id, sent, stored) in cases {
+            let request: IngestRequest = serde_json::from_value(serde_json::json!({
+                "repo": folder,
+                "artifact": {"branch": sent},
+                "version": "0.0.1",
+                "artifact_type": "code",
+                "prompt_profile": "default",
+            }))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let got = api.ingest_start(request).await;
+            let sent_artifact = ArtifactRef::new(id, sent).unwrap();
+            if stored {
+                let summary = got.unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(summary.artifact, sent_artifact, "{name}");
+                continue;
+            }
+            let error = got.expect_err(name);
+            let shown = error.to_string();
+            for want in [sent, folder.as_str(), "leave the branch out"] {
+                assert!(shown.contains(want), "{name}: {want:?} not in {shown}");
+            }
+            assert!(
+                matches!(
+                    error,
+                    FeError::CheckoutArtifact(
+                        hylla_ingest::CheckoutArtifactError::SentBranchDiffers { .. }
+                    )
+                ),
+                "{name}: {error:?}"
+            );
+            assert_eq!(
+                error.into_response().status(),
+                StatusCode::BAD_REQUEST,
+                "{name}"
+            );
+            assert!(
+                storage.get_artifact(&sent_artifact).await.is_err(),
+                "{name}: stored under the sent branch"
+            );
+        }
+    }
+
+    /// The wire may leave out the artifact, or either of its fields. A
+    /// `branch` an older client sends is read only as the branch it sent.
+    #[test]
+    fn an_ingest_request_may_leave_out_the_artifact_and_each_of_its_fields() {
+        // `None` leaves the key out; `Some(null)` sends it as `null`.
+        let cases = [
+            ("no artifact", None, None, None),
+            (
+                "an artifact of null",
+                Some(serde_json::json!(null)),
+                None,
+                None,
+            ),
+            ("an empty artifact", Some(serde_json::json!({})), None, None),
+            (
+                "only the branch",
+                Some(serde_json::json!({"branch": "trunk"})),
+                None,
+                Some("trunk"),
+            ),
+            (
+                "both",
+                Some(serde_json::json!({"artifact_id": "a", "branch": "trunk"})),
+                Some("a"),
+                Some("trunk"),
+            ),
+        ];
+        for (name, artifact, want_id, want_branch) in cases {
+            let mut wire = serde_json::json!({
+                "repo": "/work/r",
+                "version": "0.0.1",
+                "artifact_type": "code",
+                "prompt_profile": "default",
+            });
+            if let Some(artifact) = artifact {
+                wire["artifact"] = artifact;
+            }
+            let request: IngestRequest =
+                serde_json::from_value(wire).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(request.artifact.artifact_id.as_deref(), want_id, "{name}");
+            assert_eq!(
+                request.artifact.sent_branch.as_deref(),
+                want_branch,
+                "{name}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn ingest_start_walks_and_parses_a_real_small_rust_fixture() {
         let storage = embedding_store().await;
@@ -3564,7 +3827,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo,
-                artifact: artifact.clone(),
+                artifact: artifact.clone().into(),
                 version: "0.0.1".into(),
             })
             .await
@@ -3667,7 +3930,9 @@ mod tests {
             prompt_profile: "default".into(),
             ignore: Vec::new(),
             repo: Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8"),
-            artifact: ArtifactRef::new("hylla-fixture/lock-witness", "main").unwrap(),
+            artifact: ArtifactRef::new("hylla-fixture/lock-witness", "main")
+                .unwrap()
+                .into(),
             version: "0.0.1".into(),
         })
         .await
@@ -3840,7 +4105,9 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo,
-                artifact: ArtifactRef::new("github.com/hylla-io/fe-skip-row", "main").unwrap(),
+                artifact: ArtifactRef::new("github.com/hylla-io/fe-skip-row", "main")
+                    .unwrap()
+                    .into(),
                 version: "0.0.1".into(),
             })
             .await
@@ -3878,7 +4145,9 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo,
-                artifact: ArtifactRef::new("github.com/hylla-io/fe-bad-skip-row", "main").unwrap(),
+                artifact: ArtifactRef::new("github.com/hylla-io/fe-bad-skip-row", "main")
+                    .unwrap()
+                    .into(),
                 version: "0.0.1".into(),
             })
             .await
@@ -3953,7 +4222,9 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo,
-                artifact: ArtifactRef::new("github.com/hylla-io/no-server", "main").unwrap(),
+                artifact: ArtifactRef::new("github.com/hylla-io/no-server", "main")
+                    .unwrap()
+                    .into(),
                 version: "0.0.1".into(),
             })
             .await
@@ -4038,7 +4309,7 @@ mod tests {
             prompt_profile: "default".into(),
             ignore: Vec::new(),
             repo: repo.clone(),
-            artifact: artifact.clone(),
+            artifact: artifact.clone().into(),
             version: version.into(),
         };
         api.ingest_start(request("0.0.1"))
@@ -4295,7 +4566,8 @@ mod tests {
                 ignore: Vec::new(),
                 repo,
                 artifact: ArtifactRef::new("github.com/hylla-io/embed-decl-fixture", "main")
-                    .unwrap(),
+                    .unwrap()
+                    .into(),
                 version: "0.0.1".into(),
             })
             .await
@@ -4370,7 +4642,7 @@ mod tests {
                 prompt_profile: "math-books".into(),
                 ignore: Vec::new(),
                 repo: repo.clone(),
-                artifact: pinned.clone(),
+                artifact: pinned.clone().into(),
                 version: "0.0.1".into(),
             })
             .await
@@ -4409,7 +4681,7 @@ mod tests {
                 prompt_profile: "full".into(),
                 ignore: Vec::new(),
                 repo,
-                artifact: covered.clone(),
+                artifact: covered.clone().into(),
                 version: "0.0.1".into(),
             })
             .await
@@ -4458,7 +4730,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo,
-                artifact: faulted.clone(),
+                artifact: faulted.clone().into(),
                 version: "0.0.1".into(),
             })
             .await
@@ -4672,7 +4944,7 @@ mod tests {
             prompt_profile: "default".into(),
             ignore: Vec::new(),
             repo: repo.clone(),
-            artifact: grouped.clone(),
+            artifact: grouped.clone().into(),
             version: "0.0.1".into(),
         })
         .await
@@ -4691,7 +4963,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo,
-                artifact: flat.clone(),
+                artifact: flat.clone().into(),
                 version: "0.0.1".into(),
             })
             .await
@@ -4723,7 +4995,9 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo: repo.clone(),
-                artifact: ArtifactRef::new("github.com/hylla-io/absent-root", "main").unwrap(),
+                artifact: ArtifactRef::new("github.com/hylla-io/absent-root", "main")
+                    .unwrap()
+                    .into(),
                 version: "0.0.1".into(),
             })
             .await
@@ -4782,7 +5056,9 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo: repo.clone(),
-                artifact: ArtifactRef::new("github.com/hylla-io/root-under-file", "main").unwrap(),
+                artifact: ArtifactRef::new("github.com/hylla-io/root-under-file", "main")
+                    .unwrap()
+                    .into(),
                 version: "0.0.1".into(),
             })
             .await
@@ -4842,7 +5118,9 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo: repo.clone(),
-                artifact: ArtifactRef::new("github.com/hylla-io/over-long-name", "main").unwrap(),
+                artifact: ArtifactRef::new("github.com/hylla-io/over-long-name", "main")
+                    .unwrap()
+                    .into(),
                 version: "0.0.1".into(),
             })
             .await
@@ -4937,7 +5215,12 @@ mod tests {
             prompt_profile: "default".into(),
             ignore: Vec::new(),
             repo: missing_repo.clone(),
-            artifact: ArtifactRef::new("github.com/hylla-io/logged-refusal", "main").unwrap(),
+            // The branch an older client sends: with no checkout read, the emit
+            // names the request's own values.
+            artifact: crate::dto::IngestArtifact {
+                artifact_id: Some("github.com/hylla-io/logged-refusal".into()),
+                sent_branch: Some("main".into()),
+            },
             version: "0.0.1".into(),
         })
         .await
@@ -4985,7 +5268,9 @@ mod tests {
             prompt_profile: "default".into(),
             ignore: Vec::new(),
             repo: good_repo,
-            artifact: ArtifactRef::new("github.com/hylla-io/logged-success", "main").unwrap(),
+            artifact: ArtifactRef::new("github.com/hylla-io/logged-success", "main")
+                .unwrap()
+                .into(),
             version: "0.0.2".into(),
         })
         .await
@@ -5034,7 +5319,9 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo,
-                artifact: ArtifactRef::new("github.com/hylla-io/unreadable-root", "main").unwrap(),
+                artifact: ArtifactRef::new("github.com/hylla-io/unreadable-root", "main")
+                    .unwrap()
+                    .into(),
                 version: "0.0.1".into(),
             })
             .await;
@@ -5104,7 +5391,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo: repo.clone(),
-                artifact: neighbour.clone(),
+                artifact: neighbour.clone().into(),
                 version: "0.0.1".into(),
             })
             .await
@@ -5122,7 +5409,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo,
-                artifact: artifact.clone(),
+                artifact: artifact.clone().into(),
                 version: "0.0.1".into(),
             })
             .await
@@ -5271,7 +5558,7 @@ mod tests {
             prompt_profile: "default".into(),
             ignore: Vec::new(),
             repo,
-            artifact: artifact.clone(),
+            artifact: artifact.clone().into(),
             version: "1.2.3".into(),
         })
         .await
@@ -5323,7 +5610,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo,
-                artifact: artifact.clone(),
+                artifact: artifact.clone().into(),
                 version: "1.2".into(),
             })
             .await
@@ -5370,7 +5657,7 @@ mod tests {
             prompt_profile: "default".into(),
             ignore: Vec::new(),
             repo,
-            artifact,
+            artifact: artifact.into(),
             version: "0.0.1".into(),
         })
         .await
@@ -5445,7 +5732,7 @@ mod tests {
             prompt_profile: "default".into(),
             ignore: Vec::new(),
             repo,
-            artifact: artifact.clone(),
+            artifact: artifact.clone().into(),
             version: "1.2.3".into(),
         };
 
@@ -5508,7 +5795,7 @@ mod tests {
             prompt_profile: "default".into(),
             ignore: Vec::new(),
             repo: repo.clone(),
-            artifact: artifact.clone(),
+            artifact: artifact.clone().into(),
             version: "2.0.0".into(),
         };
         api.ingest_start(request.clone())
@@ -5611,7 +5898,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo,
-                artifact: artifact.clone(),
+                artifact: artifact.clone().into(),
                 version: "2.0.0".into(),
             })
             .await
@@ -5667,7 +5954,7 @@ mod tests {
             prompt_profile: "default".into(),
             ignore: Vec::new(),
             repo: repo.clone(),
-            artifact: artifact.clone(),
+            artifact: artifact.clone().into(),
             version: "1.0.0".into(),
         })
         .await
@@ -5695,7 +5982,7 @@ mod tests {
             prompt_profile: "default".into(),
             ignore: Vec::new(),
             repo: repo.clone(),
-            artifact: artifact.clone(),
+            artifact: artifact.clone().into(),
             version: "2.0.0".into(),
         })
         .await
@@ -5722,7 +6009,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo,
-                artifact: artifact.clone(),
+                artifact: artifact.clone().into(),
                 version: "1.0.0".into(),
             })
             .await
@@ -5763,7 +6050,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo,
-                artifact: artifact.clone(),
+                artifact: artifact.clone().into(),
                 version: "1.0.0".into(),
             })
             .await
@@ -5801,7 +6088,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo,
-                artifact: artifact(),
+                artifact: artifact().into(),
                 version: "1.0.0".into(),
             })
             .await
@@ -5837,7 +6124,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo,
-                artifact: artifact.clone(),
+                artifact: artifact.clone().into(),
                 version: "0.0.1".into(),
             })
             .await
@@ -5874,7 +6161,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 repo,
-                artifact: artifact.clone(),
+                artifact: artifact.clone().into(),
                 version: "0.0.1".into(),
             })
             .await
@@ -6207,7 +6494,7 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: vec!["*.pdf".into()],
                 repo,
-                artifact: artifact.clone(),
+                artifact: artifact.clone().into(),
                 version: "0.0.1".into(),
             })
             .await
@@ -6250,7 +6537,7 @@ mod tests {
             not_read,
             ..Default::default()
         };
-        let summary = ingest_summary(report);
+        let summary = ingest_summary(report, artifact());
         assert_eq!(summary.skip_list, skip_list);
         let wire = serde_json::to_value(&summary).expect("serialize");
         assert_eq!(
@@ -6268,7 +6555,7 @@ mod tests {
     fn ingest_summary_receipt_is_the_reports_embedded_count() {
         // No configured pass (`Vectorless`/`Unknown` both collapse to `None`).
         assert_eq!(
-            ingest_summary(hylla_ingest::IngestReport::default()).embedded,
+            ingest_summary(hylla_ingest::IngestReport::default(), artifact()).embedded,
             None
         );
 
@@ -6291,7 +6578,7 @@ mod tests {
             .expect("self-consistent completed wire"),
             ..Default::default()
         };
-        assert_eq!(ingest_summary(report).embedded, Some(3));
+        assert_eq!(ingest_summary(report, artifact()).embedded, Some(3));
 
         // Zero-eligible EXEMPTION: configured pass, ZERO eligible content => Some(0).
         let report = hylla_ingest::IngestReport {
@@ -6309,11 +6596,14 @@ mod tests {
             .expect("zero-eligible completed wire"),
             ..Default::default()
         };
-        assert_eq!(ingest_summary(report).embedded, Some(0));
+        assert_eq!(ingest_summary(report, artifact()).embedded, Some(0));
 
         // Exact key SET, not containment: a rename or an added key fails.
-        let v = serde_json::to_value(ingest_summary(hylla_ingest::IngestReport::default()))
-            .expect("to_value");
+        let v = serde_json::to_value(ingest_summary(
+            hylla_ingest::IngestReport::default(),
+            artifact(),
+        ))
+        .expect("to_value");
         let keys: Vec<&str> = v
             .as_object()
             .expect("object")
@@ -6323,6 +6613,7 @@ mod tests {
         assert_eq!(
             keys,
             vec![
+                "artifact",
                 "files_walked",
                 "files_ingested",
                 "files_skipped",
@@ -6357,7 +6648,7 @@ mod tests {
             .expect("lock report"),
             ..Default::default()
         };
-        let v = serde_json::to_value(ingest_summary(report)).expect("to_value");
+        let v = serde_json::to_value(ingest_summary(report, artifact())).expect("to_value");
         let lock = &v["lockfile_dependencies"][0];
         assert_eq!(lock["path"], "old/pnpm-lock.yaml", "{v}");
         assert_eq!(lock["not_read"]["reader"], "Pnpm", "{v}");
@@ -6380,7 +6671,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let v = serde_json::to_value(ingest_summary(report)).expect("to_value");
+        let v = serde_json::to_value(ingest_summary(report, artifact())).expect("to_value");
         assert_eq!(v["unserved_languages"][0]["language"], "go");
         assert_eq!(v["unserved_languages"][0]["files"], 2);
     }
@@ -6398,7 +6689,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let v = serde_json::to_value(ingest_summary(report)).expect("to_value");
+        let v = serde_json::to_value(ingest_summary(report, artifact())).expect("to_value");
         assert_eq!(
             v["servers_without_ready_signal"],
             serde_json::json!([{"language": "python", "command": "pyright-langserver"}])

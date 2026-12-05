@@ -28,17 +28,19 @@
 //! When the key is unset, `doc_loader` stays `None` and a PDF in the walk
 //! refuses the whole ingest before any write, naming the key.
 
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 
 use anyhow::Context;
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::{Args, Subcommand, ValueEnum};
 use hylla_blob_fs::FsBlobStore;
-use hylla_config::{Cascade, Resolved};
+use hylla_config::Cascade;
 use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::release::NextSnapshotError;
-use hylla_ingest::{IngestError, IngestPipeline, IngestReport, normalize_doi};
-use hylla_model::{ArtifactRef, NodeQuery, Scope, Snapshot, Version};
+use hylla_ingest::{IngestError, IngestPipeline, IngestReport};
+pub use hylla_ingest_host::DoiBindError;
+use hylla_ingest_host::{BindDoiError, DeclarationError, DocLoaderError, RecordError};
+use hylla_model::{ArtifactRef, Snapshot, Version};
 use hylla_storage::{SnapshotVersion, Storage};
 use hylla_storage_sqlite::SqliteStorage;
 use serde::Serialize;
@@ -52,6 +54,8 @@ use crate::cmd::retraction::RetractionArgs;
 #[derive(Debug, Subcommand)]
 pub enum IngestAction {
     /// Ingest a repo/artifact/doc into the graph (`hylla ingest repo <repo>`).
+    /// The branch is always the one the checkout has checked out; a folder
+    /// outside git is stored under `main`.
     /// WARNING: ingestion runs language servers, which EXECUTE code from the
     /// ingested source. Ingest only trusted code.
     /// Hylla does not check language project-config files such as
@@ -82,7 +86,9 @@ pub struct AbandonArgs {
     /// Stable artifact identifier of the wedged artifact.
     #[arg(long)]
     pub artifact_id: String,
-    /// Branch line the retained checkpoint is scoped to.
+    /// Branch line the retained checkpoint is scoped to. Defaults to `main`:
+    /// this command reads no checkout, so an artifact ingested from another
+    /// branch needs `--branch` naming it.
     #[arg(long, default_value = "main")]
     pub branch: String,
     /// Packed candidate snapshot, copied verbatim from the refusal. An IDENTITY
@@ -218,12 +224,12 @@ pub struct IngestArgs {
     #[arg(long, value_enum, default_value_t = IngestMode::Full)]
     pub mode: IngestMode,
     /// Stable artifact identifier (e.g. a repo URL) — part of the
-    /// identity-triple foundation key every node/edge is scoped to.
+    /// identity-triple foundation key every node/edge is scoped to. Left out,
+    /// the core names it: the repository's id from its origin address, or the
+    /// folder's name outside git. The branch is never named: it is the one
+    /// the checkout has checked out.
     #[arg(long)]
-    pub artifact_id: String,
-    /// The branch/edition/revision line this ingest pins to.
-    #[arg(long, default_value = "main")]
-    pub branch: String,
+    pub artifact_id: Option<String>,
     /// Semantic release version (`major.minor.patch`) to record for this
     /// ingest's auto snapshot in the snapshot↔version mapping (F9). Optional;
     /// when given it takes precedence and records a `SemverDecimal` release
@@ -247,16 +253,17 @@ pub struct IngestArgs {
     /// given; no effect on non-git ingests (which already record no row).
     #[arg(long)]
     pub allow_dirty: bool,
-    /// Bind this DOI to the ingested paper's `doc.Doc` root (OQ5)
-    /// so a later `hylla ingest retractions` run can match a retraction-source
-    /// fact to the node whose `veracity` it grounds. The DOI is NORMALIZED
-    /// ([`normalize_doi`]) before binding so it keys identically to the
-    /// normalized DOI the retraction match side re-derives.
+    /// Bind this DOI to the ingested paper's `doc.Doc` root, so a later
+    /// `hylla ingest retractions` run can match a retraction to that paper.
     ///
-    /// FAIL-LOUD single-root: the bind targets the SINGLE `doc.Doc`
-    /// root the ingest produced. Zero roots (e.g. a `--doi` on a code repo) or
-    /// MORE THAN ONE (a multi-paper walk) is a typed [`DoiBindError`], never a
-    /// silent partial binding to an arbitrary root.
+    /// The DOI is normalized first: a resolver prefix (`https://doi.org/`,
+    /// `doi:`) is stripped and the rest lowercased, the form the retraction
+    /// match reads. An empty DOI or one with a control character is refused.
+    ///
+    /// The ingest must produce exactly one `doc.Doc` root. None (a code
+    /// repository) or more than one (several papers) binds nothing. A refused
+    /// bind is reported and the command exits non-zero; the ingest itself
+    /// stays committed.
     #[arg(long)]
     pub doi: Option<String>,
     /// Content-split size in characters for THIS ingest, overriding whatever
@@ -321,9 +328,16 @@ pub struct IngestRunReport {
     /// still printed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doi_bind_error: Option<String>,
+    /// The artifact the ingest is stored under, as the core named it: the id
+    /// and the branch the checkout has checked out. Flattened, so `--json`
+    /// carries `artifact_id` and `branch` at the top level.
+    #[serde(flatten)]
+    pub artifact: ArtifactRef,
 }
 
-/// Ingests `args.repo` at `args.artifact_id`/`args.branch` through the storage
+/// Ingests `args.repo` under the artifact [`hylla_ingest::checkout_artifact()`]
+/// names: `args.artifact_id`, or the repository's id when it is left out, and
+/// the branch the checkout has checked out. It goes through the storage
 /// backend `env` and its rows declare, at the auto ingest-count snapshot, then
 /// records the optional snapshot↔version mapping.
 pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<IngestRunReport> {
@@ -371,8 +385,19 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     // fails loud here, before any corpus file exists, and the blob root below
     // reuses this exact resolved set rather than rebuilding a second cascade.
     let (dirs, cascade, embedding_dim) = common::resolve_dirs_and_embedding_dim(env).await?;
-    let artifact = ArtifactRef::new(&args.artifact_id, &args.branch)
-        .context("construct ArtifactRef from --artifact-id/--branch")?;
+    // The core names the artifact; nothing is decided here.
+    let artifact = hylla_ingest::artifact_for_ingest(
+        &hylla_ingest::GitCheckout,
+        &args.repo,
+        args.artifact_id.as_deref(),
+        None,
+    )
+    .map_err(|error| match error {
+        hylla_ingest::CheckoutArtifactError::Invalid(invalid) => {
+            anyhow::Error::new(invalid).context("the artifact id is not valid")
+        }
+        other => anyhow::Error::new(other),
+    })?;
     // Opening seeds the shipped unit rules and server declarations, so the data
     // dir an ingest writes never lacks the declarations its graph is read by.
     let settings = common::open_settings_db(env).await?;
@@ -544,25 +569,14 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     )
     .map_err(|bad| anyhow::anyhow!("ingested checkout is not UTF-8: {}", bad.display()))?;
     let settings = common::open_settings_db(env).await?;
-    settings
-        .artifact_root_set(
-            artifact.artifact_id.as_str(),
-            artifact.branch.as_str(),
-            &root,
-        )
+    hylla_ingest_host::record_ingested_artifact(&settings, &artifact, &root, declaration.group())
         .await
-        .context("record the checkout this artifact's path ids are relative to")?;
-    // ACCEPTED RESIDUAL: the pin lands AFTER publication and cannot join the
-    // corpus transaction, because the corpus and settings are separate databases
-    // by ruling. A failure here is loud and a re-ingest re-records it.
-    settings
-        .artifact_prompt_profile_set(
-            artifact.artifact_id.as_str(),
-            artifact.branch.as_str(),
-            declaration.group(),
-        )
-        .await
-        .context("record the prompt profile this artifact is summarized under")?;
+        .map_err(|err| match err {
+            RecordError::Root(e) => anyhow::Error::new(e)
+                .context("record the checkout this artifact's path ids are relative to"),
+            RecordError::PromptSet(e) => anyhow::Error::new(e)
+                .context("record the prompt profile this artifact is summarized under"),
+        })?;
 
     // OQ5 DOI binding: recorded AFTER a successful ingest so the `doc.Doc`
     // root it targets actually exists at HEAD. A binding failure (no root /
@@ -583,16 +597,17 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     Ok(IngestRunReport {
         ingest: report,
         doi_bind_error,
+        artifact,
     })
 }
 
 /// The type and prompt set this ingest declared, through the shared entry
 /// point every ingest host calls.
 ///
-/// This function is the CLI's ADAPTER — it reads this surface's declarations and
-/// adds this surface's context to a refusal. The rule itself is `hylla-prompt`'s:
-/// a second copy here is how two ingest surfaces come to accept different
-/// declarations for one corpus.
+/// This function is the CLI's ADAPTER: it adds this surface's context to a
+/// refusal. The rule itself is `hylla-prompt`'s, reached through
+/// `hylla-ingest-host`: a second copy here is how two ingest surfaces come to
+/// accept different declarations for one corpus.
 ///
 /// # Errors
 /// Every refusal the shared resolution raises, each before any corpus write.
@@ -601,110 +616,40 @@ async fn resolve_ingest_declaration(
     artifact_type: &str,
     prompt_set: &str,
 ) -> anyhow::Result<hylla_prompt::IngestDeclaration> {
-    let taxonomy = hylla_prompt::Taxonomy::resolve(Some(settings))
+    hylla_ingest_host::resolve_ingest_declaration(settings, artifact_type, prompt_set)
         .await
-        .context("read the declared prompt node-type taxonomy")?;
-    hylla_prompt::resolve_ingest_declaration(
-        &taxonomy,
-        settings,
-        artifact_type,
-        prompt_set,
-        hylla_prompt::SUMMARIZE_ACTION,
-    )
-    .await
-    .context("resolve the type and prompt set this ingest declared")
+        .map_err(|err| match err {
+            DeclarationError::Taxonomy(e) => {
+                anyhow::Error::new(e).context("read the declared prompt node-type taxonomy")
+            }
+            DeclarationError::Resolve(e) => anyhow::Error::new(e)
+                .context("resolve the type and prompt set this ingest declared"),
+        })
 }
 
-/// A `--doi` bind could not resolve to exactly ONE `doc.Doc` root —
-/// typed so a caller branches the two fail-loud shapes rather than string-
-/// matching, and the exact `Display` line is what a scripting operator sees.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DoiBindError {
-    /// The ingested artifact carried NO `doc.Doc` root to bind (e.g. `--doi`
-    /// on a code-only repo, or a PDF that produced no doc spine).
-    NoDocRoot {
-        /// The DOI that had nothing to bind to.
-        doi: String,
-        /// The `artifact_id/branch` that produced no doc root.
-        artifact: String,
-    },
-    /// The ingest produced MORE THAN ONE `doc.Doc` root; `--doi` binds a single
-    /// paper, so a multi-paper walk is refused whole rather than bound to an
-    /// arbitrary root (never a silent partial binding).
-    MultipleDocRoots {
-        /// The DOI that could not be unambiguously bound.
-        doi: String,
-        /// The `artifact_id/branch` with the ambiguous roots.
-        artifact: String,
-    },
-}
-
-impl std::fmt::Display for DoiBindError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            DoiBindError::NoDocRoot { doi, artifact } => write!(
-                f,
-                "--doi {doi} binds a doc.Doc root, but ingest of {artifact} produced none"
-            ),
-            DoiBindError::MultipleDocRoots { doi, artifact } => write!(
-                f,
-                "--doi {doi} binds a SINGLE doc.Doc root, but ingest of {artifact} produced more than one (refusing to bind an arbitrary one)"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for DoiBindError {}
-
-/// Binds `doi` to the single `doc.Doc` root at HEAD in this artifact scope, or
-/// fails loud ([`DoiBindError`]) when there is not exactly one.
-///
-/// Probes HEAD for `doc.Doc` nodes with an EXPLICIT `limit` of 2 (never an
-/// unbounded drain): one page of ≤2 is all the single-vs-many
-/// decision needs — `len >= 2` (or a truncated page) is unambiguously
-/// multi-root, `len == 1` is the bind target, `len == 0` is none. The DOI is
-/// normalized before the write so it keys identically to the retraction match
-/// side's re-derived key. Idempotent at the storage layer (re-binding the same
-/// `(doi, scope, node)` is a no-op), so a re-ingest of the same paper never
-/// fails on a benign repeat.
+/// Binds `doi` to the single `doc.Doc` root at HEAD in this artifact scope
+/// through [`hylla_ingest_host::bind_doi_to_single_root`], or fails loud
+/// ([`DoiBindError`]) when there is not exactly one, with this command's
+/// error context.
 async fn bind_doi_to_single_root(
     storage: &SqliteStorage,
     artifact: &ArtifactRef,
     doi: &str,
 ) -> anyhow::Result<()> {
-    let scope = Scope::Artifact(artifact.clone());
-    let query = NodeQuery {
-        scope: Some(scope.clone()),
-        kinds: vec!["doc.Doc".into()],
-        file_path: None,
-        snapshot: None,
-        version: None,
-        git: None,
-    };
-    // limit=2: enough to distinguish none / one / many without draining.
-    let page = Storage::nodes_page(storage, query, NonZeroU32::new(2).unwrap(), None)
+    hylla_ingest_host::bind_doi_to_single_root(storage, artifact, doi)
         .await
-        .context("probe doc.Doc roots for --doi binding")?;
-    let artifact_label = format!("{}/{}", artifact.artifact_id, artifact.branch);
-    if page.items.len() >= 2 || (page.truncated && !page.items.is_empty()) {
-        return Err(DoiBindError::MultipleDocRoots {
-            doi: doi.to_string(),
-            artifact: artifact_label,
-        }
-        .into());
-    }
-    let Some(root) = page.items.into_iter().next() else {
-        return Err(DoiBindError::NoDocRoot {
-            doi: doi.to_string(),
-            artifact: artifact_label,
-        }
-        .into());
-    };
-    let normalized = normalize_doi(doi).context("normalize --doi before binding")?;
-    Storage::record_doi_binding(storage, &normalized, &scope, &root.core.id)
-        .await
-        .with_context(|| format!("bind DOI {normalized} to {}", root.core.id))?;
-    Ok(())
+        .map_err(|err| match err {
+            BindDoiError::Refused(refused) => anyhow::Error::new(refused),
+            BindDoiError::Probe(e) => {
+                anyhow::Error::new(*e).context("probe doc.Doc roots for --doi binding")
+            }
+            BindDoiError::Normalize(e) => {
+                anyhow::Error::new(e).context("normalize --doi before binding")
+            }
+            BindDoiError::Record { doi, node, source } => {
+                anyhow::Error::new(*source).context(format!("bind DOI {doi} to {node}"))
+            }
+        })
 }
 
 /// Next COMMITTED ingest snapshot for `artifact`, from
@@ -758,48 +703,27 @@ fn release_mapping(
 }
 
 /// Resolves `doc.pdfium_lib_path` from `cascade` and, when set, binds
-/// [`PdfiumDocLoader`] at that path under the declared `doc.pdf_gate` caps.
+/// [`PdfiumDocLoader`] at that path under the declared `doc.pdf_gate` caps,
+/// through [`hylla_ingest_host::resolve_doc_loader`], with this command's
+/// error context.
 ///
 /// `cascade` is the settings-aware one, so the `doc` and `doc.pdf_gate` rows
 /// reach the loader. A binding failure (e.g. the configured path has no native
-/// pdfium library) is a loud, typed error via `anyhow::Context` — never silently
-/// falling back to "no doc loader" the way an unset key does, because the
-/// operator explicitly asked for PDF support and got a broken path instead.
+/// pdfium library) is a loud error, never a silent fall-back to "no doc
+/// loader" the way an unset key is, because the operator explicitly asked for
+/// PDF support and got a broken path instead.
 fn resolve_doc_loader(cascade: &Cascade) -> anyhow::Result<Option<PdfiumDocLoader>> {
-    let lib_path: Option<Resolved<String>> =
-        hylla_config::resolve_pdfium_lib_path(cascade).context("resolve doc.pdfium_lib_path")?;
-    let Some(lib_path) = lib_path else {
-        return Ok(None);
-    };
-    let declared = hylla_config::resolve_pdf_gate_caps(cascade)
-        .context("resolve the doc.pdf_gate caps every PDF is screened under")?;
-    let caps = hylla_doc::PdfGateCaps::from_declared(&declared)
-        .context("read the declared doc.pdf_gate caps")?;
-    let loader =
-        PdfiumDocLoader::bind_at(&pdfium_lib_dir(&lib_path.value), caps).with_context(|| {
-            format!(
-                "bind native pdfium library at doc.pdfium_lib_path={}",
-                lib_path.value
-            )
-        })?;
-    Ok(Some(loader))
-}
-
-/// [`PdfiumDocLoader::bind_at`] wants the DIRECTORY containing the native
-/// library, but `doc.pdfium_lib_path` (matching the value operators
-/// naturally have on hand — the full path to `libpdfium.dylib`/`.so`/`.dll`
-/// itself) may name the library file directly. When the configured path is
-/// an existing file, this resolves to its parent directory; otherwise the
-/// configured path is assumed to already be a directory.
-fn pdfium_lib_dir(configured: &str) -> Utf8PathBuf {
-    let path = Utf8Path::new(configured);
-    if path.is_file() {
-        path.parent()
-            .map(Utf8Path::to_owned)
-            .unwrap_or_else(|| path.to_owned())
-    } else {
-        path.to_owned()
-    }
+    hylla_ingest_host::resolve_doc_loader(cascade).map_err(|err| match err {
+        DocLoaderError::LibPath(e) => anyhow::Error::new(e).context("resolve doc.pdfium_lib_path"),
+        DocLoaderError::GateCaps(e) => anyhow::Error::new(e)
+            .context("resolve the doc.pdf_gate caps every PDF is screened under"),
+        DocLoaderError::Caps(e) => {
+            anyhow::Error::new(e).context("read the declared doc.pdf_gate caps")
+        }
+        DocLoaderError::Bind { lib_path, source } => anyhow::Error::new(source).context(format!(
+            "bind native pdfium library at doc.pdfium_lib_path={lib_path}"
+        )),
+    })
 }
 
 #[cfg(test)]
@@ -809,9 +733,11 @@ mod tests {
 
     use super::*;
 
+    use std::num::NonZeroU32;
+
     use hylla_ingest::CommitProvenance;
     use hylla_ingest::release::build_release_mapping;
-    use hylla_model::ReleaseStamp;
+    use hylla_model::{ReleaseStamp, Scope};
     use hylla_storage::StorageError;
     use hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM;
 
@@ -880,8 +806,7 @@ mod tests {
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/cli-ingest-fixture".to_string(),
-                branch: "main".to_string(),
+                artifact_id: Some("github.com/hylla-io/cli-ingest-fixture".to_string()),
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,
@@ -940,8 +865,7 @@ mod tests {
         IngestArgs {
             repo,
             mode: IngestMode::Embeddings,
-            artifact_id: artifact_id.to_string(),
-            branch: "main".to_string(),
+            artifact_id: Some(artifact_id.to_string()),
             release_version: None,
             release_label: None,
             allow_dirty: false,
@@ -1115,8 +1039,7 @@ mod tests {
             IngestArgs {
                 repo: papers_dir,
                 mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/pdf-wiring-fixture".to_string(),
-                branch: "main".to_string(),
+                artifact_id: Some("github.com/hylla-io/pdf-wiring-fixture".to_string()),
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,
@@ -1195,8 +1118,7 @@ mod tests {
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/pdf-gate-row".to_string(),
-                branch: "main".to_string(),
+                artifact_id: Some("github.com/hylla-io/pdf-gate-row".to_string()),
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,
@@ -1240,8 +1162,7 @@ mod tests {
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
-                artifact_id: String::new(),
-                branch: "main".to_string(),
+                artifact_id: Some(String::new()),
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,
@@ -1337,6 +1258,13 @@ mod tests {
     }
 
     #[test]
+    fn file_db_config_leaves_nothing_behind_after_a_lane_ingest() {
+        assert_file_db_config_leaves_nothing_behind(
+            "a_lane_ingests_under_the_main_checkouts_id_and_its_own_branch",
+        );
+    }
+
+    #[test]
     fn file_db_config_leaves_nothing_behind_after_release_version() {
         assert_file_db_config_leaves_nothing_behind(
             "release_version_decimal_into_a_write_once_mapping_row",
@@ -1359,6 +1287,67 @@ mod tests {
         (repo_dir, repo)
     }
 
+    /// A lane is a linked worktree of the repository on its own branch. With
+    /// no `--artifact-id` given, the command line stores
+    /// the main checkout under the repository's id and `main`, and the lane
+    /// under the SAME id and its own branch, read back from the corpus. The
+    /// command tells the user both on its report.
+    #[tokio::test]
+    async fn a_lane_ingests_under_the_main_checkouts_id_and_its_own_branch() {
+        use hylla_fe_api::testing::git_repo::GitRepo;
+
+        let temp = tempfile::tempdir().unwrap();
+        let main_root = temp.path().join("checkout");
+        std::fs::create_dir_all(&main_root).unwrap();
+        let git = GitRepo::init(&main_root);
+        let on_main: &[(&str, &[u8])] = &[("NOTES.md", b"# Notes\n\nOne paragraph.\n")];
+        git.commit("main", None, on_main);
+        git.checkout("main", on_main);
+        git.set_origin("https://github.com/a/b.git");
+        let on_lane: &[(&str, &[u8])] = &[
+            ("NOTES.md", b"# Notes\n\nOne paragraph.\n"),
+            ("LANE.md", b"# Lane\n\nOnly on the lane.\n"),
+        ];
+        git.commit("feature-x", Some("main"), on_lane);
+        let lane_root = temp.path().join("lane");
+        git.add_worktree(&lane_root, "feature-x", on_lane);
+
+        let data_dir = tempfile::tempdir().unwrap();
+        let (_config_dir, config_path) =
+            write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
+        for (root, branch) in [(main_root, "main"), (lane_root, "feature-x")] {
+            let cli = crate::cmd::Cli::parse_from([
+                "hylla",
+                "ingest",
+                "repo",
+                root.to_str().unwrap(),
+                "--mode",
+                "embeddings",
+                "--type",
+                "code",
+                "--prompt-profile",
+                "default",
+            ]);
+            let crate::cmd::Commands::Ingest {
+                action: IngestAction::Repo(args),
+            } = cli.command
+            else {
+                panic!("expected ingest repo");
+            };
+            let report = run(&config_path, args)
+                .await
+                .unwrap_or_else(|e| panic!("{branch}: {e:#}"));
+            let shown = crate::report::Report::Ingest(Box::new(report)).human();
+            let told = format!("stored under artifact `github.com/a/b`, branch `{branch}`");
+            assert!(shown.contains(&told), "{branch}: {told:?} not in {shown}");
+            let storage = common::open_storage(&config_path).await.unwrap();
+            let artifact = ArtifactRef::new("github.com/a/b", branch).unwrap();
+            Storage::get_artifact(&storage, &artifact)
+                .await
+                .unwrap_or_else(|e| panic!("{branch}: not stored under {artifact}: {e}"));
+        }
+    }
+
     /// Default snapshot = ingest-count (NOT the killed unix-timestamp): two
     /// successive ingests of the same repo into ONE real on-disk SQLite db
     /// advance the artifact's recorded snapshot by exactly one committed band
@@ -1373,8 +1362,7 @@ mod tests {
         let mk = || IngestArgs {
             repo: repo.clone(),
             mode: IngestMode::Embeddings,
-            artifact_id: "github.com/hylla-io/monotonic".to_string(),
-            branch: "main".to_string(),
+            artifact_id: Some("github.com/hylla-io/monotonic".to_string()),
             release_version: None,
             release_label: None,
             allow_dirty: false,
@@ -1427,8 +1415,7 @@ mod tests {
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/release".to_string(),
-                branch: "main".to_string(),
+                artifact_id: Some("github.com/hylla-io/release".to_string()),
                 release_version: Some("1.2.3".to_string()),
                 release_label: None,
                 allow_dirty: false,
@@ -1475,8 +1462,7 @@ mod tests {
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/labelled".to_string(),
-                branch: "main".to_string(),
+                artifact_id: Some("github.com/hylla-io/labelled".to_string()),
                 release_version: None,
                 release_label: Some("rc.1".to_string()),
                 allow_dirty: false,
@@ -1518,8 +1504,7 @@ mod tests {
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/dirty".to_string(),
-                branch: "main".to_string(),
+                artifact_id: Some("github.com/hylla-io/dirty".to_string()),
                 release_version: Some("9.9.9".to_string()),
                 release_label: Some("rc.1".to_string()),
                 allow_dirty: true,
@@ -1561,8 +1546,7 @@ mod tests {
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/overflow".to_string(),
-                branch: "main".to_string(),
+                artifact_id: Some("github.com/hylla-io/overflow".to_string()),
                 release_version: Some("9223.0.0".to_string()),
                 release_label: None,
                 allow_dirty: false,
@@ -1624,8 +1608,7 @@ mod tests {
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/badver".to_string(),
-                branch: "main".to_string(),
+                artifact_id: Some("github.com/hylla-io/badver".to_string()),
                 release_version: Some("1.2.x".to_string()),
                 release_label: None,
                 allow_dirty: false,
@@ -1857,133 +1840,6 @@ mod tests {
         assert_eq!(sem.upper, Some(Snapshot::committed(2).unwrap()));
     }
 
-    // --- `--doi` single-root binding, tested against REAL SQLite ---
-
-    fn doi_artifact() -> ArtifactRef {
-        ArtifactRef::new("github.com/hylla-io/doi-bind", "main").unwrap()
-    }
-
-    /// Seeds `n` `doc.Doc` roots into a fresh in-memory store under
-    /// [`doi_artifact`], each at committed band 1.
-    async fn seed_doc_roots(n: usize) -> SqliteStorage {
-        use hylla_model::{Node, NodeCore, NodeIdBuilder, SnapshotWindow};
-
-        let storage = SqliteStorage::open_in_memory().await.unwrap();
-        Storage::ensure_schema(&storage).await.unwrap();
-        let scope = Scope::Artifact(doi_artifact());
-        let nodes = (0..n)
-            .map(|i| Node {
-                core: NodeCore {
-                    id: NodeIdBuilder::new(&doi_artifact())
-                        .segment(format!("paper{i}.pdf"))
-                        .build(),
-                    scope: scope.clone(),
-                    kind: "doc.Doc".into(),
-                    name: format!("Paper {i}").into(),
-                    locator: None,
-                    content: None,
-                    veracity: None,
-                    embedding_rejected: false,
-                    external_calls: Vec::new(),
-                    split_label: None,
-                    structural_only: false,
-                },
-                version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
-                enrichment: None,
-            })
-            .collect();
-        Storage::apply(
-            &storage,
-            hylla_model::ChangeSet {
-                scope,
-                evict_file_paths: Vec::new(),
-                nodes,
-                edges: Vec::new(),
-            },
-        )
-        .await
-        .unwrap();
-        storage
-    }
-
-    /// One `doc.Doc` root + `--doi` binds it (NORMALIZED), so a later retraction
-    /// match resolves the DOI to that node.
-    #[tokio::test]
-    async fn doi_binds_the_single_doc_root_normalized() {
-        let storage = seed_doc_roots(1).await;
-        bind_doi_to_single_root(&storage, &doi_artifact(), "https://doi.org/10.1234/AbC")
-            .await
-            .expect("single root binds");
-
-        // The binding keys on the NORMALIZED DOI (bare, lowercased), matching
-        // the retraction match side.
-        let bindings = Storage::doi_bindings(&storage, "10.1234/abc")
-            .await
-            .expect("read bindings");
-        assert_eq!(bindings.len(), 1, "exactly one binding recorded");
-        assert_eq!(bindings[0].scope, Scope::Artifact(doi_artifact()));
-    }
-
-    /// Two `doc.Doc` roots + `--doi` = typed [`DoiBindError::MultipleDocRoots`]
-    /// with the EXACT message, and NO partial binding.
-    #[tokio::test]
-    async fn doi_multi_root_is_typed_fail_loud_with_no_partial_binding() {
-        let storage = seed_doc_roots(2).await;
-        let err = bind_doi_to_single_root(&storage, &doi_artifact(), "10.1/x")
-            .await
-            .expect_err("two roots must be refused");
-
-        // Typed + exact Display (a scripting operator reads this line verbatim).
-        let typed = err
-            .downcast_ref::<DoiBindError>()
-            .expect("typed DoiBindError survives anyhow");
-        assert_eq!(
-            *typed,
-            DoiBindError::MultipleDocRoots {
-                doi: "10.1/x".to_string(),
-                artifact: "github.com/hylla-io/doi-bind/main".to_string(),
-            }
-        );
-        assert_eq!(
-            err.to_string(),
-            "--doi 10.1/x binds a SINGLE doc.Doc root, but ingest of \
-             github.com/hylla-io/doi-bind/main produced more than one \
-             (refusing to bind an arbitrary one)"
-        );
-
-        // NO partial binding: nothing was written for the DOI.
-        let bindings = Storage::doi_bindings(&storage, "10.1/x")
-            .await
-            .expect("read bindings");
-        assert!(
-            bindings.is_empty(),
-            "multi-root must record no binding: {bindings:?}"
-        );
-    }
-
-    /// Zero `doc.Doc` roots (e.g. `--doi` on a code repo) = typed
-    /// [`DoiBindError::NoDocRoot`] with the EXACT message.
-    #[tokio::test]
-    async fn doi_no_root_is_typed_fail_loud() {
-        let storage = seed_doc_roots(0).await;
-        let err = bind_doi_to_single_root(&storage, &doi_artifact(), "10.2/y")
-            .await
-            .expect_err("no root must be refused");
-        let typed = err.downcast_ref::<DoiBindError>().expect("typed error");
-        assert_eq!(
-            *typed,
-            DoiBindError::NoDocRoot {
-                doi: "10.2/y".to_string(),
-                artifact: "github.com/hylla-io/doi-bind/main".to_string(),
-            }
-        );
-        assert_eq!(
-            err.to_string(),
-            "--doi 10.2/y binds a doc.Doc root, but ingest of \
-             github.com/hylla-io/doi-bind/main produced none"
-        );
-    }
-
     /// F4 reported-not-fatal: `--doi` on a CODE repo (zero `doc.Doc`
     /// roots) commits the structural ingest and then fails the bind. `run` must
     /// return `Ok` (the graph committed — not torn down), the committed counts
@@ -2006,8 +1862,7 @@ mod tests {
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/doi-nofatal".to_string(),
-                branch: "main".to_string(),
+                artifact_id: Some("github.com/hylla-io/doi-nofatal".to_string()),
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,

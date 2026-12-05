@@ -35,13 +35,18 @@ mod entry_search;
 pub mod external_facts;
 pub mod ingest_checkpoint;
 mod journal_mode;
+mod lean_write;
 pub mod mapping;
 mod node_rows;
+#[cfg(test)]
+mod open_end_tests;
 pub mod page;
 pub mod promote;
 pub mod reads;
 pub mod reconcile;
 pub mod schema;
+#[cfg(test)]
+mod schema_probe_tests;
 pub mod search;
 pub mod snapshot_time;
 mod text;
@@ -64,6 +69,7 @@ pub use board_embedding_settings::{BoardEmbeddingPublicationError, BoardEmbeddin
 pub use board_text::BOARD_TEXT_KINDS;
 pub use work_embedding_jobs::BoardEmbeddingPublication;
 mod work_notices;
+pub use lean_write::{LeanItem, LeanItemState};
 pub use work_notices::WorkNoticeRow;
 mod work_changes;
 mod work_receipts;
@@ -97,7 +103,7 @@ use crate::conn::Conn;
 pub use contention::WriteContention;
 pub use distance::vector_score;
 pub use hylla_sqlite::contention::RetrySnapshot;
-pub use hylla_storage::{BoardFormat, WORK_FORMAT_COMPACT};
+pub use hylla_storage::{BoardFormat, WORK_FORMAT_COMPACT, WORK_FORMAT_LEAN};
 pub use journal_mode::JournalModeKept;
 pub use vector::{EmbeddingSweepWarning, RefusedEmbeddingRow};
 
@@ -682,6 +688,15 @@ pub enum SqliteError {
         feature: &'static str,
     },
 
+    /// `feature` has no Lean-format path yet and this board file is Lean.
+    /// Nothing was read or written. Mirrors
+    /// [`hylla_storage::StorageError::NotBuiltForLean`].
+    #[error("{feature} is not built for a Lean board file yet; nothing was read or written")]
+    NotBuiltForLean {
+        /// What the caller asked for.
+        feature: &'static str,
+    },
+
     /// A Compact board file keeps none of the Legacy receipt and addressed
     /// projections. Maps to
     /// [`hylla_storage::StorageError::WorkReceiptProjectionUnsupported`], the
@@ -739,6 +754,54 @@ pub enum SqliteError {
         index: usize,
         /// `"recipient"` or `"at"`.
         field: &'static str,
+    },
+
+    /// `feature` exists only on a Lean board file, and this file is Legacy,
+    /// Compact or a corpus. Nothing was read or written. Mirrors
+    /// [`hylla_storage::StorageError::LeanOnly`].
+    #[error("{feature} exists only on a Lean board file; nothing was read or written")]
+    LeanOnly {
+        /// What the caller asked for.
+        feature: &'static str,
+    },
+
+    /// A Lean board write found `item` other than the writer read it.
+    /// Nothing was written. Mirrors
+    /// [`hylla_storage::StorageError::LeanWriteDrift`].
+    #[error(
+        "board item {item} changed since it was read (expected {expected:?}, found {found:?}); nothing was written, read it again"
+    )]
+    LeanWriteDrift {
+        /// The item.
+        item: String,
+        /// The `changed_seq` the writer gave; `None`: the item must not exist.
+        expected: Option<i64>,
+        /// The stored one; `None`: no such row.
+        found: Option<i64>,
+    },
+
+    /// A Lean board write found a link other than the writer read it.
+    /// Nothing was written. Mirrors
+    /// [`hylla_storage::StorageError::LeanLinkDrift`].
+    #[error(
+        "board link {link} changed since it was read (expected it to open at {expected:?}, found {found:?}); nothing was written, read it again"
+    )]
+    LeanLinkDrift {
+        /// The link: its source, target, family and relation.
+        link: String,
+        /// The opening write number the writer gave; `None`: the link must
+        /// not exist.
+        expected: Option<i64>,
+        /// The stored one; `None`: no such link.
+        found: Option<i64>,
+    },
+
+    /// A Lean board write that breaks a rule of the write itself. Nothing was
+    /// written. Mirrors [`hylla_storage::StorageError::LeanWriteInvalid`].
+    #[error("a Lean board write was refused: {reason}; nothing was written")]
+    LeanWriteInvalid {
+        /// The rule the write broke.
+        reason: String,
     },
 
     /// A time that has no stored form, or stored text that is not that form.
@@ -1004,6 +1067,13 @@ pub enum SqliteError {
          nothing it wrote is stored"
     )]
     TransactionLeftOpen,
+
+    /// A file opener was given SQLite's `:memory:` name. Each connection
+    /// would get its own empty database, so reads would miss what writes
+    /// stored; [`SqliteStorage::open_in_memory`] opens one shared in-memory
+    /// store.
+    #[error("`:memory:` names no file; open an in-memory store with open_in_memory")]
+    MemoryNameIsNoFile,
 
     /// The runtime shut down before the operation's turn on the connection
     /// came, so none of it ran.
@@ -1278,6 +1348,9 @@ impl From<SqliteError> for hylla_storage::StorageError {
             SqliteError::NotBuiltForCompact { feature } => {
                 hylla_storage::StorageError::NotBuiltForCompact { feature }
             }
+            SqliteError::NotBuiltForLean { feature } => {
+                hylla_storage::StorageError::NotBuiltForLean { feature }
+            }
             SqliteError::NoWorkProjectionOnCompact => {
                 hylla_storage::StorageError::WorkReceiptProjectionUnsupported
             }
@@ -1296,6 +1369,28 @@ impl From<SqliteError> for hylla_storage::StorageError {
             }
             SqliteError::WorkReceiptStampInvalid { index, field } => {
                 hylla_storage::StorageError::WorkReceiptStampInvalid { index, field }
+            }
+            SqliteError::LeanOnly { feature } => hylla_storage::StorageError::LeanOnly { feature },
+            SqliteError::LeanWriteDrift {
+                item,
+                expected,
+                found,
+            } => hylla_storage::StorageError::LeanWriteDrift {
+                item,
+                expected,
+                found,
+            },
+            SqliteError::LeanLinkDrift {
+                link,
+                expected,
+                found,
+            } => hylla_storage::StorageError::LeanLinkDrift {
+                link,
+                expected,
+                found,
+            },
+            SqliteError::LeanWriteInvalid { reason } => {
+                hylla_storage::StorageError::LeanWriteInvalid { reason }
             }
             SqliteError::IngestCheckpointCorrupt { artifact, detail } => {
                 hylla_storage::StorageError::IngestCheckpointCorrupt { artifact, detail }
@@ -1519,13 +1614,15 @@ impl SqliteStorage {
 
 /// Which database file an opener holds. The two share one schema and one
 /// stamp line; only the board file may carry the Compact stamp
-/// ([`hylla_storage::WORK_FORMAT_COMPACT`]), so a corpus open refuses it.
+/// ([`hylla_storage::WORK_FORMAT_COMPACT`]) or the Lean stamp
+/// ([`hylla_storage::WORK_FORMAT_LEAN`]), so a corpus open refuses both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreRole {
     /// The code corpus, `hylla.db`, and any store not named the board file.
     Corpus,
-    /// The board file, `work.db`. Set only by the board's own openers in
-    /// `hylla-work`; a guard test there holds every production open to them.
+    /// The board file, `work.db`. Production code opens in this role only
+    /// through `hylla-work`'s openers; the lint in
+    /// `xtask/src/board_open_sites.rs` holds that. Tests may open in it directly.
     Work,
 }
 
@@ -1557,7 +1654,16 @@ impl SqliteStorage {
     /// Returns [`SqliteError::Backend`] if SQLite fails to open the
     /// in-memory database.
     pub async fn open_in_memory() -> Result<Self, SqliteError> {
-        Ok(Self::over(Conn::open_in_memory().await?, StoreRole::Corpus))
+        Self::open_in_memory_as(StoreRole::Corpus).await
+    }
+
+    /// [`open_in_memory`](Self::open_in_memory) in the given `role`, so a
+    /// test that uses its store as a board opens it as the board.
+    ///
+    /// # Errors
+    /// As [`open_in_memory`](Self::open_in_memory).
+    pub async fn open_in_memory_as(role: StoreRole) -> Result<Self, SqliteError> {
+        Ok(Self::over(Conn::open_in_memory().await?, role))
     }
 
     /// Opens (creating if absent) a local on-disk database file in the
@@ -1570,8 +1676,9 @@ impl SqliteStorage {
     /// [`SqliteError::WriteContentionUndeclared`].
     ///
     /// # Errors
-    /// Returns [`SqliteError::Backend`] if SQLite fails to open the database
-    /// file.
+    /// Returns [`SqliteError::MemoryNameIsNoFile`] for `:memory:`: use
+    /// [`open_in_memory`](Self::open_in_memory). Returns
+    /// [`SqliteError::Backend`] if SQLite fails to open the database file.
     pub async fn open_local(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
         Self::open_local_as(path, StoreRole::Corpus).await
     }
@@ -1697,7 +1804,7 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, or a
-    /// Compact file outside the board role;
+    /// Compact or Lean file outside the board role;
     /// [`SqliteError::WriteAheadLogRefused`] when SQLite keeps another mode;
     /// contention errors under the declared policy.
     pub async fn use_write_ahead_log(&self) -> Result<(), SqliteError> {
@@ -2538,6 +2645,16 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn lean_board_write(
+        &self,
+        scope: &Scope,
+        write: &hylla_storage::LeanBoardWrite,
+    ) -> Result<hylla_storage::LeanBoardWritten, StorageError> {
+        SqliteStorage::lean_board_write(self, scope, write)
+            .await
+            .map_err(StorageError::from)
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         Box::pin(futures::StreamExt::map(
             SqliteStorage::nodes(self, q),
@@ -2673,6 +2790,28 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn keyword_hits_of(
+        &self,
+        q: SearchQuery,
+        rows: &[NodeId],
+    ) -> Result<Vec<SearchHit>, StorageError> {
+        SqliteStorage::keyword_hits_of(self, q, rows)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn keyword_terms_of(
+        &self,
+        scope: &Scope,
+        words: &[String],
+        rows: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
+        SqliteStorage::keyword_terms_of(self, scope, words, rows, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn work_entry_hits(
         &self,
         scope: &Scope,
@@ -2797,6 +2936,46 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(mode, "memory");
+    }
+
+    /// A board test opens its in-memory store in the board role; the store
+    /// stays in memory and keeps the role it was given.
+    #[tokio::test]
+    async fn open_in_memory_as_keeps_the_role_and_stays_in_memory() {
+        for (case, role) in [("corpus", StoreRole::Corpus), ("work", StoreRole::Work)] {
+            let store = SqliteStorage::open_in_memory_as(role).await.expect(case);
+            assert_eq!(store.role(), role, "{case}");
+            assert_eq!(store.conn.database(), ":memory:", "{case}");
+        }
+    }
+
+    /// Each file opener refuses SQLite's `:memory:` name and names the
+    /// in-memory opener: its two connections would each get an empty database.
+    #[tokio::test]
+    async fn file_openers_refuse_the_memory_name() {
+        let policy = WriteContention::from_millis(5_000, 8, 5, 200).expect("policy");
+        let cases: [(&str, Result<SqliteStorage, SqliteError>); 3] = [
+            ("open_local", SqliteStorage::open_local(":memory:").await),
+            (
+                "open_local_as",
+                SqliteStorage::open_local_as(":memory:", StoreRole::Work).await,
+            ),
+            (
+                "open_corpus_file",
+                SqliteStorage::open_corpus_file(":memory:", policy)
+                    .await
+                    .map(|(storage, _)| storage),
+            ),
+        ];
+        for (case, opened) in cases {
+            match opened {
+                Err(err @ SqliteError::MemoryNameIsNoFile) => {
+                    assert!(err.to_string().contains("open_in_memory"), "{case}: {err}");
+                }
+                Err(other) => panic!("{case}: wrong error {other}"),
+                Ok(_) => panic!("{case}: opened `:memory:` as a file"),
+            }
+        }
     }
 
     #[tokio::test]

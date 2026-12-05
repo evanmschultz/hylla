@@ -12,6 +12,7 @@ use hylla_model::{ArtifactRef, NodeId, Scope, Snapshot};
 use hylla_storage::Storage;
 use hylla_storage_sqlite::{SqliteStorage, StoreRole, WriteContention};
 use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board_file};
+use hylla_test_support::rows::{closed_sql, open_sql};
 use hylla_work::{
     Author, DeclaredColumns, DraftTarget, DraftText, NewCard, NewQuestion, NewWorkNode,
     WorkEdgeKind, WorkGraph, WorkLimits, WorkNodeKind,
@@ -80,7 +81,10 @@ fn open_version(path: &Utf8Path, id: &NodeId) -> i64 {
     rusqlite::Connection::open(path.as_std_path())
         .expect("raw")
         .query_row(
-            "SELECT snapshot_start FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
+            &format!(
+                "SELECT snapshot_start FROM nodes WHERE node_id = ?1 AND {open}",
+                open = open_sql("")
+            ),
             [id.as_str()],
             |row| row.get(0),
         )
@@ -184,7 +188,10 @@ async fn one_comment(work: &WorkGraph, card: &NodeId, i: usize) {
 fn node_rows(path: &Utf8Path) -> (i64, i64) {
     raw(path)
         .query_row(
-            "SELECT count(*), count(snapshot_end) FROM nodes",
+            &format!(
+                "SELECT count(*), count(*) FILTER (WHERE {closed}) FROM nodes",
+                closed = closed_sql("")
+            ),
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )

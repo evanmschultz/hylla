@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::serve_embed;
 use crate::settings_rows;
 
+use hylla_test_support::rows::{closed_sql, open_sql};
 use serve_embed::{DUMMY_TOKEN, Env, ORCH};
 
 const ARTIFACT: &str = "github.com/hylla-io/width-disagrees";
@@ -91,11 +92,15 @@ fn orphaned_open_vectors(env: &Env) -> i64 {
     serve_embed::corpus_count(
         &env.data_dir,
         "node_embeddings",
-        "SELECT count(e.node_id) FROM node_embeddings AS e
-         WHERE e.snapshot_end IS NULL AND NOT EXISTS (
+        &format!(
+            "SELECT count(e.node_id) FROM node_embeddings AS e
+         WHERE {open_e} AND NOT EXISTS (
              SELECT 1 FROM nodes AS n
              WHERE n.node_id = e.node_id AND n.artifact_id = e.artifact_id
-               AND n.branch = e.branch AND n.snapshot_end IS NULL)",
+               AND n.branch = e.branch AND {open_n})",
+            open_e = open_sql("e."),
+            open_n = open_sql("n.")
+        ),
     )
 }
 
@@ -103,7 +108,10 @@ fn closed_vectors(env: &Env) -> i64 {
     serve_embed::corpus_count(
         &env.data_dir,
         "node_embeddings",
-        "SELECT count(node_id) FROM node_embeddings WHERE snapshot_end IS NOT NULL",
+        &format!(
+            "SELECT count(node_id) FROM node_embeddings WHERE {closed}",
+            closed = closed_sql("")
+        ),
     )
 }
 

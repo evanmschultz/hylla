@@ -10,7 +10,7 @@
 //! apart on purpose: where a caller runs them through the statement cache, each
 //! text is its own entry.
 
-use crate::window::{window_closed, window_open};
+use crate::window::{not_open_end, window_closed, window_open};
 
 /// Inserts a working edge row with an open window. `advance`'s
 /// `execute_edge_plan` runs it uncached for an edge open and maps a unique
@@ -112,11 +112,15 @@ pub(crate) const PROMOTE_OPEN_SQL: &str = concat!(
 /// Re-stamps a working close of a pre-session committed edge row forward to
 /// the next committed point. `promote`'s `promote_working` runs it uncached
 /// through `returned_rows` and counts the returned rows.
-pub(crate) const PROMOTE_PRE_SESSION_CLOSE_SQL: &str = "UPDATE edges SET snapshot_end = ?1
+pub(crate) const PROMOTE_PRE_SESSION_CLOSE_SQL: &str = concat!(
+    "UPDATE edges SET snapshot_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                    AND (snapshot_start % ?6 = 0 OR snapshot_start < ?6)
-                   AND snapshot_end > ?5 AND snapshot_end < ?1
-                 RETURNING 1";
+                   AND snapshot_end > ?5 AND snapshot_end < ?1 AND ",
+    not_open_end!(),
+    "
+                 RETURNING 1"
+);
 
 /// Deletes the closed working edge rows of one band. `promote`'s
 /// `promote_working` runs it uncached through `returned_rows` and counts the
@@ -127,6 +131,10 @@ pub(crate) const DELETE_WORKING_RESIDUE_SQL: &str = concat!(
                    AND snapshot_start > ?4 AND snapshot_start < ?5
                    AND ",
     window_closed!(),
+    // The unary `+` keeps the guard off the closed rows' index, so the
+    // delete seeks the band's starts, never every closed row of the scope.
+    " AND +",
+    not_open_end!(),
     "
                  RETURNING 1"
 );
@@ -144,6 +152,8 @@ pub(crate) const REOPEN_EDGE_GUARDED_SQL: &str = concat!(
        AND (snapshot_start % ?4 = 0 OR snapshot_start < ?4)
        AND ",
     window_closed!(),
+    " AND ",
+    not_open_end!(),
     " AND snapshot_end >= ?4 AND snapshot_end % ?4 != 0
        AND NOT EXISTS (
            SELECT 1 FROM edges AS later

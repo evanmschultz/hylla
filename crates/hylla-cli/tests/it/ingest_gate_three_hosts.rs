@@ -170,7 +170,6 @@ fn mcp_ingest_from(s: &Setup, blob_root: Option<&Utf8PathBuf>, cwd: &std::path::
     let mut arguments = json!({
         "repo": s.repo.as_str(),
         "artifact_id": ARTIFACT,
-        "branch": "main",
         "version": "0.0.1",
         "mode": "structural",
         "artifact_type": "code",
@@ -237,7 +236,7 @@ async fn fe_answer(s: &Setup) -> String {
         .with_prompt_profile_gate(Arc::new(SettingsPromptGate::new(s.settings.clone())));
     api.ingest_start(IngestRequest {
         repo: s.repo.clone(),
-        artifact: ArtifactRef::new(ARTIFACT, "main").expect("ref"),
+        artifact: ArtifactRef::new(ARTIFACT, "main").expect("ref").into(),
         version: "0.0.1".into(),
         artifact_type: "code".into(),
         prompt_profile: "docs".into(),

@@ -19,6 +19,7 @@ use crate::common;
 use crate::settings_rows;
 
 use common::{ServeIo, response_ceiling, send_line};
+use hylla_test_support::rows::open_sql;
 
 const ORCH: &str = "orchestrator";
 const SET: &str = "hylla_assignment_set";
@@ -4335,15 +4336,21 @@ fn break_row(data_dir: &Path, id: &str) -> String {
     let plain = rusqlite::Connection::open(data_dir.join("work.db")).expect("plain connection");
     let changed = plain
         .execute(
-            "UPDATE nodes SET content = json_remove(content, '$.assignment.at') \
-             WHERE node_id = ?1 AND snapshot_end IS NULL",
+            &format!(
+                "UPDATE nodes SET content = json_remove(content, '$.assignment.at') \
+             WHERE node_id = ?1 AND {open}",
+                open = open_sql("")
+            ),
             [id],
         )
         .expect("write the row");
     assert_eq!(changed, 1, "{id}");
     plain
         .query_row(
-            "SELECT content FROM nodes WHERE node_id = ?1 AND snapshot_end IS NULL",
+            &format!(
+                "SELECT content FROM nodes WHERE node_id = ?1 AND {open}",
+                open = open_sql("")
+            ),
             [id],
             |row| row.get(0),
         )
@@ -4354,10 +4361,11 @@ fn break_row(data_dir: &Path, id: &str) -> String {
 fn row_versions(data_dir: &Path, id: &str) -> Vec<(String, bool)> {
     let plain = rusqlite::Connection::open(data_dir.join("work.db")).expect("plain connection");
     let mut versions = plain
-        .prepare(
-            "SELECT content, snapshot_end IS NOT NULL FROM nodes \
+        .prepare(&format!(
+            "SELECT content, NOT {open} FROM nodes \
              WHERE node_id = ?1 ORDER BY snapshot_start",
-        )
+            open = open_sql("")
+        ))
         .expect("the read");
     versions
         .query_map([id], |row| {

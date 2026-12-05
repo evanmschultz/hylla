@@ -5,6 +5,7 @@ pub mod ask_again;
 pub mod builder;
 pub mod cancel;
 pub mod carryover;
+pub mod checkout_artifact;
 pub mod code_only;
 mod committed_ignore;
 pub mod content_runtime;
@@ -14,6 +15,7 @@ pub mod evict_inventory;
 pub mod git;
 pub mod ignore_list;
 pub mod not_read;
+pub mod repository_id;
 pub mod lsp {
     //! Language servers a code ingest builds its edges from.
 
@@ -67,6 +69,10 @@ pub mod walker;
 
 pub use cancel::CancelToken;
 pub use carryover::{CarryOverReport, carry_summaries};
+pub use checkout_artifact::{
+    CheckoutArtifactError, CheckoutReader, GitCheckout, NON_GIT_BRANCH, artifact_for_ingest,
+    checkout_artifact,
+};
 pub use code_only::{
     CodeOnlyBlobStore, CodeOnlyDocLoadError, CodeOnlyDocLoader, CodeOnlyIngestPipeline,
     code_only_pipeline,
@@ -109,6 +115,9 @@ pub use report::{
     ImplementsGap, ImplementsGapReason, IngestReport, NO_READY_SIGNAL_WARNING, PlainTextReport,
     ReExportGap, ReExportGapReason, STRUCTURAL_ONLY_WARNING, ServerWithoutReadySignal, SkipReason,
     SkippedFile, StructuralOnlyReport, UnchangedReport, UnservedLanguage,
+};
+pub use repository_id::{
+    GitFolder, OriginSource, RepositoryId, RepositoryIdError, normalize_remote, repository_id,
 };
 pub use retraction::{
     RetractionError, RetractionEvent, RetractionKind, RetractionSource, normalize_doi,

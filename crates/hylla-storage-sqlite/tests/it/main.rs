@@ -24,6 +24,7 @@ mod create_group;
 mod embedding_window_overlap;
 mod entry_search;
 mod initialize_content_concurrency;
+mod lean_writes;
 mod lost_error_code_race;
 mod node_content_nul_round_trip;
 mod node_name_nul_round_trip;
