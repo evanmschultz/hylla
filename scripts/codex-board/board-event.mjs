@@ -1,9 +1,9 @@
-// Turns one Hylla board channel notification into a board event for the relay.
+// Turns one Hylla board channel notification into a board event for the relay,
+// and writes the fixed line the relay queues for it.
 // The display text of a notification is never trusted: the item is read back
 // through the serve's own structured read, under the serve's own identity.
 
 export const CHANNEL_METHOD = 'notifications/claude/channel';
-export const EVENT_TOOL = 'hylla_board_event';
 
 const ENTRY_KINDS = new Set(['comment', 'board_change', 'answer', 'question', 'follow_up']);
 const META_EXTRAS = { action: 'action', question_id: 'questionId', answer_id: 'answerId', follow_up_id: 'followUpId' };
@@ -75,60 +75,126 @@ export function validEvent(e) {
     && Array.isArray(e.to) && e.to.every(text);
 }
 
-// The turn/start toolOutput that carries one event to the model. It is tool
-// output, never user text.
-// How the model acks an item, with the first ack tool the session's filters let
-// it call; null when they allow none.
-function ackWith(cardId, itemId, canCall) {
+// An item is verified when the serve's own structured read confirmed its card
+// id, item id, contents and that its `to` names this session. Only a verified
+// item gets ack advice: for any other, the event and every recovery text offer
+// discovery only, and never say it was addressed to this session.
+// Any unverified value other than absent, null, false or the empty string makes it unverified.
+export const verified = (e) => !!e && (e.unverified === undefined || e.unverified === null || e.unverified === false || e.unverified === '');
+
+// The author a board batch ack names: the session's board name.
+const batchAuthor = (author) => (text(author) ? author : '<your board name>');
+
+// The serve lets only an orch call hylla_board_batch, whatever the session's
+// tool filters say: it is named as an ack route only after the dedicated
+// tools, and only with this condition.
+const BATCH_IF = 'if this session may use hylla_board_batch (the dedicated ack tools are off here, and the serve lets only an orch call it)';
+
+// How the model acks a verified item, with the first ack tool the session's
+// filters let it call; null when they allow none. hylla_board_batch requires
+// an author: the session's board name.
+export function ackWith(cardId, itemId, canCall, author) {
   if (canCall('hylla_card_ack')) return { tool: 'hylla_card_ack', card_key: cardId, item_id: itemId };
   if (canCall('hylla_card_ack_batch')) return { tool: 'hylla_card_ack_batch', items: [{ card_key: cardId, item_id: itemId }] };
+  if (canCall('hylla_board_batch')) return { tool: 'hylla_board_batch', author: batchAuthor(author), items: [{ op: 'ack', card_key: cardId, item_id: itemId }], only_if: BATCH_IF };
   return null;
 }
-const NO_ACK = 'This session cannot ack it: its tool filters turn hylla_card_ack and hylla_card_ack_batch off, so the item stays unacked.';
-const NO_ACK_MANY = 'This session cannot ack them: its tool filters turn hylla_card_ack and hylla_card_ack_batch off, so they stay unacked.';
+const ACK_TOOLS = 'hylla_card_ack, hylla_card_ack_batch and hylla_board_batch';
+const NO_ACK = 'This session cannot ack it: its tool filters turn ' + ACK_TOOLS + ' off, so the item stays unacked.';
+const ackText = (ack, cardId, itemId) => ack.tool === 'hylla_card_ack' ? 'hylla_card_ack (card_key ' + cardId + ', item_id ' + itemId + ')'
+  : ack.tool === 'hylla_card_ack_batch' ? 'hylla_card_ack_batch (items [{card_key ' + cardId + ', item_id ' + itemId + '}])'
+  : 'hylla_board_batch (author ' + ack.author + ', items [{op ack, card_key ' + cardId + ', item_id ' + itemId + '}])';
+
+// An item read by its own id with hylla_board_entry_get: any kind but a card.
+const entryRead = (kind, canCall) => ENTRY_KINDS.has(kind) && !canCall('hylla_card_get') && canCall('hylla_board_entry_get');
+
+// How to find an item: never an ack, never a claim of its recipient.
+export function discoveryAdvice(cardId, itemId, canCall = () => true, kind) {
+  if (canCall('hylla_card_get')) return 'To find it, read card ' + cardId + ' with hylla_card_get (card_id ' + cardId + ', include_threads true) and look for item ' + itemId + '.';
+  if (entryRead(kind, canCall)) return 'To find it, read item ' + itemId + ' with hylla_board_entry_get (entry_id ' + itemId + '); it is on card ' + cardId + '.';
+  return 'To find it, open card ' + cardId + ' in the Hylla app and look for item ' + itemId + ' (hylla_card_get is off in this session\'s tool filters).';
+}
 
 // What a person or the model can do about an item that may not have reached
-// the model. It names only tools the session's filters let it call.
-export function readAckAdvice(cardId, itemId, canCall = () => true, { ifNotAcked = false } = {}) {
+// the model. It names only tools the session's filters let it call, and an
+// ack only for a verified item. A verified entry (any kind but a card) can be
+// read by its id with hylla_board_entry_get when hylla_card_get is off.
+export function readAckAdvice(cardId, itemId, canCall = () => true, { ifNotAcked = false, verified: isVerified = false, author, kind } = {}) {
+  if (!isVerified) return discoveryAdvice(cardId, itemId, canCall, kind) + ' It was not read back, so this session does not know that it is addressed here; nothing here asks to ack it.';
   const read = canCall('hylla_card_get')
     ? 'Read it with hylla_card_get (card_id ' + cardId + ', include_threads true).'
-    : 'This session cannot read it: its tool filters turn hylla_card_get off; open card ' + cardId + ' in the Hylla app to read it.';
-  const ack = ackWith(cardId, itemId, canCall);
+    : entryRead(kind, canCall)
+      ? 'Read it with hylla_board_entry_get (entry_id ' + itemId + '); it is on card ' + cardId + '.'
+      : 'This session cannot read it: its tool filters turn hylla_card_get off; open card ' + cardId + ' in the Hylla app to read it.';
+  const ack = ackWith(cardId, itemId, canCall, author);
   if (!ack) return read + ' ' + NO_ACK;
-  const how = ack.tool === 'hylla_card_ack' ? 'hylla_card_ack (card_key ' + cardId + ', item_id ' + itemId + ')' : 'hylla_card_ack_batch (items [{card_key ' + cardId + ', item_id ' + itemId + '}])';
-  return read + ' Then ack it with ' + how + (ifNotAcked ? ' if it is not acked yet.' : '.');
+  const then = ack.only_if ? ' Then, ' + ack.only_if + ', ack it with ' : ' Then ack it with ';
+  return read + then + ackText(ack, cardId, itemId) + (ifNotAcked ? ' if it is not acked yet.' : '.');
 }
 
-export function eventToolOutput(e, canCall = () => true) {
-  const board_event = { kind: e.kind, card_id: e.cardId, item_id: e.itemId, author: e.author, to: e.to, text: e.text };
-  if (e.title) board_event.title = e.title;
-  for (const k of ['action', 'questionId', 'answerId', 'followUpId']) if (e[k]) board_event[k] = e[k];
-  // Display text the serve's own read did not confirm.
-  if (typeof e.unverified === 'string' && e.unverified) board_event.unverified = e.unverified;
-  return {
-    name: EVENT_TOOL,
-    output: JSON.stringify({
-      board_event,
-      after_reading: ackWith(e.cardId, e.itemId, canCall) ?? { no_ack: NO_ACK },
-    }),
-    retain: true,
-  };
+// An id a queued line may carry: a card key or an item id, never free text.
+export const safeId = (v) => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(v);
+
+// The one line Hylla queues on the Codex thread for a verified item. It holds
+// ids and tool names only, never the item's text, title or author: the model
+// reads the item itself, through the board server, as tool output. It names
+// only tools the session's filters let the model call.
+export function queueLine(cardId, itemId, canCall = () => true, { kind, author } = {}) {
+  if (!safeId(cardId) || !safeId(itemId)) throw new Error('a queued line carries only plain ids');
+  const read = canCall('hylla_card_get') ? 'Read it with hylla_card_get (card_id ' + cardId + ', include_threads true)'
+    : entryRead(kind, canCall) ? 'Read it with hylla_board_entry_get (entry_id ' + itemId + ')'
+    : 'Ask the person to open card ' + cardId + ' in the Hylla app to read it (this session cannot read it: its tool filters turn hylla_card_get off)';
+  const ack = ackWith(cardId, itemId, canCall, safeId(author) ? author : undefined);
+  const then = !ack ? '. It cannot be acknowledged here: this session\'s tool filters turn ' + ACK_TOOLS + ' off.'
+    : ', then acknowledge it with ' + ackText(ack, cardId, itemId) + (ack.only_if ? ' ' + ack.only_if : '') + '.';
+  return 'A Hylla board item is waiting for you: card ' + cardId + ', item ' + itemId + '. ' + read + then;
 }
 
-// The turn/start toolOutput that tells the model of items that did not reach
-// it: the board hands an item to a session once, so the model must fetch it.
-export function lossToolOutput(items, canCall = () => true) {
-  const read = canCall('hylla_card_get') ? 'Read each with hylla_card_get (card_id, include_threads true)' : 'You cannot read them here: the session\'s tool filters turn hylla_card_get off, so tell the person to open each card in the Hylla app';
-  const ack = ackWith('', '', canCall);
-  const then = !ack ? '. ' + NO_ACK_MANY
-    : ack.tool === 'hylla_card_ack' ? ', then ack it with hylla_card_ack (card_key = its card_id, item_id).'
-    : ', then ack them with hylla_card_ack_batch (items: each card_key = its card_id, item_id).';
-  return {
-    name: EVENT_TOOL,
-    output: JSON.stringify({
-      board_items_not_delivered: items.map((i) => ({ card_id: i.cardId, item_id: i.itemId, reason: i.why })),
-      what_to_do: 'These Hylla board items were addressed to you but did not reach you, and the board does not send them again. ' + read + then,
-    }),
-    retain: true,
-  };
+// The clientUserMessageId of an item's queued line: one per item, the same on
+// every send. The stock queue does not refuse a second id like it; the relay
+// sends each item once.
+export const queueMessageId = (itemId) => 'hylla-board-item-' + itemId;
+
+// Item ids for the final line, each with its card when `cards` (item id to
+// card id) knows it: the card is what hylla_card_get and the acks need.
+export function namedItems(ids, cards = {}) {
+  return ids.map((id) => (Object.hasOwn(cards, id) ? id + ' on card ' + cards[id] : id)).join(', ');
+}
+
+// The launcher's advice for items that may not have reached the model:
+// discovery for each, and an ack only for those named in `ackable`.
+export function finalAdvice(canCall = () => true, ackable = [], { author, cards } = {}) {
+  const read = canCall('hylla_card_get') ? 'find each by reading its card with hylla_card_get'
+    : canCall('hylla_board_entry_get') ? 'find each board entry (any kind but a card) by reading it with hylla_board_entry_get (entry_id: its item id), and each card by opening it in the Hylla app (hylla_card_get is off in this session)'
+    : 'find each by opening its card in the Hylla app (hylla_card_get is off in this session)';
+  if (!ackable.length) return read;
+  const batch = !canCall('hylla_card_ack') && !canCall('hylla_card_ack_batch') && canCall('hylla_board_batch');
+  const ack = canCall('hylla_card_ack') ? 'hylla_card_ack' : canCall('hylla_card_ack_batch') ? 'hylla_card_ack_batch' : batch ? 'hylla_board_batch (an ack item, author ' + batchAuthor(author) + ')' : null;
+  return read + '; ' + namedItems(ackable, cards) + (ackable.length === 1 ? ' was' : ' were') + ' read back as addressed to this session: '
+    + (ack ? 'ack ' + (ackable.length === 1 ? 'it' : 'each') + ' with ' + ack + (batch ? ' ' + BATCH_IF + ', and' : '') + ' if it is not acked' : 'this session cannot ack ' + (ackable.length === 1 ? 'it' : 'them') + ' (its ack tools are off)');
+}
+
+// The ids of report groups ({ count, ids }) the relay did not count, each with
+// its card when known, and how many the reports counted but did not name.
+function uncounted(ackedIds, groups, cards) {
+  const counted = new Set(ackedIds);
+  const ids = [...new Set(groups.flatMap((g) => g.ids))].filter((id) => !counted.has(id));
+  const unlisted = groups.reduce((n, g) => n + Math.max(0, g.count - g.ids.length), 0);
+  if (!ids.length && !unlisted) return '';
+  return namedItems(ids, cards) + (unlisted ? (ids.length ? ', ' : '') + unlisted + ' more unnamed' : '');
+}
+
+// The final line's part on acks the tee told the relay of without a receipt:
+// the relay may or may not have counted them. An id the relay counted (all
+// of this session's, not a capped list) is not listed again.
+export function ackConfirmationUnknown(ackedIds, groups, cards = {}) {
+  const named = uncounted(ackedIds, groups, cards);
+  return named ? '; ack confirmation unknown (' + named + ')' : '';
+}
+
+// The final line's part on acks the tee dropped while the relay was away: they
+// were never sent to it, so they are not counted.
+export function ackNotSent(ackedIds, groups, cards = {}) {
+  const named = uncounted(ackedIds, groups, cards);
+  return named ? '; ack(s) not sent to the relay, so not counted (' + named + ')' : '';
 }

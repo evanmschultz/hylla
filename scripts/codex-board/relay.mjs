@@ -1,48 +1,45 @@
 // The relay between one stock Codex TUI (`codex --remote unix://tui.sock`) and
-// its private `codex app-server --listen unix://as.sock`. It forwards the
-// WebSocket frames both ways unchanged, binds the thread the TUI itself
-// started, and starts one turn on that thread for each board event addressed
-// to the recipient, on the TUI's own upstream connection. The turn's
-// notifications reach the TUI as its own; the relay swallows only the replies
-// to its own requests, matched by exact id.
+// its private `codex app-server --listen unix://as.sock`. It forwards the TUI's
+// WebSocket frames both ways unchanged and binds the thread the TUI itself
+// started. For each board item addressed to the session it queues one fixed
+// line on that thread with `thread/queue/add`, on a connection of its own to
+// the app-server: Codex runs the line as a turn when the thread is free. The
+// relay writes nothing on the TUI's connection but warnings.
 
 import net from 'node:net';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { chmodSync, rmSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { addressedTo, eventToolOutput, lossToolOutput, nameSet, readAckAdvice, validEvent } from './board-event.mjs';
+import { addressedTo, nameSet, queueLine, queueMessageId, readAckAdvice, safeId, validEvent, verified } from './board-event.mjs';
 
 const MAX_HEAD = 64 * 1024;
-const MAX_ATTEMPTS = 3;
-// The first pause after a refusal; each later one doubles.
-const RETRY_BASE_MS = 1000;
-// A thread that looks busy but sends nothing for this long may have lost its
-// end notification: the relay asks the server for its status.
-const STALE_BUSY_MS = 60000;
-// How long a turn/start or a thread/read of the relay's own may go unanswered.
-const INJECT_REPLY_MS = 15000;
-// After a TUI request whose turn may live on another thread, how long the relay
-// waits for that turn's turn/started before it treats the thread as idle.
-const AWAIT_START_MS = 2000;
-// Turns that tell the model of lost items, per session; each names up to MAX_NOTICE_ITEMS.
-const MAX_LOSS_NOTICES = 3;
-const MAX_NOTICE_ITEMS = 20;
+// A queue/add with no reply this long may or may not have queued its line.
+const QUEUE_REPLY_MS = 15000;
+// How long the relay's connection may take to upgrade and initialize.
+const CONNECT_MS = 10000;
+// How long the relay may take, once queueing stops, to take its lines that
+// have not started out of the old thread's queue.
+const DRAIN_MS = 8000;
 // Warnings for the TUI that arrive before it is connected.
 const MAX_EARLY_WARNINGS = 20;
-// Requests by which the TUI starts work on its thread.
-const TURN_STARTERS = new Set(['turn/start', 'review/start', 'thread/compact/start']);
 // The start of the relay's own request ids; a random part per launch follows.
 const PRIVATE_ID = 'hylla-relay-';
 // Headers the relay strips from the TUI's upgrade so the server sends plain
 // text frames the relay can read.
 const STRIPPED = new Set(['x-codex-app-server-compression', 'sec-websocket-extensions']);
+// A refusal that says this app-server has no usable queue for the thread: the
+// method is unknown, needs the experimental API, or the thread is ephemeral.
+// Characters a TUI warning shows as '?': control and bidi characters.
+const CONTROL = /[\x00-\x1f\x7f-\x9f\u{2028}\u{2029}\u{202a}-\u{202e}\u{2066}-\u{2069}]/gu;
+const NO_QUEUE = /unknown variant `thread\/queue\/add`|method not found|requires experimentalApi|does not support queued submissions/i;
 
-export function encodeFrame(text, mask) {
-  const payload = Buffer.from(text, 'utf8');
+// One whole frame: text by default; op 0x8a with the ping's payload is a pong.
+export function encodeFrame(data, mask, op = 0x81) {
+  const payload = Buffer.from(data);
   const len = payload.length;
-  const head = len < 126 ? Buffer.from([0x81, len]) : len < 65536 ? Buffer.alloc(4) : Buffer.alloc(10);
-  if (len >= 126 && len < 65536) { head[0] = 0x81; head[1] = 126; head.writeUInt16BE(len, 2); }
-  if (len >= 65536) { head[0] = 0x81; head[1] = 127; head.writeBigUInt64BE(BigInt(len), 2); }
+  const head = len < 126 ? Buffer.from([op, len]) : len < 65536 ? Buffer.alloc(4) : Buffer.alloc(10);
+  if (len >= 126 && len < 65536) { head[0] = op; head[1] = 126; head.writeUInt16BE(len, 2); }
+  if (len >= 65536) { head[0] = op; head[1] = 127; head.writeBigUInt64BE(BigInt(len), 2); }
   if (!mask) return Buffer.concat([head, payload]);
   head[1] |= 0x80;
   const key = randomBytes(4);
@@ -87,74 +84,56 @@ function readHead(sock, onHead) {
 }
 
 // canCall(tool) says whether the session's tool filters let the model call a
-// board tool; the advice the relay gives names only tools it can call.
-export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recipient, recipients, log = () => {}, retryBaseMs = RETRY_BASE_MS, staleBusyMs = STALE_BUSY_MS, injectReplyMs = INJECT_REPLY_MS, lossNotices = true, canCall = () => true }) {
+// board tool; the queued line and every advice name only tools it can call.
+export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recipient, recipients, log = () => {}, queueReplyMs = QUEUE_REPLY_MS, connectMs = CONNECT_MS, drainMs = DRAIN_MS, canCall = () => true }) {
   const names = nameSet(recipients ?? recipient);
   if (!names) throw new Error('relay needs a recipient');
-  // accepted: turn/starts the server answered with a turn. turnsStarted: those
-  // whose turn then started on the bound thread. acked: items the model acked
-  // through the board server. None of them says the model read an item.
-  const stats = { bound: false, threadId: null, refused: null, stopped: null, stoppedAt: null, injected: 0, accepted: 0, turnsStarted: 0, acked: 0, ackedIds: [], duplicates: 0, wrongRecipient: 0, notForUs: 0, notForUsItems: [], invalid: 0, failed: 0, lost: [], unknown: 0, unknownIds: [], unread: [], unreadCount: 0, rejectedConnections: 0, tuiConnected: false, notices: 0 };
-  // The relay's own request ids: a random part per launch and a counter.
+  // queued: lines the server put in the thread's queue. acked: items the model
+  // acked through the board server. A queued line is not a read: only an ack says
+  // the model read an item. removed: queued lines the relay took out of the
+  // queue of a thread the TUI left, before they ran. mayRun: lines of such a
+  // thread the relay could not take out, or whose state it does not know.
+  const stats = { bound: false, threadId: null, refused: null, stopped: null, stoppedAt: null, queueRefused: null, queued: 0, queuedIds: [], acked: 0, ackedIds: [], duplicates: 0, wrongRecipient: 0, notForUs: 0, notForUsItems: [], ackable: [], failed: 0, lost: [], unknown: 0, unknownIds: [], unread: [], unreadCount: 0, removed: [], mayRun: [], rejectedConnections: 0, cards: {} };
+  // The session's board name: a board batch ack names it as its author.
+  const author = [...names][0];
+  const noteCard = (itemId, cardId) => { if (Object.keys(stats.cards).length < 500 && typeof cardId === 'string' && cardId) stats.cards[itemId] = cardId; };
   const privateId = PRIVATE_ID + randomBytes(6).toString('hex') + '-';
-  // Items a turn/start was accepted for, or whose turn/start may have run: the
-  // relay never sends them again. The serve hands an item over once per
-  // session, so an item that failed here is not offered again either: the TUI
-  // is told to read it by hand.
+  // Items that were queued, lost or may have been queued: never sent again. The
+  // serve hands an item over once per session, so a lost item is not offered
+  // again either: the TUI is told how to reach it.
   const handledIds = new Set();
   const pendingIds = new Set();
   const unreadIds = new Set();
   const ackedIds = new Set();
   const notForUsIds = new Set();
+  // Each line the relay sent to a thread's queue, by item: its thread, its
+  // queued submission id when the reply named one, and its state: queued,
+  // unknown (no reply), started (the TUI saw it start, or the model acked it),
+  // draining, removed or mayRun.
+  const sent = new Map();
   // The tee processes that said hello on the event socket, by pid.
   const teePids = new Set();
-  const queue = [];
-  const activeTurns = new Set();
-  const completedTurns = new Set();
-  // Turns seen starting on the bound thread, for a reply that comes after its turn/started.
-  const startedTurns = new Set();
-  // Accepted turn/starts whose turn has not yet started on the bound thread, by turn id.
-  const validating = new Map();
-  // Turns running on another thread, by turn id: their thread.
-  const foreignTurns = new Map();
-  // TUI requests that start work on the bound thread, by id: their method.
-  const tuiTurnRequests = new Map();
-  // TUI requests that start work on another thread, by id: { threadId, method }.
-  // Each holds delivery until its reply, and its turn then until it ends.
-  const foreignRequests = new Map();
-  // Activity per thread: a counter value taken at the last request, reply or
-  // notification about it. A status read counts only when nothing about its
-  // thread came after the read was sent.
-  let tick = 0;
-  const epoch = new Map();
-  const touch = (threadId) => { if (typeof threadId === 'string' && threadId) epoch.set(threadId, ++tick); };
-  // Turns a TUI request started that may run on another thread, by turn id: a timer.
-  const awaitingStart = new Map();
-  // The relay's thread/read requests, by id: { threadId, timer }.
-  const probes = new Map();
-  // Ids of the relay's requests that got no reply in time, so a late reply is
-  // swallowed. None is let go before its reply comes: the set lives as long as
-  // the one TUI connection, and grows by one per timeout on it.
-  const abandoned = new Set();
-  let pendingStart, thread, refused = false, statusActive = false;
-  // After a turn/start that got no reply in time, the bound thread counts as
-  // busy until the server shows it idle: that turn may still run.
-  let awaitIdle = false;
-  // A thread other than the bound one that the TUI's last thread-scoped request
-  // named, when the TUI last named one, and whether the TUI was told items wait.
-  let elsewhere = null, elsewhereAt = 0, elsewhereTick = 0, elsewhereWarned = false;
-  // Threads whose systemError or notLoaded status the TUI was told of.
-  const errorWarned = new Set();
-  let inject = null, seq = 0, retryTimer = null, retryAt = 0, staleTimer = null, lastActivity = 0;
-  let notice = null, noticesQueued = 0;
+  // Items waiting for the bound thread or for the relay's connection.
+  const waiting = [];
+  // The relay's own connection to the app-server, and its one queue/add on its way.
+  let ctl = null, sending = null, seq = 0;
+  let pendingStart, thread, refused = false, queueWarned = false, draining = null;
+  // The ids of the TUI's ephemeral thread/starts that name no source: the reply
+  // says whether the thread is ephemeral.
+  const sideStarts = new Set();
+  // Causes the TUI was already warned of.
+  const warnedCauses = new Set();
   const earlyWarnings = [];
-  let tui = null, upstream = null, upstreamReady = false, tuiMidMessage = false, tuiUsed = false, tuiUpgraded = false, closed = false;
+  let tui = null, upstream = null, tuiUsed = false, tuiUpgraded = false, tuiClosed = false, closed = false;
   const eventConns = new Set();
   const nextId = () => privateId + (++seq);
-  const forget = (id) => { abandoned.add(id); };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const lineOf = (e) => queueLine(e.cardId, e.itemId, canCall, { kind: e.kind, author });
 
-  // A warning the TUI draws: the app-server's own `warning` notification.
+  // A warning the TUI draws: the app-server's own warning notification. Control
+  // characters (a newline in an id, say) are shown as '?'.
   function warnTui(message) {
+    message = String(message).replace(CONTROL, '?');
     log('warning to the TUI: ' + message);
     if (tuiClosed || closed) return false;
     if (!tuiUpgraded) { if (earlyWarnings.length < MAX_EARLY_WARNINGS) earlyWarnings.push(message); return false; }
@@ -162,83 +141,59 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     return true;
   }
 
-  // The serve does not hand this item to this session again, so the person is
-  // told how to reach it.
-  function warnUnread(cardId, itemId, why) {
-    warnTui('Hylla board item ' + itemId + ' on card ' + cardId + ' did not reach this terminal (' + String(why).slice(0, 200)
-      + '), and the board does not send it here again. ' + readAckAdvice(cardId, itemId, canCall));
-  }
+  // A verified item that may not have reached the model, and that the relay has
+  // not seen acked: the final line names it as one to ack.
+  function noteAckable(e) { if (verified(e) && !ackedIds.has(e.itemId) && stats.ackable.length < 100 && !stats.ackable.includes(e.itemId)) stats.ackable.push(e.itemId); }
+  const advice = (e, opts = {}) => readAckAdvice(e.cardId, e.itemId, canCall, { verified: verified(e), author, kind: e.kind, ...opts });
 
-  // The footer warning is easy to miss, so a loss is also told to the model in
-  // one turn of its own; several losses share a turn still queued, and the
-  // count of such turns is capped. A notice that fails makes no new notice.
-  function noticeLoss(cardId, itemId, why) {
-    if (!lossNotices || refused || closed) return;
-    if (notice && queue.includes(notice)) {
-      if (notice.items.length < MAX_NOTICE_ITEMS) notice.items.push({ cardId, itemId, why: String(why).slice(0, 200) });
-      return;
-    }
-    if (noticesQueued >= MAX_LOSS_NOTICES) { log('no more loss notices this session; ' + itemId + ' is only in the warnings'); return; }
-    noticesQueued++;
-    notice = { notice: true, items: [{ cardId, itemId, why: String(why).slice(0, 200) }], attempts: 0, busyRetries: 0 };
-    queue.push(notice);
-    setImmediate(drain);
-  }
-
-  function lose(event, why) {
+  // quiet: the caller names the item in the one warning of its cause.
+  function lose(event, why, { quiet = false } = {}) {
     pendingIds.delete(event.itemId);
-    // The serve does not offer it again: a resend of it is only a duplicate.
     handledIds.add(event.itemId);
     stats.failed++;
     if (stats.lost.length < 100) stats.lost.push(event.itemId);
-    log('item ' + event.itemId + ' not delivered: ' + why);
-    warnUnread(event.cardId, event.itemId, why);
-    noticeLoss(event.cardId, event.itemId, why);
+    noteCard(event.itemId, event.cardId);
+    log('item ' + event.itemId + ' not queued: ' + why);
+    noteAckable(event);
+    if (!quiet) warnTui('Hylla board item ' + event.itemId + ' on card ' + event.cardId + ' did not reach this terminal (' + String(why).slice(0, 200)
+      + '), and the board does not send it here again. ' + advice(event));
   }
+  // The items one cause lost, each with its advice, for that cause's one warning.
+  const lostText = (events) => events.map((e) => ' Item ' + e.itemId + ' on card ' + e.cardId + ' did not reach this terminal, and the board does not send it here again. ' + advice(e)).join('');
 
-  // An entry taken off the queue for good: an event is lost, a notice is dropped.
-  function drop(entry, why) {
-    if (entry.notice) log('loss notice for ' + entry.items.map((i) => i.itemId).join(', ') + ' not delivered: ' + why);
-    else lose(entry.event, why);
-  }
-
-  // A turn/start whose fate the relay cannot know: it may or may not have run.
-  // It is never sent again, and the person is told to check the item.
-  function unknown(entry, why) {
-    if (entry.notice) { log('loss notice for ' + entry.items.map((i) => i.itemId).join(', ') + ': unknown whether it ran: ' + why); return; }
-    const e = entry.event;
-    pendingIds.delete(e.itemId);
-    handledIds.add(e.itemId);
+  // A queue/add whose fate the relay cannot know: its line may or may not be
+  // queued on thread t. It is never sent again, and the person is told to check the item.
+  function unknown(event, why, t) {
+    pendingIds.delete(event.itemId);
+    handledIds.add(event.itemId);
     stats.unknown++;
-    if (stats.unknownIds.length < 100) stats.unknownIds.push(e.itemId);
-    log('item ' + e.itemId + ' unknown: ' + why + '; it may or may not have reached the model, and is not sent again');
-    warnTui('Hylla board item ' + e.itemId + ' on card ' + e.cardId + ' may or may not have reached the model (' + String(why).slice(0, 200)
-      + '); it is not sent again. ' + readAckAdvice(e.cardId, e.itemId, canCall, { ifNotAcked: true }));
+    if (stats.unknownIds.length < 100) stats.unknownIds.push(event.itemId);
+    noteCard(event.itemId, event.cardId);
+    if (t) sent.set(event.itemId, { event, thread: t, submissionId: null, state: ackedIds.has(event.itemId) ? 'started' : 'unknown' });
+    log('item ' + event.itemId + ' unknown: ' + why + '; its line may or may not be queued, and is not sent again');
+    noteAckable(event);
+    warnTui('Hylla board item ' + event.itemId + ' on card ' + event.cardId + ' may or may not have reached the model (' + String(why).slice(0, 200)
+      + '); it is not sent again. ' + advice(event, { ifNotAcked: true }));
   }
 
-  // A turn/start the server took, once its turn started on the bound thread.
-  function turnStarted(entry, turnId) {
-    if (entry.notice) stats.notices++;
-    else stats.turnsStarted++;
-    log('turn ' + turnId + ' started for ' + label(entry));
-  }
-
-  // An item the tee could not read back: it never reached the relay's queue.
+  // An item the tee could not read back, or read back unconfirmed: nothing is
+  // queued for it, as only a read-back says it is addressed here.
   function unread(n) {
-    if (!n || typeof n.cardId !== 'string' || !n.cardId || typeof n.itemId !== 'string' || !n.itemId) { stats.invalid++; return; }
+    if (!n || typeof n.cardId !== 'string' || !n.cardId || typeof n.itemId !== 'string' || !n.itemId) { log('an unread notice with no card or item id dropped'); return; }
     const why = typeof n.reason === 'string' && n.reason ? n.reason : 'not read';
     if (handledIds.has(n.itemId) || pendingIds.has(n.itemId) || unreadIds.has(n.itemId)) { log('item ' + n.itemId + ' already here; ignored: ' + why); return; }
     unreadIds.add(n.itemId);
     stats.unreadCount++;
     if (stats.unread.length < 100) stats.unread.push(n.itemId);
+    noteCard(n.itemId, n.cardId);
     log('item ' + n.itemId + ' on card ' + n.cardId + ' not read: ' + why);
-    warnUnread(n.cardId, n.itemId, why);
-    noticeLoss(n.cardId, n.itemId, why);
+    warnTui('A Hylla board notice named item ' + n.itemId + ' on card ' + n.cardId + ', but it was not read back here (' + String(why).slice(0, 200)
+      + '), and the board does not send it here again. ' + readAckAdvice(n.cardId, n.itemId, canCall, { author, kind: n.kind }));
   }
 
-  // An item this session is not a recipient of: never read here, and neither
-  // the TUI nor the model is asked to ack it. The TUI gets one warning naming
-  // it and its names, as an alias missing from --alias is the usual cause.
+  // An item this session is not a recipient of: never read or queued here. The
+  // TUI gets one warning naming it and its names, as an alias missing from
+  // --alias is the usual cause.
   function skipped(n) {
     const itemId = typeof n?.itemId === 'string' && n.itemId ? n.itemId : null;
     if (itemId && notForUsIds.has(itemId)) return;
@@ -246,381 +201,324 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     const to = Array.isArray(n?.to) ? n.to.filter((x) => typeof x === 'string' && x).map((x) => x.slice(0, 100)).slice(0, 20) : [];
     stats.notForUs++;
     if (stats.notForUsItems.length < 100) stats.notForUsItems.push({ itemId: itemId ?? 'unknown', to });
+    if (itemId) noteCard(itemId, n?.cardId);
     log('not for us: item ' + String(n?.itemId) + ' on card ' + String(n?.cardId) + ': ' + String(n?.reason ?? '').slice(0, 200));
     warnTui('Hylla board item ' + (itemId ?? 'unknown') + ' on card ' + String(n?.cardId ?? 'unknown') + ' is not for this session: it is addressed to '
       + (to.length ? to.join(',') : 'no name') + ', none of ' + [...names].join(',') + '; add --alias if one is ours.');
   }
 
-  // The model acked an item through the board server.
+  // The model acked an item through the board server: its line ran.
   function acked(n) {
     if (typeof n?.itemId !== 'string' || !n.itemId || ackedIds.has(n.itemId)) return;
     ackedIds.add(n.itemId);
     stats.acked++;
+    noteCard(n.itemId, n.cardId);
     if (stats.ackedIds.length < 100) stats.ackedIds.push(n.itemId);
+    const at = stats.ackable.indexOf(n.itemId);
+    if (at >= 0) stats.ackable.splice(at, 1);
+    const s = sent.get(n.itemId);
+    if (s && (s.state === 'queued' || s.state === 'unknown')) s.state = 'started';
     log('the model acked item ' + n.itemId);
   }
 
-  // The first call stops delivery. A later one with the connection gone still
-  // counts what was on its way, so a refusal before it never hides that item.
+  // Queueing stops for good: the TUI left its thread, or the relay closed.
+  // Items still waiting are lost. Lines already in the old thread's queue that
+  // have not started are taken out of it (drain), so none runs out of sight.
   function refuse(reason, { disconnected = false } = {}) {
     if (!refused) {
+      const old = thread;
       refused = true; thread = undefined; stats.bound = false; stats.stopped = reason; stats.stoppedAt = Date.now();
       if (!disconnected) stats.refused = reason;
       log('binding refused: ' + reason);
-      if (!disconnected) warnTui('Hylla board events no longer reach this terminal: ' + reason + '. Start codex-board again to receive them.');
-      clearTimeout(retryTimer); clearTimeout(staleTimer); staleTimer = null;
+      if (!disconnected) warnTui('Hylla board items no longer reach this terminal: ' + reason + '. Start codex-board again to receive them.');
+      if (old && !closed) draining = drain(old, reason).catch((e) => log('drain failed: ' + e.message));
     }
-    // With the connection gone, a turn/start on its way gets no reply, and an
-    // accepted turn never shows its start: whether they ran is unknown.
-    // Without a disconnect, a reply may still come.
-    if (disconnected) {
-      if (inject) { const entry = inject.entry; clearTimeout(inject.timer); inject = null; unknown(entry, reason + ' while its turn/start was on its way'); }
-      for (const [turnId, entry] of validating) { validating.delete(turnId); unknown(entry, reason + ' before its turn ' + turnId + ' was seen to start'); }
-      for (const p of probes.values()) clearTimeout(p.timer);
-      probes.clear();
+    for (const e of waiting.splice(0)) lose(e, 'queueing stopped: ' + reason);
+  }
+
+  // Takes every line the relay queued on the old thread that has not started
+  // out of Codex's queue: thread/queue/list, then thread/queue/delete. A line it
+  // cannot take out, or whose state it does not know, may run on the old thread.
+  async function drain(old, reason) {
+    const until = Date.now() + drainMs;
+    const left = () => Math.max(0, until - Date.now());
+    // A queue/add on its way: its outcome says whether its line is in the queue.
+    if (sending) { let t; await Promise.race([sending.done, new Promise((r) => { t = setTimeout(r, left()); })]); clearTimeout(t); }
+    if (sending) { const { event, conn } = sending; sending = null; unknown(event, 'its queue/add got no reply before queueing stopped', old); conn.end('its queue/add got no reply'); }
+    const items = [...sent.values()].filter((s) => s.thread === old && (s.state === 'queued' || s.state === 'unknown'));
+    if (!items.length || closed) return finishDrain(items, reason);
+    for (const s of items) s.state = 'draining';
+    const c = ctl && !ctl.gone ? ctl : openCtl();
+    let ok = c.ready;
+    if (!ok) { let t; ok = await Promise.race([c.readyP, new Promise((r) => { t = setTimeout(() => r(false), left()); })]); clearTimeout(t); }
+    // The queue as Codex holds it: clientUserMessageId to queued submission id.
+    const listed = new Map(), ids = new Set();
+    let complete = false;
+    if (ok && !closed) {
+      let cursor = null;
+      for (let page = 0; page < 50 && left() > 0; page++) {
+        const r = await request(c, 'thread/queue/list', { threadId: old, cursor, limit: 100 }, left());
+        if (!Array.isArray(r.result?.data)) { log('thread/queue/list failed: ' + String(JSON.stringify(r.error ?? r)).slice(0, 200)); break; }
+        for (const q of r.result.data) if (q && typeof q.id === 'string') { ids.add(q.id); if (typeof q.clientUserMessageId === 'string') listed.set(q.clientUserMessageId, q.id); }
+        cursor = r.result.nextCursor;
+        if (typeof cursor !== 'string' || !cursor) { complete = true; break; }
+      }
     }
-    for (const entry of queue.splice(0)) drop(entry, reason);
+    for (const s of items) {
+      if (closed || s.state !== 'draining' || !ok) continue;
+      const id = s.submissionId && ids.has(s.submissionId) ? s.submissionId : listed.get(queueMessageId(s.event.itemId)) ?? (complete ? null : s.submissionId);
+      // Not in a whole list: it left the queue, maybe after the TUI stopped watching.
+      if (!id) { s.state = 'mayRun'; continue; }
+      const r = await request(c, 'thread/queue/delete', { threadId: old, queuedSubmissionId: id }, left());
+      if (s.state !== 'draining') continue;
+      s.state = r.result?.deleted === true ? 'removed' : 'mayRun';
+      log('item ' + s.event.itemId + (s.state === 'removed' ? ' removed from the Codex queue' : ' not removed from the Codex queue: ' + String(JSON.stringify(r.error ?? r.result ?? r)).slice(0, 200)));
+    }
+    finishDrain(items, reason);
   }
 
-  // Work in flight that a reply or a short timer ends.
-  const inFlight = () => !!inject || tuiTurnRequests.size > 0 || foreignRequests.size > 0 || awaitingStart.size > 0 || probes.size > 0;
-  // A turn the bound thread reports, which only its end, or the thread's own idle, ends.
-  const threadBusy = () => activeTurns.size > 0 || statusActive || awaitIdle;
-  // Work the TUI sees on another thread.
-  const foreignBusy = () => foreignTurns.size > 0;
-  const busy = () => inFlight() || threadBusy() || foreignBusy() || elsewhere !== null;
-  const markActive = (id) => { if (typeof id === 'string' && !completedTurns.has(id)) activeTurns.add(id); };
-  const markCompleted = (id) => {
-    activeTurns.delete(id);
-    completedTurns.add(id);
-    // Only a late turn/started for a recent turn needs this; keep it small.
-    if (completedTurns.size > 64) completedTurns.delete(completedTurns.values().next().value);
-  };
-  // The bound thread is idle by the server's word: no tracked turn runs on it
-  // now. A later turn/started still marks its turn active: only turn/completed
-  // says a turn is over.
-  const clearBound = () => { activeTurns.clear(); statusActive = false; awaitIdle = false; };
-  const clearElsewhere = () => { elsewhere = null; elsewhereWarned = false; setImmediate(drain); };
-  // A turn a TUI request started on another thread, or one seen there.
-  const trackForeign = (turnId, threadId) => {
-    if (typeof turnId !== 'string' || !turnId || completedTurns.has(turnId)) return;
-    if (threadId === thread) markActive(turnId);
-    else foreignTurns.set(turnId, threadId);
-  };
-  const clearForeign = (threadId) => { for (const [id, t] of foreignTurns) if (t === threadId) foreignTurns.delete(id); };
-
-  const label = (entry) => entry.notice ? 'the loss notice for ' + entry.items.map((i) => i.itemId).join(', ') : 'item ' + entry.event.itemId;
-
-  // The backoff after a refusal while the thread was idle.
-  function retryLater(ms) {
-    retryAt = Date.now() + ms;
-    clearTimeout(retryTimer); retryTimer = setTimeout(() => drain(), ms);
+  // Names the drained lines: in the stats, and in one TUI warning. A line not
+  // yet judged may run on the old thread.
+  function finishDrain(items, reason) {
+    const removed = [], mayRun = [];
+    for (const s of items) {
+      if (s.state === 'draining' || s.state === 'queued' || s.state === 'unknown') s.state = 'mayRun';
+      if ((s.state !== 'removed' && s.state !== 'mayRun') || s.named) continue;
+      s.named = true;
+      (s.state === 'removed' ? removed : mayRun).push(s.event);
+      const list = s.state === 'removed' ? stats.removed : stats.mayRun;
+      if (list.length < 100) list.push(s.event.itemId);
+      noteCard(s.event.itemId, s.event.cardId);
+      noteAckable(s.event);
+    }
+    const named = (events) => events.map((e) => e.itemId + ' on card ' + e.cardId).join(', ');
+    let text = '';
+    if (removed.length) text += '; not run, removed from the Codex queue: ' + named(removed);
+    if (mayRun.length) text += '; may run on the old thread: ' + named(mayRun);
+    if (!text) return;
+    log('queueing stopped (' + reason + ')' + text);
+    warnTui('Hylla board items queued on the thread this terminal left (' + reason + ')' + text + '.'
+      + [...removed, ...mayRun].map((e) => ' ' + advice(e, { ifNotAcked: true })).join(''));
   }
 
-  // While a thread looks busy, a timer checks that it still sends something.
-  // Silence is not idle: after staleBusyMs of it, the relay asks the server for
-  // the status of each busy thread (thread/read), and clears what the server
-  // reports idle. A thread the server reports active, or does not answer for,
-  // gets no turn/start; the next ask waits another staleBusyMs.
-  // The same holds while the TUI names another thread: once it has named none
-  // for staleBusyMs and the server says the bound thread is idle, delivery goes on.
-  const quietSince = () => Math.max(lastActivity, elsewhere !== null ? elsewhereAt : 0);
-  function armStale() {
-    if (staleTimer || closed || refused) return;
-    staleTimer = setTimeout(() => {
-      staleTimer = null;
-      if (closed || refused || queue.length === 0) return;
-      if (!threadBusy() && !foreignBusy() && elsewhere === null) return drain();
-      const quiet = Date.now() - quietSince();
-      // A probe never goes inside a TUI message: its frames would split it.
-      if (inFlight() || tuiMidMessage || quiet < staleBusyMs) return armStale();
-      probe(quiet);
-    }, Math.max(50, quietSince() + staleBusyMs - Date.now()));
+  // The app-server has no queue for this thread: every item from here on is
+  // lost, and the TUI and the final line say why. Nothing else is tried.
+  // events: the items this refusal lost, named in its one warning.
+  function queueRefused(message, events = []) {
+    if (!stats.queueRefused) {
+      stats.queueRefused = String(message).slice(0, 300);
+      log('the Codex queue was refused: ' + stats.queueRefused);
+    }
+    const all = [...events, ...waiting.splice(0)];
+    for (const e of all) lose(e, 'the Codex queue was refused', { quiet: !queueWarned });
+    if (!queueWarned) {
+      queueWarned = true;
+      warnTui('Hylla board items cannot reach this terminal: Codex refused its experimental queue (' + stats.queueRefused + ').' + lostText(all));
+    }
   }
 
-  function probe(quiet) {
-    if (tuiMidMessage || !upstreamReady) return armStale();
-    const threads = new Set(foreignTurns.values());
-    if (threadBusy() || elsewhere !== null) threads.add(thread);
-    // The thread the TUI works on is read too: the bound thread's idle alone
-    // says nothing about the work the TUI started there.
-    if (elsewhere !== null) threads.add(elsewhere);
-    log((elsewhere !== null ? 'the TUI named no other thread' : 'a busy thread sent nothing') + ' for ' + Math.round(quiet / 1000) + ' s; asking the server for the status of ' + [...threads].join(', '));
-    const sentAt = Date.now();
-    lastActivity = sentAt;
-    const round = { sentTick: ++tick, idle: new Set() };
-    for (const threadId of threads) {
+  // One request on a relay connection; resolves { result }, { error },
+  // { timeout } or { gone }.
+  function request(c, method, params, ms) {
+    return new Promise((resolve) => {
+      if (!c || c.gone) return resolve({ gone: true });
       const id = nextId();
-      probes.set(id, { threadId, round, timer: setTimeout(() => onProbe(id, null), injectReplyMs) });
-      upstream.write(encodeFrame(JSON.stringify({ id, method: 'thread/read', params: { threadId } }), true));
-    }
+      const timer = setTimeout(() => { c.pending.delete(id); resolve({ timeout: true }); }, ms);
+      c.pending.set(id, (m) => { clearTimeout(timer); resolve(m.gone ? { gone: true } : m.error ? { error: m.error } : { result: m.result }); });
+      c.send({ id, method, params });
+    });
   }
 
-  function onProbe(id, msg) {
-    const p = probes.get(id);
-    if (!p) return;
-    probes.delete(id);
-    clearTimeout(p.timer);
-    if (!msg) forget(id);
-    const bound = p.threadId === thread;
-    let type = msg?.result?.thread?.status?.type;
-    // The stock server answers a read of a thread it has not loaded with this error.
-    if (!bound && !type && /^thread not (loaded|found)\b/.test(String(msg?.error?.message ?? ''))) type = 'notLoaded';
-    // A read sent before the latest activity on its thread is a stale snapshot.
-    const fresh = (epoch.get(p.threadId) ?? 0) < p.round.sentTick;
-    // A thread the server has not loaded runs no turn, but it takes none
-    // either: the stock server refuses a turn/start on it (thread not found).
-    // So only another thread may read notLoaded and be clear.
-    const clear = type === 'idle' || (type === 'notLoaded' && !bound);
-    if (clear && fresh) {
-      log('the server says thread ' + p.threadId + ' is ' + type + '; its tracked turns are cleared');
-      p.round.idle.add(p.threadId);
-      if (bound) clearBound();
-      else clearForeign(p.threadId);
-    } else if (clear) {
-      log('the server says thread ' + p.threadId + ' is ' + type + ', but the thread was active after the read went out; nothing is cleared');
-    } else {
-      log('the server says thread ' + p.threadId + ' is ' + (type ?? (msg ? 'unreadable: ' + JSON.stringify(msg.error ?? null) : 'silent: no reply in ' + injectReplyMs + ' ms')) + '; no turn/start is tried');
-      if ((type === 'systemError' || (type === 'notLoaded' && bound)) && !errorWarned.has(p.threadId)) {
-        errorWarned.add(p.threadId);
-        warnTui('Hylla board items wait: the app-server says thread ' + p.threadId + ' is ' + (type === 'systemError' ? 'in systemError' : 'not loaded, so it takes no turn') + ', so no board turn starts while it looks busy.');
+  // The relay's connection could not get ready: the items waiting for it are
+  // lost, named in one warning for the cause.
+  function ctlFailed(why) {
+    const events = waiting.splice(0);
+    for (const e of events) lose(e, why, { quiet: true });
+    if (warnedCauses.has(why) && !events.length) return;
+    warnedCauses.add(why);
+    warnTui('Hylla board items cannot reach this terminal now: ' + why + '.' + lostText(events));
+  }
+
+  // The relay's own WebSocket client connection to the app-server. It
+  // initializes with the experimental API, which thread/queue/add needs.
+  function openCtl() {
+    const c = { sock: net.connect(upstreamSocket), ready: false, gone: false, pending: new Map() };
+    c.readyP = new Promise((r) => { c.onReady = r; });
+    ctl = c;
+    const send = (m) => { if (!c.gone) c.sock.write(encodeFrame(JSON.stringify(m), true)); };
+    c.send = send;
+    const end = (why) => {
+      if (c.gone) return;
+      c.gone = true;
+      clearTimeout(stall);
+      c.sock.destroy();
+      if (ctl === c) ctl = null;
+      log('the relay\'s connection to the app-server ended: ' + why);
+      for (const cb of [...c.pending.values()]) cb({ gone: true });
+      c.pending.clear();
+      if (!c.ready) c.onReady(false);
+      else setImmediate(pump);
+    };
+    // Before it is ready, the items waiting for it are lost, with this cause.
+    const fail = (why) => { if (c.gone) return; const wasReady = c.ready; end(why); if (!wasReady && !closed) ctlFailed(why); };
+    // A stalled app-server: no upgrade or initialize reply in time.
+    const stall = setTimeout(() => { if (!c.ready) fail('the relay\'s connection to the app-server got no reply to its upgrade or initialize in ' + connectMs / 1000 + ' s'); }, connectMs);
+    c.end = end;
+    c.sock.on('error', (e) => fail('the relay could not connect to the app-server: ' + e.message));
+    c.sock.on('close', () => fail('the relay\'s connection to the app-server closed'));
+    c.sock.on('connect', () => c.sock.write('GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ' + randomBytes(16).toString('base64') + '\r\n\r\n'));
+    readHead(c.sock, async (err, head, rest) => {
+      if (err) return fail('the relay\'s connection to the app-server failed: ' + err.message);
+      if (!/^HTTP\/1\.1 101 /.test(head)) return fail('the app-server refused the relay\'s connection: ' + head.split('\r\n')[0].slice(0, 100));
+      let parts = [];
+      const reader = new FrameReader((f) => {
+        if (f.rsv) return fail('compressed frame from the app-server');
+        if (f.op === 8) return fail('the app-server closed the relay\'s connection');
+        // A pong carries the ping's own data.
+        if (f.op === 9) { if (!c.gone) c.sock.write(encodeFrame(f.payload, true, 0x8a)); return; }
+        if (f.op >= 8) return;
+        parts.push(f);
+        if (!f.fin) return;
+        const frames = parts; parts = [];
+        let msg = null;
+        try { msg = JSON.parse(Buffer.concat(frames.map((x) => x.payload)).toString('utf8')); } catch {}
+        if (!msg || msg.method !== undefined || msg.id === undefined) return;
+        const cb = c.pending.get(msg.id);
+        if (!cb) { log('late reply to ' + msg.id + ' dropped: ' + (msg.error ? 'refused' : 'answered')); return; }
+        c.pending.delete(msg.id);
+        cb(msg);
+      });
+      c.sock.on('data', (chunk) => { try { reader.push(chunk); } catch (e) { fail(e.message); } });
+      if (rest.length) { try { reader.push(rest); } catch (e) { return fail(e.message); } }
+      c.sock.resume();
+      const r = await request(c, 'initialize', { clientInfo: { name: 'hylla-codex-board', title: null, version: '0.0.0' }, capabilities: { experimentalApi: true } }, connectMs);
+      if (c.gone) return;
+      if (r.error) return fail('Codex refused the relay\'s initialize (' + String(r.error.message ?? JSON.stringify(r.error)).slice(0, 200) + ')');
+      if (!r.result) return fail('the relay\'s connection to the app-server got no reply to its upgrade or initialize in ' + connectMs / 1000 + ' s');
+      clearTimeout(stall);
+      send({ method: 'initialized' });
+      c.ready = true;
+      c.onReady(true);
+      log('the relay\'s connection to the app-server is ready');
+      pump();
+    });
+    return c;
+  }
+
+  // Sends the next waiting item, one at a time so the queue keeps their order.
+  // A queue/add with no reply ends its connection: the next item opens a new one.
+  function pump() {
+    if (closed || refused || stats.queueRefused || !thread || sending || waiting.length === 0) return;
+    if (!ctl) return void openCtl();
+    if (!ctl.ready) return;
+    const event = waiting.shift(), c = ctl, t = thread;
+    const mine = { event, conn: c };
+    sending = mine;
+    log('queue/add for item ' + event.itemId);
+    mine.done = request(c, 'thread/queue/add', { threadId: t, clientUserMessageId: queueMessageId(event.itemId), input: [{ type: 'text', text: lineOf(event), text_elements: [] }] }, queueReplyMs).then((r) => {
+      if (sending !== mine) return;
+      sending = null;
+      if (r.timeout) {
+        unknown(event, 'its queue/add got no reply in ' + queueReplyMs + ' ms', t);
+        c.end('its queue/add got no reply');
+      } else if (r.gone) {
+        unknown(event, 'the relay\'s connection to the app-server ended while its queue/add was on its way', t);
+      } else if (r.error) {
+        const text = r.error.message ?? JSON.stringify(r.error);
+        if (r.error.code === -32601 || NO_QUEUE.test(text)) queueRefused(text, [event]);
+        else lose(event, 'Codex refused its queue/add: ' + String(text).slice(0, 200));
+      } else if (typeof r.result?.queuedSubmission?.id !== 'string') {
+        unknown(event, 'its queue/add reply named no queued submission', t);
+      } else {
+        pendingIds.delete(event.itemId);
+        handledIds.add(event.itemId);
+        stats.queued++;
+        if (stats.queuedIds.length < 100) stats.queuedIds.push(event.itemId);
+        noteCard(event.itemId, event.cardId);
+        sent.set(event.itemId, { event, thread: t, submissionId: r.result.queuedSubmission.id, state: ackedIds.has(event.itemId) ? 'started' : 'queued' });
+        log('item ' + event.itemId + ' queued on thread ' + t + ' as ' + r.result.queuedSubmission.id);
       }
-    }
-    if (probes.size === 0) {
-      // The TUI named no other thread since the reads went out, and both the
-      // bound thread and the one it worked on read idle: it is back.
-      if (elsewhere !== null && elsewhereTick < p.round.sentTick && p.round.idle.has(thread) && p.round.idle.has(elsewhere)) {
-        log('the TUI named no other thread for ' + staleBusyMs + ' ms, and threads ' + thread + ' and ' + elsewhere + ' read idle; delivery goes on');
-        clearElsewhere();
-      }
-      lastActivity = Date.now(); setImmediate(drain);
-    }
-  }
-
-  function drain() {
-    if (closed || refused || !thread || !upstreamReady || tuiMidMessage || inFlight() || queue.length === 0) return;
-    // The TUI is on another thread: delivery waits until a request of its names
-    // the bound one, or until it is quiet and the bound thread reads idle.
-    if (elsewhere !== null) {
-      if (!elsewhereWarned) {
-        elsewhereWarned = true;
-        warnTui('Hylla board items wait while this terminal works on thread ' + elsewhere + '; they go once it is back on thread ' + thread
-          + ', or once it names no other thread for ' + Math.round(staleBusyMs / 1000) + ' s and the server says thread ' + thread + ' is idle.');
-      }
-      return armStale();
-    }
-    if (threadBusy() || foreignBusy()) return armStale();
-    const wait = retryAt - Date.now();
-    if (wait > 0) { clearTimeout(retryTimer); retryTimer = setTimeout(() => drain(), wait); return; }
-    const entry = queue.shift();
-    const id = nextId();
-    inject = { id, entry, timer: setTimeout(() => onInjectTimeout(id), injectReplyMs) };
-    entry.attempts++;
-    stats.injected++;
-    const toolOutput = entry.notice ? lossToolOutput(entry.items, canCall) : eventToolOutput(entry.event, canCall);
-    const msg = { id, method: 'turn/start', params: { threadId: thread, input: [], toolOutput } };
-    touch(thread);
-    upstream.write(encodeFrame(JSON.stringify(msg), true));
-    log('turn/start ' + id + ' for ' + label(entry) + ' (try ' + entry.attempts + ')');
-  }
-
-  // A turn/start with no reply in time may still run: it is never sent again.
-  function onInjectTimeout(id) {
-    if (!inject || inject.id !== id) return;
-    const { entry } = inject;
-    inject = null;
-    forget(id);
-    // Its turn may still start: nothing more goes until the server shows the thread idle.
-    awaitIdle = true;
-    lastActivity = Date.now();
-    unknown(entry, 'its turn/start got no reply in ' + injectReplyMs + ' ms');
-    setImmediate(drain);
-  }
-
-  // A refused turn/start. While a turn runs, or the TUI works elsewhere, it
-  // waits and does not count as a try, however long that lasts. A refusal
-  // while idle backs off; the third counted refusal gives up.
-  function onRefused(entry, error) {
-    log('turn/start for ' + label(entry) + ' refused: ' + JSON.stringify(error));
-    if (refused) return drop(entry, 'refused: ' + JSON.stringify(error));
-    if (busy()) {
-      entry.attempts--; entry.busyRetries++;
-      queue.unshift(entry);
-      log(label(entry) + ' waits for the running turn to end');
-      return;
-    }
-    if (entry.attempts < MAX_ATTEMPTS) {
-      queue.unshift(entry);
-      retryLater(retryBaseMs * 2 ** (entry.attempts - 1));
-      return;
-    }
-    drop(entry, 'refused ' + entry.attempts + ' times; last: ' + JSON.stringify(error));
+      pump();
+    });
   }
 
   function offer(event) {
-    if (!validEvent(event)) { stats.invalid++; log('invalid event dropped'); return 'invalid'; }
+    if (!validEvent(event)) { log('invalid event dropped'); return 'invalid'; }
     if (!addressedTo(event.to, names)) { stats.wrongRecipient++; log('event ' + event.itemId + ' for ' + event.to.join(',') + ' dropped'); return 'wrong recipient'; }
-    if (handledIds.has(event.itemId) || pendingIds.has(event.itemId)) { stats.duplicates++; log('duplicate ' + event.itemId + ' dropped'); return 'duplicate'; }
-    if (refused) { lose(event, 'delivery stopped: ' + stats.stopped); return 'refused'; }
+    if (handledIds.has(event.itemId) || pendingIds.has(event.itemId) || unreadIds.has(event.itemId)) { stats.duplicates++; log('duplicate ' + event.itemId + ' dropped'); return 'duplicate'; }
+    if (!verified(event)) { unread({ cardId: event.cardId, itemId: event.itemId, kind: event.kind, reason: String(event.unverified) }); return 'not read back'; }
+    if (!safeId(event.cardId) || !safeId(event.itemId)) { lose(event, 'its ids hold characters a queued line may not carry'); return 'unsafe id'; }
+    if (refused) { lose(event, 'queueing stopped: ' + stats.stopped); return 'refused'; }
+    if (stats.queueRefused) { lose(event, 'the Codex queue was refused'); return 'queue refused'; }
     pendingIds.add(event.itemId);
-    queue.push({ event, attempts: 0, busyRetries: 0 });
-    drain();
+    waiting.push(event);
+    pump();
     return 'queued';
   }
 
-  // What the TUI sends, observed before it is forwarded.
+  // What the TUI sends, observed before it is forwarded: only the requests that
+  // bind or leave the thread matter.
   function fromTui(msg) {
-    if (['thread/start', 'thread/resume', 'thread/fork'].includes(msg.method)) {
-      if (msg.method !== 'thread/start') return refuse('the TUI sent ' + msg.method);
-      if (pendingStart !== undefined || thread || msg.id == null) return refuse('the TUI started a second thread');
-      pendingStart = msg.id;
+    if (msg.method === 'thread/unsubscribe') {
+      if (thread && msg.params?.threadId === thread) refuse('the TUI unsubscribed from its thread');
       return;
     }
-    const named = msg.params?.threadId;
-    if (thread && typeof msg.method === 'string' && typeof named === 'string' && named) {
-      if (named !== thread) {
-        if (elsewhere !== named) log('the TUI works on thread ' + named + ' (' + msg.method + '); delivery waits until it is back on ' + thread);
-        elsewhere = named;
-        elsewhereAt = Date.now();
-        elsewhereTick = ++tick;
-      } else if (elsewhere !== null) {
-        log('the TUI is back on ' + thread + ' (' + msg.method + ')');
-        clearElsewhere();
+    if (!['thread/start', 'thread/resume', 'thread/fork'].includes(msg.method)) return;
+    // The TUI's own side threads (a title for the thread, say) are ephemeral and
+    // name a source other than the user: they neither bind nor leave the thread.
+    // An ephemeral one that names no source is judged by its reply.
+    const source = msg.params?.threadSource;
+    if (msg.method === 'thread/start' && msg.params?.ephemeral === true) {
+      if (typeof source === 'string' && source !== 'user') {
+        log('the TUI started a side thread (' + source.slice(0, 50) + '); the bound thread stays');
+        return;
       }
+      if (source == null && msg.id != null && sideStarts.size < 100) { sideStarts.add(msg.id); return; }
     }
-    if (TURN_STARTERS.has(msg.method) && typeof named === 'string' && named) {
-      touch(named);
-      if (msg.id != null && thread) {
-        lastActivity = Date.now();
-        if (named === thread) tuiTurnRequests.set(msg.id, msg.method);
-        else foreignRequests.set(msg.id, { threadId: named, method: msg.method });
-      }
+    if (msg.method !== 'thread/start') return refuse('the TUI sent ' + msg.method);
+    if (pendingStart !== undefined || thread || msg.id == null) return refuse('the TUI started a second thread');
+    pendingStart = msg.id;
+  }
+
+  // A line the relay queued on the bound thread started while the TUI watched it.
+  function started(item) {
+    if (item?.type !== 'userMessage') return;
+    const text = Array.isArray(item.content) ? item.content.map((x) => (typeof x?.text === 'string' ? x.text : '')).join('') : '';
+    for (const s of sent.values()) {
+      if (s.state !== 'queued' && s.state !== 'unknown') continue;
+      if (item.clientId === queueMessageId(s.event.itemId) || (text && text === lineOf(s.event))) { s.state = 'started'; log('item ' + s.event.itemId + ' started on thread ' + s.thread); }
     }
   }
 
-  // What the server sends; returns false to swallow it.
+  // What the server sends the TUI, observed: the reply to its thread/start
+  // binds, and a queued line's user message shows that it started.
   function fromServer(msg) {
-    if (msg.method === undefined && msg.id !== undefined) {
-      if (inject && msg.id === inject.id) {
-        const { entry } = inject;
-        clearTimeout(inject.timer);
-        inject = null;
-        touch(thread);
-        if (msg.error) onRefused(entry, msg.error);
-        else {
-          const turn = msg.result?.turn, turnId = turn?.id;
-          if (typeof turnId !== 'string' || !turnId) unknown(entry, 'its turn/start reply named no turn');
-          else if (turn.status === 'failed') { unknown(entry, 'its turn ' + turnId + ' failed at once: ' + JSON.stringify(turn.error ?? null).slice(0, 200)); }
-          else {
-            stats.accepted++;
-            if (!entry.notice) { pendingIds.delete(entry.event.itemId); handledIds.add(entry.event.itemId); }
-            markActive(turnId);
-            if (startedTurns.has(turnId)) turnStarted(entry, turnId);
-            else validating.set(turnId, entry);
-          }
-        }
-        setImmediate(drain);
-        return false;
-      }
-      if (probes.has(msg.id)) { onProbe(msg.id, msg); return false; }
-      // A late reply to the relay's own request is never the TUI's.
-      if (abandoned.has(msg.id)) {
-        abandoned.delete(msg.id);
-        if (!msg.error && msg.result?.turn) touch(thread);
-        log('late reply to ' + msg.id + ' dropped: ' + (msg.error ? 'refused' : 'turn ' + (msg.result?.turn?.id ?? 'none')));
-        if (!msg.error) markActive(msg.result?.turn?.id);
-        return false;
-      }
-      if (pendingStart !== undefined && msg.id === pendingStart) {
-        pendingStart = undefined;
-        const id = msg.result?.thread?.id;
-        if (msg.error || typeof id !== 'string' || !id) refuse('the TUI thread/start failed');
-        else if (!refused) { thread = id; stats.bound = true; stats.threadId = id; lastActivity = Date.now(); log('bound to thread ' + id); setImmediate(drain); }
-      } else if (tuiTurnRequests.has(msg.id)) {
-        const method = tuiTurnRequests.get(msg.id);
-        tuiTurnRequests.delete(msg.id);
-        touch(thread);
-        lastActivity = Date.now();
-        const turnId = msg.result?.turn?.id;
-        const reviewThread = msg.result?.reviewThreadId;
-        // A turn/start's turn runs on the thread it names, and a review's on
-        // the thread its reply names. A review whose reply names none may run
-        // on another thread; until its turn/started says where, it holds
-        // delivery for a short while.
-        if (!msg.error && typeof turnId === 'string') {
-          if (method === 'turn/start') markActive(turnId);
-          else if (typeof reviewThread === 'string' && reviewThread) { touch(reviewThread); trackForeign(turnId, reviewThread); }
-          else if (!completedTurns.has(turnId) && !activeTurns.has(turnId) && !foreignTurns.has(turnId)) {
-            awaitingStart.set(turnId, setTimeout(() => { awaitingStart.delete(turnId); drain(); }, AWAIT_START_MS));
-          }
-        }
-        setImmediate(drain);
-      } else if (foreignRequests.has(msg.id)) {
-        // Work the TUI started on another thread: its turn holds delivery until
-        // its turn/completed, or until that thread reads idle.
-        const { threadId: on } = foreignRequests.get(msg.id);
-        foreignRequests.delete(msg.id);
-        touch(on);
-        lastActivity = Date.now();
-        const turnId = msg.result?.turn?.id;
-        const reviewThread = msg.result?.reviewThreadId;
-        const where = typeof reviewThread === 'string' && reviewThread ? reviewThread : on;
-        if (!msg.error) { touch(where); trackForeign(turnId, where); }
-        setImmediate(drain);
-      }
-      return true;
+    if (msg.method === 'item/started' && thread && msg.params?.threadId === thread) return started(msg.params.item);
+    if (msg.method !== undefined) return;
+    if (sideStarts.has(msg.id)) {
+      sideStarts.delete(msg.id);
+      if (msg.error) return;
+      if (msg.result?.thread?.ephemeral === true) { log('the TUI started an ephemeral thread that names no source; the bound thread stays'); return; }
+      if (pendingStart !== undefined || thread || refused) return refuse('the TUI started a second thread');
+      pendingStart = msg.id;
     }
-    const p = msg.params;
-    const turnId = p?.turn?.id;
-    // Any notification about a thread makes an earlier status read of it stale.
-    touch(p?.threadId);
-    if ((msg.method === 'turn/started' || msg.method === 'turn/completed') && awaitingStart.has(turnId)) {
-      clearTimeout(awaitingStart.get(turnId)); awaitingStart.delete(turnId);
-      setImmediate(drain);
-    }
-    // An accepted turn counts once it is seen starting on the bound thread,
-    // even after delivery stopped.
-    if (msg.method === 'turn/started' && typeof turnId === 'string' && p.threadId === stats.threadId) {
-      startedTurns.add(turnId);
-      if (startedTurns.size > 64) startedTurns.delete(startedTurns.values().next().value);
-      const entry = validating.get(turnId);
-      if (entry) { validating.delete(turnId); turnStarted(entry, turnId); }
-    }
-    if (!thread || typeof p?.threadId !== 'string') return true;
-    if (p.threadId !== thread) {
-      // Work on another thread holds delivery until it ends.
-      if (msg.method === 'turn/started' && typeof turnId === 'string') { trackForeign(turnId, p.threadId); lastActivity = Date.now(); }
-      else if (msg.method === 'turn/completed') {
-        if (typeof turnId === 'string') { completedTurns.add(turnId); if (completedTurns.size > 64) completedTurns.delete(completedTurns.values().next().value); }
-        if (foreignTurns.delete(turnId)) setImmediate(drain);
-      }
-      else if (msg.method === 'thread/status/changed' && p.status?.type === 'idle') { clearForeign(p.threadId); setImmediate(drain); }
-      else if (foreignTurns.size && [...foreignTurns.values()].includes(p.threadId)) lastActivity = Date.now();
-      return true;
-    }
-    lastActivity = Date.now();
-    if (msg.method === 'turn/started') markActive(turnId);
-    else if (msg.method === 'turn/completed') { markCompleted(turnId); setImmediate(drain); }
-    else if (msg.method === 'thread/status/changed') {
-      statusActive = p.status?.type === 'active';
-      // The server's own idle ends every turn the relay still tracks, so a lost end notification holds nothing.
-      if (p.status?.type === 'idle') clearBound();
-      if (!statusActive) setImmediate(drain);
-    }
-    return true;
+    if (pendingStart === undefined || msg.id !== pendingStart) return;
+    pendingStart = undefined;
+    const id = msg.result?.thread?.id;
+    if (msg.error || typeof id !== 'string' || !id) return refuse('the TUI thread/start failed');
+    if (refused) return;
+    thread = id; stats.bound = true; stats.threadId = id;
+    log('bound to thread ' + id);
+    pump();
   }
 
   function parse(payload) { try { const m = JSON.parse(payload.toString('utf8')); return m && typeof m === 'object' ? m : null; } catch { return null; } }
 
-  let tuiClosed = false;
   function closeTui(reason) {
     if (!tui || tuiClosed) return;
     tuiClosed = true;
     log('TUI connection closed: ' + reason);
-    // No reply comes on a closed connection: nothing is left to swallow.
-    abandoned.clear();
     tui.destroy(); upstream?.destroy();
-    upstreamReady = false;
     refuse('the TUI disconnected', { disconnected: true });
   }
 
@@ -633,14 +531,13 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
       sock.end('HTTP/1.1 409 Conflict\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
       return;
     }
-    tuiUsed = true; tui = sock; stats.tuiConnected = true;
+    tuiUsed = true; tui = sock;
     sock.on('error', (e) => closeTui(e.message));
     sock.on('close', () => closeTui('closed'));
     readHead(sock, (err, head, rest) => {
       if (err) return closeTui(err.message);
       const [line, ...headers] = head.split('\r\n').filter(Boolean);
       if (!/^GET \S+ HTTP\/1\.1$/.test(line) || !headers.some((h) => /^upgrade:\s*websocket$/i.test(h))) {
-        // The 'error' listener above already catches a write to a gone peer.
         sock.end('HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
         return;
       }
@@ -654,7 +551,8 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
         if (err2) return closeTui('upstream ' + err2.message);
         sock.write(upHead);
         if (!/^HTTP\/1\.1 101 /.test(upHead)) { sock.end(upRest); return; }
-        // Frames from the server, gathered per message so one can be swallowed.
+        // Frames from the server, written per whole message, so a warning never
+        // goes inside one.
         let parts = [];
         const fromUp = new FrameReader((f) => {
           if (f.rsv) return closeTui('compressed frame from server');
@@ -663,7 +561,7 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
           if (!f.fin) return;
           const frames = parts; parts = [];
           const msg = frames[0].op === 1 ? parse(Buffer.concat(frames.map((x) => x.payload))) : null;
-          if (msg && !fromServer(msg)) return;
+          if (msg) fromServer(msg);
           for (const x of frames) sock.write(x.raw);
         });
         let tuiParts = [];
@@ -671,7 +569,6 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
           if (f.rsv) return closeTui('compressed frame from TUI');
           if (f.op < 8) {
             tuiParts.push(f);
-            tuiMidMessage = !f.fin;
             if (f.fin) {
               const frames = tuiParts; tuiParts = [];
               const msg = frames[0].op === 1 ? parse(Buffer.concat(frames.map((x) => x.payload))) : null;
@@ -679,10 +576,9 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
             }
           }
           up.write(f.raw);
-          if (!tuiMidMessage) drain();
         });
         const guard = (fn) => (chunk) => { try { fn(chunk); } catch (e) { closeTui(e.message); } };
-        upstreamReady = true; tuiUpgraded = true;
+        tuiUpgraded = true;
         for (const m of earlyWarnings.splice(0)) warnTui(m);
         up.on('data', guard((c) => fromUp.push(c)));
         if (upRest.length) guard((c) => fromUp.push(c))(upRest);
@@ -698,7 +594,7 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     sock.on('error', () => {});
     sock.on('close', () => eventConns.delete(sock));
     createInterface({ input: sock, crlfDelay: Infinity }).on('line', (line) => {
-      let m; try { m = JSON.parse(line); } catch { stats.invalid++; return; }
+      let m; try { m = JSON.parse(line); } catch { log('a line on the event socket that is not JSON dropped'); return; }
       if (m?.type === 'board_event') offer(m.event);
       else if (m?.type === 'board_unread') unread(m);
       else if (m?.type === 'board_skipped') skipped(m);
@@ -726,13 +622,28 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     eventClients: () => eventConns.size,
     // The pids of the tees that said hello: the launcher waits for their reports.
     teePids: () => [...teePids],
+    // Every item the relay counted as acked this session (stats.ackedIds is capped).
+    ackedIds: () => new Set(ackedIds),
+    // The items whose line was queued and not taken out again that the relay
+    // has not seen acked: they may have run without an ack, or not run yet.
+    notAcked: () => [...sent.values()].filter((s) => (s.state === 'queued' || s.state === 'started') && !ackedIds.has(s.event.itemId) && s.submissionId).map((s) => s.event.itemId),
+    // Stops queueing and waits, at most drainMs, until the lines of the left
+    // thread that have not started are out of Codex's queue. The launcher calls
+    // it before it stops the app-server.
+    async stop(reason) {
+      if (closed) return;
+      refuse(reason, { disconnected: true });
+      if (draining) await draining;
+    },
     close() {
       if (closed) return;
-      closed = true;
-      // What is still queued or on its way is lost, and the final line names it.
+      // What is still waiting is lost; a queue/add on its way is unknown.
       refuse('the relay closed', { disconnected: true });
-      clearTimeout(retryTimer); clearTimeout(staleTimer);
-      for (const t of awaitingStart.values()) clearTimeout(t);
+      if (sending) { const { event } = sending; const t = stats.threadId; sending = null; unknown(event, 'the relay closed while its queue/add was on its way', t); }
+      closed = true;
+      // Lines the drain has not judged may run on the old thread.
+      finishDrain([...sent.values()], 'the relay closed');
+      ctl?.end('the relay closed');
       tui?.destroy(); upstream?.destroy();
       for (const c of eventConns) c.destroy();
       tuiServer.close(); eventServer.close();
@@ -741,5 +652,3 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
   };
 }
 
-// Sec-WebSocket-Accept for a key, for clients that check it.
-export const acceptKey = (key) => createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC11B65').digest('base64');

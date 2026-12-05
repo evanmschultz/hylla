@@ -25,7 +25,7 @@
 // --report names a path prefix: the tee writes its report to <prefix>.<pid>, and
 // writes it whole again each time, so the last write is the report. It names
 // the items, acks and not-for-us notices without a receipt and what was dropped
-// while the relay was away, and ends with `tee <pid> provisional` (on a signal,
+// while the relay was away, each as `<item id> on card <card id>` when its card is known, and ends with `tee <pid> provisional` (on a signal,
 // and before it leaves the relay socket) or `tee <pid> ended` (at its exit, the
 // only final report). The app-server does not pass a board server's stderr on,
 // and the launcher reads the file. --max-kept lowers
@@ -124,22 +124,25 @@ function relayLink(path, maxKept) {
     // The kept lines still without a receipt, by kind: their ids.
     unresolved: () => {
       const out = { item: [], ack: [], skipped: [] };
-      for (const k of kept.values()) out[k.kind].push(k.itemId);
+      for (const k of kept.values()) out[k.kind].push(k.named);
       return out;
     },
     send(obj, receipt = false) {
       const what = obj.event?.itemId ?? obj.itemId ?? 'an event';
+      // The report names an item with its card, when the line names one.
+      const cardId = obj.event?.cardId ?? obj.cardId;
+      const named = typeof cardId === 'string' && cardId ? what + ' on card ' + cardId : what;
       if (receipt) {
         const kind = KINDS[obj.type] ?? 'item';
         if (kept.size >= maxKept) {
           dropped[kind].count++;
-          if (dropped[kind].ids.length < MAX_REPORT_IDS) dropped[kind].ids.push(what);
+          if (dropped[kind].ids.length < MAX_REPORT_IDS) dropped[kind].ids.push(named);
           return warn('relay unreachable; dropped ' + what);
         }
         obj = { ...obj, seq: ++seq };
         const line = JSON.stringify(obj) + '\n';
         // Kept after the link ended too: the report at exit names it.
-        kept.set(obj.seq, { line, itemId: what, kind });
+        kept.set(obj.seq, { line, itemId: what, named, kind });
         if (sock && !stopped) sock.write(line);
         return;
       }
@@ -246,7 +249,8 @@ function main() {
   function onChannel(note) {
     const itemId = note.params?.meta?.item_id, cardId = note.params?.meta?.card_id;
     const unread = (reason) => {
-      if (typeof itemId === 'string' && itemId && typeof cardId === 'string' && cardId) relay.send({ type: 'board_unread', cardId, itemId, reason }, true);
+      const kind = note.params?.meta?.kind;
+      if (typeof itemId === 'string' && itemId && typeof cardId === 'string' && cardId) relay.send({ type: 'board_unread', cardId, itemId, ...(typeof kind === 'string' && kind ? { kind } : {}), reason }, true);
     };
     const run = async () => {
       if (!ready) await new Promise((r) => waiting.push(r));

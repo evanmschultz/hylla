@@ -10,7 +10,8 @@
 // Then it starts, in a private folder (mode 0700) under TMPDIR:
 //   1. one `codex app-server --listen unix://<dir>/as.sock` with that entry;
 //   2. the relay on <dir>/tui.sock (WebSocket, for the TUI) and <dir>/ev.sock
-//      (board events from mcp-tee);
+//      (board events from mcp-tee); it queues one fixed line per item on the
+//      TUI's thread through its own connection to as.sock;
 //   3. the stock `codex --remote unix://<dir>/tui.sock [codex args...]` in this
 //      terminal.
 // When the TUI exits, or this process is stopped, it stops the app-server,
@@ -46,7 +47,7 @@ import { fileURLToPath } from 'node:url';
 import net from 'node:net';
 import { startRelay } from './relay.mjs';
 import { pickCodex, describePick, defaultCodexHome } from './codex-pick.mjs';
-import { toolFilter } from './board-event.mjs';
+import { ackConfirmationUnknown, ackNotSent, finalAdvice, namedItems, toolFilter } from './board-event.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 // The TUI does not shorten a socket path; macOS allows 103 bytes.
@@ -254,14 +255,6 @@ const log = (s) => { if (!finished && p) { try { appendFileSync(p.log, 'relay: '
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// The final line's advice for items that may not have reached the model; it
-// names only tools the session's filters let it call.
-function finalAdvice() {
-  const read = canCall('hylla_card_get') ? 'read each with hylla_card_get' : 'open each card in the Hylla app (hylla_card_get is off in this session)';
-  const ack = canCall('hylla_card_ack') ? 'ack it with hylla_card_ack' : canCall('hylla_card_ack_batch') ? 'ack it with hylla_card_ack_batch' : null;
-  return read + (ack ? ' and ' + ack + ' if it is not acked' : '; this session cannot ack them (its ack tools are off)');
-}
-
 const cleanup = async (code) => {
   if (finished) return; finished = true;
   if (alive(tui)) {
@@ -269,6 +262,9 @@ const cleanup = async (code) => {
     tui.kill('SIGTERM');
     await Promise.race([gone, new Promise((r) => setTimeout(r, 3000))]);
   }
+  // Lines the relay queued that have not started come out of Codex's queue
+  // while the app-server still runs, so none runs on a thread nobody watches.
+  if (relay) await relay.stop('the TUI exited');
   if (alive(server)) {
     server.kill('SIGTERM');
     const t = setTimeout(() => { if (alive(server)) server.kill('SIGKILL'); }, 5000);
@@ -299,7 +295,9 @@ const cleanup = async (code) => {
     while (!ended() && Date.now() < until) await sleep(50);
   }
   relay?.close();
-  let tail = '', unconfirmed = [], dropped = [], acksUnconfirmed = [], othersUnconfirmed = [];
+  let tail = '', unconfirmed = [], dropped = [], acksUnconfirmed = [], acksDropped = [], othersUnconfirmed = [];
+  // The card of each id a report names as "<id> on card <card>".
+  const reportCards = {};
   const noReport = [], provisional = [];
   try { tail = readFileSync(p.log, 'utf8').split('\n').slice(-20).join('\n'); } catch {}
   // Each tee's report names the items the relay never confirmed, the items it
@@ -311,10 +309,11 @@ const cleanup = async (code) => {
       const r = readReport(pid);
       if (r === null) { noReport.push(pid); continue; }
       if (!r.endsWith('tee ' + pid + ' ended\n')) provisional.push(pid);
-      const ids = (s) => (s ? s.split(', ') : []);
+      const ids = (s) => (s ? s.split(', ') : []).map((x) => { const m = /^(.*) on card (.*)$/.exec(x); if (!m) return x; reportCards[m[1]] = m[2]; return m[1]; });
       for (const m of r.matchAll(/^\d+ item\(s\) handed to the relay without its receipt: (.*)$/gm)) unconfirmed.push(...ids(m[1]));
       for (const m of r.matchAll(/^(\d+) item\(s\) dropped while the relay was away: (.*)$/gm)) dropped.push({ count: Number(m[1]), ids: ids(m[2]) });
-      for (const m of r.matchAll(/^(\d+) ack\(s\) (?:told to the relay without its receipt|dropped while the relay was away): (.*)$/gm)) acksUnconfirmed.push({ count: Number(m[1]), ids: ids(m[2]) });
+      for (const m of r.matchAll(/^(\d+) ack\(s\) told to the relay without its receipt: (.*)$/gm)) acksUnconfirmed.push({ count: Number(m[1]), ids: ids(m[2]) });
+      for (const m of r.matchAll(/^(\d+) ack\(s\) dropped while the relay was away: (.*)$/gm)) acksDropped.push({ count: Number(m[1]), ids: ids(m[2]) });
       for (const m of r.matchAll(/^(\d+) not-for-us item\(s\) (?:told to the relay without its receipt|dropped while the relay was away): (.*)$/gm)) othersUnconfirmed.push({ count: Number(m[1]), ids: ids(m[2]) });
     }
   }
@@ -322,28 +321,40 @@ const cleanup = async (code) => {
   if (dir) rmSync(dir, { recursive: true, force: true });
   const s = relay?.stats;
   if (s) {
-    // A started turn is not a read: only the model's own ack says it read an item.
-    let line = 'codex-board: ' + s.turnsStarted + ' board event turn(s) started; ' + s.acked + ' item(s) acked by the model';
+    const cards = { ...reportCards, ...s.cards };
+    // A queued line is not a read: only the model's own ack says it read an item.
+    let line = 'codex-board: ' + s.queued + ' board item(s) queued; ' + s.acked + ' item(s) acked by the model';
+    if (s.queueRefused) line += '; the Codex queue was refused: ' + s.queueRefused;
     if (s.refused) line += '; events stopped: ' + s.refused;
     else if (s.stopped && tuiExitAt !== null && tuiExitAt - s.stoppedAt > DISCONNECT_BEFORE_EXIT_MS) {
       line += '; delivery ended: the TUI lost its connection ' + Math.round((tuiExitAt - s.stoppedAt) / 1000) + ' s before it exited, and a reconnect is refused';
     }
-    if (s.failed) line += '; ' + s.failed + ' not delivered (' + s.lost.join(', ') + ')';
-    if (s.unknown) line += '; ' + s.unknown + ' unknown, may or may not have reached the model (' + s.unknownIds.join(', ') + ')';
-    if (s.unreadCount) line += '; ' + s.unreadCount + ' not read here (' + s.unread.join(', ') + ')';
-    if (unconfirmed.length) line += '; ' + unconfirmed.length + ' handed by the board server without the relay\'s receipt (' + unconfirmed.join(', ') + ')';
+    if (s.failed) line += '; ' + s.failed + ' not queued (' + namedItems(s.lost, s.cards) + ')';
+    if (s.unknown) line += '; ' + s.unknown + ' unknown, may or may not have reached the model (' + namedItems(s.unknownIds, s.cards) + ')';
+    if (s.unreadCount) line += '; ' + s.unreadCount + ' not read here (' + namedItems(s.unread, s.cards) + ')';
+    if (s.removed.length) line += '; not run, removed from the Codex queue: ' + namedItems(s.removed, s.cards);
+    if (s.mayRun.length) line += '; may run on the old thread: ' + namedItems(s.mayRun, s.cards);
+    // A queued line is not a read: an item the model did not ack may have run
+    // without an ack, or may not have run yet.
+    const notAcked = relay.notAcked();
+    if (notAcked.length) line += '; queued but not acked, may have run without an ack or not run yet: ' + namedItems(notAcked, s.cards);
+    if (unconfirmed.length) line += '; ' + unconfirmed.length + ' handed by the board server without the relay\'s receipt (' + namedItems(unconfirmed, cards) + ')';
     const droppedCount = dropped.reduce((n, d) => n + d.count, 0);
-    if (droppedCount) line += '; ' + droppedCount + ' dropped by the board server while the relay was away (' + dropped.flatMap((d) => d.ids).join(', ') + ')';
-    const acksMissed = acksUnconfirmed.reduce((n, d) => n + d.count, 0);
-    if (acksMissed) line += '; ' + acksMissed + ' ack(s) by the model the relay did not confirm, not counted above (' + acksUnconfirmed.flatMap((d) => d.ids).join(', ') + ')';
+    if (droppedCount) line += '; ' + droppedCount + ' dropped by the board server while the relay was away (' + namedItems(dropped.flatMap((d) => d.ids), cards) + ')';
+    // An ack the tee told without a receipt may or may not be in the count
+    // above; one it dropped was never sent, so it is not.
+    const counted = relay.ackedIds();
+    line += ackConfirmationUnknown(counted, acksUnconfirmed, cards);
+    line += ackNotSent(counted, acksDropped, cards);
     for (const pid of noReport) line += '; no report from board server ' + pid + ': losses unknown';
     for (const pid of provisional) line += '; only a provisional report from board server ' + pid + ': later losses unknown';
-    if (s.failed || s.unknown || s.unreadCount || unconfirmed.length || droppedCount) line += '; ' + finalAdvice();
+    const ackable = [...new Set([...s.ackable, ...notAcked])].filter((id) => !counted.has(id));
+    if (s.failed || s.unknown || s.unreadCount || s.removed.length || s.mayRun.length || notAcked.length || unconfirmed.length || droppedCount) line += '; ' + finalAdvice(canCall, ackable, { author: o.name, cards });
     // Never read here, and never to be acked here: the names show whether an alias is missing.
     // Not counted as items to read: they are another session's.
     const othersMissed = othersUnconfirmed.reduce((n, d) => n + d.count, 0);
     if (s.notForUs || othersMissed) {
-      const named = [...s.notForUsItems.map((i) => i.itemId + ' to ' + (i.to.length ? i.to.join(',') : 'no name')), ...othersUnconfirmed.flatMap((d) => d.ids).filter((id) => !s.notForUsItems.some((i) => i.itemId === id))];
+      const named = [...s.notForUsItems.map((i) => namedItems([i.itemId], cards) + ' to ' + (i.to.length ? i.to.join(',') : 'no name')), ...othersUnconfirmed.flatMap((d) => d.ids).filter((id) => !s.notForUsItems.some((i) => i.itemId === id)).map((id) => namedItems([id], cards))];
       line += '; not for this session: ' + named.join(', ') + '; add --alias if one is ours';
     }
     if (teeStuck) line += '; gave up waiting ' + TEE_STOP_MS / 1000 + ' s for the board server to stop: it may still run and hold the board name';
