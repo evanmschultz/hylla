@@ -5047,9 +5047,9 @@ mod tests {
         assert!(!names.iter().any(|n| n == "untracked_only"), "{names:?}");
     }
 
-    /// A file the branch's committed `.ignore` comes to leave out is closed by
-    /// the next ingest, as a deleted file is: the graph never keeps serving
-    /// a file its declaration has dropped.
+    /// A file the branch's committed `.hylla/ingest-ignore` comes to leave out
+    /// is closed by the next ingest, as a deleted file is: the graph never
+    /// keeps serving a file its declaration has dropped.
     #[tokio::test]
     async fn a_file_a_committed_ignore_drops_is_closed_by_the_next_ingest() {
         let dir = TempDir::new().expect("tempdir");
@@ -5087,7 +5087,14 @@ mod tests {
             "precondition: both files are in the graph"
         );
 
-        commit_next(&root, &[(".ignore", "dropped.rs\n")]);
+        commit_files(
+            &root,
+            &[
+                ("lib.rs", "fn kept() -> i32 {\n    1\n}\n"),
+                ("dropped.rs", "fn dropped() -> i32 {\n    2\n}\n"),
+                (".hylla/ingest-ignore", "dropped.rs\n"),
+            ],
+        );
         let report = p
             .ingest_allow_dirty(
                 &root,
@@ -5101,7 +5108,7 @@ mod tests {
         assert_eq!(
             open_files(node_rows(&storage, &scope, None).await),
             BTreeSet::from(["lib.rs".to_owned()]),
-            "a file the committed `.ignore` drops must not stay open"
+            "a file the committed `.hylla/ingest-ignore` drops must not stay open"
         );
         let closed: Vec<Node> = all_committed_rows(&storage, &scope)
             .await
@@ -5234,9 +5241,9 @@ mod tests {
         );
     }
 
-    /// A commit whose only change is a committed `.ignore` dropping a file
-    /// writes no row: nothing else changed, so every other row is kept. The
-    /// ingest must still close the dropped file at its own snapshot rather
+    /// A commit whose only change is a committed `.hylla/ingest-ignore`
+    /// dropping a file writes no row: nothing else changed, so every other row
+    /// is kept. The ingest must still close the dropped file at its own snapshot rather
     /// than refuse an eviction that carries no row to date it.
     #[tokio::test]
     async fn an_ingest_whose_only_change_drops_a_file_still_closes_it() {
@@ -5268,7 +5275,14 @@ mod tests {
             "precondition: the markdown file is in the graph"
         );
 
-        commit_next(&root, &[(".ignore", "notes.md\n")]);
+        commit_files(
+            &root,
+            &[
+                ("lib.rs", "fn kept() -> i32 {\n    1\n}\n"),
+                ("notes.md", "# Notes\n\nKept out later.\n"),
+                (".hylla/ingest-ignore", "notes.md\n"),
+            ],
+        );
         let report = p
             .ingest_allow_dirty(
                 &root,
