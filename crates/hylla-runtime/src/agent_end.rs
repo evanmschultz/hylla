@@ -166,10 +166,10 @@ where
     .map_err(BoardStepError::Marks)
 }
 
-/// Records that the terminal `terminal` has ended as `exit`: the starting, living or lost agent
-/// whose record holds it is marked ended at `at` with that exit, and its name is free to be
-/// drawn again. `Ok(None)`
-/// when no such agent holds it, and nothing is written. It reads and writes nothing on the
+/// Records that the terminal `terminal` has ended as `exit`: the living or lost agent whose
+/// record holds it is marked ended at `at` with that exit, and its name is free to be drawn
+/// again. A starting agent's record is left to the launch that saved it. `Ok(None)` when no
+/// such agent holds it, and nothing is written. It reads and writes nothing on the
 /// board, as the end that `hylla launch` writes for its own child does not.
 ///
 /// It ends no process: the terminal's shell is gone, and a program it started may still run.

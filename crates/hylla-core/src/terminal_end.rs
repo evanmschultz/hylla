@@ -3,9 +3,11 @@
 //! [`hylla_runtime::agent_end::terminal_has_ended`]. A terminal no agent's record holds changes
 //! nothing.
 //!
-//! The daemon tells each session's end to the handler this module makes. The handler hands one
-//! job to the core host's runtime and returns at once. While no host runs, the end is one line
-//! in the daemon's log, and a record that holds the terminal stays as it is.
+//! The daemon tells each session's end to the handler this module makes. The handler is set once
+//! the host's start has settled, and the daemon keeps the ends told before then for it. The
+//! handler hands one job to the core host's runtime and returns at once. While no host runs (its
+//! tries ended without one, or it died), the end is one line in the daemon's log, and a record
+//! that holds the terminal stays as it is.
 
 use std::future::Future;
 use std::path::Path;
@@ -16,16 +18,16 @@ use std::time::SystemTime;
 use hylla_config::{DataDirs, ResolvedPath};
 use hylla_runtime::agent_end::terminal_has_ended;
 use hylla_sessions::proto::Exited;
-use hylla_sessions::serve::ExitHandler;
+use hylla_sessions::serve::{ExitHandler, ExitSlot};
 use hylla_settings::{AgentExit, SettingsDb};
 use tokio::sync::OnceCell;
 
-use crate::entry::{Runner, Runtimes};
+use crate::entry::{KeptHost, Runner, Runtimes};
 use crate::launch_ask::open_budget;
 
 /// Ends the record that holds a terminal: the settings database in the daemon, a fake in a test.
 pub(crate) trait Records: Send + Sync + 'static {
-    /// Ends the record of the starting, living or lost agent that holds `terminal`, keeping
+    /// Ends the record of the living or lost agent that holds `terminal`, keeping
     /// `exit` (see [`exit_of`]), and gives its short id; `None` when no agent holds it.
     fn end_holder(
         &self,
@@ -117,6 +119,40 @@ impl Records for Stored {
     }
 }
 
+/// Sets the daemon's exit handler on `slot`, [`handler`] over `records`, once the start of
+/// `host` has settled: at once when it already has, else on the host's starter thread as it
+/// settles. Until then the slot keeps each end, so an end told before the host runs reaches the
+/// records once it runs, rather than finding no host. The slot's own queue holds them, bounded
+/// and in order, so the handler keeps no second one. A slot that already has a handler keeps
+/// it, with one line to `sink`.
+pub(crate) fn answer_once_settled<R: Records>(
+    host: &KeptHost,
+    slot: ExitSlot,
+    records: R,
+    sink: fn(&str),
+) {
+    let ends = handler(host.runtimes(), records, sink);
+    host.when_settled(Box::new(move || set(&slot, ends, sink)));
+}
+
+/// The exit handler of a daemon whose agent records cannot be found, for `why`: each end is one
+/// line that says its record cannot be written and why.
+pub(crate) fn unwritable(why: String, sink: fn(&str)) -> ExitHandler {
+    Box::new(move |session: &str, _: Exited| {
+        sink(&format!(
+            "hylla-core: terminal {session} ended; an agent record that holds it cannot be \
+             written, as the daemon found no data root: {why}"
+        ));
+    })
+}
+
+/// Sets `ends` on `slot`, or writes one line when a handler was set before.
+pub(crate) fn set(slot: &ExitSlot, ends: ExitHandler, sink: fn(&str)) {
+    if slot.answer_with(ends).is_err() {
+        sink("hylla-core: an exit handler was already set; this one is not used");
+    }
+}
+
 /// The daemon's exit handler: each session's end, and how it ended, goes to `records` on the
 /// host's runtime, found through `runtimes` at each end, and what came of it is one line to
 /// `sink`.
@@ -169,10 +205,16 @@ fn line_of(session: &str, outcome: Result<Option<String>, String>) -> String {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::sync::Mutex;
+    use std::io;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+
+    use hylla_runtime::core_host::{CoreHost, HostLimits};
+    use hylla_sessions::serve::Start;
 
     use super::*;
+    use crate::entry::{Backoff, HostState, SpawnFn, kept_host_with};
     use crate::settings_starts::RecordJob;
 
     thread_local! {
@@ -331,6 +373,113 @@ mod tests {
             assert!(lines[0].contains("terminal desktop-7"), "{case}: {lines:?}");
             for part in wanted {
                 assert!(lines[0].contains(part), "{case}: {lines:?}");
+            }
+        }
+    }
+
+    /// The failure bound of every wait. A passing test never waits this long.
+    const BOUND: Duration = Duration::from_secs(10);
+
+    fn no_line(_: &str) {}
+
+    /// The records of a test whose job runs on the host's own runtime: each terminal asked
+    /// about, with its exit, is sent on a channel.
+    struct Sent(Mutex<mpsc::Sender<(String, AgentExit)>>);
+
+    impl Records for Sent {
+        async fn end_holder(
+            &self,
+            terminal: String,
+            exit: AgentExit,
+        ) -> Result<Option<String>, String> {
+            let sent = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .send((terminal, exit));
+            sent.map(|()| None).map_err(|e| e.to_string())
+        }
+    }
+
+    /// An end told before the host has started reaches the records once the host runs, once
+    /// and before a later end. Fails when the handler is set before the host runs, so the end
+    /// finds no host and only a line is written, or when a kept end is told twice or late.
+    #[test]
+    fn an_end_before_the_host_runs_reaches_the_records_once_it_runs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join(hylla_config::TERMINAL_SESSIONS_SOCKET);
+        let (go, gate) = mpsc::channel::<()>();
+        let spawn: SpawnFn = Box::new(move |registry, config, start_gate| {
+            gate.recv_timeout(BOUND)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            CoreHost::spawn_gated(registry, config, start_gate)
+        });
+        let host = kept_host_with(
+            Start::Serve,
+            socket,
+            hylla_sessions::fork_lock(),
+            no_line,
+            HostLimits {
+                longest_sleep: Duration::from_secs(60),
+                piece_limit: Duration::from_secs(120),
+                shutdown_limit: Duration::from_secs(2),
+            },
+            Backoff {
+                first: Duration::from_millis(1),
+                factor: 1,
+                cap: Duration::from_millis(1),
+                tries: 1,
+            },
+            BOUND,
+            spawn,
+        );
+        assert!(
+            matches!(host.settled_within(Duration::ZERO), HostState::Trying),
+            "the host must not run yet"
+        );
+        let slot = ExitSlot::default();
+        let (sent, asked) = mpsc::channel();
+        answer_once_settled(&host, slot.clone(), Sent(Mutex::new(sent)), no_line);
+        let hang_up = Exited {
+            code: None,
+            signal: Some(1),
+        };
+        slot.tell("desktop-7", hang_up, no_line);
+
+        go.send(()).expect("the start waits");
+        assert!(
+            matches!(host.settled_within(BOUND), HostState::Hosting(_)),
+            "the host runs"
+        );
+        slot.tell("desktop-8", hang_up, no_line);
+        for terminal in ["desktop-7", "desktop-8"] {
+            let got = asked
+                .recv_timeout(BOUND)
+                .unwrap_or_else(|e| panic!("{terminal} did not reach the records: {e}"));
+            assert_eq!(got, (terminal.to_owned(), AgentExit::Signalled(1)));
+        }
+    }
+
+    /// A daemon whose agent records cannot be found writes one line for each end, naming its
+    /// terminal and why, and keeps no end. Fails when an end is kept for a handler that never
+    /// comes, or is silent.
+    #[test]
+    fn an_end_with_no_records_to_write_is_one_line_with_why() {
+        LINES.with(|lines| lines.borrow_mut().clear());
+        let slot = ExitSlot::default();
+        set(&slot, unwritable("no home".to_owned(), to_lines), to_lines);
+        let hang_up = Exited {
+            code: None,
+            signal: Some(1),
+        };
+        for terminal in ["desktop-1", "desktop-2"] {
+            slot.tell(terminal, hang_up, to_lines);
+        }
+        let lines = LINES.with(|lines| lines.borrow().clone());
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for (line, terminal) in lines.iter().zip(["desktop-1", "desktop-2"]) {
+            for part in [terminal, "cannot be written", "no home"] {
+                assert!(line.contains(part), "{lines:?}");
             }
         }
     }

@@ -146,10 +146,11 @@ impl LaunchSlot {
 pub type ExitHandler = Box<dyn Fn(&str, Exited) + Send + Sync>;
 
 /// One daemon's exit handler, set at most once. Each daemon has its own slot, so two daemons in
-/// one process never tell each other's handler. A clone shares the slot. A handover starts the
-/// waiters of the sessions it takes before the host sets the handler, so the slot keeps the ends
-/// told before then, up to 256 with the oldest dropped first, and hands them over when the
-/// handler is set.
+/// one process never tell each other's handler. A clone shares the slot. The core sets the
+/// handler only once its host's start has settled, and sessions end before then: the daemon
+/// already serves, and a handover has started the waiters of the sessions it took. So the slot
+/// keeps the ends told before the handler is set, up to 256 with the oldest dropped first, and
+/// hands them over when it is set.
 #[derive(Clone, Default)]
 pub struct ExitSlot(Arc<Mutex<Exits>>);
 
@@ -198,8 +199,10 @@ impl ExitSlot {
     }
 
     /// Tells the handler that the session `name` ended as `exited`, or keeps the end, with one
-    /// line to `log`, until a handler is set. A panic in the handler goes to `log`.
-    pub(crate) fn tell(&self, name: &str, exited: Exited, log: fn(&str)) {
+    /// line to `log`, until a handler is set. A panic in the handler goes to `log`. The daemon's
+    /// waiters call it; it is public only so the core's tests can tell an end through a real slot.
+    #[doc(hidden)]
+    pub fn tell(&self, name: &str, exited: Exited, log: fn(&str)) {
         let handler = {
             let mut exits = self.exits();
             if let Some(handler) = &exits.handler {
