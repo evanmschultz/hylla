@@ -42,9 +42,9 @@ use hylla_sessions::{
 };
 #[cfg(target_os = "macos")]
 use hylla_sessions::{LAUNCH_EDIT_REFUSED_CODE, LAUNCH_EDIT_REFUSED_WORDS, PROTOCOL};
-use hylla_settings::SettingsDb;
 #[cfg(target_os = "macos")]
 use hylla_settings::{AgentRecord, ShortId};
+use hylla_settings::{AgentState, SettingsDb};
 
 /// The failure bound of every wait. A passing test never waits this long.
 pub(crate) const BOUND: Duration = Duration::from_secs(10);
@@ -356,9 +356,11 @@ impl Rig {
             .id
     }
 
-    /// Waits until no record holds a terminal of `closed`: the daemon writes each closed tab's
-    /// end into the settings database, and that write must be done before the folder goes. It
-    /// runs in a drop, which must not panic, so it gives up quietly past the bound.
+    /// Waits until no living or lost record that holds its name still holds a terminal of
+    /// `closed`: the daemon writes the end of each such record into the settings database, and
+    /// that write must be done before the folder goes. A starting record does not count: a
+    /// terminal's end leaves it to the launch's own undo. It runs in a drop, which must not
+    /// panic, so it gives up quietly past the bound.
     fn wait_for_ends_of(&self, closed: &[String]) {
         let (Some(settings), Some(host)) = (&self.settings, &self.host) else {
             return;
@@ -376,6 +378,7 @@ impl Rig {
             };
             let held = listing.items.iter().any(|record| {
                 record.holds_name
+                    && matches!(record.state, AgentState::Living | AgentState::Lost)
                     && record
                         .agent
                         .terminal
