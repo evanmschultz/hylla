@@ -16,7 +16,7 @@ use crate::board_embed_state::{
     ScopeKey,
 };
 use crate::board_text::BOARD_TEXT_KINDS;
-use crate::window::window_open;
+use crate::window::{Layout, in_layout};
 use crate::{SqliteError, SqliteStorage};
 
 /// Whether `board_embed_begin_generation` changed the model.
@@ -87,14 +87,14 @@ pub(crate) fn kinds() -> String {
 /// is board text, or has no row left at all: a piece deleted outright leaves
 /// a vector of no known model that nothing can reach. A closed vector row is
 /// history and stays.
-fn delete_vectors_sql() -> String {
+pub(crate) fn delete_vectors_sql(layout: Layout) -> String {
     format!(
         concat!(
             "DELETE FROM node_embeddings WHERE rowid IN (
             SELECT e.rowid FROM node_embeddings e
             WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3
               AND e.facet = '{facet}' AND ",
-            window_open!("e."),
+            "{open_e}",
             "
               AND (EXISTS (SELECT 1 FROM nodes n
                   WHERE n.scope_kind = e.scope_kind AND n.artifact_id = e.artifact_id
@@ -105,29 +105,32 @@ fn delete_vectors_sql() -> String {
             LIMIT ?4)"
         ),
         facet = EmbeddingFacet::Content.as_str(),
-        kinds = kinds()
+        kinds = kinds(),
+        open_e = in_layout!(layout, |w| w::open!("e."))
     )
 }
 
 /// A too-long mark was made by the earlier model, so it is cleared with its
 /// vectors: up to `?4` open board rows of the scope.
-fn clear_rejects_sql() -> String {
+pub(crate) fn clear_rejects_sql(layout: Layout) -> String {
     format!(
         concat!(
             "UPDATE nodes SET embedding_rejected = 0 WHERE rowid IN (
             SELECT rowid FROM nodes
             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
               AND ",
-            window_open!(),
+            "{open}",
             " AND embedding_rejected <> 0 AND kind IN ({kinds})
             LIMIT ?4)"
         ),
-        kinds = kinds()
+        kinds = kinds(),
+        open = in_layout!(layout, |w| w::open!())
     )
 }
 
 fn close_page(
     tx: &Connection,
+    layout: Layout,
     key: &ScopeKey,
     held: &Held,
     generation: &str,
@@ -138,11 +141,14 @@ fn close_page(
     {
         return Ok(Err(refused));
     }
-    crate::board_embed_guard::ensure_guard(tx)?;
+    crate::board_embed_guard::ensure_guard(tx, layout)?;
     let budget = i64::from(limit);
     let scope = (key.kind, &key.artifact, &key.branch);
     let vectors = if vectors_present(tx)? {
-        tx.execute(&delete_vectors_sql(), (scope.0, scope.1, scope.2, budget))?
+        tx.execute(
+            &delete_vectors_sql(layout),
+            (scope.0, scope.1, scope.2, budget),
+        )?
     } else {
         0
     };
@@ -150,7 +156,10 @@ fn close_page(
     // Marks are cleared once the vectors are gone, so a page's scan of the
     // scope's rows runs only while few pages remain.
     let rejects = if left > 0 {
-        tx.execute(&clear_rejects_sql(), (scope.0, scope.1, scope.2, left))? as i64
+        tx.execute(
+            &clear_rejects_sql(layout),
+            (scope.0, scope.1, scope.2, left),
+        )? as i64
     } else {
         0
     };
@@ -181,7 +190,7 @@ const PAGE_END_SQL: &str = "SELECT node_id, snapshot_start FROM nodes
 /// Queues each row of the page that waits for a vector and has none: no
 /// queue row (an existing one is kept as it is) and no open content vector
 /// of its own version.
-fn fill_sql(vectors: bool, bounded: bool) -> String {
+pub(crate) fn fill_sql(layout: Layout, vectors: bool, bounded: bool) -> String {
     let no_vector = if vectors {
         format!(
             concat!(
@@ -190,10 +199,11 @@ fn fill_sql(vectors: bool, bounded: bool) -> String {
                   AND e.branch = n.branch AND e.node_id = n.node_id
                   AND e.facet = '{}' AND e.snapshot_start = n.snapshot_start
                   AND ",
-                window_open!("e."),
+                "{open_e}",
                 ")"
             ),
-            EmbeddingFacet::Content.as_str()
+            EmbeddingFacet::Content.as_str(),
+            open_e = in_layout!(layout, |w| w::open!("e."))
         )
     } else {
         String::new()
@@ -216,6 +226,7 @@ fn fill_sql(vectors: bool, bounded: bool) -> String {
 
 fn fill_page(
     tx: &Connection,
+    layout: Layout,
     key: &ScopeKey,
     held: &Held,
     generation: &str,
@@ -231,7 +242,7 @@ fn fill_page(
     if !crate::board_embed_queue::triggers_current(tx)? {
         return Ok(Err(BoardEmbedRefused::QueueTriggersMissing));
     }
-    crate::board_embed_guard::ensure_guard(tx)?;
+    crate::board_embed_guard::ensure_guard(tx, layout)?;
     let scope = (key.kind, &key.artifact, &key.branch);
     let (node, version): (Option<String>, Option<i64>) = tx.query_row(
         "SELECT fill_node_id, fill_version_start FROM board_embed_state
@@ -261,7 +272,7 @@ fn fill_page(
     let vectors = vectors_present(tx)?;
     let queued = match &end {
         Some((end_node, end_version)) => tx.execute(
-            &fill_sql(vectors, true),
+            &fill_sql(layout, vectors, true),
             (
                 scope.0,
                 scope.1,
@@ -273,7 +284,7 @@ fn fill_page(
             ),
         )?,
         None => tx.execute(
-            &fill_sql(vectors, false),
+            &fill_sql(layout, vectors, false),
             (scope.0, scope.1, scope.2, &node, version),
         )?,
     };
@@ -315,11 +326,12 @@ impl SqliteStorage {
         clock: &BoardEmbedClock,
         generation: &str,
     ) -> Result<BoardEmbedResult<BoardEmbedGeneration>, SqliteError> {
+        let layout = self.layout();
         let generation = generation.to_owned();
         self.board_embed_fenced(scope, fence, clock, move |tx, key, held, _| {
             // In place before the close, so no unfenced vector of the old
             // model can land behind it.
-            crate::board_embed_guard::ensure_guard(tx)?;
+            crate::board_embed_guard::ensure_guard(tx, layout)?;
             if held.generation.as_deref() == Some(generation.as_str()) {
                 return Ok(Ok(BoardEmbedGeneration::Unchanged));
             }
@@ -358,9 +370,10 @@ impl SqliteStorage {
         generation: &str,
         limit: u32,
     ) -> Result<BoardEmbedResult<BoardEmbedClosePage>, SqliteError> {
+        let layout = self.layout();
         let generation = generation.to_owned();
         self.board_embed_fenced(scope, fence, clock, move |tx, key, held, _| {
-            close_page(tx, key, held, &generation, limit)
+            close_page(tx, layout, key, held, &generation, limit)
         })
         .await
     }
@@ -383,9 +396,10 @@ impl SqliteStorage {
         generation: &str,
         limit: u32,
     ) -> Result<BoardEmbedResult<BoardEmbedFillPage>, SqliteError> {
+        let layout = self.layout();
         let generation = generation.to_owned();
         self.board_embed_fenced(scope, fence, clock, move |tx, key, held, _| {
-            fill_page(tx, key, held, &generation, limit)
+            fill_page(tx, layout, key, held, &generation, limit)
         })
         .await
     }

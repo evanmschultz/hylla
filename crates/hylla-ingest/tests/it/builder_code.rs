@@ -1,14 +1,13 @@
 //! Fast integration tier ("fast" =in-process SQLite, real bage parse,
 //! and real-data fixtures, no Docker): [`hylla_ingest::builder::code`]
-//! against a REAL [`SqliteStorage`] backing the store-backed slot registry.
+//! applied to a REAL [`SqliteStorage`].
 //!
-//! Acceptance: a renamed declaration re-ingest keeps its primary ID stable,
-//! mints a `renamed-to` alias edge, and does not orphan a summary attached to
-//! the prior version's row.
+//! Acceptance: a declaration's id is its path, so a renamed declaration's
+//! re-ingest closes the old id and opens the new one, mints no alias edge,
+//! and leaves the summary of the old row in its history.
 
 use camino::Utf8PathBuf;
 use futures::StreamExt;
-use hylla_ingest::StorageNodeLookup;
 use hylla_ingest::builder::CodeBuilder;
 use hylla_ingest::parser::FileParser;
 use hylla_model::{
@@ -45,15 +44,6 @@ fn is_tier2(node: &Node) -> bool {
         && TIER2_SUBSTRATE_SUBTYPES.contains(&subtype(node.core.kind.as_str()))
 }
 
-/// The lookup every ingest builds with, read from `storage` as it stands now.
-/// It is a snapshot of the base, so each build reads a fresh one: a build
-/// after an `apply` must see that apply's rows.
-async fn base(storage: &SqliteStorage, artifact: &ArtifactRef) -> StorageNodeLookup {
-    StorageNodeLookup::read(storage, &Scope::Artifact(artifact.clone()), None)
-        .await
-        .expect("read the base")
-}
-
 async fn store() -> SqliteStorage {
     let storage = SqliteStorage::open_in_memory().await.expect("open");
     storage.ensure_schema().await.expect("ensure_schema");
@@ -85,9 +75,11 @@ fn foo_decl_id_named(nodes: &[Node], name: &str) -> NodeId {
         .clone()
 }
 
+/// A renamed declaration is a new node at its new path: the re-ingest closes
+/// the old id, opens the new one, mints no alias edge, and the summary the old
+/// row held stays readable in its history.
 #[tokio::test]
-async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_and_preserves_history()
- {
+async fn builder_code_rename_reingest_closes_the_old_id_opens_the_new_one_and_keeps_history() {
     let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
@@ -96,11 +88,10 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
     // Snapshot 1: `fn foo`.
     let path = write_fixture(&dir, "fn foo() -> i32 {\n    1\n}\n");
     let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
-    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v1 = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &parsed_v1)
-        .await
         .expect("build v1");
-    let primary_id = foo_decl_id(&out_v1.nodes);
+    let foo_id = foo_decl_id(&out_v1.nodes);
 
     storage
         .apply(ChangeSet {
@@ -115,7 +106,7 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
     // Attach a summary to the v1 row directly (simulating the enrichment
     // pipeline), re-applied at the SAME snapshot_start so it updates the
     // still-open v1 row in place rather than opening a new window.
-    let mut enriched = storage.get_node(&scope, &primary_id).await.unwrap();
+    let mut enriched = storage.get_node(&scope, &foo_id).await.unwrap();
     enriched.enrichment = Some(Enrichment {
         algo_provenance: "summarize@0.1.0".into(),
         algo_version: "v1".into(),
@@ -135,99 +126,70 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
         .await
         .expect("attach summary");
 
-    // Snapshot 2: the SAME top-level function, renamed `foo` -> `bar`.
+    // Snapshot 2: the same top-level function, renamed `foo` -> `bar`.
     let path_v2 = write_fixture(&dir, "fn bar() -> i32 {\n    1\n}\n");
     let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
-    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v2 = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(2), &parsed_v2)
-        .await
         .expect("build v2");
 
-    // The primary id must be UNCHANGED (`foo`-derived), never `bar`-derived.
-    let renamed_primary = out_v2
-        .nodes
-        .iter()
-        .find(|n| n.core.kind.as_str() == "code.function_item")
-        .expect("renamed decl node present")
-        .core
-        .id
-        .clone();
+    let bar_id = foo_decl_id_named(&out_v2.nodes, "bar");
+    assert_ne!(bar_id, foo_id, "the renamed function is a new node");
     assert_eq!(
-        renamed_primary, primary_id,
-        "the primary id must stay anchored to the FIRST-encountered slug across a rename"
+        bar_id.as_str(),
+        format!("{}/bar", foo_id.as_str().trim_end_matches("/foo")),
+        "its id is its new path"
     );
-
-    // Exactly one `renamed-to` alias edge, from the stable primary id.
-    let alias_edges: Vec<_> = out_v2
-        .edges
-        .iter()
-        .filter(|e| e.label() == "renamed-to")
-        .collect();
-    assert_eq!(
-        alias_edges.len(),
-        1,
-        "expected exactly one rename alias edge"
-    );
-    assert_eq!(alias_edges[0].from, primary_id);
-    assert_ne!(
-        alias_edges[0].to, primary_id,
-        "alias target is the NEW name-derived id, distinct from the stable primary id"
+    assert!(
+        out_v2.edges.iter().all(|e| e.label() != "renamed-to"),
+        "no alias edge joins the two: {:?}",
+        out_v2.edges
     );
 
     storage
         .apply(ChangeSet {
             scope: scope.clone(),
-            evict_file_paths: Vec::new(),
+            evict_file_paths: vec![parsed_v2.file_path.clone()],
             nodes: out_v2.nodes,
             edges: out_v2.edges,
         })
         .await
         .expect("apply v2");
 
-    // The OLD (stable) id still resolves at HEAD, now showing the new name.
-    let head = storage
-        .get_node(&scope, &primary_id)
-        .await
-        .expect("old id still resolves at head");
-    assert_eq!(head.core.name.as_str(), "bar");
-    assert_eq!(
-        head.enrichment, None,
-        "a fresh structural re-ingest never fabricates enrichment state"
-    );
-
-    // The renamed-to alias edge is present in storage too.
-    let mut edges: Vec<_> = storage
-        .edges(hylla_model::EdgeQuery {
-            scope: Some(scope.clone()),
-            kinds: vec!["renamed-to".into()],
-            ..Default::default()
-        })
-        .map(|r| r.expect("stream item"))
-        .collect()
-        .await;
-    assert_eq!(edges.len(), 1);
-    assert_eq!(edges.remove(0).from, primary_id);
-
-    // The v1 summary was NOT orphaned: it is still reachable under the
-    // SAME id via the closed historical window `apply()` left behind.
-    let mut historical: Vec<Node> = storage
-        .nodes(NodeQuery {
-            scope: Some(scope),
-            snapshot: Some(SnapshotPredicate::at(Snapshot::new(1))),
-            ..Default::default()
-        })
-        .map(|r| r.expect("stream item"))
-        .collect()
-        .await;
-    let historical_primary = historical
-        .iter()
-        .position(|n| n.core.id == primary_id)
-        .expect("primary id present in v1 history");
-    let historical_primary = historical.remove(historical_primary);
-    assert_eq!(historical_primary.core.name.as_str(), "foo");
+    let at = |v: i64| SnapshotPredicate::at(Snapshot::new(v));
+    let ids_at = |snapshot: Option<SnapshotPredicate>| {
+        let scope = scope.clone();
+        let storage = &storage;
+        async move {
+            storage
+                .nodes(NodeQuery {
+                    scope: Some(scope),
+                    snapshot,
+                    ..Default::default()
+                })
+                .map(|r| r.expect("stream item"))
+                .collect::<Vec<Node>>()
+                .await
+        }
+    };
+    let head = ids_at(None).await;
     assert!(
-        historical_primary.enrichment.is_some(),
-        "the summary attached under the primary id must still be reachable via as_of(1)"
+        head.iter().any(|n| n.core.id == bar_id),
+        "the new id is open at head"
+    );
+    assert!(
+        head.iter().all(|n| n.core.id != foo_id),
+        "the old id is closed at head"
+    );
+    let historical = ids_at(Some(at(1))).await;
+    let old = historical
+        .iter()
+        .find(|n| n.core.id == foo_id)
+        .expect("the old id is in the v1 history");
+    assert_eq!(old.core.name.as_str(), "foo");
+    assert!(
+        old.enrichment.is_some(),
+        "the summary attached to the old id stays readable at as_of(1)"
     );
 }
 
@@ -241,9 +203,8 @@ async fn builder_code_stable_reingest_of_an_unrenamed_decl_keeps_the_same_id_and
     let path = write_fixture(&dir, "fn foo() -> i32 {\n    1\n}\n");
     let parsed = FileParser::new().parse_file(&path).unwrap();
 
-    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v1 = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &parsed)
-        .await
         .unwrap();
     let id_v1 = foo_decl_id(&out_v1.nodes);
     storage
@@ -257,9 +218,8 @@ async fn builder_code_stable_reingest_of_an_unrenamed_decl_keeps_the_same_id_and
         .unwrap();
 
     // Re-ingest the SAME (unchanged) source at a later version.
-    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v2 = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(2), &parsed)
-        .await
         .unwrap();
     let id_v2 = foo_decl_id(&out_v2.nodes);
 
@@ -276,7 +236,6 @@ async fn builder_code_stable_reingest_of_an_unrenamed_decl_keeps_the_same_id_and
 /// a language server. This locks that a per-file build emits ZERO `imports` edges.
 #[tokio::test]
 async fn builder_code_containment_edges_are_built_and_no_per_file_import_edge_is_minted() {
-    let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/edges", "main").unwrap();
     let dir = TempDir::new().unwrap();
 
@@ -285,9 +244,8 @@ async fn builder_code_containment_edges_are_built_and_no_per_file_import_edge_is
         "use std::collections::HashMap;\n\nimpl Foo {\n    fn method(&self) {}\n}\n",
     );
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let out = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &parsed)
-        .await
         .unwrap();
 
     let impl_id = out
@@ -346,9 +304,8 @@ async fn builder_code_sibling_insertion_above_unchanged_decls_does_not_misattrib
         "fn foo() -> i32 {\n    1\n}\nfn bar() -> i32 {\n    2\n}\n",
     );
     let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
-    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v1 = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &parsed_v1)
-        .await
         .expect("build v1");
     let foo_id_v1 = foo_decl_id(&out_v1.nodes);
     let bar_id_v1 = out_v1
@@ -376,9 +333,8 @@ async fn builder_code_sibling_insertion_above_unchanged_decls_does_not_misattrib
         "fn baz() -> i32 {\n    3\n}\nfn foo() -> i32 {\n    1\n}\nfn bar() -> i32 {\n    2\n}\n",
     );
     let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
-    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v2 = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(2), &parsed_v2)
-        .await
         .expect("build v2 — must not error on a resolution collision");
 
     // No duplicate/colliding NodeIds across the whole v2 BuildOutput.
@@ -453,212 +409,56 @@ async fn builder_code_sibling_insertion_above_unchanged_decls_does_not_misattrib
     assert_eq!(head_bar.core.name.as_str(), "bar");
 }
 
-/// Regression for the QA-reported identity-fix verification: renaming a
-/// decl IN PLACE (`A` -> `A2`) in the SAME re-ingest that also inserts a
-/// brand-new sibling `B` BEFORE it must not let `B` "steal" `A`'s ordinal
-/// slot. `B`'s name has no shared prefix with `A`'s, so this is the
-/// unambiguous case `resolve_unmatched_group` must resolve purely by name
-/// similarity: `B` gets a FRESH id (never `A`'s), no `renamed-to` edge
-/// targets `B`, and `A` -> `A2` still keeps `A`'s stable id and mints its
-/// alias edge. v1 = `fn widgetHandler(){1}`; v2 = `fn totallyNewThing(){9}
-/// \nfn widgetHandlerV2(){1}` (`totallyNewThing` inserted above the renamed
-/// `widgetHandler` -> `widgetHandlerV2`).
+/// A rename in the same re-ingest that inserts a new sibling before it: each
+/// function is the node at its own current path. Neither takes the old id,
+/// and no alias edge is minted. v1 = `fn widgetHandler(){1}`; v2 =
+/// `fn totallyNewThing(){9}\nfn widgetHandlerV2(){1}`.
 #[tokio::test]
 async fn builder_code_rename_plus_new_sibling_inserted_before_it_does_not_misattribute_identity() {
-    let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/rename-plus-new-sibling", "main").unwrap();
-    let scope = Scope::Artifact(artifact.clone());
     let dir = TempDir::new().unwrap();
+    let cases = [
+        (
+            "a new sibling with an unrelated name",
+            "fn widgetHandler() -> i32 {\n    1\n}\n",
+            "fn totallyNewThing() -> i32 {\n    9\n}\nfn widgetHandlerV2() -> i32 {\n    1\n}\n",
+            "widgetHandler",
+            ["totallyNewThing", "widgetHandlerV2"],
+        ),
+        (
+            "a new sibling as close to the old name as the renamed one",
+            "fn abc() -> i32 {\n    1\n}\n",
+            "fn abe() -> i32 {\n    2\n}\nfn abd() -> i32 {\n    1\n}\n",
+            "abc",
+            ["abe", "abd"],
+        ),
+    ];
+    for (case, v1, v2, old, new) in cases {
+        let path = write_fixture(&dir, v1);
+        let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
+        let out_v1 = CodeBuilder::new()
+            .build_file(&artifact, Snapshot::new(1), &parsed_v1)
+            .expect("build v1");
+        let old_id = foo_decl_id_named(&out_v1.nodes, old);
 
-    // Snapshot 1: just `widgetHandler`.
-    let path = write_fixture(&dir, "fn widgetHandler() -> i32 {\n    1\n}\n");
-    let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
-    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &parsed_v1)
-        .await
-        .expect("build v1");
-    let a_id_v1 = foo_decl_id_named(&out_v1.nodes, "widgetHandler");
-    storage
-        .apply(ChangeSet {
-            scope: scope.clone(),
-            evict_file_paths: Vec::new(),
-            nodes: out_v1.nodes,
-            edges: out_v1.edges,
-        })
-        .await
-        .expect("apply v1");
-
-    // Snapshot 2: `totallyNewThing` (brand new, unrelated name) inserted
-    // ABOVE `widgetHandler`, which is renamed in place to
-    // `widgetHandlerV2` in the SAME re-ingest.
-    let path_v2 = write_fixture(
-        &dir,
-        "fn totallyNewThing() -> i32 {\n    9\n}\nfn widgetHandlerV2() -> i32 {\n    1\n}\n",
-    );
-    let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
-    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(2), &parsed_v2)
-        .await
-        .expect("build v2");
-
-    let decl_nodes: Vec<_> = out_v2
-        .nodes
-        .iter()
-        .filter(|n| n.core.kind.as_str() == "code.function_item")
-        .collect();
-    assert_eq!(decl_nodes.len(), 2, "totallyNewThing, widgetHandlerV2");
-
-    let b_id_v2 = decl_nodes
-        .iter()
-        .find(|n| n.core.name.as_str() == "totallyNewThing")
-        .expect("totallyNewThing decl present")
-        .core
-        .id
-        .clone();
-    let a2_id_v2 = decl_nodes
-        .iter()
-        .find(|n| n.core.name.as_str() == "widgetHandlerV2")
-        .expect("widgetHandlerV2 decl present")
-        .core
-        .id
-        .clone();
-
-    // B must mint a FRESH id, never inheriting A's stable id.
-    assert_ne!(
-        b_id_v2, a_id_v1,
-        "the brand-new sibling must not inherit the renamed decl's stable id"
-    );
-    // A -> A2 must keep A's stable id.
-    assert_eq!(
-        a2_id_v2, a_id_v1,
-        "the in-place rename must keep the original stable id"
-    );
-
-    // Exactly one `renamed-to` edge, and it must originate from A's stable
-    // id — never target B.
-    let alias_edges: Vec<_> = out_v2
-        .edges
-        .iter()
-        .filter(|e| e.label() == "renamed-to")
-        .collect();
-    assert_eq!(
-        alias_edges.len(),
-        1,
-        "exactly one rename alias edge — for the genuine rename only"
-    );
-    assert_eq!(alias_edges[0].from, a_id_v1);
-    assert_ne!(
-        alias_edges[0].to, b_id_v2,
-        "no fabricated renamed-to edge targeting the brand-new sibling"
-    );
-
-    storage
-        .apply(ChangeSet {
-            scope: scope.clone(),
-            evict_file_paths: Vec::new(),
-            nodes: out_v2.nodes,
-            edges: out_v2.edges,
-        })
-        .await
-        .expect("apply v2");
-}
-
-/// A genuinely AMBIGUOUS ordinal-fallback tie must never be broken by
-/// falling back to source position (module doc + `resolve_unmatched_group`
-/// doc): when a brand-new sibling's name shares AS MUCH prefix-similarity
-/// with a stale recorded slug as the actually-renamed sibling does, neither
-/// candidate may claim the stale slot — both must mint fresh identities
-/// rather than let position silently pick a (possibly wrong) winner. v1 =
-/// `fn abc(){1}`; v2 = `fn abe(){2}\nfn abd(){1}` (`abc` was renamed in
-/// place to `abd`, and `abe` is a brand-new sibling inserted before it);
-/// `abe` and `abd` are equally prefix-similar to `abc` (2 shared leading
-/// chars each), so this is a genuine tie, not the unambiguous case the
-/// prior test covers.
-#[tokio::test]
-async fn builder_code_ambiguous_name_similarity_tie_mints_fresh_ids_for_both_never_guesses_by_position()
- {
-    let storage = store().await;
-    let artifact = ArtifactRef::new("github.com/me/ambiguous-tie", "main").unwrap();
-    let scope = Scope::Artifact(artifact.clone());
-    let dir = TempDir::new().unwrap();
-
-    let path = write_fixture(&dir, "fn abc() -> i32 {\n    1\n}\n");
-    let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
-    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(1), &parsed_v1)
-        .await
-        .expect("build v1");
-    let abc_id_v1 = foo_decl_id_named(&out_v1.nodes, "abc");
-    storage
-        .apply(ChangeSet {
-            scope: scope.clone(),
-            evict_file_paths: Vec::new(),
-            nodes: out_v1.nodes,
-            edges: out_v1.edges,
-        })
-        .await
-        .expect("apply v1");
-
-    let path_v2 = write_fixture(
-        &dir,
-        "fn abe() -> i32 {\n    2\n}\nfn abd() -> i32 {\n    1\n}\n",
-    );
-    let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
-    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
-        .build_file(&artifact, Snapshot::new(2), &parsed_v2)
-        .await
-        .expect("build v2");
-
-    let decl_nodes: Vec<_> = out_v2
-        .nodes
-        .iter()
-        .filter(|n| n.core.kind.as_str() == "code.function_item")
-        .collect();
-    assert_eq!(decl_nodes.len(), 2, "abe, abd");
-    let unique_ids: std::collections::HashSet<_> =
-        decl_nodes.iter().map(|n| n.core.id.clone()).collect();
-    assert_eq!(unique_ids.len(), 2, "abe and abd must resolve DISTINCT ids");
-
-    let abe_id_v2 = decl_nodes
-        .iter()
-        .find(|n| n.core.name.as_str() == "abe")
-        .expect("abe decl present")
-        .core
-        .id
-        .clone();
-    let abd_id_v2 = decl_nodes
-        .iter()
-        .find(|n| n.core.name.as_str() == "abd")
-        .expect("abd decl present")
-        .core
-        .id
-        .clone();
-
-    assert_ne!(
-        abe_id_v2, abc_id_v1,
-        "the brand-new abe must not inherit abc's id purely because it \
-         landed at abc's old ordinal position"
-    );
-    assert_ne!(
-        abd_id_v2, abc_id_v1,
-        "in a genuine tie the actually-renamed abd mints a fresh id too — \
-         fail-safe over a possibly-wrong guess"
-    );
-
-    assert!(
-        out_v2.edges.iter().all(|e| e.label() != "renamed-to"),
-        "an ambiguous tie must never mint a renamed-to edge for either candidate"
-    );
-
-    storage
-        .apply(ChangeSet {
-            scope: scope.clone(),
-            evict_file_paths: Vec::new(),
-            nodes: out_v2.nodes,
-            edges: out_v2.edges,
-        })
-        .await
-        .expect("apply v2");
+        let path_v2 = write_fixture(&dir, v2);
+        let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
+        let out_v2 = CodeBuilder::new()
+            .build_file(&artifact, Snapshot::new(2), &parsed_v2)
+            .expect("build v2");
+        for name in new {
+            let id = foo_decl_id_named(&out_v2.nodes, name);
+            assert_ne!(id, old_id, "{case}: {name} must not take {old}'s id");
+            assert!(
+                id.as_str().ends_with(&format!("/{name}")),
+                "{case}: {name}'s id is its path: {id}"
+            );
+        }
+        assert!(
+            out_v2.edges.iter().all(|e| e.label() != "renamed-to"),
+            "{case}: no alias edge"
+        );
+    }
 }
 
 /// Regression for the DuplicateNodeId FE-lane blocker: ingesting a REAL
@@ -684,9 +484,8 @@ async fn builder_code_real_multi_decl_file_mints_unique_ids_for_every_declaratio
     let path = write_fixture(&dir, &source);
     let parsed = FileParser::new().parse_file(&path).unwrap();
 
-    let out = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &parsed)
-        .await
         .expect("a real multi-declaration file must never raise DuplicateNodeId");
 
     let unique_ids: std::collections::HashSet<_> =
@@ -748,9 +547,8 @@ async fn builder_code_file_and_decl_nodes_carry_exact_source_content() {
     let src = "fn foo() -> i32 {\n    1\n}\n\nimpl Foo {\n    fn method(&self) {}\n}\n";
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let mut out = CodeBuilder::new(&base(&storage, &artifact).await)
+    let mut out = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &parsed)
-        .await
         .expect("build");
     // The production pass, run where ingest runs it: after every piece exists.
     hylla_ingest::builder::code::strip_container_content(&mut out.nodes, &out.edges);
@@ -851,9 +649,8 @@ async fn builder_code_tier2_sites_emit_nodes_with_extracted_containment_and_no_i
     let src = "use std::fs::File;\nfn work() {\n    File::open(\"x\").ok();\n    drop(0);\n}\n";
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let out = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &parsed)
-        .await
         .expect("build");
 
     let work_id = fn_decl_id(&out.nodes, "work");
@@ -955,16 +752,14 @@ async fn builder_code_tier2_sites_emit_nodes_with_extracted_containment_and_no_i
 /// end-to-end eligibility assert lives in `hylla-enrich`.
 #[tokio::test]
 async fn builder_code_tier2_node_kinds_match_the_enrichment_substrate_taxonomy() {
-    let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/tier2-kinds", "main").unwrap();
     let dir = TempDir::new().unwrap();
 
     let src = "use std::fs::File;\nfn work() {\n    File::open(\"x\").ok();\n    drop(0);\n    return;\n}\n";
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let out = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &parsed)
-        .await
         .expect("build");
 
     let tier2: Vec<&Node> = out.nodes.iter().filter(|n| is_tier2(n)).collect();
@@ -994,9 +789,8 @@ async fn builder_code_identical_sibling_sites_get_distinct_ids() {
     let src = "fn work() {\n    let a = 1;\n    let b = 2;\n    drop(a);\n    drop(b);\n}\n";
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let out = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &parsed)
-        .await
         .expect("build");
 
     let releases: Vec<&Node> = out
@@ -1037,9 +831,8 @@ async fn builder_code_tier2_forward_only_reingest_closes_windows_and_mints_fresh
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
 
-    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v1 = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &parsed)
-        .await
         .expect("build v1");
     let rel_id_v1 = out_v1
         .nodes
@@ -1059,9 +852,8 @@ async fn builder_code_tier2_forward_only_reingest_closes_windows_and_mints_fresh
         .await
         .expect("apply v1");
 
-    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v2 = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(2), &parsed)
-        .await
         .expect("build v2 — deterministic ids, never DuplicateNodeId");
     let rel_id_v2 = out_v2
         .nodes
@@ -1109,9 +901,8 @@ async fn build_and_apply(
     path: &Utf8PathBuf,
 ) -> Vec<Node> {
     let parsed = FileParser::new().parse_file(path).unwrap();
-    let out = CodeBuilder::new(&base(storage, artifact).await)
+    let out = CodeBuilder::new()
         .build_file(artifact, Snapshot::new(version), &parsed)
-        .await
         .unwrap_or_else(|e| panic!("build v{version}: {e}"));
     let decls: Vec<Node> = out
         .nodes
@@ -1151,91 +942,56 @@ fn assert_distinct_ids(decls: &[Node]) {
     );
 }
 
-/// An unchanged block keeps the slug it was recorded under, and that slug is
-/// not the one its CURRENT name would mint first. A new sibling whose name
-/// dedupes onto that held slug must step past it rather than collide: v1 has
-/// `struct foo` (slug `foo`) and `fn foo()` (slug `foo-2`); v2 drops the
-/// struct, keeps the function byte for byte, and adds `enum foo`.
+/// Siblings of one name take their suffixes by their current order alone,
+/// whatever a prior ingest held: each step builds after the one before, and
+/// every id is the path its current name and place mint.
 #[tokio::test]
-async fn builder_code_new_block_never_takes_a_slug_an_unchanged_sibling_holds() {
+async fn builder_code_sibling_suffixes_follow_the_current_names_alone() {
     let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/held-slug", "main").unwrap();
     let dir = TempDir::new().unwrap();
-
-    let v1 = write_fixture(
-        &dir,
-        "struct foo {\n    a: i32,\n}\n\nfn foo() -> i32 {\n    1\n}\n",
-    );
-    let decls_v1 = build_and_apply(&storage, &artifact, 1, &v1).await;
-    let fn_id_v1 = id_of(&decls_v1, "code.function_item", "foo");
-
-    let v2 = write_fixture(
-        &dir,
-        "fn foo() -> i32 {\n    1\n}\n\nenum foo {\n    A,\n}\n",
-    );
-    let decls_v2 = build_and_apply(&storage, &artifact, 2, &v2).await;
-    assert_distinct_ids(&decls_v2);
-    assert_eq!(
-        id_of(&decls_v2, "code.function_item", "foo"),
-        fn_id_v1,
-        "the unchanged function keeps its recorded id"
-    );
-    assert_ne!(id_of(&decls_v2, "code.enum_item", "foo"), fn_id_v1);
-}
-
-/// The same hazard reached through a rename: a renamed block keeps its OLD
-/// slug, and once its bytes settle that slug is held by content. A new block
-/// named like the old name must not take it. This is also the shape of an
-/// upgrade whose parser names a block differently from the one that recorded
-/// it.
-#[tokio::test]
-async fn builder_code_new_block_named_like_a_renamed_siblings_old_name_gets_its_own_id() {
-    let storage = store().await;
-    let artifact = ArtifactRef::new("github.com/me/held-rename", "main").unwrap();
-    let dir = TempDir::new().unwrap();
-
-    let v1 = write_fixture(&dir, "fn foo() -> i32 {\n    1\n}\n");
-    let foo_id = id_of(
-        &build_and_apply(&storage, &artifact, 1, &v1).await,
-        "code.function_item",
-        "foo",
-    );
-
-    let v2 = write_fixture(&dir, "fn bar() -> i32 {\n    1\n}\n");
-    let decls_v2 = build_and_apply(&storage, &artifact, 2, &v2).await;
-    assert_eq!(id_of(&decls_v2, "code.function_item", "bar"), foo_id);
-
-    let v3 = write_fixture(&dir, "fn bar() -> i32 {\n    1\n}\n\nstruct foo;\n");
-    let decls_v3 = build_and_apply(&storage, &artifact, 3, &v3).await;
-    assert_distinct_ids(&decls_v3);
-    assert_eq!(
-        id_of(&decls_v3, "code.function_item", "bar"),
-        foo_id,
-        "the unchanged renamed block keeps the id it holds"
-    );
-    assert_ne!(id_of(&decls_v3, "code.struct_item", "foo"), foo_id);
-}
-
-/// A rename claim and a fresh block of ANOTHER kind reaching for the same slug
-/// in one ingest: the claim holds it, the fresh block steps past it.
-#[tokio::test]
-async fn builder_code_fresh_block_steps_past_a_slug_a_rename_claims_in_the_same_ingest() {
-    let storage = store().await;
-    let artifact = ArtifactRef::new("github.com/me/claimed-slug", "main").unwrap();
-    let dir = TempDir::new().unwrap();
-
-    let v1 = write_fixture(&dir, "fn foo() -> i32 {\n    1\n}\n");
-    let foo_id = id_of(
-        &build_and_apply(&storage, &artifact, 1, &v1).await,
-        "code.function_item",
-        "foo",
-    );
-
-    let v2 = write_fixture(&dir, "struct foo;\n\nfn bar() -> i32 {\n    2\n}\n");
-    let decls_v2 = build_and_apply(&storage, &artifact, 2, &v2).await;
-    assert_distinct_ids(&decls_v2);
-    assert_eq!(id_of(&decls_v2, "code.function_item", "bar"), foo_id);
-    assert_ne!(id_of(&decls_v2, "code.struct_item", "foo"), foo_id);
+    // Each declaration's kind, name and the last segment of its id.
+    type Expected<'a> = &'a [(&'a str, &'a str, &'a str)];
+    let steps: [(&str, Expected); 4] = [
+        (
+            "struct foo;\n\nfn foo() -> i32 {\n    1\n}\n",
+            &[
+                ("code.struct_item", "foo", "foo"),
+                ("code.function_item", "foo", "foo-2"),
+            ],
+        ),
+        (
+            "fn foo() -> i32 {\n    1\n}\n\nenum foo {\n    A,\n}\n",
+            &[
+                ("code.function_item", "foo", "foo"),
+                ("code.enum_item", "foo", "foo-2"),
+            ],
+        ),
+        (
+            "fn bar() -> i32 {\n    1\n}\n",
+            &[("code.function_item", "bar", "bar")],
+        ),
+        (
+            "struct foo;\n\nfn bar() -> i32 {\n    2\n}\n",
+            &[
+                ("code.struct_item", "foo", "foo"),
+                ("code.function_item", "bar", "bar"),
+            ],
+        ),
+    ];
+    for (n, (src, expected)) in steps.into_iter().enumerate() {
+        let path = write_fixture(&dir, src);
+        let decls = build_and_apply(&storage, &artifact, n as i64 + 1, &path).await;
+        assert_distinct_ids(&decls);
+        for (kind, name, segment) in expected {
+            let id = id_of(&decls, kind, name);
+            assert!(
+                id.as_str().ends_with(&format!("lib.rs/{segment}")),
+                "step {}: {kind} {name} is {id}, not .../{segment}",
+                n + 1
+            );
+        }
+    }
 }
 
 /// A name holding `/` or `%` never splits its id: below its parent, every decl
@@ -1255,11 +1011,9 @@ async fn builder_code_a_slash_inside_a_name_stays_inside_one_id_segment() {
     );
 
     let mut named_with_slash = 0;
-    let storage = store().await;
     let parsed = FileParser::new().parse_file(&ts).unwrap();
-    let out = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &parsed)
-        .await
         .unwrap_or_else(|e| panic!("{ts}: {e}"));
     let names: std::collections::HashMap<&NodeId, &str> = out
         .nodes
@@ -1348,15 +1102,13 @@ async fn builder_code_inherent_and_trait_impls_of_one_type_get_distinct_ids() {
 /// ZERO tier-2 nodes — ingest is byte-identical to before this unit.
 #[tokio::test]
 async fn builder_code_file_with_no_tier2_sites_mints_no_substrate_nodes() {
-    let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/no-tier2", "main").unwrap();
     let dir = TempDir::new().unwrap();
 
     let path = write_fixture(&dir, "fn foo() -> i32 {\n    1\n}\n");
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let out = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &parsed)
-        .await
         .expect("build");
 
     assert!(
@@ -1370,16 +1122,14 @@ async fn builder_code_file_with_no_tier2_sites_mints_no_substrate_nodes() {
 /// binding's, where a language server places the function.
 #[tokio::test]
 async fn builder_code_a_function_bound_to_a_name_starts_at_that_name() {
-    let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
     let dir = TempDir::new().unwrap();
     let src = "export function main() {\n  const panel = (id: string) => id;\n  return panel(\"x\");\n}\n";
     let path = Utf8PathBuf::from_path_buf(dir.path().join("main.ts")).expect("utf8 path");
     std::fs::write(&path, src).expect("write fixture");
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let out = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &parsed)
-        .await
         .expect("build");
     let arrow = out
         .nodes
