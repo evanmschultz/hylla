@@ -21,6 +21,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -56,6 +57,7 @@ beforeEach(() => {
   const drafts = new DraftBoard().answers();
   mockIPC(
     (cmd, args) => {
+      if (cmd === "hylla_card_move") return move.answer();
       const draft = drafts[cmd];
       if (draft !== undefined) return draft(args as Record<string, unknown>);
       throw `the test's desktop has no ${cmd}`;
@@ -101,6 +103,9 @@ const kids = Array.from({ length: 30 }, (_, i) =>
   card(`kid${i}`, i % 2 === 0 ? "ready" : "done", "p"),
 );
 const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+/** What the desktop answers a sub-card's move with. */
+const move = { answer: (): unknown => undefined };
 
 /**
  * The card as the page draws it: its handlers made anew on each draw, and the
@@ -165,3 +170,57 @@ it("a character typed in the reply box draws no row again", () => {
   expect(box.value).toBe("a");
   expect(drawn.rows).toEqual([]);
 });
+
+/** Moves sub-card `kid` to `column` from its row's state chip. */
+const moveFromRow = async (kid: KanbanFreeCard, column: string) => {
+  fireEvent.click(
+    document.querySelector(
+      `[data-sub-card-row="${kid.id}"] [data-state-chip]`,
+    ) as HTMLElement,
+  );
+  const picker = await screen.findByTestId("kanban-sub-card-move-to");
+  drawn.rows = [];
+  fireEvent.click(within(picker).getByRole("button", { name: column }));
+};
+
+const kid = kids[2];
+const moved = (column: string) => () => ({
+  card_id: kid.id,
+  version: "kid2-v2",
+  column,
+  archived: false,
+});
+// Each case: how the desktop answers the move, and the alert left on the row.
+const moves: [string, () => unknown, string | null][] = [
+  ["a move", moved("done"), null],
+  [
+    "a move the desktop left undone",
+    moved("ready"),
+    "Card not moved. Its state has not changed.",
+  ],
+  [
+    "a refused move",
+    () => {
+      throw "the card changed since";
+    },
+    "the card changed since",
+  ],
+];
+for (const [what, answer, alert] of moves) {
+  it(`${what} of one sub-card draws that row only`, async () => {
+    move.answer = answer;
+    render(detail());
+    await moveFromRow(kid, "Done");
+    const row = document.querySelector(
+      `[data-sub-card-row="${kid.id}"]`,
+    ) as HTMLElement;
+    await waitFor(() =>
+      expect(
+        row.querySelector("[data-state-chip]")?.getAttribute("aria-disabled"),
+      ).toBeNull(),
+    );
+    expect(within(row).queryByRole("alert")?.textContent ?? null).toBe(alert);
+    expect(drawn.rows.length).toBeGreaterThan(0);
+    expect(new Set(drawn.rows)).toEqual(new Set([kid.id]));
+  });
+}
