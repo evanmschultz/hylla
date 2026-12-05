@@ -41,10 +41,10 @@ use crate::{
     ArchivedLaneRequest, ArtifactSummary, BoardColumnRequest, BoardTagRequest, CardAnswerRequest,
     CardArchiveRequest, CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest, CardEditRequest,
     CardMoveOutcome, CardMoveRequest, CardPinRequest, CardReparentRequest, CardStyleRequest,
-    EnrichmentCoverage, FeApi, FeError, FlowView, FlowViewQuery, GraphView, GraphViewQuery,
-    IngestRequest, IngestSummary, KanbanBoard, KanbanCardVersion, KanbanColumn, NodeDetail,
-    NodeSource, NodeSourceQuery, SearchRequest, SubCardsRequest, WorkflowEvent, WorkflowEventPage,
-    WorkflowStartOutcome, WorkflowStartRequest,
+    EnrichmentCoverage, FeApi, FeError, FlowView, FlowViewQuery, GraphStep, GraphStepQuery,
+    GraphView, GraphViewQuery, IngestRequest, IngestSummary, KanbanBoard, KanbanCardVersion,
+    KanbanColumn, NodeDetail, NodeSource, NodeSourceQuery, SearchRequest, SubCardsRequest,
+    WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
     card_answer::{CardAnswerError, CardAnswerRunner},
     parse_node_id,
     work_board::{
@@ -353,6 +353,7 @@ pub fn router(state: RouterState) -> Router {
         .route("/artifacts", get(list_artifacts))
         .route("/graph_view", post(graph_view))
         .route("/flow_view", post(flow_view))
+        .route("/graph_step", post(graph_step))
         .route("/search", post(search))
         .route("/node", get(node_detail))
         .route("/node_source", post(node_source))
@@ -640,6 +641,14 @@ async fn flow_view(
     WireJson(q): WireJson<FlowViewQuery>,
 ) -> Result<Json<FlowView>, FeError> {
     Ok(Json(state.api.flow_view(q).await?))
+}
+
+/// `WireJson`: an unknown key, inside `request` too, is the typed 400 naming it.
+async fn graph_step(
+    State(state): State<RouterState>,
+    WireJson(q): WireJson<GraphStepQuery>,
+) -> Result<Json<GraphStep>, FeError> {
+    Ok(Json(state.api.graph_step(q).await?))
 }
 
 /// `WireJson`: an unknown key is the typed 400 naming it.
@@ -7584,6 +7593,63 @@ mod tests {
                 .is_some_and(|m| m.contains("hops_upp")),
             "{refused}"
         );
+    }
+
+    /// A graph step's bad request is the typed 400 naming what is wrong, never
+    /// axum's plaintext 422 or a 500: an unknown key, inside `request` too, a
+    /// cursor the step did not make, one with a malformed storage part, and a
+    /// zero limit.
+    #[tokio::test]
+    async fn graph_step_refuses_a_bad_request_with_a_typed_400_naming_it() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings, empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let request = |extra: (&str, serde_json::Value)| {
+            let mut request = serde_json::json!({
+                "starts": ["a/start"], "direction": "up", "relation": "contains",
+            });
+            request[extra.0] = extra.1;
+            serde_json::json!({ "scope": "Corpus", "request": request })
+        };
+        for (name, body, named) in [
+            (
+                "unknown key",
+                request(("limt", serde_json::json!(3))),
+                "limt",
+            ),
+            (
+                "foreign cursor",
+                request(("after", serde_json::json!("rowid:4"))),
+                "rowid:4",
+            ),
+            (
+                "malformed storage part",
+                request(("after", serde_json::json!("step:0:xyz"))),
+                "step:0:xyz",
+            ),
+            (
+                "zero limit",
+                request(("limit", serde_json::json!(0))),
+                "request.limit",
+            ),
+        ] {
+            let (status, refused) = post_json(&app, "/graph_step", body).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {refused}");
+            assert!(
+                refused["error"].as_str().is_some_and(|m| m.contains(named)),
+                "{name}: {refused}"
+            );
+        }
     }
 
     /// A key the node-source request does not know is the typed 400 naming
