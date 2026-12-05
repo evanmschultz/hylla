@@ -24,7 +24,7 @@ import net from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, rmSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { addressedTo, nameSet, printable, queueLine, queueMessageId, readAckAdvice, safeId, validEvent, verified } from './board-event.mjs';
+import { addressedTo, nameSet, printable, queueLine, queueMessageId, readAckAdvice, boardId, safeId, validEvent, verified } from './board-event.mjs';
 
 const MAX_HEAD = 64 * 1024;
 // A queue/add with no reply this long may or may not have queued its line.
@@ -712,7 +712,7 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     if (!addressedTo(event.to, names)) { stats.wrongRecipient++; log('event ' + event.itemId + ' for ' + event.to.join(',') + ' dropped'); return 'wrong recipient'; }
     if (handledIds.has(event.itemId) || pendingIds.has(event.itemId) || unreadIds.has(event.itemId)) { stats.duplicates++; log('duplicate ' + event.itemId + ' dropped'); return 'duplicate'; }
     if (!verified(event)) { unread({ cardId: event.cardId, itemId: event.itemId, kind: event.kind, reason: String(event.unverified) }); return 'not read back'; }
-    if (!safeId(event.cardId) || !safeId(event.itemId)) { lose(event, 'its ids hold characters a queued line may not carry'); return 'unsafe id'; }
+    if (!boardId(event.cardId) || !boardId(event.itemId)) { lose(event, 'its ids hold characters a queued line may not carry'); return 'unsafe id'; }
     if (refused) { lose(event, 'queueing stopped: ' + stats.stopped); return 'refused'; }
     if (stats.queueRefused) { lose(event, 'the Codex queue was refused'); return 'queue refused'; }
     if (unsettled() >= maxRecords) { lose(event, 'the relay already holds the most unsettled lines it keeps (' + maxRecords + ')'); return 'full'; }

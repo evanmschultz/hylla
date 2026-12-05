@@ -672,6 +672,32 @@ for (const codex of TUI_CODEXES) {
   });
 }
 
+for (const codex of TUI_CODEXES) {
+  const version = versionOf(codex);
+  test('a board item with real-shaped ids (an @ and slashes, as the serve writes them) wakes the real TUI: ' + version, { timeout: 120000, skip: !hasPython && 'no ' + PYTHON }, async () => {
+    const t = await setup({ codex });
+    let p;
+    try {
+      p = ptyTui(offline([codex, '--remote', 'unix://' + t.paths.tui, ...flags(modelConfig(t.model.port)), '-c', 'projects.' + JSON.stringify(t.paths.root) + '.trust_level="trusted"']), { cwd: t.paths.root, env: { ...t.env, TERM: 'xterm-256color' } });
+      await waitFor(() => t.relay.stats.bound, 60000, 'the TUI to start its thread; relay: ' + t.logs.join(' | '));
+      await waitFor(() => listening(t.paths.ctl), 30000, 'the fake serve');
+      await waitFor(() => p.flat().includes('AskCodex'), 30000, 'the TUI prompt');
+      await sleep(1000);
+      const card = 'lt-codex-board-connection-through-codex-home-2026-11-23';
+      const item = 'hylla.work@main/comment/22089ddc-a18b-4ed7-9ab2-5d7af70f5602';
+      await control(t.paths.ctl, { entries: { [item]: { card_id: card, card_node_id: 'hylla.work@main/card/' + card, entry: { node_id: item, kind: 'comment', author: 'Fixture Real Ids', body: 'Wake up.', to: [RECIPIENT] } } } });
+      await control(t.paths.ctl, { emit: note('comment', card, item, RECIPIENT) });
+      await waitFor(() => t.relay.stats.queued === 1, 15000, 'the line queued; relay: ' + t.logs.join(' | '));
+      await waitFor(() => queuedLines(t.model).length === 1, 30000, 'the line to reach the model; relay: ' + t.logs.join(' | '));
+      assert.deepEqual(queuedLines(t.model), [lineFor(card, item)]);
+      assert.deepEqual(t.relay.stats.lost, [], 'nothing lost: ' + t.logs.join(' | '));
+    } finally {
+      await p?.stop();
+      await t.cleanup();
+    }
+  });
+}
+
 test('launch.mjs runs the whole chain in a terminal and removes its folder', { timeout: 120000, skip: !hasPython && 'no ' + PYTHON }, async () => {
   const root = tempRoot('cxb-l-');
   const home = join(root, 'home');

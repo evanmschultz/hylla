@@ -173,6 +173,8 @@ export function readAckAdvice(cardId, itemId, canCall = () => true, { ifNotAcked
 }
 
 // An id a queued line may carry: a card key or an item id, never free text.
+// A board id as the serve writes it, e.g. hylla.work@main/comment/<uuid>: no space, quote or control character.
+export const boardId = (v) => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:@\/-]{0,299}$/.test(v);
 export const safeId = (v) => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(v);
 
 // The first words of every queued line: it says that a program wrote it, not
@@ -186,7 +188,7 @@ export const QUEUE_LINE_START = 'Automated notice from the Hylla board add-on (n
 // tools the session's filters let the model call. names: the session's board
 // name and aliases; a name a line may not carry is left out.
 export function queueLine(cardId, itemId, canCall = () => true, { kind, author, names } = {}) {
-  if (!safeId(cardId) || !safeId(itemId)) throw new Error('a queued line carries only plain ids');
+  if (!boardId(cardId) || !boardId(itemId)) throw new Error('a queued line carries only plain ids');
   const shown = (Array.isArray(names) ? names : names instanceof Set ? [...names] : [author]).filter(safeId);
   const to = shown.length ? shown.join(' or ') : 'this session\'s board name';
   const how = itemRead(kind, canCall);
