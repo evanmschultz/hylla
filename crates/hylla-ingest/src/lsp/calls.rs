@@ -26,7 +26,8 @@ use thiserror::Error;
 
 use crate::embedding::EmbeddingUnits;
 use crate::lsp::documents::{Document, Documents};
-use crate::lsp::ready::{self, GateAsked, NotReady, ReadyGates};
+pub use crate::lsp::ready::AskedAt;
+use crate::lsp::ready::{GateAsked, NotReady, ReadyGates};
 use crate::lsp::session::{LspSessions, SessionOutput, SessionScope};
 use crate::lsp::symbols::{self, ByLanguage, ContainmentDepth, Plan, SymbolError};
 
@@ -39,8 +40,8 @@ pub const LSP_CALLS_PROVENANCE: &str = "lsp.call_hierarchy@0.1.0";
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize)]
 #[error(
     "`{language}` server `{command}` did not answer {} within the declared {} = {} ms{}. Nothing \
-     was published. {} If it is still loading, declare a longer bound: {}. Last seen: {cause}",
-    About(request, path),
+     was published. {} If it is still loading, declare a longer bound: {}. {}: {cause}",
+    About(request, *asked_at, path),
     Declared(bound, language, *own_bound),
     after.as_millis(),
     per_attempt.map_or_else(String::new, |each| format!(
@@ -48,8 +49,9 @@ pub const LSP_CALLS_PROVENANCE: &str = "lsp.call_hierarchy@0.1.0";
         Declared("call_timeout_ms", language, *own_bound),
         each.as_millis()
     )),
-    Meaning(bound, *still_loading, request),
-    Fix(bound, language, *own_bound)
+    Meaning(bound, *still_loading, *asked_at),
+    Fix(bound, language, *own_bound),
+    LastSeen(*asked_at)
 )]
 pub struct ServerTimedOut {
     /// Parser language name.
@@ -60,6 +62,10 @@ pub struct ServerTimedOut {
     pub path: Utf8PathBuf,
     /// What was asked: the readiness probe or the request method.
     pub request: String,
+    /// Which readiness gate asked, if one did; the message reads this, never
+    /// the words of `request`. Not serialized: `request` already names it.
+    #[serde(skip)]
+    pub asked_at: AskedAt,
     /// The declared bound that expired, by its settings name.
     pub bound: &'static str,
     /// The declared value of `bound`.
@@ -128,15 +134,35 @@ impl std::fmt::Display for Fix<'_> {
 /// What was asked, and about which file where the request does not name
 /// its places itself: a readiness probe that names them may have asked in
 /// several files.
-struct About<'a>(&'a str, &'a Utf8Path);
+struct About<'a>(&'a str, AskedAt, &'a Utf8Path);
 
 impl std::fmt::Display for About<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self(request, path) = self;
-        if request.starts_with(ready::AT_OWN_NAME) || request.starts_with(ready::AT_USES) {
-            f.write_str(request)
+        let Self(request, asked_at, path) = self;
+        if *asked_at != AskedAt::Unnamed {
+            write!(f, "{request} ({PROBED_STYLE})")
         } else {
             write!(f, "{request} for {path}")
+        }
+    }
+}
+
+/// How the probed places a gate names are written.
+const PROBED_STYLE: &str = "lines and columns one-based, paths relative to the root";
+
+/// How bage writes the places in its own words.
+const BAGE_STYLE: &str = "lines and columns zero-based, paths absolute";
+
+/// The label of bage's own words: where the message also names our probed
+/// places, it says that bage writes places in another style.
+struct LastSeen(AskedAt);
+
+impl std::fmt::Display for LastSeen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0 == AskedAt::Unnamed {
+            f.write_str("Last seen")
+        } else {
+            write!(f, "Last seen, in bage's words ({BAGE_STYLE})")
         }
     }
 }
@@ -144,7 +170,7 @@ impl std::fmt::Display for About<'_> {
 /// What one expired bound says about the server, given whether it said it
 /// was still loading and what was asked, so the message names the likely
 /// cause rather than blaming the machine.
-struct Meaning<'a>(&'a str, bool, &'a str);
+struct Meaning<'a>(&'a str, bool, AskedAt);
 
 impl std::fmt::Display for Meaning<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -155,7 +181,7 @@ impl std::fmt::Display for Meaning<'_> {
                  the project's build scripts and proc macros, kept for the next ingest of the \
                  same branch, so a later ingest loads faster.",
             ),
-            "ready_deadline_ms" if self.2.starts_with(ready::AT_OWN_NAME) => f.write_str(
+            "ready_deadline_ms" if self.2 == AskedAt::OwnName => f.write_str(
                 "The server gave no answer at the declaration's own name it was asked about \
                  within the bound, though a server that has loaded a project holding the file \
                  answers there at least with the declaration itself. It may still be loading \
@@ -164,11 +190,13 @@ impl std::fmt::Display for Meaning<'_> {
             ),
             "ready_deadline_ms" => f.write_str(
                 "The server never showed that it had loaded a project holding the probed files: \
-                 none of the probed places led out of its file within the bound. Most often the names \
-                 probed there come from code the server cannot find, such as a package that is \
-                 not installed or a runtime whose type definitions it lacks, or from a project \
-                 it was not told to load (`hylla lsp list` shows the declaration); waiting \
-                 longer does not cure that.",
+                 none of the probed places led out of its file within the bound. The first \
+                 places probed use names that a project file declares. So the server most \
+                 likely did not load the project that holds them: it was not told to load it \
+                 (`hylla lsp list` shows the declaration), or its project config does not map \
+                 the path alias or workspace package those names come through. Waiting longer \
+                 does not cure that. It cures only a server that is still loading and has no \
+                 ready signal to say so.",
             ),
             _ => f.write_str(
                 "The server is running but did not answer this request. It may still be \
@@ -600,7 +628,7 @@ pub(crate) fn fold(
         for callee in callees {
             match bind(by_language, &answer.language, root, &callee)? {
                 Bound::Calls(from, to) => {
-                    pairs.insert((from, to));
+                    pairs.extend(to.into_iter().map(|to| (from.clone(), to)));
                 }
                 Bound::Recursion(_) => {}
                 Bound::External(from) => record_external(&from, &callee),
@@ -821,6 +849,7 @@ fn refusal_with_hint(
     // A readiness probe names every place it asked at, so a reader sees
     // which names never led out of their files.
     let probe = asked.request();
+    let asked_at = asked.kind();
     let (path, source) = match *source {
         LspError::BatchStopped { cause, .. } => (cause_file(root, &cause).unwrap_or(path), cause),
         source => (path, Box::new(source)),
@@ -869,16 +898,17 @@ fn refusal_with_hint(
         // is a server still loading, a probe that never resolved one that
         // loaded something else.
         LspError::ReadySignalDeadline { after, .. } => {
-            Some((probe, "ready_deadline_ms", after, None, true))
+            Some((probe, asked_at, "ready_deadline_ms", after, None, true))
         }
         LspError::ReadyProbeDeadline { after, .. }
         | LspError::ReadyProbesDeadline { after, .. } => {
-            Some((probe, "ready_deadline_ms", after, None, false))
+            Some((probe, asked_at, "ready_deadline_ms", after, None, false))
         }
         // A single unanswered call is retried by bage and only ever surfaces
         // as this deadline.
         LspError::QueryDeadline { method, after, .. } => Some((
             format!("`{method}`"),
+            AskedAt::Unnamed,
             "query_deadline_ms",
             after,
             Some(call_timeout),
@@ -887,12 +917,13 @@ fn refusal_with_hint(
         _ => None,
     };
     match expired {
-        Some((request, bound, after, per_attempt, still_loading)) => {
+        Some((request, asked_at, bound, after, per_attempt, still_loading)) => {
             CallEdgeError::TimedOut(Box::new(ServerTimedOut {
                 language: language.to_owned(),
                 command: command.to_owned(),
                 path,
                 request,
+                asked_at,
                 bound,
                 after,
                 per_attempt,
@@ -1117,8 +1148,9 @@ fn calling_unit(callee: &Callee, units: &symbols::LanguageSymbols) -> NodeId {
 /// What one callee a server named becomes.
 #[derive(Debug, PartialEq, Eq)]
 enum Bound {
-    /// A `calls` edge from the unit that holds the call to the callee's unit.
-    Calls(NodeId, NodeId),
+    /// A `calls` edge from the unit that holds the call to each piece of the
+    /// callee's unit: one when no split cut it.
+    Calls(NodeId, Vec<NodeId>),
     /// The unit that holds the call is the callee: recursion, which is no edge.
     Recursion(NodeId),
     /// The callee lies outside every unit of the graph; it is recorded on the
@@ -1143,22 +1175,29 @@ fn bind(
         return Ok(Bound::External(callee.from.clone()));
     };
     let from = calling_unit(callee, units);
-    let Some(target) = callee_unit(by_language, root, callee)? else {
+    let Some((target, path, file_units)) = callee_unit(by_language, root, callee)? else {
         return Ok(Bound::External(from));
     };
     // Only a TRUE self-loop is recursion, so this is judged against the unit
     // the call is ATTRIBUTED to. A later piece calling its own head is a real
     // dependency: without the edge that piece computes dependency level 0 and
     // is never re-summarised when the head changes.
-    Ok(if target.id == from {
-        Bound::Recursion(from)
-    } else {
-        Bound::Calls(from, target.id.clone())
-    })
+    if target.id == from {
+        return Ok(Bound::Recursion(from));
+    }
+    let pieces = symbols::pieces_of(file_units, &target.id, symbols::piece_span);
+    if pieces.contains(&from) {
+        return Ok(Bound::Calls(from, vec![target.id.clone()]));
+    }
+    let site = callee.site.filter(|_| callee.from_path == *path);
+    Ok(Bound::Calls(
+        from,
+        symbols::outside(pieces, file_units, site, symbols::piece_span),
+    ))
 }
 
-/// The unit a callee a server named lands on; `None` when the callee lies
-/// outside every unit of the graph.
+/// The unit a callee a server named lands on, with its file and every unit of it;
+/// `None` when the callee lies outside every unit of the graph.
 ///
 /// The callee's file is looked up among the files of every served language,
 /// not only those of the language whose server answered: one server answers
@@ -1178,7 +1217,7 @@ fn callee_unit<'s>(
     by_language: &'s symbols::ByLanguage,
     root: &Utf8Path,
     callee: &Callee,
-) -> Result<Option<&'s symbols::Symbol>, CallEdgeError> {
+) -> Result<Option<CalleeUnit<'s>>, CallEdgeError> {
     let Some((language, path, (document, file_units))) = Utf8Path::new(&callee.path)
         .strip_prefix(root)
         .ok()
@@ -1202,8 +1241,13 @@ fn callee_unit<'s>(
             character: callee.character,
             cause: e.to_string(),
         })? as u64;
-    Ok(symbols::bound_at(file_units, byte).or_else(|| symbols::innermost(file_units, byte)))
+    Ok(symbols::bound_at(file_units, byte)
+        .or_else(|| symbols::innermost(file_units, byte))
+        .map(|target| (target, path, file_units.as_slice())))
 }
+
+/// The unit a callee lands on, its file's path, and every unit of that file.
+type CalleeUnit<'s> = (&'s symbols::Symbol, &'s Utf8PathBuf, &'s [symbols::Symbol]);
 
 pub(crate) fn calls_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
     Edge {
@@ -1228,6 +1272,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::lsp::ready;
     use crate::lsp::symbols::{LanguageSymbols, Symbol};
 
     fn artifact() -> ArtifactRef {
@@ -1416,7 +1461,7 @@ mod tests {
                 GIVE_TS,
                 Bound::Calls(
                     ts_unit("src/Layout.tsx", "Layout"),
-                    ts_unit("src/give.ts", "rowOf"),
+                    vec![ts_unit("src/give.ts", "rowOf")],
                 ),
             ),
             (
@@ -1429,7 +1474,7 @@ mod tests {
                 GIVE_TS,
                 Bound::Calls(
                     ts_unit("src/panels.ts", "width"),
-                    ts_unit("src/give.ts", "rowOf"),
+                    vec![ts_unit("src/give.ts", "rowOf")],
                 ),
             ),
             (
@@ -1539,14 +1584,14 @@ mod tests {
                 "panel(\"x\")",
                 "const panel",
                 "panel",
-                Bound::Calls(unit("Main"), unit("panel")),
+                Bound::Calls(unit("Main"), vec![unit("panel")]),
             ),
             (
                 "called from a closure nested in a closure",
                 "panel(String",
                 "const panel",
                 "panel",
-                Bound::Calls(unit("inner"), unit("panel")),
+                Bound::Calls(unit("inner"), vec![unit("panel")]),
             ),
             (
                 "calling itself",
@@ -1682,6 +1727,86 @@ class K {
                 unnamed.contains(&arrow.core.id),
                 !expected,
                 "{case}: left unnamed"
+            );
+        }
+    }
+
+    /// A call into a split function binds to every piece of it. A later piece
+    /// calling its own function binds to the head only, the piece the call
+    /// names, and the head calling it is recursion. A unit nested in a piece
+    /// binds to every piece but the one holding it.
+    #[test]
+    fn a_call_into_a_split_function_binds_to_every_piece_and_a_later_piece_to_its_head() {
+        let mut by_language = symbols::ByLanguage::new();
+        let mut wide = split_unit_symbols();
+        let lib = wide.files.get_mut(Utf8Path::new("lib.rs")).expect("lib.rs");
+        lib.0 = Arc::new(Document::new("x".repeat(200)));
+        lib.1.push(Symbol {
+            id: unit("nested"),
+            start: 120,
+            end: 180,
+            name_at: Some(125),
+            binding: None,
+            depth: 2,
+            queryable: true,
+        });
+        let other = Symbol {
+            id: unit("other"),
+            start: 0,
+            end: 50,
+            name_at: Some(7),
+            binding: None,
+            depth: 1,
+            queryable: true,
+        };
+        wide.files.insert(
+            Utf8PathBuf::from("other.rs"),
+            (Arc::new(Document::new("x".repeat(50))), vec![other]),
+        );
+        by_language.insert("rust".to_owned(), wide);
+        let pieces = vec![unit("wide_0"), unit("wide_1")];
+        for (case, from, from_path, site, expected) in [
+            (
+                "a call from another file",
+                unit("other"),
+                "other.rs",
+                Some(10),
+                Bound::Calls(unit("other"), pieces.clone()),
+            ),
+            (
+                "the head calls its own function",
+                unit("wide_0"),
+                "lib.rs",
+                Some(50),
+                Bound::Recursion(unit("wide_0")),
+            ),
+            (
+                "a later piece calls its own function",
+                unit("wide_0"),
+                "lib.rs",
+                Some(110),
+                Bound::Calls(unit("wide_1"), vec![unit("wide_0")]),
+            ),
+            (
+                "a unit nested in a later piece calls the function",
+                unit("wide_0"),
+                "lib.rs",
+                Some(150),
+                Bound::Calls(unit("nested"), vec![unit("wide_0")]),
+            ),
+        ] {
+            let call = Callee {
+                from,
+                from_path: Utf8PathBuf::from(from_path),
+                path: "/root/lib.rs".to_owned(),
+                line: 0,
+                character: 7,
+                ..callee(site)
+            };
+            assert_eq!(
+                bind(&by_language, "rust", Utf8Path::new(ROOT), &call).expect("binds"),
+                expected,
+                "{case}"
             );
         }
     }
@@ -2167,7 +2292,9 @@ class K {
             };
             assert_eq!(timed.request, request, "{name}");
             let told = refused.to_string();
-            for needle in [request, meaning, "not told to load"] {
+            let probed = format!("{request} ({PROBED_STYLE})");
+            let last_seen = format!("Last seen, in bage's words ({BAGE_STYLE}): ");
+            for needle in [probed.as_str(), meaning, "not told to load", &last_seen] {
                 assert!(
                     told.contains(needle),
                     "{name}: missing {needle:?} in {told}"
@@ -2177,6 +2304,32 @@ class K {
                 assert!(!told.contains(needle), "{name}: {needle:?} in {told}");
             }
         }
+    }
+
+    /// The message reads which gate asked from its kind, never from the
+    /// request's words: a request that only opens with a gate's words is
+    /// named with its file and gets no gate's meaning.
+    #[test]
+    fn a_request_worded_like_a_gate_is_not_read_as_one() {
+        let timed = ServerTimedOut {
+            language: "rust".into(),
+            command: "rust-analyzer".into(),
+            path: "src/lib.rs".into(),
+            request: format!("{} as a method name", ready::AT_OWN_NAME),
+            asked_at: AskedAt::Unnamed,
+            bound: "ready_deadline_ms",
+            after: Duration::from_secs(120),
+            per_attempt: None,
+            still_loading: false,
+            own_bound: false,
+            cause: "lsp: not ready".into(),
+        };
+        let told = timed.to_string();
+        assert!(told.contains("as a method name for src/lib.rs"), "{told}");
+        assert!(
+            !told.contains("the declaration's own name it was asked about"),
+            "{told}"
+        );
     }
 
     /// A ready server's refusal of a call question fails the pass naming the
