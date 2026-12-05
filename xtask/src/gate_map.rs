@@ -537,6 +537,11 @@ pub const RULES: &[Rule] = &[
         why: "`cargo xtask feature-checks`, which no hosted job runs",
     },
     Rule {
+        pat: Pat::File("xtask/src/lane_cleanup.rs"),
+        effects: &[PackageAt("xtask/"), LocalTool],
+        why: "the cleanup worker of a landed local lane",
+    },
+    Rule {
         pat: Pat::File("xtask/src/reclaim.rs"),
         effects: &[PackageAt("xtask/"), LocalTool],
         why: "`cargo xtask reclaim`, a local disk report",
