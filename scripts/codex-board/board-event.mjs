@@ -10,6 +10,11 @@ const META_EXTRAS = { action: 'action', question_id: 'questionId', answer_id: 'a
 
 const text = (v) => typeof v === 'string' && v.length > 0;
 
+// Control and bidi characters (a newline or an escape in an id, say) shown as
+// '?' wherever a person reads ids: a TUI warning, the launcher's final line.
+const UNPRINTABLE = /[\x00-\x1f\x7f-\x9f\u{061c}\u{200b}-\u{200f}\u{2028}\u{2029}\u{202a}-\u{202e}\u{2060}-\u{2069}\u{feff}]/gu;
+export const printable = (s) => String(s).replace(UNPRINTABLE, '?');
+
 // The names one session goes by: its board name and each alias of it.
 export function nameSet(names) {
   const list = (Array.isArray(names) ? names : [names]).filter(text);

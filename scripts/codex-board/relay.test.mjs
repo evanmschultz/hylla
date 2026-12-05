@@ -43,6 +43,41 @@ function tempRoot(prefix) {
   }
   throw new Error('no temporary folder with a short enough path for a unix socket');
 }
+// A test folder goes with its contents. A process that just ended may still be
+// writing into it, so the removal tries again for a moment.
+const removeRoot = (dir) => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+
+// Every outward connection a stock codex tries goes to this proxy, which
+// records its first line and lets nothing out. Codex's HTTP clients and git
+// honour the proxy variables; the sandbox below refuses any connection that
+// skips the proxy and leaves the machine. The fixture model is on 127.0.0.1,
+// which NO_PROXY lets through.
+async function outboundWatch() {
+  const seen = [], socks = new Set();
+  const server = net.createServer((s) => {
+    socks.add(s);
+    s.on('error', () => {});
+    s.on('close', () => socks.delete(s));
+    s.once('data', (d) => { seen.push(d.toString('latin1').split('\r\n')[0].slice(0, 200)); s.destroy(); });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  // A failed test that never closes it does not keep the run alive.
+  server.unref();
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const env = { HTTPS_PROXY: url, HTTP_PROXY: url, ALL_PROXY: url, https_proxy: url, http_proxy: url, all_proxy: url, NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' };
+  return { seen, env, close: () => { for (const s of socks) s.destroy(); return new Promise((r) => server.close(r)); } };
+}
+// A command run so that it can reach this machine only: no connection to a
+// remote address leaves it, whatever the program honours.
+const SANDBOX = '/usr/bin/sandbox-exec';
+const LOCAL_ONLY = '(version 1)(allow default)(deny network-outbound (remote ip))(allow network-outbound (remote ip "localhost:*"))';
+const offline = (argv) => (existsSync(SANDBOX) ? [SANDBOX, '-p', LOCAL_ONLY, ...argv] : argv);
+// The TUI fetches its announcement tip from raw.githubusercontent.com at every
+// start, and no config key turns that off: under test the proxy refuses it.
+const TUI_ANNOUNCEMENT = 'CONNECT raw.githubusercontent.com:443 HTTP/1.1';
+const besidesTuiTip = (seen) => seen.filter((l) => l !== TUI_ANNOUNCEMENT);
+// What Codex's plugin sync leaves in CODEX_HOME: its clone, its marketplace staging and their locks.
+const pluginLeftovers = (home) => (existsSync(join(home, '.tmp')) ? readdirSync(join(home, '.tmp')).filter((n) => /plugin|staging|marketplace/i.test(n)) : []);
 // Sec-WebSocket-Accept for a key, for the scripted app-server.
 const acceptKey = (key) => createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC11B65').digest('base64');
 const RECIPIENT = 'fixture';
@@ -98,7 +133,11 @@ async function startModel() {
   return { requests, port: server.address().port, max: () => maxInFlight, close: () => { server.closeAllConnections(); return new Promise((r) => server.close(r)); } };
 }
 
+// Codex syncs a curated plugin repository from the network at start-up
+// (a git clone into CODEX_HOME/.tmp, and archive and marketplace fetches):
+// features.plugins = false turns that off, in 0.173 and 0.174 alike.
 const modelConfig = (port) => ({
+  'features.plugins': false,
   model: 'fixture', model_provider: 'fixture', 'model_providers.fixture.name': 'fixture',
   'model_providers.fixture.base_url': 'http://127.0.0.1:' + port + '/v1', 'model_providers.fixture.wire_api': 'responses',
   'model_providers.fixture.supports_websockets': false, 'analytics.enabled': false, 'feedback.enabled': false, check_for_update_on_startup: false,
@@ -107,7 +146,7 @@ const flags = (cfg) => Object.entries(cfg).flatMap(([k, v]) => ['-c', k + '=' + 
 // The lines the model was given as queued user messages, in order.
 const queuedLines = (model) => model.requests.map((r) => userText(r.last)).filter((t) => t?.startsWith(LINE));
 
-async function setup({ codex = CODEX, canCall } = {}) {
+async function setup({ codex = CODEX, canCall, cfg: extra = {} } = {}) {
   const root = tempRoot('cxb-t-');
   const home = join(root, 'home');
   mkdirSync(home);
@@ -115,13 +154,16 @@ async function setup({ codex = CODEX, canCall } = {}) {
   const model = await startModel();
   const logs = [];
   const relay = await startRelay({ tuiSocket: paths.tui, upstreamSocket: paths.as, eventSocket: paths.ev, recipient: RECIPIENT, log: (s) => logs.push(s), canCall });
+  const outbound = await outboundWatch();
   const cfg = {
     ...modelConfig(model.port),
+    ...extra,
     'mcp_servers.hylla_board.command': process.execPath,
     'mcp_servers.hylla_board.args': [join(HERE, 'mcp-tee.mjs'), '--relay', paths.ev, '--recipient', RECIPIENT, '--', process.execPath, join(HERE, 'fixtures/fake-hylla-serve.mjs'), '--control', paths.ctl],
   };
-  const env = { HOME: home, CODEX_HOME: home, TMPDIR: root + '/', PATH: '/opt/homebrew/bin:/usr/bin:/bin' };
-  const server = spawn(codex, ['app-server', '--listen', 'unix://' + paths.as, ...flags(cfg)], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const env = { HOME: home, CODEX_HOME: home, TMPDIR: root + '/', PATH: '/opt/homebrew/bin:/usr/bin:/bin', ...outbound.env };
+  const [cmd, ...args] = offline([codex, 'app-server', '--listen', 'unix://' + paths.as, ...flags(cfg)]);
+  const server = spawn(cmd, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let serverLog = '';
   server.stdout.on('data', (s) => { serverLog = (serverLog + s).slice(-8000); });
   server.stderr.on('data', (s) => { serverLog = (serverLog + s).slice(-8000); });
@@ -133,9 +175,10 @@ async function setup({ codex = CODEX, canCall } = {}) {
     await Promise.race([serverClosed, sleep(5000)]);
     if (server.exitCode === null && server.signalCode === null) { server.kill('SIGKILL'); await serverClosed; }
     await model.close();
-    rmSync(root, { recursive: true, force: true });
+    await outbound.close();
+    removeRoot(root);
   };
-  return { paths, model, relay, logs, env, cfg, serverLog: () => serverLog, cleanup };
+  return { paths, model, relay, logs, env, cfg, outbound: outbound.seen, serverLog: () => serverLog, cleanup };
 }
 
 // A client that speaks to the relay as the Codex TUI does.
@@ -280,7 +323,7 @@ test('addressed board items reach the TUI thread through Codex\'s own queue: one
     client.send({ id: 'resume-1', method: 'thread/resume', params: { threadId: thread } });
     await waitFor(() => client.seen.some((m) => m.method === 'warning' && /no longer reach this terminal/.test(m.params.message)), 10000, 'the stop warning');
     assert.equal(st.refused, 'the TUI sent thread/resume');
-    // Q1: every line ran while the TUI watched, so the drain names none.
+    // Every line ran while the TUI watched, so the drain names none.
     await waitFor(() => t.logs.some((l) => l.startsWith('binding refused')), 5000, 'the stop');
     await sleep(1000);
     assert.deepEqual([st.removed, st.mayRun], [[], []], 'the relay saw each line start; ' + t.logs.join(' | '));
@@ -299,12 +342,12 @@ test('addressed board items reach the TUI thread through Codex\'s own queue: one
   }
 });
 
-// Q1 against the stock app-server: a typed turn runs, an item's line waits in
+// Against the stock app-server: a typed turn runs, an item's line waits in
 // Codex's queue, and the TUI leaves the thread. The line must not run there.
 for (const codex of STOCK_CODEXES) {
   const version = versionOf(codex);
   for (const how of ['a new thread', 'an unsubscribe, then a new thread', 'a lone unsubscribe']) {
-    test('Q1: a line waiting in Codex\'s queue when the TUI leaves by ' + how + ' never reaches the model, and is named: ' + version, { timeout: 120000 }, async () => {
+    test('a line waiting in Codex\'s queue when the TUI leaves by ' + how + ' never reaches the model, and is named: ' + version, { timeout: 120000 }, async () => {
       const t = await setup({ codex });
       try {
         const client = await tuiClient(t.paths.tui);
@@ -331,12 +374,46 @@ for (const codex of STOCK_CODEXES) {
         const told = client.seen.filter((m) => m.method === 'warning' && m.params.message.includes('not run, removed from the Codex queue: item-q on card card-q'));
         assert.equal(told.length, 1, 'one warning names it');
         assert.match(told[0].params.message, /Read it with hylla_card_get \(card_id card-q, include_threads true\)/);
+        assert.deepEqual(t.outbound, [], 'no outward connection: ' + JSON.stringify(t.outbound));
+        assert.deepEqual(pluginLeftovers(t.paths.home), [], 'no plugin sync');
         client.close();
       } finally {
         await t.cleanup();
       }
     });
   }
+}
+
+// The stock app-server under test talks to the fixture model only. With
+// features.plugins on, as in a person's own config, its start-up plugin sync
+// tries github.com: that control shows the watch sees such a connection.
+for (const codex of STOCK_CODEXES) {
+  const version = versionOf(codex);
+  test('a stock app-server under test clones no plugin repository and connects to nothing but the fixture model; with plugins on it would: ' + version, { timeout: 120000 }, async () => {
+    const t = await setup({ codex });
+    try {
+      const client = await tuiClient(t.paths.tui);
+      await client.request('initialize', { clientInfo: { name: 'codex-tui', title: null, version: '0.173.0' }, capabilities: { experimentalApi: true } }, 'initialize');
+      client.send({ method: 'initialized' });
+      const params = { cwd: t.paths.root, model: 'fixture', modelProvider: 'fixture', sandbox: 'read-only', approvalPolicy: 'never', ephemeral: false };
+      const thread = (await client.request('thread/start', params, 'net-thread-1')).thread.id;
+      await client.request('turn/start', { threadId: thread, input: [{ type: 'text', text: 'a turn', text_elements: [] }] }, 'net-turn-1');
+      await waitFor(() => t.model.requests[0]?.ended, 15000, 'the turn at the fixture model; ' + t.serverLog());
+      // The sync starts within a few seconds of start-up when it is on.
+      await sleep(5000);
+      assert.deepEqual(t.outbound, [], 'no outward connection: ' + JSON.stringify(t.outbound));
+      assert.deepEqual(pluginLeftovers(t.paths.home), [], 'no plugin clone or marketplace staging in CODEX_HOME');
+      client.close();
+    } finally {
+      await t.cleanup();
+    }
+    const on = await setup({ codex, cfg: { 'features.plugins': true } });
+    try {
+      await waitFor(() => on.outbound.some((l) => /github\.com/.test(l)), 30000, 'the plugin sync to try github.com; seen: ' + JSON.stringify(on.outbound));
+    } finally {
+      await on.cleanup();
+    }
+  });
 }
 
 // macOS `script` needs a terminal on its own stdin, which a test runner does
@@ -375,7 +452,7 @@ for (const codex of TUI_CODEXES) {
     const t = await setup({ codex });
     let p;
     try {
-      p = ptyTui([codex, '--remote', 'unix://' + t.paths.tui, ...flags(modelConfig(t.model.port)), '-c', 'projects.' + JSON.stringify(t.paths.root) + '.trust_level="trusted"'], { cwd: t.paths.root, env: { ...t.env, TERM: 'xterm-256color' } });
+      p = ptyTui(offline([codex, '--remote', 'unix://' + t.paths.tui, ...flags(modelConfig(t.model.port)), '-c', 'projects.' + JSON.stringify(t.paths.root) + '.trust_level="trusted"']), { cwd: t.paths.root, env: { ...t.env, TERM: 'xterm-256color' } });
       await waitFor(() => t.relay.stats.bound, 60000, 'the TUI to start its thread; relay: ' + t.logs.join(' | ') + '; screen: ' + p.flat().slice(-1500));
       await waitFor(() => listening(t.paths.ctl), 30000, 'the fake serve');
       await waitFor(() => p.flat().includes('AskCodex'), 30000, 'the TUI prompt; screen: ' + p.flat().slice(-1500));
@@ -410,6 +487,8 @@ for (const codex of TUI_CODEXES) {
       const before = counted();
       assert.equal(t.relay.warn('Fixture relay warning 7f3a'), true);
       await waitFor(() => counted() > before, 15000, 'the TUI to count the warning (was ' + before + '); screen: ' + p.flat().slice(-1500));
+      assert.deepEqual(besidesTuiTip(t.outbound), [], 'no outward connection from the app-server or the TUI but the refused tip: ' + JSON.stringify(t.outbound));
+      assert.deepEqual(pluginLeftovers(t.paths.home), [], 'no plugin sync');
     } finally {
       await p?.stop();
       await t.cleanup();
@@ -423,6 +502,7 @@ test('launch.mjs runs the whole chain in a terminal and removes its folder', { t
   mkdirSync(home);
   const ctl = join(root, 'ctl.sock');
   const model = await startModel();
+  const outbound = await outboundWatch();
   let tui;
   try {
     // The fixture provider for the app-server comes from CODEX_HOME's config.
@@ -437,8 +517,9 @@ test('launch.mjs runs the whole chain in a terminal and removes its folder', { t
       + '\ncwd = ' + JSON.stringify(serveCwd) + '\ntool_timeout_sec = 60\n[mcp_servers.hylla_board.env]\nFIXTURE_TABLE = "table-value"\n';
     writeFileSync(join(home, 'config.toml'), toml);
     const passValue = 'pass-value-' + randomBytes(6).toString('hex');
-    tui = spawn(PYTHON, ['-I', '-c', PTY, process.execPath, join(HERE, 'launch.mjs'), '--codex', CODEX, '--mcp-env', 'FIXTURE_PASS'],
-      { cwd: root, env: { HOME: home, CODEX_HOME: home, TMPDIR: root + '/', PATH: '/opt/homebrew/bin:/usr/bin:/bin', TERM: 'xterm-256color', FIXTURE_PASS: passValue }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const [cmd, ...args] = offline([PYTHON, '-I', '-c', PTY, process.execPath, join(HERE, 'launch.mjs'), '--codex', CODEX, '--mcp-env', 'FIXTURE_PASS']);
+    tui = spawn(cmd, args,
+      { cwd: root, env: { HOME: home, CODEX_HOME: home, TMPDIR: root + '/', PATH: '/opt/homebrew/bin:/usr/bin:/bin', TERM: 'xterm-256color', FIXTURE_PASS: passValue, ...outbound.env }, stdio: ['pipe', 'pipe', 'pipe'] });
     let screen = '';
     tui.stdout.on('data', (c) => {
       screen = (screen + c).slice(-200000);
@@ -472,17 +553,20 @@ test('launch.mjs runs the whole chain in a terminal and removes its folder', { t
     const code = await Promise.race([closed, sleep(20000).then(() => 'timeout')]);
     assert.equal(code, 0, 'launcher exit; screen: ' + plain().slice(-800));
     assert.match(plain(), /codex-board:1boarditem\(s\)queued;0item\(s\)ackedbythemodel/);
-    // Q4: the line ran, but the model did not ack it: the final line names it, with read and ack advice.
+    // The line ran, but the model did not ack it: the final line names it, with read and ack advice.
     assert.match(plain(), /;queuedbutnotacked,mayhaverunwithoutanackornotrunyet:item-Loncardcard-L;/);
     assert.match(plain(), /item-Loncardcard-Lwasreadbackasaddressedtothissession:ackitwithhylla_card_ackifitisnotacked/);
     assert.doesNotMatch(plain(), /gaveupwaiting/);
     // The launcher waited for the board server under the app-server to stop.
     assert.throws(() => process.kill(servePid, 0), /ESRCH/, 'the serve is gone when the launcher ends');
     assert.deepEqual(readdirSync(root).filter((n) => n.startsWith('cxb-')), [], 'the private folder is removed');
+    assert.deepEqual(besidesTuiTip(outbound.seen), [], 'no outward connection from the launcher, the app-server or the TUI but the refused tip: ' + JSON.stringify(outbound.seen));
+    assert.deepEqual(pluginLeftovers(home), [], 'no plugin sync');
   } finally {
     if (tui && tui.exitCode === null) { tui.kill('SIGTERM'); await sleep(1000); if (tui.exitCode === null) tui.kill('SIGKILL'); }
     await model.close();
-    rmSync(root, { recursive: true, force: true });
+    await outbound.close();
+    removeRoot(root);
   }
 });
 
@@ -571,7 +655,7 @@ async function scripted(handle, opts = {}) {
     thread = (await client.request('thread/start', {}, 'ts-1')).thread.id;
     await waitFor(() => relay.stats.bound, 5000, 'binding');
   }
-  return { root, paths, up, relay, logs, client, thread, cleanup: async () => { client.close(); relay.close(); await up.close(); rmSync(root, { recursive: true, force: true }); } };
+  return { root, paths, up, relay, logs, client, thread, cleanup: async () => { client.close(); relay.close(); await up.close(); removeRoot(root); } };
 }
 
 const ev = (itemId, to = [RECIPIENT], extra = {}) => ({ kind: 'comment', cardId: 'card-' + itemId, itemId, author: 'Fixture', to, text: 'text of ' + itemId, ...extra });
@@ -741,7 +825,7 @@ test('a queue/add refused for another reason loses only its item; the next one i
   } finally { await s.cleanup(); }
 });
 
-test('Q3: a queue/add with no reply in time is unknown and ends its connection; the next items go in order on a new one, none sent twice', { timeout: 30000 }, async () => {
+test('a queue/add with no reply in time is unknown and ends its connection; the next items go in order on a new one, none sent twice', { timeout: 30000 }, async () => {
   let late = null;
   // The app-server stops answering on the connection where item-t1 went.
   const deaf = new Set();
@@ -792,7 +876,7 @@ for (const c of [
       basics(...pending);
       await waitFor(() => s.relay.stats.queued === 1, 3000, 'the reply on its way still counts');
       assert.deepEqual(adds(s.up).map(itemOf), ['item-w']);
-      // Q1: its line went to the left thread's queue after the stop, so it is taken out again.
+      // Its line went to the left thread's queue after the stop, so it is taken out again.
       await waitFor(() => s.relay.stats.removed.includes('item-w'), 5000, 'the line taken out; ' + s.logs.join(' | '));
       assert.deepEqual(s.up.queue, [], 'nothing of the relay\'s is left in the queue');
       const out = warnings(s, 'not run, removed from the Codex queue');
@@ -819,7 +903,7 @@ test('a side thread the TUI starts for a title neither binds nor stops queueing'
     await waitFor(() => s.relay.stats.queued === 1, 3000, 'the item; ' + s.logs.join(' | '));
     assert.equal(s.relay.stats.refused, null);
     assert.equal(adds(s.up)[0].params.threadId, 'th-1');
-    // Q5: an ephemeral thread/start that names no source is a side thread only
+    // An ephemeral thread/start that names no source is a side thread only
     // when its reply says the thread is ephemeral.
     await s.client.request('thread/start', { ephemeral: true }, 'no-source-1');
     await sleep(100);
@@ -831,7 +915,7 @@ test('a side thread the TUI starts for a title neither binds nor stops queueing'
   } finally { await s.cleanup(); }
 });
 
-test('Q5: an ephemeral thread/start that names no source, with a thread that is not ephemeral, is a second start', { timeout: 30000 }, async () => {
+test('an ephemeral thread/start that names no source, with a thread that is not ephemeral, is a second start', { timeout: 30000 }, async () => {
   const s = await scripted((msg, api) => {
     if (msg.method === 'thread/start' && msg.id === 'no-source') return api.reply(msg.id, { thread: { id: 'th-2', ephemeral: false } });
     basics(msg, api);
@@ -843,7 +927,7 @@ test('Q5: an ephemeral thread/start that names no source, with a thread that is 
   } finally { await s.cleanup(); }
 });
 
-test('Q2: a lone thread/unsubscribe of the bound thread stops queueing; one of another thread does not', { timeout: 30000 }, async () => {
+test('a lone thread/unsubscribe of the bound thread stops queueing; one of another thread does not', { timeout: 30000 }, async () => {
   const s = await scripted((msg, api) => {
     if (msg.method === 'thread/unsubscribe') return api.reply(msg.id, { status: 'unsubscribed' });
     basics(msg, api);
@@ -864,7 +948,7 @@ test('Q2: a lone thread/unsubscribe of the bound thread stops queueing; one of a
   } finally { await s.cleanup(); }
 });
 
-test('Q1: when queueing stops, the relay takes its lines that have not started out of the queue, names each in one warning, and names what may still run', { timeout: 30000 }, async () => {
+test('when queueing stops, the relay takes its lines that have not started out of the queue, names each in one warning, and names what may still run', { timeout: 30000 }, async () => {
   // d-ran ran while the TUI watched; d-left left the queue unseen; d-keep is
   // still queued but its delete is refused; d-out is still queued.
   const s = await scripted((msg, api) => {
@@ -898,7 +982,7 @@ test('Q1: when queueing stops, the relay takes its lines that have not started o
   } finally { await s.cleanup(); }
 });
 
-test('Q1: relay.stop() waits until the lines are out of the queue; at close, lines not judged may run on the old thread', { timeout: 30000 }, async () => {
+test('relay.stop() waits until the lines are out of the queue; at close, lines not judged may run on the old thread', { timeout: 30000 }, async () => {
   let deaf = false;
   const s = await scripted((msg, api) => {
     if (deaf && msg.method.startsWith('thread/queue/')) return;
@@ -927,7 +1011,88 @@ test('Q1: relay.stop() waits until the lines are out of the queue; at close, lin
   } finally { await t.cleanup(); }
 });
 
-test('Q5: an initialize error on the relay\'s connection is reported as such, in one warning that names the items it lost', { timeout: 30000 }, async () => {
+test('when queueing stops, the lines already queued come out first; a queue/add on its way is waited for after, and its line taken out too', { timeout: 30000 }, async () => {
+  let release = null;
+  const s = await scripted((msg, api) => {
+    // The queue/add of w-2 gets its reply only when the test says.
+    if (msg.method === 'thread/queue/add' && itemOf(msg) === 'w-2') { release = () => basics(msg, api); return; }
+    basics(msg, api);
+  }, { drainMs: 5000 });
+  try {
+    s.relay.offer(ev('w-1'));
+    await waitFor(() => s.relay.stats.queued === 1, 3000, 'w-1 queued');
+    s.relay.offer(ev('w-2'));
+    await waitFor(() => release, 3000, 'the queue/add of w-2 on its way');
+    const stopped = s.relay.stop('the TUI exited');
+    const deletes = () => s.up.got.messages.filter((m) => m.method === 'thread/queue/delete');
+    await waitFor(() => deletes().length === 1, 3000, 'the delete of w-1 while the queue/add of w-2 is on its way; ' + s.logs.join(' | '));
+    assert.deepEqual(s.up.queue, [], 'w-1 is out of the queue before the reply to w-2 comes');
+    release();
+    await stopped;
+    assert.equal(deletes().length, 2, 'w-2 is deleted once its reply names its line');
+    assert.deepEqual(s.relay.stats.removed, ['w-1', 'w-2']);
+    assert.deepEqual(s.relay.stats.mayRun, []);
+    assert.deepEqual(s.up.queue, []);
+    await waitFor(() => warnings(s, 'the thread this terminal left').length, 3000, 'the warning');
+    await sleep(100);
+    const told = warnings(s, 'the thread this terminal left');
+    assert.equal(told.length, 1, 'one warning names both');
+    assert.match(told[0].params.message, /not run, removed from the Codex queue: w-1 on card card-w-1, w-2 on card card-w-2\./);
+  } finally { await s.cleanup(); }
+});
+
+for (const c of [
+  { name: 'while the queue list is on its way', hold: 'thread/queue/list' },
+  { name: 'while its delete is on its way', hold: 'thread/queue/delete' },
+  { name: 'after the drain named it as one that may run', hold: null },
+]) {
+  test('an item the model acks ' + c.name + ' counts as started, never as one that may run', { timeout: 30000 }, async () => {
+    let release = null;
+    const s = await scripted((msg, api) => {
+      if (msg.method === c.hold) { release = () => { runFirst(api); basics(msg, api); }; return; }
+      // With nothing held, the delete is refused, so the drain names the line as one that may run.
+      if (c.hold === null && msg.method === 'thread/queue/delete') return api.error(msg.id, 'busy');
+      basics(msg, api);
+    }, { drainMs: 5000 });
+    const sock = lineTo(s);
+    const connected = new Promise((r) => sock.on('connect', r));
+    try {
+      s.relay.offer(ev('a-1'));
+      await waitFor(() => s.relay.stats.queued === 1, 3000, 'a-1 queued');
+      await connected;
+      const stopped = s.relay.stop('the TUI exited');
+      if (c.hold) await waitFor(() => release, 3000, 'the held ' + c.hold);
+      else { await stopped; assert.deepEqual(s.relay.stats.mayRun, ['a-1'], 'the control: a refused delete may run'); }
+      // The line runs and the model acks it through the board server.
+      sock.write(JSON.stringify({ type: 'board_acked', seq: 1, itemId: 'a-1', cardId: 'card-a-1' }) + '\n');
+      await waitFor(() => s.relay.stats.acked === 1, 3000, 'the ack');
+      release?.();
+      await stopped;
+      assert.deepEqual(s.relay.stats.mayRun, [], s.logs.join(' | '));
+      assert.deepEqual(s.relay.stats.removed, []);
+      assert.deepEqual(s.relay.notAcked(), []);
+      assert.ok(!s.relay.stats.ackable.includes('a-1'), 'an acked item is not one to ack');
+    } finally { sock.destroy(); await s.cleanup(); }
+  });
+}
+
+test('a warning given before the TUI connects is drawn once it connects, and logged once', { timeout: 30000 }, async () => {
+  const root = tempRoot('cxb-s-');
+  const paths = { as: join(root, 'as.sock'), tui: join(root, 'tui.sock'), ev: join(root, 'ev.sock') };
+  const up = await fakeUpstream(paths.as, basics);
+  const logs = [];
+  const relay = await startRelay({ tuiSocket: paths.tui, upstreamSocket: paths.as, eventSocket: paths.ev, recipients: [RECIPIENT], log: (s) => logs.push(s) });
+  let client;
+  try {
+    assert.equal(relay.warn('early warning 7f3a'), false, 'no TUI yet');
+    client = await tuiClient(paths.tui);
+    await client.request('initialize', {}, 'initialize');
+    await waitFor(() => client.seen.some((m) => m.method === 'warning' && m.params.message === 'early warning 7f3a'), 3000, 'the early warning at the TUI');
+    assert.equal(logs.filter((l) => l.includes('early warning 7f3a')).length, 1, logs.join(' | '));
+  } finally { client?.close(); relay.close(); await up.close(); removeRoot(root); }
+});
+
+test('an initialize error on the relay\'s connection is reported as such, in one warning that names the items it lost', { timeout: 30000 }, async () => {
   const s = await scripted((msg, api) => {
     if (msg.method === 'initialize' && api.conn !== 0) return api.error(msg.id, 'bad client info');
     basics(msg, api);
@@ -953,7 +1118,7 @@ for (const c of [
   { name: 'the upgrade', upstream: { upgrade: (conn) => conn === 0 }, handle: basics },
   { name: 'initialize', handle: (msg, api) => { if (msg.method === 'initialize' && api.conn !== 0) return; basics(msg, api); } },
 ]) {
-  test('Q5: a stalled app-server that never answers ' + c.name + ' of the relay\'s connection is reported, and the items lost', { timeout: 30000 }, async () => {
+  test('a stalled app-server that never answers ' + c.name + ' of the relay\'s connection is reported, and the items lost', { timeout: 30000 }, async () => {
     const s = await scripted(c.handle, { upstream: c.upstream, connectMs: 300 });
     try {
       s.relay.offer(ev('st-1'));
@@ -965,7 +1130,7 @@ for (const c of [
   });
 }
 
-test('Q5: a pong echoes the ping\'s data; ids in TUI warnings carry no control characters; no dead stats or test-only exports', { timeout: 30000 }, async () => {
+test('a pong echoes the ping\'s data; ids in TUI warnings carry no control characters; no dead stats or test-only exports', { timeout: 30000 }, async () => {
   const s = await scripted((msg, api) => basics(msg, api));
   try {
     s.relay.offer(ev('p-1'));
@@ -1229,7 +1394,7 @@ test('an item the relay saw acked is never named as one to ack, whichever comes 
   }
 });
 
-test('G4: acks the relay counted are never named again past 100, a dropped ack is not sent, and report ids carry their cards', { timeout: 30000 }, async () => {
+test('acks the relay counted are never named again past 100, a dropped ack is not sent, and report ids carry their cards', { timeout: 30000 }, async () => {
   const s = await scripted((msg, api) => { basics(msg, api); });
   try {
     const sock = lineTo(s);
@@ -1343,7 +1508,7 @@ test('mcp-tee: reads time out, a late or last reply never reaches Codex, failed 
     for (const p of tees) if (p.exitCode === null && p.signalCode === null) p.kill('SIGTERM');
     for (const s of socks) s.destroy();
     await new Promise((r) => evServer.close(r));
-    rmSync(root, { recursive: true, force: true });
+    removeRoot(root);
   }
 });
 
@@ -1438,7 +1603,7 @@ test('mcp-tee: honours tool filters, only logs items for others, keeps items unt
     if (p.exitCode === null) { p.kill('SIGTERM'); await Promise.race([closed, sleep(3000)]); }
     for (const c of conns) c.sock.destroy();
     await new Promise((r) => evServer.close(r));
-    rmSync(root, { recursive: true, force: true });
+    removeRoot(root);
   }
 });
 
@@ -1568,6 +1733,8 @@ test('launch.mjs refuses bad arguments clearly and cleans up when stopped during
     await waitFor(() => gone(pidOf('app-server')), 8000, 'the app-server stand-in to stop');
     assert.deepEqual(readdirSync(root).filter((n) => n.startsWith('cxb-')), [], 'the private folder is removed');
     assert.match(b.err(), /codex-board: 0 board item\(s\) queued; 0 item\(s\) acked by the model/);
+    // The log tail after an error holds what the relay logged while it stopped.
+    assert.match(b.err(), /\nrelay: binding refused: the TUI exited\n/, 'the stop is logged; stderr: ' + b.err());
 
     // Bad names that only the board server entry can show, with the stand-in codex.
     const fake = (args, entry) => run([...args, '--codex', fakeCodex], entry ? { FAKE_ENTRY: JSON.stringify(entry) } : {});
@@ -1596,10 +1763,13 @@ test('launch.mjs refuses bad arguments clearly and cleans up when stopped during
       'tool_timeout_sec = 1', 'startup_timeout_sec = 45', 'env_vars = ["FIXTURE_FROM_TABLE"]', 'enabled_tools = ["hylla_card_get", "hylla_card_ack"]', 'disabled_tools = ["hylla_board_entry_get"]',
       '[mcp_servers.hylla_board.env]', 'FIXTURE_KEY = "x"', '',
     ].join('\n'));
-    const stock = { HOME: ch, CODEX_HOME: ch, PATH: '/opt/homebrew/bin:/usr/bin:/bin' };
-    const plain = JSON.parse(execFileSync(CODEX, ['mcp', 'get', 'hylla_board', '--json'], { env: stock, encoding: 'utf8' }));
+    const watch = await outboundWatch();
+    const stock = { HOME: ch, CODEX_HOME: ch, PATH: '/opt/homebrew/bin:/usr/bin:/bin', ...watch.env };
+    const [mcpCmd, ...mcpArgs] = offline([CODEX, 'mcp', 'get', 'hylla_board', '--json']);
+    const plain = JSON.parse(execFileSync(mcpCmd, mcpArgs, { env: stock, encoding: 'utf8' }));
     const printed = await new Promise((resolve) => {
-      const p = spawn(process.execPath, [join(HERE, 'launch.mjs'), '--print-entry', '--codex', CODEX, '--mcp-env', 'FIXTURE_PASS'], { cwd: root, env: { ...stock, TMPDIR: root + '/', FIXTURE_PASS: 'v' }, stdio: ['ignore', 'pipe', 'pipe'] });
+      const [cmd, ...args] = offline([process.execPath, join(HERE, 'launch.mjs'), '--print-entry', '--codex', CODEX, '--mcp-env', 'FIXTURE_PASS']);
+      const p = spawn(cmd, args, { cwd: root, env: { ...stock, TMPDIR: root + '/', FIXTURE_PASS: 'v' }, stdio: ['ignore', 'pipe', 'pipe'] });
       let out = '', err = '';
       p.stdout.on('data', (c) => { out += c; });
       p.stderr.on('data', (c) => { err += c; });
@@ -1628,7 +1798,8 @@ test('launch.mjs refuses bad arguments clearly and cleans up when stopped during
     assert.deepEqual(got.disabled_tools, ['hylla_board_entry_get']);
     // A config option after -- reaches `codex mcp get` too, so the entry it prints is the one the TUI's config makes.
     const withCfg = await new Promise((resolve) => {
-      const p = spawn(process.execPath, [join(HERE, 'launch.mjs'), '--print-entry', '--codex', CODEX, '--', '-c', 'mcp_servers.hylla_board.tool_timeout_sec=7', '--config=mcp_servers.hylla_board.cwd="/fixture/other"'], { cwd: root, env: { ...stock, TMPDIR: root + '/' }, stdio: ['ignore', 'pipe', 'pipe'] });
+      const [cmd, ...args] = offline([process.execPath, join(HERE, 'launch.mjs'), '--print-entry', '--codex', CODEX, '--', '-c', 'mcp_servers.hylla_board.tool_timeout_sec=7', '--config=mcp_servers.hylla_board.cwd="/fixture/other"']);
+      const p = spawn(cmd, args, { cwd: root, env: { ...stock, TMPDIR: root + '/' }, stdio: ['ignore', 'pipe', 'pipe'] });
       let out = '', err = '';
       p.stdout.on('data', (c) => { out += c; });
       p.stderr.on('data', (c) => { err += c; });
@@ -1639,9 +1810,11 @@ test('launch.mjs refuses bad arguments clearly and cleans up when stopped during
     assert.equal(gotCfg.tool_timeout_sec, 7);
     assert.equal(gotCfg.transport.cwd, '/fixture/other');
     assert.match(withCfg.err, /app-server and TUI: \S*codex \(\d+\.\d+\.\d+/, 'it names the program and its version');
+    assert.deepEqual(watch.seen, [], 'codex mcp get connects nowhere');
+    await watch.close();
     assert.deepEqual(readdirSync(root).filter((n) => n.startsWith('cxb-')), [], 'the private folder is removed');
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    removeRoot(root);
   }
 });
 
@@ -1688,7 +1861,7 @@ test('the codex program is the newest of PATH and the daemon releases, unless --
     assert.equal(got.olderThanDaemon, true);
     assert.equal(got.newestDaemon.version.text, '0.174.0');
     assert.ok(compareVersions(parseVersion('0.174.10'), parseVersion('0.174.9')) > 0, 'numbers compare as numbers');
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { removeRoot(root); }
 });
 
 
@@ -1738,7 +1911,7 @@ test('launch.mjs runs the picked codex for all three, passes config options to e
   } finally {
     if (p && p.exitCode === null && p.signalCode === null) { try { process.kill(-p.pid, 'SIGKILL'); } catch {} }
     if (serverPid && !gone(serverPid)) { try { process.kill(serverPid, 'SIGKILL'); } catch {} }
-    rmSync(root, { recursive: true, force: true });
+    removeRoot(root);
   }
 });
 
@@ -1825,7 +1998,7 @@ test('mcp-tee reads back a card and a comment from a real hylla serve on a dispo
     try { holders = execFileSync('/usr/sbin/lsof', ['-t', '+D', root], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).map(Number); } catch { holders = []; }
     const left = [...new Set([...stillRunning(all), ...holders])].filter((p) => p !== process.pid);
     for (const p of left) { try { process.kill(p, 'SIGKILL'); } catch {} }
-    rmSync(root, { recursive: true, force: true });
+    removeRoot(root);
     t.diagnostic('processes started under the test: ' + (started.size + seen.size) + '; left after it: ' + left.length);
     assert.deepEqual(left, [], 'processes the test started are still running');
   }
@@ -1870,7 +2043,7 @@ test('mcp-tee: a full keep drops an item and the report names it; a signal write
     if (servePid) { try { process.kill(servePid, 'SIGKILL'); } catch {} }
     for (const s of socks) s.destroy();
     await new Promise((r) => evServer.close(r));
-    rmSync(root, { recursive: true, force: true });
+    removeRoot(root);
   }
 });
 
@@ -1892,7 +2065,7 @@ test('launch.mjs names the items the board server handed over without a receipt,
     teePid = Number(readFileSync(join(root, 'tee.pid'), 'utf8'));
     servePid = (await control(ctl, { pid: true })).pid;
     await control(ctl, { entries: { 'e-1': { card_id: 'c-e', entry: { node_id: 'e-1', author: 'dev', body: 'for m', to: ['m'] } } } });
-    await control(ctl, { emit: note('comment', 'c-x', 'x-1', 'other') });
+    await control(ctl, { emit: note('comment', 'c-x', 'x-1', 'oth\x1b[2Jer\u{202e}') });
     await control(ctl, { emit: note('comment', 'c-e', 'e-1', 'm') });
     // The link is cut once e-1 passed, before any receipt: the tee ends with it unconfirmed and no live link.
     await waitFor(() => existsSync(join(root, 'cut')), 10000, 'the cut link; tee: ' + (existsSync(join(root, 'tee.err')) ? readFileSync(join(root, 'tee.err'), 'utf8') : ''));
@@ -1901,14 +2074,16 @@ test('launch.mjs names the items the board server handed over without a receipt,
     assert.notEqual(end, 'timeout', err);
     const line = err.split('\n').find((l) => l.startsWith('codex-board: 0 board item(s) queued')) ?? '';
     assert.match(line, /; 1 handed by the board server without the relay's receipt \(e-1 on card c-e\)/, 'stderr: ' + err);
-    assert.match(line, /; not for this session: x-1 on card c-x to other; add --alias if one is ours$/, 'stderr: ' + err);
+    // A name with control and bidi characters is shown as a TUI warning shows it.
+    assert.match(line, /; not for this session: x-1 on card c-x to oth\?\[2Jer\?; add --alias if one is ours$/, 'stderr: ' + err);
+    assert.doesNotMatch(line, /[\x00-\x1f\x7f-\x9f\u{2028}\u{2029}\u{202a}-\u{202e}\u{2066}-\u{2069}]/u, 'no control or bidi character in the final line');
     await waitFor(() => gone(teePid) && gone(servePid), 8000, 'the tee and its serve to stop');
     assert.deepEqual(readdirSync(root).filter((n) => n.startsWith('cxb-')), [], 'the private folder is removed');
   } finally {
     if (p && p.exitCode === null && p.signalCode === null) p.kill('SIGKILL');
     for (const pid of [teePid, servePid]) if (pid && !gone(pid)) { try { process.kill(pid, 'SIGKILL'); } catch {} }
     try { const sp = Number(readFileSync(join(root, 'app-server.pid'), 'utf8')); if (!gone(sp)) process.kill(sp, 'SIGKILL'); } catch {}
-    rmSync(root, { recursive: true, force: true });
+    removeRoot(root);
   }
 });
 
@@ -1948,7 +2123,7 @@ async function teeRig({ teeArgs = [], serveArgs = [], confirm = () => true, pref
       try { process.kill(servePid, 'SIGKILL'); } catch {}
       for (const c of conns) c.sock.destroy();
       await new Promise((r) => evServer.close(r));
-      rmSync(root, { recursive: true, force: true });
+      removeRoot(root);
     },
   };
 }
@@ -2067,7 +2242,7 @@ test('launch.mjs says a board server that left no report may have lost items, ne
     if (p && p.exitCode === null && p.signalCode === null) p.kill('SIGKILL');
     for (const pid of [teePid, servePid]) if (pid && !gone(pid)) { try { process.kill(pid, 'SIGKILL'); } catch {} }
     try { const sp = Number(readFileSync(join(root, 'app-server.pid'), 'utf8')); if (!gone(sp)) process.kill(sp, 'SIGKILL'); } catch {}
-    rmSync(root, { recursive: true, force: true });
+    removeRoot(root);
   }
 });
 

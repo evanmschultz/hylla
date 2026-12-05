@@ -18,7 +18,9 @@ It is Node built-ins only. The launcher writes no file outside its private
 folder and changes no Codex or Hylla configuration file. It wraps the
 `hylla_board` MCP server entry your Codex config already has. The Codex it
 starts still reads `~/.codex/config.toml` (or `$CODEX_HOME`) and keeps its
-normal state there.
+normal state there. The launcher passes no key that turns off Codex's own
+network fetches at start-up (its plugin sync, for one): your own Codex settings
+rule there.
 
 ## Run
 
@@ -116,7 +118,9 @@ waits up to 8 s while the relay takes its lines that have not started out of
 Codex's queue (see below). The advice clause says how to find each item that may not have
 reached the model, names an ack only for items that were read back, and names
 only tools the entry's `enabled_tools` and `disabled_tools` allow. When the
-launcher exits with an error, the last 20 lines of its log follow that line.
+launcher exits with an error, the last 20 lines of its log follow that line,
+with what the relay logged while the launcher stopped it. In that line and
+those lines, control and bidi characters show as `?`, as in a TUI warning.
 
 ## What it does
 
@@ -164,7 +168,9 @@ launcher exits with an error, the last 20 lines of its log follow that line.
     relay's close), a line the relay queued that has not started could run on
     a thread nobody watches. The relay lists the old thread's queue
     (`thread/queue/list`) and deletes each of its lines still there
-    (`thread/queue/delete`). One TUI warning and the final line name each one
+    (`thread/queue/delete`). The lines already queued go first; a queue/add
+    still on its way is waited for after, and its line deleted too. An item
+    the model acks meanwhile ran: it is not named as one that may run. One TUI warning and the final line name each one
     as `not run, removed from the Codex queue`, with how to read it. A line it
     could not delete, or whose state it does not know (it left the queue
     unseen, or no answer came), is named as `may run on the old thread`. A
@@ -188,7 +194,14 @@ CODEX_BIN=<another codex> node --test --test-timeout=120000 scripts/codex-board/
 ```
 
 It uses a local fixture model and a fake serve, with `HOME` and `CODEX_HOME`
-in a temporary folder it removes. The stock cases run `$CODEX_BIN` (default
+in a temporary folder it removes. Its Codex config sets `features.plugins =
+false`, so the app-server makes no start-up plugin sync (a git clone of a
+curated plugin repository into `CODEX_HOME/.tmp`, and archive and marketplace
+fetches). Each stock codex it starts runs under `sandbox-exec` with no
+outbound connection but to this machine, and with the proxy variables naming a
+local proxy that records each connection and lets none out. The cases assert
+that nothing went out, but the TUI's own fetch of its announcement tip, which
+no config key turns off and the proxy refuses. The stock cases run `$CODEX_BIN` (default
 `/opt/homebrew/bin/codex`). The real-TUI case and the queue-drain case run
 once for each stock codex they find: `$CODEX_BIN`, Homebrew's, and the newest
 codex that `codex-pick.mjs` finds (on PATH or among the app-server daemon's

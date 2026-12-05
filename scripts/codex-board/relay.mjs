@@ -10,7 +10,7 @@ import net from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, rmSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { addressedTo, nameSet, queueLine, queueMessageId, readAckAdvice, safeId, validEvent, verified } from './board-event.mjs';
+import { addressedTo, nameSet, printable, queueLine, queueMessageId, readAckAdvice, safeId, validEvent, verified } from './board-event.mjs';
 
 const MAX_HEAD = 64 * 1024;
 // A queue/add with no reply this long may or may not have queued its line.
@@ -29,8 +29,6 @@ const PRIVATE_ID = 'hylla-relay-';
 const STRIPPED = new Set(['x-codex-app-server-compression', 'sec-websocket-extensions']);
 // A refusal that says this app-server has no usable queue for the thread: the
 // method is unknown, needs the experimental API, or the thread is ephemeral.
-// Characters a TUI warning shows as '?': control and bidi characters.
-const CONTROL = /[\x00-\x1f\x7f-\x9f\u{2028}\u{2029}\u{202a}-\u{202e}\u{2066}-\u{2069}]/gu;
 const NO_QUEUE = /unknown variant `thread\/queue\/add`|method not found|requires experimentalApi|does not support queued submissions/i;
 
 // One whole frame: text by default; op 0x8a with the ping's payload is a pong.
@@ -131,10 +129,14 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
   const lineOf = (e) => queueLine(e.cardId, e.itemId, canCall, { kind: e.kind, author });
 
   // A warning the TUI draws: the app-server's own warning notification. Control
-  // characters (a newline in an id, say) are shown as '?'.
+  // and bidi characters are shown as '?'. It is logged once, when it is given.
   function warnTui(message) {
-    message = String(message).replace(CONTROL, '?');
+    message = printable(message);
     log('warning to the TUI: ' + message);
+    return drawWarning(message);
+  }
+  // One that comes before the TUI is connected waits for it.
+  function drawWarning(message) {
     if (tuiClosed || closed) return false;
     if (!tuiUpgraded) { if (earlyWarnings.length < MAX_EARLY_WARNINGS) earlyWarnings.push(message); return false; }
     tui.write(encodeFrame(JSON.stringify({ method: 'warning', params: { message, threadId: thread ?? null } }), false));
@@ -216,8 +218,13 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     if (stats.ackedIds.length < 100) stats.ackedIds.push(n.itemId);
     const at = stats.ackable.indexOf(n.itemId);
     if (at >= 0) stats.ackable.splice(at, 1);
+    // Its line ran: an ack that comes while the drain works on it, or after the
+    // drain named it as one that may run, makes it started.
     const s = sent.get(n.itemId);
-    if (s && (s.state === 'queued' || s.state === 'unknown')) s.state = 'started';
+    if (s && ['queued', 'unknown', 'draining', 'mayRun'].includes(s.state)) {
+      if (s.state === 'mayRun') { const i = stats.mayRun.indexOf(n.itemId); if (i >= 0) stats.mayRun.splice(i, 1); }
+      s.state = 'started';
+    }
     log('the model acked item ' + n.itemId);
   }
 
@@ -237,17 +244,30 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
   }
 
   // Takes every line the relay queued on the old thread that has not started
-  // out of Codex's queue: thread/queue/list, then thread/queue/delete. A line it
-  // cannot take out, or whose state it does not know, may run on the old thread.
+  // out of Codex's queue: thread/queue/list, then thread/queue/delete. The
+  // lines already known to be queued go first, as Codex may start one at any
+  // moment; a queue/add on its way is waited for after, and its line taken out
+  // too. A line it cannot take out, or whose state it does not know, may run on
+  // the old thread.
   async function drain(old, reason) {
     const until = Date.now() + drainMs;
     const left = () => Math.max(0, until - Date.now());
+    const items = [];
+    await takeOut(old, items, left);
     // A queue/add on its way: its outcome says whether its line is in the queue.
     if (sending) { let t; await Promise.race([sending.done, new Promise((r) => { t = setTimeout(r, left()); })]); clearTimeout(t); }
     if (sending) { const { event, conn } = sending; sending = null; unknown(event, 'its queue/add got no reply before queueing stopped', old); conn.end('its queue/add got no reply'); }
-    const items = [...sent.values()].filter((s) => s.thread === old && (s.state === 'queued' || s.state === 'unknown'));
-    if (!items.length || closed) return finishDrain(items, reason);
-    for (const s of items) s.state = 'draining';
+    await takeOut(old, items, left);
+    finishDrain(items, reason);
+  }
+
+  // One pass of the drain over the old thread's lines still queued or unknown;
+  // each is added to items.
+  async function takeOut(old, items, left) {
+    const mine = [...sent.values()].filter((s) => s.thread === old && (s.state === 'queued' || s.state === 'unknown'));
+    if (!mine.length || closed) return;
+    items.push(...mine);
+    for (const s of mine) s.state = 'draining';
     const c = ctl && !ctl.gone ? ctl : openCtl();
     let ok = c.ready;
     if (!ok) { let t; ok = await Promise.race([c.readyP, new Promise((r) => { t = setTimeout(() => r(false), left()); })]); clearTimeout(t); }
@@ -264,7 +284,7 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
         if (typeof cursor !== 'string' || !cursor) { complete = true; break; }
       }
     }
-    for (const s of items) {
+    for (const s of mine) {
       if (closed || s.state !== 'draining' || !ok) continue;
       const id = s.submissionId && ids.has(s.submissionId) ? s.submissionId : listed.get(queueMessageId(s.event.itemId)) ?? (complete ? null : s.submissionId);
       // Not in a whole list: it left the queue, maybe after the TUI stopped watching.
@@ -274,7 +294,6 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
       s.state = r.result?.deleted === true ? 'removed' : 'mayRun';
       log('item ' + s.event.itemId + (s.state === 'removed' ? ' removed from the Codex queue' : ' not removed from the Codex queue: ' + String(JSON.stringify(r.error ?? r.result ?? r)).slice(0, 200)));
     }
-    finishDrain(items, reason);
   }
 
   // Names the drained lines: in the stats, and in one TUI warning. A line not
@@ -579,7 +598,7 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
         });
         const guard = (fn) => (chunk) => { try { fn(chunk); } catch (e) { closeTui(e.message); } };
         tuiUpgraded = true;
-        for (const m of earlyWarnings.splice(0)) warnTui(m);
+        for (const m of earlyWarnings.splice(0)) drawWarning(m);
         up.on('data', guard((c) => fromUp.push(c)));
         if (upRest.length) guard((c) => fromUp.push(c))(upRest);
         sock.on('data', guard((c) => fromTuiFrames.push(c)));

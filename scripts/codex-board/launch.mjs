@@ -47,7 +47,7 @@ import { fileURLToPath } from 'node:url';
 import net from 'node:net';
 import { startRelay } from './relay.mjs';
 import { pickCodex, describePick, defaultCodexHome } from './codex-pick.mjs';
-import { ackConfirmationUnknown, ackNotSent, finalAdvice, namedItems, toolFilter } from './board-event.mjs';
+import { ackConfirmationUnknown, ackNotSent, finalAdvice, namedItems, printable, toolFilter } from './board-event.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 // The TUI does not shorten a socket path; macOS allows 103 bytes.
@@ -250,8 +250,10 @@ catch (e) {
   process.exit(e instanceof UsageError ? 2 : 1);
 }
 
-let dir, p, logFd, relay, server, tui, preflight, serverClosed, finished = false, tuiStarted = false, tuiExitAt = null, canCall = () => true;
-const log = (s) => { if (!finished && p) { try { appendFileSync(p.log, 'relay: ' + s + '\n'); } catch {} } };
+let dir, p, logFd, relay, server, tui, preflight, serverClosed, finished = false, logEnded = false, tuiStarted = false, tuiExitAt = null, canCall = () => true;
+// The log takes lines until its folder goes: what the relay says while the
+// cleanup stops it is in the tail an error prints.
+const log = (s) => { if (!logEnded && p) { try { appendFileSync(p.log, 'relay: ' + s + '\n'); } catch {} } };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -318,6 +320,7 @@ const cleanup = async (code) => {
     }
   }
   if (logFd !== undefined) { try { closeSync(logFd); } catch {} }
+  logEnded = true;
   if (dir) rmSync(dir, { recursive: true, force: true });
   const s = relay?.stats;
   if (s) {
@@ -358,9 +361,10 @@ const cleanup = async (code) => {
       line += '; not for this session: ' + named.join(', ') + '; add --alias if one is ours';
     }
     if (teeStuck) line += '; gave up waiting ' + TEE_STOP_MS / 1000 + ' s for the board server to stop: it may still run and hold the board name';
-    process.stderr.write(line + '\n');
+    // Ids and names come from the board: control and bidi characters show as '?'.
+    process.stderr.write(printable(line) + '\n');
   }
-  if (code && tail.trim()) process.stderr.write(tail + '\n');
+  if (code && tail.trim()) process.stderr.write(tail.split('\n').map(printable).join('\n') + '\n');
   process.exit(code);
 };
 
