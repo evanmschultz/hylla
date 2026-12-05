@@ -174,7 +174,10 @@ pub struct AgentRecord {
     pub ended_at: Option<OffsetDateTime>,
     /// Whether the agent holds its name and its terminal.
     pub holds_name: bool,
-    /// How the agent's program ended, as the end that marked the record saw it.
+    /// How the agent's program ended, as the end that marked the record saw it. `hylla launch`
+    /// waits on the program and keeps its own code or signal. The end of the agent's terminal
+    /// sees only the shell: it keeps the signal that ended the shell, which took the program
+    /// with it, or [`AgentExit::Unknown`] when the shell exited by itself; never a code.
     pub exit: AgentExit,
 }
 

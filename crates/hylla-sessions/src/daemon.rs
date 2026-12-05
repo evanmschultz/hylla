@@ -4995,6 +4995,72 @@ mod tests {
         }
     }
 
+    /// What the exit handler of
+    /// [`a_sessions_end_is_told_once_after_its_client_heard_it_with_no_lock_held`] saw at a
+    /// call: the session, its exit, whether the registry and the sink were free, whether the
+    /// sink had the exit and had let its client go, and the frame the client had by then.
+    type ToldAt = (String, Exited, bool, bool, Option<Tag>);
+
+    /// A session's end is told to the exit handler once, after its client was sent the exit
+    /// and let go, and with neither the registry nor the sink held. Fails when the handler is
+    /// told twice or not at all, before the client heard the exit, or under a lock a handler
+    /// that takes its time would hold up.
+    #[test]
+    fn a_sessions_end_is_told_once_after_its_client_heard_it_with_no_lock_held() {
+        let (core, session) = null_session();
+        let (daemon_end, peer) = UnixStream::pair().unwrap();
+        // Only a frame not sent yet waits this long.
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        session.keep_client_end(7, &daemon_end);
+        lock(&session.sink).client = Some((7, daemon_end));
+        let told: Arc<Mutex<Vec<ToldAt>>> = Arc::default();
+        {
+            // Weak: the core keeps the handler, so a strong core here would never be freed.
+            let (core, session, told) = (
+                Arc::downgrade(&core),
+                Arc::downgrade(&session),
+                told.clone(),
+            );
+            let peer = Mutex::new(peer);
+            let set = core
+                .upgrade()
+                .expect("the core")
+                .exits
+                .answer_with(Box::new(move |name: &str, exited: Exited| {
+                    let (core, session) = (
+                        core.upgrade().expect("the core"),
+                        session.upgrade().expect("the session"),
+                    );
+                    let registry_free = core.sessions.try_lock().is_ok();
+                    let (sink_free, sink_done) = match session.sink.try_lock() {
+                        Ok(sink) => (true, sink.exited == Some(exited) && sink.client.is_none()),
+                        Err(_) => (false, false),
+                    };
+                    let heard = proto::read_frame(&mut *lock(&peer))
+                        .ok()
+                        .flatten()
+                        .map(|(tag, _)| tag);
+                    lock(&told).push((
+                        name.to_owned(),
+                        exited,
+                        registry_free && sink_free,
+                        sink_done,
+                        heard,
+                    ));
+                }));
+            assert!(set.is_ok(), "an empty slot takes a handler");
+        }
+        let exited = Exited {
+            code: None,
+            signal: Some(1),
+        };
+        record_exit(&core, "s", &session, exited);
+        assert_eq!(
+            *lock(&told),
+            [("s".to_owned(), exited, true, true, Some(Tag::Exit))]
+        );
+    }
+
     /// The farewell to a client that was taken over waits only a moment on
     /// one that stopped reading, and reaches one that reads. Catches: a
     /// farewell that holds the new client's input for the whole write bound.

@@ -356,6 +356,39 @@ impl Rig {
             .id
     }
 
+    /// Waits until no record holds a terminal of `closed`: the daemon writes each closed tab's
+    /// end into the settings database, and that write must be done before the folder goes. It
+    /// runs in a drop, which must not panic, so it gives up quietly past the bound.
+    fn wait_for_ends_of(&self, closed: &[String]) {
+        let (Some(settings), Some(host)) = (&self.settings, &self.host) else {
+            return;
+        };
+        let deadline = Instant::now() + BOUND;
+        while !closed.is_empty() && Instant::now() < deadline {
+            let (sent, heard) = mpsc::channel();
+            let settings = settings.clone();
+            drop(host.handle().spawn(async move {
+                // WHY: the drop stopped listening only once it has given up.
+                let _ = sent.send(settings.agent_record_list(None).await);
+            }));
+            let Ok(Ok(listing)) = heard.recv_timeout(BOUND) else {
+                return;
+            };
+            let held = listing.items.iter().any(|record| {
+                record.holds_name
+                    && record
+                        .agent
+                        .terminal
+                        .as_ref()
+                        .is_some_and(|terminal| closed.contains(terminal))
+            });
+            if !held {
+                return;
+            }
+            thread::sleep(LOOK_GAP);
+        }
+    }
+
     /// The record with `short_id`, if there is one.
     #[cfg(target_os = "macos")]
     pub(crate) fn record(&self, short_id: &str) -> Option<AgentRecord> {
@@ -387,11 +420,14 @@ impl Rig {
 impl Drop for Rig {
     fn drop(&mut self) {
         // Ends every tab this check's daemon opened, so no shell outlives its folder.
+        let mut closed = Vec::new();
         if let Ok(listed) = list(&self.socket, CALL) {
             for tab in listed {
                 let _ = dismiss(&self.socket, &tab.session, GRACE, CALL);
+                closed.push(tab.session);
             }
         }
+        self.wait_for_ends_of(&closed);
         drop(self.settings.take());
         if let Some(host) = self.host.take() {
             // A host that does not stop in time is left to end by itself.

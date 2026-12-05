@@ -1051,4 +1051,56 @@ mod tests {
         );
         server.join().expect("the serving thread");
     }
+
+    thread_local! {
+        /// The lines [`exit_log`] was given on this thread.
+        static EXIT_LOG: std::cell::RefCell<Vec<String>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// The exit slot's log sink in [`a_panicking_exit_handler_is_logged_and_told_again`].
+    fn exit_log(line: &str) {
+        EXIT_LOG.with(|lines| lines.borrow_mut().push(line.to_owned()));
+    }
+
+    /// A handler that panics at a session's end is caught: the end's teller returns, one line
+    /// says so, and the next end still reaches the handler. Fails when the panic escapes into
+    /// the session's waiter thread, when it goes unlogged, or when it stops later ends.
+    #[test]
+    fn a_panicking_exit_handler_is_logged_and_told_again() {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let slot = ExitSlot::default();
+        let heard = Arc::clone(&told);
+        let set = slot.answer_with(Box::new(move |name: &str, _exited: Exited| {
+            heard
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(name.to_owned());
+            assert_ne!(name, "panics", "the handler's own panic");
+        }));
+        assert!(set.is_ok(), "an empty slot takes a handler");
+        let exited = Exited {
+            code: None,
+            signal: Some(1),
+        };
+        let teller = thread::spawn(move || {
+            slot.tell("panics", exited, exit_log);
+            let after_panic = EXIT_LOG.with(|lines| lines.borrow().clone());
+            slot.tell("calm", exited, exit_log);
+            let after_calm = EXIT_LOG.with(|lines| lines.borrow().clone());
+            (after_panic, after_calm)
+        });
+        let (after_panic, after_calm) = teller.join().expect("the panic escaped the teller");
+        assert_eq!(after_panic.len(), 1, "{after_panic:?}");
+        assert!(
+            after_panic[0].contains("the exit handler panicked"),
+            "{after_panic:?}"
+        );
+        assert_eq!(after_calm, after_panic, "a calm end logged a line");
+        assert_eq!(
+            *told.lock().unwrap_or_else(PoisonError::into_inner),
+            ["panics", "calm"],
+            "each end reaches the handler once"
+        );
+    }
 }

@@ -9,6 +9,7 @@
 
 use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -17,6 +18,7 @@ use hylla_runtime::agent_end::terminal_has_ended;
 use hylla_sessions::proto::Exited;
 use hylla_sessions::serve::ExitHandler;
 use hylla_settings::{AgentExit, SettingsDb};
+use tokio::sync::OnceCell;
 
 use crate::entry::{Runner, Runtimes};
 use crate::launch_ask::open_budget;
@@ -24,7 +26,7 @@ use crate::launch_ask::open_budget;
 /// Ends the record that holds a terminal: the settings database in the daemon, a fake in a test.
 pub(crate) trait Records: Send + Sync + 'static {
     /// Ends the record of the starting, living or lost agent that holds `terminal`, keeping
-    /// `exit`, how the terminal ended, and gives its short id; `None` when no agent holds it.
+    /// `exit` (see [`exit_of`]), and gives its short id; `None` when no agent holds it.
     fn end_holder(
         &self,
         terminal: String,
@@ -32,28 +34,70 @@ pub(crate) trait Records: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Option<String>, String>> + Send;
 }
 
-/// The end a record keeps of a terminal that ended as `exited`: its code when it has one, else
-/// its signal, else unknown, never exit 0.
+/// The end a record keeps when its terminal's shell ended as `exited`. This path sees the shell,
+/// never the agent's program, so it never writes an exit code: a shell that exited by itself
+/// says nothing of how the program ended (`hylla launch` may have been killed while its shell
+/// lived on), so the end is unknown. A signal that ended the shell, as a closed tab sends, ended
+/// the program under it too, so the record keeps that signal.
 fn exit_of(exited: Exited) -> AgentExit {
-    match (exited.code, exited.signal) {
-        (Some(code), _) => AgentExit::Exited(code),
-        (None, Some(signal)) => AgentExit::Signalled(signal),
-        (None, None) => AgentExit::Unknown,
+    match exited.signal {
+        Some(signal) => AgentExit::Signalled(signal),
+        None => AgentExit::Unknown,
     }
 }
 
-/// The settings database of the daemon's data root.
+/// An open of the settings database.
+type Opening = Pin<Box<dyn Future<Output = Result<SettingsDb, String>> + Send>>;
+
+/// How [`Stored`] opens the settings database at a path that exists.
+type Open = fn(ResolvedPath) -> Opening;
+
+/// Opens the existing settings database at `path` under the launch's lock budget; it never makes
+/// the file.
+fn open_existing(path: ResolvedPath) -> Opening {
+    Box::pin(async move {
+        SettingsDb::open_existing_with_lock_budget(&path.path, open_budget())
+            .await
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// The settings database of the daemon's data root, opened once on the first end that finds the
+/// file and kept for the handler's life, so a window that closes many tabs at once opens it once.
 pub(crate) struct Stored {
     settings_db: ResolvedPath,
+    opened: OnceCell<SettingsDb>,
+    open: Open,
 }
 
 impl Stored {
     /// The settings database of the data root the daemon's `socket` is in.
     pub(crate) fn of(socket: &Path) -> Result<Self, String> {
         let dirs = DataDirs::of_terminal_sessions_socket(socket).map_err(|e| e.to_string())?;
-        Ok(Self {
-            settings_db: dirs.settings_db,
-        })
+        Ok(Self::opened_by(dirs.settings_db, open_existing))
+    }
+
+    fn opened_by(settings_db: ResolvedPath, open: Open) -> Self {
+        Self {
+            settings_db,
+            opened: OnceCell::new(),
+            open,
+        }
+    }
+
+    /// The opened database, opening it now if this is the first need; `None` while the file is
+    /// missing, as a missing file holds no record. A failed open is tried again at the next end.
+    async fn settings(&self) -> Result<Option<&SettingsDb>, String> {
+        if let Some(settings) = self.opened.get() {
+            return Ok(Some(settings));
+        }
+        if !matches!(self.settings_db.path.as_std_path().try_exists(), Ok(true)) {
+            return Ok(None);
+        }
+        self.opened
+            .get_or_try_init(|| (self.open)(self.settings_db.clone()))
+            .await
+            .map(Some)
     }
 }
 
@@ -63,15 +107,10 @@ impl Records for Stored {
         terminal: String,
         exit: AgentExit,
     ) -> Result<Option<String>, String> {
-        let path = &self.settings_db.path;
-        // A missing file holds no record, and the open below never makes one.
-        if !matches!(path.as_std_path().try_exists(), Ok(true)) {
+        let Some(settings) = self.settings().await? else {
             return Ok(None);
-        }
-        let settings = SettingsDb::open_existing_with_lock_budget(path, open_budget())
-            .await
-            .map_err(|e| e.to_string())?;
-        terminal_has_ended(&settings, &terminal, SystemTime::now(), exit)
+        };
+        terminal_has_ended(settings, &terminal, SystemTime::now(), exit)
             .await
             .map(|ended| ended.map(|record| record.agent.short_id.as_str().to_owned()))
             .map_err(|e| e.to_string())
@@ -132,6 +171,7 @@ fn line_of(session: &str, outcome: Result<Option<String>, String>) -> Option<Str
 mod tests {
     use std::cell::RefCell;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
     use crate::settings_starts::RecordJob;
@@ -166,19 +206,67 @@ mod tests {
         }
     }
 
-    /// A terminal's end becomes the exit its record keeps: the code when the daemon read one,
-    /// else the signal (a hard close), else unknown. Fails when a signal is lost behind a
-    /// missing code, or when an end with neither reads as exit 0.
+    /// A terminal's end becomes the exit its record keeps: the signal that ended the shell (a
+    /// closed tab), else unknown. Fails when the shell's own exit code is kept as the program's,
+    /// which would read a person's later `exit` as a clean end, or when a signal is lost.
     #[test]
     fn a_terminal_end_becomes_the_exit_its_record_keeps() {
         for (case, code, signal, kept) in [
-            ("exit 0", Some(0), None, AgentExit::Exited(0)),
-            ("exit 1", Some(1), None, AgentExit::Exited(1)),
+            ("the shell exited 0", Some(0), None, AgentExit::Unknown),
+            ("the shell exited 1", Some(1), None, AgentExit::Unknown),
+            ("a hang-up", None, Some(1), AgentExit::Signalled(1)),
             ("a hard close", None, Some(9), AgentExit::Signalled(9)),
             ("neither read", None, None, AgentExit::Unknown),
         ] {
             assert_eq!(exit_of(Exited { code, signal }), kept, "{case}");
         }
+    }
+
+    /// The opens [`counted`] made. Only
+    /// [`the_settings_database_is_opened_once_for_many_ends_and_never_made`] opens through it.
+    static OPENS: AtomicUsize = AtomicUsize::new(0);
+
+    /// [`open_existing`], counted in [`OPENS`].
+    fn counted(path: ResolvedPath) -> Opening {
+        OPENS.fetch_add(1, Ordering::SeqCst);
+        open_existing(path)
+    }
+
+    /// The ends of a daemon's terminals share one open of the settings database, made at the
+    /// first end that finds the file; an end while the file is missing opens nothing and makes
+    /// no file. Fails when each end opens the database again, so a window closing many tabs
+    /// opens it many times, or when an end makes the file.
+    #[test]
+    fn the_settings_database_is_opened_once_for_many_ends_and_never_made() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dirs = DataDirs::of_terminal_sessions_socket(
+            &dir.path().join(hylla_config::TERMINAL_SESSIONS_SOCKET),
+        )
+        .expect("the data root");
+        let path = dirs.settings_db.path.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        // Made after the runtime, so its open database goes before the runtime does.
+        let stored = Stored::opened_by(dirs.settings_db, counted);
+        runtime.block_on(async {
+            let missing = stored
+                .end_holder("desktop-1".to_owned(), AgentExit::Unknown)
+                .await;
+            assert_eq!(missing, Ok(None));
+            assert_eq!(OPENS.load(Ordering::SeqCst), 0, "a missing file was opened");
+            assert!(!path.as_std_path().exists(), "an end made the file");
+
+            drop(SettingsDb::open(&path).await.expect("make the file"));
+            for terminal in ["desktop-1", "desktop-2", "desktop-3"] {
+                let held = stored
+                    .end_holder(terminal.to_owned(), AgentExit::Signalled(1))
+                    .await;
+                assert_eq!(held, Ok(None), "{terminal}");
+            }
+            assert_eq!(OPENS.load(Ordering::SeqCst), 1, "each end opened the file");
+        });
     }
 
     /// One case: its name, whether a host runs, what the records answer, and the parts the one
