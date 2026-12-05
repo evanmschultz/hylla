@@ -35,6 +35,8 @@ mod entry_search;
 pub mod external_facts;
 pub mod ingest_checkpoint;
 mod journal_mode;
+#[cfg(test)]
+mod layout_statement_tests;
 mod lean_write;
 pub mod mapping;
 mod node_rows;
