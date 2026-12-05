@@ -75,8 +75,9 @@ pub fn dir(root: &Path) -> Result<PathBuf> {
 /// The main checkout of the repository `root` is in: the folder that holds git's common `.git`
 /// folder, the one [`dir`] also reads, so a lane that holds `main` never takes its place. Only
 /// when the common folder is not a `.git` folder (a bare repository) is it the worktree on
-/// `main` that `git worktree list` names. The lane tool (`.hylla/lane/src/lanes.rs`,
-/// `main_checkout`) holds the same rule; a change updates both. This copy does not canonicalize
+/// `main` that `git worktree list` names. The lane tool (`tools/lane/src/lanes.rs`,
+/// `main_checkout`, in the local tools' own repository) holds the same rule; a change updates
+/// both. This copy does not canonicalize
 /// the path: callers only join folders onto it.
 pub fn main_checkout(root: &Path) -> Result<PathBuf> {
     let common = ci_job::git(
@@ -1073,8 +1074,9 @@ pub fn utc(secs: u64) -> String {
 }
 
 /// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's algorithm): the inverse
-/// of [`civil`]'s date part. The lane tool (`.hylla/lane/src/log.rs`, `days_from_civil`) holds the
-/// same rule, since it cannot depend on xtask; a change updates both.
+/// of [`civil`]'s date part. The lane tool (`tools/lane/src/log.rs`, `days_from_civil`, in the
+/// local tools' own repository) holds the same rule, since it cannot depend on xtask; a change
+/// updates both.
 pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
@@ -1086,8 +1088,8 @@ pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 }
 
 /// The UTC calendar date of `secs` since the Unix epoch, as year, month and day. The lane tool
-/// (`.hylla/lane/src/log.rs`, `civil`) holds the same rule, since it cannot depend on xtask; a
-/// change updates both.
+/// (`tools/lane/src/log.rs`, `civil`, in the local tools' own repository) holds the same rule,
+/// since it cannot depend on xtask; a change updates both.
 pub fn civil(secs: u64) -> (i64, i64, i64) {
     let days = i64::try_from(secs / 86_400).unwrap_or(0);
     let z = days + 719_468;
