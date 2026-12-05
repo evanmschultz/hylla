@@ -903,7 +903,7 @@ carries them until they close (see AF55 for the blocker that gates the rest).
 **Falsifiable:** loading the app shell with no error alert present; a recovered transport error whose
 alert clears.
 
-## AF55 — the search and graph-scale specs assert against a 270 MB developer-local fixture
+## AF55 — the search and graph-scale specs assert against a deleted developer-local fixture
 
 `search.spec.ts` pins `CANONICAL_NODE_TOTAL = 65_275` / `CANONICAL_EDGE_TOTAL = 72_896` against
 `artifact_id=hylla`, and `graph-scale.spec.ts` names `FIXTURE_ID = "fe3b-e4c0-schema30-v1"` at
@@ -911,11 +911,14 @@ alert clears.
 crate `fixtures/e2e-seed` as `hylla-fixture/e2e-seed@main`, a different and much smaller artifact.
 
 Both specs therefore SKIP rather than fail, through `skipUnlessDogfoodCorpus`
-(`app/tests/e2e/corpus-scope.ts`), naming the absent scope, what the live corpus does serve, and how
-to provision. A skip is honest but it is not coverage: neither spec guards anything in a default run.
+(`app/tests/e2e/corpus-scope.ts`), naming the absent scope, what the live corpus does serve, and the
+card `graph-scale-test-without-fe3b-db-2026-11-08`. `graph-scale.spec.ts` also skips, naming that card, when its database file is
+absent. A skip is honest but it is not coverage: neither spec guards anything in a default run.
 
-The fixture file exists locally, **270 MB and untracked**. It is the developer-ratified
-versioned fixture, and specs in this tier perform out-of-process ingests that would **MUTATE** it.
+The fixture database is **deleted**, by the developer's ruling: it was built under the old version
+system. `docs/fixtures/FE3B_E4C0_FIXTURE.json` keeps its identity, marked retired. A graph-scale
+fixture on the current schema is later work on card `graph-scale-test-without-fe3b-db-2026-11-08`. Specs in this tier perform
+out-of-process ingests, so a new fixture must not be served writable to them.
 
 **This is a corpus-authority question, not a configuration one, and it blocks the FE2 search and
 FE3b scale CLAIMS — the tier itself runs green, because the two specs skip.** Three shapes, none free: serve the versioned fixture
