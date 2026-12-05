@@ -70,6 +70,16 @@ pub enum LeanOp {
         /// write without that check. The card's row must exist.
         expected: Option<Snapshot>,
     },
+    /// Ends a card's saved order: when its place row holds a saved rank,
+    /// sets it to none and stamps the card's row with the write's number; a
+    /// place with no saved rank is left as it is, the card's number too.
+    /// Every other field of the place stays as stored, and no number is
+    /// checked, so a move that landed since the writer read the card neither
+    /// refuses the write nor is undone by it. The card must have a place row.
+    ClearSavedRank {
+        /// The card.
+        card: NodeId,
+    },
     /// Makes a link row that opens at the write's number. That link must not
     /// exist, and both its ends must have a row. The link's removal trace,
     /// under [`lean_link_trace_id`], is deleted.

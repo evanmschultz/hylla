@@ -1053,8 +1053,9 @@ async fn a_refused_drive_does_not_audit_a_run_another_drive_left_waiting() {
 }
 
 /// Whether a failing drive ended its run does not depend on how event ids sort. Here the log
-/// already holds an event minted by a process whose clock ran a day ahead, so every event this
-/// resume logs sorts BEFORE it; the resume still ends the run on an engine error, and is audited.
+/// already holds an event minted by a process whose clock ran a day ahead, so the resume's events
+/// and that one do not sort by their clocks; the resume still ends the run on an engine error, and
+/// is audited.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failing_drive_is_audited_when_the_log_holds_an_event_from_a_later_clock() {
     let fixture = Fixture::declare(HOUR_MS).await;

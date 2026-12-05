@@ -1784,11 +1784,13 @@ UPDATE settings
 /// servers queried, 8 requests in flight, no other key) takes the idle time this
 /// release ships. The first pool seed lacked `query_in_flight`; the
 /// [`LSP_IN_FLIGHT_STEP`] step has written 8 into it before this step runs, so
-/// it reads as the same body. A row with any field the user changed is theirs
-/// and is left as it is. `?1` the value, `?2` the timestamp. Self-idempotent.
-/// FROZEN once shipped: the old body is history, so it is written here, never
-/// read from the seed. `json_each` has a `value` column of its own, so the row's
-/// is named by its table.
+/// it reads as the same body; that 8 is the seed's `query_in_flight`, which
+/// that step reads, and a test pins the two together. A row with any field the
+/// user changed is theirs and is left as it is. `?1` the value
+/// ([`LSP_POOL_IDLE_MS`]), `?2` the timestamp. Self-idempotent. FROZEN once
+/// shipped: the old body and the new value are history, so both are written
+/// here, never read from the seed. `json_each` has a `value` column of its
+/// own, so the row's is named by its table.
 const DDL_LSP_POOL_IDLE: &str = r#"
 UPDATE settings
    SET value = json_set(value, '$.idle_timeout_ms', ?1),
@@ -1807,6 +1809,9 @@ UPDATE settings
        AND json_extract(value, '$.query_in_flight') = 8
    ELSE 0 END
 "#;
+
+/// The idle time the [`LSP_POOL_IDLE_STEP`] step writes: two hours.
+const LSP_POOL_IDLE_MS: i64 = 7_200_000;
 
 /// The [`TERMINAL_SESSIONS_STEP`] step, once per field: a `terminal.sessions`
 /// row saved before the field existed takes the shipped value, so an existing
@@ -3618,15 +3623,12 @@ fn apply_step_on(
         from if from == LSP_POOL_IDLE_STEP - 1 => {
             // A fresh file has no row an earlier release seeded.
             if !fresh && table_exists(tx, "settings")? {
-                let shipped = crate::shipped_lsp_session_pool()?.idle_timeout_ms;
-                let shipped = i64::try_from(shipped).map_err(|e| {
-                    SettingsError::CorruptRow(format!(
-                        "shipped lsp.session_pool idle_timeout_ms {shipped}: {e}"
-                    ))
-                })?;
                 tx.execute(
                     DDL_LSP_POOL_IDLE,
-                    [Value::Integer(shipped), Value::Text(util::now_rfc3339()?)],
+                    [
+                        Value::Integer(LSP_POOL_IDLE_MS),
+                        Value::Text(util::now_rfc3339()?),
+                    ],
                 )
                 .seal()?;
             }
@@ -3637,6 +3639,22 @@ fn apply_step_on(
                 "no migration step from schema version {other}"
             )));
         }
+    }
+    Ok(())
+}
+
+/// A fixture of the file a release left at `version`: every step below it run
+/// and stamped, each in its own transaction, as [`migrate`] runs them.
+#[cfg(test)]
+pub(crate) async fn migrate_to(conn: &Connection, version: i64) -> Result<(), SettingsError> {
+    for from in 0..version {
+        conn.with_conn(move |conn| {
+            let tx = begin_migration_tx(conn)?;
+            apply_step(&tx, from)?;
+            tx.execute_batch(&stamp_sql(from + 1)).seal()?;
+            commit_migration_tx(tx)
+        })
+        .await?;
     }
     Ok(())
 }
@@ -9144,6 +9162,28 @@ mod tests {
         );
         let decl = db.lsp_declaration("typescript").await.expect("reads");
         assert!(!decl.candidates()[0].private_home);
+    }
+
+    /// The idle-time step writes its own literal, and matches only an old body
+    /// whose `query_in_flight` is 8, the value the in-flight step took from the
+    /// seed: a seed edit turns this red rather than silently changing either step.
+    #[test]
+    fn the_pool_idle_step_agrees_with_the_shipped_pool_seed() {
+        let shipped = crate::shipped_lsp_session_pool().expect("seed parses");
+        assert_eq!(
+            u64::try_from(LSP_POOL_IDLE_MS).expect("positive"),
+            shipped.idle_timeout_ms,
+            "the step's literal is the seed's idle time"
+        );
+        assert_eq!(
+            shipped.query_in_flight.get(),
+            8,
+            "the in-flight step writes the seed's window; the idle step matches 8"
+        );
+        assert!(
+            DDL_LSP_POOL_IDLE.contains("json_extract(value, '$.query_in_flight') = 8"),
+            "the idle step matches the 8 the in-flight step wrote"
+        );
     }
 
     /// The idle-time step run again finds nothing left to move: the row and its

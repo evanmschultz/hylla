@@ -1,0 +1,197 @@
+{
+  "title": "How an explainer page reaches the developer",
+  "lead": "Yes: an agent writes one page.json, builds it, and the server shows it on reload.",
+  "abstract": [
+    "This template shows every kind of box and every kind of dive block. Copy the folder, then replace the words.",
+    "Hover a box (or tap it once on a phone) to see its short box. Click it (or tap it again) to go in. Escape or Back goes up."
+  ],
+  "lanes": [
+    {
+      "id": "write",
+      "title": "1. The agent writes",
+      "caption": "A flow, top to bottom.",
+      "nodes": [
+        {
+          "id": "copy",
+          "kind": "step",
+          "label": "Copy the template folder",
+          "hover": {
+            "title": "Start from the template",
+            "text": "Copy `template/` into the site folder under a short slug. Only page.json and meta.json change."
+          },
+          "dive": [
+            {
+              "type": "p",
+              "text": "The page folder holds `page.json`, `meta.json` and the built `index.html`, nothing else."
+            },
+            {
+              "type": "code",
+              "paths": [
+                ".hylla/explain-kit/template/page.json",
+                ".hylla/explain-kit/template/meta.json"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "valid",
+          "kind": "decision",
+          "label": "Does page.json pass the build's check?",
+          "hover": {
+            "text": "The build checks ids, edges and blocks. A slip fails with its place named."
+          },
+          "dive": [
+            {
+              "type": "list",
+              "items": [
+                "Every node id is unique in the page.",
+                "Every edge names two nodes that exist.",
+                "Every block has a known `type`."
+              ]
+            }
+          ]
+        },
+        {
+          "id": "fix",
+          "kind": "end",
+          "label": "Fix the named field",
+          "hover": {
+            "text": "The build stops and prints each wrong field. Fix them and build again."
+          }
+        },
+        {
+          "id": "built",
+          "kind": "step",
+          "label": "index.html is written",
+          "hover": {
+            "text": "One self-contained file: engine, styles and data inlined. It fetches nothing."
+          }
+        }
+      ]
+    },
+    {
+      "id": "serve",
+      "title": "2. The server shows it",
+      "nodes": [
+        {
+          "id": "serve",
+          "kind": "step",
+          "label": "`cargo xtask explain-serve`",
+          "hover": {
+            "text": "Serves the site folder and lists every page at /. Each request reads the file again."
+          },
+          "dive": [
+            {
+              "type": "table",
+              "head": [
+                "Line",
+                "Reached from"
+              ],
+              "rows": [
+                [
+                  "`cargo xtask explain-serve`",
+                  "this Mac only (127.0.0.1)"
+                ],
+                [
+                  "`cargo xtask explain-serve --lan`",
+                  "the network too, such as an iPad"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "differs",
+          "kind": "diff",
+          "label": "Old server listed folders",
+          "hover": {
+            "title": "A difference",
+            "text": "The old Python server listed folders and bound every address. This one lists no folder and binds 127.0.0.1 unless asked."
+          },
+          "dive": [
+            {
+              "type": "quote",
+              "text": "make me a new server I can run constantly",
+              "by": "The developer",
+              "card": {
+                "key": "bb181d64",
+                "title": "Branches in Hylla"
+              }
+            }
+          ]
+        },
+        {
+          "id": "ask",
+          "kind": "note",
+          "label": "Should it start at login?",
+          "hover": {
+            "title": "An open question",
+            "text": "Nothing restarts the server after a reboot. A launch agent could; that is his call."
+          }
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "copy",
+      "to": "valid"
+    },
+    {
+      "from": "valid",
+      "to": "built",
+      "label": "yes"
+    },
+    {
+      "from": "valid",
+      "to": "fix",
+      "label": "no"
+    },
+    {
+      "from": "fix",
+      "to": "valid",
+      "label": "again"
+    },
+    {
+      "from": "built",
+      "to": "serve"
+    },
+    {
+      "from": "serve",
+      "to": "differs"
+    },
+    {
+      "from": "differs",
+      "to": "ask"
+    }
+  ],
+  "deep": [
+    {
+      "title": "Where each claim comes from",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Every claim on a real page names its source: a file and line, or a card and his quoted words."
+        },
+        {
+          "type": "code",
+          "paths": [
+            "xtask/src/explain_serve.rs",
+            ".hylla/explain-kit/build.mjs"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Where I could still be wrong",
+      "blocks": [
+        {
+          "type": "list",
+          "items": [
+            "Say here what is not proven, in plain words."
+          ]
+        }
+      ]
+    }
+  ]
+}

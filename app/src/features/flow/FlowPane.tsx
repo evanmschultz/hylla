@@ -106,14 +106,17 @@ interface Reveal {
   readonly edge: boolean;
 }
 
-/** The input drawn: the whole graph, or the pinned chain cut from it. */
+/** The input drawn: the whole graph, or the pinned chain cut from it. A
+ * chain that holds every box is the whole graph, so it lays nothing out. */
 function shownOf(
   input: FlowInput,
   links: FlowLinks,
   pinned: string | null,
 ): SubFlow {
   const keep = pinned === null ? null : chainNodes(links, pinned);
-  return keep === null ? { input, hidden: 0 } : subFlowInput(input, keep);
+  return keep === null || keep.size === input.nodes.length
+    ? { input, hidden: 0 }
+    : subFlowInput(input, keep);
 }
 
 /** How many chains keep their drawn input and layout, past the one on screen. */
@@ -207,6 +210,19 @@ export function FlowPane({
     ids: readonly string[];
     focus: boolean;
   } | null>(null);
+  // A press outside the pane before the drawing comes takes the keys from
+  // the box, also when they fall to the page, where `keysHere` counts them.
+  useEffect(() => {
+    const away = (event: PointerEvent) => {
+      const want = revealAfter.current;
+      if (want === null || !want.focus) return;
+      const target = event.target;
+      if (target instanceof Node && paneRef.current?.contains(target)) return;
+      revealAfter.current = { ...want, focus: false };
+    };
+    document.addEventListener("pointerdown", away, true);
+    return () => document.removeEventListener("pointerdown", away, true);
+  }, []);
   const [reveal, setReveal] = useState<Reveal | null>(null);
   const revealRef = useRef(reveal);
   revealRef.current = reveal;
@@ -302,7 +318,14 @@ export function FlowPane({
   shownRef.current = shown;
   // What is on screen decides, so the whole graph drawn while the chain lays
   // out, or after its layout failed, dims and pins as an unpinned one does.
-  const filtered = drawn?.cut === true;
+  // A chain that holds every box is drawn as the whole graph, and is the
+  // pinned chain once pinned.
+  const filtered =
+    drawn?.cut === true ||
+    (pick.pinned !== null &&
+      shown === input &&
+      drawn?.input === input &&
+      shownSub?.hidden === 0);
   // Read when a new graph comes, so a new selection alone keeps nothing again.
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
@@ -608,6 +631,7 @@ export function FlowPane({
                 setReveal((r) => (r?.seq === seq ? null : r))
               }
               pinShowsChain
+              pinNamed
               onNodeClick={(id) =>
                 act({
                   kind: "click",

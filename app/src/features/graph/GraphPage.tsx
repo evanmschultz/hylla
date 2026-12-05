@@ -212,11 +212,12 @@ function GraphBody({
   const sheetRef = React.useRef<HTMLElement | null>(null);
   const canvasRootRef = React.useRef<HTMLDivElement | null>(null);
   const flowRootRef = React.useRef<HTMLDivElement | null>(null);
-  /** Where focus goes when the info box closes over the flow. */
+  /** Where focus goes when the info box closes over the flow: its drawing,
+   * or the flow's frame while no drawing is shown. */
   const flowElement = React.useCallback(
     (): HTMLElement | null =>
       flowRootRef.current?.querySelector<HTMLElement>("section.flow-surface") ??
-      null,
+      flowRootRef.current,
     [],
   );
   /** Where focus goes when the info box closes with focus inside it. */
@@ -317,6 +318,7 @@ function GraphBody({
       >
         <div
           ref={flowRootRef}
+          tabIndex={-1}
           className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
           data-testid="graph-flow-root"
         >
@@ -513,7 +515,7 @@ function GraphReader(): null {
 function GraphFrame(): React.ReactElement {
   const rootRef = React.useRef<HTMLDivElement | null>(null);
   const layout = useContainerLayout(rootRef);
-  const [paneLayout, setPaneLayout] = useGraphPaneLayout();
+  const [paneLayout, setPaneLayout, layoutKnown] = useGraphPaneLayout();
   const [packages, setPackages, packagesKnown] = useGraphPackages();
   React.useEffect(() => {
     useGraphStore.getState().setFlowShown(paneLayout === "flow");
@@ -548,7 +550,9 @@ function GraphFrame(): React.ReactElement {
       }
     >
       {packagesKnown && <GraphReader />}
-      <GraphBody paneLayout={paneLayout} />
+      {/* Neither layout is drawn for the fallback while the kept one is read,
+          so a kept Flow never starts the map's surface first. */}
+      {layoutKnown && <GraphBody paneLayout={paneLayout} />}
       <ReadAnnouncer />
       <ArtifactPane />
       <IngestLauncher />

@@ -145,7 +145,10 @@ export function subFlowInput(
 const optional = <K extends string, V>(key: K, value: V | undefined) =>
   (value === undefined ? {} : { [key]: value }) as Partial<Record<K, V>>;
 
-/** Each given level as its rank among the levels given; NO_LEVEL stays. */
+/** Each given level as its rank among the levels given; NO_LEVEL stays.
+ * Mixed with NO_LEVEL, a box the layout places under a given parent can
+ * share a band with its own given child (card
+ * d228f48d-e26d-43f5-97c4-fe0f69f571a8); no caller mixes them today. */
 function denseLevels(level: Int32Array | undefined): Int32Array | undefined {
   if (level === undefined) return undefined;
   const used = [...new Set(level)].filter((l) => l !== NO_LEVEL);

@@ -209,6 +209,7 @@ jobs:
             tauri_suites: ${{ steps.plan.outputs.tauri_suites }}
             frontend_static: ${{ steps.plan.outputs.frontend_static }}
             frontend_unit: ${{ steps.plan.outputs.frontend_unit }}
+            frontend_selection: ${{ steps.plan.outputs.frontend_selection }}
             deps_security: ${{ steps.plan.outputs.deps_security }}
             carried: ${{ steps.plan.outputs.carried }}
             push_base: ${{ steps.plan.outputs.push_base }}
@@ -344,6 +345,10 @@ jobs:
                       for job in lint test tauri_suites frontend_static frontend_unit deps_security mac_crates; do
                           grep -qx "$job=true" "$RUNNER_TEMP/plan" || { echo "::error::the plan of every job left out $job"; exit 1; }
                       done
+                      if [[ "$(grep '^frontend_selection=' "$RUNNER_TEMP/plan")" != 'frontend_selection={"app":"full","mobile":"full","real_programs":true}' ]]; then
+                          echo "::error::the full plan must run both frontend suites and real-programs"
+                          exit 1
+                      fi
                   elif [ "$EVENT" = pull_request ]; then
                       cargo xtask gate-plan --github-output --event "$EVENT" --base "$BASE_SHA" --carry "$HEAD_SHA" > "$RUNNER_TEMP/plan"
                   elif [ "$EVENT" = push ]; then
@@ -1094,9 +1099,17 @@ jobs:
               run: cargo xtask ci-job frontend-static
 
             # Each runs even when the other failed.
-            - name: Frontend unit
+            - name: Run selected frontend tests
+              id: unit
               if: ${{ !cancelled() && needs.changes.outputs.frontend_unit == 'true' }}
+              env:
+                  XTASK_CI_FRONTEND_SELECTION: ${{ needs.changes.outputs.frontend_selection }}
               run: cargo xtask ci-job frontend-unit
+
+            # Carry reads this step name. Only a complete run earns credit for the whole group.
+            - name: Frontend unit
+              if: ${{ steps.unit.outcome == 'success' && fromJSON(needs.changes.outputs.frontend_selection).app == 'full' && fromJSON(needs.changes.outputs.frontend_selection).mobile == 'full' && fromJSON(needs.changes.outputs.frontend_selection).real_programs }}
+              run: echo 'Both projects and the real-programs tests passed.'
 
     mac-crates:
         name: mac crates

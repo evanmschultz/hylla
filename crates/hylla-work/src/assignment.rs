@@ -242,7 +242,7 @@ pub enum AssignmentError {
 /// The assignment's key: one per duty on a card. Each part is escaped as one
 /// key segment, and the separator cannot occur in either, so no two pairs of
 /// card and duty share a key.
-fn assignment_key(card: &NodeId, duty: Option<&str>) -> String {
+pub(crate) fn assignment_key(card: &NodeId, duty: Option<&str>) -> String {
     let part = |raw: &str| {
         raw.replace('%', "%25")
             .replace('/', "%2F")
@@ -312,7 +312,11 @@ fn check_holder_finishes(
 }
 
 impl WorkGraph {
-    fn assignment_id(&self, card: &NodeId, duty: Option<&str>) -> Result<NodeId, WorkError> {
+    pub(crate) fn assignment_id(
+        &self,
+        card: &NodeId,
+        duty: Option<&str>,
+    ) -> Result<NodeId, WorkError> {
         self.id_for(WorkNodeKind::Assignment, &assignment_key(card, duty))
     }
 

@@ -331,7 +331,8 @@ impl std::fmt::Display for TookOver {
 pub struct LaunchCalls<'a> {
     /// Called once the start line is filled, just before the program starts, with what starts.
     /// A terminal signal seen right after this call still stops the launch, and then no program
-    /// starts.
+    /// starts. It must not panic: the launch catches no panic here, so its record would stay
+    /// starting and hold its name.
     pub starting: Box<dyn FnOnce(&Starting) + Send + 'a>,
     /// Called at once when a terminal signal arrives while a step of the launch runs, before the
     /// program starts, with one line in the core's words. The step runs to its end, and then
@@ -2639,13 +2640,14 @@ fn took_over_apart(err: AgentStartError) -> (Option<TookOver>, AgentStartError) 
 }
 
 /// What a failed draw left of its record, as the draw's error `err` says it. Two errors may
-/// leave the record, and their own words say why. Two come only after the draw saved the record
-/// and removed it again, and so does every stop after a save that took a name over. Every
-/// other error gives none saved: most come before any save or from a refused save, and the few
-/// that can follow a save the draw then removed are not told apart.
+/// leave the record, and their own words say why. Three come only after the draw saved the
+/// record and removed it again, and so does every stop after a save that took a name over. Every
+/// other error gives none saved: it comes before any save, from a refused save, or on a later
+/// try, once the record of an earlier try was removed.
 fn draw_stop_record(err: &AgentStartError) -> RecordState {
     use AgentStartError::{
-        NameTaken, NotAdmitted, OwnerLost, RemoveRefusedStart, StoppedAfterTakeOver,
+        NameTaken, NamesUnreadAfterSave, NotAdmitted, OwnerLost, RemoveRefusedStart,
+        StoppedAfterTakeOver,
     };
     match err {
         StoppedAfterTakeOver { source, .. } => match draw_stop_record(source) {
@@ -2656,7 +2658,8 @@ fn draw_stop_record(err: &AgentStartError) -> RecordState {
         NameTaken {
             by: TakenBy::Board, ..
         }
-        | NotAdmitted { .. } => RecordState::Removed,
+        | NotAdmitted { .. }
+        | NamesUnreadAfterSave(_) => RecordState::Removed,
         _ => RecordState::NoneSaved,
     }
 }
@@ -7896,12 +7899,11 @@ mod tests {
     /// not take it over. The program of the one that starts waits until the other has stopped,
     /// so the name is still held when the other reads or saves. Which of the two wins, and
     /// whether both read before either writes, is not chosen here: the store's own test of two
-    /// saves at once holds them at that point.
+    /// saves at once holds them at that point. So the store's guards on the end write are not
+    /// what this checks: with them dropped, this still passes.
     ///
-    /// Red: in `agent_record_save_taking_over_with` in hylla-settings, drop
-    /// `AND holds_name = 1` and the state guard from the end write, and change
-    /// `(changed == 1).then_some(short_id)` to `Some(short_id)`, with `first_clash` skipped:
-    /// both take over.
+    /// Red: in `run_begun`, change `took_over: begun.took_over.clone(),` to `took_over: None,`:
+    /// no start says it took the name over.
     #[cfg(target_os = "macos")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_saved_and_a_new_start_at_once_take_the_name_over_once() {
@@ -8156,7 +8158,9 @@ mod tests {
     /// read, with or without an interrupt while the draw ran. Its own record is removed, and
     /// the old record stays ended.
     ///
-    /// Red: in `took_over_line`, change `let free = *name_admitted` to `let free = true`.
+    /// Red: in `took_over_line`, change `let free = *name_admitted` to `let free = true`. Also
+    /// red: in `admitted` in `agent_start.rs`, make the `Admission::NotAdmitted` arm answer
+    /// `None`: an unreadable lock then stops as a name the board holds.
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn a_take_over_stopped_at_the_board_s_check_never_says_the_name_is_free() {
@@ -8210,6 +8214,26 @@ mod tests {
                 signal,
                 "{case}: {err:?}"
             );
+            // An interrupt may give its own fault, so the check's stop is read only without one.
+            if !signal {
+                let draw = match &err.source {
+                    LaunchFault::Draw(draw) => Some(&**draw),
+                    _ => None,
+                };
+                let at_the_check = match board {
+                    Board::Holds => matches!(
+                        draw,
+                        Some(AgentStartError::NameTaken {
+                            by: TakenBy::Board,
+                            ..
+                        })
+                    ),
+                    Board::Unreadable => {
+                        matches!(draw, Some(AgentStartError::NotAdmitted { .. }))
+                    }
+                };
+                assert!(at_the_check, "{case}: {err:?}");
+            }
             let took = err.took_over.as_deref().expect("the take-over is carried");
             assert_eq!((took.name.as_str(), &took.from), ("ana", &old), "{case}");
             let line = err.took_over_line().expect("a take-over line");
@@ -8772,10 +8796,36 @@ mod tests {
                 RecordState::NoneSaved,
             ),
             (AgentStartError::Cancelled, RecordState::NoneSaved),
+            (
+                AgentStartError::NamesUnreadAfterSave(SettingsError::CorruptRow(
+                    "board.aliases".to_owned(),
+                )),
+                RecordState::Removed,
+            ),
+            (
+                AgentStartError::StoppedAfterTakeOver {
+                    name: name(),
+                    took_over_from: ShortId::parse("aaaaaa").expect("a short id"),
+                    source: Box::new(AgentStartError::OwnerLost),
+                },
+                RecordState::NotConfirmed,
+            ),
         ];
         for (err, want) in cases {
             assert_eq!(draw_stop_record(&err), want, "{err:?}");
         }
+        let lost = AgentStartError::StoppedAfterTakeOver {
+            name: name(),
+            took_over_from: ShortId::parse("aaaaaa").expect("a short id"),
+            source: Box::new(AgentStartError::OwnerLost),
+        };
+        let (took, record, inner) = draw_stopped(lost);
+        assert_eq!(
+            took.map(|took| (took.name, took.from.as_str().to_owned())),
+            Some(("ana".to_owned(), "aaaaaa".to_owned()))
+        );
+        assert_eq!(record, RecordState::NotConfirmed);
+        assert!(matches!(inner, AgentStartError::OwnerLost), "{inner:?}");
     }
 
     /// A preview with a given name puts the name in the line with no mark, lists only the short

@@ -1618,3 +1618,275 @@ async fn the_write_state_read_gives_the_number_the_place_and_the_text_count() {
         None
     );
 }
+
+/// A card of another scope: its artifact is `artifact_id` on `main`.
+fn foreign(artifact_id: &str, key: &str) -> Node {
+    let other = ArtifactRef::new(artifact_id, "main").expect("artifact");
+    let mut node = make_node(&other, key, 0);
+    node.core.kind = "work.card".into();
+    node.core.content = Some("{\"body\":\"x\"}".into());
+    node
+}
+
+/// A Lean file holds one scope: once it holds rows of one, a write of any
+/// other scope is refused under the lock, whether that scope sorts before or
+/// after the stored one, and writes nothing, the clock too. The control: a
+/// write of the stored scope still lands.
+#[tokio::test]
+async fn a_lean_file_holds_one_scope() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("work.db");
+    let store = lean(&path).await;
+    let made = write(
+        &store,
+        ops(vec![
+            make("a", "one"),
+            LeanOp::PutPlace {
+                place: place("a", "ready"),
+                expected: None,
+            },
+        ]),
+    )
+    .await
+    .expect("the first scope");
+    // "a.below" sorts before "hylla.work", and "z.above" after it.
+    for other in ["a.below", "z.above"] {
+        let theirs = Scope::Artifact(ArtifactRef::new(other, "main").expect("artifact"));
+        let node = foreign(other, "x");
+        let cases: Vec<(&str, LeanBoardWrite)> = vec![
+            (
+                "a new item",
+                ops(vec![LeanOp::MakeNode {
+                    node: node.clone(),
+                    maker: "ann".into(),
+                }]),
+            ),
+            (
+                "an update",
+                ops(vec![LeanOp::UpdateNode {
+                    node: node.clone(),
+                    expected: made,
+                }]),
+            ),
+            (
+                "a place",
+                ops(vec![LeanOp::PutPlace {
+                    place: LeanPlace {
+                        card: node.core.id.clone(),
+                        ..place("a", "ready")
+                    },
+                    expected: None,
+                }]),
+            ),
+            (
+                "a removal",
+                ops(vec![LeanOp::RemoveNode {
+                    id: node.core.id.clone(),
+                    expected: made,
+                    trace: trace("work.card"),
+                }]),
+            ),
+            (
+                "a change row alone",
+                LeanBoardWrite {
+                    ops: vec![],
+                    changes: vec![LeanChange {
+                        item: node.core.id.clone(),
+                        ..change("a", LeanChangeField::Title)
+                    }],
+                },
+            ),
+        ];
+        let before = rows(&path);
+        for (case, lean_write) in cases {
+            let outcome = Storage::lean_board_write(&store, &theirs, &lean_write).await;
+            assert!(
+                matches!(&outcome, Err(StorageError::LeanWriteInvalid { reason })
+                    if reason.contains("one scope") && reason.contains(&format!("artifact {other}@main"))),
+                "{other}, {case}: {outcome:?}"
+            );
+            assert_eq!(rows(&path), before, "{other}, {case}: nothing landed");
+            assert_eq!(
+                clock(&path),
+                made.value(),
+                "{other}, {case}: the clock stays"
+            );
+        }
+    }
+    let next = write(&store, ops(vec![make("b", "two")]))
+        .await
+        .expect("the same scope still lands");
+    assert_eq!(next.value() - made.value(), Snapshot::SCALE);
+}
+
+/// An operation whose own item or link names another scope than its write's
+/// is refused before the lock, on an empty file too, and writes nothing.
+#[tokio::test]
+async fn an_operation_naming_another_scope_is_refused() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("work.db");
+    let store = lean(&path).await;
+    let node = foreign("z.above", "x");
+    let mut edge = link("a", "b");
+    edge.scope = node.core.scope.clone();
+    let cases: Vec<(&str, LeanOp)> = vec![
+        (
+            "a new item of another scope",
+            LeanOp::MakeNode {
+                node: node.clone(),
+                maker: "ann".into(),
+            },
+        ),
+        (
+            "an update of another scope",
+            LeanOp::UpdateNode {
+                node: node.clone(),
+                expected: committed(1),
+            },
+        ),
+        ("a link of another scope", LeanOp::MakeEdge { edge }),
+    ];
+    for (case, op) in cases {
+        let before = rows(&path);
+        let outcome = write(&store, ops(vec![make("a", "one"), make("b", "two"), op])).await;
+        assert!(
+            matches!(&outcome, Err(StorageError::LeanWriteInvalid { reason }) if reason.contains("another scope")),
+            "{case}: {outcome:?}"
+        );
+        assert_eq!(rows(&path), before, "{case}: nothing landed");
+    }
+}
+
+/// Ending a saved order names no number: a move that landed since the
+/// writer read the card keeps its column, only the saved rank goes, and the
+/// card is stamped with the write's number. A card that holds no saved
+/// rank keeps its row as it is, its number too. A card with no place row is
+/// refused and nothing is written.
+#[tokio::test]
+async fn a_saved_rank_clear_keeps_a_move_that_landed_meanwhile() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("work.db");
+    let store = lean(&path).await;
+    let made = write(
+        &store,
+        ops(vec![
+            make("p", "no place"),
+            make("a", "one"),
+            LeanOp::PutPlace {
+                place: LeanPlace {
+                    saved_rank: Some("a0".into()),
+                    ..place("a", "ready")
+                },
+                expected: None,
+            },
+        ]),
+    )
+    .await
+    .expect("make");
+    let moved = write(
+        &store,
+        ops(vec![LeanOp::PutPlace {
+            place: LeanPlace {
+                saved_rank: Some("a0".into()),
+                pinned: true,
+                ..place("a", "doing")
+            },
+            expected: Some(made),
+        }]),
+    )
+    .await
+    .expect("a move the clearer did not read");
+    let cleared = write(&store, ops(vec![LeanOp::ClearSavedRank { card: id("a") }]))
+        .await
+        .expect("clear");
+    assert_eq!(cleared.value() - moved.value(), Snapshot::SCALE);
+    let state = store
+        .lean_item_state(&scope(), &id("a"))
+        .await
+        .expect("state")
+        .expect("a row");
+    assert_eq!(state.changed_seq, cleared, "the card is stamped");
+    assert_eq!(
+        state.place,
+        Some(LeanPlace {
+            pinned: true,
+            ..place("a", "doing")
+        }),
+        "the moved column and pin stay; the saved rank is gone"
+    );
+
+    write(&store, ops(vec![LeanOp::ClearSavedRank { card: id("a") }]))
+        .await
+        .expect("a clear of no saved rank");
+    let kept = store
+        .lean_item_state(&scope(), &id("a"))
+        .await
+        .expect("state")
+        .expect("a row");
+    assert_eq!(kept, state, "no saved rank: nothing is stamped or changed");
+
+    let before = rows(&path);
+    let outcome = write(&store, ops(vec![LeanOp::ClearSavedRank { card: id("p") }])).await;
+    assert!(
+        matches!(outcome, Err(StorageError::LeanWriteInvalid { .. })),
+        "{outcome:?}"
+    );
+    assert_eq!(rows(&path), before, "nothing landed");
+}
+
+/// A writer that rewrites an item reads its row and its write state in one
+/// statement: the content and the number are of the same write, and the
+/// state equals the state read alone; `None` for an id with no row.
+#[tokio::test]
+async fn the_item_read_gives_the_row_and_its_state_of_one_write() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("work.db");
+    let store = lean(&path).await;
+    let made = write(
+        &store,
+        ops(vec![
+            make("a", "one"),
+            LeanOp::PutPlace {
+                place: place("a", "ready"),
+                expected: None,
+            },
+        ]),
+    )
+    .await
+    .expect("make");
+    let edited = write(
+        &store,
+        LeanBoardWrite {
+            ops: vec![LeanOp::UpdateNode {
+                node: card("a", "two"),
+                expected: made,
+            }],
+            changes: vec![change("a", LeanChangeField::Text)],
+        },
+    )
+    .await
+    .expect("edit");
+    let read = store
+        .lean_item(&scope(), &id("a"))
+        .await
+        .expect("read")
+        .expect("a row");
+    assert_eq!(read.node.core.id, id("a"));
+    assert_eq!(
+        read.node.core.content.as_deref(),
+        Some("{\"body\":\"two\"}")
+    );
+    assert_eq!(read.node.version.snapshot_start, made, "its start stays");
+    assert_eq!(read.state.changed_seq, edited);
+    assert_eq!(
+        Some(read.state),
+        store
+            .lean_item_state(&scope(), &id("a"))
+            .await
+            .expect("state")
+    );
+    assert_eq!(
+        store.lean_item(&scope(), &id("none")).await.expect("read"),
+        None
+    );
+}

@@ -304,6 +304,37 @@ impl EventIdGen {
         }
         EventId(format_uuidv7(self.last_ms, self.counter))
     }
+
+    /// A generator whose next id sorts strictly after `stored`, whatever the
+    /// clock reads: it resumes from the timestamp and counter `stored` holds.
+    /// `None` when `stored` is not an id this generator's layout makes.
+    pub fn seeded_after(stored: &EventId) -> Option<Self> {
+        let (last_ms, counter) = parse_uuidv7(stored.as_str())?;
+        Some(Self { last_ms, counter })
+    }
+}
+
+/// The `(ms, counter)` pair [`format_uuidv7`] packed into `id`, or `None`
+/// when `id` is not exactly the string it makes for some pair.
+fn parse_uuidv7(id: &str) -> Option<(u64, u64)> {
+    let hex: String = id.split('-').collect();
+    if hex.len() != 32 {
+        return None;
+    }
+    let mut b = [0u8; 16];
+    for (i, byte) in b.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    let ms = b[..6]
+        .iter()
+        .fold(0_u64, |acc, &byte| (acc << 8) | u64::from(byte));
+    let rand_a = (u64::from(b[6] & 0x0F) << 8) | u64::from(b[7]);
+    let rest = b[9..14]
+        .iter()
+        .fold(0_u64, |acc, &byte| (acc << 8) | u64::from(byte));
+    let rest = (rest << 6) | u64::from(b[14] >> 2);
+    let counter = (rand_a << 52) | (u64::from(b[8] & 0x3F) << 46) | rest;
+    (format_uuidv7(ms, counter) == id).then_some((ms, counter))
 }
 
 /// Packs a 48-bit ms timestamp + a monotonic counter into a hyphenated UUIDv7
@@ -486,12 +517,13 @@ fn now_unix_ms() -> u64 {
 /// persists to the append-only log THEN broadcasts, so a received event is
 /// always already replayable (AC1).
 ///
-/// **ONE emitter per `settings.db`.** [`EventId`]s are namespaced ONLY by the
-/// generator (ms + per-generator counter, no run/emitter identity in the id) —
-/// two emitters over the SAME db whose first emit lands in the same ms would both
-/// mint `counter=0` and collide on the log's PK (a loud `event_append` error, not
-/// silent). Multiplex every run of a db through this single emitter (`run_id` is
-/// an [`Self::emit`] arg), never one-emitter-per-run on a shared db.
+/// **ONE live emitter per `settings.db`.** A new emitter's first emit seeds its
+/// generator from the newest id in the log, so an emitter made after an earlier
+/// one is gone (a restart) mints after every stored id. The seed is read once:
+/// two emitters alive on the SAME db at once can still mint the same id and
+/// collide on the log's PK (a loud `event_append` error, not silent). Multiplex
+/// every run of a db through this single emitter (`run_id` is an
+/// [`Self::emit`] arg), never one-emitter-per-run on a shared db.
 ///
 /// The [`EventIdGen`] lives behind an ASYNC [`Mutex`] held across the whole
 /// mint→persist→broadcast critical section: concurrent `emit()` calls on a shared
@@ -501,7 +533,8 @@ fn now_unix_ms() -> u64 {
 pub struct EventEmitter {
     db: SettingsDb,
     tx: broadcast::Sender<Event>,
-    id_gen: Mutex<EventIdGen>,
+    /// `None` until the first emit seeds it from the log's newest id.
+    id_gen: Mutex<Option<EventIdGen>>,
 }
 
 impl EventEmitter {
@@ -513,7 +546,7 @@ impl EventEmitter {
         Self {
             db,
             tx,
-            id_gen: Mutex::new(EventIdGen::new()),
+            id_gen: Mutex::new(None),
         }
     }
 
@@ -659,6 +692,16 @@ impl EventEmitter {
         .await
     }
 
+    /// A generator that mints after the newest id in the log, so a new emitter
+    /// over a db an earlier one wrote never repeats or undercuts its ids. An
+    /// id this layout does not make (a hand-written test row) seeds nothing.
+    async fn seeded_id_gen(&self) -> Result<EventIdGen, EventError> {
+        let newest = self.db.event_last_id().await?;
+        Ok(newest
+            .and_then(|id| EventIdGen::seeded_after(&EventId(id)))
+            .unwrap_or_default())
+    }
+
     async fn emit_resolved(
         &self,
         name: EventName,
@@ -677,8 +720,13 @@ impl EventEmitter {
         // order (a live receive-order fold matches replay-from-"0", AC2). On a
         // persist error the counter has already advanced — ids stay monotonic,
         // that id value is simply never used (no reuse, still fail-loud).
-        let mut idgen = self.id_gen.lock().await;
+        let mut slot = self.id_gen.lock().await;
+        let mut idgen = match slot.take() {
+            Some(idgen) => idgen,
+            None => self.seeded_id_gen().await?,
+        };
         let id = idgen.next_id(ts_ms);
+        *slot = Some(idgen);
         let event = Event {
             id,
             ts_ms,
@@ -911,6 +959,104 @@ mod tests {
         assert_eq!(bytes[14], b'7');
         // variant nibble (first char of 4th group) ∈ {8,9,a,b}
         assert!(matches!(bytes[19], b'8' | b'9' | b'a' | b'b'));
+    }
+
+    /// An id read back gives the pair it was made from; a string the layout
+    /// does not make gives none.
+    #[test]
+    fn a_minted_id_parses_back_to_its_timestamp_and_counter() {
+        let pairs = [
+            (0_u64, 0_u64),
+            (1_000, 7),
+            (0x0189_1B2C_3D4E, (1 << 52) + (1 << 46) + 3),
+            (0x0FFF_FFFF_FFFF, u64::MAX),
+        ];
+        for (ms, counter) in pairs {
+            let id = format_uuidv7(ms, counter);
+            assert_eq!(parse_uuidv7(&id), Some((ms, counter)), "{id}");
+        }
+        let minted = format_uuidv7(1_000, 7);
+        let refused = [
+            ("empty", String::new()),
+            ("a test's short id", "e1".to_owned()),
+            ("upper case", minted.to_uppercase()),
+            ("version 4", minted.replacen("-7", "-4", 1)),
+            ("no hyphens", minted.replace('-', "")),
+            ("last byte set", format!("{}1", &minted[..35])),
+        ];
+        for (case, id) in refused {
+            assert_eq!(parse_uuidv7(&id), None, "{case}: {id}");
+        }
+    }
+
+    /// A generator seeded from a stored id mints after it for a clock behind,
+    /// equal to and ahead of the stored timestamp.
+    #[test]
+    fn a_seeded_generator_mints_after_the_stored_id() {
+        let stored = [(1_000_u64, 0_u64), (1_000, 41), (0x0189_1B2C_3D4E, 1 << 46)];
+        for (ms, counter) in stored {
+            let stored = EventId(format_uuidv7(ms, counter));
+            for (clock, now) in [("behind", ms - 1), ("equal", ms), ("ahead", ms + 1)] {
+                let mut idgen = EventIdGen::seeded_after(&stored)
+                    .unwrap_or_else(|| panic!("{stored:?} is a minted id"));
+                let next = idgen.next_id(now);
+                assert!(next > stored, "clock {clock}: {next:?} !> {stored:?}");
+            }
+        }
+    }
+
+    /// A new emitter over a log that already holds events mints after the
+    /// newest one at once: after a burst from an emitter just dropped, and after
+    /// an event from a clock a day ahead.
+    #[tokio::test]
+    async fn a_new_emitter_mints_after_the_newest_stored_id() {
+        async fn emit_one(emitter: &EventEmitter) -> Result<Event, EventError> {
+            emitter
+                .emit(
+                    EventName::StepStarted,
+                    Some("r1".into()),
+                    Some("wf".into()),
+                    Some("a".into()),
+                    json!({}),
+                )
+                .await
+        }
+        let db = SettingsDb::open_in_memory().await.expect("open");
+
+        let first = EventEmitter::new(db.clone(), 16);
+        let mut newest = None;
+        for _ in 0..64 {
+            newest = Some(emit_one(&first).await.expect("first emitter").id);
+        }
+        drop(first);
+        let newest = newest.expect("the burst emitted");
+        let second = EventEmitter::new(db.clone(), 16);
+        let next = emit_one(&second)
+            .await
+            .expect("a new emitter mints no id the log holds");
+        assert!(next.id > newest, "{:?} !> {newest:?}", next.id);
+        drop(second);
+
+        let ahead_ms = now_unix_ms() + 86_400_000;
+        let ahead = EventIdGen::new().next_id(ahead_ms);
+        db.event_append(&EventRow {
+            id: ahead.as_str().to_owned(),
+            ts_ms: i64::try_from(ahead_ms).expect("fits"),
+            scope: "step".to_owned(),
+            run_id: Some("r1".to_owned()),
+            workflow: Some("wf".to_owned()),
+            step_key: Some("a".to_owned()),
+            name: "step_started".to_owned(),
+            payload: json!({}),
+            caused_by: None,
+        })
+        .await
+        .expect("log an event from a clock ahead");
+        let third = EventEmitter::new(db, 16);
+        let next = emit_one(&third)
+            .await
+            .expect("a new emitter mints no id the log holds");
+        assert!(next.id > ahead, "{:?} !> {ahead:?}", next.id);
     }
 
     /// AC1: persist-then-broadcast — a subscriber that receives an event can

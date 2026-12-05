@@ -3,8 +3,8 @@
 /**
  * The settings SECTIONS, rendered for real and judged by axe in jsdom: the
  * names and roles of every switch, dropdown and field a person meets in
- * Settings. `frontend-unit` runs this on every push, so hosted CI sees a
- * nameless control here, not only the local gate's Playwright scans.
+ * Settings. The hosted `frontend-unit` step checks for nameless controls here
+ * when the change selects this file or the whole app suite.
  *
  * Native commands answer through Tauri's own IPC mock with empty or absent
  * rows. What this may claim: how each section's MARKUP announces itself.

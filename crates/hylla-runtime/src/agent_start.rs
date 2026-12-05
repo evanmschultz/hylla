@@ -33,7 +33,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use futures::future::Either;
@@ -167,7 +167,9 @@ pub enum AgentStartError {
     #[error("the start was cancelled before its agent was handed over")]
     Cancelled,
     /// The task that owned the start ended before it answered, as a runtime shutting down ends
-    /// it. A record it had saved is left as it stood.
+    /// it. A record it had saved is left as it stood. When a draw's save had taken a name over
+    /// before that end, the caller gets [`AgentStartError::StoppedAfterTakeOver`] with this
+    /// inside.
     #[error("the start's owner task ended before it answered")]
     OwnerLost,
     /// The spawner could not make the run ready. No record exists and no short id was drawn.
@@ -180,10 +182,18 @@ pub enum AgentStartError {
         /// The id the caller gave.
         type_id: String,
     },
-    /// The stored type, the given short ids, the held names or the board's names could not be
-    /// read. A record saved before the board's names were read was removed first.
+    /// The stored type, the given short ids or the held names could not be read. No record of
+    /// this start is left saved.
     #[error("the stored agent facts could not be read")]
     Read(#[source] SettingsError),
+    /// The board's names could not be read after the record was saved, so the name was not
+    /// proven free. The record was removed; when its removal failed, the caller gets
+    /// [`AgentStartError::RemoveRefusedStart`] with this inside.
+    #[error(
+        "the board's names could not be read after the record was saved, so the name was not \
+         proven free"
+    )]
+    NamesUnreadAfterSave(#[source] SettingsError),
     /// No free short id could be drawn.
     #[error(transparent)]
     ShortId(#[from] ShortIdError),
@@ -760,8 +770,9 @@ pub struct DrawnAgent {
 /// taken is removed, so a caller that goes away leaves no record. A removal that fails is logged
 /// with the short id and the name, as not confirmed. One case leaves the record as it stood:
 /// the owner task itself ends before it hears that the pair was taken, as at runtime shutdown or
-/// a panic. When that end comes before it answers, the caller gets
-/// [`AgentStartError::OwnerLost`] or the panic.
+/// a panic. When that end comes before it answers, the caller gets the panic, or
+/// [`AgentStartError::OwnerLost`]: inside [`AgentStartError::StoppedAfterTakeOver`] when its
+/// save had taken a name over, since that record of an earlier boot stays ended.
 ///
 /// Nothing here marks the record living, ends it, or frees its name or terminal. The record
 /// stays starting and holds its name until the caller marks it living or removes it. A caller
@@ -772,8 +783,9 @@ pub struct DrawnAgent {
 /// [`AgentStartError::GivenNameInvalid`] when the given name is not a board name;
 /// [`AgentStartError::GivenNameHyphen`] when it starts with a hyphen;
 /// [`AgentStartError::UnknownAgentType`] when no stored type has the id;
-/// [`AgentStartError::Read`] when the type, the given short ids, the held names or the board's
-/// names could not be read; [`AgentStartError::ShortId`] when no free short id could be drawn;
+/// [`AgentStartError::Read`] when the type, the given short ids or the held names could not be
+/// read; [`AgentStartError::NamesUnreadAfterSave`] when the board's names could not be read after
+/// the save; [`AgentStartError::ShortId`] when no free short id could be drawn;
 /// [`AgentStartError::Name`] when the rule gives no free name; [`AgentStartError::Save`] for a
 /// save refused for any other reason than a taken name or short id, as a held terminal is;
 /// [`AgentStartError::NameTaken`] when an agent or a board session holds the given name;
@@ -782,7 +794,8 @@ pub struct DrawnAgent {
 /// [`AgentStartError::RemoveRefusedStart`] when a refused record could not be removed;
 /// [`AgentStartError::StoppedAfterTakeOver`], with the refusal inside, when the save took a
 /// given name over before the refusal;
-/// [`AgentStartError::OwnerLost`] when the owner task ended before it answered. A refusal has
+/// [`AgentStartError::OwnerLost`] when the owner task ended before it answered, inside
+/// [`AgentStartError::StoppedAfterTakeOver`] after a save that took a name over. A refusal has
 /// no short id field of its own; a settings error inside one may name the short id. Only
 /// [`AgentStartError::GivenNameInvalid`], [`AgentStartError::GivenNameHyphen`],
 /// [`AgentStartError::NotAdmitted`], [`AgentStartError::RemoveRefusedStart`] and
@@ -793,7 +806,26 @@ pub struct DrawnAgent {
 pub async fn draw_agent(input: DrawAgent) -> Result<DrawnAgent, AgentStartError> {
     let (reply, answer) = oneshot::channel();
     let (taken, heard_taken) = oneshot::channel();
-    let owner = tokio::spawn(own_draw(input, reply, heard_taken));
+    let took_over = Arc::new(OnceLock::new());
+    let owner = tokio::spawn(own_draw(input, reply, heard_taken, Arc::clone(&took_over)));
+    answer_of(owner, answer, taken, &took_over).await
+}
+
+/// The name, and the short id of the record of an earlier boot, that a draw's save took over.
+type TookOverSlot = OnceLock<(String, ShortId)>;
+
+/// The caller's side of a draw: the answer of the owner task `owner` on `answer`, and the word on
+/// `taken` that the pair was taken. When the owner ends before it answers, `took_over` says
+/// whether its save had taken a name over.
+///
+/// # Panics
+/// When the owner task panicked before it answered: its panic is passed on.
+async fn answer_of(
+    owner: tokio::task::JoinHandle<()>,
+    answer: oneshot::Receiver<Result<DrawnAgent, AgentStartError>>,
+    taken: oneshot::Sender<()>,
+    took_over: &TookOverSlot,
+) -> Result<DrawnAgent, AgentStartError> {
     match answer.await {
         Ok(answer) => {
             // WHY: no await may come between the take and this word, or a drop between them
@@ -806,8 +838,60 @@ pub async fn draw_agent(input: DrawAgent) -> Result<DrawnAgent, AgentStartError>
         // The owner answers on every path that returns, so a closed reply means it ended early.
         Err(_closed) => match owner.await {
             Err(join) if join.is_panic() => std::panic::resume_unwind(join.into_panic()),
-            Err(_) | Ok(()) => Err(AgentStartError::OwnerLost),
+            Err(_) | Ok(()) => Err(owner_lost(took_over)),
         },
+    }
+}
+
+/// The stop of a draw whose owner ended before it answered: [`AgentStartError::OwnerLost`],
+/// inside [`AgentStartError::StoppedAfterTakeOver`] when `took_over` holds a take-over its save
+/// made, since that end is committed and final.
+fn owner_lost(took_over: &TookOverSlot) -> AgentStartError {
+    match took_over.get() {
+        Some((name, from)) => AgentStartError::StoppedAfterTakeOver {
+            name: name.clone(),
+            took_over_from: from.clone(),
+            source: Box::new(AgentStartError::OwnerLost),
+        },
+        None => AgentStartError::OwnerLost,
+    }
+}
+
+/// A store that keeps, in `took_over`, the name and the ended record of a save that took a
+/// name over, so the caller still learns of that end when the owner task ends before it answers.
+struct NotingTakeOver<'a, S> {
+    store: &'a S,
+    took_over: &'a TookOverSlot,
+}
+
+impl<S: RecordStore> RecordStore for NotingTakeOver<'_, S> {
+    async fn taken(&self) -> Result<Taken, SettingsError> {
+        self.store.taken().await
+    }
+
+    async fn save(&self, record: &NewAgentRecord) -> Result<(), SettingsError> {
+        self.store.save(record).await
+    }
+
+    async fn save_taking_over(
+        &self,
+        record: &NewAgentRecord,
+        hosts: &Path,
+    ) -> Result<TakeOver, SettingsError> {
+        let saved = self.store.save_taking_over(record, hosts).await?;
+        if let TakeOver::Saved(Some(from)) = &saved {
+            // WHY ignored: a draw's save commits at most once, so the slot is still empty.
+            let _ = self.took_over.set((record.name.clone(), from.clone()));
+        }
+        Ok(saved)
+    }
+
+    async fn names_of(&self, name: &str) -> Result<Vec<String>, SettingsError> {
+        self.store.names_of(name).await
+    }
+
+    async fn remove_failed_start(&self, short_id: &ShortId) -> Result<(), SettingsError> {
+        self.store.remove_failed_start(short_id).await
     }
 }
 
@@ -815,14 +899,20 @@ pub async fn draw_agent(input: DrawAgent) -> Result<DrawnAgent, AgentStartError>
 /// The draw is wanted while `reply` still has its receiver. After it sends the pair, it waits
 /// on `taken` for the caller's word that it took the pair. The record is removed when the send
 /// fails, or when `taken` closes with no word, since then no caller knows its name or short id.
+/// A save that took a name over is kept in `took_over` as soon as it commits.
 async fn own_draw(
     input: DrawAgent,
     reply: oneshot::Sender<Result<DrawnAgent, AgentStartError>>,
     taken: oneshot::Receiver<()>,
+    took_over: Arc<TookOverSlot>,
 ) {
     let saved = {
         let wanted = || !reply.is_closed();
-        draw_with(&input.settings, &input, &wanted).await
+        let store = NotingTakeOver {
+            store: &input.settings,
+            took_over: &took_over,
+        };
+        draw_with(&store, &input, &wanted).await
     };
     let Saved {
         record: NewAgentRecord { short_id, name, .. },
@@ -1057,7 +1147,8 @@ struct Saved {
 ///
 /// # Errors
 /// [`AgentStartError::Read`], [`AgentStartError::ShortId`] or [`AgentStartError::Name`] when a
-/// read or a draw fails; [`AgentStartError::Save`] for a save refused for any other reason than a
+/// read or a draw fails; [`AgentStartError::NamesUnreadAfterSave`] when the board's names could
+/// not be read after a save; [`AgentStartError::Save`] for a save refused for any other reason than a
 /// taken name or short id; [`AgentStartError::NotAdmitted`] when a lock could not be read;
 /// [`AgentStartError::RemoveRefusedStart`] when a refused record could not be removed;
 /// [`AgentStartError::NameTaken`] when a record or a serve holds the given name;
@@ -1170,7 +1261,7 @@ where
 /// name, and a serve that takes it later binds.
 ///
 /// # Errors
-/// [`AgentStartError::Read`] when the board's names could not be read, and
+/// [`AgentStartError::NamesUnreadAfterSave`] when the board's names could not be read, and
 /// [`AgentStartError::NotAdmitted`] when a lock could not be read, each once the record is
 /// removed; [`AgentStartError::RemoveRefusedStart`], carrying that refusal, when it could not
 /// be.
@@ -1185,7 +1276,7 @@ where
     R: Future<Output = Admission>,
 {
     let refusal = match store.names_of(&record.name).await {
-        Err(err) => Some(AgentStartError::Read(err)),
+        Err(err) => Some(AgentStartError::NamesUnreadAfterSave(err)),
         // The board's current name comes first. A drawn name that is an older name of another
         // session resolves to that session and can never bind, so it is given up as a held
         // name is, and no lock is read for it.
@@ -4328,7 +4419,7 @@ mod tests {
         assert!(
             matches!(
                 &refused,
-                AgentStartError::Read(SettingsError::CorruptRow(_))
+                AgentStartError::NamesUnreadAfterSave(SettingsError::CorruptRow(_))
             ),
             "{refused:?}"
         );
@@ -5251,7 +5342,7 @@ mod tests {
                     by: TakenBy::Board, ..
                 } => "held on the board",
                 AgentStartError::NotAdmitted { .. } => "a lock unread",
-                AgentStartError::Read(_) => "the board's names unread",
+                AgentStartError::NamesUnreadAfterSave(_) => "the board's names unread",
                 other => panic!("{case}: {other:?}"),
             };
             assert_eq!(inner, case);
@@ -5267,6 +5358,96 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    /// A draw whose owner task ends before it answers says which record of an earlier boot its
+    /// save ended, when the save took a name over, and only that the owner was lost otherwise.
+    ///
+    /// Red: in `answer_of`, change `Err(_) | Ok(()) => Err(owner_lost(took_over)),` to
+    /// `Err(_) | Ok(()) => Err(AgentStartError::OwnerLost),`.
+    #[tokio::test]
+    async fn an_owner_lost_after_a_take_over_says_which_record_was_ended() {
+        for (case, took) in [("a take-over saved", true), ("no take-over", false)] {
+            let slot = Arc::new(TookOverSlot::new());
+            let (reply, answer) = oneshot::channel::<Result<DrawnAgent, AgentStartError>>();
+            let (taken, _heard) = oneshot::channel();
+            let noted = Arc::clone(&slot);
+            let owner = tokio::spawn(async move {
+                if took {
+                    let old = ShortId::parse("aaaaaa").expect("a short id");
+                    noted.set(("ana".to_owned(), old)).expect("set once");
+                }
+                // The owner ends before it answers, as at runtime shutdown.
+                drop(reply);
+            });
+            let err = answer_of(owner, answer, taken, &slot)
+                .await
+                .expect_err(case);
+            match (&err, took) {
+                (
+                    AgentStartError::StoppedAfterTakeOver {
+                        name,
+                        took_over_from,
+                        source,
+                    },
+                    true,
+                ) => {
+                    assert_eq!(
+                        (name.as_str(), took_over_from.as_str()),
+                        ("ana", "aaaaaa"),
+                        "{case}"
+                    );
+                    assert!(
+                        matches!(**source, AgentStartError::OwnerLost),
+                        "{case}: {err:?}"
+                    );
+                }
+                (AgentStartError::OwnerLost, false) => {}
+                _ => panic!("{case}: {err:?}"),
+            }
+        }
+    }
+
+    /// Draws a given name through a store that notes a take-over over `inner`, and gives what
+    /// it noted.
+    async fn noted_take_over<S: RecordStore>(inner: &S) -> Option<(String, ShortId)> {
+        let slot = TookOverSlot::new();
+        let store = NotingTakeOver {
+            store: inner,
+            took_over: &slot,
+        };
+        let naming = Naming {
+            type_id: "type",
+            rule: "{type}",
+            type_name: "builder",
+            given: Some("ana"),
+            take_over: Some(Path::new("/hosts")),
+        };
+        let mut n = 0_u32;
+        let mut draw = || {
+            n += 1;
+            n
+        };
+        let admit = admit_sync(admit_all);
+        draw_and_save(&store, &naming, fill_fake, &mut draw, &|| true, &*admit)
+            .await
+            .expect("the draw saves");
+        slot.into_inner()
+    }
+
+    /// The store an owner task draws through keeps the name and the ended record of a save that
+    /// took a name over, and nothing for a save that took none.
+    ///
+    /// Red: in `NotingTakeOver::save_taking_over`, return the save's answer without setting
+    /// `took_over`.
+    #[tokio::test]
+    async fn the_owner_s_store_keeps_a_take_over_its_save_made() {
+        let took =
+            noted_take_over(&TookOverStore(FakeStore::new(|_, _: &NewAgentRecord| None))).await;
+        let old = ShortId::parse("aaaaaa").expect("a short id");
+        assert_eq!(took, Some(("ana".to_owned(), old)));
+        let plain = noted_take_over(&FakeStore::new(|_, _: &NewAgentRecord| None)).await;
+        assert_eq!(plain, None);
     }
 
     /// The real store. Its first read of what is taken waits, once read, until the other draw
@@ -5426,7 +5607,7 @@ mod tests {
         let (reply, answer) = oneshot::channel();
         let (taken, heard_taken) = oneshot::channel();
         let input = draw_input(db, type_id, None, admit_sync(admit_all));
-        let owner = tokio::spawn(own_draw(input, reply, heard_taken));
+        let owner = tokio::spawn(own_draw(input, reply, heard_taken, Arc::default()));
         tokio::time::timeout(Duration::from_secs(10), async {
             while answer.is_empty() {
                 tokio::time::sleep(Duration::from_millis(10)).await;

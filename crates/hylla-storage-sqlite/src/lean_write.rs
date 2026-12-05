@@ -14,6 +14,10 @@
 //! that sits below it at any depth: the write walks the stored parents up
 //! from the new one, a bounded number of steps. An update never changes an
 //! item's kind.
+//!
+//! A Lean file holds one scope: a write whose scope differs from a stored
+//! item row's, or an operation whose own item or link names another scope,
+//! is refused.
 
 use hylla_model::{Edge, EdgeFamily, Node, NodeId, Scope, Snapshot, Validate};
 use hylla_storage::{
@@ -97,6 +101,24 @@ const PUT_PLACE_SQL: &str = "INSERT INTO board_place
             pinned = excluded.pinned, archived = excluded.archived,
             colour = excluded.colour, parent = excluded.parent";
 
+/// Whether an item row of a scope ordered before the write's is stored: one
+/// seek on the unique index of `nodes`, whose key starts with the scope.
+const SCOPE_BELOW_SQL: &str = "SELECT EXISTS(SELECT 1 FROM nodes
+     WHERE (scope_kind, artifact_id, branch) < (?1, ?2, ?3) LIMIT 1)";
+
+/// Whether an item row of a scope ordered after the write's is stored: one
+/// seek on the same index, from the other side.
+const SCOPE_ABOVE_SQL: &str = "SELECT EXISTS(SELECT 1 FROM nodes
+     WHERE (scope_kind, artifact_id, branch) > (?1, ?2, ?3) LIMIT 1)";
+
+/// Ends a card's saved order, leaving every other field of its place; a
+/// place that holds no saved rank is not written.
+const CLEAR_SAVED_RANK_SQL: &str =
+    "UPDATE board_place SET saved_rank = NULL WHERE card = ?1 AND saved_rank IS NOT NULL";
+
+/// Whether a card has a place row.
+const HAS_PLACE_SQL: &str = "SELECT EXISTS(SELECT 1 FROM board_place WHERE card = ?1)";
+
 /// Deletes a removed card's place row.
 const REMOVE_PLACE_SQL: &str = "DELETE FROM board_place WHERE card = ?1";
 
@@ -139,10 +161,13 @@ const APPEND_CHANGE_SQL: &str = "INSERT INTO board_change
 
 /// What a writer reads of one item before it writes: its `changed_seq`, its
 /// place row, and how many of its text change rows the file holds.
-const ITEM_STATE_SQL: &str = "SELECT n.changed_seq, p.column, p.saved_rank, p.pinned, p.archived,
+const ITEM_STATE_COLUMNS: &str = "n.changed_seq, p.column, p.saved_rank, p.pinned, p.archived,
             p.colour, p.parent,
-            (SELECT count(*) FROM board_change c WHERE c.item = n.node_id AND c.field = ?5)
-       FROM nodes n LEFT JOIN board_place p ON p.card = n.node_id
+            (SELECT count(*) FROM board_change c WHERE c.item = n.node_id AND c.field = ?5)";
+
+/// The one item row a writer reads, by its identity in the scope, with its
+/// place row beside it.
+const ITEM_FROM: &str = "FROM nodes n LEFT JOIN board_place p ON p.card = n.node_id
       WHERE n.scope_kind = ?1 AND n.artifact_id = ?2 AND n.branch = ?3 AND n.node_id = ?4";
 
 /// The shortest RFC 3339 time: `YYYY-MM-DDTHH:MM:SSZ`.
@@ -180,6 +205,52 @@ pub struct LeanItemState {
     pub text_changes: u64,
 }
 
+/// One item of a Lean file as a writer that rewrites it reads it: its row
+/// and its write state, from one statement.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LeanItem {
+    /// The item's row as stored.
+    pub node: Node,
+    /// Its write state, of the same write as the row.
+    pub state: LeanItemState,
+}
+
+/// Decodes [`ITEM_STATE_COLUMNS`], which start at column `at` of `row`.
+fn item_state(
+    row: &rusqlite::Row<'_>,
+    at: usize,
+    id: &NodeId,
+) -> Result<LeanItemState, SqliteError> {
+    let changed: i64 = row.get(at)?;
+    let column: Option<String> = row.get(at + 1)?;
+    let saved_rank: Option<String> = row.get(at + 2)?;
+    let pinned: Option<bool> = row.get(at + 3)?;
+    let archived: Option<bool> = row.get(at + 4)?;
+    let colour: Option<String> = row.get(at + 5)?;
+    let parent: Option<String> = row.get(at + 6)?;
+    let texts: i64 = row.get(at + 7)?;
+    let place = match column {
+        Some(column) => Some(LeanPlace {
+            card: id.clone(),
+            column,
+            saved_rank,
+            pinned: pinned.unwrap_or(false),
+            archived: archived.unwrap_or(false),
+            colour,
+            parent: parent
+                .as_deref()
+                .map(crate::reads::parse_node_id)
+                .transpose()?,
+        }),
+        None => None,
+    };
+    Ok(LeanItemState {
+        changed_seq: Snapshot::new(changed),
+        place,
+        text_changes: u64::try_from(texts).unwrap_or(0),
+    })
+}
+
 impl SqliteStorage {
     /// The write state of `id` in a Lean file, `None` when it has no row:
     /// what a writer reads before it builds its [`LeanBoardWrite`]. The
@@ -196,59 +267,74 @@ impl SqliteStorage {
         id: &NodeId,
     ) -> Result<Option<LeanItemState>, SqliteError> {
         self.require_lean("a Lean item's write state")?;
+        Ok(self
+            .read_lean_item(scope, id, false)
+            .await?
+            .map(|(_, state)| state))
+    }
+
+    /// The row of `id` in a Lean file and its write state, read in one
+    /// statement, so the content and the number are of one write; `None`
+    /// when it has no row. A writer that rewrites the row builds on this.
+    ///
+    /// # Errors
+    /// As [`Self::lean_item_state`], and [`SqliteError::CorruptRow`] for a
+    /// row that does not decode.
+    pub async fn lean_item(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+    ) -> Result<Option<LeanItem>, SqliteError> {
+        self.require_lean("a Lean item's row and write state")?;
+        Ok(self
+            .read_lean_item(scope, id, true)
+            .await?
+            .and_then(|(node, state)| node.map(|node| LeanItem { node, state })))
+    }
+
+    /// One statement for the state of `id`, with its whole row when
+    /// `with_node` is set.
+    async fn read_lean_item(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        with_node: bool,
+    ) -> Result<Option<(Option<Node>, LeanItemState)>, SqliteError> {
         let key = ScopeKey::of(scope);
         let id = id.clone();
+        // The row's own columns come first, so the row decodes as every
+        // node read decodes it, and the state follows them.
+        let (sql, at) = if with_node {
+            (
+                format!(
+                    "SELECT {}, {ITEM_STATE_COLUMNS} {ITEM_FROM}",
+                    crate::reads::NODE_COLUMNS
+                ),
+                crate::reads::NODE_COLUMNS_WIDTH,
+            )
+        } else {
+            (format!("SELECT {ITEM_STATE_COLUMNS} {ITEM_FROM}"), 0)
+        };
         self.conn
             .with_read(move |conn| {
-                let found = conn
-                    .prepare_cached(ITEM_STATE_SQL)?
-                    .query_row(
-                        (
-                            key.kind,
-                            key.artifact_id.as_str(),
-                            key.branch.as_str(),
-                            id.as_str(),
-                            LeanChangeField::Text.as_str(),
-                        ),
-                        |row| {
-                            Ok((
-                                row.get::<_, i64>(0)?,
-                                row.get::<_, Option<String>>(1)?,
-                                row.get::<_, Option<String>>(2)?,
-                                row.get::<_, Option<bool>>(3)?,
-                                row.get::<_, Option<bool>>(4)?,
-                                row.get::<_, Option<String>>(5)?,
-                                row.get::<_, Option<String>>(6)?,
-                                row.get::<_, i64>(7)?,
-                            ))
-                        },
-                    )
-                    .optional()?;
-                let Some((changed, column, saved_rank, pinned, archived, colour, parent, texts)) =
-                    found
-                else {
+                let mut statement = conn.prepare_cached(&sql)?;
+                let mut rows = statement.query((
+                    key.kind,
+                    key.artifact_id.as_str(),
+                    key.branch.as_str(),
+                    id.as_str(),
+                    LeanChangeField::Text.as_str(),
+                ))?;
+                let Some(row) = rows.next()? else {
                     return Ok(None);
                 };
-                let place = match column {
-                    Some(column) => Some(LeanPlace {
-                        card: id.clone(),
-                        column,
-                        saved_rank,
-                        pinned: pinned.unwrap_or(false),
-                        archived: archived.unwrap_or(false),
-                        colour,
-                        parent: parent
-                            .as_deref()
-                            .map(crate::reads::parse_node_id)
-                            .transpose()?,
-                    }),
-                    None => None,
+                let state = item_state(row, at, &id)?;
+                let node = if with_node {
+                    Some(crate::reads::row_to_node(row)?)
+                } else {
+                    None
                 };
-                Ok(Some(LeanItemState {
-                    changed_seq: Snapshot::new(changed),
-                    place,
-                    text_changes: u64::try_from(texts).unwrap_or(0),
-                }))
+                Ok(Some((node, state)))
             })
             .await
     }
@@ -281,6 +367,7 @@ impl SqliteStorage {
         self.conn
             .with_conn(move |conn| {
                 let tx = crate::schema::begin_lean_write(conn, role)?;
+                require_one_scope(&tx, &key)?;
                 let seq = raise_clock(&tx)?;
                 for op in &write.ops {
                     apply_op(&tx, &key, seq, op)?;
@@ -353,6 +440,7 @@ fn check_op(scope: &Scope, op: &LeanOp) -> Result<(), String> {
         }
         LeanOp::MakeEdge { edge } => check_edge(scope, edge),
         LeanOp::RemoveEdge { trace, .. } => check_trace(trace),
+        LeanOp::ClearSavedRank { .. } => Ok(()),
     }
 }
 
@@ -385,6 +473,25 @@ fn check_edge(scope: &Scope, edge: &Edge) -> Result<(), String> {
 fn check_trace(trace: &LeanTrace) -> Result<(), String> {
     if trace.kind.is_empty() {
         return Err("the removal trace has no kind".into());
+    }
+    Ok(())
+}
+
+/// Refuses the write when the file holds an item row of another scope: one
+/// seek on each side of the write's scope on the unique index of `nodes`,
+/// read under the write lock, so a file never comes to hold two.
+fn require_one_scope(tx: &Connection, key: &ScopeKey) -> Result<(), SqliteError> {
+    let params = (key.kind, key.artifact_id.as_str(), key.branch.as_str());
+    for sql in [SCOPE_BELOW_SQL, SCOPE_ABOVE_SQL] {
+        let other: bool = tx
+            .prepare_cached(sql)?
+            .query_row(params, |row| row.get(0))?;
+        if other {
+            return Err(invalid(format!(
+                "a Lean file holds one scope, and this one holds rows of a scope other than {} {}@{}",
+                key.kind, key.artifact_id, key.branch
+            )));
+        }
     }
     Ok(())
 }
@@ -546,6 +653,7 @@ fn apply_op(
             trace,
         } => remove_node(tx, key, seq, id, *expected, trace),
         LeanOp::PutPlace { place, expected } => put_place(tx, key, seq, place, *expected),
+        LeanOp::ClearSavedRank { card } => clear_saved_rank(tx, key, seq, card),
         LeanOp::MakeEdge { edge } => make_edge(tx, key, seq, edge),
         LeanOp::RemoveEdge {
             from,
@@ -720,6 +828,42 @@ fn put_place(
     Ok(())
 }
 
+fn clear_saved_rank(
+    tx: &Connection,
+    key: &ScopeKey,
+    seq: Snapshot,
+    card: &NodeId,
+) -> Result<(), SqliteError> {
+    let cleared = tx
+        .prepare_cached(CLEAR_SAVED_RANK_SQL)?
+        .execute([card.as_str()])?;
+    if cleared == 0 {
+        let placed: bool = tx
+            .prepare_cached(HAS_PLACE_SQL)?
+            .query_row([card.as_str()], |row| row.get(0))?;
+        if placed {
+            // No saved order holds, so nothing changes and nothing is stamped.
+            return Ok(());
+        }
+        return Err(invalid(format!(
+            "card {card} has no place row; its saved order cannot be ended"
+        )));
+    }
+    let stamped = tx.prepare_cached(STAMP_NODE_SQL)?.execute((
+        key.kind,
+        key.artifact_id.as_str(),
+        key.branch.as_str(),
+        card.as_str(),
+        seq.value(),
+    ))?;
+    if stamped != 1 {
+        return Err(SqliteError::CorruptRow(format!(
+            "the stamp of card {card} wrote {stamped} rows"
+        )));
+    }
+    Ok(())
+}
+
 /// Refuses `parent` for `card` unless it is another card with a row and
 /// the chain of parents above it never reaches `card`.
 fn require_parent(
@@ -818,4 +962,98 @@ fn append_change(tx: &Connection, seq: Snapshot, change: &LeanChange) -> Result<
         change.to_list.as_deref(),
     ))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hylla_storage::{Storage, WORK_FORMAT_LEAN};
+
+    /// SQLite's plan for one of the scope seeks, one detail line per step.
+    fn plan(conn: &Connection, sql: &str) -> Vec<String> {
+        let mut statement = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("explain");
+        statement
+            .query_map(("artifact", "hylla.work", "main"), |row| {
+                row.get::<_, String>(3)
+            })
+            .expect("plan")
+            .collect::<Result<_, _>>()
+            .expect("plan lines")
+    }
+
+    /// Each side of the one-scope check is a seek on the unique index of
+    /// `nodes`, never a walk of the table, so a write's cost does not grow
+    /// with the board.
+    #[tokio::test]
+    async fn each_side_of_the_scope_check_is_one_seek_on_the_unique_index() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("work.db");
+        Connection::open(&path)
+            .expect("file")
+            .execute_batch(&format!(
+                "PRAGMA auto_vacuum = INCREMENTAL; PRAGMA user_version = {WORK_FORMAT_LEAN};"
+            ))
+            .expect("stamp");
+        let store = SqliteStorage::open_local_as(&path, crate::StoreRole::Work)
+            .await
+            .expect("open");
+        store
+            .configure_write_contention(
+                crate::WriteContention::from_millis(5_000, 8, 5, 200).expect("policy"),
+            )
+            .await
+            .expect("contention");
+        Storage::ensure_schema(&store).await.expect("schema");
+        let conn = Connection::open(&path).expect("raw");
+        for (side, sql) in [("below", SCOPE_BELOW_SQL), ("above", SCOPE_ABOVE_SQL)] {
+            let lines = plan(&conn, sql);
+            assert!(
+                !lines.iter().any(|line| line.starts_with("SCAN nodes")),
+                "{side}: {lines:?}"
+            );
+            let index = lines
+                .iter()
+                .find_map(|line| {
+                    let rest = line.strip_prefix("SEARCH nodes USING COVERING INDEX ")?;
+                    let (index, bound) = rest.split_once(' ')?;
+                    bound
+                        .starts_with("((scope_kind,artifact_id,branch)")
+                        .then(|| index.to_owned())
+                })
+                .unwrap_or_else(|| panic!("{side}: no seek on the scope: {lines:?}"));
+            // The index it seeks is the unique key of an item in its scope.
+            let unique: bool = conn
+                .query_row(
+                    "SELECT \"unique\" FROM pragma_index_list('nodes') WHERE name = ?1",
+                    [index.as_str()],
+                    |row| row.get(0),
+                )
+                .expect("index list");
+            let mut statement = conn
+                .prepare("SELECT name FROM pragma_index_info(?1) ORDER BY seqno")
+                .expect("index info");
+            let columns: Vec<String> = statement
+                .query_map([index.as_str()], |row| row.get(0))
+                .expect("columns")
+                .collect::<Result<_, _>>()
+                .expect("column names");
+            assert!(unique, "{side}: {index}");
+            assert_eq!(
+                columns,
+                ["scope_kind", "artifact_id", "branch", "node_id"],
+                "{side}: {index}"
+            );
+        }
+    }
+
+    /// The width the state read counts on is the number of node columns.
+    #[test]
+    fn the_node_columns_width_is_their_count() {
+        assert_eq!(
+            crate::reads::NODE_COLUMNS.split(',').count(),
+            crate::reads::NODE_COLUMNS_WIDTH
+        );
+    }
 }

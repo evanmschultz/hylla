@@ -259,6 +259,27 @@ impl SettingsDb {
         rows.map(|row| row_to_event(&row)).collect()
     }
 
+    /// The newest (highest) id in the whole log, or `None` when the log is
+    /// empty. The primary key's index answers it without a scan.
+    ///
+    /// # Errors
+    /// [`SettingsError::LockRetryExhausted`] when contention outlasts the budget,
+    /// or driver failures.
+    pub async fn event_last_id(&self) -> Result<Option<String>, SettingsError> {
+        let mut rows = query_rows_with_lock_retry(
+            || {
+                self.conn()
+                    .query("SELECT MAX(id) FROM workflow_events", Vec::new())
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
+        match rows.next() {
+            Some(row) => Ok(row.get(0).seal()?),
+            None => Ok(None),
+        }
+    }
+
     /// The first event (lowest id) of `run_id` named `name` whose payload holds the JSON
     /// boolean `true` at its top-level `key`, or `None`.
     ///
@@ -718,6 +739,26 @@ mod tests {
             "every seeded row, none clamped away"
         );
         assert_eq!(ids, seeded, "every row, in id order");
+    }
+
+    /// The newest id is the highest in the log, whatever the order rows came in.
+    #[tokio::test]
+    async fn event_last_id_is_the_highest_id_in_the_log() {
+        let cases: [(&str, &[&str], Option<&str>); 3] = [
+            ("empty log", &[], None),
+            ("one row", &["b"], Some("b")),
+            ("rows out of order", &["b", "d", "a", "c"], Some("d")),
+        ];
+        for (case, ids, newest) in cases {
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            for id in ids {
+                db.event_append(&row(id, "r", "step_started"))
+                    .await
+                    .expect("append");
+            }
+            let got = db.event_last_id().await.expect("read the newest id");
+            assert_eq!(got.as_deref(), newest, "{case}");
+        }
     }
 
     /// `events_after(cursor)` is strictly monotonic (only rows past the cursor).
