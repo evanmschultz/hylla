@@ -243,7 +243,7 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
      changed path must be the install script or its test file. It refuses while a gate round runs
      (the gate's e2e marker is fresh or a run holds the gate checkout's lock), since the install
      script waits for a running round to end. A tooling change (`xtask/`, `.claude/hooks/`, the
-     tool crates `.hylla/lane/`, `.hylla/build-clean/` and `.hylla/launcher/`, the explainer kit
+     tool crates `.hylla/lane/` and `.hylla/build-clean/`, the explainer kit
      `.hylla/explain-kit/`, the manifest and lock of the workspace the lane and build-clean tools
      share, `.hylla/Cargo.toml` and `.hylla/Cargo.lock`, and `scripts/` other than the install
      script) lands with `--tooling`, once `cargo xtask ci-job lint` and the tool's own tests pass
@@ -252,7 +252,8 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
      folders, a tool's own `.md` there included, and is not an install-script file, or it is one
      of those two files by its exact name. Nothing else under
      `.hylla/` is tooling: `.hylla/cargo-build.toml`, `.hylla/cargo-tauri.toml`,
-     `.hylla/gate-checkout` and `.hylla/heavy-run.toml` feed the app build or the gate, and
+     `.hylla/gate-checkout` and `.hylla/heavy-run.toml` feed the app build or the gate, the agent
+     launcher `.hylla/launcher/` is product and takes the gate, and
      `.hylla/constitutions.json` passes only as a rules path. The install script is neither. A
      path outside both sets refuses with gate-proof's reason (`not a tooling or docs path`), and a change that also touches app or core code lands after a gate round. No
      changed path refuses in both modes, as for `--docs-only`.
