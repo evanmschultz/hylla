@@ -847,15 +847,10 @@ mod tests {
         let names: BTreeSet<String> = GROUPS
             .iter()
             .flat_map(|g| g.names.iter().map(|n| (*n).to_owned()))
-            .chain(
-                GROUPS
-                    .iter()
-                    .filter_map(|g| g.parts)
-                    .flat_map(|p| {
-                        let n = super::super::HOSTED_TEST_PARTS;
-                        (1..=n).map(move |k| format!("{p} {k}/{n}"))
-                    }),
-            )
+            .chain(GROUPS.iter().filter_map(|g| g.parts).flat_map(|p| {
+                let n = super::super::HOSTED_TEST_PARTS;
+                (1..=n).map(move |k| format!("{p} {k}/{n}"))
+            }))
             .chain(["changes", "quick", "gate"].map(str::to_owned))
             .collect();
         names
