@@ -122,6 +122,47 @@ async fn caller_enrichment_context_contains_callee_summary() {
     );
 }
 
+/// The summary prompts tell the model that an item's text opens with its doc
+/// comment; this holds them to it for a documented function.
+#[tokio::test(flavor = "multi_thread")]
+async fn documented_function_context_opens_with_its_doc_line() {
+    const DOC: &str = "/// AREA_SUM_DOC_MARKER sums the squares of the sides.";
+    let mut files = fixture_files();
+    let shapes = files
+        .get_mut("rust/src/shapes.rs")
+        .expect("setup: fixture has shapes.rs");
+    let text = String::from_utf8(shapes.clone()).expect("setup: utf8");
+    let documented = text.replace("pub fn area_sum(", &format!("{DOC}\npub fn area_sum("));
+    assert_ne!(text, documented, "setup: doc line added above area_sum");
+    *shapes = documented.into_bytes();
+    let world = Foundation::with_files(files);
+    world.ingest_ok().await;
+    let nodes = world.nodes().await;
+    let function = unit(&nodes, "rust/src/shapes.rs", "area_sum")
+        .core
+        .id
+        .clone();
+    let store = Foundation::store(world.storage().await);
+    let context = enrichment_context(
+        &store,
+        &world.eligibility().await,
+        &scope(),
+        &function,
+        SnapshotPredicate::at(world.head().await),
+    )
+    .await
+    .expect("setup: enrichment context for area_sum");
+    assert!(
+        context
+            .own_content
+            .as_deref()
+            .is_some_and(|text| text.starts_with(DOC)),
+        "the enrichment context for documented `area_sum` does not open with its doc line; \
+         own_content = {:?}",
+        context.own_content
+    );
+}
+
 /// `let square = Square { side };` inside `total_area` is a statement.
 #[tokio::test(flavor = "multi_thread")]
 async fn statement_node_is_never_summarized() {
