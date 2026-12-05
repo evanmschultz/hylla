@@ -192,17 +192,19 @@ impl IntoResponse for FeError {
             | FeError::Search(hylla_search::SearchError::InvalidStep(_)) => StatusCode::BAD_REQUEST,
             // The caller fixes these: check out a branch, name the id the core
             // could not decide, or leave out a branch an older client sent.
-            // A git folder it cannot read stays 500.
+            // A git folder it cannot read stays 500; a main checkout whose real
+            // path it cannot read does not, as naming the artifact fixes it.
             FeError::CheckoutArtifact(
                 hylla_ingest::CheckoutArtifactError::DetachedHead { .. }
                 | hylla_ingest::CheckoutArtifactError::NotOnABranch { .. }
-                | hylla_ingest::CheckoutArtifactError::NoFolderName { .. }
+                | hylla_ingest::CheckoutArtifactError::RealPathUnreadable { .. }
                 | hylla_ingest::CheckoutArtifactError::SentBranchDiffers { .. }
                 | hylla_ingest::CheckoutArtifactError::Invalid(_)
                 | hylla_ingest::CheckoutArtifactError::Repository {
                     source:
                         hylla_ingest::RepositoryIdError::UnreadableRemote { .. }
-                        | hylla_ingest::RepositoryIdError::NoMainCheckout { .. },
+                        | hylla_ingest::RepositoryIdError::NoMainCheckout { .. }
+                        | hylla_ingest::RepositoryIdError::MainCheckoutUnreadable { .. },
                     ..
                 },
             ) => StatusCode::BAD_REQUEST,
@@ -3931,6 +3933,43 @@ mod tests {
         );
         assert!(error.to_string().contains(&commit), "{error}");
         assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// A checkout whose real path cannot be read, a plain folder or the main
+    /// checkout of a repository with no `origin`, is the caller's to fix by
+    /// naming the artifact: a 400 whose message says so.
+    #[test]
+    fn a_checkout_whose_real_path_cannot_be_read_is_a_400_that_asks_for_the_artifact() {
+        let root = Utf8PathBuf::from("/work/r");
+        let cases = [
+            (
+                "a plain folder",
+                hylla_ingest::CheckoutArtifactError::RealPathUnreadable {
+                    root: root.clone(),
+                    cause: "no such folder".into(),
+                },
+            ),
+            (
+                "the main checkout of a repository with no origin",
+                hylla_ingest::CheckoutArtifactError::Repository {
+                    root: root.clone(),
+                    source: hylla_ingest::RepositoryIdError::MainCheckoutUnreadable {
+                        path: "/work/main".into(),
+                        cause: "no such folder".into(),
+                    },
+                },
+            ),
+        ];
+        for (name, error) in cases {
+            let error = FeError::CheckoutArtifact(error);
+            let shown = error.to_string();
+            assert!(shown.contains("name the artifact"), "{name}: {shown}");
+            assert_eq!(
+                error.into_response().status(),
+                StatusCode::BAD_REQUEST,
+                "{name}"
+            );
+        }
     }
 
     /// An older client may still send a branch. The one the checkout has is
