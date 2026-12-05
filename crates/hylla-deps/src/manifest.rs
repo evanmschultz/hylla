@@ -18,6 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::source::{LockSource, git_at_commit, npm_resolved, registry_id};
+
 /// One package as declared in a manifest (`Cargo.toml`, `package.json`,
 /// `go.mod`), before lock resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +42,12 @@ pub struct LockedDep {
     pub package: String,
     /// The exact version the lockfile pinned.
     pub version: String,
+    /// Where the lock says the package came from.
+    pub source: LockSource,
+    /// Every checksum the lock records for this pin, as the lock writes it
+    /// and in its order; empty when it records none. A Python lock records
+    /// one for each file of the release.
+    pub checksums: Vec<String>,
 }
 
 /// One INTRA-lockfile dependency edge: a resolved package that names another
@@ -272,13 +280,16 @@ impl ManifestParser for CargoManifestParser {
         Ok(deps)
     }
 
-    /// The pins in the lock's own order, each once.
+    /// The pins in the lock's own order, each once, with the source read
+    /// first.
     fn parse_lock(&self, content: &str) -> Result<Vec<LockedDep>, ManifestError> {
         let mut seen = std::collections::HashSet::new();
         Ok(cargo_lock_packages(content)?
             .into_iter()
             .filter(|p| seen.insert((p.name.clone(), p.version.clone())))
             .map(|p| LockedDep {
+                source: cargo_source(p.source.as_deref()),
+                checksums: p.checksum.into_iter().collect(),
                 package: p.name,
                 version: p.version,
             })
@@ -300,7 +311,12 @@ impl ManifestParser for CargoManifestParser {
         }
         let mut graph = GraphBuilder::default();
         for p in &packages {
-            graph.pin(&p.name, &p.version);
+            graph.pin(
+                &p.name,
+                &p.version,
+                cargo_source(p.source.as_deref()),
+                p.checksum.iter().cloned().collect(),
+            );
             for dep in &p.dependencies {
                 let mut parts = dep.split_whitespace();
                 let Some(name) = parts.next() else {
@@ -328,8 +344,29 @@ impl ManifestParser for CargoManifestParser {
 struct CargoLockPackage {
     name: String,
     version: String,
+    source: Option<String>,
+    checksum: Option<String>,
     #[serde(default)]
     dependencies: Vec<String>,
+}
+
+/// A `Cargo.lock` source: `registry+<index>` or `sparse+<index>`, or
+/// `git+<url>#<commit>`. A path or workspace package has none.
+fn cargo_source(source: Option<&str>) -> LockSource {
+    let Some(source) = source else {
+        return LockSource::Path(None);
+    };
+    if let Some(index) = source
+        .strip_prefix("registry+")
+        .or_else(|| source.strip_prefix("sparse+"))
+    {
+        return LockSource::Registry(registry_id(index));
+    }
+    source
+        .starts_with("git+")
+        .then(|| git_at_commit(source))
+        .flatten()
+        .unwrap_or_else(|| LockSource::Other(source.to_owned()))
 }
 
 /// The packages of a `Cargo.lock`. Versions 1 and 2 write no `version` key;
@@ -367,21 +404,30 @@ fn lock_version_key(format: &str) -> &'static str {
 }
 
 /// Gathers one lock's pins, edges and unresolved requests, each free of
-/// repeats, into a [`LockGraph`]. An edge it gives runs between two packages
-/// it pinned; an edge with an end it did not pin is given as unresolved, its
-/// requested text the child version the reader named.
+/// repeats, into a [`LockGraph`]. A pin is one name and version: when the
+/// lock pins the pair again, the source and checksums read first stay. An
+/// edge it gives runs between two packages it pinned; an edge with an end it
+/// did not pin is given as unresolved, its requested text the child version
+/// the reader named.
 #[derive(Default)]
 pub(crate) struct GraphBuilder {
-    packages: BTreeSet<(String, String)>,
+    packages: BTreeMap<(String, String), (LockSource, Vec<String>)>,
     edges: BTreeSet<(String, String, String, String)>,
     unresolved: BTreeSet<UnresolvedDep>,
     optional_not_locked: BTreeSet<UnresolvedDep>,
 }
 
 impl GraphBuilder {
-    pub(crate) fn pin(&mut self, package: &str, version: &str) {
+    pub(crate) fn pin(
+        &mut self,
+        package: &str,
+        version: &str,
+        source: LockSource,
+        checksums: Vec<String>,
+    ) {
         self.packages
-            .insert((package.to_owned(), version.to_owned()));
+            .entry((package.to_owned(), version.to_owned()))
+            .or_insert((source, checksums));
     }
 
     pub(crate) fn edge(&mut self, from: &str, from_version: &str, to: &str, to_version: &str) {
@@ -451,7 +497,8 @@ impl GraphBuilder {
         let mut edges = Vec::with_capacity(self.edges.len());
         for (from_package, from_version, to_package, to_version) in self.edges {
             let pinned = |package: &String, version: &String| {
-                self.packages.contains(&(package.clone(), version.clone()))
+                self.packages
+                    .contains_key(&(package.clone(), version.clone()))
             };
             if pinned(&from_package, &from_version) && pinned(&to_package, &to_version) {
                 edges.push(LockEdge {
@@ -473,7 +520,12 @@ impl GraphBuilder {
             packages: self
                 .packages
                 .into_iter()
-                .map(|(package, version)| LockedDep { package, version })
+                .map(|((package, version), (source, checksums))| LockedDep {
+                    package,
+                    version,
+                    source,
+                    checksums,
+                })
                 .collect(),
             edges,
             unresolved: self.unresolved.into_iter().collect(),
@@ -599,15 +651,15 @@ impl ManifestParser for GoManifestParser {
         // A `/go.mod`-only line hashes a module file consulted for version
         // selection whose code the build never fetches, so it pins nothing.
         // One module can appear at several versions and each is a real pin;
-        // keying on the pair keeps them all.
-        let mut pins = BTreeSet::new();
+        // keying on the pair keeps them all. go.sum names no registry.
+        let mut pins = BTreeMap::new();
         for (index, raw) in content.lines().enumerate() {
             let line = raw.trim();
             if line.is_empty() {
                 continue;
             }
             let mut parts = line.split_whitespace();
-            let (Some(module), Some(version), Some(_hash)) =
+            let (Some(module), Some(version), Some(hash)) =
                 (parts.next(), parts.next(), parts.next())
             else {
                 return Err(ManifestError::MalformedLock {
@@ -619,11 +671,17 @@ impl ManifestParser for GoManifestParser {
             if version.ends_with("/go.mod") {
                 continue;
             }
-            pins.insert((module.to_string(), version.to_string()));
+            pins.entry((module.to_string(), version.to_string()))
+                .or_insert_with(|| hash.to_owned());
         }
         Ok(pins
             .into_iter()
-            .map(|(package, version)| LockedDep { package, version })
+            .map(|((package, version), hash)| LockedDep {
+                package,
+                version,
+                source: LockSource::ASSUMED,
+                checksums: vec![hash],
+            })
             .collect())
     }
 }
@@ -644,6 +702,8 @@ pub struct YarnManifestParser;
 struct YarnEntry {
     package: String,
     version: String,
+    source: LockSource,
+    integrity: Option<String>,
     requests: Vec<(String, String)>,
 }
 
@@ -680,7 +740,12 @@ impl ManifestParser for YarnManifestParser {
         let lock = parse_yarn_lock(content)?;
         let mut graph = GraphBuilder::default();
         for entry in &lock.entries {
-            graph.pin(&entry.package, &entry.version);
+            graph.pin(
+                &entry.package,
+                &entry.version,
+                entry.source.clone(),
+                entry.integrity.iter().cloned().collect(),
+            );
             for (name, range) in &entry.requests {
                 let target = yarn_request_keys(name, range)
                     .iter()
@@ -720,6 +785,7 @@ fn parse_yarn_lock(content: &str) -> Result<YarnLock, ManifestError> {
         descriptors: Vec<String>,
         version: Option<String>,
         tarball: Option<String>,
+        integrity: Option<String>,
         requests: Vec<(String, String)>,
     }
 
@@ -751,6 +817,8 @@ fn parse_yarn_lock(content: &str) -> Result<YarnLock, ManifestError> {
         lock.entries.push(YarnEntry {
             package,
             version,
+            source: npm_resolved(open.tarball.as_deref()),
+            integrity: open.integrity,
             requests: open.requests,
         });
         Ok(())
@@ -784,6 +852,7 @@ fn parse_yarn_lock(content: &str) -> Result<YarnLock, ManifestError> {
                     descriptors,
                     version: None,
                     tarball: None,
+                    integrity: None,
                     requests: Vec::new(),
                 });
             }
@@ -796,6 +865,7 @@ fn parse_yarn_lock(content: &str) -> Result<YarnLock, ManifestError> {
                 match (key.as_str(), value) {
                     ("version", Some(v)) => current.version = Some(v),
                     ("resolved", Some(v)) => current.tarball = Some(v),
+                    ("integrity", Some(v)) => current.integrity = Some(v),
                     (name, None) => block = Some(name.to_owned()),
                     _ => {}
                 }
@@ -985,7 +1055,12 @@ impl ManifestParser for PoetryManifestParser {
         let mut graph = GraphBuilder::default();
         for p in &packages {
             let from = pep503_normalize(&p.name);
-            graph.pin(&from, &p.version);
+            graph.pin(
+                &from,
+                &p.version,
+                p.lock_source(),
+                p.files.iter().filter_map(|f| f.hash.clone()).collect(),
+            );
             for (child, value) in &p.dependencies {
                 let child = pep503_normalize(child);
                 let locked = versions.get(&child).map(Vec::as_slice).unwrap_or_default();
@@ -1027,6 +1102,47 @@ struct PoetryPackage {
     version: String,
     #[serde(default)]
     dependencies: BTreeMap<String, toml::Value>,
+    source: Option<PoetrySource>,
+    #[serde(default)]
+    files: Vec<LockFileHash>,
+}
+
+/// A `poetry.lock` package's `source` table, written for every package not
+/// from PyPI.
+#[derive(Deserialize)]
+struct PoetrySource {
+    #[serde(rename = "type")]
+    kind: String,
+    url: Option<String>,
+    resolved_reference: Option<String>,
+}
+
+/// One file of a Python lock entry, with its hash.
+#[derive(Deserialize)]
+pub(crate) struct LockFileHash {
+    pub(crate) hash: Option<String>,
+}
+
+impl PoetryPackage {
+    /// A package with no `source` table names no registry.
+    fn lock_source(&self) -> LockSource {
+        let Some(source) = &self.source else {
+            return LockSource::ASSUMED;
+        };
+        let url = source.url.clone().unwrap_or_default();
+        match source.kind.as_str() {
+            "git" => match source.resolved_reference.clone() {
+                Some(commit) => LockSource::Git {
+                    url: url.split(['?', '#']).next().unwrap_or_default().to_owned(),
+                    commit,
+                },
+                None => LockSource::Other(url),
+            },
+            "directory" | "file" => LockSource::Path(Some(url)),
+            "legacy" => LockSource::Registry(registry_id(&url)),
+            _ => LockSource::Other(url),
+        }
+    }
 }
 
 /// One constraint of a poetry dependency: its version requirement, whether
@@ -1190,6 +1306,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
             vec![LockedDep {
                 package: "tokio".into(),
                 version: "1.40.0".into(),
+                source: LockSource::Registry(crate::RegistryId::Named("crates.io".into())),
+                checksums: Vec::new(),
             }]
         );
     }
@@ -1348,6 +1466,8 @@ version = "2.0.0"
             vec![LockedDep {
                 package: "left-pad".into(),
                 version: "1.3.0".into(),
+                source: LockSource::ASSUMED,
+                checksums: Vec::new(),
             }]
         );
     }
@@ -1442,9 +1562,9 @@ require (
         ];
         for (from_version, target, want, why) in cases {
             let mut graph = GraphBuilder::default();
-            graph.pin("a", "1.0.0");
+            graph.pin("a", "1.0.0", LockSource::ASSUMED, Vec::new());
             if !from_version.is_empty() {
-                graph.pin("app", from_version);
+                graph.pin("app", from_version, LockSource::ASSUMED, Vec::new());
             }
             graph.required("app", from_version, "a", "^1.0.0", target);
             let lock = graph.finish();
@@ -1699,6 +1819,35 @@ require (
         );
     }
 
+    /// A git pin names a commit only when the lock resolved one; a branch or
+    /// tag alone is no commit.
+    #[test]
+    fn a_poetry_git_pin_names_a_commit_only_when_the_lock_resolved_one() {
+        let lock = "[[package]]\nname = \"a\"\nversion = \"1.0\"\n\n[package.source]\ntype = \"git\"\nurl = \"https://github.com/u/a.git\"\nreference = \"main\"\nresolved_reference = \"0123abc\"\n\n[[package]]\nname = \"b\"\nversion = \"2.0\"\n\n[package.source]\ntype = \"git\"\nurl = \"https://github.com/u/b.git\"\nreference = \"main\"\n";
+        let got: Vec<(String, LockSource)> = PoetryManifestParser
+            .parse_lock(lock)
+            .unwrap()
+            .into_iter()
+            .map(|d| (d.package, d.source))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "a".to_owned(),
+                    LockSource::Git {
+                        url: "https://github.com/u/a.git".to_owned(),
+                        commit: "0123abc".to_owned(),
+                    }
+                ),
+                (
+                    "b".to_owned(),
+                    LockSource::Other("https://github.com/u/b.git".to_owned())
+                ),
+            ]
+        );
+    }
+
     #[test]
     fn poetry_names_normalize_so_a_respelled_dependency_still_matches() {
         let lock = "[[package]]\nname = \"Foo_Bar\"\nversion = \"1.0\"\n\n[package.dependencies]\n\"Zope.Interface\" = \"*\"\n\n[[package]]\nname = \"zope.interface\"\nversion = \"7.2\"\n";
@@ -1884,6 +2033,8 @@ lock-version = "2.1"
             vec![LockedDep {
                 package: "github.com/single/dep".into(),
                 version: "v1.2.3".into(),
+                source: LockSource::ASSUMED,
+                checksums: vec!["h1:abc=".into()],
             }]
         );
     }

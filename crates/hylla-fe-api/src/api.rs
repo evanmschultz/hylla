@@ -4,7 +4,8 @@
 //!
 //! The surface is exactly: artifacts list, `graph_view` (decl-level
 //! granularity, folding info, and concept groups), `flow_view` (the callers
-//! and callees around one node, in columns), `search`, node detail, one
+//! and callees around one node, in columns), `graph_step` (one typed, paged
+//! hop up or down from a set of nodes), `search`, node detail, one
 //! node's source file and lines, `graph_stats`, synchronous ingest,
 //! enrichment coverage.
 
@@ -25,9 +26,9 @@ use hylla_search::analytics::{GraphStats, GraphViewError};
 use hylla_storage::{GraphHead, IngestCheckpointState, Storage, StorageError};
 
 use crate::dto::{
-    ArtifactSummary, EnrichmentCoverage, FeError, FlowView, FlowViewQuery, GraphView,
-    GraphViewQuery, IngestRequest, IngestSummary, NodeDetail, NodeSource, NodeSourceQuery,
-    SearchRequest, VectorMode,
+    ArtifactSummary, EnrichmentCoverage, FeError, FlowView, FlowViewQuery, GraphStep,
+    GraphStepQuery, GraphView, GraphViewQuery, IngestRequest, IngestSummary, NodeDetail,
+    NodeSource, NodeSourceQuery, SearchRequest, VectorMode,
 };
 
 /// Fallback blend tuning: `hylla-config`'s shipped defaults layer, used only
@@ -73,6 +74,13 @@ pub trait FeApi: Send + Sync {
     /// What calls one node and what it calls, in columns, at the scope's head:
     /// [`hylla_search::analytics::flow_view_at_head()`], forwarded unchanged.
     async fn flow_view(&self, q: FlowViewQuery) -> Result<FlowView, FeError>;
+
+    /// One typed, paged hop up or down from a set of nodes, at the scope's
+    /// head: [`hylla_search::analytics::graph_step_at_head()`], forwarded
+    /// unchanged. A zero `request.limit` is [`FeError::ZeroBound`], as the
+    /// other reads refuse a zero bound; a limit over the core's maximum is
+    /// clamped, and the answer's `limit` names the one used.
+    async fn graph_step(&self, q: GraphStepQuery) -> Result<GraphStep, FeError>;
 
     /// Runs `q` at the retrieval mode `q.mode` DECLARES, or refuses naming what
     /// it cannot honour — never a different question answered `200`.
@@ -180,7 +188,8 @@ impl IntoResponse for FeError {
             | FeError::ZeroBound { .. }
             | FeError::VectorModeUndeclaredEmbedding
             | FeError::StructuralOnlyArtifact { .. }
-            | FeError::StructuralOnlyInCorpus { .. } => StatusCode::BAD_REQUEST,
+            | FeError::StructuralOnlyInCorpus { .. }
+            | FeError::Search(hylla_search::SearchError::InvalidStep(_)) => StatusCode::BAD_REQUEST,
             // The caller fixes these: check out a branch, name the id the core
             // could not decide, or leave out a branch an older client sent.
             // A git folder it cannot read stays 500.
@@ -1437,6 +1446,21 @@ impl FeApi for LiveFeApi {
             })
     }
 
+    async fn graph_step(&self, q: GraphStepQuery) -> Result<GraphStep, FeError> {
+        checked_scope(&q.scope)?;
+        if q.request.limit == Some(0) {
+            return Err(FeError::ZeroBound {
+                field: "request.limit",
+            });
+        }
+        hylla_search::analytics::graph_step_at_head(self.storage.as_ref(), &q.scope, &q.request)
+            .await
+            .map_err(|error| match error {
+                hylla_search::SearchError::Storage(error) => FeError::Storage(error),
+                other => FeError::Search(other),
+            })
+    }
+
     async fn search(&self, q: SearchRequest) -> Result<Page<SearchHit>, FeError> {
         if let Some(scope) = &q.scope {
             checked_scope(scope)?;
@@ -2182,6 +2206,22 @@ mod tests {
                 .map(drop),
             ),
             (
+                "graph_step",
+                api.graph_step(GraphStepQuery {
+                    scope: scope.clone(),
+                    request: hylla_search::analytics::StepRequest {
+                        starts: vec![id.clone()],
+                        direction: hylla_search::analytics::StepDirection::Up,
+                        relation: hylla_search::analytics::StepRelation::Contains,
+                        include_packages: false,
+                        limit: None,
+                        after: None,
+                    },
+                })
+                .await
+                .map(drop),
+            ),
+            (
                 "search",
                 api.search(SearchRequest {
                     query: "probe".into(),
@@ -2638,6 +2678,214 @@ mod tests {
         assert_eq!(placed, vec![("caller", -1), ("focus", 0), ("callee", 1)]);
         assert_eq!(v["edges"][0]["family"], serde_json::json!("depends_on"));
         assert_eq!(v["edges"][0]["verb"], serde_json::json!("calls"));
+    }
+
+    /// The step wire: the request the app sends (a scope beside the core's own
+    /// request, an unknown key refused) and the answer's exact key sets, so a
+    /// field the core adds or renames fails here before the app reads it.
+    #[tokio::test]
+    async fn graph_step_wire_shape_carries_the_core_answer_unchanged() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let file = node(&artifact, "a.rs", "code.File", "a.rs");
+        let focus = node(&artifact, "a.rs#focus", "code.function_item", "focus");
+        let contains = hylla_model::Edge {
+            from: file.core.id.clone(),
+            to: focus.core.id.clone(),
+            edge_family: hylla_model::EdgeFamily::Contains,
+            relation_kind: None,
+            scope: scope.clone(),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 1.0,
+            confidence_tier: hylla_model::ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(Snapshot::new(1)),
+        };
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![file.clone(), focus.clone()],
+                edges: vec![contains],
+            })
+            .await
+            .expect("apply");
+        let wire = serde_json::json!({
+            "scope": scope,
+            "request": { "starts": [focus.core.id], "direction": "up", "relation": "contains" },
+        });
+        let mut misspelt = wire.clone();
+        misspelt["request"]["limt"] = serde_json::json!(3);
+        let refused = serde_json::from_value::<GraphStepQuery>(misspelt)
+            .expect_err("an unknown key inside the request is refused")
+            .to_string();
+        assert!(refused.contains("limt"), "{refused}");
+
+        let step = api
+            .graph_step(serde_json::from_value(wire).expect("the app's request parses"))
+            .await
+            .expect("graph_step");
+
+        let v = serde_json::to_value(&step).expect("serialize");
+        let keys = |value: &serde_json::Value| -> Vec<String> {
+            let mut keys: Vec<String> = value
+                .as_object()
+                .unwrap_or_else(|| panic!("an object, got {value}"))
+                .keys()
+                .cloned()
+                .collect();
+            keys.sort();
+            keys
+        };
+        let sorted = |want: &[&str]| -> Vec<String> {
+            let mut want: Vec<String> = want.iter().map(|k| (*k).to_owned()).collect();
+            want.sort();
+            want
+        };
+        assert_eq!(
+            keys(&v),
+            sorted(&[
+                "items",
+                "missing_ends",
+                "left_out",
+                "left_out_verbs",
+                "missing_starts",
+                "limit",
+                "next_cursor",
+                "truncated"
+            ])
+        );
+        assert_eq!(
+            keys(&v["items"][0]),
+            sorted(&["start", "id", "kind", "name", "family", "verb"])
+        );
+        assert_eq!(v["items"][0]["id"], serde_json::json!(file.core.id));
+        assert_eq!(v["items"][0]["family"], serde_json::json!("contains"));
+        assert_eq!(v["truncated"], serde_json::json!(false));
+        assert_eq!(v["limit"], serde_json::json!(100));
+
+        let mut zero: GraphStepQuery =
+            serde_json::from_value(serde_json::json!({
+                "scope": scope,
+                "request": { "starts": [focus.core.id], "direction": "up", "relation": "contains", "limit": 0 },
+            }))
+            .expect("a zero limit parses");
+        let refused = api.graph_step(zero.clone()).await;
+        assert!(
+            matches!(
+                refused,
+                Err(FeError::ZeroBound {
+                    field: "request.limit"
+                })
+            ),
+            "{refused:?}"
+        );
+        zero.request.limit = Some(u32::MAX);
+        let clamped = api
+            .graph_step(zero)
+            .await
+            .expect("a large limit is clamped");
+        assert_eq!(clamped.limit, hylla_search::analytics::MAX_STEP_LIMIT);
+    }
+
+    /// On a real ingest, every step agrees with the step back: each child a
+    /// node's down step names has that node in its up step, and containment
+    /// names no missing end. The pages are small, so every list is read
+    /// through the cursor.
+    ///
+    /// It proves containment only. This ingest runs no language server, so it
+    /// writes no dependency edge, and its dependency steps read empty lists.
+    /// The dependency steps are proved on hand-made rows in the tests of
+    /// `hylla_search::analytics::step`.
+    #[tokio::test]
+    async fn graph_step_up_and_down_agree_on_a_real_ingest() {
+        use hylla_search::analytics::{StepDirection, StepRelation, StepRequest};
+
+        let storage = embedding_store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/graph-step-ingest", "main").unwrap();
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            "pub fn callee() -> i32 { 1 }\npub fn caller() -> i32 { callee() + callee() }\n\
+             pub struct Holder { value: i32 }\nimpl Holder { pub fn get(&self) -> i32 { caller() } }\n",
+        )
+        .expect("write");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        code_only_pipeline(
+            storage.clone(),
+            Some(hylla_ingest::testing::content_embedding_runtime()),
+        )
+        .with_language_servers(hylla_ingest::testing::serverless_languages())
+        .with_embedding_units(hylla_ingest::testing::shipped_embedding_units())
+        .ingest(&repo, artifact.clone(), Snapshot::committed(1).unwrap())
+        .await
+        .expect("ingest");
+        let api = LiveFeApi::new(storage.clone());
+        let scope = Scope::Artifact(artifact);
+
+        let mut ids = Vec::new();
+        let mut stream = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(node) = stream.next().await {
+            ids.push(node.expect("node row").core.id);
+        }
+        assert!(ids.len() > 3, "the ingest wrote nodes: {ids:?}");
+
+        let drain = |start: NodeId, direction: StepDirection, relation: StepRelation| {
+            let api = &api;
+            let scope = scope.clone();
+            async move {
+                let mut request = StepRequest {
+                    starts: vec![start],
+                    direction,
+                    relation,
+                    include_packages: true,
+                    limit: Some(2),
+                    after: None,
+                };
+                let (mut reached, mut missing) = (Vec::new(), Vec::new());
+                loop {
+                    let page = api
+                        .graph_step(GraphStepQuery {
+                            scope: scope.clone(),
+                            request: request.clone(),
+                        })
+                        .await
+                        .expect("step");
+                    assert!(page.missing_starts.is_empty(), "{page:?}");
+                    reached.extend(page.items.into_iter().map(|item| item.id));
+                    missing.extend(page.missing_ends.into_iter().map(|end| end.id));
+                    match page.next_cursor {
+                        Some(next) => request.after = Some(next),
+                        None => return (reached, missing),
+                    }
+                }
+            }
+        };
+
+        let mut children = 0;
+        for id in &ids {
+            for relation in [StepRelation::Contains, StepRelation::Depends] {
+                let (down, missing) = drain(id.clone(), StepDirection::Down, relation).await;
+                if relation == StepRelation::Contains {
+                    assert!(missing.is_empty(), "{id}: missing children {missing:?}");
+                    children += down.len();
+                }
+                for far in down {
+                    let (up, _) = drain(far.clone(), StepDirection::Up, relation).await;
+                    assert!(
+                        up.contains(id),
+                        "{relation:?}: {far} is below {id}, and its up step leaves {id} out"
+                    );
+                }
+            }
+        }
+        assert!(children > 0, "the ingest wrote containment");
     }
 
     /// The flow reads HEAD as every HEAD read does: no edge or node label read
