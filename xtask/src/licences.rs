@@ -70,13 +70,6 @@ const STANDARD_DIR: &str = "xtask/licence-texts";
 /// each keeps its own lockfile.
 const APP_MANIFESTS: [&str; 2] = ["app/src-tauri/Cargo.toml", "mobile/src-tauri/Cargo.toml"];
 const APP_DIR: &str = "app";
-/// The lock files the check reads: each app binary's own Cargo lock and the desktop app's npm lock.
-/// The root `Cargo.lock` is not among them, because the root workspace leaves both app crates out.
-pub const READ_LOCKFILES: [&str; 3] = [
-    "app/src-tauri/Cargo.lock",
-    "mobile/src-tauri/Cargo.lock",
-    "app/pnpm-lock.yaml",
-];
 /// Hylla's own licence and NOTICE, and the licence of Terax kept with the fork.
 const HYLLA_FILES: [&str; 2] = ["LICENSE", "NOTICE"];
 const TERAX_LICENSE: &str = "app/LICENSE";
