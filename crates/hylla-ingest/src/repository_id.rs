@@ -76,6 +76,17 @@ pub enum RepositoryIdError {
         /// The shared git folder.
         common: Utf8PathBuf,
     },
+    /// The real path of the main checkout, the id of a repository with no
+    /// `origin`, cannot be read. The caller can name the artifact instead.
+    #[error(
+        "cannot read the real path of the main checkout {path} to store it under ({cause}); name the artifact"
+    )]
+    MainCheckoutUnreadable {
+        /// The main checkout.
+        path: Utf8PathBuf,
+        /// Why, for the operator.
+        cause: String,
+    },
 }
 
 /// Where a repository's `origin` address and its main checkout's real path
@@ -96,7 +107,8 @@ pub trait OriginSource {
     ///
     /// # Errors
     /// [`RepositoryIdError::NoMainCheckout`] when the repository has none;
-    /// [`RepositoryIdError::GitFolder`] when the path cannot be read.
+    /// [`RepositoryIdError::MainCheckoutUnreadable`] when the path cannot be
+    /// read.
     fn main_checkout_path(&self) -> Result<String, RepositoryIdError>;
 }
 
@@ -365,7 +377,10 @@ impl OriginSource for GitFolder {
             .ok_or_else(|| RepositoryIdError::NoMainCheckout {
                 common: self.common.clone(),
             })?;
-        local_id(main).map_err(|cause| folder_fault(main, cause))
+        local_id(main).map_err(|cause| RepositoryIdError::MainCheckoutUnreadable {
+            path: main.to_owned(),
+            cause,
+        })
     }
 }
 
@@ -777,6 +792,26 @@ mod tests {
             matches!(got, Err(RepositoryIdError::NoMainCheckout { .. })),
             "{got:?}"
         );
+    }
+
+    /// A main checkout whose real path cannot be read is the caller's to fix
+    /// by naming the artifact, not a fault of the git folder.
+    #[test]
+    fn a_main_checkout_whose_real_path_cannot_be_read_asks_for_the_artifact() {
+        let (_dir, temp) = temp();
+        let main = temp.join("gone");
+        let folder = GitFolder {
+            common: main.join(".git"),
+        };
+        match folder.main_checkout_path() {
+            Err(error @ RepositoryIdError::MainCheckoutUnreadable { .. }) => {
+                let shown = error.to_string();
+                for want in [main.as_str(), "name the artifact"] {
+                    assert!(shown.contains(want), "{want:?} not in {shown}");
+                }
+            }
+            other => panic!("expected MainCheckoutUnreadable, got {other:?}"),
+        }
     }
 
     #[test]
