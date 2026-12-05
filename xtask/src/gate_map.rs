@@ -646,23 +646,11 @@ pub const RULES: &[Rule] = &[
         effects: &[T(Tier::Lint), T(Tier::GateTests), LocalTool],
         why: "contributor configuration reaches the native gate's checks",
     },
-    // The contributor tools are workspace members: a change reaches the tool and its dependents.
-    // The build-folder cleaner and the git-write tool are local tools: on GitHub they reach no
-    // package and keep only the checks that still read them; the agent launcher is not marked.
+    // The agent launcher is a workspace member: a change reaches it and its dependents.
     Rule {
         pat: Pat::Under(".hylla/launcher/"),
         effects: &[Owner],
         why: "the agent launcher, a workspace package",
-    },
-    Rule {
-        pat: Pat::Under(".hylla/build-clean/"),
-        effects: &[Owner, LocalTool],
-        why: "the build-folder cleaner, a workspace package",
-    },
-    Rule {
-        pat: Pat::Under(".hylla/lane/"),
-        effects: &[Owner, LocalTool],
-        why: "the git-write tool, a workspace package",
     },
     // The explainer kit builds pages by hand into a git-ignored folder. It is code only this Mac
     // runs, a tool as `gate_proof` counts it; no build or test of the gate reads it.
@@ -671,15 +659,17 @@ pub const RULES: &[Rule] = &[
         effects: &[LocalTool],
         why: "the explainer kit, which only an agent building a page runs",
     },
+    // Worktrunk's hooks run the build-folder cleaner, which lives in the local tools' own
+    // repository (`tools/build-clean`, outside this one); no build or test here reads either file.
     Rule {
         pat: Pat::File(".config/wt.toml"),
-        effects: &[PackageAt(".hylla/build-clean/"), LocalTool],
+        effects: &[LocalTool],
         why: "worktrunk's hooks, which run the build-folder cleaner",
     },
     Rule {
         pat: Pat::File(".worktreeinclude"),
-        effects: &[PackageAt(".hylla/build-clean/"), LocalTool],
-        why: "which ignored files a new worktree copies; the cleaner's hook tests read it",
+        effects: &[LocalTool],
+        why: "which ignored files a new worktree copies",
     },
     // `licence lists current` (frontend-static) reads both Tauri graphs through cargo metadata;
     // the root lock feeds neither, so it does not select frontend-static.
@@ -1569,8 +1559,7 @@ pub fn rule_for(path: &str) -> Option<&'static Rule> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Local,
-    /// Gives a local tool's path ([`Effect::LocalTool`]) only [`hosted_local_effects`], and
-    /// leaves out every local tool's package.
+    /// Gives a local tool's path ([`Effect::LocalTool`]) only [`hosted_local_effects`].
     Hosted,
 }
 
@@ -1602,11 +1591,6 @@ pub fn hosted_mac_paths(changed: &[String]) -> Vec<String> {
 /// none.
 pub fn is_local_tool(path: &str) -> bool {
     rule_for(path).is_some_and(|r| r.effects.iter().any(|e| matches!(e, LocalTool)))
-}
-
-/// Whether `p` is a local tool's package: its manifest's rule marks it one.
-pub fn is_local_package(p: &Package) -> bool {
-    p.graph == Graph::Workspace && is_local_tool(&format!("{}Cargo.toml", p.dir))
 }
 
 /// Whether the real-app and e2e tiers may run on the base's prebuilt binaries:
@@ -2165,12 +2149,6 @@ pub const MAC_GATES: [&str; 3] = [
     r#"target_vendor="apple""#,
     r#"target_os="linux""#,
 ];
-
-/// The developer's own machine tools: no hosted job runs their tests, since they name programs at
-/// his Mac's paths, and on GitHub lint's workspace clippy and rustdoc check leave them out
-/// (`ci_job::LINT_LEAVES_OUT_LOCAL_TOOLS_ENV`). `cargo xtask check-mine` lints them by `-p` when
-/// they change.
-pub const MAC_LEFT_OUT: &[&str] = &["hylla-lane", "hylla-build-clean"];
 
 /// The packages of [`MAC_PACKAGES`] the plan's test packages reach, space-separated: all of them
 /// when every tier runs.
@@ -2809,7 +2787,7 @@ fn workspace_package(pkgs: &Packages, name: &str) -> Option<usize> {
 }
 
 /// `forced` selects every tier whatever changed, naming why. The hosted plan leaves out each local
-/// tool's path and package ([`Target::Hosted`]).
+/// tool's path ([`Target::Hosted`]).
 pub fn plan_with(
     pkgs: &Packages,
     changed: &[String],
@@ -3088,17 +3066,11 @@ pub fn plan_with(
     }
 
     let mut touched: BTreeSet<usize> = roots.union(&direct).copied().collect();
-    if target == Target::Hosted {
-        touched.retain(|i| !is_local_package(&pkgs.0[*i]));
-    }
     let reached: BTreeSet<usize> = if everything.is_some() {
         (0..pkgs.0.len()).collect()
     } else {
         let mut r = pkgs.dependents_closure(&roots);
         r.extend(direct);
-        if target == Target::Hosted {
-            r.retain(|i| !is_local_package(&pkgs.0[*i]));
-        }
         r
     };
     if everything.is_some() {
@@ -4838,8 +4810,7 @@ mod tests {
         }
     }
 
-    /// The contributor tools are workspace packages: a change to one, to the worktrunk hooks that
-    /// run the cleaner, or to the include list those hooks copy, reaches that package and its
+    /// The agent launcher is a workspace package: a change to it reaches that package and its
     /// dependents, never every tier.
     #[test]
     fn contributor_tool_paths_select_their_own_package() {
@@ -4852,12 +4823,6 @@ mod tests {
                 "hylla-agent-launch",
             ),
             (".hylla/launcher/tests/roles.rs", "hylla-agent-launch"),
-            (".hylla/build-clean/src/lib.rs", "hylla-build-clean"),
-            (".hylla/build-clean/wt.toml.example", "hylla-build-clean"),
-            (".hylla/lane/src/lib.rs", "hylla-lane"),
-            (".hylla/lane/tests/commit.rs", "hylla-lane"),
-            (".config/wt.toml", "hylla-build-clean"),
-            (".worktreeinclude", "hylla-build-clean"),
         ] {
             let p = of(&pkgs, &[f]);
             assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
@@ -4876,6 +4841,19 @@ mod tests {
             for t in ["vitest-app", "tauri-test", "real-app", "e2e"] {
                 assert!(!runs.contains(t), "{f} selects {t}: {runs:?}");
             }
+        }
+    }
+
+    /// Worktrunk's hooks and the include list they copy are local tools that no package here
+    /// builds or tests: a change to one reaches no package and never every tier.
+    #[test]
+    fn worktrunk_files_are_local_tools_that_reach_no_package() {
+        let pkgs = real();
+        for f in [".config/wt.toml", ".worktreeinclude"] {
+            assert!(is_local_tool(f), "{f}");
+            let p = of(&pkgs, &[f]);
+            assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
+            assert!(p.reached.is_empty(), "{f}: {:?}", p.reached);
         }
     }
 
@@ -7328,14 +7306,10 @@ GATE_FLAKES=/owned/flakes
             MAC_PACKAGES.join(" "),
             "{unknown:?}"
         );
-        let leaf = outputs(&pkgs, &of(&pkgs, &[".hylla/build-clean/src/lib.rs"]));
-        assert_eq!(leaf["test"], "true");
-        assert_eq!(leaf["tauri_suites"], "false", "{leaf:?}");
-        assert_eq!(leaf["test_packages"], "xtask", "{leaf:?}");
-        let lane = outputs(&pkgs, &of(&pkgs, &[".hylla/lane/src/lib.rs"]));
-        assert_eq!(lane["test"], "true");
-        assert_eq!(lane["tauri_suites"], "false", "{lane:?}");
-        assert_eq!(lane["test_packages"], "xtask", "{lane:?}");
+        let tool = outputs(&pkgs, &of(&pkgs, &[".config/wt.toml"]));
+        assert_eq!(tool["test"], "true");
+        assert_eq!(tool["tauri_suites"], "false", "{tool:?}");
+        assert_eq!(tool["test_packages"], "xtask", "{tool:?}");
         let mapeq = outputs(&pkgs, &of(&pkgs, &["crates/mapeq/src/lib.rs"]));
         let names: BTreeSet<&str> = mapeq["test_packages"].split(' ').collect();
         assert!(
@@ -7398,7 +7372,7 @@ GATE_FLAKES=/owned/flakes
             let Some(pkg) = pkgs.owner(path).map(|i| &pkgs.0[i]) else {
                 continue;
             };
-            if pkg.graph != Graph::Workspace || MAC_LEFT_OUT.contains(&pkg.name.as_str()) {
+            if pkg.graph != Graph::Workspace {
                 continue;
             }
             // A tracked file deleted in the working tree holds no gate.
