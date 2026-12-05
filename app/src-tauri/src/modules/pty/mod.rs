@@ -707,7 +707,9 @@ fn adopt_all(
 
 /// Takes in the one session `listed`, as [`adopt_from`] takes each, with the
 /// caller holding [`adopting`]: its id when it was taken in now. One this
-/// process holds or is opening is left to its holder.
+/// process holds or is opening is left to its holder. One a person closed
+/// here stays closed: its caller may have checked it before the close, and
+/// the service lists it until its shell is gone.
 #[cfg(unix)]
 fn adopt_listed(
     link: &'static daemon::Link,
@@ -724,7 +726,10 @@ fn adopt_listed(
         return Ok(None);
     };
     next_id.fetch_max(id.saturating_add(1), Ordering::Relaxed);
-    if opening().contains(&id) || sessions.read_map().contains_key(&id) {
+    if opening().contains(&id)
+        || closed_here().contains(&id)
+        || sessions.read_map().contains_key(&id)
+    {
         return Ok(None);
     }
     // Gone between the listing and now: nothing left to restore.
@@ -3401,6 +3406,73 @@ mod tests {
             }
 
             assert_eq!((taken_while_opening, taken_after), (false, true));
+        }
+
+        /// The follower checks a terminal before it waits its turn to adopt:
+        /// another adoption may take the terminal in, and the person close
+        /// it, in between. The service still lists a closed terminal until
+        /// its shell is gone, so the adoption must not bring its tab back.
+        /// A terminal that only ended, and was never closed, is still taken.
+        ///
+        /// Red: drop the `closed_here()` check in `adopt_listed`.
+        #[test]
+        fn a_terminal_closed_after_the_followers_check_is_never_adopted() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let ended = open_in(link, &map, 92, data, exit);
+            // It ends once no app holds it, as one ends while Hylla is shut.
+            type_into(&map, 92, "sleep 0.3; exit 3\n");
+            drop(ended);
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let live = open_in(link, &map, 91, data, exit);
+            drop(live);
+            quit(&map);
+            wait_for("the shell of 92 to end", || {
+                link.list()
+                    .expect("list")
+                    .iter()
+                    .any(|l| l.session == daemon::session_name(92) && l.exited.is_some())
+            });
+            let listed = |id: u32| {
+                link.list()
+                    .expect("list")
+                    .into_iter()
+                    .find(|l| l.session == daemon::session_name(id))
+                    .expect("listed")
+            };
+            let held = |id: u32| {
+                map.read().unwrap().contains_key(&id)
+                    || opening().contains(&id)
+                    || closed_here().contains(&id)
+            };
+            let next = AtomicU32::new(1);
+            let take = |id: u32| {
+                let _one = adopting();
+                adopt_listed(link, &map, &next, &listed(id), |found| {
+                    let id = found.id;
+                    session::adopt_with(link, found, None, host(&map, id))
+                })
+                .expect("adoption")
+            };
+
+            // The follower's check: neither is held here.
+            assert!(!held(91) && !held(92));
+            // Another adoption takes 91 in, and the person closes it.
+            assert_eq!(take(91), Some(91));
+            let closed = take_closed(&map, 91).expect("held until closed");
+            // The follower's turn.
+            let closed_taken = take(91);
+            let ended_taken = take(92);
+            let back = map.read().unwrap().get(&91).cloned();
+
+            if let Some(s) = back {
+                s.kill().expect("end the shell");
+            }
+            closed.kill().expect("end the shell");
+            assert_eq!((closed_taken, ended_taken), (None, Some(92)));
         }
 
         /// The real service's news reaches the follower: a terminal already
