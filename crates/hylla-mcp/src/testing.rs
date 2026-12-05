@@ -670,16 +670,6 @@ impl Storage for Faulty {
         self.inner.apply_forward(cs).await
     }
 
-    async fn apply_forward_at_epoch(
-        &self,
-        cs: ChangeSet,
-        expected_mutation_epoch: u64,
-    ) -> Result<ApplyReport, StorageError> {
-        self.inner
-            .apply_forward_at_epoch(cs, expected_mutation_epoch)
-            .await
-    }
-
     async fn advance_working(
         &self,
         req: WorkingAdvance,
