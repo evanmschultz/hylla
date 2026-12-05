@@ -3013,7 +3013,11 @@ mod tests {
             lock: Some(&["a"]),
             files: &[],
             everything: false,
-            has: &["duplicate-deps-workspace", "deps-osv", "deps-deny-workspace"],
+            has: &[
+                "duplicate-deps-workspace",
+                "deps-osv",
+                "deps-deny-workspace",
+            ],
             lacks: &["doc-counts", "licences"],
             heavy: &[
                 (
