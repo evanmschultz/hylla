@@ -1672,8 +1672,9 @@ mod lane_hold {
     //! second command waits a bounded time, then gives up and names the holder from the file's one line,
     //! `<command> pid <pid> since <UTC time>`. `check-mine` takes the same lock for its whole run, so no
     //! merge moves the lane's head between two of its checks: the sync waits, then skips this lane. The
-    //! lane tool is its own workspace (`.hylla/lane`, `src/lane_lock.rs`) and xtask does not depend on
-    //! it, so the file name, the line's form and the wait are held here too and must match it.
+    //! lane tool lives in the local tools' own repository (`tools/lane/src/lane_lock.rs`) and xtask
+    //! does not depend on it, so the file name, the line's form and the wait are held here too and
+    //! must match it.
     //!
     //! The lock ends with the process, on a panic too. Std opens every file close-on-exec, so no child
     //! (the run service client, a route 2 run, git) inherits the descriptor and keeps the lock alive
