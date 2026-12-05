@@ -775,6 +775,26 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     run_with(args, &limits)
 }
 
+/// Lane cleanup keeps one build of each group regardless of the caller's environment.
+#[cfg(target_os = "macos")]
+pub(super) fn scoped(root: &Path, target: &Path) -> Result<()> {
+    let (mut limits, warnings) = limits_from_env(crate::gate_checkout::is_gate(root));
+    for warning in warnings {
+        eprintln!("{warning}");
+    }
+    limits.keep = Some(1);
+    run_with(
+        &[
+            target
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("non-UTF-8 build folder"))?
+                .to_owned(),
+            "--delete".into(),
+        ],
+        &limits,
+    )
+}
+
 /// [`run`] with the limits given.
 fn run_with(args: &[String], limits: &Limits) -> Result<()> {
     let (target, delete) = parse_args(args)?;

@@ -175,10 +175,19 @@ pub fn target_dir_in(file: &Utf8Path) -> Result<Option<Utf8PathBuf>> {
             });
         }
     };
-    Ok(text.lines().find_map(|line| {
-        let (key, value) = line.split_once('=')?;
-        (key.trim() == "target-dir").then(|| Utf8PathBuf::from(value.trim().trim_matches('"')))
-    }))
+    #[derive(Default, serde::Deserialize)]
+    struct Settings {
+        #[serde(default)]
+        build: Build,
+    }
+    #[derive(Default, serde::Deserialize)]
+    struct Build {
+        #[serde(rename = "target-dir")]
+        target_dir: Option<Utf8PathBuf>,
+    }
+    let settings: Settings =
+        toml::from_str(&text).map_err(|e| Error::Failed(format!("read {file}: {e}")))?;
+    Ok(settings.build.target_dir)
 }
 
 pub(crate) fn check_build_file(worktree: &Utf8Path) -> Result<()> {
@@ -215,6 +224,35 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_unambiguous_build_target_registers_a_folder() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("cargo-build.toml");
+        let file = Utf8Path::from_path(&path).expect("utf8");
+        for (text, want) in [
+            (
+                "[build]\ntarget-dir = '/scratch/one'",
+                Ok(Some("/scratch/one")),
+            ),
+            ("[other]\ntarget-dir = '/scratch/one'", Ok(None)),
+            (
+                "[build]\ntarget-dir = '/scratch/one'\ntarget-dir = '/scratch/two'",
+                Err(()),
+            ),
+        ] {
+            std::fs::write(file, text).expect("fixture");
+            let result = target_dir_in(file);
+            assert_eq!(
+                result
+                    .as_ref()
+                    .map(|p| p.as_deref().map(Utf8Path::as_str))
+                    .map_err(|_| ()),
+                want,
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn the_build_folder_follows_the_worktree_folder() {
