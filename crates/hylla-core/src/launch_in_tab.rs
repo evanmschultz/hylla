@@ -230,8 +230,9 @@ pub struct LaunchRequest {
     pub socket: PathBuf,
     /// The terminal session's name. The caller chooses it; the launch never changes it.
     pub session: String,
-    /// The space the terminal belongs to.
-    pub space: String,
+    /// The space the terminal belongs to; `None` for an ordinary terminal,
+    /// which every client hears of as it opens.
+    pub space: Option<String>,
     /// The id of the agent's type.
     pub agent_type: String,
     /// The agent's declared name, or `None` when the save is to draw one.
@@ -355,8 +356,8 @@ pub enum Refusal {
     /// The terminal keeps no output, which the daemon refuses.
     #[error("the terminal keeps no output")]
     NoOutputKept,
-    /// The space is empty or holds a control character, which the daemon refuses.
-    #[error("the space is empty or holds a control character")]
+    /// The space named is empty or holds a control character, which the daemon refuses.
+    #[error("the space named is empty or holds a control character")]
     SpaceNotOneLine,
     /// The prompt holds more bytes than the launched command reads from its prompt file.
     #[error(
@@ -515,8 +516,8 @@ impl fmt::Display for Launch {
 ///
 /// 1. Refuses a program path that is not absolute or whose file name is not `hylla`, a start
 ///    folder or a prompt folder that is not absolute, and what the daemon would refuse only
-///    after the open is sent: a zero bound, no shell, no output kept, an empty space or one with
-///    a control character. Refuses a prompt longer than the launched command reads from its
+///    after the open is sent: a zero bound, no shell, no output kept, a space named empty or
+///    with a control character. Refuses a prompt longer than the launched command reads from its
 ///    prompt file, too, since that command would refuse it only inside the tab.
 /// 2. Asks `starts` to check the start. A refusal stops here.
 /// 3. Builds the line with the declared name, or a stand-in when none is declared, to prove it
@@ -529,9 +530,9 @@ impl fmt::Display for Launch {
 ///    [`Launch::NameTaken`], and a declared name the save finds is no board name, or starts
 ///    with a hyphen, is refused by its own kind.
 /// 6. Builds the line with the saved name, and checks it as the tab's name.
-/// 7. Opens the tab, named for the agent, in the request's space, and types the line once, after
-///    the new shell has shown its first output. A shell that shows nothing within the bound gets
-///    no line, and its terminal is asked to close.
+/// 7. Opens the tab, named for the agent, in the request's space if it names one, and types the
+///    line once, after the new shell has shown its first output. A shell that shows nothing
+///    within the bound gets no line, and its terminal is asked to close.
 ///
 /// When step 6 or 7 fails with nothing typed, the record and the prompt file are removed. When
 /// the open's outcome is unknown, both stay. A panic in `starts` or after the prompt file is
@@ -584,7 +585,10 @@ pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launc
     if terminal.ring_bytes == 0 {
         return Launch::Refused(Refusal::NoOutputKept);
     }
-    if space.is_empty() || space.chars().any(char::is_control) {
+    if space
+        .as_deref()
+        .is_some_and(|space| space.is_empty() || space.chars().any(char::is_control))
+    {
         return Launch::Refused(Refusal::SpaceNotOneLine);
     }
     if prompt.len() > VALUE_LIMIT {
@@ -649,7 +653,7 @@ pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launc
         cols: terminal.cols,
         rows: terminal.rows,
         ring_bytes: terminal.ring_bytes,
-        space: Some(space),
+        space,
         name: Some(receipt.name.clone()),
         name_max_chars: Some(terminal.name_max_chars),
     };

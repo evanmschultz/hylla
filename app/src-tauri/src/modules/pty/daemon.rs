@@ -584,6 +584,17 @@ impl Link {
         hylla_sessions::list(&self.socket, self.timeout()).map_err(|e| self.say(e))
     }
 
+    /// Every session the running daemon holds. Never starts one.
+    pub(crate) fn listed(&self) -> Result<Vec<Listed>, String> {
+        hylla_sessions::list(&self.socket, self.timeout()).map_err(|e| self.say(e))
+    }
+
+    /// A connection to the running daemon that hears of each session as it
+    /// becomes attachable. Never starts one.
+    pub(crate) fn watch(&self) -> Result<hylla_sessions::client::Watch, String> {
+        hylla_sessions::client::watch(&self.socket, self.timeout()).map_err(|e| self.say(e))
+    }
+
     pub(crate) fn open(&self, open: &Open) -> Result<Client, String> {
         self.ensure()?;
         Client::open(&self.socket, open, self.timeout()).map_err(|e| self.say(e))

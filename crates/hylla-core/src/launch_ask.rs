@@ -71,9 +71,6 @@ const ROWS: u16 = 24;
 /// The terminal type the tab's shell is told.
 pub(crate) const TERM: &str = "xterm-256color";
 
-/// The space a tab opens in when the ask names none.
-const DEFAULT_SPACE: &str = "default";
-
 /// The counter the terminal id starts from. The id file keeps every id handed out, so the next
 /// id is above them all whatever this is.
 const FIRST_ID: u32 = 1;
@@ -242,7 +239,6 @@ impl Asks {
                 "the board sessions folder could not be made; nothing was started",
             )
         })?;
-        let space = space.unwrap_or_else(|| DEFAULT_SPACE.to_owned());
         let id_file = IdFile::at(root.as_std_path());
         let id = ids::allocate(&AtomicU32::new(FIRST_ID), &id_file)
             .map_err(|error| refused("no-terminal-id", error))?;

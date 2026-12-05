@@ -4,6 +4,8 @@ mod da_filter;
 pub(crate) mod daemon;
 pub mod fanout;
 pub(crate) mod ids;
+#[cfg(unix)]
+mod news;
 mod session;
 pub(crate) mod shell_init;
 
@@ -49,6 +51,45 @@ impl SessionMap for RwLock<HashMap<u32, Arc<Session>>> {
 /// Process-wide: the LAN server is started without a handle to Tauri's
 /// managed state, and one desktop owns every PTY this process spawns.
 static LIVE: LazyLock<Sessions> = LazyLock::new(Sessions::default);
+
+/// The terminals this process is opening, by id, until each is in its map.
+/// The service announces each terminal as it opens, and an adoption of one
+/// would take it from its own opener.
+static OPENING: LazyLock<Mutex<std::collections::HashSet<u32>>> = LazyLock::new(Mutex::default);
+
+fn opening() -> std::sync::MutexGuard<'static, std::collections::HashSet<u32>> {
+    OPENING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Terminal `id` is being opened here while this lives.
+struct Opening(u32);
+
+impl Opening {
+    fn new(id: u32) -> Self {
+        opening().insert(id);
+        Self(id)
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        opening().remove(&self.0);
+    }
+}
+
+/// Held by every adoption, so no two take the same terminal: the second
+/// attach would take it over from the first.
+#[cfg(unix)]
+static ADOPTING: Mutex<()> = Mutex::new(());
+
+#[cfg(unix)]
+fn adopting() -> std::sync::MutexGuard<'static, ()> {
+    ADOPTING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 pub struct PtyState {
     sessions: Sessions,
@@ -324,7 +365,7 @@ pub(crate) async fn open<R: tauri::Runtime>(
     let next_id = state.next_id.clone();
     let adopted = state.adopted.clone();
     let told = app.clone();
-    let (id, session) = tauri::async_runtime::spawn_blocking(move || {
+    let (id, session, opening) = tauri::async_runtime::spawn_blocking(move || {
         // Before an id is chosen: it must clear every id the daemon holds.
         // A failure is left for the open below to report: the daemon may
         // simply not be reachable yet.
@@ -332,6 +373,7 @@ pub(crate) async fn open<R: tauri::Runtime>(
             log::error!("terminal sessions: restoring the daemon's sessions: {e}");
         }
         let id = ids::store().and_then(|store| ids::allocate(&next_id, store))?;
+        let opening = Opening::new(id);
         session::spawn(
             id,
             app,
@@ -344,7 +386,7 @@ pub(crate) async fn open<R: tauri::Runtime>(
             replay_ring_bytes,
             page,
         )
-        .map(|(s, _)| (id, s))
+        .map(|(s, _)| (id, s, opening))
     })
     .await
     .map_err(|e| {
@@ -361,6 +403,7 @@ pub(crate) async fn open<R: tauri::Runtime>(
         replaces,
     };
     state.sessions.write_map().insert(id, session);
+    drop(opening);
     if let Some(old) = replaces {
         // Before any list hears of it, so none shows the tab it filled as
         // ended. A terminal gone since takes its word with it.
@@ -493,11 +536,12 @@ fn size_of(session: &Session) -> Option<(u16, u16)> {
 }
 
 /// Brings the daemon's sessions into this process once per launch, before
-/// the first id is handed out. A failure is tried again at the next call.
+/// the first id is handed out, then hears of every session it opens after.
+/// A failure is tried again at the next call.
 fn adopt_once<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     sessions: &Sessions,
-    next_id: &AtomicU32,
+    next_id: &Arc<AtomicU32>,
     adopted: &Mutex<bool>,
 ) -> Result<(), String> {
     let mut done = adopted
@@ -515,7 +559,95 @@ fn adopt_once<R: tauri::Runtime>(
     #[cfg(not(unix))]
     let _ = (app, sessions, next_id);
     *done = true;
+    // A test's terminals live in a service many tests share: a follower
+    // there would take every other test's terminals.
+    #[cfg(all(unix, not(test)))]
+    hear_new_terminals(app, sessions, next_id);
     Ok(())
+}
+
+/// How the follower of the service's news waits: a service that went away
+/// is heard again within `retry`.
+#[cfg(all(unix, not(test)))]
+const NEWS_PACE: news::Pace = news::Pace {
+    listen: std::time::Duration::from_secs(60),
+    retry: std::time::Duration::from_secs(2),
+};
+
+/// Gives every terminal of this computer's one project that the service
+/// opens from now on a tab, whoever opened it, for the life of this process:
+/// nothing runs in a terminal the person cannot see.
+#[cfg(all(unix, not(test)))]
+fn hear_new_terminals<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    sessions: &Sessions,
+    next_id: &Arc<AtomicU32>,
+) {
+    let link = match daemon::link() {
+        Ok(link) => link,
+        Err(e) => {
+            log::error!("terminal sessions: new terminals get no tab until Hylla restarts: {e}");
+            return;
+        }
+    };
+    let (app, sessions, next_id) = (app.clone(), sessions.clone(), next_id.clone());
+    let spawned = thread::Builder::new()
+        .name("hylla-pty-news".into())
+        .spawn(move || {
+            news::follow(
+                &mut news::Service::new(link),
+                None,
+                NEWS_PACE,
+                &|id| sessions.read_map().contains_key(&id) || opening().contains(&id),
+                &mut |_, found| take_news(&app, link, &sessions, &next_id, found),
+                &|| false,
+            );
+        });
+    if let Err(e) = spawned {
+        log::error!("terminal sessions: new terminals get no tab until Hylla restarts: {e}");
+    }
+}
+
+/// Takes in terminal `found` the service announced, and gives it a tab as
+/// one a phone starts gets: every window hears [`OPENED_EVENT`].
+#[cfg(all(unix, not(test)))]
+fn take_news<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    link: &'static daemon::Link,
+    sessions: &Sessions,
+    next_id: &AtomicU32,
+    found: &hylla_sessions::Listed,
+) {
+    use tauri::Emitter;
+    let taken = {
+        let _one = adopting();
+        adopt_listed(link, sessions, next_id, found, |found| {
+            session::adopt(app, link, found)
+        })
+    };
+    let id = match taken {
+        Ok(Some(id)) => id,
+        Ok(None) => return,
+        Err(e) => {
+            log::error!(
+                "terminal sessions: {} opened and gets no tab: {e}",
+                found.session
+            );
+            return;
+        }
+    };
+    let Some(shell_pid) = sessions.read_map().get(&id).map(|s| s.shell_pid) else {
+        return;
+    };
+    tell_listed(app, id);
+    let opened = Opened {
+        id,
+        shell_pid,
+        replaces: None,
+    };
+    if let Err(e) = app.emit(OPENED_EVENT, opened) {
+        log::warn!("pty {id}: telling the windows it opened: {e}");
+    }
 }
 
 /// Every session the daemon holds that this process does not, taken in,
@@ -529,57 +661,84 @@ fn adopt_from(
     next_id: &AtomicU32,
     adopt: impl Fn(session::Adoptee) -> Result<Arc<Session>, String>,
 ) -> Result<(), String> {
+    let _one = adopting();
+    adopt_all(link, sessions, next_id, adopt)
+}
+
+/// [`adopt_from`], with the caller holding [`adopting`].
+#[cfg(unix)]
+fn adopt_all(
+    link: &'static daemon::Link,
+    sessions: &Sessions,
+    next_id: &AtomicU32,
+    adopt: impl Fn(session::Adoptee) -> Result<Arc<Session>, String>,
+) -> Result<(), String> {
     for listed in link.list()? {
-        let Some(id) = daemon::parse_name(&listed.session) else {
-            log::warn!(
-                "terminal sessions: {:?} is not a name this app gives; left running",
-                listed.session
-            );
-            continue;
-        };
-        next_id.fetch_max(id.saturating_add(1), Ordering::Relaxed);
-        if sessions.read_map().contains_key(&id) {
-            continue;
-        }
-        // Gone between the listing and now: nothing left to restore.
-        let Some(mut client) = link.attach(&listed.session)? else {
-            continue;
-        };
-        let session = match listed.exited {
-            Some(_) => {
-                let code = match client.next_event() {
-                    Ok(hylla_sessions::Event::Exit(exit)) => session::exit_code(exit),
-                    other => {
-                        return Err(format!(
-                            "terminal sessions: {} was listed as ended but answered {other:?}",
-                            listed.session
-                        ))
-                    }
-                };
-                session::ended(
-                    link,
-                    listed.session.clone(),
-                    client,
-                    code,
-                    listed.ring_bytes,
-                )
-            }
-            None => adopt(session::Adoptee {
-                id,
-                name: listed.session.clone(),
-                client,
-                ring_bytes: listed.ring_bytes,
-            })?,
-        };
-        sessions.write_map().insert(id, session);
-        // Control is the terminal's, kept by the daemon: a launch starts from
-        // it rather than handing every terminal back to this computer.
-        if let Some(owner) = &listed.owner {
-            crate::modules::remote::restore_terminal_owner(id, &owner.device, &owner.label);
-        }
-        log::info!("pty adopted id={id} as a desktop terminal from the session daemon");
+        adopt_listed(link, sessions, next_id, &listed, &adopt)?;
     }
     Ok(())
+}
+
+/// Takes in the one session `listed`, as [`adopt_from`] takes each, with the
+/// caller holding [`adopting`]: its id when it was taken in now. One this
+/// process holds or is opening is left to its holder.
+#[cfg(unix)]
+fn adopt_listed(
+    link: &'static daemon::Link,
+    sessions: &Sessions,
+    next_id: &AtomicU32,
+    listed: &hylla_sessions::Listed,
+    adopt: impl Fn(session::Adoptee) -> Result<Arc<Session>, String>,
+) -> Result<Option<u32>, String> {
+    let Some(id) = daemon::parse_name(&listed.session) else {
+        log::warn!(
+            "terminal sessions: {:?} is not a name this app gives; left running",
+            listed.session
+        );
+        return Ok(None);
+    };
+    next_id.fetch_max(id.saturating_add(1), Ordering::Relaxed);
+    if opening().contains(&id) || sessions.read_map().contains_key(&id) {
+        return Ok(None);
+    }
+    // Gone between the listing and now: nothing left to restore.
+    let Some(mut client) = link.attach(&listed.session)? else {
+        return Ok(None);
+    };
+    let session = match listed.exited {
+        Some(_) => {
+            let code = match client.next_event() {
+                Ok(hylla_sessions::Event::Exit(exit)) => session::exit_code(exit),
+                other => {
+                    return Err(format!(
+                        "terminal sessions: {} was listed as ended but answered {other:?}",
+                        listed.session
+                    ))
+                }
+            };
+            session::ended(
+                link,
+                listed.session.clone(),
+                client,
+                code,
+                listed.ring_bytes,
+            )
+        }
+        None => adopt(session::Adoptee {
+            id,
+            name: listed.session.clone(),
+            client,
+            ring_bytes: listed.ring_bytes,
+        })?,
+    };
+    sessions.write_map().insert(id, session);
+    // Control is the terminal's, kept by the daemon: a launch starts from
+    // it rather than handing every terminal back to this computer.
+    if let Some(owner) = &listed.owner {
+        crate::modules::remote::restore_terminal_owner(id, &owner.device, &owner.label);
+    }
+    log::info!("pty adopted id={id} as a desktop terminal from the session daemon");
+    Ok(Some(id))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -1580,6 +1739,9 @@ fn retake_lost(
         })?;
         answered.push((id, s, runs));
     }
+    // From the let-go to the taking back: no other adoption takes a shell
+    // let go of here in between.
+    let _one = adopting();
     let mut let_go = Vec::new();
     for (id, s, runs) in answered {
         if runs {
@@ -1594,7 +1756,7 @@ fn retake_lost(
     if let_go.is_empty() {
         return Ok(());
     }
-    let taken = adopt_from(link, sessions, next_id, adopt);
+    let taken = adopt_all(link, sessions, next_id, adopt);
     let mut map = sessions.write_map();
     for (id, s) in let_go {
         map.entry(id).or_insert(s);
@@ -3185,6 +3347,73 @@ mod tests {
             })
             .expect("adoption");
             (map, next)
+        }
+
+        /// The service announces a terminal as this process opens it, before
+        /// the opener holds it in its map: an adoption then would take the
+        /// terminal from its opener. Once the open is over, it is adoptable.
+        ///
+        /// Red: drop the `opening()` check in `adopt_listed`.
+        #[test]
+        fn a_terminal_this_process_is_opening_is_never_adopted_from_under_it() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let session = open_in(link, &map, 41, data, exit);
+            drop(session);
+            quit(&map);
+
+            let held = Opening::new(41);
+            let (while_opening, _) = relaunch(link);
+            let taken_while_opening = while_opening.read().unwrap().contains_key(&41);
+            drop(held);
+            let (after, _) = relaunch(link);
+            let taken_after = after.read().unwrap().contains_key(&41);
+            if let Some(s) = after.read().unwrap().get(&41) {
+                s.kill().expect("end the shell");
+            }
+
+            assert_eq!((taken_while_opening, taken_after), (false, true));
+        }
+
+        /// The real service's news reaches the follower: a terminal already
+        /// open by the listing, and one opened while it listens by the news.
+        #[test]
+        fn the_follower_hears_the_real_service_list_and_announce() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let before = open_in(link, &map, 51, data, exit);
+            let taken: Arc<Mutex<Vec<u32>>> = Arc::default();
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let follower = {
+                let (taken, stop) = (taken.clone(), stop.clone());
+                thread::spawn(move || {
+                    news::follow(
+                        &mut news::Service::new(link),
+                        None,
+                        news::Pace {
+                            listen: Duration::from_millis(20),
+                            retry: Duration::from_millis(20),
+                        },
+                        &|_| false,
+                        &mut |id, _| taken.lock().unwrap().push(id),
+                        &|| stop.load(Ordering::Acquire),
+                    );
+                })
+            };
+            wait_for("the listing", || taken.lock().unwrap().contains(&51));
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let after = open_in(link, &map, 52, data, exit);
+            wait_for("the news", || taken.lock().unwrap().contains(&52));
+            stop.store(true, Ordering::Release);
+            follower.join().expect("the follower ends");
+            for s in [before, after] {
+                s.kill().expect("end the shell");
+            }
         }
 
         fn alive(pid: u32) -> bool {
