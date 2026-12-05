@@ -302,11 +302,17 @@ export function CodeFlowPane({
     head === null
       ? ""
       : `${head.node_count}/${head.edge_count}/${head.max_snapshot}`;
+  // The first head of a scope names the graph a read already running asks
+  // about, so only a head that moves after it reads again.
+  const [firstHead, setFirstHead] = useState({ scope: scopeKey, key: headKey });
+  if (firstHead.scope !== scopeKey || (firstHead.key === "" && headKey !== ""))
+    setFirstHead({ scope: scopeKey, key: headKey });
+  const headMoved = headKey === firstHead.key ? "" : headKey;
   const flow = useFlowRead(
     read,
     modeKnown ? CODE_FLOW_READ_WORDS[mode] : READING_MODE,
     CODE_FLOW_MAPPING,
-    JSON.stringify([headKey, focus, mode]),
+    JSON.stringify([headMoved, focus, mode]),
     // Held while the kept mode is read, so no read runs in the fallback mode.
     !modeKnown,
   );

@@ -365,6 +365,26 @@ describe("CodeFlowPane", () => {
     expect(boxNames()).toEqual(["fn_d", "fn_f", "fn_u"]);
   });
 
+  it("reads once when the graph head first arrives after the scope", async () => {
+    useGraphStore.setState({ selection: "f", head: null });
+    const { client, asked, answer } = fakeClient();
+    show(client);
+    await act(async () => {});
+    expect(asked).toEqual([request("f")]);
+    // The first head names the graph the read already asked about.
+    await act(async () => useGraphStore.getState().setHead({ ...HEAD }));
+    expect(asked).toEqual([request("f")]);
+    await answer(around("f", ["u"], ["d"]));
+    await waitFor(() => expect(boxNames()).toEqual(["fn_d", "fn_f", "fn_u"]));
+    await act(async () => {});
+    expect(asked).toEqual([request("f")]);
+    // A head that moves after it still reads again.
+    await act(async () =>
+      useGraphStore.getState().setHead({ ...HEAD, max_snapshot: 2 }),
+    );
+    expect(asked).toEqual([request("f"), request("f")]);
+  });
+
   it("moves, reads and lays out nothing on hover, and shows the hover box after the rest", async () => {
     const { asked } = await drawnAroundF();
     fireEvent.click(box("u"), { detail: 1 });

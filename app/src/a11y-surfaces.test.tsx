@@ -3,9 +3,8 @@
 /**
  * The accessibility tier HOSTED CI RUNS (Rule Zero): the settings window's
  * tab strip, every pairing screen, and the phone's own screens, through
- * axe-core in jsdom. `frontend-unit` runs this file on every push, and so does
- * the local gate; the Playwright specs (`tests/e2e/a11y-*.spec.ts`) run only
- * in the local gate.
+ * axe-core in jsdom. The hosted `frontend-unit` step runs this file when the
+ * change selects it or the whole app suite.
  *
  * WHAT THIS TIER CAN JUDGE: names, roles, ARIA wiring, labels, landmarks,
  * lists — markup. WHAT IT CANNOT: contrast, target size and focus rendering

@@ -9,7 +9,7 @@ import {
   shownWords,
 } from "./fromBoard";
 import { CODE_NOUNS } from "./fromCodeFlow";
-import { EdgeKind, NO_LEVEL } from "./layout/levelLayout";
+import { EdgeKind, levelLayout, NO_LEVEL } from "./layout/levelLayout";
 
 const card = (id: string): KanbanGraphCard => ({
   id,
@@ -206,6 +206,43 @@ describe("subFlowInput", () => {
     const dense = subFlowInput(code, new Set(["q", "r"]));
     expect([...(dense.input.graph.level ?? [])]).toEqual([0, 1]);
     expect(dense.input.focus).toBe("q");
+  });
+});
+
+describe("subFlowInput with given levels mixed with none", () => {
+  // A rare edge with no caller today: denseLevels ranks given levels with no
+  // regard to a box placed by the layout between them.
+  // turn back on and fix once the feature is built; card d228f48d-e26d-43f5-97c4-fe0f69f571a8
+  it.skip("keeps a box with no given level below its parent and above its child", () => {
+    // p over s over r; s has no given level, so the layout places it under
+    // p. q, at level 1, is hidden by the cut, so r's level 2 becomes 1.
+    const width = new Float64Array(4).fill(220);
+    const height = new Float64Array(4).fill(56);
+    const mixed: FlowInput = {
+      graph: {
+        width,
+        height,
+        level: Int32Array.from([0, 1, NO_LEVEL, 2]),
+        upper: Int32Array.from([0, 2, 0]),
+        lower: Int32Array.from([2, 3, 1]),
+        kind: new Uint8Array(3).fill(EdgeKind.level),
+      },
+      width,
+      height,
+      nodes: ["p", "q", "s", "r"].map((id) => ({ id, title: id })),
+      edges: [
+        { id: "p-s", kind: "level" },
+        { id: "s-r", kind: "level" },
+        { id: "p-q", kind: "level" },
+      ],
+      focus: null,
+      whole: true,
+      dropped: 0,
+    };
+    const { input } = subFlowInput(mixed, new Set(["p", "s", "r"]));
+    const { level } = levelLayout(input.graph);
+    expect(level[0]).toBeLessThan(level[1]);
+    expect(level[1]).toBeLessThan(level[2]);
   });
 });
 

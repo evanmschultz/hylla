@@ -648,6 +648,43 @@ describe("FlowPane's pin", () => {
     }
   });
 
+  it("pins a box whose chain is the whole graph with no new layout, and a click on the chain still selects", async () => {
+    await start(
+      boardFlowState(BOARD, {
+        keep: new Set(["a", "b", "c"]),
+        columnLabel: (id) => id,
+      }),
+    );
+    expect(laidOut).toHaveLength(1);
+    await pinByClicks("b");
+    expect(laidOut).toHaveLength(1);
+    expect(marksOf(["a", "b", "c"])).toBe("a:lit b:lit,selected,pinned c:lit");
+    expect(status().textContent).toBe(
+      "3 cards · 2 ties Every card is in the pinned chain. 1 card the board's search and filters leave out.",
+    );
+    fireEvent.click(boxOf("a") as HTMLElement, { detail: 1 });
+    expect(marksOf(["a", "b", "c"])).toBe("a:lit,selected b:lit,pinned c:lit");
+    await act(async () => {});
+    expect(laidOut).toHaveLength(1);
+  });
+
+  it("names the pinned box once on a narrow surface: in the pin's strip, not again under the drawing", async () => {
+    vi.stubGlobal("ResizeObserver", observerOf(390));
+    render(<Pinning flow={boardFlowState(BOARD)} />);
+    await screen.findAllByRole("button", { name: "Card a" });
+    await pinByClicks("b");
+    const named = () =>
+      (document.body.textContent ?? "").split("Pinned: Card b").length - 1;
+    expect(named()).toBe(1);
+    expect(strip()?.textContent).toContain("Pinned: Card b");
+    expect(document.querySelector(".flow-strip-row")).toBeNull();
+    // Another box of the chain, selected, is still named under the drawing.
+    fireEvent.click(boxOf("a") as HTMLElement, { detail: 1 });
+    expect(document.querySelector(".flow-strip")?.textContent).toBe(
+      "Selected: Card a",
+    );
+  });
+
   it("holds the strip above the drawing, outside the panned scene, with buttons a finger can press", async () => {
     vi.stubGlobal("ResizeObserver", observerOf(1200));
     render(<Pinning flow={boardFlowState(BOARD)} touch />);
@@ -794,6 +831,17 @@ describe("FlowPane's pin", () => {
             act(() => b.focus());
             fireEvent.keyDown(b, { key: "p" });
             search.focus();
+          },
+        ],
+        [
+          "pinned by P, then a click on a blank part of the page before the drawing came",
+          () => {
+            const b = boxOf("b") as HTMLElement;
+            act(() => b.focus());
+            fireEvent.keyDown(b, { key: "p" });
+            // A click on the page's blank part leaves the keys on the body.
+            fireEvent.pointerDown(document.body);
+            act(() => b.blur());
           },
         ],
         [
