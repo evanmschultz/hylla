@@ -9,7 +9,7 @@
 //! id come from one record, so the two never part.
 //!
 //! The order, and what each stop leaves:
-//! 0. The shipped agent types and start rows are seeded ([`crate::settings_ready`]), so a store
+//! 0. The shipped agent types and start rows are seeded ([`crate::settings_ready()`]), so a store
 //!    no host has opened before finds its types. A failed seed stops the launch before anything
 //!    is read.
 //! 1. On a new start, a name the person gave is checked first. The start line is checked, with

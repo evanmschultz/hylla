@@ -2,7 +2,7 @@
 //! a launch, a serve or a workflow run reads one.
 //!
 //! The store's open writes nothing, since read-only tools, tests and checks open the file too.
-//! So each host that reads these rows calls [`settings_ready`] first, and this is the one place
+//! So each host that reads these rows calls [`settings_ready()`] first, and this is the one place
 //! that says what a ready store holds. Each seed keeps the conffile rule: a row the user edited
 //! is kept, a shipped row the user deleted stays deleted, and a seed that finds every row as it
 //! ships writes nothing.
@@ -150,5 +150,38 @@ mod tests {
             .expect("read the builder")
             .expect("the builder is stored");
         assert_eq!(kept.declaration, edited);
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn zz_seed_cost_timing() {
+        fn med(mut v: Vec<f64>) -> f64 { v.sort_by(|a, b| a.partial_cmp(b).unwrap()); v[v.len() / 2] }
+        let (mut empty, mut seeded, mut mem_empty, mut mem_seeded) = (vec![], vec![], vec![], vec![]);
+        for _ in 0..9 {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let path = temp.path().join("settings.db");
+            let settings = SettingsDb::open(path.to_str().unwrap()).await.expect("open");
+            let t = std::time::Instant::now();
+            let first = settings_ready(&settings).await.expect("first");
+            empty.push(t.elapsed().as_secs_f64() * 1000.0);
+            if empty.len() == 1 { println!("SEEDCOST written: types {} rows {}", first.agent_types.written(), first.start_rows.report.written()); }
+            drop(settings);
+            let settings = SettingsDb::open(path.to_str().unwrap()).await.expect("reopen");
+            let t = std::time::Instant::now();
+            let again = settings_ready(&settings).await.expect("again");
+            seeded.push(t.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(again, super::SettingsReady::default());
+            drop(settings);
+            let m = SettingsDb::open_in_memory().await.expect("mem");
+            let t = std::time::Instant::now();
+            settings_ready(&m).await.expect("m1");
+            mem_empty.push(t.elapsed().as_secs_f64() * 1000.0);
+            let t = std::time::Instant::now();
+            settings_ready(&m).await.expect("m2");
+            mem_seeded.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        println!("SEEDCOST file empty ms {:?}", empty);
+        println!("SEEDCOST file seeded ms {:?}", seeded);
+        println!("SEEDCOST mem empty ms {:?}", mem_empty);
+        println!("SEEDCOST mem seeded ms {:?}", mem_seeded);
+        println!("SEEDCOST medians file empty {:.3} file seeded {:.3} mem empty {:.3} mem seeded {:.3}", med(empty), med(seeded), med(mem_empty), med(mem_seeded));
     }
 }
