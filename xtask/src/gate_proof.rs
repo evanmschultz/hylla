@@ -76,14 +76,16 @@ const INSTALL_SCRIPT_PATHS: [&str; 2] = [
 ];
 
 /// The folders `--tooling` takes paths under, beside the docs paths `--docs-only` takes: xtask, the Claude Code hooks, the three tool crates
-/// under `.hylla/` by name, and `scripts/` (less [`INSTALL_SCRIPT_PATHS`]). Nothing else under
-/// `.hylla/` is tooling: its other files feed the app build, the gate or the rules.
-const TOOLING_PREFIXES: [&str; 6] = [
+/// and the explainer kit under `.hylla/` by name, and `scripts/` (less [`INSTALL_SCRIPT_PATHS`]).
+/// Nothing else under `.hylla/` is tooling: its other files feed the app build, the gate or the
+/// rules.
+const TOOLING_PREFIXES: [&str; 7] = [
     "xtask/",
     ".claude/hooks/",
     ".hylla/lane/",
     ".hylla/build-clean/",
     ".hylla/launcher/",
+    ".hylla/explain-kit/",
     "scripts/",
 ];
 

@@ -7015,10 +7015,6 @@ mod tests {
             );
             gate.waiting_event
         };
-        // The id generator is per emitter; a fresh one must not mint into the
-        // millisecond the dropped one last used.
-        tokio::time::sleep(Duration::from_millis(5)).await;
-
         let db = SettingsDb::open(&db_path)
             .await
             .expect("reopen settings.db");

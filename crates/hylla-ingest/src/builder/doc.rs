@@ -640,13 +640,15 @@ fn html_tag(text: &[u8], at: usize) -> Option<HtmlTag<'_>> {
     }
 }
 
-/// `text`, a heading's inline Markdown, with its raw HTML dropped: each tag
-/// [`html_tag`] reads (opening, closing or self-closing) and each closed HTML
-/// comment. The text between tags stays, and a code span or a backslash
-/// escape is kept as written, so what it holds is never read as a tag. GitHub
+/// `text`, a heading's inline Markdown, with its raw HTML dropped and its
+/// character references decoded: each tag [`html_tag`] reads (opening,
+/// closing or self-closing) and each closed HTML comment goes, and each
+/// reference [`char_reference`] reads becomes its character. The text
+/// between tags stays, and a code span or a backslash escape is kept as
+/// written, so what it holds is never read as a tag or a reference. GitHub
 /// makes a heading's anchor from the heading's rendered text, which holds no
-/// tag.
-pub(crate) fn without_inline_html(text: &str) -> String {
+/// tag and no reference.
+pub(crate) fn heading_text(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -662,6 +664,11 @@ pub(crate) fn without_inline_html(text: &str) -> String {
             at = end;
             continue;
         }
+        if let Some((decoded, end)) = char_reference(bytes, at) {
+            out.extend_from_slice(decoded.encode_utf8(&mut [0; 4]).as_bytes());
+            at = end;
+            continue;
+        }
         let kept_to = match bytes[at] {
             b'\\' if bytes.get(at + 1).is_some_and(u8::is_ascii_punctuation) => at + 2,
             b'`' => past_code_span(bytes, at),
@@ -670,10 +677,96 @@ pub(crate) fn without_inline_html(text: &str) -> String {
         out.extend_from_slice(&bytes[at..kept_to]);
         at = kept_to;
     }
-    // Every cut falls before a `<` or after a `>`, so the kept bytes are
-    // whole characters.
+    // Every cut falls before a `<` or `&`, or after a `>` or `;`, so the
+    // kept bytes are whole characters.
     String::from_utf8_lossy(&out).into_owned()
 }
+
+/// `text` with each character reference [`char_reference`] reads decoded,
+/// as HTML reads an attribute's value.
+pub(crate) fn decode_char_refs(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut kept_from = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        match char_reference(bytes, at) {
+            Some((decoded, end)) => {
+                out.push_str(&text[kept_from..at]);
+                out.push(decoded);
+                at = end;
+                kept_from = end;
+            }
+            None => at += 1,
+        }
+    }
+    out.push_str(&text[kept_from..]);
+    out
+}
+
+/// The character the reference at `text[at]` names, and the byte after its
+/// `;`, as CommonMark reads one: `&#` and 1 to 7 digits, `&#x` and 1 to 6
+/// hex digits, or `&` and a name of [`NAMED_REFERENCES`]. A number that
+/// names no character, or zero, gives U+FFFD. `None` when no reference
+/// starts at `at`, so the `&` stays as written.
+fn char_reference(text: &[u8], at: usize) -> Option<(char, usize)> {
+    let rest = text.get(at..)?.strip_prefix(b"&")?;
+    let semicolon = rest.iter().take(33).position(|&b| b == b';')?;
+    let body = std::str::from_utf8(&rest[..semicolon]).ok()?;
+    let end = at + 1 + semicolon + 1;
+    let number = |digits: &str, radix: u32, most: usize| -> Option<char> {
+        if digits.is_empty() || digits.len() > most || !digits.chars().all(|c| c.is_digit(radix)) {
+            return None;
+        }
+        let named = u32::from_str_radix(digits, radix)
+            .ok()
+            .filter(|&n| n != 0)
+            .and_then(char::from_u32);
+        Some(named.unwrap_or(char::REPLACEMENT_CHARACTER))
+    };
+    let decoded = match body.strip_prefix('#') {
+        Some(hex) if hex.starts_with(['x', 'X']) => number(&hex[1..], 16, 6)?,
+        Some(decimal) => number(decimal, 10, 7)?,
+        None => NAMED_REFERENCES
+            .iter()
+            .find(|(name, _)| *name == body)
+            .map(|(_, c)| *c)?,
+    };
+    Some((decoded, end))
+}
+
+/// The named character references [`char_reference`] decodes: the ones a
+/// heading most often holds. HTML names over two thousand; a name not listed
+/// here stays as written (card
+/// 2c3c83d3-9de5-40e0-ad26-522b7e34a312).
+const NAMED_REFERENCES: &[(&str, char)] = &[
+    ("amp", '&'),
+    ("lt", '<'),
+    ("gt", '>'),
+    ("quot", '"'),
+    ("apos", '\''),
+    ("nbsp", '\u{a0}'),
+    ("ndash", '\u{2013}'),
+    ("mdash", '\u{2014}'),
+    ("hellip", '\u{2026}'),
+    ("lsquo", '\u{2018}'),
+    ("rsquo", '\u{2019}'),
+    ("ldquo", '\u{201c}'),
+    ("rdquo", '\u{201d}'),
+    ("laquo", '\u{ab}'),
+    ("raquo", '\u{bb}'),
+    ("middot", '\u{b7}'),
+    ("bull", '\u{2022}'),
+    ("times", '\u{d7}'),
+    ("copy", '\u{a9}'),
+    ("reg", '\u{ae}'),
+    ("trade", '\u{2122}'),
+    ("rarr", '\u{2192}'),
+    ("larr", '\u{2190}'),
+    ("harr", '\u{2194}'),
+    ("uarr", '\u{2191}'),
+    ("darr", '\u{2193}'),
+];
 
 /// The first byte of the heading the anchor tag at `start..end` stands
 /// directly above, or `None` when other text stands between them or before
