@@ -2107,6 +2107,7 @@ export default function App() {
           <AgentNotificationsBridge
             tabs={tabs}
             activeId={activeId}
+            activeSpaceId={activeSpaceId ?? DEFAULT_SPACE_ID}
             onActivate={onActivateAgent}
           />
           {/* One kept list, on the desktop and the phone alike. */}
@@ -2116,6 +2117,7 @@ export default function App() {
             <NoticesBridge
               tabs={tabs}
               activeId={activeId}
+              activeSpaceId={activeSpaceId ?? DEFAULT_SPACE_ID}
               onActivate={onActivateAgent}
               onShowTab={showTab}
               loadBoard={loadNoticeBoard}

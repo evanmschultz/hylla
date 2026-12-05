@@ -20,6 +20,7 @@ import {
   noticesGet,
 } from "./api";
 import { dropAnsweredQuestions } from "./bell";
+import { lookingAt } from "./looking";
 import {
   NOTICE_FROM_EARLIER,
   NOTICE_TOO_OLD,
@@ -50,6 +51,7 @@ import {
 type Ctx = {
   tabs: Tab[];
   activeId: number;
+  activeSpaceId: string;
   focused: boolean;
   onActivate: (tabId: number, leafId: number) => void;
   onShowTab: (tabId: number) => void;
@@ -61,6 +63,12 @@ function terminalTab(tabs: Tab[], leafId: number): Tab | null {
     if (t.kind === "terminal" && hasLeaf(t.paneTree, leafId)) return t;
   }
   return null;
+}
+
+/** Whether the window shows a board tab in the space the person is in. */
+function lookingAtBoard(ctx: Ctx): boolean {
+  const board = ctx.tabs.find((t) => t.id === ctx.activeId);
+  return board?.kind === "kanban" && lookingAt(ctx, board.id);
 }
 
 function onCommand(c: FinishedCommand, ref: { current: Ctx }): void {
@@ -84,7 +92,7 @@ function onCommand(c: FinishedCommand, ref: { current: Ctx }): void {
         session: ptyIdForLeaf(c.leafId),
       },
       windowFocused: ctx.focused,
-      looking: ctx.activeId === tab.id,
+      looking: lookingAt(ctx, tab.id, c.leafId),
       private: isPrivate,
       idle: false,
     },
@@ -106,7 +114,6 @@ function onCommand(c: FinishedCommand, ref: { current: Ctx }): void {
 
 function onQuestion(q: KanbanQuestion, ref: { current: Ctx }): void {
   const ctx = ref.current;
-  const board = ctx.tabs.find((t) => t.id === ctx.activeId);
   // A notice cannot render Markdown: a link is said by its label.
   const said = q.title === null ? "" : plainWords(q.title);
   const title = said === "" ? "A new question" : said;
@@ -118,7 +125,7 @@ function onQuestion(q: KanbanQuestion, ref: { current: Ctx }): void {
       durationMs: null,
       target: { kind: "question", questionId: q.id },
       windowFocused: ctx.focused,
-      looking: board?.kind === "kanban",
+      looking: lookingAtBoard(ctx),
       private: false,
       idle: false,
     },
@@ -136,7 +143,6 @@ function onQuestion(q: KanbanQuestion, ref: { current: Ctx }): void {
  */
 function onComment(c: BoardComment, ref: { current: Ctx }): void {
   const ctx = ref.current;
-  const board = ctx.tabs.find((t) => t.id === ctx.activeId);
   void sendNotice(
     {
       kind: "question",
@@ -145,7 +151,7 @@ function onComment(c: BoardComment, ref: { current: Ctx }): void {
       durationMs: null,
       target: { kind: "question", questionId: c.id },
       windowFocused: ctx.focused,
-      looking: board?.kind === "kanban",
+      looking: lookingAtBoard(ctx),
       private: false,
       idle: false,
     },
@@ -164,7 +170,6 @@ function onComment(c: BoardComment, ref: { current: Ctx }): void {
  */
 function onAdded(a: BoardAdd, ref: { current: Ctx }): void {
   const ctx = ref.current;
-  const board = ctx.tabs.find((t) => t.id === ctx.activeId);
   void sendNotice(
     {
       kind: "question",
@@ -173,7 +178,7 @@ function onAdded(a: BoardAdd, ref: { current: Ctx }): void {
       durationMs: null,
       target: { kind: "question", questionId: a.cardId },
       windowFocused: ctx.focused,
-      looking: board?.kind === "kanban",
+      looking: lookingAtBoard(ctx),
       private: false,
       idle: false,
     },
@@ -243,12 +248,14 @@ function listenFor<T>(event: string, handle: (payload: T) => void) {
 export function NoticesBridge({
   tabs,
   activeId,
+  activeSpaceId,
   onActivate,
   onShowTab,
   loadBoard,
 }: {
   tabs: Tab[];
   activeId: number;
+  activeSpaceId: string;
   onActivate: (tabId: number, leafId: number) => void;
   onShowTab: (tabId: number) => void;
   loadBoard: () => Promise<KanbanBoard>;
@@ -257,6 +264,7 @@ export function NoticesBridge({
   const ctxRef = useRef<Ctx>({
     tabs,
     activeId,
+    activeSpaceId,
     focused,
     onActivate,
     onShowTab,
@@ -265,6 +273,7 @@ export function NoticesBridge({
   ctxRef.current = {
     tabs,
     activeId,
+    activeSpaceId,
     focused,
     onActivate,
     onShowTab,

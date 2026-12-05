@@ -76,6 +76,9 @@ pub struct AgentNow {
     /// `working`, `attention` or `finished`: the last signal's kind.
     state: &'static str,
     idle: bool,
+    /// Read from the history the terminal was attached with; no live signal
+    /// has moved it since.
+    replayed: bool,
 }
 
 impl AgentNow {
@@ -86,11 +89,13 @@ impl AgentNow {
                 agent: agent.clone(),
                 state: "working",
                 idle: false,
+                replayed: false,
             }),
             ("exited", _) => None,
             (state, _) => now.map(|now| Self {
                 state,
                 idle: signal.idle,
+                replayed: false,
                 ..now
             }),
         }
@@ -108,6 +113,10 @@ pub struct AgentNowSignal {
     pub agent: Option<String>,
     pub state: Option<&'static str>,
     pub idle: bool,
+    /// Read from the history the terminal was attached with, and told once
+    /// before its live signals: the page shows it as a notice only.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub replayed: bool,
 }
 
 impl AgentNowSignal {
@@ -118,6 +127,16 @@ impl AgentNowSignal {
             agent: now.map(|n| n.agent.clone()),
             state: now.map(|n| n.state),
             idle: now.is_some_and(|n| n.idle),
+            replayed: false,
+        }
+    }
+
+    /// Where terminal `id`'s agent stands, marked `replayed` while that is
+    /// where its attached history left it and no live signal has come since.
+    pub fn standing(id: u32, now: Option<&AgentNow>) -> Self {
+        Self {
+            replayed: now.is_some_and(|n| n.replayed),
+            ..Self::of(id, now)
         }
     }
 }
@@ -137,6 +156,25 @@ pub struct AgentDetector {
 impl AgentDetector {
     pub fn new() -> Self {
         Self::with_agents(DEFAULT_AGENTS.iter().map(|s| s.to_string()).collect())
+    }
+
+    /// A detector that has read `replay`, the history a terminal was attached
+    /// with, telling no signal, and where terminal `id`'s agent stood at its
+    /// end. The live feed goes on from there, so a wait the history ends in
+    /// is closed by the next live `working`.
+    pub fn from_replay(replay: &[u8], id: u32) -> (Self, Option<AgentNow>) {
+        let mut detector = Self::new();
+        let mut now = None;
+        detector.process(replay, |t| {
+            now = AgentNow::after(now.take(), &t.into_signal(id))
+        });
+        // A command the history saw start or end is no change to tell now.
+        detector.take_program_change();
+        let now = now.map(|now| AgentNow {
+            replayed: true,
+            ..now
+        });
+        (detector, now)
     }
 
     pub fn with_agents(agents: Vec<String>) -> Self {
@@ -449,6 +487,7 @@ mod tests {
             agent: Some("claude".into()),
             state: Some(state),
             idle,
+            replayed: false,
         };
         assert_eq!(
             (
@@ -464,6 +503,79 @@ mod tests {
                 ],
                 None,
             )
+        );
+    }
+
+    /// A terminal attached with history stands where that history left its
+    /// agent: a wait it ends in is told once, a wait it moved past is not,
+    /// and the live feed goes on from that standing.
+    #[test]
+    fn a_replay_leaves_the_agent_where_its_history_ended() {
+        let mark = |event: &str| osc(&format!("777;{}{event}", crate::modules::agent::MARKER));
+        let at = |state: &'static str, idle| {
+            Some(AgentNow {
+                agent: "claude".into(),
+                state,
+                idle,
+                replayed: true,
+            })
+        };
+        let cases = [
+            ("a wait", vec![mark("attention")], at("attention", false)),
+            ("an idle prompt", vec![mark("idle")], at("attention", true)),
+            (
+                "a wait, then working, then a finished turn",
+                vec![mark("attention"), mark("working"), mark("finished")],
+                at("finished", false),
+            ),
+            (
+                "a wait, then working",
+                vec![mark("attention"), mark("working")],
+                at("working", false),
+            ),
+            (
+                "an agent that exited",
+                vec![osc("133;C;claude"), mark("attention"), osc("133;D;0")],
+                None,
+            ),
+            ("no agent", vec![b"plain output\r\n".to_vec()], None),
+        ];
+        for (name, marks, want) in cases {
+            let replay = marks.concat();
+            let (mut d, now) = AgentDetector::from_replay(&replay, 3);
+            assert_eq!(now, want, "{name}");
+            assert!(
+                !d.take_program_change(),
+                "{name}: the history changed no program"
+            );
+        }
+
+        let (mut d, now) = AgentDetector::from_replay(&mark("attention"), 3);
+        let told = AgentNowSignal::standing(3, now.as_ref());
+        assert_eq!(
+            serde_json::to_value(&told).expect("json"),
+            serde_json::json!({"id": 3, "kind": "now", "agent": "claude",
+                "state": "attention", "idle": false, "replayed": true}),
+        );
+        assert!(
+            !AgentNowSignal::of(3, now.as_ref()).replayed,
+            "a phone's listing is never a replay"
+        );
+        let moved = AgentNow::after(now, &Transition::Working.into_signal(3));
+        assert_eq!(
+            AgentNowSignal::standing(3, moved.as_ref()),
+            AgentNowSignal::of(3, at("working", false).as_ref()),
+            "a live signal ends the replayed standing"
+        );
+        assert_eq!(
+            serde_json::to_value(AgentNowSignal::of(3, None)).expect("json"),
+            serde_json::json!({"id": 3, "kind": "now", "agent": null, "state": null, "idle": false}),
+            "a live listener's shape is unchanged"
+        );
+        assert_eq!(
+            run(&mut d, &mark("working")),
+            vec![Transition::Working],
+            "the live feed closes the replayed wait"
         );
     }
 

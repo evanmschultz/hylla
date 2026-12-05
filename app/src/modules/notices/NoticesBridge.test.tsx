@@ -211,6 +211,8 @@ async function terminalAt(leafId: number, pty: number): Promise<void> {
 
 function mount(opts: {
   tabs?: Tab[];
+  activeId?: number;
+  activeSpaceId?: string;
   onActivate?: (tabId: number, leafId: number) => void;
 }) {
   const shown: number[] = [];
@@ -219,7 +221,8 @@ function mount(opts: {
       <Toaster />
       <NoticesBridge
         tabs={opts.tabs ?? []}
-        activeId={1}
+        activeId={opts.activeId ?? 1}
+        activeSpaceId={opts.activeSpaceId ?? "default"}
         onActivate={opts.onActivate ?? (() => {})}
         onShowTab={(tabId) => shown.push(tabId)}
         loadBoard={loadNoticeBoard}
@@ -397,6 +400,90 @@ describe("a long command in a private tab", () => {
       toast: "2 min · api",
       bell: ["ssh"],
     });
+  });
+});
+
+/** The active tab's id in every case of the looking tables. */
+const SHOWN_TAB = 42;
+
+describe("whether the person is looking", () => {
+  /** What the desktop was told, case by case, for `cases` named in order. */
+  async function lookingIn<C extends readonly [string, ...unknown[]]>(
+    cases: readonly C[],
+    each: (c: C) => void,
+  ): Promise<Record<string, unknown>> {
+    const said: Record<string, unknown> = {};
+    for (const c of cases) {
+      each(c);
+      await waitFor(() => expect(posted).toHaveLength(1));
+      said[c[0]] = posted[0].looking;
+      cleanup();
+      posted.length = 0;
+    }
+    return said;
+  }
+
+  // A switch to an empty space leaves the old space's board as the active
+  // tab; the person no longer sees it.
+  it("at a board tab only in the space he is in", async () => {
+    const cases = [
+      ["in his space", "default", true],
+      ["in another space", "b", false],
+    ] as const;
+    held.pollMs = 5;
+
+    const said = await lookingIn(cases, ([, spaceId]) => {
+      held.boardFailures = 1;
+      write(boardWith([Q1]));
+      mount({
+        tabs: [
+          { id: SHOWN_TAB, kind: "kanban", title: "Board", spaceId } as Tab,
+        ],
+        activeId: SHOWN_TAB,
+        activeSpaceId: "default",
+      });
+    });
+
+    expect(said).toEqual(
+      Object.fromEntries(cases.map(([name, , want]) => [name, want])),
+    );
+  });
+
+  // A split shows its other panes beside the focused one; a command that
+  // ended in one of them waits unseen.
+  it("at a long command only in his space and the tab's focused pane", async () => {
+    const split = (activeLeafId: number, spaceId: string) =>
+      ({
+        ...TERMINAL,
+        spaceId,
+        paneTree: {
+          kind: "split",
+          id: 40,
+          dir: "row",
+          children: [
+            { kind: "leaf", id: 43 },
+            { kind: "leaf", id: 44 },
+          ],
+        },
+        activeLeafId,
+      }) as unknown as Tab;
+    const cases = [
+      ["its pane, focused, in his space", split(43, "default"), true],
+      ["its pane, focused, in another space", split(43, "b"), false],
+      ["the split's other pane, in his space", split(44, "default"), false],
+    ] as const;
+
+    const said = await lookingIn(cases, ([, tab]) => {
+      mount({ tabs: [tab], activeId: SHOWN_TAB, activeSpaceId: "default" });
+      act(() => {
+        commandStarted(43, "cargo build", 0);
+        commandEnded(43, 0, 120_000);
+      });
+    });
+
+    expect(said).toEqual(
+      Object.fromEntries(cases.map(([name, , want]) => [name, want])),
+    );
   });
 });
 

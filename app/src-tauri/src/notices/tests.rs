@@ -101,7 +101,7 @@ fn what_the_person_looks_at_in_the_focused_window_gets_no_notice_but_is_listed()
 fn a_focused_window_elsewhere_gets_a_toast_and_an_unfocused_one_a_system_notice() {
     let elsewhere = NoticeRequest {
         window_focused: true,
-        ..request(NoticeKind::Attention)
+        ..request(NoticeKind::LongCommand)
     };
     assert_eq!(
         route(&notices(), &elsewhere, AT_DESK).0,
@@ -110,7 +110,7 @@ fn a_focused_window_elsewhere_gets_a_toast_and_an_unfocused_one_a_system_notice(
     // Looking at the tab without window focus is not looking: another app is in front.
     let behind = NoticeRequest {
         looking: true,
-        ..request(NoticeKind::Attention)
+        ..request(NoticeKind::LongCommand)
     };
     assert_eq!(route(&notices(), &behind, AT_DESK).0, DesktopRoute::System);
 }
@@ -147,7 +147,7 @@ fn a_test_build_posts_no_system_notice() {
     let mut posted = 0;
     let shown = post_unless_unseen(REAL_APP, || {
         posted += 1;
-        Err("the post failed".to_owned())
+        Err(PostError::Failed("the post failed".to_owned()))
     });
     if cfg!(feature = "wdio") {
         assert_eq!((posted, shown), (0, Ok(())));
@@ -155,7 +155,7 @@ fn a_test_build_posts_no_system_notice() {
         assert_eq!(posted, 1, "the real app posts its notice");
         assert_eq!(
             shown,
-            Err("the post failed".to_owned()),
+            Err(PostError::Failed("the post failed".to_owned())),
             "a failed post is not hidden"
         );
     }
@@ -225,10 +225,101 @@ fn a_test_build_clears_earlier_notices_at_launch() {
 
 #[test]
 fn the_phone_hears_only_when_the_desktop_is_not_in_use_or_a_phone_is_on_the_link() {
-    let r = request(NoticeKind::Attention);
+    let r = request(NoticeKind::LongCommand);
     assert_eq!(route(&notices(), &r, AT_DESK).1, PhoneRoute::DesktopInUse);
     assert_eq!(route(&notices(), &r, AWAY).1, PhoneRoute::Sent);
     assert_eq!(route(&notices(), &r, ON_PHONE).1, PhoneRoute::Sent);
+}
+
+/// A terminal that waits on the person reaches them: the macOS banner unless
+/// they are looking at it, and the phone too, even at the desk. Their own off
+/// switches still win, and every other kind keeps its routes.
+#[test]
+fn a_blocking_terminal_wait_reaches_banner_and_phone_unless_looking_at_it() {
+    let wait = request(NoticeKind::Attention);
+    let focused = NoticeRequest {
+        window_focused: true,
+        ..wait.clone()
+    };
+    let looking = NoticeRequest {
+        looking: true,
+        ..focused.clone()
+    };
+    let long_focused = NoticeRequest {
+        window_focused: true,
+        ..request(NoticeKind::LongCommand)
+    };
+    let question = NoticeRequest {
+        target: NoticeTarget::Question {
+            question_id: "hylla.work@main/question/q1".into(),
+        },
+        window_focused: true,
+        ..request(NoticeKind::Question)
+    };
+    let attention_elsewhere = NoticeRequest {
+        target: NoticeTarget::Question {
+            question_id: "hylla.work@main/question/q1".into(),
+        },
+        ..focused.clone()
+    };
+    let mut desktop_off = notices();
+    desktop_off.desktop.attention = false;
+    let cases = [
+        (
+            "an attention notice for no terminal, focused, not looking",
+            notices(),
+            attention_elsewhere,
+            (DesktopRoute::InApp, PhoneRoute::DesktopInUse),
+        ),
+        (
+            "focused, not looking, at the desk",
+            notices(),
+            focused.clone(),
+            (DesktopRoute::System, PhoneRoute::Sent),
+        ),
+        (
+            "an idle prompt, focused, not looking",
+            notices(),
+            NoticeRequest {
+                idle: true,
+                ..focused.clone()
+            },
+            (DesktopRoute::System, PhoneRoute::Sent),
+        ),
+        (
+            "looking at it",
+            notices(),
+            looking,
+            (DesktopRoute::Seen, PhoneRoute::DesktopInUse),
+        ),
+        (
+            "unfocused",
+            notices(),
+            wait,
+            (DesktopRoute::System, PhoneRoute::Sent),
+        ),
+        (
+            "a long command, focused elsewhere",
+            notices(),
+            long_focused,
+            (DesktopRoute::InApp, PhoneRoute::DesktopInUse),
+        ),
+        (
+            "a board question",
+            notices(),
+            question,
+            (DesktopRoute::InApp, PhoneRoute::ByBoard),
+        ),
+        (
+            "the desktop switched off",
+            desktop_off,
+            focused,
+            (DesktopRoute::Off, PhoneRoute::Sent),
+        ),
+    ];
+    for (label, n, r, expect) in cases {
+        assert_eq!(route(&n, &r, AT_DESK), expect, "{label}");
+    }
 }
 
 #[test]
@@ -334,13 +425,15 @@ fn the_request_and_outcome_wire_shapes_are_what_the_webview_speaks() {
     assert_eq!(
         serde_json::to_value(NoticeOutcome {
             desktop: DesktopRoute::System,
-            desktop_error: Some("refused".to_owned()),
+            desktop_error: Some(PostError::TimedOut),
             phone: PhoneRoute::DesktopInUse,
             phone_error: None,
             board_unchecked: true,
         })
         .unwrap(),
-        serde_json::json!({"desktop": "system", "desktopError": "refused",
+        serde_json::json!({"desktop": "system",
+                           "desktopError": {"kind": "timed_out",
+                                            "message": PostError::TimedOut.to_string()},
                            "phone": "desktop_in_use", "phoneError": null,
                            "boardUnchecked": true})
     );
@@ -708,13 +801,79 @@ async fn deliver_against(
         |_| presence,
         |_| {
             shown += 1;
-            Ok(())
+            std::future::ready(Ok(()))
         },
         |_| Some(4242),
         crate::modules::pty::ids::identity,
     )
     .await;
     (outcome, shown)
+}
+
+/// A system notice macOS would not show, as [`deliver`]'s `show` answers.
+fn refused(why: PostError) -> std::future::Ready<Result<(), PostError>> {
+    std::future::ready(Err(why))
+}
+
+/// One case of [`post_verdict`]: its name, what macOS said, the person's
+/// answer when they are asked, and the verdict.
+type VerdictCase = (
+    &'static str,
+    Result<Authorization, PostError>,
+    Option<Result<bool, PostError>>,
+    Result<(), PostError>,
+);
+
+/// What macOS says about Hylla's notices decides whether a post is made, and
+/// the person is asked only when they never were.
+#[test]
+fn post_verdict_posts_only_what_macos_lets_show() {
+    let refuses = || Err::<(), _>(PostError::Refused);
+    let failed = |why: &str| PostError::Failed(why.to_owned());
+    let cases: [VerdictCase; 8] = [
+        ("allowed", Ok(Authorization::from_raw(2)), None, Ok(())),
+        ("provisional", Ok(Authorization::from_raw(3)), None, Ok(())),
+        ("ephemeral", Ok(Authorization::from_raw(4)), None, Ok(())),
+        ("denied", Ok(Authorization::from_raw(1)), None, refuses()),
+        (
+            "never asked, then allowed",
+            Ok(Authorization::from_raw(0)),
+            Some(Ok(true)),
+            Ok(()),
+        ),
+        (
+            "never asked, then refused",
+            Ok(Authorization::from_raw(0)),
+            Some(Ok(false)),
+            refuses(),
+        ),
+        (
+            "never asked, and the ask failed",
+            Ok(Authorization::from_raw(0)),
+            Some(Err(failed("no answer"))),
+            Err(failed("no answer")),
+        ),
+        (
+            "no notification center",
+            Err(PostError::NoCentre),
+            None,
+            Err(PostError::NoCentre),
+        ),
+    ];
+    for (label, status, ask, expect) in cases {
+        let mut asked = 0;
+        let got = post_verdict(status, || {
+            asked += 1;
+            ask.clone().unwrap_or(Ok(true))
+        });
+        assert_eq!(got, expect, "{label}");
+        assert_eq!(asked, usize::from(ask.is_some()), "{label}: asked");
+    }
+    assert_eq!(
+        post_verdict(Ok(Authorization::from_raw(9)), || Ok(false)),
+        Ok(()),
+        "a status this build does not know still posts"
+    );
 }
 
 /// The idle prompt is the one wait a board question can already have told the
@@ -736,9 +895,19 @@ fn only_an_idle_prompt_a_board_question_covers_skips_the_phone() {
         (DesktopRoute::System, PhoneRoute::Sent),
         "a permission prompt is a new ask the question did not cover"
     );
+    let looking_idle = NoticeRequest {
+        window_focused: true,
+        looking: true,
+        ..idle()
+    };
+    assert_eq!(
+        decide(&n, &looking_idle, AT_DESK, true),
+        (DesktopRoute::Seen, PhoneRoute::DesktopInUse)
+    );
     assert_eq!(
         decide(&n, &idle(), AT_DESK, true),
-        (DesktopRoute::System, PhoneRoute::DesktopInUse)
+        (DesktopRoute::System, PhoneRoute::Covered),
+        "a covered idle prompt is not pushed again, even at the desk"
     );
     let private_idle = NoticeRequest {
         idle: true,
@@ -920,7 +1089,7 @@ async fn an_idle_prompt_whose_terminal_cannot_be_named_is_pushed_and_says_so() {
         &work,
         &idle(),
         |_| AWAY,
-        |_| Ok(()),
+        |_| std::future::ready(Ok(())),
         |_| Some(4242),
         |_| Err("terminal names: the id file was never installed".to_owned()),
     )
@@ -953,7 +1122,7 @@ async fn only_the_system_route_shows_a_system_notice() {
             "focused elsewhere",
             NoticeRequest {
                 window_focused: true,
-                ..request(NoticeKind::Attention)
+                ..request(NoticeKind::LongCommand)
             },
         ),
         (
@@ -988,7 +1157,11 @@ async fn a_desktop_notice_that_fails_still_reaches_the_phone() {
         &work,
         &request(NoticeKind::Attention),
         |_| AWAY,
-        |_| Err("Notification Center refused it".to_owned()),
+        |_| {
+            refused(PostError::Failed(
+                "Notification Center refused it".to_owned(),
+            ))
+        },
         |_| Some(4242),
         crate::modules::pty::ids::identity,
     )
@@ -1000,8 +1173,10 @@ async fn a_desktop_notice_that_fails_still_reaches_the_phone() {
         "{outcome:?}"
     );
     assert_eq!(
-        outcome.desktop_error.as_deref(),
-        Some("Notification Center refused it"),
+        outcome.desktop_error,
+        Some(PostError::Failed(
+            "Notification Center refused it".to_owned()
+        )),
         "the desktop's failure is reported"
     );
     assert_eq!(outcome.phone_error, None, "{outcome:?}");
@@ -1015,7 +1190,11 @@ async fn a_desktop_notice_that_fails_still_reaches_the_phone() {
         &work,
         &request(NoticeKind::Attention),
         |_| AWAY,
-        |_| Err("Notification Center refused it".to_owned()),
+        |_| {
+            refused(PostError::Failed(
+                "Notification Center refused it".to_owned(),
+            ))
+        },
         |_| Some(4242),
         crate::modules::pty::ids::identity,
     )
@@ -1028,13 +1207,324 @@ async fn a_desktop_notice_that_fails_still_reaches_the_phone() {
     );
 }
 
+/// A banner macOS refuses, or one still waiting on the person's answer to
+/// macOS's ask, is never the end of it: a notice the phone was not due,
+/// because the person is at the desk, is pushed to the phone instead.
+#[tokio::test]
+async fn a_post_macos_refuses_or_still_asks_about_is_heard_on_the_phone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open_work(&dir).await;
+    let cases = [
+        ("refused", PostError::Refused),
+        ("asking", PostError::Asking),
+    ];
+    for (kind, why) in cases {
+        let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+        let db = settings_declared(&base).await;
+        let outcome = deliver(
+            &db,
+            &work,
+            &request(NoticeKind::LongCommand),
+            |_| AT_DESK,
+            |_| refused(why.clone()),
+            |_| Some(4242),
+            crate::modules::pty::ids::identity,
+        )
+        .await
+        .expect(kind);
+        assert_eq!(
+            (outcome.desktop, outcome.phone),
+            (DesktopRoute::System, PhoneRoute::Sent),
+            "{kind}: {outcome:?}"
+        );
+        // The webview tells a standing reason from one failed post by `kind`.
+        assert_eq!(
+            serde_json::to_value(&outcome).expect("outcome")["desktopError"],
+            serde_json::json!({"kind": kind, "message": why.to_string()}),
+            "{kind}: {outcome:?}"
+        );
+        assert_eq!(
+            log.lock().expect("log").len(),
+            1,
+            "{kind}: the phone heard nothing"
+        );
+    }
+}
+
+/// macOS asks the person once: a post that comes while the ask is out waits
+/// on that same answer, and a post whose bound runs out before the person
+/// answers fails as still asking.
+#[test]
+fn posts_during_one_ask_share_its_answer_and_one_past_its_bound_is_asking() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let ask = OneAsk::default();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let (keep, kept) = std::sync::mpsc::channel::<AskAnswer>();
+    let counting = |starts: Arc<AtomicUsize>, keep: std::sync::mpsc::Sender<AskAnswer>| {
+        move |answer: AskAnswer| {
+            starts.fetch_add(1, Ordering::SeqCst);
+            keep.send(answer).expect("the test holds the answer");
+        }
+    };
+    let short = std::time::Duration::from_millis(10);
+    let fresh = std::time::Duration::from_secs(3600);
+    assert_eq!(
+        ask.answer(counting(starts.clone(), keep.clone()), short, fresh),
+        Err(PostError::Asking),
+        "the first post's bound ran out before the person answered"
+    );
+    let second = std::thread::spawn({
+        let (ask, starts, keep) = (ask.clone(), starts.clone(), keep.clone());
+        move || {
+            ask.answer(
+                counting(starts, keep),
+                std::time::Duration::from_secs(20),
+                fresh,
+            )
+        }
+    });
+    while ask.waiting() == 0 {
+        std::thread::yield_now();
+    }
+    kept.recv().expect("the first post asked")(Ok(true));
+    assert_eq!(second.join().expect("the second post"), Ok(true));
+    assert_eq!(starts.load(Ordering::SeqCst), 1, "macOS was asked twice");
+    assert_eq!(
+        ask.answer(counting(starts.clone(), keep), short, fresh),
+        Err(PostError::Asking),
+        "a post after the answer waits on a new ask"
+    );
+    assert_eq!(
+        starts.load(Ordering::SeqCst),
+        2,
+        "a post after the answer did not ask"
+    );
+}
+
+/// An ask macOS never answers holds later posts only until it is stale;
+/// then the next post asks again.
+#[test]
+fn an_unanswered_ask_is_given_up_once_stale() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let short = std::time::Duration::from_millis(10);
+    let cases = [
+        ("a fresh ask", std::time::Duration::from_secs(3600), 1),
+        ("a stale ask", std::time::Duration::ZERO, 2),
+    ];
+    for (label, stale, asks) in cases {
+        let ask = OneAsk::default();
+        let starts = AtomicUsize::new(0);
+        let (keep, _kept) = std::sync::mpsc::channel::<AskAnswer>();
+        for _ in 0..2 {
+            let start = |answer: AskAnswer| {
+                starts.fetch_add(1, Ordering::SeqCst);
+                keep.send(answer).expect("the test holds the answer");
+            };
+            assert_eq!(
+                ask.answer(start, short, stale),
+                Err(PostError::Asking),
+                "{label}"
+            );
+        }
+        assert_eq!(starts.load(Ordering::SeqCst), asks, "{label}: asks made");
+    }
+}
+
+/// A poster never waits without end on a notice the main thread took: past
+/// its wait the post is reported as timed out.
+#[test]
+fn a_handed_notice_is_waited_for_within_a_bound() {
+    use std::time::Duration;
+    let wait = Duration::from_millis(20);
+    let bound = Duration::from_secs(2);
+    let cases = [
+        ("shown in time", true, true, Ok(())),
+        ("never taken", false, false, Err(PostError::TimedOut)),
+        ("taken, late", true, false, Err(PostError::TimedOut)),
+    ];
+    for (label, taken, answered, expect) in cases {
+        let handover = Handover::default();
+        let (done, handed) = std::sync::mpsc::channel();
+        if taken {
+            assert!(handover.clone().take(), "{label}");
+        }
+        if answered {
+            done.send(Ok(())).expect("the test holds the receiver");
+        }
+        let started = std::time::Instant::now();
+        assert_eq!(handed_answer(&handed, &handover, wait), expect, "{label}");
+        assert!(started.elapsed() < bound, "{label}: waited past its bound");
+        // The sender lived through the call, so the bounded wait ended it.
+        drop(done);
+    }
+}
+
+/// A failed post pushes instead only where the desk alone held the phone
+/// back: the person's own choices still win, and a run with no notification
+/// center, which shows nothing ever, pushes nothing in its place.
+#[tokio::test]
+async fn a_failed_post_pushes_instead_only_where_the_desk_held_the_phone_back() {
+    let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open_work(&dir).await;
+    let (_, asked) = ask_from(&work, "covering", Some(shell_name(42))).await;
+    pushed(&work, &asked).await;
+    let mut phone_off = notices();
+    phone_off.phone.attention = false;
+    let refuses = PostError::Refused;
+    let cases = [
+        (
+            "the phone's choice is off",
+            phone_off,
+            request(NoticeKind::Attention),
+            refuses.clone(),
+            PhoneRoute::Off,
+        ),
+        (
+            "a private tab",
+            notices(),
+            private(NoticeKind::LongCommand),
+            refuses.clone(),
+            PhoneRoute::Private,
+        ),
+        (
+            "a board question covered the wait",
+            notices(),
+            idle(),
+            refuses,
+            PhoneRoute::Covered,
+        ),
+        (
+            "no notification center",
+            notices(),
+            request(NoticeKind::LongCommand),
+            PostError::NoCentre,
+            PhoneRoute::DesktopInUse,
+        ),
+    ];
+    for (label, n, r, why, expect) in cases {
+        let db = settings_with_sink(&base, true).await;
+        db.notices_set(&n).await.expect("notices row");
+        let outcome = deliver(
+            &db,
+            &work,
+            &r,
+            |_| AT_DESK,
+            |_| refused(why),
+            |_| Some(4242),
+            crate::modules::pty::ids::identity,
+        )
+        .await
+        .expect(label);
+        assert_eq!(
+            (outcome.desktop, outcome.phone),
+            (DesktopRoute::System, expect),
+            "{label}: {outcome:?}"
+        );
+        assert!(outcome.desktop_error.is_some(), "{label}: {outcome:?}");
+        assert!(
+            log.lock().expect("log").is_empty(),
+            "{label}: the phone was pushed"
+        );
+    }
+}
+
+/// A phone that is due never waits behind the desktop's post: its push is
+/// made while the post still waits on macOS.
+#[tokio::test]
+async fn a_due_phone_is_pushed_while_the_desktop_post_still_waits() {
+    let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+    let db = settings_declared(&base).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open_work(&dir).await;
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let pushes = log.clone();
+    let wait = request(NoticeKind::Attention);
+    let delivering = deliver(
+        &db,
+        &work,
+        &wait,
+        |_| AWAY,
+        |_| async move {
+            // macOS's answer comes only once the phone has been pushed.
+            released.await.expect("released");
+            Ok(())
+        },
+        |_| Some(4242),
+        crate::modules::pty::ids::identity,
+    );
+    let watching = async move {
+        while pushes.lock().expect("log").is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        release.send(()).expect("the post waits");
+    };
+    let (outcome, ()) = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        futures_util::future::join(delivering, watching),
+    )
+    .await
+    .expect("the phone waited behind the desktop post");
+    let outcome = outcome.expect("delivered");
+    assert_eq!(
+        (outcome.desktop, outcome.desktop_error, outcome.phone),
+        (DesktopRoute::System, None, PhoneRoute::Sent)
+    );
+}
+
+/// The main thread and a poster whose wait ran out race for a notice; only
+/// one wins, so a notice reported as not shown never shows late.
+#[test]
+fn a_handed_notice_is_shown_or_cancelled_never_both() {
+    let cases: [(&str, bool, (bool, bool)); 2] = [
+        ("the main thread takes it first", true, (true, false)),
+        ("the poster cancels it first", false, (false, true)),
+    ];
+    for (label, main_first, expect) in cases {
+        let handover = Handover::default();
+        let main = handover.clone();
+        let got = if main_first {
+            let taken = main.take();
+            (taken, handover.cancel())
+        } else {
+            let cancelled = handover.cancel();
+            (main.take(), cancelled)
+        };
+        assert_eq!(got, expect, "{label}: (taken, cancelled)");
+    }
+}
+
+/// The webview tells a standing refusal from a failed post by `kind`, and
+/// shows `message`.
+#[test]
+fn a_failed_post_tells_the_webview_its_kind_and_words() {
+    let cases = [
+        (PostError::NoCentre, "no_centre"),
+        (PostError::Refused, "refused"),
+        (PostError::TimedOut, "timed_out"),
+        (PostError::Asking, "asking"),
+        (PostError::Failed("it broke".to_owned()), "failed"),
+    ];
+    for (error, kind) in cases {
+        assert_eq!(
+            serde_json::to_value(&error).expect("serializes"),
+            serde_json::json!({ "kind": kind, "message": error.to_string() }),
+            "{kind}"
+        );
+    }
+    assert_eq!(
+        PostError::Failed("it broke".to_owned()).to_string(),
+        "it broke"
+    );
+}
+
 /// The phone push happens only when the route says so, and a missing row
 /// refuses before anything is shown or sent.
 #[tokio::test]
 async fn the_phone_is_pushed_only_on_its_route_and_a_missing_row_sends_nothing() {
     let (base, log) = spawn_recording_fixture_server(200, Vec::new());
     let db = settings_declared(&base).await;
-    let r = request(NoticeKind::Attention);
+    let r = request(NoticeKind::LongCommand);
 
     let (outcome, _) = deliver_counting(&db, &r, AT_DESK).await;
     assert_eq!(outcome.expect("at desk").phone, PhoneRoute::DesktopInUse);

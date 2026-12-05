@@ -30,8 +30,8 @@ use hylla_model::{
 };
 use hylla_sqlite::upgrade::Probe;
 use hylla_storage::{
-    CasDriftCause, EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, StorageError,
-    VectorIndex,
+    CasDriftCause, EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, OpenVector,
+    StorageError, VectorIndex,
 };
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row, Rows, TransactionBehavior};
@@ -1112,6 +1112,56 @@ fn vectors_open_at_on(
     Ok(open)
 }
 
+/// The `?5` facet vector of one identity whose window holds `?6`, with its
+/// start: one primary-key seek, as [`VECTOR_OPEN_AT_SQL`].
+const OPEN_VECTOR_AT_SQL: PerLayout = per_layout!(|w| concat!(
+    "SELECT snapshot_start, embedding FROM node_embeddings
+     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+       AND facet = ?5 AND snapshot_start <= ?6 AND (",
+    w::open!(),
+    " OR snapshot_end > ?6)
+     LIMIT 1"
+));
+
+/// The `facet` vector each of `ids` held in `scope` at `at`; none when the
+/// store has no vector table. A stored vector that is not whole `f32`
+/// components comes back with no components.
+fn open_vectors_at_on(
+    conn: &Connection,
+    layout: Layout,
+    scope: &Scope,
+    facet: EmbeddingFacet,
+    ids: &[NodeId],
+    at: Snapshot,
+) -> Result<Vec<OpenVector>, SqliteError> {
+    if !node_embeddings_table_present(conn)? {
+        return Ok(Vec::new());
+    }
+    let (scope_kind, artifact_id, branch) = scope_columns(scope);
+    let mut stmt = conn.prepare(OPEN_VECTOR_AT_SQL.get(layout))?;
+    let mut open = Vec::new();
+    for id in ids {
+        let mut rows = stmt.query((
+            scope_kind,
+            artifact_id,
+            branch,
+            id.as_str(),
+            facet.as_str(),
+            at.value(),
+        ))?;
+        if let Some(row) = rows.next()? {
+            let snapshot_start: i64 = row.get(0)?;
+            let bytes: Vec<u8> = row.get(1)?;
+            open.push(OpenVector {
+                node_id: id.clone(),
+                snapshot_start: Snapshot::new(snapshot_start),
+                embedding: embedding_from_bytes(&bytes),
+            });
+        }
+    }
+    Ok(open)
+}
+
 /// One open `node_embeddings` row paired with the node window that BOUNDS it —
 /// the generation the embedding belongs to.
 ///
@@ -2176,6 +2226,29 @@ impl VectorIndex for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    /// One primary-key lookup per id; see [`OPEN_VECTOR_AT_SQL`].
+    ///
+    /// # Errors
+    /// [`StorageError::Backend`] wrapping the driver failure.
+    async fn open_vectors_at(
+        &self,
+        scope: &Scope,
+        facet: EmbeddingFacet,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<OpenVector>, StorageError> {
+        let layout = self.layout();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let scope = scope.clone();
+        let ids = ids.to_vec();
+        self.conn
+            .with_read(move |conn| open_vectors_at_on(conn, layout, &scope, facet, &ids, at))
+            .await
+            .map_err(StorageError::from)
+    }
+
     /// Exact, all-or-none terminal embedding batch through the public port.
     ///
     /// # Errors
@@ -2926,6 +2999,14 @@ fn embedding_bytes(embedding: &[f32]) -> Vec<u8> {
         .iter()
         .flat_map(|component| component.to_le_bytes())
         .collect()
+}
+
+/// The components of a vector stored as [`embedding_bytes`] writes it; `None`
+/// when the bytes are not whole `f32` components.
+fn embedding_from_bytes(bytes: &[u8]) -> Option<Vec<f32>> {
+    let (components, rest) = bytes.as_chunks::<4>();
+    rest.is_empty()
+        .then(|| components.iter().map(|c| f32::from_le_bytes(*c)).collect())
 }
 
 /// Open-node columns a vector row joins to, at result columns 6..=8. LEFT, not
@@ -5474,6 +5555,212 @@ mod tests {
             assert_eq!(open.contains(&id(name)), want, "{name}");
         }
         assert!(!open.contains(&id("no-vector")), "no-vector");
+    }
+
+    /// `open_vectors_at` returns, for each id named, the vector of the facet
+    /// asked whose window holds the snapshot, its bytes exactly and its
+    /// window's start, and nothing for any other id or facet.
+    #[tokio::test]
+    async fn open_vectors_at_reads_the_named_ids_open_vector_of_one_facet() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/open-vectors-at", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = |n: i64| Snapshot::committed(n).expect("committed").value();
+        let exact = vec![0.1_f32, -2.5, f32::MIN_POSITIVE, 1e30, -0.0, 3.0, 0.25, 7.5];
+        struct Case {
+            name: &'static str,
+            facet: &'static str,
+            window: Window,
+            vector: Vec<f32>,
+            asked: bool,
+            /// Read back as the content vector at snapshot 2.
+            read_back: bool,
+        }
+        let case = |name, facet, window, vector, asked, read_back| Case {
+            name,
+            facet,
+            window,
+            vector,
+            asked,
+            read_back,
+        };
+        let cases = [
+            case(
+                "open",
+                "content",
+                Window::open(at(1)),
+                exact.clone(),
+                true,
+                true,
+            ),
+            case(
+                "summary-only",
+                "summary",
+                Window::open(at(1)),
+                axis(1),
+                true,
+                false,
+            ),
+            case(
+                "closed-at",
+                "content",
+                Window::closed(at(1), at(2)),
+                axis(2),
+                true,
+                false,
+            ),
+            case(
+                "closed-after",
+                "content",
+                Window::closed(at(1), at(3)),
+                axis(3),
+                true,
+                true,
+            ),
+            case(
+                "opened-after",
+                "content",
+                Window::open(at(3)),
+                axis(4),
+                true,
+                false,
+            ),
+            case(
+                "not-asked",
+                "content",
+                Window::open(at(1)),
+                axis(5),
+                false,
+                false,
+            ),
+            case("both", "content", Window::open(at(2)), axis(6), true, true),
+            case("both", "summary", Window::open(at(1)), axis(7), true, false),
+        ];
+        let id = |name: &str| NodeIdBuilder::new(&artifact).segment(name).build();
+        let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+        for case in &cases {
+            let row = EmbeddingRow::new(
+                ScopeKey::raw(scope_kind, artifact_id, branch),
+                id(case.name).as_str(),
+                case.facet,
+                embedding_bytes(&case.vector),
+                case.window,
+            );
+            storage
+                .conn
+                .with_conn_once(move |conn| Ok(row.insert(conn)?))
+                .await
+                .expect("insert raw vector row");
+        }
+        let mut asked: Vec<NodeId> = Vec::new();
+        for case in cases.iter().filter(|case| case.asked) {
+            if !asked.contains(&id(case.name)) {
+                asked.push(id(case.name));
+            }
+        }
+        asked.push(id("no-vector"));
+        let read = VectorIndex::open_vectors_at(
+            &storage,
+            &scope,
+            EmbeddingFacet::Content,
+            &asked,
+            Snapshot::committed(2).unwrap(),
+        )
+        .await
+        .expect("read");
+        let mut want: Vec<OpenVector> = cases
+            .iter()
+            .filter(|case| case.read_back)
+            .map(|case| OpenVector {
+                node_id: id(case.name),
+                snapshot_start: Snapshot::new(case.window.start),
+                embedding: Some(case.vector.clone()),
+            })
+            .collect();
+        let mut read = read;
+        read.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+        want.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+        assert_eq!(read, want);
+        let open = read.iter().find(|v| v.node_id == id("open")).expect("open");
+        assert_eq!(
+            embedding_bytes(open.embedding.as_deref().expect("readable")),
+            embedding_bytes(&exact),
+            "the stored bytes come back exactly"
+        );
+    }
+
+    /// A stored vector that is not whole `f32` components fails no read: it
+    /// comes back unread for its own id, and the other ids are read as stored.
+    #[tokio::test]
+    async fn open_vectors_at_leaves_a_corrupt_vector_unread_and_reads_the_rest() {
+        let storage = store().await;
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/open-vectors-corrupt", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = |name: &str| NodeIdBuilder::new(&artifact).segment(name).build();
+        let start = Snapshot::committed(1).expect("committed");
+        let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+        // The table's CHECK refuses a vector of the wrong length, so the
+        // corrupt row is written with CHECK constraints off.
+        for (name, bytes) in [("good", embedding_bytes(&axis(1))), ("corrupt", vec![0; 7])] {
+            let row = EmbeddingRow::new(
+                ScopeKey::raw(scope_kind, artifact_id, branch),
+                id(name).as_str(),
+                "content",
+                bytes,
+                Window::open(start.value()),
+            );
+            storage
+                .conn
+                .with_conn_once(move |conn| {
+                    conn.pragma_update(None, "ignore_check_constraints", true)?;
+                    row.insert(conn)?;
+                    conn.pragma_update(None, "ignore_check_constraints", false)?;
+                    Ok(())
+                })
+                .await
+                .expect("insert raw vector row");
+        }
+        let mut read = VectorIndex::open_vectors_at(
+            &storage,
+            &scope,
+            EmbeddingFacet::Content,
+            &[id("good"), id("corrupt")],
+            start,
+        )
+        .await
+        .expect("a corrupt vector of one id does not fail the read");
+        read.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+        let got: Vec<(&NodeId, Option<&[f32]>)> = read
+            .iter()
+            .map(|v| (&v.node_id, v.embedding.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (&id("corrupt"), None),
+                (&id("good"), Some(axis(1).as_slice()))
+            ]
+        );
+    }
+
+    /// A stored vector decodes to the components [`embedding_bytes`] wrote, and
+    /// bytes that are not whole `f32` components decode to none, never short.
+    #[test]
+    fn embedding_from_bytes_reads_only_whole_components() {
+        let cases = [
+            ("empty", Vec::new(), Some(Vec::new())),
+            (
+                "round trip",
+                embedding_bytes(&[0.1, -2.5, f32::MIN_POSITIVE]),
+                Some(vec![0.1, -2.5, f32::MIN_POSITIVE]),
+            ),
+            ("one byte short", vec![0; 7], None),
+            ("one byte over", vec![0; 9], None),
+        ];
+        for (case, bytes, want) in cases {
+            assert_eq!(embedding_from_bytes(&bytes), want, "{case}");
+        }
     }
 
     /// Test-only corruption helper. Duplicate open node rows must remain in a

@@ -25,9 +25,8 @@ import {
 import * as React from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  GRAPH_PACKAGES_LABEL,
   type GraphPackages,
-  PACKAGES_NAME,
-  PACKAGES_WORD,
   PackagesSwitch,
 } from "./PackagesSwitch";
 import { useGraphStore } from "./store";
@@ -76,14 +75,25 @@ function Held(): React.ReactElement {
 }
 
 describe("the packages switch", () => {
-  it("is off by default, shows its word and reads its full name", () => {
+  it("is off by default and says so, in sight and to a screen reader", () => {
     render(<Held />);
-    const control = screen.getByRole("switch", { name: PACKAGES_NAME });
+    const control = screen.getByRole("switch", {
+      name: "Packages in background",
+    });
     expect(control.getAttribute("aria-checked")).toBe("false");
     expect(screen.getByTestId("graph-packages").textContent).toBe(
-      PACKAGES_WORD,
+      "Packages in background",
     );
     expect(useGraphStore.getState().includePackages).toBe(false);
+  });
+
+  it("says each state in the developer's words: in background, in front", () => {
+    const cases: [GraphPackages, string][] = [
+      ["hidden", "Packages in background"],
+      ["shown", "Packages in front"],
+    ];
+    for (const [state, words] of cases)
+      expect(GRAPH_PACKAGES_LABEL[state], state).toBe(words);
   });
 
   it("toggles on a press and off on the next", () => {
@@ -102,11 +112,19 @@ describe("the packages switch", () => {
       );
     }
     render(<Probe />);
-    const control = screen.getByRole("switch", { name: PACKAGES_NAME });
-    fireEvent.click(control);
-    expect(control.getAttribute("aria-checked")).toBe("true");
-    fireEvent.click(control);
-    expect(control.getAttribute("aria-checked")).toBe("false");
+    const control = screen.getByTestId("graph-packages-switch");
+    const steps: [string, string][] = [
+      ["true", "Packages in front"],
+      ["false", "Packages in background"],
+    ];
+    for (const [checked, words] of steps) {
+      fireEvent.click(control);
+      expect(control.getAttribute("aria-checked"), words).toBe(checked);
+      expect(control.getAttribute("aria-label"), words).toBe(words);
+      expect(screen.getByTestId("graph-packages").textContent, words).toBe(
+        words,
+      );
+    }
     expect(seen).toEqual(["shown", "hidden"]);
   });
 
@@ -133,7 +151,9 @@ describe("the packages switch", () => {
     expect("include_packages" in queries()[0]).toBe(false);
 
     act(() => {
-      fireEvent.click(screen.getByRole("switch", { name: PACKAGES_NAME }));
+      fireEvent.click(
+        screen.getByRole("switch", { name: GRAPH_PACKAGES_LABEL.hidden }),
+      );
     });
     await waitFor(() => expect(queries()).toHaveLength(2));
     expect(queries()[1].include_packages).toBe(true);

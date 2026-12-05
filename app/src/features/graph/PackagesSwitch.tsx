@@ -1,9 +1,9 @@
 /**
  * The graph bar's packages switch. Package and lock file nodes are background
  * kinds: they stay in the graph so the dependency chain can be walked, and
- * stay off the map until a person turns this on. A switch a screen reader
- * hears by its full name, with its state; Space toggles it, as every switch
- * does.
+ * stay off the map until a person turns this on. Its words say the state,
+ * in sight and to a screen reader, which also hears the switch's state; Space
+ * toggles it, as every switch does.
  */
 
 import { Switch } from "@/components/ui/switch";
@@ -11,20 +11,15 @@ import * as React from "react";
 
 export type GraphPackages = "hidden" | "shown";
 
-/** Each state's words, as a failure to keep the choice says them. */
+/** Each state's words: beside the switch, as its name to a screen reader, and
+ * as a failure to keep the choice says them. */
 export const GRAPH_PACKAGES_LABEL: Readonly<Record<GraphPackages, string>> = {
-  hidden: "Packages hidden",
-  shown: "Packages shown",
+  hidden: "Packages in background",
+  shown: "Packages in front",
 };
 
 export const isGraphPackages = (value: unknown): value is GraphPackages =>
   value === "hidden" || value === "shown";
-
-/** The words in sight beside the switch. */
-export const PACKAGES_WORD = "Packages";
-
-/** The switch's name, read by a screen reader. */
-export const PACKAGES_NAME = "Show packages and lock files";
 
 export function PackagesSwitch({
   value,
@@ -47,10 +42,10 @@ export function PackagesSwitch({
         id={id}
         checked={value === "shown"}
         onCheckedChange={(on) => onChange(on ? "shown" : "hidden")}
-        aria-label={PACKAGES_NAME}
+        aria-label={GRAPH_PACKAGES_LABEL[value]}
         data-testid="graph-packages-switch"
       />
-      {PACKAGES_WORD}
+      {GRAPH_PACKAGES_LABEL[value]}
     </label>
   );
 }

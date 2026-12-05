@@ -13,7 +13,7 @@ import {
   onCommandFinished,
 } from "@/modules/terminal/lib/commandClock";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { NoticeOutcome, NoticeRequest } from "./api";
+import type { NoticeOutcome, NoticeRequest, PostFailure } from "./api";
 import { sendNotice } from "./send";
 import {
   commandNotice,
@@ -27,6 +27,9 @@ import {
   SHIPPED_QUESTION_POLL_MS,
 } from "./text";
 
+/** Why the desktop's system notice outside the Notices choices fails. */
+const systemNotice = vi.hoisted(() => ({ failure: null as unknown }));
+
 // The desktop keeps the bell's notices (proven against the real work.db in
 // `src-tauri/src/bell.rs`); here its commands answer as it does.
 await vi.hoisted(async () => {
@@ -39,6 +42,8 @@ await vi.hoisted(async () => {
       case "hylla_bell_read":
       case "hylla_bell_clear":
         return a.ids?.length ?? 0;
+      case "hylla_system_notice":
+        throw systemNotice.failure;
       default:
         throw new Error(`the notices were asked for ${cmd}`);
     }
@@ -444,11 +449,12 @@ describe("the in-app half of a notice", () => {
   // hears about the desktop's failure, the notice is still in the bell, and
   // a phone failure beside it is said too.
   it("says when this computer's notice did not show, apart from the phone", async () => {
+    const failed = {
+      kind: "failed",
+      message: "Notification Center refused it",
+    } as const;
     await sendNotice(request(), { agent: "shell", onOpen: vi.fn() }, async () =>
-      outcome({
-        desktopError: "Notification Center refused it",
-        phone: "sent",
-      }),
+      outcome({ desktopError: failed, phone: "sent" }),
     );
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(toast.error).toHaveBeenLastCalledWith(
@@ -460,7 +466,7 @@ describe("the in-app half of a notice", () => {
     toast.error.mockClear();
     await sendNotice(request(), { agent: "shell", onOpen: vi.fn() }, async () =>
       outcome({
-        desktopError: "Notification Center refused it",
+        desktopError: failed,
         phone: "failed",
         phoneError: "notify sink refused the push: HTTP 500",
       }),
@@ -469,6 +475,57 @@ describe("the in-app half of a notice", () => {
       "This computer's notice did not show.",
       "Your device was not told.",
     ]);
+  });
+
+  // A refusal stands until the person or the build changes it, so this run
+  // says it once, whether a Notices notice or another system notice met it
+  // first. A failure of one post may not repeat, so it is said each time.
+  it("says a standing refusal once per run across every system notice, and any other failure each time", async () => {
+    const cases: { label: string; failure: PostFailure; toasts: number }[] = [
+      {
+        label: "notices turned off in System Settings",
+        failure: { kind: "refused", message: "System Settings say no" },
+        toasts: 1,
+      },
+      {
+        label: "no notification center",
+        failure: { kind: "no_centre", message: "not an app bundle" },
+        toasts: 1,
+      },
+      {
+        label: "macOS still asking whether Hylla may show notices",
+        failure: { kind: "asking", message: "answer macOS's ask" },
+        toasts: 1,
+      },
+      {
+        label: "the main thread did not take it in time",
+        failure: { kind: "timed_out", message: "not in time" },
+        toasts: 4,
+      },
+      {
+        label: "this one post failed",
+        failure: { kind: "failed", message: "it broke" },
+        toasts: 4,
+      },
+    ];
+    for (const { label, failure, toasts } of cases) {
+      vi.resetModules();
+      const send = (await import("./send")).sendNotice;
+      const { osNotify } = await import("@/modules/agents/lib/notify");
+      toast.error.mockClear();
+      systemNotice.failure = failure;
+      for (let i = 0; i < 2; i++) {
+        await send(request(), { agent: "shell", onOpen: vi.fn() }, async () =>
+          outcome({ desktopError: failure, phone: "sent" }),
+        );
+        await osNotify("A device wants to pair", "");
+      }
+      expect(toast.error, label).toHaveBeenCalledTimes(toasts);
+      expect(toast.error, label).toHaveBeenLastCalledWith(
+        "This computer's notice did not show.",
+        { description: failure.message },
+      );
+    }
   });
 
   // The desktop could not read the board, so it pushed rather than risk

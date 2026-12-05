@@ -1,9 +1,8 @@
 //! The filesystem `BlobStore` adapter: content-addressed bytes under
 //! `<root>/blobs/<sha256-hex>`.
 //!
-//! SPEC §6.6.6: original
-//! doc bytes (Layer 0) and rendered page images (Layer 1) must never live in
-//! the graph itself — a graph node only ever carries a `{hash, content_type,
+//! Original doc bytes (Layer 0) and rendered page images (Layer 1) never
+//! live in the graph itself — a graph node only ever carries a `{hash, content_type,
 //! byte_len}` triple pointing at bytes stored here. Content addressing by
 //! `sha256` gives dedup for free: storing the same bytes twice always
 //! resolves to the same path, so a second `put` of identical content is a
@@ -13,8 +12,11 @@
 //! against the real [`hylla_model::BlobRef`] — no parallel look-alike types
 //! live in this crate.
 
+use std::io::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use async_trait::async_trait;
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::BlobRef;
 use hylla_storage::{BlobStore, StorageError};
 use sha2::{Digest, Sha256};
@@ -61,6 +63,31 @@ pub enum BlobFsError {
         /// The content hash being read.
         hash: String,
         /// The path the read targeted.
+        path: Utf8PathBuf,
+        /// The underlying I/O failure.
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// Failed to move a complete temp file onto its blob path.
+    #[error("failed to publish blob {hash} from {from} to {to}: {source}")]
+    Publish {
+        /// The content hash being published.
+        hash: String,
+        /// The temp file holding the complete bytes.
+        from: Utf8PathBuf,
+        /// The blob path the rename targeted.
+        to: Utf8PathBuf,
+        /// The underlying I/O failure.
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// Failed to flush `<root>/blobs` after a blob was renamed into it, so
+    /// the new name may not survive a power loss.
+    #[error("failed to sync blob directory {path}: {source}")]
+    SyncDir {
+        /// The directory that could not be synced.
         path: Utf8PathBuf,
         /// The underlying I/O failure.
         #[source]
@@ -165,6 +192,79 @@ fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Writes all of `bytes` into `file`; the step a fault test replaces.
+type WriteBytes = fn(&mut std::fs::File, &[u8]) -> std::io::Result<()>;
+
+fn write_all_bytes(file: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    file.write_all(bytes)
+}
+
+/// Gives each temp file of this process its own name.
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// A temp name in `blobs/` that no blob lookup can reach: the leading dot
+/// and the suffix make it fail [`validate_hash`].
+fn temp_name(hash: &str) -> String {
+    let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!(".{hash}.{}.{n}.tmp", std::process::id())
+}
+
+/// Puts `bytes` at `path` only once they are whole on disk.
+///
+/// The bytes go to a temp file in `dir`, are synced, and only then are
+/// renamed onto `path`. A rename within one directory is atomic, so a reader
+/// sees either no blob or the complete one, never a partial write. A failed
+/// step removes the temp file.
+fn publish(
+    dir: &Utf8Path,
+    path: &Utf8Path,
+    hash: &str,
+    bytes: &[u8],
+    write: WriteBytes,
+) -> Result<(), BlobFsError> {
+    let temp = dir.join(temp_name(hash));
+    if let Err(source) = write_synced(&temp, bytes, write) {
+        discard(&temp);
+        return Err(BlobFsError::Write {
+            hash: hash.to_string(),
+            path: temp,
+            source,
+        });
+    }
+    if let Err(source) = std::fs::rename(&temp, path) {
+        discard(&temp);
+        return Err(BlobFsError::Publish {
+            hash: hash.to_string(),
+            from: temp,
+            to: path.to_path_buf(),
+            source,
+        });
+    }
+    std::fs::File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|source| BlobFsError::SyncDir {
+            path: dir.to_path_buf(),
+            source,
+        })
+}
+
+/// Writes `bytes` to a new file at `temp` and syncs it to disk.
+fn write_synced(temp: &Utf8Path, bytes: &[u8], write: WriteBytes) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temp)?;
+    write(&mut file, bytes)?;
+    file.sync_all()
+}
+
+/// Removes a temp file after a failed step. The step's own error is the one
+/// reported, so a failure here is dropped; the temp name is never read as a
+/// blob.
+fn discard(temp: &Utf8Path) {
+    let _ = std::fs::remove_file(temp);
+}
+
 #[async_trait]
 impl BlobStore for FsBlobStore {
     async fn put(&self, bytes: &[u8], content_type: &str) -> Result<BlobRef, StorageError> {
@@ -179,9 +279,9 @@ impl BlobStore for FsBlobStore {
 
         let path = self.blob_path(&hash);
         // Content addressing means the same hash always means the same
-        // bytes — skip the write entirely if the file already exists so a
-        // duplicate `put` never re-touches disk (the dedup contract this
-        // adapter exists to provide).
+        // bytes, and `publish` only ever renames whole files onto a blob
+        // path — so a file already there is complete, and a duplicate `put`
+        // skips the write (the dedup contract this adapter exists to provide).
         let already_present =
             tokio::fs::try_exists(&path)
                 .await
@@ -191,13 +291,18 @@ impl BlobStore for FsBlobStore {
                     source,
                 })?;
         if !already_present {
-            tokio::fs::write(&path, bytes)
-                .await
-                .map_err(|source| BlobFsError::Write {
-                    hash: hash.clone(),
-                    path: path.clone(),
-                    source,
-                })?;
+            let owned = bytes.to_vec();
+            let task_hash = hash.clone();
+            let task_path = path.clone();
+            tokio::task::spawn_blocking(move || {
+                publish(&dir, &task_path, &task_hash, &owned, write_all_bytes)
+            })
+            .await
+            .map_err(|join| BlobFsError::Write {
+                hash: hash.clone(),
+                path: path.clone(),
+                source: std::io::Error::other(join),
+            })??;
         }
 
         Ok(BlobRef {
@@ -363,6 +468,85 @@ mod tests {
         let (store, _dir) = store();
         let err = as_port(&store).has("not-a-hash").await.unwrap_err();
         assert!(matches!(err, StorageError::Backend(_)));
+    }
+
+    fn blob_files(dir: &TempDir) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir.path().join("blobs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn write_half_then_fail(file: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+        file.write_all(&bytes[..bytes.len() / 2])?;
+        Err(std::io::Error::other("write interrupted"))
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_write_publishes_nothing() {
+        let (store, dir) = store();
+        let bytes = b"bytes that must arrive whole or not at all";
+        let hash = sha256_hex(bytes);
+        let blobs = store.blobs_dir();
+        std::fs::create_dir_all(&blobs).unwrap();
+
+        let err = publish(
+            &blobs,
+            &store.blob_path(&hash),
+            &hash,
+            bytes,
+            write_half_then_fail,
+        )
+        .unwrap_err();
+        assert!(matches!(err, BlobFsError::Write { .. }));
+
+        assert!(!as_port(&store).has(&hash).await.unwrap());
+        let err = as_port(&store).get(&hash).await.unwrap_err();
+        assert!(matches!(err, StorageError::BlobNotFound { .. }));
+        assert_eq!(blob_files(&dir), Vec::<String>::new(), "no file is left");
+
+        let blob_ref = as_port(&store).put(bytes, "text/plain").await.unwrap();
+        assert_eq!(as_port(&store).get(&blob_ref.hash).await.unwrap(), bytes);
+        assert_eq!(blob_files(&dir), vec![hash]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_rename_leaves_no_temp_file() {
+        let (store, dir) = store();
+        let bytes = b"renamed onto a blocked path";
+        let hash = sha256_hex(bytes);
+        let blobs = store.blobs_dir();
+        // A non-empty directory at the blob path makes the rename fail.
+        let blocked = store.blob_path(&hash);
+        std::fs::create_dir_all(blocked.join("inside")).unwrap();
+
+        let err = publish(&blobs, &blocked, &hash, bytes, write_all_bytes).unwrap_err();
+        assert!(matches!(err, BlobFsError::Publish { .. }));
+        assert_eq!(blob_files(&dir), vec![hash]);
+        assert!(blocked.is_dir());
+    }
+
+    #[tokio::test]
+    async fn a_stale_temp_file_is_never_read_as_a_blob() {
+        let (store, dir) = store();
+        let bytes = b"left behind by a crash";
+        let hash = sha256_hex(bytes);
+        let blobs = store.blobs_dir();
+        std::fs::create_dir_all(&blobs).unwrap();
+        let stale = format!(".{hash}.1.0.tmp");
+        std::fs::write(blobs.join(&stale), &bytes[..4]).unwrap();
+
+        assert!(!as_port(&store).has(&hash).await.unwrap());
+        let err = as_port(&store).get(&hash).await.unwrap_err();
+        assert!(matches!(err, StorageError::BlobNotFound { .. }));
+
+        as_port(&store).put(bytes, "text/plain").await.unwrap();
+        assert_eq!(as_port(&store).get(&hash).await.unwrap(), bytes);
+        let mut expected = vec![stale, hash];
+        expected.sort();
+        assert_eq!(blob_files(&dir), expected);
     }
 
     #[tokio::test]

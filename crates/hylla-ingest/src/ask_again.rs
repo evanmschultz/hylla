@@ -40,8 +40,12 @@ pub enum FilteredPass {
     /// `imports` edges from go-to-definition at each import.
     Imports,
     /// `references` edges the imports pass finds when go-to-definition at an
-    /// import's use lands on another unit of the same file. The imports pass
-    /// asks for them, so a file it asks again replaces both kinds.
+    /// import's use lands on another unit of the same file. Not a pass of its
+    /// own: the imports pass makes them, so a file it asks again replaces
+    /// both kinds. An edge's source and target share one file, which the
+    /// changed-file rule of [`files_to_ask`] asks whenever the target
+    /// changes; its edge rule still asks that file when a changed re-export
+    /// forwarded the target, since the use may then land elsewhere.
     SameFileReferences,
     /// `re-exports` edges from go-to-definition at each forwarded name.
     ReExports,
@@ -50,7 +54,8 @@ pub enum FilteredPass {
 }
 
 impl FilteredPass {
-    /// Every filtered pass, in the order an ingest runs them.
+    /// Every filtered pass, in the order an ingest runs them; same-file
+    /// references come with the imports pass.
     pub const ALL: [Self; 5] = [
         Self::Calls,
         Self::Imports,
@@ -891,8 +896,10 @@ mod tests {
     }
 
     /// A same-file reference ties a file only to itself: an unchanged tree
-    /// asks about nothing, and a change to its target asks about that one
-    /// file, whose imports pass then replaces the edge.
+    /// asks about nothing, a change in another file never asks about it, and
+    /// a changed or gone target asks about that one file, whose imports pass
+    /// then replaces the edge. The changed-file rule already asks that file,
+    /// so this pins the files asked, not which rule asks them.
     #[test]
     fn a_same_file_reference_asks_about_its_own_file_alone() {
         let (mut nodes, mut edges, gaps) = world();
@@ -910,10 +917,56 @@ mod tests {
             files_to_ask(&inputs(&nodes, &edges, &current, &gaps)),
             only(&[])
         );
+        let elsewhere = with_body(current.clone(), "h", "fn h() { 1 }");
+        assert_eq!(
+            files_to_ask(&inputs(&nodes, &edges, &elsewhere, &gaps)),
+            only(&["c.rs"])
+        );
+        let gone: Vec<Node> = current
+            .iter()
+            .filter(|node| node.core.name.as_str() != "k")
+            .cloned()
+            .collect();
+        assert_eq!(
+            files_to_ask(&inputs(&nodes, &edges, &gone, &gaps)),
+            only(&["a.rs"])
+        );
         let changed = with_body(current, "k", "const K: u32 = 2;");
         assert_eq!(
             files_to_ask(&inputs(&nodes, &edges, &changed, &gaps)),
             only(&["a.rs"])
+        );
+    }
+
+    /// `a.rs` uses `k` through `y.rs`'s `pub use crate::a::k`, and the
+    /// server placed the use at `k` in `a.rs`: a same-file reference. When
+    /// `y.rs` forwards another `k`, the use may land elsewhere, yet no node
+    /// of `a.rs` changed. Only the same-file edge into the forwarded `k`
+    /// asks `a.rs` again.
+    #[test]
+    fn a_same_file_reference_into_a_changed_re_exports_target_asks_its_file() {
+        let before = vec![
+            node("a.rs", "k", "pub fn k() {}"),
+            node("a.rs", "f", "fn f() { k() }"),
+            node("y.rs", "use", "pub use crate::a::k;"),
+        ];
+        let (re_from, re_kind) = RE_EXPORTS;
+        let edges = vec![
+            edge(id("y.rs", "use"), id("a.rs", "k"), re_from, re_kind),
+            edge(
+                id("a.rs", "f"),
+                id("a.rs", "k"),
+                "lsp.definition.same_file@0.1.0",
+                "references",
+            ),
+        ];
+        let nodes = by_id(before.clone());
+        let mut current = with_body(before, "use", "pub use crate::w::k;");
+        current.push(node("w.rs", "k", "pub fn k() {}"));
+        let gaps = BTreeSet::new();
+        assert_eq!(
+            files_to_ask(&inputs(&nodes, &edges, &current, &gaps)),
+            only(&["a.rs", "w.rs", "y.rs"])
         );
     }
 
