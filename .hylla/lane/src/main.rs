@@ -204,7 +204,7 @@ enum Command {
         install_script: bool,
         /// Land a tooling change with no gate round, once lint and the tool's own tests pass on
         /// the exact commit. Tooling is xtask/, .claude/hooks/, .hylla/lane/, .hylla/build-clean/,
-        /// .hylla/launcher/, .hylla/explain-kit/, the tools workspace's .hylla/Cargo.toml and
+        /// .hylla/explain-kit/, the tools workspace's .hylla/Cargo.toml and
         /// .hylla/Cargo.lock, and scripts/ other than the install script.
         /// Refuses (77) right before the merge when origin/main moved since the commit under
         /// xtask/ or under a tool folder the change changes too; the tools workspace's manifest
@@ -590,6 +590,31 @@ fn run(command: Command, cwd: &Utf8Path) -> (Result<Done, Error>, Made) {
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("check-cleanup-request-scope"))
+    {
+        let args: Vec<_> = std::env::args_os()
+            .skip(2)
+            .map(std::path::PathBuf::from)
+            .collect();
+        if let [main, lane, base, operation, targets @ ..] = args.as_slice()
+            && let Some(operation) = operation.to_str()
+            && !targets.is_empty()
+        {
+            return match hylla_lane::free::verify_worker(main, lane, base, operation, targets) {
+                Ok(lock) => {
+                    println!("{}", lock.display());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{TOOL}: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        return ExitCode::FAILURE;
+    }
     // A usage error exits inside parse, so it writes no log line.
     let cli = Cli::parse();
     let at = SystemTime::now();

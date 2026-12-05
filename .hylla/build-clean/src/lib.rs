@@ -45,6 +45,8 @@ pub enum Error {
     RootRefused(Utf8PathBuf, &'static str),
     #[error("scratch root {0} is a symlink; refusing to follow it")]
     RootIsSymlink(Utf8PathBuf),
+    #[error("another build-folder ownership or cleanup operation holds scratch root {0}")]
+    RootBusy(Utf8PathBuf),
     #[error("scratch root {0} is not a directory")]
     RootNotDirectory(Utf8PathBuf),
     #[error("scratch root {0} has no {ROOT_MARKER} marker file; refusing to use it")]
@@ -179,6 +181,38 @@ impl ScratchRoot {
         }
     }
 
+    /// Hold the root directory itself, outside every cleanup target. No lock file is
+    /// created, replaced or unlinked. Keep the handle in the process that mutates the files.
+    pub fn try_hold(&self) -> Result<fs::File> {
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+        }
+        let file = options.open(&self.path).map_err(io_err(&self.path))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Err(Error::RootBusy(self.path.clone())),
+            Err(fs::TryLockError::Error(e)) => return Err(io_err(&self.path)(e)),
+        }
+        Self::open(Some(&self.path))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let held = file.metadata().map_err(io_err(&self.path))?;
+            let named = fs::symlink_metadata(&self.path).map_err(io_err(&self.path))?;
+            if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+                return Err(Error::RootRefused(
+                    self.path.clone(),
+                    "the directory changed",
+                ));
+            }
+        }
+        Ok(file)
+    }
+
     pub fn path(&self) -> &Utf8Path {
         &self.path
     }
@@ -273,7 +307,7 @@ fn live_names(listed: &BTreeSet<Utf8PathBuf>) -> BTreeMap<String, Utf8PathBuf> {
 }
 
 /// Reads a folder's owner marker. `Ok(None)` means the folder has none.
-fn read_owner(folder: &Utf8Path) -> Result<Option<Owner>> {
+pub fn read_owner(folder: &Utf8Path) -> Result<Option<Owner>> {
     let marker = folder.join(OWNER_MARKER);
     let meta = match fs::symlink_metadata(&marker) {
         Ok(m) => m,
@@ -331,6 +365,7 @@ fn real_dir(folder: &Utf8Path) -> Result<()> {
 
 /// Creates, or confirms, the build folder owned by `worktree`.
 pub fn claim(root: &ScratchRoot, worktree: &Utf8Path) -> Result<Claim> {
+    let _hold = root.try_hold()?;
     let worktree = worktree_dir(worktree)?;
     let folder = folder_for(root, &worktree)?;
     match fs::create_dir(&folder) {
@@ -386,6 +421,7 @@ pub fn adopt(
     repo: &Utf8Path,
     open_files: &dyn Fn(&Utf8Path) -> OpenFiles,
 ) -> Result<Claim> {
+    let _hold = root.try_hold()?;
     let worktree = worktree_dir(worktree)?;
     if !listed_worktrees(repo)?.contains(&worktree) {
         return Err(Error::NotListed {
@@ -634,6 +670,7 @@ pub fn release(
     repo: &Utf8Path,
     open_files: &dyn Fn(&Utf8Path) -> OpenFiles,
 ) -> Result<Vec<Deleted>> {
+    let _hold = root.try_hold()?;
     let worktree = resolve(worktree)?;
     match fs::symlink_metadata(&worktree) {
         Ok(_) => return Err(Error::WorktreeStillExists(worktree)),
@@ -782,6 +819,95 @@ fn delete_folder(root: &ScratchRoot, folder: &Utf8Path) -> Result<Deleted> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claim_and_adopt_refuse_while_a_worker_holds_the_volume_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let volume = Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap()).unwrap();
+        fs::write(volume.join(ROOT_MARKER), []).unwrap();
+        let root = ScratchRoot::open(Some(&volume)).unwrap();
+        let lane = volume.join("wt-fixture");
+        fs::create_dir(&lane).unwrap();
+        let worker = fs::File::open(&volume).unwrap();
+        worker.try_lock().unwrap();
+        assert!(matches!(claim(&root, &lane), Err(Error::RootBusy(_))));
+        assert!(matches!(
+            adopt(&root, &lane, &lane, &|_| unreachable!()),
+            Err(Error::RootBusy(_))
+        ));
+        drop(worker);
+        assert!(claim(&root, &lane).unwrap().created);
+    }
+
+    fn cleanup_fixture() -> (tempfile::TempDir, ScratchRoot, Utf8PathBuf, Utf8PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = Utf8Path::from_path(tmp.path()).unwrap();
+        let volume = base.join("volume");
+        fs::create_dir(&volume).unwrap();
+        fs::write(volume.join(ROOT_MARKER), []).unwrap();
+        let root = ScratchRoot::open(Some(&volume)).unwrap();
+        let repo = base.join("repo");
+        fs::create_dir_all(repo.join(".git/objects")).unwrap();
+        fs::create_dir_all(repo.join(".git/refs/heads")).unwrap();
+        fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let lane = base.join("wt-fixture");
+        fs::create_dir(&lane).unwrap();
+        claim(&root, &lane).unwrap();
+        fs::remove_dir(&lane).unwrap();
+        (tmp, root, repo, lane)
+    }
+
+    #[test]
+    fn release_refuses_contention_then_deletes_under_the_guard() {
+        let (_tmp, root, repo, lane) = cleanup_fixture();
+        let folder = folder_for(&root, &lane).unwrap();
+        let worker = root.try_hold().unwrap();
+        assert!(matches!(
+            release(&root, &lane, &repo, &|_| unreachable!()),
+            Err(Error::RootBusy(_))
+        ));
+        assert!(folder.join(OWNER_MARKER).is_file());
+        drop(worker);
+        let deleted = release(&root, &lane, &repo, &|_| {
+            assert!(matches!(root.try_hold(), Err(Error::RootBusy(_))));
+            OpenFiles::Clear
+        })
+        .unwrap();
+        assert_eq!(deleted.len(), 1);
+        assert_eq!(deleted[0].folder, folder);
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn sweep_only_requires_the_guard_for_deletion() {
+        let (_tmp, root, repo, lane) = cleanup_fixture();
+        let folder = folder_for(&root, &lane).unwrap();
+        let opts = SweepOptions {
+            repos: &[repo],
+            keep: &[],
+            dry_run: false,
+        };
+        let worker = root.try_hold().unwrap();
+        assert!(matches!(
+            sweep(&root, &opts, &|_| unreachable!()),
+            Err(Error::RootBusy(_))
+        ));
+        let preview = SweepOptions {
+            dry_run: true,
+            ..opts
+        };
+        let report = sweep(&root, &preview, &|_| OpenFiles::Clear).unwrap();
+        assert!(matches!(report.folders[0].outcome, Outcome::WouldDelete(_)));
+        assert!(folder.join(OWNER_MARKER).is_file());
+        drop(worker);
+        let report = sweep(&root, &opts, &|_| {
+            assert!(matches!(root.try_hold(), Err(Error::RootBusy(_))));
+            OpenFiles::Clear
+        })
+        .unwrap();
+        assert!(matches!(report.folders[0].outcome, Outcome::Deleted(_)));
+        assert!(!folder.exists());
+    }
 
     #[test]
     fn slug_accepts_plain_names_and_lowercases() {

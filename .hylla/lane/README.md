@@ -91,9 +91,9 @@ never judged done by the ref it wanted. After the 4th try the command fails with
 with no new try. Under `LANE_TEST_POLL_MS` the pause is that step, as for a hosted wait.
 
 Every command that changes a lane's index or files (`sync` for each lane, also inside `land`;
-`commit`, `--conclude-merge` too; `cut --slot`; `release`; `free`) holds the lane lock: an
-exclusive flock on `lane.lock` in the lane's own git folder (`git rev-parse --absolute-git-dir`),
-whose one line names the holder (`<command> pid <pid> since <UTC time>`). A second command in the
+`commit`, `--conclude-merge` too; `cut --slot`; `release`; `prepare`; `free`; cleanup after `land`) holds the lane lock: an
+exclusive whole-file lock on `lane.lock` in the lane's own git folder (`git rev-parse --absolute-git-dir`),
+whose first line names the holder (`<command> pid <pid> since <UTC time>`). A second command in the
 same lane prints `<lane>: another lane command holds this lane (lane <command>, pid <pid>, since
 <time>); waiting` and tries again every 2 s for 60 s. Then `sync` skips the lane with
 `another lane command holds this lane (...); still held after 60 s` (exit 3), and the other
@@ -243,7 +243,7 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
      changed path must be the install script or its test file. It refuses while a gate round runs
      (the gate's e2e marker is fresh or a run holds the gate checkout's lock), since the install
      script waits for a running round to end. A tooling change (`xtask/`, `.claude/hooks/`, the
-     tool crates `.hylla/lane/`, `.hylla/build-clean/` and `.hylla/launcher/`, the explainer kit
+     tool crates `.hylla/lane/` and `.hylla/build-clean/`, the explainer kit
      `.hylla/explain-kit/`, the manifest and lock of the workspace the lane and build-clean tools
      share, `.hylla/Cargo.toml` and `.hylla/Cargo.lock`, and `scripts/` other than the install
      script) lands with `--tooling`, once `cargo xtask ci-job lint` and the tool's own tests pass
@@ -252,7 +252,8 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
      folders, a tool's own `.md` there included, and is not an install-script file, or it is one
      of those two files by its exact name. Nothing else under
      `.hylla/` is tooling: `.hylla/cargo-build.toml`, `.hylla/cargo-tauri.toml`,
-     `.hylla/gate-checkout` and `.hylla/heavy-run.toml` feed the app build or the gate, and
+     `.hylla/gate-checkout` and `.hylla/heavy-run.toml` feed the app build or the gate, the agent
+     launcher `.hylla/launcher/` is product and takes the gate, and
      `.hylla/constitutions.json` passes only as a rules path. The install script is neither. A
      path outside both sets refuses with gate-proof's reason (`not a tooling or docs path`), and a change that also touches app or core code lands after a gate round. No
      changed path refuses in both modes, as for `--docs-only`.
@@ -316,9 +317,11 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
      every mode, and never changes the landing's exit code: the merge is done. It frees nothing
      with `--keep-build` (`build output: left, as --keep-build asks`), when the lane holds
      commits that did not land (`--pushed-head`), or in the gate's checkout. The folders it looks
-     at are `hylla-build-<lane folder name, lower case>` and its `-tauri` and `-mobile`
-     siblings, directly in `/Volumes/HyllaBuild` and in `/Volumes/HyllaGate`, and the folder
-     the lane's `.hylla/cargo-build.toml` names. Each folder is judged by its real path: it is
+     at are the `target-dir` in the `[build]` table of the lane's `.hylla/cargo-build.toml`
+     and its unmarked `-tauri` and `-mobile` siblings beside it. The target must exist, be
+     named `hylla-build-<lane folder name, lower case>` and have an owner marker naming the
+     lane's full path. `/Volumes/HyllaBuild` and `/Volumes/HyllaGate` are allowed locations,
+     not places to search for another target. Each folder is judged by its real path: it is
      freed only when it sits directly in one of the two volumes and is named for this lane, and
      never when it is `hylla-build-main`, a `hylla-stable-*` folder, a link, or a name another
      worktree's build folders also have. A folder that is not there is passed over. Under
@@ -338,14 +341,29 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
      .rustc_info.json), so there is nothing to trim; N MiB`, never `left`. That holds only while
      the folder also holds no profile folder (as `profile_dirs` finds them): one that does, as a
      build stopped before cargo wrote the file leaves it, is `left: no .rustc_info.json but build
-     output present, which build-trim refuses; cargo xtask build-empty empties it`. A build-trim that
-     fails on a folder that holds the file is still `left: <its failure>`. `LANE_BUILD_VOLUME` names one folder to look in, in place of both
+     output present, which build-trim refuses; nothing trimmed`. A build-trim that
+     fails on a folder that holds the file is still `left: <its failure>`. `LANE_BUILD_VOLUME` sets one allowed root in place of both
      volumes; only the tests set it, and a value that is not an absolute path to an existing
      folder frees nothing.
 
+     Under the lane lock the caller records a one-use request for the main checkout, lane,
+     registered base, policy and exact arguments. It releases the lock and sends the random
+     request key through a pipe. The worker takes the lane lock without waiting and consumes
+     the matching request before its five-minute deadline. An intervening lane holder replaces
+     the request, even when the same slot and paths are reused. The worker then locks the volume
+     directory without waiting. The installed lane tool rereads the registration and worktree list. It asks `hylla-build
+     inspect-owner` for each owner marker on the marked volume. A failed check stops the worker. Just before trimming it checks for open files
+     again; an open file or an uncertain check leaves the folder untouched. It keeps both locks through removal, even if
+     its caller exits. A worker that cannot prove its scope refuses; there is no unscoped retry.
+     Cleanup success requires both a matching consumption receipt and a successful child exit.
+     The caller revokes an unconsumed request under the lane lock. It reports cleanup failures
+     without changing the landing result.
+     Roll out the matching `lane`, main checkout's xtask and `hylla-build` while claims,
+     adoptions and cleanup workers are quiescent. Older binaries do not share these locks.
+
      What is freed is one policy, `POLICY` in `src/free.rs`; a switch is that one line. The
      developer picks between the two:
-     - `KeepNewest` (now): runs `cargo run --locked --quiet --package xtask -- build-trim
+     - `KeepNewest` (now): runs `cargo run --locked --quiet --package xtask -- lane-cleanup <lane> <registered-base> build-trim
        <folder> --delete` in the main checkout, with the proof's environment and
        `XTASK_OBJECT_KEEP_PER_CRATE=1`, so each profile folder (`debug`, `release`, and each
        target triple's) keeps the newest build of each artifact, and what that build was made
@@ -358,7 +376,7 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
        looks every half second, counting real time; under `LANE_TEST_POLL_MS` it looks after
        the milliseconds the key names.
      - `Empty`: removes nothing itself. It runs `cargo run --locked --quiet --package xtask --
-       build-empty <folder>... --delete --skip-busy` once, over every folder that passed the
+       lane-cleanup <lane> <registered-base> build-empty <folder>... --delete --skip-busy` once, over every folder that passed the
        checks above, in the main checkout with the proof's environment and the same 5 minute
        limit (`left: the emptying did not finish in 5 minutes; its cargo was ended, but its removal
        may still be running: run lane free again later`). build-empty is the one reviewed
@@ -375,7 +393,8 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
        build-empty refused it: <why>` and `left: xtask build-empty failed on it: <why>`. A
        folder it printed no line for is left: `left: xtask build-empty printed no line for it
        (exit N)`. Every other line it printed but its total follows as `build output: xtask
-       build-empty: <line>`, and after an exit other than 0, its last error line.
+       build-empty: <line>`, and after an exit other than 0, its last error line. If no other
+       line shows the failure, it prints `build output: xtask build-empty failed (exit N)`.
 
   With `--hosted`, the proof is the hosted gate on GitHub, not a local receipt, and no local
   receipt is asked. Step 2 checks the main checkout but runs no proof yet; steps 3 and 4 push H and
