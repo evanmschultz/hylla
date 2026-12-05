@@ -142,6 +142,27 @@ fn native_policy_forwarding_returns_write_errors_without_panicking() {
     );
 }
 
+/// The helper runs `ps` by its full path, never as found through `PATH`: a
+/// suite's `PATH` may lead to another `ps`, and its table decides which
+/// processes a test treats as its own.
+#[test]
+fn the_helper_runs_ps_by_its_full_path() {
+    let source =
+        std::fs::read_to_string(background::manifest_dir().join("tests/background/mod.rs"))
+            .expect("background helper source");
+    let bare = format!("{DIRECT}\"ps\")");
+    let lines: Vec<usize> = source
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.contains(&bare))
+        .map(|(at, _)| at + 1)
+        .collect();
+    assert!(
+        lines.is_empty(),
+        "tests/background/mod.rs runs `ps` through PATH at lines {lines:?}"
+    );
+}
+
 #[test]
 fn native_policy_forwarding_precedes_cleanup_after_stop() {
     let source =
