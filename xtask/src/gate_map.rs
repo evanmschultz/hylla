@@ -1176,6 +1176,11 @@ pub const READS: &[(&str, &str)] = &[
 /// a test-support file runs every test that imports it. A folder an app test walks is a
 /// [`RULES`] entry instead. [`app_test_problems`] holds this to the source.
 pub const VITEST_READS: &[(&str, &str)] = &[
+    // The React Compiler is run on the card detail's source, read as text.
+    (
+        "app/src/features/kanban/KanbanCardDetail.compiled.test.ts",
+        "app/src/features/kanban/KanbanCardDetail.tsx",
+    ),
     // The seeded workflow event names, byte-equal to the Rust golden.
     (
         "app/src/lib/hylla/client.test.ts",
