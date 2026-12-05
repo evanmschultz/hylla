@@ -352,12 +352,13 @@ pub(crate) fn fold(
                         .and_then(|d| d.files.get(&path))
                         .map_or(&[][..], |(_, s)| s.as_slice());
                     let to = resolve(artifact, &path, document.text(), file_symbols, start, end);
-                    if to == site.from {
+                    let at = (path == site.path).then_some(site.span.0);
+                    let Some(to) = targets(file_symbols, to, &site.from, at) else {
                         itself = true;
                         continue;
-                    }
+                    };
                     placed = true;
-                    pairs.insert((site.from.clone(), to));
+                    pairs.extend(to.into_iter().map(|to| (site.from.clone(), to)));
                 }
                 if !placed {
                     let reason = if itself {
@@ -480,6 +481,32 @@ fn resolve(
         .map_or_else(whole, |s| s.id.clone())
 }
 
+/// What a re-export in `from` binds to when its name resolves to `to`:
+/// every piece of a split unit, less the one holding the site `at` (a byte
+/// of `from` in the same file). `None` when `to` is `from` itself.
+fn targets(
+    file_symbols: &[Symbol],
+    to: NodeId,
+    from: &NodeId,
+    at: Option<u64>,
+) -> Option<Vec<NodeId>> {
+    if &to == from {
+        return None;
+    }
+    let pieces = symbols::pieces_of(file_symbols, &to, symbols::piece_span);
+    // A later piece naming its own unit depends on the piece the name stands
+    // on, so that piece is re-summarised when the named one changes.
+    if pieces.contains(from) {
+        return Some(vec![to]);
+    }
+    Some(symbols::outside(
+        pieces,
+        file_symbols,
+        at,
+        symbols::piece_span,
+    ))
+}
+
 fn position(
     language: &str,
     path: &Utf8Path,
@@ -562,6 +589,52 @@ mod tests {
         hylla_model::NodeIdBuilder::new(&artifact())
             .segment(segment)
             .build()
+    }
+
+    /// A re-export of a split unit reaches every piece of it. A later piece
+    /// re-exporting its own unit reaches the head only, the piece its name
+    /// stands on; the head re-exporting it re-exports itself; and a unit nested
+    /// in a piece reaches every piece but the one holding it.
+    #[test]
+    fn a_re_export_of_a_split_unit_reaches_its_pieces_but_never_its_container() {
+        let symbol = |name: &str, start, end, depth, named: bool| Symbol {
+            id: id(name),
+            start,
+            end,
+            name_at: named.then_some(start + 1),
+            binding: None,
+            depth,
+            queryable: true,
+        };
+        let file_symbols = [
+            symbol("wide_0", 0, 100, 1, true),
+            symbol("wide_1", 100, 200, 1, false),
+            symbol("wide_2", 200, 300, 1, false),
+            symbol("inner", 220, 260, 2, true),
+        ];
+        let ids = |names: &[&str]| names.iter().copied().map(id).collect::<Vec<_>>();
+        for (case, from, at, expected) in [
+            (
+                "a site in another file",
+                "other",
+                None,
+                Some(ids(&["wide_0", "wide_1", "wide_2"])),
+            ),
+            ("a later piece", "wide_1", Some(150), Some(ids(&["wide_0"]))),
+            ("the head", "wide_0", Some(50), None),
+            (
+                "a unit nested in a later piece",
+                "inner",
+                Some(230),
+                Some(ids(&["wide_0", "wide_1"])),
+            ),
+        ] {
+            assert_eq!(
+                targets(&file_symbols, id("wide_0"), &id(from), at),
+                expected,
+                "{case}"
+            );
+        }
     }
 
     /// A module specifier's answer — the whole file, or an empty range at its

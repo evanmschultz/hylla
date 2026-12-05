@@ -30,6 +30,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::manifest::{DeclaredDep, GraphBuilder, LockGraph, ManifestError, NpmManifestParser};
+use crate::source::{LockSource, is_git_spec, npm_resolved};
 
 /// The format every error of this reader names: `npm-shrinkwrap.json` has
 /// `package-lock.json`'s shape, and the caller names the file itself.
@@ -74,6 +75,7 @@ struct RawPackage {
     #[serde(default)]
     link: bool,
     resolved: Option<String>,
+    integrity: Option<String>,
     #[serde(default)]
     dependencies: BTreeMap<String, String>,
     #[serde(default, rename = "optionalDependencies")]
@@ -87,6 +89,8 @@ struct RawPackage {
 #[derive(Deserialize)]
 struct RawV1Dep {
     version: Option<String>,
+    resolved: Option<String>,
+    integrity: Option<String>,
     #[serde(default)]
     requires: BTreeMap<String, String>,
     #[serde(default)]
@@ -112,10 +116,13 @@ type Need = (Want, String);
 /// One folder of the lock.
 enum Folder {
     /// A package or project. `version` is absent only for a project that
-    /// declares none; such a folder is no package.
+    /// declares none; such a folder is no package. An installed package's
+    /// source is its `resolved` value; a project's is its own folder.
     Package {
         name: String,
         version: Option<String>,
+        source: LockSource,
+        checksums: Vec<String>,
         needs: BTreeMap<String, Need>,
     },
     /// A link to the folder named.
@@ -193,6 +200,13 @@ fn packages_folder(
         return Ok(Folder::Link(target));
     }
     let installed = is_installed(path);
+    let source = if installed {
+        npm_resolved(package.resolved.as_deref())
+    } else if path.is_empty() {
+        LockSource::Path(Some(".".to_owned()))
+    } else {
+        LockSource::Path(Some(path.to_owned()))
+    };
     // An entry's own `name` wins: an alias is installed under the alias's
     // folder name but is the real package. npm names a project that has none
     // by its folder; the root's folder name is the lock's own `name`, and a
@@ -232,6 +246,8 @@ fn packages_folder(
     Ok(Folder::Package {
         name,
         version,
+        source,
+        checksums: package.integrity.into_iter().collect(),
         needs,
     })
 }
@@ -257,6 +273,12 @@ fn flatten_v1(
             Folder::Package {
                 name: name.to_owned(),
                 version: Some(version.to_owned()),
+                source: npm_resolved(
+                    dep.resolved
+                        .as_deref()
+                        .or_else(|| is_git_spec(version).then_some(version)),
+                ),
+                checksums: dep.integrity.iter().cloned().collect(),
                 needs: dep
                     .requires
                     .iter()
@@ -322,6 +344,8 @@ fn graph(folders: &BTreeMap<String, Folder>) -> LockGraph {
         let Folder::Package {
             name,
             version,
+            source,
+            checksums,
             needs,
         } = folder
         else {
@@ -340,7 +364,7 @@ fn graph(folders: &BTreeMap<String, Folder>) -> LockGraph {
             }
             continue;
         };
-        graph.pin(name, version);
+        graph.pin(name, version, source.clone(), checksums.clone());
         for (dep, (want, spec)) in needs {
             match (resolve(folders, path, dep), want) {
                 (Some((to_name, to_version)), _) => graph.edge(name, version, to_name, to_version),
@@ -361,6 +385,7 @@ mod tests {
         DeclaredDep, LockEdge, LockedDep, ManifestError, ManifestParser, NpmManifestParser,
         UnresolvedDep,
     };
+    use crate::source::LockSource;
 
     type Pin = (String, String);
     type Edge = (String, String, String, String);
@@ -533,6 +558,44 @@ mod tests {
             vec![
                 edge("a", "1.0.0", "b", "1.5.0"),
                 edge("b", "1.5.0", "c", "1.0.0"),
+            ]
+        );
+    }
+
+    /// A version 1 git dependency with no `resolved` writes its source in
+    /// its `version`.
+    #[test]
+    fn a_v1_git_dependency_with_no_resolved_is_named_by_its_version() {
+        let lock = r#"{
+          "name": "app",
+          "version": "1.0.0",
+          "lockfileVersion": 1,
+          "dependencies": {
+            "forked": { "version": "git+https://github.com/u/r.git#0123abc" },
+            "short": { "version": "github:u/s#0456def" },
+            "plain": { "version": "1.0.0" }
+          }
+        }"#;
+        let mut got: Vec<(String, LockSource)> = NpmManifestParser
+            .parse_lock(lock)
+            .unwrap()
+            .into_iter()
+            .map(|d| (d.package, d.source))
+            .collect();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        let git = |url: &str, commit: &str| LockSource::Git {
+            url: url.to_owned(),
+            commit: commit.to_owned(),
+        };
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "forked".to_owned(),
+                    git("https://github.com/u/r.git", "0123abc")
+                ),
+                ("plain".to_owned(), LockSource::ASSUMED),
+                ("short".to_owned(), git("github:u/s", "0456def")),
             ]
         );
     }
