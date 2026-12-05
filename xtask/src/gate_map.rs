@@ -487,6 +487,12 @@ pub const RULES: &[Rule] = &[
         why: "the mutant watchdog, which no hosted job runs",
     },
     Rule {
+        pat: Pat::File("xtask/src/nightly_timer.rs"),
+        effects: &[PackageAt("xtask/"), LocalTool],
+        why: "the launchd timer that hands the nightly job to the run service, which no hosted job \
+              runs",
+    },
+    Rule {
         pat: Pat::File("xtask/src/gate_proof.rs"),
         effects: &[PackageAt("xtask/"), LocalTool],
         why: "`cargo xtask gate-proof`, the landing check orch runs",

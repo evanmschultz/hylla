@@ -461,7 +461,7 @@ pub(super) fn utc_day(stamp: &str) -> Option<i64> {
     let y: i64 = stamp[0..4].parse().ok()?;
     let m: u32 = stamp[5..7].parse().ok()?;
     let d: u32 = stamp[8..10].parse().ok()?;
-    let day = crate::nightly_timer::days_from_civil(y, m, d);
+    let day = crate::gate_stamp::days_from_civil(y, m, d);
     let secs = u64::try_from(day).ok()?.checked_mul(86_400)?;
     (gate_stamp::civil(secs) == (y, i64::from(m), i64::from(d))).then_some(day)
 }
@@ -1401,7 +1401,7 @@ mod tests {
              "run_attempt": 2, "run_started_at": "2026-12-01 23:59:59"},
             {"id": 9, "head_sha": sha(9), "event": "pull_request", "status": "completed", "conclusion": "success"}
         ]});
-        let dec1 = crate::nightly_timer::days_from_civil(2026, 12, 1);
+        let dec1 = crate::gate_stamp::days_from_civil(2026, 12, 1);
         let read: Vec<(u64, bool, Option<u64>, Option<i64>)> = runs_from(&page)
             .unwrap()
             .iter()
