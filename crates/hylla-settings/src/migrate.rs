@@ -128,7 +128,9 @@
 //! then [`AGENT_RECORD_HOST_BOOT_STEP`] `agent_records.host_boot`, the boot the saving host
 //! ran in, then [`LSP_POOL_IDLE_STEP`] moves an `lsp.session_pool` row still exactly as an
 //! earlier release shipped it to the idle time this release ships, then
-//! [`CONDITIONAL_EVALUATING_STEP`] seeds the `conditional_evaluating` event name. Each future change
+//! [`CONDITIONAL_EVALUATING_STEP`] seeds the `conditional_evaluating` event name, then
+//! [`AGENT_RECORD_EXIT_STEP`] `agent_records.exit_code` and `.exit_signal`, how an agent's
+//! program ended. Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
 //! are new steps, never edits to an old block.
@@ -146,7 +148,23 @@ use hylla_sqlite::upgrade::{self, Probe, UpgradeLeave};
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = CONDITIONAL_EVALUATING_STEP;
+pub const SCHEMA_VERSION: i64 = AGENT_RECORD_EXIT_STEP;
+
+/// Each agent record keeps how its agent's program ended, so a notice of its end can say it.
+pub(crate) const AGENT_RECORD_EXIT_STEP: i64 = CONDITIONAL_EVALUATING_STEP + 1;
+
+/// The first [`AGENT_RECORD_EXIT_STEP`] column: the exit code the program ended with. NULL
+/// when a signal ended it, when its end was not read, when it has not ended, and in every
+/// record stored before it, so such a record reads as an unknown end, never as exit 0.
+/// `ALTER TABLE ADD COLUMN` is not idempotent, so its step checks for the column first.
+/// FROZEN once shipped.
+const DDL_AGENT_RECORD_EXIT_CODE: &str = "ALTER TABLE agent_records ADD COLUMN exit_code INTEGER";
+
+/// The second [`AGENT_RECORD_EXIT_STEP`] column: the number of the signal that ended the
+/// program. NULL otherwise, as [`DDL_AGENT_RECORD_EXIT_CODE`] says. At most one of the two
+/// is set. FROZEN once shipped.
+const DDL_AGENT_RECORD_EXIT_SIGNAL: &str =
+    "ALTER TABLE agent_records ADD COLUMN exit_signal INTEGER";
 
 /// The version the step seeding the `conditional_evaluating` event name stamps.
 pub(crate) const CONDITIONAL_EVALUATING_STEP: i64 = LSP_POOL_IDLE_STEP + 1;
@@ -3655,6 +3673,16 @@ fn apply_step_on(
                 tx.execute_batch(DDL_CONDITIONAL_EVALUATING).seal()?;
             }
         }
+        from if from == AGENT_RECORD_EXIT_STEP - 1 => {
+            if table_exists(tx, "agent_records")? {
+                if !column_exists(tx, "agent_records", "exit_code")? {
+                    tx.execute_batch(DDL_AGENT_RECORD_EXIT_CODE).seal()?;
+                }
+                if !column_exists(tx, "agent_records", "exit_signal")? {
+                    tx.execute_batch(DDL_AGENT_RECORD_EXIT_SIGNAL).seal()?;
+                }
+            }
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -4953,6 +4981,66 @@ mod tests {
                 boot: None,
             })
         );
+    }
+
+    /// A file the previous build left has an ended agent record with no exit columns; the
+    /// step adds both, that record reads its end as unknown and keeps every other field, the
+    /// file is stamped at the new version, and a replay adds no column twice. Fails when the
+    /// step is missing, when its `ALTER`s run without their guards, or when an old record
+    /// reads as a clean exit.
+    #[tokio::test]
+    async fn agent_record_exit_step_adds_the_columns_and_an_old_end_reads_unknown() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..AGENT_RECORD_EXIT_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        assert_eq!(
+            user_version(&conn).await.expect("version"),
+            CONDITIONAL_EVALUATING_STEP
+        );
+        for column in ["exit_code", "exit_signal"] {
+            assert!(
+                !column_exists(&conn, "agent_records", column)
+                    .await
+                    .expect("table_info"),
+                "the previous build's file must lack {column}, or this test proves nothing"
+            );
+        }
+        conn.execute(
+            "INSERT INTO agent_records (short_id, name, type_id, terminal, start_folder,
+                 hylla_made_start_folder, working_folder, started_at, state, ended_at,
+                 holds_name, host, host_lock, host_boot)
+             VALUES ('abcdef', 'builder-1', 'type-id', 'term-1', '/start', 1, NULL,
+                 '2026-01-01T00:00:00Z', 'ended', '2026-01-01T01:00:00Z', 0, NULL, NULL, NULL)",
+            (),
+        )
+        .await
+        .expect("a stored ended record");
+        migrate(&conn).await.expect("upgrade");
+        assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        for column in ["exit_code", "exit_signal"] {
+            assert!(
+                column_exists(&conn, "agent_records", column)
+                    .await
+                    .expect("table_info"),
+                "{column} missing"
+            );
+        }
+        run_step(&conn, AGENT_RECORD_EXIT_STEP - 1)
+            .await
+            .expect("a replayed step is a no-op");
+        migrate(&conn).await.expect("reopen");
+        let settings = crate::SettingsDb::over(conn);
+        let short_id = crate::ShortId::parse("abcdef").expect("a short id");
+        let record = settings
+            .agent_record_get(&short_id)
+            .await
+            .expect("the stored record reads")
+            .expect("the stored record stays");
+        assert_eq!(record.state, crate::AgentState::Ended);
+        assert!(!record.holds_name);
+        assert_eq!(record.agent.terminal.as_deref(), Some("term-1"));
+        assert_eq!(record.exit, crate::AgentExit::Unknown);
     }
 
     /// A replay of the agent-record step changes nothing: a stored record and
@@ -8728,11 +8816,12 @@ mod tests {
                 AGENT_RECORD_HOST_BOOT_STEP,
                 LSP_POOL_IDLE_STEP,
                 CONDITIONAL_EVALUATING_STEP,
+                AGENT_RECORD_EXIT_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
                 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
-                77, 78, 79, 80
+                77, 78, 79, 80, 81
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -8976,7 +9065,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, CONDITIONAL_EVALUATING_STEP);
+        assert_eq!(SCHEMA_VERSION, AGENT_RECORD_EXIT_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await

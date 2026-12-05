@@ -21,6 +21,7 @@ use crate::ingest_ask::{IngestAsks, NotWired};
 use crate::ingest_host::{self, IngestHost};
 use crate::launch_ask::{AccountFn, Asks};
 use crate::settings_starts::RecordJob;
+use crate::terminal_end;
 
 /// The longest the host sleeps when no piece asked for a time. It bounds how late a tick comes
 /// after the machine wakes from sleep.
@@ -137,6 +138,13 @@ pub fn app_entry(argv: &[OsString]) -> Option<ExitCode> {
 /// holds, within the daemon's bound on that drop. While the ingest host runs, the hook sets the
 /// daemon's ingest handler ([`IngestAsks`]), which holds no share of the host's pool.
 ///
+/// The hook also sets the daemon's exit handler, once the host's start has settled: when a
+/// terminal ends, the record of the agent that holds it is ended on the host's runtime, so its
+/// name is free again. The daemon keeps the ends told before then for it. It holds no share of
+/// the host either; while none runs, the end is one log line and the record stays. A daemon
+/// whose data root cannot be found gets a handler that writes one line per end saying why its
+/// record cannot be written.
+///
 /// The installed app and its daemon program run this hook through [`main_from`] and
 /// [`app_entry`].
 #[must_use]
@@ -184,6 +192,19 @@ pub fn core_hook_with_account(limits: HostLimits, account: AccountFn) -> ServeHo
             (context.log_sink())(
                 "hylla-core: a launch handler was already set; this one is not used",
             );
+        }
+        match terminal_end::Stored::of(context.socket()) {
+            Ok(records) => terminal_end::answer_once_settled(
+                &host,
+                context.exit_slot(),
+                records,
+                context.log_sink(),
+            ),
+            Err(why) => terminal_end::set(
+                &context.exit_slot(),
+                terminal_end::unwritable(why, context.log_sink()),
+                context.log_sink(),
+            ),
         }
         let ingest = ingest_host::in_daemon(context.socket(), context.log_sink());
         if let Some(host) = &ingest {
@@ -344,6 +365,20 @@ impl KeptHost {
         Runtimes(Arc::downgrade(&self.shared))
     }
 
+    /// Runs `then` once the tries have ended, with a host or without: at once, on this thread,
+    /// when they already have, else on the starter's thread as they end, after a started host is
+    /// kept. It never runs once the handle is dropped first. A second call replaces the first's
+    /// `then` while the tries go on.
+    pub(crate) fn when_settled(&self, then: Settled) {
+        let mut state = self.shared.lock();
+        if state.ended {
+            drop(state);
+            then();
+        } else {
+            state.settled = Some(then);
+        }
+    }
+
     /// Where the start stands once the tries have ended, or [`HostState::Trying`] when they have
     /// not ended within `limit`.
     #[must_use]
@@ -363,14 +398,15 @@ impl KeptHost {
 
 impl Drop for KeptHost {
     fn drop(&mut self) {
-        let host = {
+        let (host, settled) = {
             let mut state = self.shared.lock();
             state.dropped = true;
-            state.host.take()
+            (state.host.take(), state.settled.take())
         };
         self.shared.changed.notify_all();
         // Dropping the host tells it to stop and does not wait.
         drop(host);
+        drop(settled);
     }
 }
 
@@ -431,7 +467,12 @@ struct State {
     /// piece and is not kept.
     given_up: bool,
     host: Option<CoreHost>,
+    /// What runs as the tries end; see [`KeptHost::when_settled`].
+    settled: Option<Settled>,
 }
+
+/// What runs once the host's tries have ended.
+pub(crate) type Settled = Box<dyn FnOnce() + Send>;
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -454,10 +495,16 @@ impl Shared {
             state.host = Some(host);
             None
         };
+        let settled = state.settled.take();
         drop(state);
         self.changed.notify_all();
+        let kept = unkept.is_none();
         // An unkept host's loop has already ended, so dropping it here waits for nothing.
-        unkept.is_none()
+        drop(unkept);
+        if let Some(then) = settled {
+            then();
+        }
+        kept
     }
 
     /// Whether the handle holds the host, once the starter has kept it or given it up, or after
@@ -476,8 +523,15 @@ impl Shared {
 
     /// Marks the tries over with no host.
     fn end(&self) {
-        self.lock().ended = true;
+        let settled = {
+            let mut state = self.lock();
+            state.ended = true;
+            state.settled.take()
+        };
         self.changed.notify_all();
+        if let Some(then) = settled {
+            then();
+        }
     }
 
     /// Whether the handle is dropped within `wait`. A drop wakes this at once.

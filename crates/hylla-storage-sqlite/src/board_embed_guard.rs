@@ -31,7 +31,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::SqliteError;
 use crate::board_embed_state::ScopeKey;
-use crate::window::{window_closed, window_open};
+use crate::window::{Layout, in_layout};
 
 /// What a refused program shows its user.
 const REFUSAL: &str =
@@ -66,10 +66,11 @@ const VECTOR_COLUMNS: [&str; 8] = [
 
 /// The new row is an open content vector. Tested before any lookup, so a
 /// close or a summary vector costs no seek.
-fn open_content() -> String {
+pub(crate) fn open_content(layout: Layout) -> String {
     format!(
-        concat!("NEW.facet = '{}' AND ", window_open!("NEW.")),
-        hylla_storage::EmbeddingFacet::Content.as_str()
+        concat!("NEW.facet = '{}' AND ", "{open_new}"),
+        hylla_storage::EmbeddingFacet::Content.as_str(),
+        open_new = in_layout!(layout, |w| w::open!("NEW."))
     )
 }
 
@@ -96,7 +97,7 @@ fn unfenced() -> String {
 /// `sqlite_master` stores, so an up-to-date file compares equal and writes
 /// nothing. An update is guarded only when it makes the open row another
 /// vector, or opens a closed one; a close or a `uuid` change passes.
-fn triggers() -> [(&'static str, String); 2] {
+pub(crate) fn triggers(layout: Layout) -> [(&'static str, String); 2] {
     let raise = format!("SELECT RAISE(ABORT, '{REFUSAL}');");
     let changed = VECTOR_COLUMNS
         .iter()
@@ -112,7 +113,7 @@ fn triggers() -> [(&'static str, String); 2] {
     AND {unfenced} BEGIN
     {raise}
 END",
-                open = open_content(),
+                open = open_content(layout),
                 unfenced = unfenced()
             ),
         ),
@@ -125,8 +126,8 @@ END",
     {raise}
 END",
                 columns = VECTOR_COLUMNS.join(", "),
-                reopened = window_closed!("OLD."),
-                open = open_content(),
+                reopened = in_layout!(layout, |w| w::closed!("OLD.")),
+                open = open_content(layout),
                 unfenced = unfenced()
             ),
         ),
@@ -145,8 +146,8 @@ fn applies(conn: &Connection) -> Result<bool, SqliteError> {
 }
 
 /// Whether the pass table and both triggers are in the file as written.
-fn current(conn: &Connection) -> Result<bool, SqliteError> {
-    let wanted = triggers();
+fn current(conn: &Connection, layout: Layout) -> Result<bool, SqliteError> {
+    let wanted = triggers(layout);
     let mut stmt = conn.prepare(
         "SELECT type, name, sql FROM sqlite_master
          WHERE (type = 'table' AND name = ?1) OR (type = 'trigger' AND name IN (?2, ?3))",
@@ -169,19 +170,19 @@ fn current(conn: &Connection) -> Result<bool, SqliteError> {
 }
 
 /// Whether the guard is in place, or the file has nothing it could guard yet.
-pub(crate) fn guard_in_place(conn: &Connection) -> Result<bool, SqliteError> {
-    Ok(!applies(conn)? || current(conn)?)
+pub(crate) fn guard_in_place(conn: &Connection, layout: Layout) -> Result<bool, SqliteError> {
+    Ok(!applies(conn)? || current(conn, layout)?)
 }
 
 /// Makes the pass table, and remakes a trigger whose text differs, in the
 /// caller's transaction. A file with no vector table or no worker table gets
 /// nothing: the triggers would read a table that is not there.
-pub(crate) fn ensure_guard(conn: &Connection) -> Result<(), SqliteError> {
-    if guard_in_place(conn)? {
+pub(crate) fn ensure_guard(conn: &Connection, layout: Layout) -> Result<(), SqliteError> {
+    if guard_in_place(conn, layout)? {
         return Ok(());
     }
     conn.execute_batch(PASS_TABLE_SQL)?;
-    for (name, wanted) in triggers() {
+    for (name, wanted) in triggers(layout) {
         if crate::schema::trigger_sql(conn, name)?.as_deref() != Some(wanted.as_str()) {
             conn.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}; {wanted};"))?;
         }
@@ -192,12 +193,15 @@ pub(crate) fn ensure_guard(conn: &Connection) -> Result<(), SqliteError> {
 /// [`ensure_guard`] for a connection outside any transaction. A file whose
 /// guard is in place takes no lock; otherwise one immediate transaction
 /// makes it, so two handles cannot both remake a trigger.
-pub(crate) fn ensure_guard_at_open(conn: &mut Connection) -> Result<(), SqliteError> {
-    if guard_in_place(conn)? {
+pub(crate) fn ensure_guard_at_open(
+    conn: &mut Connection,
+    layout: Layout,
+) -> Result<(), SqliteError> {
+    if guard_in_place(conn, layout)? {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    ensure_guard(&tx)?;
+    ensure_guard(&tx, layout)?;
     Ok(tx.commit()?)
 }
 
@@ -246,9 +250,10 @@ mod tests {
     /// trigger keeps its text, so an existing file sees no changed definition.
     #[test]
     fn the_guard_triggers_keep_their_stored_text() {
+        let layout = crate::window::Layout::NullOpen;
         let facet = hylla_storage::EmbeddingFacet::Content.as_str();
         let open = format!("NEW.facet = '{facet}' AND NEW.snapshot_end IS NULL");
-        assert_eq!(open_content(), open);
+        assert_eq!(open_content(layout), open);
         let changed = [
             "scope_kind",
             "artifact_id",
@@ -260,7 +265,7 @@ mod tests {
         ]
         .map(|column| format!("NEW.{column} IS NOT OLD.{column}"))
         .join(" OR ");
-        let [_, (_, update)] = triggers();
+        let [_, (_, update)] = triggers(layout);
         assert_eq!(
             update,
             format!(
@@ -277,7 +282,8 @@ END",
 
     #[test]
     fn every_guard_trigger_is_named_for_the_guard() {
-        for (name, sql) in triggers() {
+        let layout = crate::window::Layout::NullOpen;
+        for (name, sql) in triggers(layout) {
             assert!(name.starts_with("board_embed_guard_"), "{name}");
             assert!(
                 sql.starts_with(&format!("CREATE TRIGGER {name} ")),
@@ -290,13 +296,14 @@ END",
     /// a table that is not there.
     #[test]
     fn a_file_with_no_worker_table_gets_no_guard() {
+        let layout = crate::window::Layout::NullOpen;
         let mut conn = Connection::open_in_memory().expect("open");
         conn.execute_batch(
             "CREATE TABLE nodes (node_id TEXT);
              CREATE TABLE node_embeddings (node_id TEXT);",
         )
         .expect("tables");
-        ensure_guard_at_open(&mut conn).expect("ensure");
+        ensure_guard_at_open(&mut conn, layout).expect("ensure");
         let objects: i64 = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE name LIKE 'board_embed_%'",
@@ -312,32 +319,37 @@ END",
     /// the write lock.
     #[test]
     fn every_guard_trigger_is_as_written() {
+        let layout = crate::window::Layout::NullOpen;
         let dir = tempfile::tempdir().expect("dir");
         let path = dir.path().join("board.db");
         let mut conn = guarded_file(&path);
-        ensure_guard_at_open(&mut conn).expect("first");
-        assert!(current(&conn).expect("current"), "stored as written");
+        ensure_guard_at_open(&mut conn, layout).expect("first");
+        assert!(
+            current(&conn, layout).expect("current"),
+            "stored as written"
+        );
         let holder = Connection::open(&path).expect("holder");
         holder
             .execute_batch("BEGIN IMMEDIATE")
             .expect("hold the lock");
-        ensure_guard_at_open(&mut conn).expect("a current guard needs no lock");
+        ensure_guard_at_open(&mut conn, layout).expect("a current guard needs no lock");
         holder.execute_batch("ROLLBACK").expect("release");
     }
 
     /// A trigger whose text differs is remade; the other stays.
     #[test]
     fn a_trigger_of_other_text_is_remade() {
+        let layout = crate::window::Layout::NullOpen;
         let dir = tempfile::tempdir().expect("dir");
         let mut conn = guarded_file(&dir.path().join("board.db"));
-        ensure_guard_at_open(&mut conn).expect("first");
+        ensure_guard_at_open(&mut conn, layout).expect("first");
         conn.execute_batch(
             "DROP TRIGGER board_embed_guard_au;
              CREATE TRIGGER board_embed_guard_au BEFORE UPDATE ON node_embeddings BEGIN SELECT 1; END;",
         )
         .expect("an old text");
-        assert!(!current(&conn).expect("current"));
-        ensure_guard_at_open(&mut conn).expect("again");
-        assert!(current(&conn).expect("current"));
+        assert!(!current(&conn, layout).expect("current"));
+        ensure_guard_at_open(&mut conn, layout).expect("again");
+        assert!(current(&conn, layout).expect("current"));
     }
 }

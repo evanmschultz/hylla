@@ -2806,36 +2806,36 @@ pub(crate) fn scope_from_columns(
 /// Reconstructs the [`NodeId`] a stored `node_id`/`from_id`/`to_id` column
 /// value represents.
 ///
-/// [`NodeId`] has no public raw-string constructor (deliberately — see its
-/// own module doc: every ID goes through [`NodeIdBuilder`] so producers
-/// can't hand-format an ID inconsistently with the rest of the workspace).
-/// A stored ID string is always exactly what [`NodeIdBuilder`] itself would
-/// produce: `"<artifact_id>@<branch>"`, optionally followed by
-/// `"/<single-segment-rest>"` (`NodeIdBuilder::segment` concatenates its
-/// argument verbatim after one `/`, so the remainder — even if it embeds
-/// further `/`s — round-trips as one `segment()` call). This function
-/// re-derives that exact same prefix+segment split and replays it through
-/// the real builder, so the reconstructed [`NodeId`] is byte-identical to
-/// the one [`crate::apply`] originally wrote, using only the public API.
+/// [`NodeId`] has no public raw-string constructor: every id goes through
+/// [`NodeIdBuilder`], so producers cannot hand-format one. A stored id is
+/// always what [`NodeIdBuilder`] wrote: `"<artifact_id>@<branch>"`,
+/// optionally followed by `"/<rest>"`, and the rest round-trips as one
+/// `segment()` call. The artifact id may itself hold an `@` (a local path
+/// such as `/Users/me/Drive-me@mail.com/repo`), and so may the branch and the
+/// rest, so the text alone does not say which `@` is the boundary. Every
+/// split into a valid artifact id and branch replays to the same bytes, so the
+/// first `@` that gives one is taken; the boundary the id was written at
+/// always gives one.
 pub(crate) fn parse_node_id(raw: &str) -> Result<NodeId, SqliteError> {
-    let at = raw
-        .find('@')
-        .ok_or_else(|| SqliteError::CorruptRow(format!("stored node id missing '@': {raw:?}")))?;
-    let artifact_id = &raw[..at];
-    let after_at = &raw[at + 1..];
-
-    let (branch, rest) = match after_at.find('/') {
-        Some(slash) => (&after_at[..slash], Some(&after_at[slash + 1..])),
-        None => (after_at, None),
-    };
-
-    let artifact = ArtifactRef::new(artifact_id, branch)
-        .map_err(|e| SqliteError::CorruptRow(e.to_string()))?;
-    let builder = NodeIdBuilder::new(&artifact);
-    Ok(match rest {
-        Some(segment) => builder.segment(segment).build(),
-        None => builder.build(),
-    })
+    raw.match_indices('@')
+        .find_map(|(at, _)| {
+            let after_at = &raw[at + 1..];
+            let (branch, rest) = match after_at.split_once('/') {
+                Some((branch, rest)) => (branch, Some(rest)),
+                None => (after_at, None),
+            };
+            let artifact = ArtifactRef::new(&raw[..at], branch).ok()?;
+            let builder = NodeIdBuilder::new(&artifact);
+            Some(match rest {
+                Some(segment) => builder.segment(segment).build(),
+                None => builder.build(),
+            })
+        })
+        .ok_or_else(|| {
+            SqliteError::CorruptRow(format!(
+                "stored node id has no '@' between a valid artifact id and branch: {raw:?}"
+            ))
+        })
 }
 
 /// Maps a stored `edges.confidence_tier` column value back to
@@ -3468,6 +3468,80 @@ mod tests {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
+    }
+
+    /// A repository with no remote has its local path as its id, and a path
+    /// may hold an `@`; each stored id still reads back as written.
+    #[test]
+    fn a_stored_node_id_reads_back_whole_when_its_artifact_path_holds_an_at() {
+        // (name, artifact id, branch, the segment below the artifact)
+        let cases = [
+            ("a remote id", "github.com/me/foo", "main", Some("src/f.rs")),
+            ("a path", "/Users/me/repo", "main", Some("src/f.rs")),
+            (
+                "an @ inside a folder name",
+                "/Users/me/Drive-me@mail.com/repo",
+                "main",
+                Some("src/f.rs"),
+            ),
+            (
+                "a path under the home folder with an @",
+                "~/a@b/repo",
+                "main",
+                Some("src/f.rs"),
+            ),
+            (
+                "an @ ending a folder name",
+                "/Users/me/old@/repo",
+                "main",
+                Some("src/f.rs"),
+            ),
+            (
+                "an @ ending the last folder name",
+                "/Users/me/repo@",
+                "main",
+                Some("src/f.rs"),
+            ),
+            (
+                "the root of a path with an @",
+                "/Users/me/old@/repo",
+                "main",
+                None,
+            ),
+            (
+                "an @ starting a folder name, a branch with a slash",
+                "/Users/me/@work/repo",
+                "feature/x",
+                Some("img/a@2x.png"),
+            ),
+            (
+                "an @ in a file segment",
+                "/Users/me/repo",
+                "main",
+                Some("node_modules/@types/x.d.ts"),
+            ),
+        ];
+        for (name, artifact_id, branch, segment) in cases {
+            let artifact = ArtifactRef::new(artifact_id, branch).expect(name);
+            let builder = NodeIdBuilder::new(&artifact);
+            let id = match segment {
+                Some(segment) => builder.segment(segment).build(),
+                None => builder.build(),
+            };
+            let got = parse_node_id(id.as_str()).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(got, id, "{name}");
+        }
+    }
+
+    /// A stored id with no `@` that leaves text on both sides is refused.
+    #[test]
+    fn a_stored_node_id_with_no_artifact_and_branch_is_a_corrupt_row() {
+        for raw in ["no-at/x", "x@", "@main/x", "x@/y", "/a@/b@/c"] {
+            assert!(
+                matches!(parse_node_id(raw), Err(SqliteError::CorruptRow(_))),
+                "{raw:?}"
+            );
+        }
     }
 
     /// A store that holds board data, opened in the role the board opens it in.

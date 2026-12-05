@@ -59,10 +59,10 @@ use hylla_config::DataDirs;
 use hylla_harness::GateProgram;
 use hylla_settings::launcher_arguments::{RepeatedFlag, VALUE_LIMIT, Values, check_extra_words};
 use hylla_settings::{
-    AgentHost, AgentHostError, AgentRecord, AgentState, AgentTypeKey, AgentTypeStartLine,
-    AgentTypeStartLineError, CallEditError, CallLayout, CallRow, CallSave, CallSaveError,
-    CallSaved, KeptCall, LaunchCall, LineSource, LineWord, ProfileName, RepoRows, RowHome, SaveAsk,
-    SettingsDb, SettingsError, ShortId, StartScope, TakenOut,
+    AgentExit, AgentHost, AgentHostError, AgentRecord, AgentState, AgentTypeKey,
+    AgentTypeStartLine, AgentTypeStartLineError, CallEditError, CallLayout, CallRow, CallSave,
+    CallSaveError, CallSaved, KeptCall, LaunchCall, LineSource, LineWord, ProfileName, RepoRows,
+    RowHome, SaveAsk, SettingsDb, SettingsError, ShortId, StartScope, TakenOut,
 };
 
 use futures::FutureExt as _;
@@ -430,6 +430,17 @@ impl ChildEnd {
             Self::Exited(code) => u8::try_from(code).unwrap_or(UNREAD_END),
             Self::Signalled(signal) => u8::try_from(signal + SIGNAL_BASE).unwrap_or(u8::MAX),
             Self::Unknown => UNREAD_END,
+        }
+    }
+}
+
+/// The end the agent's record keeps.
+impl From<ChildEnd> for AgentExit {
+    fn from(end: ChildEnd) -> Self {
+        match end {
+            ChildEnd::Exited(code) => AgentExit::Exited(code),
+            ChildEnd::Signalled(signal) => AgentExit::Signalled(signal),
+            ChildEnd::Unknown => AgentExit::Unknown,
         }
     }
 }
@@ -3167,12 +3178,17 @@ async fn own_child<W: SignalWatch>(
     if let Err(err) = settings.agent_record_mark_living(&short_id).await {
         return Err(bind_failed(&settings, &short_id, folder.as_deref(), &mut child, err).await);
     }
+    // A `hylla launch` killed outright, or a failed wait, leaves the record living. A record a
+    // tab started names its terminal, and the end of that tab ends it. One typed at a shell
+    // names no terminal: only the pass that finds its host gone marks it, as lost. Card
+    // 914d146a-fc47-4ee8-b077-538eb465c338.
     let status = match signals.wait_child(&mut child).await {
         Ok(status) => status,
         Err(err) => return Err(wait_failed(&short_id, err)),
     };
+    let end = child_end(status);
     let end_write = settings
-        .agent_record_mark_ended(&short_id, SystemTime::now().into())
+        .agent_record_mark_ended_as(&short_id, SystemTime::now().into(), end.into())
         .await
         .map(|_ended| ());
     // The host claim the record names is let go only after the ended mark was tried.
@@ -3180,7 +3196,7 @@ async fn own_child<W: SignalWatch>(
     Ok(Launched {
         short_id,
         name,
-        end: child_end(status),
+        end,
         end_write,
     })
 }
@@ -5049,6 +5065,14 @@ mod tests {
         let launched = launch_agent(ask, quiet()).await.expect("it ran");
         assert_eq!(launched.end, ChildEnd::Exited(3));
         assert_eq!(
+            f.record(&launched.short_id)
+                .await
+                .expect("the ended record")
+                .exit,
+            AgentExit::Exited(3),
+            "the record keeps how its program ended"
+        );
+        assert_eq!(
             f.settings
                 .agent_record_launch_call(&launched.short_id)
                 .await
@@ -5568,24 +5592,35 @@ mod tests {
         assert!(f.record(&given[0]).await.is_none(), "the record is gone");
     }
 
-    /// A child's end says how the program ended, and gives the exit status the command ends
-    /// with: the program's own code, 128 and the number for a signal, and 1 for an end that
-    /// could not be read. The end line names the agent, and a failed end write after it.
+    /// A child's end says how the program ended, gives the exit status the command ends
+    /// with (the program's own code, 128 and the number for a signal, and 1 for an end that
+    /// could not be read) and the end the agent's record keeps, an unread end as unknown and
+    /// never as exit 0. The end line names the agent, and a failed end write after it.
     ///
     /// Red: in `ChildEnd::exit_status`, change
     /// `Self::Signalled(signal) => u8::try_from(signal + SIGNAL_BASE).unwrap_or(u8::MAX),` to
     /// `Self::Signalled(signal) => u8::try_from(signal).unwrap_or(u8::MAX),`.
     #[test]
     fn a_child_end_says_how_it_ended_and_gives_its_exit_status() {
-        for (end, words, status) in [
-            (ChildEnd::Exited(0), "exit 0", 0),
-            (ChildEnd::Exited(7), "exit 7", 7),
-            (ChildEnd::Signalled(15), "signal 15", 143),
-            (ChildEnd::Unknown, "no exit code or signal was read", 1),
+        for (end, words, status, kept) in [
+            (ChildEnd::Exited(0), "exit 0", 0, AgentExit::Exited(0)),
+            (ChildEnd::Exited(7), "exit 7", 7, AgentExit::Exited(7)),
+            (
+                ChildEnd::Signalled(15),
+                "signal 15",
+                143,
+                AgentExit::Signalled(15),
+            ),
+            (
+                ChildEnd::Unknown,
+                "no exit code or signal was read",
+                1,
+                AgentExit::Unknown,
+            ),
         ] {
             assert_eq!(
-                (end.to_string(), end.exit_status()),
-                (words.to_owned(), status),
+                (end.to_string(), end.exit_status(), AgentExit::from(end)),
+                (words.to_owned(), status, kept),
                 "{end:?}"
             );
         }
