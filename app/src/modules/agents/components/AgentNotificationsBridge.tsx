@@ -4,7 +4,7 @@ import type { Tab } from "@/modules/tabs";
 import { hasLeaf, leafIdForPty, subscribeAnyPtyId } from "@/modules/terminal";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { displayAgent } from "../lib/format";
 import { routeAgentNotification } from "../lib/route";
 import type { AgentSession, AgentSignal, AgentState } from "../lib/types";
@@ -18,6 +18,7 @@ type Ctx = {
   activeSpaceId: string;
   focused: boolean;
   onActivate: Activate;
+  told: ToldWaits;
 };
 
 function tabInfo(
@@ -38,6 +39,7 @@ function route(
   ctx: Ctx,
   idle = false,
   bellOnly = false,
+  onTold?: () => void,
 ): void {
   const info = tabInfo(ctx.tabs, session.leafId);
   const name = displayAgent(session.agent);
@@ -60,6 +62,7 @@ function route(
     idle,
     bellOnly,
     onActivate: () => ctx.onActivate(session.tabId, session.leafId),
+    onTold,
   });
 }
 
@@ -106,36 +109,67 @@ function standingAfter(
   }
 }
 
+const TOLD_KEY = "hylla:agent-waits-told";
+
 /**
  * The desktop terminals whose current wait a page of this browsing session
  * told. Kept in `sessionStorage`, so a reload keeps it and a relaunch does
- * not. A standing names no wait, so each terminal's mark lasts until it is
- * heard doing anything but wait.
+ * not; read once as a page mounts, and written only when it changes, since
+ * every tool an agent runs is a live signal. A standing names no wait, so
+ * each terminal's mark lasts until it is heard doing anything but wait.
  */
-const TOLD_KEY = "hylla:agent-waits-told";
+class ToldWaits {
+  private readonly ids: Set<number>;
+  /** How many waits of each terminal ended while this page listened. */
+  private readonly ends = new Map<number, number>();
 
-function toldWaits(): Set<number> {
-  try {
-    const raw = sessionStorage.getItem(TOLD_KEY);
-    const ids: unknown = raw === null ? [] : JSON.parse(raw);
-    return new Set(
-      Array.isArray(ids) ? ids.filter((id) => typeof id === "number") : [],
-    );
-  } catch {
-    return new Set();
+  constructor() {
+    this.ids = ToldWaits.read();
   }
-}
 
-function markTold(pty: number, told: boolean): void {
-  const ids = toldWaits();
-  if (ids.has(pty) === told) return;
-  if (told) ids.add(pty);
-  else ids.delete(pty);
-  try {
-    if (ids.size === 0) sessionStorage.removeItem(TOLD_KEY);
-    else sessionStorage.setItem(TOLD_KEY, JSON.stringify([...ids]));
-  } catch {
-    // Without storage a reload tells the wait once more, never misses it.
+  private static read(): Set<number> {
+    try {
+      const raw = sessionStorage.getItem(TOLD_KEY);
+      const ids: unknown = raw === null ? [] : JSON.parse(raw);
+      return new Set(
+        Array.isArray(ids) ? ids.filter((id) => typeof id === "number") : [],
+      );
+    } catch {
+      return new Set();
+    }
+  }
+
+  has(pty: number): boolean {
+    return this.ids.has(pty);
+  }
+
+  /**
+   * What marks `pty`'s wait told once something showed it: nothing, should
+   * the wait have ended before then.
+   */
+  telling(pty: number): () => void {
+    const ends = this.ends.get(pty) ?? 0;
+    return () => {
+      if ((this.ends.get(pty) ?? 0) === ends) this.set(pty, true);
+    };
+  }
+
+  /** `pty`'s agent did anything but wait: its next wait is a new one. */
+  ended(pty: number): void {
+    this.ends.set(pty, (this.ends.get(pty) ?? 0) + 1);
+    this.set(pty, false);
+  }
+
+  private set(pty: number, told: boolean): void {
+    if (this.ids.has(pty) === told) return;
+    if (told) this.ids.add(pty);
+    else this.ids.delete(pty);
+    try {
+      if (this.ids.size === 0) sessionStorage.removeItem(TOLD_KEY);
+      else sessionStorage.setItem(TOLD_KEY, JSON.stringify([...this.ids]));
+    } catch {
+      // Without storage a reload tells the wait once more, never misses it.
+    }
   }
 }
 
@@ -145,7 +179,8 @@ function markTold(pty: number, told: boolean): void {
  * notice the phone sent too would reach the person twice, about a tab the
  * desktop does not have. The phone shows the wait on its Terminals item.
  * A wait rebuilt from a replay is only a bell row: the app's earlier run may
- * already have told it.
+ * already have told it. A wait is marked told only once something showed
+ * it, so one whose send failed is told again after a reload.
  */
 function tellWait(
   pty: number,
@@ -155,8 +190,8 @@ function tellWait(
   replayed = false,
 ): void {
   if (isPhoneBuild()) return;
-  if (!replayed) markTold(pty, true);
-  route(session, "attention", ctx, idle, replayed);
+  const onTold = replayed ? undefined : ctx.told.telling(pty);
+  route(session, "attention", ctx, idle, replayed, onTold);
 }
 
 /**
@@ -226,7 +261,7 @@ function handleSignal(
   // Anything but a wait ends the one told: the next is a new wait.
   const waits =
     sig.kind === "now" ? sig.state === "attention" : sig.kind === "attention";
-  if (!waits) markTold(sig.id, false);
+  if (!waits) ctx.told.ended(sig.id);
   const leafId = leafFor(sig.id, ctx.tabs);
   if (leafId === null) return;
   const store = useAgentStore.getState();
@@ -300,7 +335,7 @@ function takeAnswer(
     handleSignal(sig, ctx, standing);
     return;
   }
-  const replayed = sig.replayed === true || toldWaits().has(sig.id);
+  const replayed = sig.replayed === true || ctx.told.has(sig.id);
   handleSignal({ ...sig, replayed }, ctx, standing);
 }
 
@@ -331,7 +366,7 @@ function nameAgent(
     agent: sig.agent,
     state: live.kind,
     idle: live.idle,
-    replayed: toldWaits().has(sig.id),
+    replayed: ctx.told.has(sig.id),
   };
   standing.set(sig.id, now);
   const leafId = leafFor(sig.id, ctx.tabs);
@@ -358,14 +393,23 @@ export function AgentNotificationsBridge({
   onActivate: Activate;
 }) {
   const focused = useWindowFocus();
+  const [told] = useState(() => new ToldWaits());
   const ctxRef = useRef<Ctx>({
     tabs,
     activeId,
     activeSpaceId,
     focused,
     onActivate,
+    told,
   });
-  ctxRef.current = { tabs, activeId, activeSpaceId, focused, onActivate };
+  ctxRef.current = {
+    tabs,
+    activeId,
+    activeSpaceId,
+    focused,
+    onActivate,
+    told,
+  };
 
   // By the desktop's terminal id: a signal for a terminal no pane here
   // shows yet is kept, and the pane takes it up once there is one.

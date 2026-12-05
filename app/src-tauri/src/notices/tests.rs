@@ -1267,14 +1267,21 @@ fn posts_during_one_ask_share_its_answer_and_one_past_its_bound_is_asking() {
         }
     };
     let short = std::time::Duration::from_millis(10);
+    let fresh = std::time::Duration::from_secs(3600);
     assert_eq!(
-        ask.answer(counting(starts.clone(), keep.clone()), short),
+        ask.answer(counting(starts.clone(), keep.clone()), short, fresh),
         Err(PostError::Asking),
         "the first post's bound ran out before the person answered"
     );
     let second = std::thread::spawn({
         let (ask, starts, keep) = (ask.clone(), starts.clone(), keep.clone());
-        move || ask.answer(counting(starts, keep), std::time::Duration::from_secs(20))
+        move || {
+            ask.answer(
+                counting(starts, keep),
+                std::time::Duration::from_secs(20),
+                fresh,
+            )
+        }
     });
     while ask.waiting() == 0 {
         std::thread::yield_now();
@@ -1283,7 +1290,7 @@ fn posts_during_one_ask_share_its_answer_and_one_past_its_bound_is_asking() {
     assert_eq!(second.join().expect("the second post"), Ok(true));
     assert_eq!(starts.load(Ordering::SeqCst), 1, "macOS was asked twice");
     assert_eq!(
-        ask.answer(counting(starts.clone(), keep), short),
+        ask.answer(counting(starts.clone(), keep), short, fresh),
         Err(PostError::Asking),
         "a post after the answer waits on a new ask"
     );
@@ -1292,6 +1299,64 @@ fn posts_during_one_ask_share_its_answer_and_one_past_its_bound_is_asking() {
         2,
         "a post after the answer did not ask"
     );
+}
+
+/// An ask macOS never answers holds later posts only until it is stale;
+/// then the next post asks again.
+#[test]
+fn an_unanswered_ask_is_given_up_once_stale() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let short = std::time::Duration::from_millis(10);
+    let cases = [
+        ("a fresh ask", std::time::Duration::from_secs(3600), 1),
+        ("a stale ask", std::time::Duration::ZERO, 2),
+    ];
+    for (label, stale, asks) in cases {
+        let ask = OneAsk::default();
+        let starts = AtomicUsize::new(0);
+        let (keep, _kept) = std::sync::mpsc::channel::<AskAnswer>();
+        for _ in 0..2 {
+            let start = |answer: AskAnswer| {
+                starts.fetch_add(1, Ordering::SeqCst);
+                keep.send(answer).expect("the test holds the answer");
+            };
+            assert_eq!(
+                ask.answer(start, short, stale),
+                Err(PostError::Asking),
+                "{label}"
+            );
+        }
+        assert_eq!(starts.load(Ordering::SeqCst), asks, "{label}: asks made");
+    }
+}
+
+/// A poster never waits without end on a notice the main thread took: past
+/// its wait the post is reported as timed out.
+#[test]
+fn a_handed_notice_is_waited_for_within_a_bound() {
+    use std::time::Duration;
+    let wait = Duration::from_millis(20);
+    let bound = Duration::from_secs(2);
+    let cases = [
+        ("shown in time", true, true, Ok(())),
+        ("never taken", false, false, Err(PostError::TimedOut)),
+        ("taken, late", true, false, Err(PostError::TimedOut)),
+    ];
+    for (label, taken, answered, expect) in cases {
+        let handover = Handover::default();
+        let (done, handed) = std::sync::mpsc::channel();
+        if taken {
+            assert!(handover.clone().take(), "{label}");
+        }
+        if answered {
+            done.send(Ok(())).expect("the test holds the receiver");
+        }
+        let started = std::time::Instant::now();
+        assert_eq!(handed_answer(&handed, &handover, wait), expect, "{label}");
+        assert!(started.elapsed() < bound, "{label}: waited past its bound");
+        // The sender lived through the call, so the bounded wait ended it.
+        drop(done);
+    }
 }
 
 /// A failed post pushes instead only where the desk alone held the phone

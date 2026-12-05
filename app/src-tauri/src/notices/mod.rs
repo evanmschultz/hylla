@@ -916,8 +916,9 @@ pub enum PostError {
     NoCentre,
     /// The person turned Hylla's notices off, or said no when asked.
     Refused,
-    /// The main thread did not take the notice in time, and it was
-    /// cancelled, so it never shows late.
+    /// The notice was not confirmed as shown in time. Either the main thread
+    /// never took it and it was cancelled, or it took it and did not confirm
+    /// within the bound, so it may still show late.
     TimedOut,
     /// macOS is still asking the person whether Hylla may show notices, and
     /// this post's wait for the answer ran out.
@@ -945,7 +946,7 @@ impl std::fmt::Display for PostError {
         f.write_str(match self {
             Self::NoCentre => "macOS gives this process no notification center (it is not an app bundle); nothing was shown",
             Self::Refused => "macOS does not let Hylla show notices: System Settings > Notifications > Hylla",
-            Self::TimedOut => "the main thread did not hand the notice to macOS in time; it was not shown",
+            Self::TimedOut => "the notice was not confirmed as shown in time; it may still show late",
             Self::Asking => "macOS is asking whether Hylla may show notices; answer it, and the next notice shows",
             Self::Failed(why) => why,
         })
@@ -997,6 +998,32 @@ impl Handover {
     }
 }
 
+/// The main thread's word on a notice handed to it. Past `wait` the poster
+/// cancels it; when the main thread took it first, its answer gets one more
+/// `wait`, and past that the post is reported as timed out, so a main thread
+/// that hangs never holds the poster.
+#[cfg(any(target_os = "macos", test))]
+fn handed_answer(
+    handed: &std::sync::mpsc::Receiver<Result<(), PostError>>,
+    handover: &Handover,
+    wait: std::time::Duration,
+) -> Result<(), PostError> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let dropped =
+        || PostError::Failed("the main thread dropped the notice before macOS had it".to_owned());
+    match handed.recv_timeout(wait) {
+        Ok(shown) => shown,
+        Err(RecvTimeoutError::Timeout) if handover.cancel() => Err(PostError::TimedOut),
+        // The main thread took it as the wait ran out; its answer is moments away.
+        Err(RecvTimeoutError::Timeout) => match handed.recv_timeout(wait) {
+            Ok(shown) => shown,
+            Err(RecvTimeoutError::Timeout) => Err(PostError::TimedOut),
+            Err(RecvTimeoutError::Disconnected) => Err(dropped()),
+        },
+        Err(RecvTimeoutError::Disconnected) => Err(dropped()),
+    }
+}
+
 /// Hands the person's answer to the ask that is out; called once.
 #[cfg(any(target_os = "macos", test))]
 type AskAnswer = Box<dyn FnOnce(Result<bool, PostError>) + Send>;
@@ -1012,8 +1039,9 @@ struct OneAsk(Arc<(std::sync::Mutex<AskRounds>, std::sync::Condvar)>);
 struct AskRounds {
     /// How many asks were started.
     started: u64,
-    /// The ask still waiting on the person, by its number.
-    out: Option<u64>,
+    /// The ask still waiting on the person, by its number, and when it
+    /// started.
+    out: Option<(u64, std::time::Instant)>,
     /// The newest answer, with the number of its ask.
     answered: Option<(u64, Result<bool, PostError>)>,
     /// How many posts wait on an answer now.
@@ -1031,6 +1059,8 @@ impl OneAsk {
 
     /// The person's answer: from the ask that is out, or from a new one that
     /// `start` makes and hands the given [`AskAnswer`]. Waits up to `bound`.
+    /// An ask out longer than `stale` is given up and a new one started, so
+    /// an ask macOS never answers holds no later post.
     ///
     /// # Errors
     /// [`PostError::Asking`] when the person has not answered within `bound`;
@@ -1039,14 +1069,15 @@ impl OneAsk {
         &self,
         start: impl FnOnce(AskAnswer),
         bound: std::time::Duration,
+        stale: std::time::Duration,
     ) -> Result<bool, PostError> {
         let mut rounds = self.rounds();
-        let mine = if let Some(out) = rounds.out {
+        let mine = if let Some((out, _)) = rounds.out.filter(|(_, at)| at.elapsed() < stale) {
             out
         } else {
             rounds.started += 1;
             let mine = rounds.started;
-            rounds.out = Some(mine);
+            rounds.out = Some((mine, std::time::Instant::now()));
             drop(rounds);
             let me = self.clone();
             start(Box::new(move |said| me.settle(mine, said)));
@@ -1071,7 +1102,7 @@ impl OneAsk {
 
     fn settle(&self, round: u64, said: Result<bool, PostError>) {
         let mut rounds = self.rounds();
-        if rounds.out == Some(round) {
+        if rounds.out.is_some_and(|(n, _)| n == round) {
             rounds.out = None;
         }
         if rounds.answered.as_ref().is_none_or(|(n, _)| *n < round) {

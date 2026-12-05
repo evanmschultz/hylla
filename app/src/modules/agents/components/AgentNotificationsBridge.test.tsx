@@ -370,9 +370,18 @@ describe("terminal attention as a notice", () => {
   // back. It only names the agent the live signals do not, so the agent's
   // next ask is told; a live wait no session could take is told once then.
   it("an answer older than a live signal tells nothing a live signal told", async () => {
+    // Each told wait is one bell row too.
     const cases = [
-      ["a live wait the page told", "agent", ["attention"], [], 1, "waiting"],
-      ["a live wait no session took", null, ["attention"], [], 1, "waiting"],
+      [
+        "a live wait the page told",
+        "agent",
+        ["attention"],
+        [],
+        1,
+        "waiting",
+        1,
+      ],
+      ["a live wait no session took", null, ["attention"], [], 1, "waiting", 1],
       [
         "live working, then a wait",
         null,
@@ -380,6 +389,7 @@ describe("terminal attention as a notice", () => {
         ["attention"],
         0,
         "working",
+        0,
       ],
     ] as const;
     const seen: Record<string, unknown> = {};
@@ -429,6 +439,7 @@ describe("terminal attention as a notice", () => {
         status: useAgentStore.getState().sessions[LEAF]?.status,
         agent: useAgentStore.getState().sessions[LEAF]?.agent,
         posted: posted().length,
+        bell: useAgentStore.getState().notifications.length,
       };
       for (const kind of after) signal(kind);
       seen[name] = { answered, posted: posted().length };
@@ -438,10 +449,10 @@ describe("terminal attention as a notice", () => {
 
     expect(seen).toEqual(
       Object.fromEntries(
-        cases.map(([name, , , , answeredPosted, status]) => [
+        cases.map(([name, , , , answeredPosted, status, bell]) => [
           name,
           {
-            answered: { status, agent: "codex", posted: answeredPosted },
+            answered: { status, agent: "codex", posted: answeredPosted, bell },
             posted: 1,
           },
         ]),
@@ -451,19 +462,28 @@ describe("terminal attention as a notice", () => {
 
   // A reload loses the page, not what this browsing session told: a wait
   // told before it is one bell row after it, and a wait that began after
-  // the agent worked or finished is told.
+  // the agent worked or finished is told. A wait whose send failed showed
+  // nothing, so it is told after the reload.
   it("a wait told before a reload is a bell row after it, and a later wait is told", async () => {
     const cases = [
-      ["told, then the reload", ["attention"], { posted: 1, bell: 2 }],
+      ["told, then the reload", ["attention"], false, { posted: 1, bell: 2 }],
       [
         "told, worked, then the reload",
         ["attention", "working"],
+        false,
         { posted: 2, bell: 2 },
       ],
       [
         "told, finished, then the reload",
         ["attention", "finished"],
+        false,
         { posted: 2, bell: 2 },
+      ],
+      [
+        "the send failed, then the reload",
+        ["attention"],
+        true,
+        { posted: 2, bell: 1 },
       ],
     ] as const;
     const seen: Record<string, unknown> = {};
@@ -475,7 +495,13 @@ describe("terminal attention as a notice", () => {
         onActivate={vi.fn()}
       />
     );
-    for (const [name, signals] of cases) {
+    for (const [name, signals, fails] of cases) {
+      if (fails) {
+        ipc.answer = (cmd, args) => {
+          if (cmd === "hylla_notice_post") throw new Error("the desktop broke");
+          return desktop(cmd, args);
+        };
+      }
       held.ptys.push(PTY);
       await renderPane({ leafId: LEAF });
       await waitFor(() => expect(session.ptyIdForLeaf(LEAF)).toBe(PTY));
@@ -486,6 +512,10 @@ describe("terminal attention as a notice", () => {
         act(() => ipc.emit(SIGNAL, { id: PTY, kind, agent, idle: false }));
       signal("started", "codex");
       for (const kind of signals) signal(kind);
+      // The send settles before the reload.
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
       page.unmount();
       useAgentStore.setState({ sessions: {} });
       ipc.answer = (cmd, args) =>
@@ -516,8 +546,45 @@ describe("terminal attention as a notice", () => {
     }
 
     expect(seen).toEqual(
-      Object.fromEntries(cases.map(([name, , want]) => [name, want])),
+      Object.fromEntries(cases.map(([name, , , want]) => [name, want])),
     );
+  });
+
+  // Every tool an agent runs is a live signal: the page keeps what it told in
+  // memory and touches storage only when that changes.
+  it("reads storage once a page mounts, and writes it only when a told wait changes", async () => {
+    const signal = await started(tabs());
+    // The page's own storage class, which need not be the global `Storage`.
+    const kind: Storage = Object.getPrototypeOf(sessionStorage);
+    const reads = vi.spyOn(kind, "getItem");
+    const writes = vi.spyOn(kind, "setItem");
+    const removes = vi.spyOn(kind, "removeItem");
+    // Other stores keep their own keys; only the told waits' is counted.
+    const told = (calls: unknown[][]) =>
+      calls.filter(([key]) => key === "hylla:agent-waits-told").length;
+    const touched = () => ({
+      reads: told(reads.mock.calls),
+      writes: told(writes.mock.calls) + told(removes.mock.calls),
+    });
+    try {
+      for (let i = 0; i < 5; i++) signal({ id: PTY, kind: "working" });
+      const idle = touched();
+      signal({ id: PTY, kind: "attention" });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      signal({ id: PTY, kind: "working" });
+      signal({ id: PTY, kind: "working" });
+
+      expect({ idle, after: touched() }).toEqual({
+        idle: { reads: 0, writes: 0 },
+        after: { reads: 0, writes: 2 },
+      });
+    } finally {
+      reads.mockRestore();
+      writes.mockRestore();
+      removes.mockRestore();
+    }
   });
 
   it("in a private tab carries the fixed words and is marked private", async () => {

@@ -24,7 +24,7 @@ use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::ffi::{c_char, c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc;
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -39,8 +39,9 @@ use objc2_foundation::{
 use tauri::{Emitter, Manager};
 
 use super::{
-    launch, notice_id, post_verdict, why_no_target, AskAnswer, Authorization, Handover, LostReason,
-    NoticeTarget, OneAsk, PostError, Targets, NOTICE_LOST_EVENT, NOTICE_OPEN_EVENT,
+    handed_answer, launch, notice_id, post_verdict, why_no_target, AskAnswer, Authorization,
+    Handover, LostReason, NoticeTarget, OneAsk, PostError, Targets, NOTICE_LOST_EVENT,
+    NOTICE_OPEN_EVENT,
 };
 
 /// The app a click reaches, set at launch.
@@ -207,6 +208,9 @@ fn open(app: tauri::AppHandle, opened: Result<Option<NoticeTarget>, LostReason>)
 const SETTINGS_WAIT: Duration = Duration::from_secs(5);
 /// How long a post waits for the person's answer to macOS's first ask.
 const ASK_WAIT: Duration = Duration::from_secs(60);
+/// How long an ask macOS has not answered holds later posts; past it the
+/// next post asks again.
+const ASK_STALE: Duration = Duration::from_secs(5 * 60);
 
 /// The one ask of the person this run has out, if any.
 static ASKING: LazyLock<OneAsk> = LazyLock::new(OneAsk::default);
@@ -243,7 +247,11 @@ pub fn post(
     let _ = APP.set(app.clone()); // WHY: the handle is the same for every post and for install; the first one set wins.
     let center = authorization_center()?;
     post_verdict(read_authorization(&center), || {
-        ASKING.answer(|answer| ask_authorization(&center, answer), ASK_WAIT)
+        ASKING.answer(
+            |answer| ask_authorization(&center, answer),
+            ASK_WAIT,
+            ASK_STALE,
+        )
     })?;
     let id = notice_id(launch());
     let (title, body) = (title.to_owned(), body.to_owned());
@@ -259,15 +267,7 @@ pub fn post(
         let _ = done.send(hand_to_macos(&id, &title, &body, target));
     })
     .map_err(|e| PostError::Failed(format!("the notice could not reach the main thread: {e}")))?;
-    let dropped =
-        || PostError::Failed("the main thread dropped the notice before macOS had it".to_owned());
-    match handed.recv_timeout(MAIN_WAIT) {
-        Ok(shown) => shown,
-        Err(RecvTimeoutError::Timeout) if handover.cancel() => Err(PostError::TimedOut),
-        // The main thread took it as the wait ran out; its answer is moments away.
-        Err(RecvTimeoutError::Timeout) => handed.recv().unwrap_or_else(|_| Err(dropped())),
-        Err(RecvTimeoutError::Disconnected) => Err(dropped()),
-    }
+    handed_answer(&handed, &handover, MAIN_WAIT)
 }
 
 /// Hands one notice to the old center. Main thread only.
