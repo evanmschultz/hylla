@@ -338,6 +338,7 @@ async fn the_stand_in_gets_the_prompt_as_one_argument_in_the_start_folder() {
     let program = program.to_str().expect("a text path");
     assert_eq!(report["program"], program, "{report}");
     assert!(report["no_program"].is_null(), "{report}");
+    assert!(report["takes_back"].is_null(), "{report}");
 
     let launched = root.run(&[
         "launch", "builder", "--prompt", PROMPT, "--", extra[0], extra[1],
@@ -567,7 +568,9 @@ async fn a_saved_start_of_a_record_of_an_earlier_boot_takes_it_over_and_says_so(
 /// `SavedFound::OfAnEarlierBoot(record) => starting_only(record, name)?,`: the save is refused
 /// as not starting. Also red: in `launch_preview` there, change
 /// `SavedFound::OfAnEarlierBoot(record) => (record, true),` to
-/// `SavedFound::OfAnEarlierBoot(record) => (starting_only(record, name)?, false),`.
+/// `SavedFound::OfAnEarlierBoot(record) => (starting_only(record, name)?, false),`. Also red: in
+/// `preview` in `crates/hylla-cli/src/cmd/launch.rs`, set `takes_back: None`: the JSON preview
+/// lacks the take-back.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_saved_record_of_an_earlier_boot_is_previewed_and_its_call_saved_then_started() {
@@ -589,6 +592,23 @@ async fn a_saved_record_of_an_earlier_boot_is_previewed_and_its_call_saved_then_
         root.start().display()
     );
     assert!(shown.contains(&take_back), "{shown}");
+    let previewed = root.run(&["--json", "launch", "--saved=ana", "--preview"]);
+    assert_eq!(
+        previewed.status.code(),
+        Some(0),
+        "{}",
+        stderr_of(&previewed)
+    );
+    let report: Value = serde_json::from_slice(&previewed.stdout).expect("the preview is JSON");
+    assert_eq!(
+        report["takes_back"],
+        serde_json::json!({
+            "name": "ana",
+            "from": "aaaaaa",
+            "start_folder": root.start().to_str().expect("utf8"),
+        }),
+        "{report}"
+    );
     let (given, kept) = root.records().await;
     assert_eq!((given, kept.len()), (1, 1), "{kept:?}");
     assert_eq!(
