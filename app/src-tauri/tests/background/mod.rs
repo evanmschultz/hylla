@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// `ps` by its full path: a suite's `PATH` may lead to another one.
+const PS: &str = "/bin/ps";
+
 /// Variables `open` must forward: it hands the app launchd's environment, not
 /// this process's, and the app refuses a test launch it cannot recognise.
 /// `HYLLA_LANE__DEV_URL` points a dev build at the front end a run serves: the
@@ -839,7 +842,7 @@ pub fn instance_present(token: &Token) -> std::io::Result<bool> {
 /// (`ps` then ends 1 and says nothing); `None` for any other failure.
 #[cfg(target_os = "macos")]
 fn ps_stat(pid: libc::c_int) -> Option<String> {
-    let out = Command::new("/bin/ps")
+    let out = Command::new(PS)
         .args(["-o", "stat=", "-p", &pid.to_string()])
         .output()
         .ok()?;
@@ -1433,7 +1436,7 @@ fn running() -> Vec<(u32, String)> {
 
 /// [`running`], or why `ps` gave no table, for a caller that must not panic.
 fn process_table() -> Result<Vec<(u32, String)>, String> {
-    let out = Command::new("ps")
+    let out = Command::new(PS)
         .args(["-axww", "-o", "pid=,comm="])
         .output()
         .map_err(|e| format!("run ps: {e}"))?;
@@ -1463,7 +1466,7 @@ pub fn runs_as_daemon(args: &str) -> bool {
 
 /// The command line `pid` runs, while it runs.
 fn args_of(pid: u32) -> Option<String> {
-    let out = Command::new("ps")
+    let out = Command::new(PS)
         .args(["-ww", "-o", "args=", "-p", &pid.to_string()])
         .output()
         .ok()?;
