@@ -206,7 +206,7 @@ done
         LaunchRequest {
             socket: self.socket(),
             session: SESSION.into(),
-            space: Some(SPACE.into()),
+            space: SPACE.into(),
             agent_type: AGENT_TYPE.into(),
             name: name.map(str::to_owned),
             start_folder: self.start.clone(),
@@ -916,9 +916,9 @@ fn what_the_daemon_would_refuse_after_the_open_is_refused_before_the_check() {
     let mut no_ring = place.request(Some(NAME));
     no_ring.terminal.ring_bytes = 0;
     let mut empty_space = place.request(Some(NAME));
-    empty_space.space = Some(String::new());
+    empty_space.space.clear();
     let mut tab_space = place.request(Some(NAME));
-    tab_space.space = Some("space\t7".into());
+    tab_space.space = "space\t7".into();
     let cases = [
         (slash, Refusal::ProgramNotHylla),
         (dot, Refusal::ProgramNotHylla),

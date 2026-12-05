@@ -71,6 +71,16 @@ const ROWS: u16 = 24;
 /// The terminal type the tab's shell is told.
 pub(crate) const TERM: &str = "xterm-256color";
 
+/// The space a launch opens its tab in when the ask names none. A launch always opens in a
+/// space, because the daemon keeps such a session from every other client until the line is
+/// typed; a tab with no space is attachable at once, and a client could take it over first.
+const HOLDING_SPACE: &str = "default";
+
+/// The space the tab of a launch that asked for `asked` opens in: never none.
+fn tab_space(asked: Option<String>) -> String {
+    asked.unwrap_or_else(|| HOLDING_SPACE.to_owned())
+}
+
 /// The counter the terminal id starts from. The id file keeps every id handed out, so the next
 /// id is above them all whatever this is.
 const FIRST_ID: u32 = 1;
@@ -265,7 +275,7 @@ impl Asks {
         let request = LaunchRequest {
             socket: self.socket.clone(),
             session: terminals::session_name(id),
-            space,
+            space: tab_space(space),
             agent_type: read.type_id,
             name: Some(name),
             start_folder: PathBuf::from(folder),
@@ -854,5 +864,18 @@ mod tests {
         drop(host);
         let answer = asks.answer(ask());
         assert_eq!(code_of(&answer), NOT_HOSTED_CODE, "{answer:?}");
+    }
+
+    /// It fails when a launch could open a tab with no space: the daemon lists and announces such
+    /// a session at once, and a client attaching then takes it over before the line is typed.
+    #[test]
+    fn a_launch_never_opens_a_tab_with_no_space() {
+        let cases = [
+            ("no space asked", None, HOLDING_SPACE),
+            ("a space asked", Some("work"), "work"),
+        ];
+        for (case, asked, want) in cases {
+            assert_eq!(tab_space(asked.map(str::to_owned)), want, "{case}");
+        }
     }
 }

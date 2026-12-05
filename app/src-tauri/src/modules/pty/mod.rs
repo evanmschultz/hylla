@@ -79,6 +79,24 @@ impl Drop for Opening {
     }
 }
 
+/// The terminals a person closed in this process. Each is marked before it
+/// leaves the map, so it is never held by neither the map nor a close: the
+/// service lists a closed terminal until its shell is gone, and its own
+/// record of the close lands only once the close reaches it.
+static CLOSED: LazyLock<Mutex<std::collections::HashSet<u32>>> = LazyLock::new(Mutex::default);
+
+fn closed_here() -> std::sync::MutexGuard<'static, std::collections::HashSet<u32>> {
+    CLOSED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Takes terminal `id` out of `sessions` because a person closed it.
+fn take_closed(sessions: &Sessions, id: u32) -> Option<Arc<Session>> {
+    closed_here().insert(id);
+    sessions.write_map().remove(&id)
+}
+
 /// Held by every adoption, so no two take the same terminal: the second
 /// attach would take it over from the first.
 #[cfg(unix)]
@@ -567,11 +585,14 @@ fn adopt_once<R: tauri::Runtime>(
 }
 
 /// How the follower of the service's news waits: a service that went away
-/// is heard again within `retry`.
+/// is heard again within 2 s, and one that stays away is asked at most once
+/// a minute.
 #[cfg(all(unix, not(test)))]
 const NEWS_PACE: news::Pace = news::Pace {
     listen: std::time::Duration::from_secs(60),
-    retry: std::time::Duration::from_secs(2),
+    first_retry: std::time::Duration::from_secs(2),
+    longest_retry: std::time::Duration::from_secs(60),
+    lasted: std::time::Duration::from_secs(60),
 };
 
 /// Gives every terminal of this computer's one project that the service
@@ -596,9 +617,14 @@ fn hear_new_terminals<R: tauri::Runtime>(
         .spawn(move || {
             news::follow(
                 &mut news::Service::new(link),
+                &mut news::Wall,
                 None,
                 NEWS_PACE,
-                &|id| sessions.read_map().contains_key(&id) || opening().contains(&id),
+                &|id| {
+                    sessions.read_map().contains_key(&id)
+                        || opening().contains(&id)
+                        || closed_here().contains(&id)
+                },
                 &mut |_, found| take_news(&app, link, &sessions, &next_id, found),
                 &|| false,
             );
@@ -1121,7 +1147,7 @@ fn dismiss(sessions: &Sessions, id: u32, session: &Session) -> Result<(), String
     if unheard {
         // Out of the map before the close, so a close that panics or waits
         // on the daemon holds no other terminal command.
-        let removed = sessions.write_map().remove(&id);
+        let removed = take_closed(sessions, id);
         if let Some(s) = removed {
             close_session(id, s);
         }
@@ -1148,7 +1174,7 @@ pub fn pty_close<R: tauri::Runtime>(
     state: tauri::State<PtyState>,
     id: u32,
 ) -> Result<(), String> {
-    let session = state.sessions.write_map().remove(&id);
+    let session = take_closed(&state.sessions, id);
     if let Some(s) = session {
         close_session(id, s);
         tell_closed(&app, id);
@@ -1163,7 +1189,7 @@ pub fn pty_close<R: tauri::Runtime>(
 /// tab keeps it as ended and no launch brings it back. A page bound to it
 /// has already heard the exit and closes its pane.
 fn close_exited<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: u32) {
-    let session = LIVE.write_map().remove(&id);
+    let session = take_closed(&LIVE, id);
     if let Some(s) = session {
         log::info!("pty {id}: its shell ended, so the terminal is closed");
         close_session(id, s);
@@ -3393,10 +3419,13 @@ mod tests {
                 thread::spawn(move || {
                     news::follow(
                         &mut news::Service::new(link),
+                        &mut news::Wall,
                         None,
                         news::Pace {
                             listen: Duration::from_millis(20),
-                            retry: Duration::from_millis(20),
+                            first_retry: Duration::from_millis(20),
+                            longest_retry: Duration::from_millis(20),
+                            lasted: Duration::from_millis(20),
                         },
                         &|_| false,
                         &mut |id, _| taken.lock().unwrap().push(id),
@@ -3414,6 +3443,68 @@ mod tests {
             for s in [before, after] {
                 s.kill().expect("end the shell");
             }
+        }
+
+        /// A board launch opens its terminal in a space, and the real
+        /// service keeps such a terminal out of its listing and its news
+        /// until the opener lets go, so the follower never attaches before
+        /// the launch has typed its line. A plain terminal opened after it
+        /// is heard first; the launch's is heard once its opener lets go.
+        #[test]
+        fn the_follower_hears_a_launch_only_once_its_opener_lets_go() {
+            let (link, _dir) = private();
+            let launch = daemon::session_name(61);
+            let opener = hylla_sessions::Client::open(
+                link.socket(),
+                &hylla_sessions::Open {
+                    session: launch.clone(),
+                    argv: vec!["/bin/sh".into()],
+                    cwd: None,
+                    env: Vec::new(),
+                    cols: 80,
+                    rows: 24,
+                    ring_bytes: 64 * 1024,
+                    space: Some("default".into()),
+                    name: None,
+                    name_max_chars: None,
+                },
+                link.timeout(),
+            )
+            .expect("the launch's open");
+            let taken: Arc<Mutex<Vec<u32>>> = Arc::default();
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let follower = {
+                let (taken, stop) = (taken.clone(), stop.clone());
+                thread::spawn(move || {
+                    news::follow(
+                        &mut news::Service::new(link),
+                        &mut news::Wall,
+                        None,
+                        news::Pace {
+                            listen: Duration::from_millis(20),
+                            first_retry: Duration::from_millis(20),
+                            longest_retry: Duration::from_millis(20),
+                            lasted: Duration::from_millis(20),
+                        },
+                        &|_| false,
+                        &mut |id, _| taken.lock().unwrap().push(id),
+                        &|| stop.load(Ordering::Acquire),
+                    );
+                })
+            };
+            let map = Sessions::default();
+            let (_, data) = recording();
+            let (_, exit) = quiet();
+            let plain = open_in(link, &map, 62, data, exit);
+            wait_for("the plain terminal", || taken.lock().unwrap().contains(&62));
+            let early = taken.lock().unwrap().contains(&61);
+            drop(opener);
+            wait_for("the launch, let go", || taken.lock().unwrap().contains(&61));
+            stop.store(true, Ordering::Release);
+            follower.join().expect("the follower ends");
+            plain.kill().expect("end the shell");
+            link.dismiss(&launch).expect("end the launch's shell");
+            assert!(!early, "the launch was heard while its opener held it");
         }
 
         fn alive(pid: u32) -> bool {

@@ -491,7 +491,7 @@ impl Place {
         LaunchRequest {
             socket: self.socket(),
             session: SESSION.into(),
-            space: Some(SPACE.into()),
+            space: SPACE.into(),
             agent_type: agent_type.into(),
             name: name.map(str::to_owned),
             start_folder: self.start.clone(),

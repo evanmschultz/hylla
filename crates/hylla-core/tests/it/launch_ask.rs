@@ -695,17 +695,18 @@ fn an_unknown_type_is_refused_before_a_terminal_id_is_used() {
     );
 }
 
-/// It fails when the tab opens in another space than the one the ask names, or in any space when
-/// the ask names none: such a tab is an ordinary terminal, which the app hears of as it opens.
+/// It fails when the tab opens in another space than the one the ask names, or in no space when
+/// the ask names none: a session with no space is attachable at once, so a client could take
+/// the tab over before the line is typed.
 #[cfg(target_os = "macos")]
 #[test]
-fn the_tab_opens_in_the_asked_space_or_in_none() {
+fn the_tab_opens_in_the_asked_space_or_in_the_holding_space() {
     let rig = Rig::new(true);
     let plain = rig.ask_hosted(&rig.ask(TYPE_NAME, NAME));
     let AgentLaunchAnswer::Typed { session, .. } = plain else {
         panic!("the launch with no space was not typed: {plain:?}");
     };
-    assert_eq!(rig.space_of(&session).as_deref(), None);
+    assert_eq!(rig.space_of(&session).as_deref(), Some("default"));
 
     let mut ask = rig.ask(TYPE_NAME, "b-bea");
     ask.space = Some("work".to_owned());

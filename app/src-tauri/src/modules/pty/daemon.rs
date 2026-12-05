@@ -378,6 +378,11 @@ impl Link {
     /// and the person is told what could not be checked.
     pub(crate) fn closed(&self) -> Result<Vec<String>, String> {
         self.ensure()?;
+        self.closed_running()
+    }
+
+    /// [`Link::closed`] of the running daemon. Never starts one.
+    pub(crate) fn closed_running(&self) -> Result<Vec<String>, String> {
         let unread = match hylla_sessions::list_closed(&self.socket, self.timeout()) {
             Ok(closed) => return Ok(closed),
             // How a daemon answers a request it cannot read.
@@ -600,12 +605,13 @@ impl Link {
         Client::open(&self.socket, open, self.timeout()).map_err(|e| self.say(e))
     }
 
-    /// `None` when the daemon holds no such session.
+    /// Attaches to `name` in the running daemon. Never starts one: a daemon
+    /// started now would hold nothing. `None` when no daemon runs or it
+    /// holds no such session.
     pub(crate) fn attach(&self, name: &str) -> Result<Option<Client>, String> {
-        self.ensure()?;
         match Client::attach(&self.socket, name, self.timeout()) {
             Ok(client) => Ok(Some(client)),
-            Err(ClientError::NoSession(_)) => Ok(None),
+            Err(ClientError::NoSession(_) | ClientError::DaemonNotRunning { .. }) => Ok(None),
             Err(e) => Err(self.say(e)),
         }
     }
@@ -2055,6 +2061,40 @@ mod tests {
                 program.display()
             )
         );
+        assert!(
+            hylla_sessions::list(link.socket(), Duration::from_millis(200)).is_err(),
+            "nothing serves"
+        );
+    }
+
+    /// The follower of the service's news and the adoption it makes never
+    /// start the service: one started then would hold nothing. A start tried
+    /// on this link fails naming its missing program, so any call that tries
+    /// one says so.
+    ///
+    /// Red: call `ensure` in `attach`.
+    #[test]
+    fn the_calls_the_news_follower_makes_never_start_the_service() {
+        let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
+        let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
+        let program = dir.path().join(hylla_sessions::serve::PROGRAM);
+        let link = test_support::starting(
+            dir.path(),
+            bounds,
+            std::env::current_exe().expect("this test's executable"),
+            program,
+        );
+        let attached = link.attach(&session_name(1)).map(|c| c.is_some());
+        assert_eq!(attached, Ok(false), "attach");
+        let tried: [(&str, Result<(), String>); 3] = [
+            ("listed", link.listed().map(drop)),
+            ("watch", link.watch().map(drop)),
+            ("closed_running", link.closed_running().map(drop)),
+        ];
+        for (call, got) in tried {
+            let err = got.expect_err("nothing serves");
+            assert!(!err.contains("is missing from this install"), "{call}: {err}");
+        }
         assert!(
             hylla_sessions::list(link.socket(), Duration::from_millis(200)).is_err(),
             "nothing serves"
