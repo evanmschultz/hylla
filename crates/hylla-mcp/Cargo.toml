@@ -75,6 +75,8 @@ hylla-workflow = { path = "../hylla-workflow" }
 # Dev-only gate on `hylla_ingest::testing`: the link suite commits real git
 # repositories through its `GitRepo`, so a link's pinned commit is checked.
 hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
+# a terminal tool's test holds an agent record whose state this build cannot read.
+hylla-settings = { path = "../hylla-settings", features = ["test-support"] }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
 

@@ -53,13 +53,47 @@ use hylla_storage::{PromoteReport, PromoteWorking};
 
 use crate::edge_rows;
 use crate::node_rows;
-use crate::window::{not_open_end, window_closed};
+use crate::window::{PerLayout, per_layout};
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
     conn::{returned_node_ids, returned_rows},
     scope_columns,
 };
+
+/// The working bands that hold rows, as [`SqliteStorage::promote_working`]
+/// reads them.
+pub(crate) const PROMOTE_BANDS_SQL: PerLayout = per_layout!(|w| concat!(
+    "SELECT DISTINCT band FROM (
+                         SELECT snapshot_start / ?1 AS band FROM nodes
+                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                            AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
+                         UNION
+                         SELECT snapshot_start / ?1 AS band FROM edges
+                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                            AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
+                         UNION
+                         SELECT snapshot_end / ?1 AS band FROM nodes
+                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                            AND ",
+    w::closed!(),
+    " AND ",
+    w::not_open_end!(),
+    "
+                            AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
+                         UNION
+                         SELECT snapshot_end / ?1 AS band FROM edges
+                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                            AND ",
+    w::closed!(),
+    " AND ",
+    w::not_open_end!(),
+    "
+                            AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
+                     )
+                     WHERE band != ?5
+                     ORDER BY band"
+));
 
 impl SqliteStorage {
     /// Promotes GDD working band `N` (`req.band`) to committed band `N+1`
@@ -94,6 +128,7 @@ impl SqliteStorage {
     /// - [`SqliteError::SchemaTooNew`] for a file stamp this build does not
     ///   know, read again under the write lock; nothing is written.
     pub async fn promote_working(&self, req: PromoteWorking) -> Result<PromoteReport, SqliteError> {
+        let layout = self.layout();
         // F1 (close-the-class): a durable ArtifactRef-keyed write that NEVER
         // crosses `ChangeSet::validate`. An empty-field `req.artifact` (pub-field /
         // serde bypass of `ArtifactRef::new`) would mint a phantom
@@ -156,6 +191,7 @@ impl SqliteStorage {
                 // discipline, no sibling-lane error.rs churn).
                 let head_band = crate::advance::artifact_head_committed_band(
                     &tx,
+                    layout,
                     scope_kind,
                     artifact_id,
                     branch,
@@ -266,37 +302,7 @@ impl SqliteStorage {
                 // SCALE == req.band`) and are excluded by `band != ?5`.
                 let mut other_working_bands = Vec::new();
                 {
-                    let mut stmt = tx.prepare(concat!(
-                        "SELECT DISTINCT band FROM (
-                         SELECT snapshot_start / ?1 AS band FROM nodes
-                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
-                         UNION
-                         SELECT snapshot_start / ?1 AS band FROM edges
-                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
-                         UNION
-                         SELECT snapshot_end / ?1 AS band FROM nodes
-                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND ",
-                        window_closed!(),
-                        " AND ",
-                        not_open_end!(),
-                        "
-                            AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
-                         UNION
-                         SELECT snapshot_end / ?1 AS band FROM edges
-                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND ",
-                        window_closed!(),
-                        " AND ",
-                        not_open_end!(),
-                        "
-                            AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
-                     )
-                     WHERE band != ?5
-                     ORDER BY band"
-                    ))?;
+                    let mut stmt = tx.prepare(PROMOTE_BANDS_SQL.get(layout))?;
                     let mut rows =
                         stmt.query((Snapshot::SCALE, scope_kind, artifact_id, branch, req.band))?;
                     while let Some(row) = rows.next()? {
@@ -398,6 +404,7 @@ impl SqliteStorage {
                     .collect();
                 crate::vector::sweep_orphan_embedding_windows(
                     &tx,
+                    layout,
                     scope_kind,
                     artifact_id,
                     branch,
@@ -1819,6 +1826,7 @@ mod tests {
     /// since neither the seed nor the promote touched the bookkeeping row).
     #[tokio::test]
     async fn promote_advances_latest_version_column_to_committed_head() {
+        let layout = crate::window::Layout::NullOpen;
         let (store, a) = fresh().await;
         seed(
             &store,
@@ -1864,7 +1872,13 @@ mod tests {
             .conn
             .with_conn(move |conn| {
                 let (scope_kind, artifact_id, branch) = crate::scope_columns(&derived_scope);
-                crate::advance::artifact_head_committed_band(conn, scope_kind, artifact_id, branch)
+                crate::advance::artifact_head_committed_band(
+                    conn,
+                    layout,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                )
             })
             .await
             .expect("derived head");
