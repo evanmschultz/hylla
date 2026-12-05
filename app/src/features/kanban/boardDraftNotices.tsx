@@ -113,7 +113,8 @@ export function notKept(draft: BoardDraft): boolean {
 
 /**
  * The board keeps none of the words: the card was deleted, or is archived,
- * or the board refused them, said in the board's own sentence.
+ * or the board refused them, said in the board's own sentence. Deleted, it
+ * is also why Send is held, which Send names by `goneId`.
  * Said over the box, as a refusal is (`Composer`'s `refused`), and read
  * whole: the words it speaks of then stay in sight beside it, the thread
  * giving way where the card is short. Under Send, a short card would scroll
@@ -121,19 +122,23 @@ export function notKept(draft: BoardDraft): boolean {
  */
 export function DraftNotKeptNotice({
   draft,
+  goneId,
 }: {
   draft: BoardDraft;
+  goneId?: string;
 }): ReactElement | null {
   if (draft.gone) {
     return (
       <p
+        id={goneId}
         role="status"
         data-testid="draft-card-gone"
         data-composer-whole=""
         className="text-small text-muted-foreground"
       >
-        This card was deleted, so this draft is no longer kept on the board.
-        Your words are still here: copy them before you leave.
+        This card was deleted, so nothing can be sent to it, and this draft is
+        no longer kept on the board. Your words are still here: copy them before
+        you leave.
       </p>
     );
   }
