@@ -6,7 +6,7 @@
 //! of the board-name locks; the board step stamps its own marks.
 //!
 //! The end of an agent's terminal ends its record alone, found by that terminal
-//! ([`terminal_has_ended`]).
+//! ([`terminal_has_ended`](crate::agent_end::terminal_has_ended)).
 
 use std::time::SystemTime;
 
