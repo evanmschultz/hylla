@@ -160,7 +160,7 @@
   },
   {
     "name": "orchestrator",
-    "note": "A hand-launched orch session: the whole board, its queue and its columns, the desktop's terminals and agent launch, no corpus. Its corpus reads come with the corpus connection. Mint it with --board-channel, --card-scope free and --serve unbound.",
+    "note": "A hand-launched orch session: the whole board, its queue and its columns, no corpus. It keeps the desktop's terminals and agent launch, but only a session whose board name is held by an agent record of a type naming this limit can use them. Its corpus reads come with the corpus connection. Mint it with --board-channel, --card-scope free and --serve unbound.",
     "policy": {
       "lagom_policy": 1,
       "default_presence": "drop",

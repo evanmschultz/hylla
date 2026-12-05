@@ -42,6 +42,14 @@ pub(crate) enum TerminalToolError {
         undone: &'static str,
         why: String,
     },
+    /// The record, type or limit that decides who may call `tool` could not be read, so the
+    /// call is refused.
+    #[error("who may use {tool} could not be read: {error}. Nothing was {undone}")]
+    CheckFailed {
+        tool: &'static str,
+        undone: &'static str,
+        error: String,
+    },
     #[error(
         "this serve has no terminal service: settings.db declares no `terminal_sessions` \
          bounds, so it cannot reach the desktop's terminals"
@@ -60,6 +68,7 @@ impl From<TerminalToolError> for rmcp::ErrorData {
     fn from(err: TerminalToolError) -> Self {
         let code = match &err {
             TerminalToolError::NotAllowed { .. } => TERMINAL_NOT_ALLOWED,
+            TerminalToolError::CheckFailed { .. } => TERMINAL_CHECK_FAILED,
             TerminalToolError::NotConfigured => "terminal-service-not-configured",
             TerminalToolError::NoSuchTerminal(_) => "no-such-terminal",
             TerminalToolError::Service { .. } => "terminal-service-failed",
@@ -68,6 +77,10 @@ impl From<TerminalToolError> for rmcp::ErrorData {
         let message = err.to_string();
         match err {
             TerminalToolError::NotAllowed { tool, .. } => rmcp::ErrorData::invalid_params(
+                message,
+                Some(serde_json::json!({ "hylla_error": code, "tool": tool })),
+            ),
+            TerminalToolError::CheckFailed { tool, .. } => rmcp::ErrorData::internal_error(
                 message,
                 Some(serde_json::json!({ "hylla_error": code, "tool": tool })),
             ),
@@ -85,6 +98,9 @@ impl From<TerminalToolError> for rmcp::ErrorData {
 
 /// The code of [`TerminalToolError::NotAllowed`].
 const TERMINAL_NOT_ALLOWED: &str = "terminal-not-allowed";
+
+/// The code of [`TerminalToolError::CheckFailed`].
+const TERMINAL_CHECK_FAILED: &str = "terminal-check-failed";
 
 /// The wire name of the list tool.
 const LIST_TOOL: &str = "hylla_terminal_list";
@@ -298,78 +314,36 @@ impl HyllaServer {
             .ok_or(TerminalToolError::NotConfigured)
     }
 
-    /// Whether this serve may call `tool`: the board name it holds by its live lock is held by a
-    /// starting, living or lost agent record (as the list of who runs reads it,
-    /// [`hylla_work::holding_record`]) whose type's limit keeps `tool`. A session started by hand
-    /// has no such record, so it is refused whatever name it holds.
+    /// Whether this serve may call `tool`, as [`hylla_work::terminal_authority`] decides for the
+    /// board name this serve holds by its live lock.
     async fn may_reach_terminals(
         &self,
         tool: &'static str,
         undone: &'static str,
     ) -> Result<(), TerminalToolError> {
-        self.type_keeps(tool)
-            .await
-            .map_err(|why| TerminalToolError::NotAllowed { tool, undone, why })
-    }
-
-    /// Why the agent type of this serve's record does not keep `tool`, when it does not.
-    async fn type_keeps(&self, tool: &str) -> Result<(), String> {
-        let Some(name) = self.board_channel.as_ref().and_then(|channel| {
+        let held = self.board_channel.as_ref().and_then(|channel| {
             let name = channel.author().as_str();
             channel.holds_name(name).then_some(name)
-        }) else {
-            return Err(
-                "this session holds no board name by its live lock, so no agent record \
-                 of a type holds this session's name"
-                    .to_owned(),
-            );
-        };
+        });
         let Some(settings) = self.settings.as_ref() else {
-            return Err(format!(
-                "this serve has no settings.db, so it cannot read which agent record holds \
-                 this session's name {name}"
-            ));
+            return Err(TerminalToolError::NotAllowed {
+                tool,
+                undone,
+                why: "this serve has no settings.db, so it cannot read which agent record holds \
+                      this session's name"
+                    .to_owned(),
+            });
         };
-        let unread = |e: hylla_settings::SettingsError| {
-            format!("the agent record that holds this session's name {name} could not be read: {e}")
-        };
-        let names = settings.board_names().await.map_err(unread)?;
-        let Some(record) = hylla_work::holding_record(settings, &names, name)
-            .await
-            .map_err(unread)?
-        else {
-            return Err(format!(
-                "no agent record of a type holds this session's name {name}: a session started \
-                 by hand has none"
-            ));
-        };
-        let Some(agent_type) = settings
-            .agent_type_get(&record.agent.type_id)
-            .await
-            .map_err(unread)?
-        else {
-            return Err(format!(
-                "the agent record {} that holds this session's name {name} names the agent type \
-                 {}, which is not stored",
-                record.agent.short_id.as_str(),
-                record.agent.type_id
-            ));
-        };
-        let type_name = &agent_type.declaration.name;
-        let limit_name = &agent_type.declaration.lagom_limit;
-        let Some(limit) = settings.lagom_policy(limit_name).await.map_err(unread)? else {
-            return Err(format!(
-                "the agent type {type_name} of the record that holds this session's name {name} \
-                 names the limit {limit_name}, which is not declared"
-            ));
-        };
-        if limit.keeps(tool) {
-            Ok(())
-        } else {
-            Err(format!(
-                "the agent record that holds this session's name {name} is of the type \
-                 {type_name}, whose limit {limit_name} does not keep {tool}"
-            ))
+        match hylla_work::terminal_authority(settings, held, tool).await {
+            Ok(hylla_work::TerminalAuthority::Allowed) => Ok(()),
+            Ok(hylla_work::TerminalAuthority::Refused(why)) => {
+                Err(TerminalToolError::NotAllowed { tool, undone, why })
+            }
+            Err(e) => Err(TerminalToolError::CheckFailed {
+                tool,
+                undone,
+                error: e.to_string(),
+            }),
         }
     }
 
@@ -1098,7 +1072,8 @@ mod tests {
         /// such a record holds; when a name spoken without its live lock passes; or when a
         /// refusal does not say which link failed and that nothing was done.
         ///
-        /// Red: in `type_keeps`, return `Ok(())` once a record holds the name.
+        /// Red: in `hylla_work::terminal_authority`, return `Allowed` once a record holds the
+        /// name, or look the record up under every spelling of the name.
         #[tokio::test(flavor = "multi_thread")]
         async fn only_a_name_held_by_a_record_of_a_type_that_keeps_the_tool_reaches_it() {
             // Past the authority check, each call stops at the terminal service this serve lacks.
@@ -1106,44 +1081,67 @@ mod tests {
             const NO_RECORD: &str = "no agent record of a type holds this session's name";
             const DROPPED: &str = "does not keep";
             const ALL: [&str; 3] = [LIST_TOOL, CLOSE_TOOL, LAUNCH_TOOL];
+            // A newer spelling of [`AGENT`] in the alias cases.
+            const NEWER: &str = "lead-b";
             // Each case: its name; the type and state of the record that holds [`AGENT`];
-            // whether the serve speaks as [`AGENT`] and, if so, the name whose live lock it
-            // holds; the tools that pass; and the words each refusal carries.
+            // whether [`AGENT`] is declared an older spelling of [`NEWER`]; the name the serve
+            // speaks as, if any, and the name whose live lock it holds; the tools that pass;
+            // and the words each refusal carries.
             type Held = Option<(&'static str, AgentState)>;
-            type Speaks = Option<Option<&'static str>>;
-            let cases: [(&str, Held, Speaks, &[&str], &str); 10] = [
+            type Speaks = Option<(&'static str, Option<&'static str>)>;
+            type Case = (
+                &'static str,
+                Held,
+                bool,
+                Speaks,
+                &'static [&'static str],
+                &'static str,
+            );
+            let cases: [Case; 12] = [
                 (
                     "a living orch",
                     Some(("orch", AgentState::Living)),
-                    Some(Some(AGENT)),
+                    false,
+                    Some((AGENT, Some(AGENT))),
                     &ALL,
                     "",
                 ),
                 (
                     "a lost orch",
                     Some(("orch", AgentState::Lost)),
-                    Some(Some(AGENT)),
+                    false,
+                    Some((AGENT, Some(AGENT))),
                     &ALL,
                     "",
                 ),
                 (
                     "a starting orch",
                     Some(("orch", AgentState::Starting)),
-                    Some(Some(AGENT)),
+                    false,
+                    Some((AGENT, Some(AGENT))),
                     &ALL,
                     "",
                 ),
                 (
                     "an ended orch",
                     Some(("orch", AgentState::Ended)),
-                    Some(Some(AGENT)),
+                    false,
+                    Some((AGENT, Some(AGENT))),
                     &[],
                     NO_RECORD,
                 ),
-                ("started by hand", None, Some(Some(AGENT)), &[], NO_RECORD),
+                (
+                    "started by hand",
+                    None,
+                    false,
+                    Some((AGENT, Some(AGENT))),
+                    &[],
+                    NO_RECORD,
+                ),
                 (
                     "no board name",
                     Some(("orch", AgentState::Living)),
+                    false,
                     None,
                     &[],
                     NO_RECORD,
@@ -1151,39 +1149,68 @@ mod tests {
                 (
                     "the orch's name, no lock",
                     Some(("orch", AgentState::Living)),
-                    Some(None),
+                    false,
+                    Some((AGENT, None)),
                     &[],
                     NO_RECORD,
                 ),
                 (
                     "the orch's name, another lock",
                     Some(("orch", AgentState::Living)),
-                    Some(Some("lead-b")),
+                    false,
+                    Some((AGENT, Some(NEWER))),
                     &[],
                     NO_RECORD,
                 ),
                 (
+                    "a newer spelling of the orch's name, its own lock",
+                    Some(("orch", AgentState::Living)),
+                    true,
+                    Some((NEWER, Some(NEWER))),
+                    &[],
+                    NO_RECORD,
+                ),
+                (
+                    "the orch's own name under an alias",
+                    Some(("orch", AgentState::Living)),
+                    true,
+                    Some((AGENT, Some(AGENT))),
+                    &ALL,
+                    "",
+                ),
+                (
                     "a living builder",
                     Some(("builder", AgentState::Living)),
-                    Some(Some(AGENT)),
+                    false,
+                    Some((AGENT, Some(AGENT))),
                     &[],
                     DROPPED,
                 ),
                 (
                     "a living lister",
                     Some(("lister", AgentState::Living)),
-                    Some(Some(AGENT)),
+                    false,
+                    Some((AGENT, Some(AGENT))),
                     &[LIST_TOOL],
                     DROPPED,
                 ),
             ];
-            for (case, held, speaks, passes, words) in cases {
+            for (case, held, alias, speaks, passes, words) in cases {
                 let dir = tempfile::tempdir().expect("locks");
                 let hosts = dir.path().join("hosts");
                 let settings = settings_with(held, &hosts).await;
+                if alias {
+                    settings
+                        .setting_set(
+                            hylla_settings::BOARD_ALIASES_KEY,
+                            &serde_json::json!({ "aliases": { AGENT: NEWER } }),
+                        )
+                        .await
+                        .expect("the alias");
+                }
                 let serve = server(None).await.with_settings(settings);
                 let serve = match speaks {
-                    Some(lock) => speaking_as(serve, dir.path(), AGENT, lock),
+                    Some((name, lock)) => speaking_as(serve, dir.path(), name, lock),
                     None => serve,
                 };
                 for (tool, undone) in [
@@ -1203,6 +1230,41 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+
+        /// It fails when a check that could not read who may use a tool reads as anything but
+        /// an internal failure under its own code, naming the tool and that nothing was done.
+        ///
+        /// Red: in `From<TerminalToolError>`, give `CheckFailed` the code of `NotAllowed`.
+        #[test]
+        fn a_check_that_could_not_read_is_a_failure_of_its_own() {
+            let unread = hylla_settings::SettingsError::UnknownAgentState {
+                short_id: "aaaaaa".to_owned(),
+            };
+            for (tool, undone) in [
+                (LIST_TOOL, "listed"),
+                (CLOSE_TOOL, "closed"),
+                (LAUNCH_TOOL, "started"),
+            ] {
+                let wire = rmcp::ErrorData::from(TerminalToolError::CheckFailed {
+                    tool,
+                    undone,
+                    error: unread.to_string(),
+                });
+                assert_eq!(wire.code, rmcp::model::ErrorCode::INTERNAL_ERROR, "{tool}");
+                let data = wire.data.clone().unwrap_or_default();
+                assert_eq!(
+                    (data["hylla_error"].as_str(), data["tool"].as_str()),
+                    (Some(TERMINAL_CHECK_FAILED), Some(tool))
+                );
+                assert!(
+                    wire.message.contains(&format!("who may use {tool} could not be read"))
+                        && wire.message.contains(&unread.to_string())
+                        && wire.message.contains(&format!("Nothing was {undone}")),
+                    "{}",
+                    wire.message
+                );
             }
         }
 
