@@ -1581,7 +1581,7 @@ test('relay state keeps no item text once an item is done, and keeps a bounded n
     assert.deepEqual(s.relay.stats.removed, ['b-out']);
     const held = JSON.stringify(s.relay.snapshot()) + JSON.stringify(s.relay.stats);
     for (const bad of [BODY, TITLE, AUTHOR, 'SECRET-7f3a', LINE]) assert.ok(!held.includes(bad), 'relay state holds ' + bad + ': ' + held.slice(0, 2000));
-    for (const r of s.relay.snapshot().records) assert.deepEqual(Object.keys(r).sort(), ['afterLeave', 'cardId', 'clientId', 'countedUnknown', 'drained', 'early', 'itemId', 'kind', 'named', 'state', 'submissionId', 'thread', 'unverified']);
+    for (const r of s.relay.snapshot().records) assert.deepEqual(Object.keys(r).sort(), ['addUnknown', 'afterLeave', 'cardId', 'clientId', 'drained', 'itemId', 'kind', 'named', 'ran', 'state', 'submissionId', 'tags', 'thread', 'told', 'unverified']);
   } finally { sock.destroy(); await s.cleanup(); }
   let upstream = null;
   const b = await scripted((msg, api) => {
@@ -3255,4 +3255,188 @@ test('F3: a tee line sent again after a reconnect is confirmed again but never j
     other.write(JSON.stringify({ type: 'tee_hello', pid: process.pid + 1 }) + '\n' + lines[0]);
     await waitFor(() => s.relay.stats.ackUnreadable === 2, 3000, 'the other tee\'s ack');
   } finally { for (const x of socks) x.destroy(); await s.cleanup(); }
+});
+
+// ---- One invariant: a matching item/started makes a line started for good.
+// No add, delete, timeout, refusal, drain or close outcome before or after it
+// makes the line lost, unknown, removed or one that may run, and its ack stays
+// outstanding until a verified receipt counts.
+
+const startOf = (s, add) => s.up.tui().send({ method: 'item/started', params: { threadId: 'th-1', turnId: 't', item: { type: 'userMessage', id: 'u', clientId: add.params.clientUserMessageId, content: add.params.input } } });
+const OLD_START = (id) => new RegExp('; started on the old thread before it could be taken out: ' + id + ' on card card-' + id + '(;|$)');
+const NOT_ACKED = (id) => new RegExp('; queued but not acked, may have run without an ack or not run yet: ' + id + ' on card card-' + id + '(;|$)');
+const NO_OTHER_OUTCOME = /\d+ not queued \(|unknown, may or may not have reached the model|removed from the Codex queue:|may run on the old thread:/;
+
+test('orch2 (1): a line whose delete said not deleted, and that then starts while the next delete is on its way, is named started on the old thread with its ack outstanding', { timeout: 30000 }, async () => {
+  let s = null, deletes = 0;
+  s = await scripted((msg, api) => {
+    if (msg.method === 'thread/queue/delete') {
+      // The first line's delete says not deleted: the relay records it as one that may run.
+      if (++deletes === 1) return api.reply(msg.id, { deleted: false });
+      // While the second line's delete is on its way, the first line starts.
+      startOf(s, adds(s.up)[0]);
+      return setTimeout(() => basics(msg, api), 200);
+    }
+    basics(msg, api);
+  }, { drainMs: 5000 });
+  try {
+    s.relay.offer(ev('d-1'));
+    s.relay.offer(ev('d-2'));
+    await waitFor(() => s.relay.stats.queued === 2, 3000, 'both queued');
+    s.client.send({ id: 'ts-new', method: 'thread/start', params: {} });
+    await waitFor(() => warnings(s, 'the thread this terminal left').length, 5000, 'the drain; ' + s.logs.join(' | '));
+    assert.ok(s.logs.some((l) => l.includes('d-1 not removed from the Codex queue')), 'the delete said not deleted first; ' + s.logs.join(' | '));
+    const told = warnings(s, 'the thread this terminal left');
+    assert.equal(told.length, 1);
+    assert.match(told[0].params.message, /; not run, removed from the Codex queue: d-2 on card card-d-2; started on the old thread before it could be taken out: d-1 on card card-d-1\./);
+    assert.doesNotMatch(told[0].params.message, /may run on the old thread/);
+    const st = s.relay.stats;
+    assert.deepEqual([st.mayRun, st.mayRunCount, st.startedLeft, st.startedLeftCount, st.removed, st.removedCount], [[], 0, ['d-1'], 1, ['d-2'], 1], s.logs.join(' | '));
+    assert.deepEqual(s.relay.notAcked(), ['d-1'], 'the start keeps its ack outstanding');
+    const line = boardEvent.finalLine(st, { notAcked: s.relay.notAcked() });
+    assert.match(line, OLD_START('d-1'), line);
+    assert.match(line, NOT_ACKED('d-1'), line);
+    assert.doesNotMatch(line, /may run on the old thread/, line);
+  } finally { await s.cleanup(); }
+});
+
+for (const c of [{ name: 'while the TUI watches', leave: false }, { name: 'after the TUI left', leave: true }]) {
+  test('orch2 (2): a queue refusal that comes after a matching start ' + c.name + ' leaves the line started, never lost or never queued, with its ack outstanding', { timeout: 30000 }, async () => {
+    let held = null;
+    const s = await scripted((msg, api) => {
+      if (msg.method === 'thread/queue/add') { held = { msg, api }; return; }
+      basics(msg, api);
+    }, { drainMs: 5000, queueReplyMs: 20000 });
+    try {
+      s.relay.offer(ev('q-1'));
+      await waitFor(() => held, 3000, 'the queue/add on its way');
+      if (c.leave) { s.client.send({ id: 'ts-new', method: 'thread/start', params: {} }); await waitFor(() => s.relay.stats.stopped, 3000, 'the stop'); }
+      startOf(s, held.msg);
+      await waitFor(() => s.logs.some((l) => l.includes('q-1 started on thread th-1 before its queue/add reply')), 3000, 'the early start; ' + s.logs.join(' | '));
+      held.api.error(held.msg.id, 'method not found', -32601);
+      await waitFor(() => s.relay.stats.queueRefused, 3000, 'the refusal');
+      await s.relay.stop('the test ended');
+      const st = s.relay.stats;
+      assert.deepEqual([st.failed, st.lost, st.unknown, st.queued, st.queuedIds, st.startedLeft], [0, [], 0, 1, ['q-1'], c.leave ? ['q-1'] : []], s.logs.join(' | '));
+      assert.deepEqual(s.relay.notAcked(), ['q-1']);
+      assert.ok(!s.client.seen.some((m) => m.method === 'warning' && m.params.message.includes('q-1 on card card-q-1 did not reach this terminal')), 'no warning calls it lost');
+      const line = boardEvent.finalLine(st, { notAcked: s.relay.notAcked() });
+      assert.doesNotMatch(line, NO_OTHER_OUTCOME, line);
+      assert.match(line, NOT_ACKED('q-1'), line);
+      if (c.leave) assert.match(line, OLD_START('q-1'), line); else assert.doesNotMatch(line, /started on the old thread/, line);
+    } finally { await s.cleanup(); }
+  });
+}
+
+// Every other event a line's record sees, each as a step the table drives.
+// The scripted app-server holds each queue/add and delete until a step answers it.
+function heldServer() {
+  const h = { add: null, deletes: [] };
+  h.handle = (msg, api) => {
+    if (msg.method === 'thread/queue/add') { h.add = { msg, api }; return; }
+    if (msg.method === 'thread/queue/delete') { h.deletes.push({ msg, api }); return; }
+    basics(msg, api);
+  };
+  return h;
+}
+const STEPS = {
+  start: async (s, h) => { startOf(s, h.add.msg); await sleep(100); },
+  addOk: async (s, h) => { basics(h.add.msg, h.add.api); await waitFor(() => s.logs.some((l) => l.includes('iv queued on thread')), 3000, 'the add reply'); },
+  addError: async (s, h) => { h.add.api.error(h.add.msg.id, 'busy'); await waitFor(() => s.logs.some((l) => l.includes('Codex refused its queue/add: busy')), 3000, 'the add error'); },
+  addRefused: async (s, h) => { h.add.api.error(h.add.msg.id, 'method not found', -32601); await waitFor(() => s.relay.stats.queueRefused, 3000, 'the refusal'); },
+  addTimeout: async (s) => { await waitFor(() => s.logs.some((l) => l.includes('got no reply in')), 3000, 'the add timeout'); },
+  leave: async (s) => { s.client.send({ id: 'ts-new', method: 'thread/start', params: {} }); await waitFor(() => s.relay.stats.stopped, 3000, 'the stop'); },
+  delete: async (s, h) => { await waitFor(() => h.deletes.length === 1, 3000, 'the delete; ' + s.logs.join(' | ')); },
+  deleteTrue: async (s, h) => { const d = h.deletes[0]; basics(d.msg, d.api); await waitFor(() => s.logs.some((l) => /iv (removed|not removed)/.test(l)) || s.relay.snapshot().records[0].state === 'started', 3000, 'the delete reply'); await sleep(50); },
+  deleteFalse: async (s, h) => { const d = h.deletes[0]; d.api.reply(d.msg.id, { deleted: false }); await sleep(100); },
+  deleteError: async (s, h) => { const d = h.deletes[0]; d.api.error(d.msg.id, 'no such submission'); await sleep(100); },
+  close: async (s) => { s.relay.close(); },
+};
+// name, steps, whether the start came after the TUI left, and the add reply's timeout.
+const ORDERS = [
+  ['add ok, start first', ['start', 'addOk'], false],
+  ['add ok, start last', ['addOk', 'start'], false],
+  ['add error, start first', ['start', 'addError'], false],
+  ['add error, start last', ['addError', 'start'], false],
+  ['add refused, start first', ['start', 'addRefused'], false],
+  ['add refused, start last', ['addRefused', 'start'], false],
+  ['add timeout, start first', ['start', 'addTimeout'], false, 400],
+  ['add timeout, start last', ['addTimeout', 'start'], false, 400],
+  ['delete true, start first', ['addOk', 'leave', 'delete', 'start', 'deleteTrue'], true],
+  ['delete true, start last', ['addOk', 'leave', 'delete', 'deleteTrue', 'start'], true],
+  ['delete false, start first', ['addOk', 'leave', 'delete', 'start', 'deleteFalse'], true],
+  ['delete false, start last', ['addOk', 'leave', 'delete', 'deleteFalse', 'start'], true],
+  ['delete error, start first', ['addOk', 'leave', 'delete', 'start', 'deleteError'], true],
+  ['delete error, start last', ['addOk', 'leave', 'delete', 'deleteError', 'start'], true],
+  ['leave, start first', ['addOk', 'start', 'leave'], false],
+  ['leave, start last, add on its way', ['leave', 'start', 'addOk'], true],
+  // A close ends what the relay sees: a start can only come before it.
+  ['close, start first with its add on its way', ['start', 'close'], false],
+  ['close, start first once queued', ['addOk', 'start', 'close'], false],
+];
+
+test('invariant table: a matching start, before or after any add, delete, leave or close outcome, leaves the line started with its ack outstanding', { timeout: 120000 }, async () => {
+  const failures = [];
+  for (const [name, steps, left, queueReplyMs = 20000] of ORDERS) {
+    const h = heldServer();
+    const s = await scripted(h.handle, { drainMs: 3000, queueReplyMs });
+    let sock = null;
+    try {
+      assert.equal(s.relay.offer(ev('iv')), 'queued');
+      await waitFor(() => h.add, 3000, 'the queue/add on its way');
+      for (const step of steps) await STEPS[step](s, h);
+      if (!steps.includes('close')) await s.relay.stop('the test ended');
+      const st = s.relay.stats;
+      const rec = s.relay.snapshot().records.find((r) => r.itemId === 'iv');
+      const line = boardEvent.finalLine(st, { notAcked: s.relay.notAcked() });
+      const got = { state: rec?.state, failed: st.failed, lost: st.lost, unknown: st.unknown, unknownIds: st.unknownIds, removed: st.removedCount, mayRun: st.mayRunCount, queued: st.queued, queuedIds: st.queuedIds, startedLeft: st.startedLeft, startedLeftCount: st.startedLeftCount, notAcked: s.relay.notAcked() };
+      const want = { state: 'started', failed: 0, lost: [], unknown: 0, unknownIds: [], removed: 0, mayRun: 0, queued: 1, queuedIds: ['iv'], startedLeft: left ? ['iv'] : [], startedLeftCount: left ? 1 : 0, notAcked: ['iv'] };
+      assert.deepEqual(got, want);
+      assert.doesNotMatch(line, NO_OTHER_OUTCOME);
+      assert.match(line, NOT_ACKED('iv'));
+      if (left) assert.match(line, OLD_START('iv')); else assert.doesNotMatch(line, /started on the old thread/);
+      // Only a verified receipt clears the outstanding ack: another recipient's does not.
+      if (!steps.includes('close')) {
+        sock = lineTo(s);
+        await new Promise((r) => sock.on('connect', r));
+        sock.write(ackLine('iv', 'card-iv', { recipient: 'someone-else', seq: 1 }));
+        await waitFor(() => st.ackOther === 1, 3000, 'the other ack');
+        assert.deepEqual(s.relay.notAcked(), ['iv'], 'an ack for another recipient leaves it outstanding');
+        sock.write(ackLine('iv', 'card-iv', { seq: 2 }));
+        await waitFor(() => st.acked === 1, 3000, 'the verified ack');
+        assert.deepEqual(s.relay.notAcked(), [], 'a verified receipt clears it');
+      }
+    } catch (e) {
+      failures.push(name + ': ' + e.message.split('\n').slice(0, 12).join(' ') + ' | ' + s.logs.join(' | ').slice(0, 1500));
+    } finally { sock?.destroy(); await s.cleanup(); }
+  }
+  assert.deepEqual(failures, []);
+});
+
+test('past the id cap every unacked id is still counted, and the final line says up to', { timeout: 60000 }, async () => {
+  // maxRecords 1 keeps 10 ids per set: 150 lost items put 50 past the ackable list's cap, 40 of them past the id cap.
+  const s = await scripted((msg, api) => { if (msg.method === 'thread/queue/add') return api.error(msg.id, 'method not found', -32601); basics(msg, api); }, { maxRecords: 1 });
+  try {
+    for (let i = 0; i < 150; i++) s.relay.offer(ev('cu-' + i));
+    await waitFor(() => s.relay.stats.failed === 150, 5000, 'all lost');
+    const st = s.relay.stats;
+    assert.deepEqual([st.ackable.length, st.ackableOver, st.capUntracked], [100, 50, 40]);
+    assert.match(boardEvent.finalLine(st, { notAcked: s.relay.notAcked() }), /and up to 50 more not named \(past the list's cap\) were read back/);
+  } finally { await s.cleanup(); }
+  // 15 lines that ran unacked with one record kept: every trimmed one is counted, past the 10-id cap too.
+  const r = runsAtOnce();
+  const t = r.bind(await scripted(r.handle, { maxRecords: 1 }));
+  try {
+    for (let i = 0; i < 15; i++) await offerRan(t, 'ct-' + i);
+    const named = t.relay.notAcked();
+    assert.equal(named.length + t.relay.stats.notAckedTrimmed, 15, 'named ' + named.length + ', trimmed ' + t.relay.stats.notAckedTrimmed);
+    assert.ok(t.relay.stats.capUntracked > 0);
+    assert.match(boardEvent.finalLine(t.relay.stats, { notAcked: named }), new RegExp('queued but not acked, may have run without an ack or not run yet: [^;]*up to ' + (15 - named.length) + ' more not named'));
+  } finally { await t.cleanup(); }
+});
+
+test('not-for-us notices only the tee saw disclose how many it did not name', () => {
+  const stats = { queued: 0, acked: 0, cards: {}, failed: 0, lost: [], unknown: 0, unknownIds: [], unreadCount: 0, unread: [], removed: [], removedCount: 0, mayRun: [], mayRunCount: 0, startedLeft: [], startedLeftCount: 0, ackable: [], ackableOver: 0, notAckedTrimmed: 0, ackOther: 0, ackOtherIds: [], ackUnreadable: 0, ackUnreadableIds: [], rejectedLines: 0, notForUs: 0, notForUsItems: [] };
+  const line = boardEvent.finalLine(stats, { reports: { othersUnconfirmed: [{ count: 5, ids: ['z-1'] }] } });
+  assert.match(line, /; not for this session: z-1, 4 more not named \(past the list's cap\); add --alias if one is ours/, line);
 });

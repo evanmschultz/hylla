@@ -129,7 +129,15 @@ and one of the session's names as that session. Any other ack is named as `ack
 for another item or recipient`, not counted. A successful ack reply the tee
 cannot read a whole receipt from (none, or one missing any of the four) is
 named as `ack receipt unreadable or incomplete`, not counted, unless the item
-is acked later. A line the tee sends again after a reconnect (the same tee and
+is acked later. A batch reply is read per item, and two cases stay apart. An
+unmappable batch receipt is one the tee cannot tie to an item of the call: a
+`hylla_card_ack_batch` reply names no outcome with that item's id, or a
+`hylla_board_batch` reply has no `landed` outcome at that item's index.
+The tee tells the relay nothing for it: it is not counted, not named as
+unreadable or as another item's, and the item stays named as not acked. A
+readable mismatch is a whole receipt, tied to the item, that names another
+item, card or recipient: it is named as `ack for another item or
+recipient`, not counted. A line the tee sends again after a reconnect (the same tee and
 seq) is confirmed again but judged and counted once. Once an
 item is acked, every later ack for it is ignored. An ack for an item the relay
 has not recorded yet waits for it, at most 60 s and 1000 acks at once, and is
@@ -141,7 +149,10 @@ without an ack or not run yet; a line the app-server showed starting counts
 here even when its queue/add reply was lost. Each list the relay keeps names
 at most 100 ids; where its count is larger, the final line says how many more
 it did not name (`N more not named (past the list's cap)`), and so for items
-whose records went at the record cap. Before it stops the app-server, the launcher
+whose records went at the record cap. Past 10000 such ids the oldest is no
+longer kept but is still counted; an ack can then no longer take it out, so
+the count is an upper bound and the line says `up to N more`. Not-for-us
+notices only the board server's report names are counted the same way. Before it stops the app-server, the launcher
 waits up to 8 s while the relay takes its lines that have not started out of
 Codex's queue (see below). The advice clause says how to find each item that may not have
 reached the model, names an ack only for items that were read back, and names
@@ -192,7 +203,8 @@ those lines, control and bidi characters show as `?`, as in a TUI warning.
     new one, so the items keep their order. A connection that gets no reply
     to its upgrade or its `initialize` in 10 s, or whose `initialize` is
     refused, loses the items waiting for it, and one TUI warning names that
-    cause and each item. An error reply loses that item. A reply that says
+    cause and each item. An error reply loses that item, unless its line was
+    seen starting (below). A reply that says
     the app-server has no queue for the thread (unknown method, experimental
     API needed, or an ephemeral thread) stops queueing: the TUI and the final
     line say so. Nothing else is tried.
@@ -207,11 +219,18 @@ those lines, control and bidi characters show as `?`, as in a TUI warning.
   - The relay keeps two states apart. A line's submission state comes from
     the app-server alone: the reply to its queue/add, and the `item/started`
     user message whose `clientId` is exactly the line's
-    `clientUserMessageId`, on the bound thread or, while the drain runs, on
-    the thread the TUI left. Matching text proves nothing. An `item/started`
-    that comes before the queue/add reply is kept on the line's record and
-    matched when the reply comes. Receipts (the model's acks, seen through the
-    tee) are counted on their own: an ack never says a line started.
+    `clientUserMessageId`, on the bound thread or on the thread the TUI
+    left. Matching text proves nothing. A matching `item/started` makes the
+    line started for good, whichever comes first: no queue/add reply (a
+    submission, an error, a queue refusal or none in time), no delete reply
+    (deleted, not deleted, an error or none), and no drain or close makes it
+    lost, unknown, removed or one that may run. One that started after the
+    TUI left is named `started on the old thread before it could be taken
+    out`; a line a warning named otherwise before gets a second warning that
+    says it started. Its ack stays outstanding (named as queued but not
+    acked) until a verified receipt counts; nothing else clears it. Receipts
+    (the model's acks, seen through the tee) are counted on their own: an ack
+    never says a line started.
   - When queueing stops (the cases above, the TUI's exit or drop, or the
     relay's close), a line the relay queued that has not started could run on
     a thread nobody watches, whether or not the model acked its item. The
@@ -224,12 +243,13 @@ those lines, control and bidi characters show as `?`, as in a TUI warning.
     from the Codex queue`, with how to read it. A line whose delete the
     app-server did not confirm (it left the queue unseen, the delete was
     refused, or no answer came), and a line whose queue/add reply named no
-    submission id, are named as `may run on the old thread`. A line the
-    app-server showed starting before the TUI left is not named there; one it
-    showed starting on the old thread after the TUI left (while the drain ran,
-    or while its queue/add reply was still on its way, or lost) is named in the
-    TUI warning and the final line as `started on the old thread before it
-    could be taken out`.
+    submission id, are named as `may run on the old thread`, unless it is
+    then seen starting. A line the app-server showed starting before the TUI
+    left is not named there; one it showed starting on the old thread after
+    the TUI left (while the drain ran, after a delete it did not confirm, or
+    while its queue/add reply was still on its way, refused, or lost) is named
+    in the TUI warning and the final line as `started on the old thread
+    before it could be taken out`.
   - The relay's record of an item holds ids and states only, never its text,
     title or author. A session keeps at most 1000 records, in every state.
     Past that the oldest finished records go. When 1000 lines are still

@@ -214,10 +214,11 @@ export function namedItems(ids, cards = {}) {
 }
 
 // Ids a capped list names, then how many more its count holds that the list
-// dropped at its cap: the final line never reads as naming them all.
-export function namedCapped(ids, count, cards = {}) {
+// dropped at its cap: the final line never reads as naming them all. upTo:
+// the count is an upper bound (some of them may since have been acked).
+export function namedCapped(ids, count, cards = {}, { upTo = false } = {}) {
   const more = Math.max(0, count - ids.length);
-  return namedItems(ids, cards) + (more ? (ids.length ? ', ' : '') + more + ' more not named (past the list\'s cap)' : '');
+  return namedItems(ids, cards) + (more ? (ids.length ? ', ' : '') + (upTo ? 'up to ' : '') + more + ' more not named (past the list\'s cap)' : '');
 }
 
 // The launcher's advice for items that may not have reached the model:
@@ -290,8 +291,9 @@ export function finalLine(s, { notAcked = [], counted = new Set(), reports = {},
   if (s.startedLeftCount) line += '; started on the old thread before it could be taken out: ' + namedCapped(s.startedLeft, s.startedLeftCount, s.cards);
   // A queued line is not a read: an item the model did not ack may have run
   // without an ack, or may not have run yet. Those whose records went at the
-  // record cap are counted, as they can no longer be named.
-  if (notAcked.length || s.notAckedTrimmed) line += '; queued but not acked, may have run without an ack or not run yet: ' + namedCapped(notAcked, notAcked.length + s.notAckedTrimmed, s.cards);
+  // record cap are counted, as they can no longer be named; past the id cap
+  // (capUntracked) an ack can no longer take one out, so the count is "up to".
+  if (notAcked.length || s.notAckedTrimmed) line += '; queued but not acked, may have run without an ack or not run yet: ' + namedCapped(notAcked, notAcked.length + s.notAckedTrimmed, s.cards, { upTo: !!s.capUntracked });
   if (unconfirmed.length) line += '; ' + unconfirmed.length + ' handed by the board server without the relay\'s receipt (' + namedItems(unconfirmed, cards) + ')';
   const droppedCount = dropped.reduce((n, d) => n + d.count, 0);
   if (droppedCount) line += '; ' + droppedCount + ' dropped by the board server while the relay was away (' + namedCapped(dropped.flatMap((d) => d.ids), droppedCount, cards) + ')';
@@ -311,7 +313,9 @@ export function finalLine(s, { notAcked = [], counted = new Set(), reports = {},
   const othersMissed = othersUnconfirmed.reduce((n, d) => n + d.count, 0);
   if (s.notForUs || othersMissed) {
     const named = [...s.notForUsItems.map((i) => namedItems([i.itemId], cards) + ' to ' + (i.to.length ? i.to.join(',') : 'no name')), ...othersUnconfirmed.flatMap((d) => d.ids).filter((id) => !s.notForUsItems.some((i) => i.itemId === id)).map((id) => namedItems([id], cards))];
-    const unnamed = Math.max(0, s.notForUs - s.notForUsItems.length);
+    // The relay's count past its list's cap, and each report's count past the
+    // ids it names: notices only the tee saw are counted too.
+    const unnamed = Math.max(0, s.notForUs - s.notForUsItems.length) + othersUnconfirmed.reduce((n, d) => n + Math.max(0, d.count - d.ids.length), 0);
     line += '; not for this session: ' + named.join(', ') + (unnamed ? (named.length ? ', ' : '') + unnamed + ' more not named (past the list\'s cap)' : '') + '; add --alias if one is ours';
   }
   if (teeStuckMs) line += '; gave up waiting ' + teeStuckMs / 1000 + ' s for the board server to stop: it may still run and hold the board name';
