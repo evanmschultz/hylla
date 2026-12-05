@@ -21,7 +21,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 smol_str = { workspace = true }
 uuid = { workspace = true }
-hylla-enrich = { version = "=0.0.21", path = "../hylla-enrich" }
+hylla-enrich = { version = "=0.0.22", path = "../hylla-enrich" }
 
 [dev-dependencies]
 hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }

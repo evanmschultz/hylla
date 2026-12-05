@@ -128,8 +128,10 @@ export function createMapHover(
  * `cover` leaves free beside the point, so it never lies under that box.
  * Of the free parts that hold the point, the first where the box fits whole
  * off its point wins, the largest first. When none holds it off its point,
- * the box keeps clear of the point even if it then crosses the info box's
- * margin: the point is what the pointer is on.
+ * the box keeps clear of the point even if it then crosses the info box: of
+ * the places off the point (in each free part, then over the whole canvas),
+ * the one the info box covers least wins, the earlier on a tie. The point is
+ * what the pointer is on.
  */
 export function mapHoverPlace(
   target: Rect,
@@ -191,10 +193,17 @@ export function mapHoverPlace(
   const best = placed.find((p) => p.fits);
   if (best !== undefined) return { left: best.left, top: best.top };
   const whole = hoverPlace(target, size, room, gap);
+  const covered = (p: { left: number; top: number }) =>
+    Math.max(0, Math.min(p.left + size.w, c.right) - Math.max(p.left, c.left)) *
+    Math.max(0, Math.min(p.top + size.h, c.bottom) - Math.max(p.top, c.top));
+  let least: { left: number; top: number } | undefined;
+  for (const p of [...placed, whole]) {
+    if (!offPoint(p)) continue;
+    if (least === undefined || covered(p) < covered(least)) least = p;
+  }
+  if (least !== undefined) return { left: least.left, top: least.top };
   const first = placed[0];
-  return first === undefined || offPoint(whole)
-    ? whole
-    : { left: first.left, top: first.top };
+  return first === undefined ? whole : { left: first.left, top: first.top };
 }
 
 /**
