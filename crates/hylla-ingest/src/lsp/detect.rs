@@ -86,19 +86,22 @@ pub struct ServerCandidate {
     /// rather than telling it of the change; empty means any change restarts
     /// it.
     pub restart_on: Vec<String>,
-    /// This server's own limits on a code-navigation query, in place of the
-    /// session-wide ones; `None` keeps those (each server's
-    /// definition carries its limit).
+    /// This server's own limits on a code-navigation query and on loading its
+    /// project, in place of the session-wide ones; `None` keeps those (each
+    /// server's definition carries its limit).
     pub query_bounds: Option<QueryBounds>,
 }
 
-/// One server's declared limits on a code-navigation query.
+/// One server's declared limits, in place of the session-wide ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueryBounds {
     /// How long one request waits for its answer.
     pub call_timeout: std::time::Duration,
     /// How long a query is asked again before the ingest refuses.
     pub query_deadline: std::time::Duration,
+    /// How long the server may take to load its project before the ingest
+    /// refuses; `None` keeps the session-wide one.
+    pub ready_deadline: Option<std::time::Duration>,
 }
 
 /// How a server is told every project the ingested files belong to: a server
@@ -139,14 +142,23 @@ impl ServerCandidate {
     }
 
     /// `bounds` with this candidate's declared handshake members, status
-    /// notifications and query limits applied, which is the config its own
+    /// notifications and own limits applied, which is the config its own
     /// session is configured with.
     pub(crate) fn handshake(&self, bounds: &SessionBounds) -> SessionBounds {
-        let (call_timeout, query_deadline) = self
-            .query_bounds
-            .map_or((bounds.call_timeout, bounds.query_deadline), |own| {
-                (own.call_timeout, own.query_deadline)
-            });
+        let (call_timeout, query_deadline, ready_deadline) = self.query_bounds.map_or(
+            (
+                bounds.call_timeout,
+                bounds.query_deadline,
+                bounds.ready_deadline,
+            ),
+            |own| {
+                (
+                    own.call_timeout,
+                    own.query_deadline,
+                    own.ready_deadline.unwrap_or(bounds.ready_deadline),
+                )
+            },
+        );
         SessionBounds {
             process_id: self.send_process_id.then(std::process::id),
             initialization_options: self.initialization_options.clone(),
@@ -156,6 +168,7 @@ impl ServerCandidate {
             missing_executable_patterns: self.missing_executable_patterns.clone(),
             call_timeout,
             query_deadline,
+            ready_deadline,
             ..bounds.clone()
         }
     }
@@ -658,40 +671,47 @@ mod tests {
         );
     }
 
-    /// A server's own query limits replace the session-wide ones for its
-    /// session alone; a server declaring none keeps them, and no other bound
-    /// moves.
+    /// A server's own limits replace the session-wide ones for its session
+    /// alone; a ready bound it leaves out, or a server declaring none, keeps
+    /// the session-wide one, and no other bound moves.
     #[test]
     fn the_handshake_takes_the_candidates_own_query_limits() {
         use std::time::Duration;
+        let s = Duration::from_secs;
         let shared = SessionBounds {
-            call_timeout: Duration::from_secs(120),
-            query_deadline: Duration::from_secs(120),
-            ready_deadline: Duration::from_secs(120),
+            call_timeout: s(120),
+            query_deadline: s(120),
+            ready_deadline: s(120),
             ..SessionBounds::default()
         };
-        let own = ServerCandidate {
+        let own = |ready_deadline| ServerCandidate {
             query_bounds: Some(QueryBounds {
-                call_timeout: Duration::from_secs(300),
-                query_deadline: Duration::from_secs(301),
+                call_timeout: s(300),
+                query_deadline: s(301),
+                ready_deadline,
             }),
             ..candidate("srv", &[], None)
         };
-        let got = own.handshake(&shared);
-        assert_eq!(
-            (got.call_timeout, got.query_deadline, got.ready_deadline),
+        for (case, server, want) in [
             (
-                Duration::from_secs(300),
-                Duration::from_secs(301),
-                Duration::from_secs(120)
-            )
-        );
-        let plain = candidate("srv", &[], None);
-        let kept = plain.handshake(&shared);
-        assert_eq!(
-            (kept.call_timeout, kept.query_deadline),
-            (Duration::from_secs(120), Duration::from_secs(120))
-        );
+                "own ready bound",
+                own(Some(s(600))),
+                (s(300), s(301), s(600)),
+            ),
+            ("no own ready bound", own(None), (s(300), s(301), s(120))),
+            (
+                "no own bounds",
+                candidate("srv", &[], None),
+                (s(120), s(120), s(120)),
+            ),
+        ] {
+            let got = server.handshake(&shared);
+            assert_eq!(
+                (got.call_timeout, got.query_deadline, got.ready_deadline),
+                want,
+                "{case}"
+            );
+        }
     }
 
     #[test]

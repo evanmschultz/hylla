@@ -36,6 +36,7 @@ fn candidate_and_bounds_preserve_independent_declarations() {
         query_bounds: Some(hylla_settings::LspQueryBounds {
             call_timeout_ms: 123,
             query_deadline_ms: 456,
+            ready_deadline_ms: Some(789),
             why: None,
         }),
         ..hylla_settings::LspCandidate::new("custom-server", vec!["--stdio".into()])
@@ -53,9 +54,11 @@ fn candidate_and_bounds_preserve_independent_declarations() {
         hylla_ingest::ReadyMode::Once
     );
     assert_eq!(translated.missing_executable_patterns[0].prefix, "needed [");
+    let own = translated.query_bounds.unwrap();
+    assert_eq!(own.call_timeout.as_millis(), 123);
     assert_eq!(
-        translated.query_bounds.unwrap().call_timeout.as_millis(),
-        123
+        own.ready_deadline,
+        Some(std::time::Duration::from_millis(789))
     );
     assert_eq!(
         translated.install_hint.as_deref(),

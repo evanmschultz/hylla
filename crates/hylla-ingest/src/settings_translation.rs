@@ -76,6 +76,7 @@ pub fn server_candidate(declared: &hylla_settings::LspCandidate) -> ServerCandid
         query_bounds: query_bounds.as_ref().map(|b| QueryBounds {
             call_timeout: std::time::Duration::from_millis(b.call_timeout_ms),
             query_deadline: std::time::Duration::from_millis(b.query_deadline_ms),
+            ready_deadline: b.ready_deadline_ms.map(std::time::Duration::from_millis),
         }),
     }
 }

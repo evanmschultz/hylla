@@ -2558,6 +2558,7 @@ mod tests {
             query_bounds: Some(hylla_settings::LspQueryBounds {
                 call_timeout_ms: 1_500,
                 query_deadline_ms: 2_500,
+                ready_deadline_ms: None,
                 why: Some("slow macro".into()),
             }),
             ..hylla_settings::LspCandidate::new("srv", vec![])
@@ -2567,6 +2568,7 @@ mod tests {
             Some(hylla_ingest::QueryBounds {
                 call_timeout: std::time::Duration::from_millis(1_500),
                 query_deadline: std::time::Duration::from_millis(2_500),
+                ready_deadline: None,
             })
         );
         let none = hylla_settings::LspCandidate::new("srv", vec![]);

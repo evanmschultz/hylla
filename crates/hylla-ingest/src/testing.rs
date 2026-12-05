@@ -338,6 +338,9 @@ pub fn rust_analyzer() -> crate::LanguageServers {
                     .map(|bounds| crate::QueryBounds {
                         call_timeout: std::time::Duration::from_millis(bounds.call_timeout_ms),
                         query_deadline: std::time::Duration::from_millis(bounds.query_deadline_ms),
+                        ready_deadline: bounds
+                            .ready_deadline_ms
+                            .map(std::time::Duration::from_millis),
                     }),
             })
             .collect(),
@@ -564,6 +567,21 @@ pub fn hold(method: &str, at: &str, groups: &[usize]) -> [String; 2] {
     [
         "--hold".to_owned(),
         serde_json::json!({"method": method, "at": at, "groups": groups}).to_string(),
+    ]
+}
+
+/// The arguments that make the scripted server hold back its reply to the
+/// first `method` request asked on a line holding `at`, as rust-analyzer
+/// holds an ask into a big macro call while it expands the call. The reply
+/// is written once the server has read `after` further requests with no
+/// document message among them; each document message starts the count
+/// over. [`request_log`] logs each start over as `{"restarted": ID}` and the
+/// reply's writing as `{"released": [ID]}`.
+#[must_use]
+pub fn expand(method: &str, at: &str, after: usize) -> [String; 2] {
+    [
+        "--expand".to_owned(),
+        serde_json::json!({"method": method, "at": at, "after": after}).to_string(),
     ]
 }
 
