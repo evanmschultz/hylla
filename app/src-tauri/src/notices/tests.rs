@@ -101,7 +101,7 @@ fn what_the_person_looks_at_in_the_focused_window_gets_no_notice_but_is_listed()
 fn a_focused_window_elsewhere_gets_a_toast_and_an_unfocused_one_a_system_notice() {
     let elsewhere = NoticeRequest {
         window_focused: true,
-        ..request(NoticeKind::Attention)
+        ..request(NoticeKind::LongCommand)
     };
     assert_eq!(
         route(&notices(), &elsewhere, AT_DESK).0,
@@ -110,7 +110,7 @@ fn a_focused_window_elsewhere_gets_a_toast_and_an_unfocused_one_a_system_notice(
     // Looking at the tab without window focus is not looking: another app is in front.
     let behind = NoticeRequest {
         looking: true,
-        ..request(NoticeKind::Attention)
+        ..request(NoticeKind::LongCommand)
     };
     assert_eq!(route(&notices(), &behind, AT_DESK).0, DesktopRoute::System);
 }
@@ -225,10 +225,89 @@ fn a_test_build_clears_earlier_notices_at_launch() {
 
 #[test]
 fn the_phone_hears_only_when_the_desktop_is_not_in_use_or_a_phone_is_on_the_link() {
-    let r = request(NoticeKind::Attention);
+    let r = request(NoticeKind::LongCommand);
     assert_eq!(route(&notices(), &r, AT_DESK).1, PhoneRoute::DesktopInUse);
     assert_eq!(route(&notices(), &r, AWAY).1, PhoneRoute::Sent);
     assert_eq!(route(&notices(), &r, ON_PHONE).1, PhoneRoute::Sent);
+}
+
+/// A terminal that waits on the person reaches them: the macOS banner unless
+/// they are looking at it, and the phone too, even at the desk. Their own off
+/// switches still win, and every other kind keeps its routes.
+#[test]
+fn a_blocking_terminal_wait_reaches_banner_and_phone_unless_looking_at_it() {
+    let wait = request(NoticeKind::Attention);
+    let focused = NoticeRequest {
+        window_focused: true,
+        ..wait.clone()
+    };
+    let looking = NoticeRequest {
+        looking: true,
+        ..focused.clone()
+    };
+    let long_focused = NoticeRequest {
+        window_focused: true,
+        ..request(NoticeKind::LongCommand)
+    };
+    let question = NoticeRequest {
+        target: NoticeTarget::Question {
+            question_id: "hylla.work@main/question/q1".into(),
+        },
+        window_focused: true,
+        ..request(NoticeKind::Question)
+    };
+    let mut desktop_off = notices();
+    desktop_off.desktop.attention = false;
+    let cases = [
+        (
+            "focused, not looking, at the desk",
+            notices(),
+            focused.clone(),
+            (DesktopRoute::System, PhoneRoute::Sent),
+        ),
+        (
+            "an idle prompt, focused, not looking",
+            notices(),
+            NoticeRequest {
+                idle: true,
+                ..focused.clone()
+            },
+            (DesktopRoute::System, PhoneRoute::Sent),
+        ),
+        (
+            "looking at it",
+            notices(),
+            looking,
+            (DesktopRoute::Seen, PhoneRoute::DesktopInUse),
+        ),
+        (
+            "unfocused",
+            notices(),
+            wait,
+            (DesktopRoute::System, PhoneRoute::Sent),
+        ),
+        (
+            "a long command, focused elsewhere",
+            notices(),
+            long_focused,
+            (DesktopRoute::InApp, PhoneRoute::DesktopInUse),
+        ),
+        (
+            "a board question",
+            notices(),
+            question,
+            (DesktopRoute::InApp, PhoneRoute::ByBoard),
+        ),
+        (
+            "the desktop switched off",
+            desktop_off,
+            focused,
+            (DesktopRoute::Off, PhoneRoute::Sent),
+        ),
+    ];
+    for (label, n, r, expect) in cases {
+        assert_eq!(route(&n, &r, AT_DESK), expect, "{label}");
+    }
 }
 
 #[test]
@@ -708,13 +787,78 @@ async fn deliver_against(
         |_| presence,
         |_| {
             shown += 1;
-            Ok(())
+            std::future::ready(Ok(()))
         },
         |_| Some(4242),
         crate::modules::pty::ids::identity,
     )
     .await;
     (outcome, shown)
+}
+
+/// A system notice macOS would not show, as [`deliver`]'s `show` answers.
+fn refused(why: &str) -> std::future::Ready<Result<(), String>> {
+    std::future::ready(Err(why.to_owned()))
+}
+
+/// One case of [`post_verdict`]: its name, what macOS said, the person's
+/// answer when they are asked, and the verdict.
+type VerdictCase = (
+    &'static str,
+    Result<Authorization, String>,
+    Option<Result<bool, String>>,
+    Result<(), String>,
+);
+
+/// What macOS says about Hylla's notices decides whether a post is made, and
+/// the person is asked only when they never were.
+#[test]
+fn post_verdict_posts_only_what_macos_lets_show() {
+    let refuses = || Err::<(), _>(MACOS_REFUSES.to_owned());
+    let cases: [VerdictCase; 8] = [
+        ("allowed", Ok(Authorization::from_raw(2)), None, Ok(())),
+        ("provisional", Ok(Authorization::from_raw(3)), None, Ok(())),
+        ("ephemeral", Ok(Authorization::from_raw(4)), None, Ok(())),
+        ("denied", Ok(Authorization::from_raw(1)), None, refuses()),
+        (
+            "never asked, then allowed",
+            Ok(Authorization::from_raw(0)),
+            Some(Ok(true)),
+            Ok(()),
+        ),
+        (
+            "never asked, then refused",
+            Ok(Authorization::from_raw(0)),
+            Some(Ok(false)),
+            refuses(),
+        ),
+        (
+            "never asked, and the ask failed",
+            Ok(Authorization::from_raw(0)),
+            Some(Err("no answer".to_owned())),
+            Err("no answer".to_owned()),
+        ),
+        (
+            "no notification center",
+            Err("no center".to_owned()),
+            None,
+            Err("no center".to_owned()),
+        ),
+    ];
+    for (label, status, ask, expect) in cases {
+        let mut asked = 0;
+        let got = post_verdict(status, || {
+            asked += 1;
+            ask.clone().unwrap_or(Ok(true))
+        });
+        assert_eq!(got, expect, "{label}");
+        assert_eq!(asked, usize::from(ask.is_some()), "{label}: asked");
+    }
+    assert_eq!(
+        post_verdict(Ok(Authorization::from_raw(9)), || Ok(false)),
+        Ok(()),
+        "a status this build does not know still posts"
+    );
 }
 
 /// The idle prompt is the one wait a board question can already have told the
@@ -736,9 +880,19 @@ fn only_an_idle_prompt_a_board_question_covers_skips_the_phone() {
         (DesktopRoute::System, PhoneRoute::Sent),
         "a permission prompt is a new ask the question did not cover"
     );
+    let looking_idle = NoticeRequest {
+        window_focused: true,
+        looking: true,
+        ..idle()
+    };
+    assert_eq!(
+        decide(&n, &looking_idle, AT_DESK, true),
+        (DesktopRoute::Seen, PhoneRoute::DesktopInUse)
+    );
     assert_eq!(
         decide(&n, &idle(), AT_DESK, true),
-        (DesktopRoute::System, PhoneRoute::DesktopInUse)
+        (DesktopRoute::System, PhoneRoute::Covered),
+        "a covered idle prompt is not pushed again, even at the desk"
     );
     let private_idle = NoticeRequest {
         idle: true,
@@ -920,7 +1074,7 @@ async fn an_idle_prompt_whose_terminal_cannot_be_named_is_pushed_and_says_so() {
         &work,
         &idle(),
         |_| AWAY,
-        |_| Ok(()),
+        |_| std::future::ready(Ok(())),
         |_| Some(4242),
         |_| Err("terminal names: the id file was never installed".to_owned()),
     )
@@ -953,7 +1107,7 @@ async fn only_the_system_route_shows_a_system_notice() {
             "focused elsewhere",
             NoticeRequest {
                 window_focused: true,
-                ..request(NoticeKind::Attention)
+                ..request(NoticeKind::LongCommand)
             },
         ),
         (
@@ -988,7 +1142,7 @@ async fn a_desktop_notice_that_fails_still_reaches_the_phone() {
         &work,
         &request(NoticeKind::Attention),
         |_| AWAY,
-        |_| Err("Notification Center refused it".to_owned()),
+        |_| refused("Notification Center refused it"),
         |_| Some(4242),
         crate::modules::pty::ids::identity,
     )
@@ -1015,7 +1169,7 @@ async fn a_desktop_notice_that_fails_still_reaches_the_phone() {
         &work,
         &request(NoticeKind::Attention),
         |_| AWAY,
-        |_| Err("Notification Center refused it".to_owned()),
+        |_| refused("Notification Center refused it"),
         |_| Some(4242),
         crate::modules::pty::ids::identity,
     )
@@ -1028,13 +1182,41 @@ async fn a_desktop_notice_that_fails_still_reaches_the_phone() {
     );
 }
 
+/// A banner macOS refuses is never the end of it: a notice the phone was not
+/// due, because the person is at the desk, is pushed to the phone instead.
+#[tokio::test]
+async fn a_post_macos_refuses_is_heard_on_the_phone() {
+    let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+    let db = settings_declared(&base).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open_work(&dir).await;
+    let outcome = deliver(
+        &db,
+        &work,
+        &request(NoticeKind::LongCommand),
+        |_| AT_DESK,
+        |_| refused(MACOS_REFUSES),
+        |_| Some(4242),
+        crate::modules::pty::ids::identity,
+    )
+    .await
+    .expect("delivered");
+    assert_eq!(
+        (outcome.desktop, outcome.phone),
+        (DesktopRoute::System, PhoneRoute::Sent),
+        "{outcome:?}"
+    );
+    assert!(outcome.desktop_error.is_some(), "{outcome:?}");
+    assert_eq!(log.lock().expect("log").len(), 1, "the phone heard nothing");
+}
+
 /// The phone push happens only when the route says so, and a missing row
 /// refuses before anything is shown or sent.
 #[tokio::test]
 async fn the_phone_is_pushed_only_on_its_route_and_a_missing_row_sends_nothing() {
     let (base, log) = spawn_recording_fixture_server(200, Vec::new());
     let db = settings_declared(&base).await;
-    let r = request(NoticeKind::Attention);
+    let r = request(NoticeKind::LongCommand);
 
     let (outcome, _) = deliver_counting(&db, &r, AT_DESK).await;
     assert_eq!(outcome.expect("at desk").phone, PhoneRoute::DesktopInUse);

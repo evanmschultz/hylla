@@ -11,6 +11,10 @@
 //! - the phone gets a notice when the desktop is not in use — screen locked, or
 //!   no input for the declared time (Slack's "when I'm not active on desktop") —
 //!   or when a phone is on the link, which is where the person is working;
+//! - a terminal that waits on the person always reaches them: unless they are
+//!   looking at it, it is a system notice, never a toast, and the phone hears it
+//!   even at the desk;
+//! - a system notice macOS would not show is pushed to the phone instead;
 //! - a suppressed notice is never dropped: the webview still lists it in-app.
 //!
 //! A phone push goes to the declared `notify` sink, the one board questions use.
@@ -115,9 +119,11 @@ pub fn private_title(kind: NoticeKind) -> Result<Option<&'static str>, NoticeRef
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DesktopRoute {
-    /// A system notice, because Hylla is not the focused window.
+    /// A system notice: Hylla is not the focused window, or a terminal waits
+    /// on the person and they are not looking at it.
     System,
-    /// Hylla is focused but on something else: an in-app toast.
+    /// Hylla is focused but on something else, and nothing waits on the
+    /// person: an in-app toast.
     InApp,
     /// The person is looking at it; listed in-app, already read.
     Seen,
@@ -133,7 +139,8 @@ pub enum DesktopRoute {
 pub enum PhoneRoute {
     /// Pushed to the declared sink.
     Sent,
-    /// The desktop is in use and no phone is on the link.
+    /// The desktop is in use and no phone is on the link; for a terminal that
+    /// waits on the person, they are also looking at it.
     DesktopInUse,
     /// The phone's choice for this kind is off.
     Off,
@@ -266,6 +273,13 @@ pub fn check(request: &NoticeRequest) -> Result<(), NoticeRefusal> {
     }
 }
 
+/// A terminal that waits on the person: its agent asks for input or sits at
+/// its idle prompt. Nothing goes on until they answer, so the notice must
+/// reach them wherever they are.
+fn is_blocking_wait(request: &NoticeRequest) -> bool {
+    request.kind == NoticeKind::Attention && matches!(request.target, NoticeTarget::Terminal { .. })
+}
+
 fn long_enough(kind: NoticeKind, duration_ms: Option<u64>, threshold_ms: u64) -> bool {
     kind != NoticeKind::LongCommand || duration_ms.is_some_and(|d| d >= threshold_ms)
 }
@@ -274,7 +288,10 @@ fn long_enough(kind: NoticeKind, duration_ms: Option<u64>, threshold_ms: u64) ->
 /// the person. `covered` is the caller's word that a board question from the
 /// request's terminal already reached the phone (see `covered_by_board`);
 /// this function trusts it and only decides what it means. Pure: every rule
-/// the module doc names is decided here.
+/// the module doc names is decided here, but for the phone push that stands
+/// in for a system notice macOS would not show, which [`deliver`] makes.
+/// The person's own choices (a kind switched off, a short command, a private
+/// tab, a wait a board question already covered) are read first and win.
 #[must_use]
 pub fn decide(
     notices: &Notices,
@@ -283,6 +300,8 @@ pub fn decide(
     covered: bool,
 ) -> (DesktopRoute, PhoneRoute) {
     let kind = request.kind;
+    let seen = request.window_focused && request.looking;
+    let blocking = is_blocking_wait(request);
     let desktop = if !long_enough(
         kind,
         request.duration_ms,
@@ -291,9 +310,9 @@ pub fn decide(
         DesktopRoute::Short
     } else if !notices.desktop.wants(kind) {
         DesktopRoute::Off
-    } else if request.window_focused && request.looking {
+    } else if seen {
         DesktopRoute::Seen
-    } else if request.window_focused {
+    } else if request.window_focused && !blocking {
         DesktopRoute::InApp
     } else {
         DesktopRoute::System
@@ -310,7 +329,7 @@ pub fn decide(
         PhoneRoute::Short
     } else if !notices.phone.wants(kind) {
         PhoneRoute::Off
-    } else if !(presence.away || presence.phone_live) {
+    } else if !(presence.away || presence.phone_live) && (seen || !blocking) {
         PhoneRoute::DesktopInUse
     } else if kind == NoticeKind::Attention && request.idle && covered {
         // The ask behind this wait went out as the board question's push.
@@ -635,20 +654,25 @@ async fn covered_by_board(
 /// the request's terminal already covers its wait. When that cannot be told,
 /// a wait the phone is due is pushed anyway and the outcome says so. A system
 /// notice that could not be shown never keeps the phone from hearing: each
-/// device is attempted, and the outcome carries each one's failure.
+/// device is attempted, and the outcome carries each one's failure. When the
+/// phone was not due only because the person is at the desk, it is pushed
+/// instead, so the notice is never lost.
 ///
 /// # Errors
 /// A refused request, or a missing or unreadable Notices row.
 #[allow(clippy::too_many_arguments)]
-pub async fn deliver(
+pub async fn deliver<Shown>(
     settings: &SettingsDb,
     work: &WorkGraph,
     request: &NoticeRequest,
     presence: impl FnOnce(&Notices) -> Presence,
-    show: impl FnOnce(&NoticeRequest) -> Result<(), String>,
+    show: impl FnOnce(&NoticeRequest) -> Shown,
     shell_pid: impl FnOnce(u32) -> Option<u32>,
     terminal_name: impl FnOnce(u32) -> Result<String, String>,
-) -> Result<NoticeOutcome, String> {
+) -> Result<NoticeOutcome, String>
+where
+    Shown: std::future::Future<Output = Result<(), String>>,
+{
     check(request).map_err(|e| e.to_string())?;
     let notices = settings
         .notices()
@@ -664,26 +688,34 @@ pub async fn deliver(
     );
     let desktop_error = if desktop == DesktopRoute::System {
         show(request)
+            .await
             .err()
             .inspect(|e| log::error!("desktop notice: {e}"))
     } else {
         None
     };
-    let board_unchecked = phone == PhoneRoute::Sent && covered.is_err();
-    let (phone, phone_error) = match (phone, covered) {
+    // The phone held back only because the desktop would show it; the desktop
+    // did not, so the phone is the one place left that can.
+    let instead = phone == PhoneRoute::DesktopInUse && desktop_error.is_some();
+    if instead {
+        log::warn!("notices: the system notice did not show, so the phone is told instead");
+    }
+    let due = phone == PhoneRoute::Sent || instead;
+    let board_unchecked = due && covered.is_err();
+    let (phone, phone_error) = match (due, covered) {
         // Unknown whether the person already heard: telling them twice beats
         // telling them nothing. The reason is technical, so it goes to the
         // log; the outcome only says the board went unchecked.
-        (PhoneRoute::Sent, Err(e)) => {
+        (true, Err(e)) => {
             log::error!("phone notice: {e}; pushed without checking the board");
             push_to_phone(settings, request, shell_pid).await
         }
-        (PhoneRoute::Sent, Ok(_)) => push_to_phone(settings, request, shell_pid).await,
-        (route, Err(e)) => {
+        (true, Ok(_)) => push_to_phone(settings, request, shell_pid).await,
+        (false, Err(e)) => {
             log::warn!("notices: {e}; the phone was not due a push anyway");
-            (route, None)
+            (phone, None)
         }
-        (route, Ok(_)) => (route, None),
+        (false, Ok(_)) => (phone, None),
     };
     // Kinds and routes only: the text can name a command or a path.
     log::info!(
@@ -837,9 +869,10 @@ fn post_system_notice(
 }
 
 /// A system notice outside the Notices choices: an agent's finished turn, a
-/// phone asking to pair. A click opens `target` when there is one.
+/// phone asking to pair. A click opens `target` when there is one. Async, so
+/// the wait for macOS's answer never holds the main thread.
 #[tauri::command]
-pub fn hylla_system_notice(
+pub async fn hylla_system_notice(
     app: tauri::AppHandle,
     title: String,
     body: String,
@@ -848,7 +881,82 @@ pub fn hylla_system_notice(
     if title.trim().is_empty() {
         return Err(NoticeRefusal::EmptyTitle.to_string());
     }
-    system_notice(&app, &title, &body, target)
+    off_the_runtime(move || system_notice(&app, &title, &body, target)).await
+}
+
+/// Runs a system notice's post on a thread kept for blocking work: the post
+/// waits for macOS's answers, and no async worker may wait.
+async fn off_the_runtime(
+    post: impl FnOnce() -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(post)
+        .await
+        .map_err(|e| format!("the system notice's thread failed: {e}"))?
+}
+
+/// What macOS says about Hylla's notices
+/// (`UNAuthorizationStatus`), as [`post_verdict`] reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Authorization {
+    /// The person was never asked.
+    NotDetermined,
+    /// The person turned Hylla's notices off.
+    Denied,
+    /// Notices show: authorized, provisional or ephemeral.
+    Allowed,
+    /// A status this build does not know.
+    Unknown(isize),
+}
+
+impl Authorization {
+    /// Reads `UNAuthorizationStatus`'s raw value.
+    #[must_use]
+    pub fn from_raw(status: isize) -> Self {
+        match status {
+            0 => Self::NotDetermined,
+            1 => Self::Denied,
+            2..=4 => Self::Allowed,
+            other => Self::Unknown(other),
+        }
+    }
+}
+
+/// What the person reads when macOS keeps Hylla's notices from showing.
+pub const MACOS_REFUSES: &str =
+    "macOS does not let Hylla show notices: System Settings > Notifications > Hylla";
+
+/// Whether a system notice may be posted, from what macOS said: `status` is
+/// the read of Hylla's notice settings, or why it could not be read. A person
+/// never asked is asked once with `ask`, which answers whether they allowed
+/// it. Apart from the platform calls, so a test can prove it: a test process
+/// has no notification center.
+///
+/// # Errors
+/// macOS refuses Hylla's notices, the person said no, or macOS could not be
+/// asked.
+pub fn post_verdict(
+    status: Result<Authorization, String>,
+    ask: impl FnOnce() -> Result<bool, String>,
+) -> Result<(), String> {
+    match status? {
+        Authorization::Allowed => Ok(()),
+        Authorization::Denied => Err(MACOS_REFUSES.to_owned()),
+        Authorization::NotDetermined => {
+            if ask()? {
+                Ok(())
+            } else {
+                Err(MACOS_REFUSES.to_owned())
+            }
+        }
+        Authorization::Unknown(raw) => {
+            // A newer status than this build knows; posting shows whether it
+            // lets notices through, and the log says what it was.
+            log::warn!(
+                "notices: macOS gave an authorization status this build does not know: {raw}"
+            );
+            Ok(())
+        }
+    }
 }
 
 /// The declared choices and what ships, so the settings page can show a
@@ -945,7 +1053,10 @@ pub async fn hylla_notice_post(
         state.work(),
         &request,
         presence,
-        |r| show_on_desktop(&app, r),
+        |r| {
+            let (app, r) = (app.clone(), r.clone());
+            off_the_runtime(move || show_on_desktop(&app, &r))
+        },
         shell_pid_of,
         crate::modules::pty::ids::identity,
     )
