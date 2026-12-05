@@ -222,6 +222,56 @@ fn output_only(keep: usize) -> Limits {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn scoped_policies_trim_then_empty_only_the_selected_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let folder = root.join("hylla-build-wt-policy");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join(BUILD_FOLDER_MARK), "{}").unwrap();
+    let marker = folder.join(".hylla-build-owner");
+    fs::write(&marker, "{}").unwrap();
+    let sentinel = root.join("unselected");
+    fs::write(&sentinel, "keep").unwrap();
+    let now = SystemTime::now();
+    let debug = folder.join("debug");
+    let old = Spec::lib("example", 1).write(&debug, now, 2 * HOUR);
+    let newest = Spec::lib("example", 2).write(&debug, now, HOUR);
+    for empty in [false, true] {
+        let run = |allow| {
+            crate::lane_cleanup::guarded_policy(
+                &root,
+                &root,
+                std::slice::from_ref(&folder),
+                empty,
+                || {
+                    assert!(matches!(
+                        fs::File::open(&root)?.try_lock(),
+                        Err(fs::TryLockError::WouldBlock)
+                    ));
+                    anyhow::ensure!(allow, "scope refused");
+                    Ok(())
+                },
+            )
+        };
+        assert!(run(false).is_err());
+        assert!(all_exist(&newest));
+        if !empty {
+            assert!(all_exist(&old));
+        }
+        let code = run(true).unwrap();
+        assert_eq!(code, 0);
+        assert!(none_exist(&old));
+        if empty {
+            assert!(none_exist(&newest));
+        } else {
+            assert!(all_exist(&newest));
+        }
+        assert!(marker.is_file() && sentinel.is_file());
+    }
+}
+
 fn hashes(plan: &OutputPlan) -> Vec<&str> {
     plan.remove.iter().map(|r| r.hash.as_str()).collect()
 }
