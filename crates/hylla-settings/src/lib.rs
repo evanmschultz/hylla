@@ -215,9 +215,9 @@ pub use launch_call::{
     PlaceStamp, SaveAsk, SavedRow,
 };
 pub use lsp::{
-    InvalidLspDeclaration, LspCandidate, LspDeclaration, LspMissingExecutablePattern, LspProjects,
-    LspQueryBounds, LspReadyFailure, LspReadyMode, LspReadySignal, LspServer, LspWorkspace,
-    shipped_lsp_declarations,
+    InvalidLspDeclaration, LspCandidate, LspDeclaration, LspDeclareOutcome,
+    LspMissingExecutablePattern, LspProjects, LspQueryBounds, LspReadyFailure, LspReadyMode,
+    LspReadySignal, LspServer, LspWorkspace, shipped_lsp_declarations,
 };
 pub use lsp_session::{
     LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LspSessionBounds, LspSessionPoolPolicy,
