@@ -60,9 +60,12 @@ impl CardRule<'_> {
     /// The column a decision `settings.db` holds and the board does not yet
     /// will move `card` to, read as search reads it. `None` when no such
     /// decision is on `card`. With no open settings request on the board
-    /// this is two indexed reads; otherwise the requests' rows, one read of
-    /// the edges that name their cards, and the decision rows of those on
-    /// `card`: the requests' ids are read once, for both.
+    /// this is two reads: the write mark and the requests' ids. Otherwise
+    /// five more read a view of the open requests: their rows, the edges out
+    /// of them, which also name their cards, the cards of the questions among
+    /// them with those cards' edges, and the answers to them. A decision on
+    /// `card` adds three: its request's row, and its card's row and recipient
+    /// removals. So 2, 7, then 10.
     async fn decided_column(
         &self,
         card: &NodeId,
@@ -82,7 +85,7 @@ impl CardRule<'_> {
             .graph
             .narrow_head(Vec::new(), pending.clone(), at)
             .await?;
-        let open = OpenRequests::read_of(self.graph, pending, at).await?;
+        let open = OpenRequests::held_in(&head, pending);
         let cards = BTreeSet::from([card.clone()]);
         let ahead =
             DecisionsAhead::read_on_cards_in(self.graph, &head, self.settings, open, &cards)
@@ -550,7 +553,7 @@ mod tests {
         );
         assert_eq!(
             seen.iter().map(|(_, reads)| *reads).collect::<Vec<_>>(),
-            vec![2, 8, 8, 11],
+            vec![2, 7, 7, 10],
             "what each read costs: {seen:?}"
         );
     }

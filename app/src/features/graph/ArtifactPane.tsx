@@ -12,7 +12,7 @@
  * `coverage_ratio` as `0` for an empty scope), never `NaN`/blank: `stats`/
  * `coverage` being `null` (never requested, in flight, or failed for that one
  * row) renders an explicit "—" placeholder instead of a stale/misleading
- * number.
+ * number, and a failed read names its reason on the row.
  *
  * Per-row stats/coverage load LAZILY via `IntersectionObserver` (against the
  * viewport, which the scrolling column or box around the pane clips) — {@link useArtifacts.requestStats} fires once a row
@@ -260,6 +260,14 @@ export default function ArtifactPane({
               ? "raw nodes: — · raw edges: —"
               : `raw nodes: ${row.stats.node_count} · raw edges: ${row.stats.edge_count}`}
           </span>
+          {row.statsError !== null && (
+            <span
+              className="min-w-0 break-words line-clamp-2 text-destructive"
+              data-testid={`artifact-row-${row.ref.artifact_id}-stats-error`}
+            >
+              Counts failed: {row.statsError}
+            </span>
+          )}
           {/* A structure-only artifact has no summaries by design, so a
               0% bar would read as "not done yet". Say what it is. */}
           {row.structuralOnly ? (
@@ -285,6 +293,14 @@ export default function ArtifactPane({
               >
                 {coveragePct === null ? "—" : `${coveragePct}%`}
               </span>
+            </span>
+          )}
+          {!row.structuralOnly && row.coverageError !== null && (
+            <span
+              className="min-w-0 break-words line-clamp-2 text-destructive"
+              data-testid={`artifact-row-${row.ref.artifact_id}-coverage-error`}
+            >
+              Coverage failed: {row.coverageError}
             </span>
           )}
         </button>

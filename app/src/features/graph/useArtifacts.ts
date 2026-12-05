@@ -45,6 +45,12 @@ export interface ArtifactRow {
   stats: GraphStats | null;
   /** `null` until {@link requestStats} resolves for this row (never fetched, in flight, or failed). */
   coverage: EnrichmentCoverage | null;
+  /** Why the newest counts read failed; `null` when it worked, or once the
+   * row is queued for a new read. */
+  statsError: string | null;
+  /** Why the newest coverage read failed; `null` when it worked, or once the
+   * row is queued for a new read. */
+  coverageError: string | null;
 }
 
 /** Picker lifecycle — mirrors {@link GraphStatus} shape (idle/loading/ready/error). */
@@ -137,6 +143,8 @@ export function useArtifacts(client?: HyllaClient): {
           structuralOnly: a.meta.structural_only === true,
           stats: null,
           coverage: null,
+          statsError: null,
+          coverageError: null,
         }));
         // A row read before keeps its stats until fresh ones arrive.
         setRows((prev) => {
@@ -145,7 +153,13 @@ export function useArtifacts(client?: HyllaClient): {
             const was = before.get(rowKey(row.ref));
             return was === undefined
               ? row
-              : { ...row, stats: was.stats, coverage: was.coverage };
+              : {
+                  ...row,
+                  stats: was.stats,
+                  coverage: was.coverage,
+                  statsError: was.statsError,
+                  coverageError: was.coverageError,
+                };
           });
         });
         setStatus("ready");
@@ -196,6 +210,16 @@ export function useArtifacts(client?: HyllaClient): {
                       coverageResult.status === "fulfilled"
                         ? coverageResult.value
                         : r.coverage,
+                    // A failed read says why on its row; a dash alone reads
+                    // as "not loaded yet".
+                    statsError:
+                      statsResult.status === "rejected"
+                        ? describeError(statsResult.reason)
+                        : null,
+                    coverageError:
+                      coverageResult.status === "rejected"
+                        ? describeError(coverageResult.reason)
+                        : null,
                   }
                 : r,
             ),
@@ -216,6 +240,15 @@ export function useArtifacts(client?: HyllaClient): {
     // its turn is fetched fresh once, when that turn comes.
     if (queueRef.current.some((queued) => rowKey(queued) === key)) return;
     queueRef.current.push(ref);
+    // An old reason must not stand beside a read that may now work.
+    setRows((prev) =>
+      prev.map((r) =>
+        rowKey(r.ref) === key &&
+        (r.statsError !== null || r.coverageError !== null)
+          ? { ...r, statsError: null, coverageError: null }
+          : r,
+      ),
+    );
     pumpQueue();
   }
 
