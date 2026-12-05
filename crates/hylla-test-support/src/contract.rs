@@ -157,6 +157,7 @@ where
     enrichment_submit_rejects_absent_target_or_child_through_the_port(&mk_fresh_store).await;
     enrichment_submit_rejects_payload_shape_through_the_port(&mk_fresh_store).await;
     enrichment_submit_lands_one_summary_per_version_through_the_port(&mk_fresh_store).await;
+    enrichment_submit_replaces_a_carried_summary_once_through_the_port(&mk_fresh_store).await;
     enrichment_submit_working_stamped_payload_is_a_clobber_casdrift_through_the_port(
         &mk_fresh_store,
     )
@@ -2562,6 +2563,94 @@ where
     assert_eq!(
         head.version.snapshot_start, fixture.parent.version.snapshot_start,
         "no refusal opened a new version"
+    );
+}
+
+/// PORT invariant: a summary carried onto a version is marked `review_due`, and
+/// it is a placeholder. Exactly one submit one past its pass replaces it; then
+/// the version holds its own summary and every further submit is refused, a
+/// racer from the carried read too.
+async fn enrichment_submit_replaces_a_carried_summary_once_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let fixture = EnrichmentFixture::seed(store, &["kid-a"]).await;
+    let carried = Enrichment {
+        review_due: true,
+        ..contract_enrichment(1, "carried summary")
+    };
+    let mut parent = fixture.parent.clone();
+    parent.enrichment = Some(carried.clone());
+    store
+        .apply(make_changeset(fixture.scope.clone(), vec![parent]))
+        .await
+        .expect("seed the carried summary");
+
+    for pass in [1_u32, 3] {
+        let err = store
+            .apply_cas(
+                fixture.submit(contract_enrichment(pass, "s")),
+                fixture.expectation(Some(carried.clone())),
+            )
+            .await
+            .expect_err("only one past the carried pass may land");
+        assert_cas_drift(
+            err,
+            CasDriftCause::MalformedIntent,
+            &format!("review_pass {pass} against a carried pass 1"),
+        );
+    }
+    let own = contract_enrichment(2, "the version's own summary");
+    store
+        .apply_cas(
+            fixture.submit(own.clone()),
+            fixture.expectation(Some(carried.clone())),
+        )
+        .await
+        .expect("a carried summary takes one new summary");
+
+    let err = store
+        .apply_cas(
+            fixture.submit(contract_enrichment(2, "racer")),
+            fixture.expectation(Some(carried)),
+        )
+        .await
+        .expect_err("a racer from the carried read must fail loud");
+    assert_cas_drift(
+        err,
+        CasDriftCause::AnchorDrift,
+        "racer against the replaced carried summary",
+    );
+    let err = store
+        .apply_cas(
+            fixture.submit(contract_enrichment(3, "s")),
+            fixture.expectation(Some(own.clone())),
+        )
+        .await
+        .expect_err("a second summary on one version must fail loud");
+    assert_cas_drift(
+        err,
+        CasDriftCause::MalformedIntent,
+        "a second summary after the carried one was replaced",
+    );
+
+    let head = store
+        .get_node(&fixture.scope, &fixture.parent.core.id)
+        .await
+        .expect("HEAD after the replacement");
+    assert_eq!(
+        head.enrichment,
+        Some(own),
+        "only the one new summary landed"
+    );
+    assert_eq!(
+        head.version.snapshot_start, fixture.parent.version.snapshot_start,
+        "the replacement wrote in place"
     );
 }
 

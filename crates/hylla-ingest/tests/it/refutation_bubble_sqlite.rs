@@ -364,6 +364,51 @@ async fn the_pre_mark_state_is_still_readable_as_of_the_old_band() {
     assert_eq!(dependant.core.veracity, None);
 }
 
+/// The mark lands on a version strictly forward of every row it flags, also
+/// when a GDD session holds an open working-band row above the committed head:
+/// it never rewrites the version it read, so that version keeps its own
+/// unflagged record.
+#[tokio::test]
+async fn the_mark_lands_forward_of_an_open_working_band_row() {
+    let store = seed().await;
+    let committed = Snapshot::committed(1).expect("committed(1)");
+    let stranger = node("stranger");
+    let working = store
+        .advance_working(hylla_storage::WorkingAdvance {
+            node: stranger.clone(),
+            expected_snapshot: committed,
+            expected_region_hash: stranger.core.content_fingerprint(),
+        })
+        .await
+        .expect("setup: a GDD session's first edit")
+        .new_snapshot;
+    assert!(
+        working.is_working() && working > committed,
+        "precondition: the head is a working-band row above the committed band"
+    );
+
+    mark_refuted(&store, &scope(), &id("refuted"), &policy())
+        .await
+        .expect("mark");
+
+    let marked = Storage::get_node(&store, &scope(), &id("refuted"))
+        .await
+        .expect("the marked version");
+    assert!(
+        marked.version.snapshot_start > working,
+        "the mark lands forward of the working-band head, got {:?}",
+        marked.version.snapshot_start
+    );
+    let read = Storage::get_node_at(&store, &scope(), &id("refuted"), committed)
+        .await
+        .expect("the version the mark read");
+    assert_eq!(
+        read.enrichment.map(|e| e.review_due),
+        Some(false),
+        "the version the mark read keeps its own unflagged record"
+    );
+}
+
 #[tokio::test]
 async fn a_depth_ceiling_reports_what_it_could_not_reach() {
     let store = seed().await;

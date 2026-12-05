@@ -16,11 +16,14 @@
 //! every node's next edit resolves `Exact`, not
 //! `Shifted`/`Conflict`, off a stale hash. The coordinator uses the
 //! intersection form; the single form stays a valid primitive. In particular
-//! `enrichment` is carried across UNCHANGED: an edit's structural re-ingest
-//! must never fire the LLM summary/embedding/concept-extraction pipeline
-//! (that is a separate, explicit, batch-level call gated behind all
-//! consumer-configured checks passing), so this module has no seam that
-//! could even touch it.
+//! this fold never touches `enrichment`: an edit's structural re-ingest must
+//! never fire the LLM summary/embedding/concept-extraction pipeline (that is a
+//! separate, explicit, batch-level call gated behind all consumer-configured
+//! checks passing), so this module has no seam that could even touch it.
+//! Storage carries the summary onto the new version and marks it
+//! `review_due` when the node's own `region_hash` changed: the edited node,
+//! an enclosing node, and a contained child whose bytes changed. A sibling
+//! that only slid keeps its `region_hash` and its summary unmarked.
 
 use std::collections::BTreeMap;
 
