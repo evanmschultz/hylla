@@ -327,6 +327,49 @@ describe("the boxes the graph fills, while it is empty or loading", () => {
   });
 });
 
+describe("the boxes the graph fills while Flow is shown", () => {
+  /** The frame on the map with its canvas drawn, or in Flow, which mounts
+   * no canvas: the graph is still there, read for the map. */
+  const tree = (layout: typeof WIDE, flow: boolean) => (
+    <GraphShell layout={layout} flow={flow}>
+      {!flow && <Canvas />}
+    </GraphShell>
+  );
+
+  for (const layout of [NARROW, PHONE, WIDE]) {
+    it(`never say they are updating: they are absent (${layout.band})`, () => {
+      const { rerender } = render(tree(layout, false));
+      if (layout.bar) fireEvent.click(screen.getByTestId("graph-bar-status"));
+      rerender(tree(layout, true));
+      for (const box of ["concepts", "status", "legend"]) {
+        expect(updatingLine(box), box).toBeNull();
+      }
+      if (layout.bar) {
+        const button = screen.getByTestId("graph-bar-status");
+        expect(button.getAttribute("aria-disabled")).toBe("true");
+        expect(button.getAttribute("aria-expanded")).toBe("false");
+        expect(screen.getByTestId("graph-bar-not-drawn").textContent).toBe(
+          NOT_DRAWN,
+        );
+      } else {
+        const dock = screen.getByRole("complementary", { name: "Graph tools" });
+        for (const box of ["concepts", "status", "legend"]) {
+          const place = dock.querySelector(
+            `[data-testid="graph-box-title"][data-box="${box}"]`,
+          );
+          expect(place?.closest(".hidden"), box).not.toBeNull();
+        }
+      }
+      // Back on the map, the canvas fills them again.
+      rerender(tree(layout, false));
+      expect(updatingLine("status")).toBeNull();
+      expect(
+        document.getElementById("graph-box-status")?.closest(".hidden"),
+      ).toBeNull();
+    });
+  }
+});
+
 describe("a box open while the graph is rebuilt", () => {
   /** The frame with the canvas of build `build`, none while it builds, or
    * no graph at all ("gone"); `ingest` adds the ingest box. */

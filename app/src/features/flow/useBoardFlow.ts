@@ -54,6 +54,9 @@ export type FlowState =
       readonly error: string | null;
       /** One line the caller says under the status about this graph, if any. */
       readonly note?: string;
+      /** The kinds of the nodes shown, as the read names them, sorted and
+       * once each; only a read whose nodes have kinds gives them. */
+      readonly kinds?: readonly string[];
     };
 
 /** What the caller shows of a read. */
