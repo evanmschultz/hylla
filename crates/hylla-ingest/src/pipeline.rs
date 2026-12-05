@@ -2990,7 +2990,7 @@ where
                 let reused = match (keeps, self.storage.vector(), request_base) {
                     (true, Some(index), Some(at)) => {
                         let ids = prepared.inputs().iter().map(|i| i.target().node_id());
-                        let asked = crate::content_reuse::candidates(ids, &cs.nodes, &reader.nodes);
+                        let asked = crate::content_reuse::candidates(ids, &cs.nodes, &prior_nodes);
                         if asked.is_empty() {
                             HashMap::new()
                         } else {
@@ -3004,7 +3004,7 @@ where
                                     )
                                     .await
                                     .map_err(IngestError::ReadCheckpointBase)?,
-                                &reader.nodes,
+                                &prior_nodes,
                                 usize::try_from(prepared.dimension().get())
                                     .expect("configured u32 dimension fits usize"),
                             )

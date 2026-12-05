@@ -1114,20 +1114,21 @@ fn vectors_open_at_on(
 
 /// The `?5` facet vector of one identity whose window holds `?6`, with its
 /// start: one primary-key seek, as [`VECTOR_OPEN_AT_SQL`].
-const OPEN_VECTOR_AT_SQL: &str = concat!(
+const OPEN_VECTOR_AT_SQL: PerLayout = per_layout!(|w| concat!(
     "SELECT snapshot_start, embedding FROM node_embeddings
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
        AND facet = ?5 AND snapshot_start <= ?6 AND (",
-    window_open!(),
+    w::open!(),
     " OR snapshot_end > ?6)
      LIMIT 1"
-);
+));
 
 /// The `facet` vector each of `ids` held in `scope` at `at`; none when the
 /// store has no vector table. A stored vector that is not whole `f32`
 /// components comes back with no components.
 fn open_vectors_at_on(
     conn: &Connection,
+    layout: Layout,
     scope: &Scope,
     facet: EmbeddingFacet,
     ids: &[NodeId],
@@ -1137,7 +1138,7 @@ fn open_vectors_at_on(
         return Ok(Vec::new());
     }
     let (scope_kind, artifact_id, branch) = scope_columns(scope);
-    let mut stmt = conn.prepare(OPEN_VECTOR_AT_SQL)?;
+    let mut stmt = conn.prepare(OPEN_VECTOR_AT_SQL.get(layout))?;
     let mut open = Vec::new();
     for id in ids {
         let mut rows = stmt.query((
@@ -2236,13 +2237,14 @@ impl VectorIndex for SqliteStorage {
         ids: &[NodeId],
         at: Snapshot,
     ) -> Result<Vec<OpenVector>, StorageError> {
+        let layout = self.layout();
         if ids.is_empty() {
             return Ok(Vec::new());
         }
         let scope = scope.clone();
         let ids = ids.to_vec();
         self.conn
-            .with_read(move |conn| open_vectors_at_on(conn, &scope, facet, &ids, at))
+            .with_read(move |conn| open_vectors_at_on(conn, layout, &scope, facet, &ids, at))
             .await
             .map_err(StorageError::from)
     }
