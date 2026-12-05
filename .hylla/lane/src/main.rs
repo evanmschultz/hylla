@@ -10,12 +10,24 @@ use hylla_lane::{Done, EXIT_PARTIAL, Error, TOOL, log};
 
 const ABOUT: &str = "The one route for git writes in this repository's worktrees.
 
---as is the caller's claim: your board session name. It keeps honest agents in order; it is not \
-a security boundary. The tool cannot see whether a helper (subagent) calls it, and a helper never \
-runs lane commit.
+--as is the caller's claim: your board session name. It is only the key the tool reads the \
+declared agent type by; the spelling of the name grants nothing. It keeps honest agents in order; \
+it is not a security boundary. The tool cannot see whether a helper (subagent) calls it, and a \
+helper never runs lane commit.
 
-Any orch (orch, or orch followed by digits) may run every command on any worktree. A builder may \
-only commit, and only in the lane recorded as its own. Everyone else only reads.
+Every command but status reads the agent type the board declares for that name with hylla --json \
+board agents (the hylla program found on PATH): the session that holds the name now and the agent \
+record that holds it. A session whose declared agent type is orch may run every command on any \
+worktree. One whose type is builder may only commit, and only in the lane recorded as its own. \
+Every other type only reads. When the type cannot be known for certain (the hylla program is \
+missing, fails, does not answer within 10 s or prints no agents list; no running session holds \
+the name, no agent record holds it, or the list names it twice), the command refuses (77). A \
+hylla program that cannot answer is repaired by the developer with the install, \
+scripts/stable-install.sh. A list that says a lock could not be read refuses only a name it does \
+not hold. A name the session held before, or an older spelling of it, is refused: pass the \
+session's current board name. The tool takes no type from a flag or a variable: it removes every \
+HYLLA_ variable from the hylla program's environment, and trusts PATH to find hylla as it does \
+git, gh and wt.
 
 Every call that parses appends one JSON line to the main checkout's \
 .hylla/logs/lane/<UTC date>.jsonl. A line that cannot be written is one warning on stderr and \
@@ -81,7 +93,8 @@ enum Command {
     ///
     /// With paths, stages only those paths. With none, stages changes to tracked files and
     /// refuses when untracked files exist. Never on main or in the main checkout. A lane in the
-    /// middle of a merge refuses; an orch finishes the merge with --conclude-merge.
+    /// middle of a merge refuses; a session whose declared agent type is orch finishes the merge
+    /// with --conclude-merge.
     Commit {
         /// Your board session name (a claim, not a proof).
         #[arg(long = "as", value_name = "NAME")]
@@ -94,7 +107,7 @@ enum Command {
             required_unless_present = "conclude_merge"
         )]
         subject: Option<String>,
-        /// Orch only: finish the merge in progress here with git's own merge message, once every
+        /// Declared agent type orch only: finish the merge in progress here with git's own merge message, once every
         /// conflict is resolved and staged. Takes no -m and no paths.
         #[arg(long, conflicts_with_all = ["subject", "paths"])]
         conclude_merge: bool,
@@ -102,7 +115,7 @@ enum Command {
         #[arg(value_name = "PATH")]
         paths: Vec<String>,
     },
-    /// Orch only: start a new branch from origin/main for a builder and record the owner.
+    /// Declared agent type orch only: start a new branch from origin/main for a builder and record the owner.
     ///
     /// With --slot, the branch starts in that standing worktree, which must be clean. Without
     /// it, worktrunk makes a new lane and copies the main checkout's ignored files into it.
@@ -120,7 +133,7 @@ enum Command {
         #[arg(long)]
         slot: Option<Utf8PathBuf>,
     },
-    /// Orch only: record who owns an existing lane.
+    /// Declared agent type orch only: record who owns an existing lane.
     Own {
         /// Your board session name (a claim, not a proof).
         #[arg(long = "as", value_name = "NAME")]
@@ -131,7 +144,7 @@ enum Command {
         /// The lane's absolute path.
         path: Utf8PathBuf,
     },
-    /// Orch only: fetch origin once, then merge origin/main into lanes.
+    /// Declared agent type orch only: fetch origin once, then merge origin/main into lanes.
     ///
     /// A lane with uncommitted, untracked or ignored files is merged when none sits at a path
     /// main brings; else it is skipped, with those paths named. A busy or detached lane is
@@ -159,7 +172,7 @@ enum Command {
         #[arg(long, value_name = "LANE", conflicts_with_all = ["lane", "all"])]
         keep_conflict: Option<Utf8PathBuf>,
     },
-    /// Orch only: remove a clean lane through worktrunk. Never the main or the gate checkout.
+    /// Declared agent type orch only: remove a clean lane through worktrunk. Never the main or the gate checkout.
     Release {
         /// Your board session name (a claim, not a proof).
         #[arg(long = "as", value_name = "NAME")]
@@ -167,7 +180,7 @@ enum Command {
         /// The lane's absolute path.
         path: Utf8PathBuf,
     },
-    /// Orch only: land this lane's HEAD on main through a pull request, once it carries its proof.
+    /// Declared agent type orch only: land this lane's HEAD on main through a pull request, once it carries its proof.
     ///
     /// The main checkout's xtask judges the proof: a changed-job receipt for the exact commit, or
     /// with --docs-only, only docs or rules paths changed; with --install-script, only the install
@@ -191,9 +204,11 @@ enum Command {
         install_script: bool,
         /// Land a tooling change with no gate round, once lint and the tool's own tests pass on
         /// the exact commit. Tooling is xtask/, .claude/hooks/, .hylla/lane/, .hylla/build-clean/,
-        /// .hylla/launcher/, .hylla/explain-kit/ and scripts/ other than the install script.
+        /// .hylla/launcher/, .hylla/explain-kit/, the tools workspace's .hylla/Cargo.toml and
+        /// .hylla/Cargo.lock, and scripts/ other than the install script.
         /// Refuses (77) right before the merge when origin/main moved since the commit under
-        /// xtask/ or under a tool folder the change changes too.
+        /// xtask/ or under a tool folder the change changes too; the tools workspace's manifest
+        /// or lock counts as both .hylla/lane/ and .hylla/build-clean/.
         #[arg(long, conflicts_with = "hosted")]
         tooling: bool,
         /// Land on the hosted gate: push, open the pull request, then land only when the hosted
@@ -289,7 +304,7 @@ enum Command {
         #[arg(long, requires = "batch", conflicts_with = "wait")]
         drop: bool,
     },
-    /// Orch only: give an existing worktree that worktrunk did not make (the stable app's
+    /// Declared agent type orch only: give an existing worktree that worktrunk did not make (the stable app's
     /// checkout) the build settings a new lane gets.
     ///
     /// Runs the pre-start hook hylla-build of .config/wt.toml for that worktree, as wt switch
@@ -305,7 +320,7 @@ enum Command {
         /// The worktree's absolute path.
         path: Utf8PathBuf,
     },
-    /// Orch only: free the build output of a lane whose branch landed, as lane land does after
+    /// Declared agent type orch only: free the build output of a lane whose branch landed, as lane land does after
     /// its merge.
     ///
     /// The lane's head must be in origin/main, or add only clean merges of it. Only the lane's
