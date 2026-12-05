@@ -1139,7 +1139,7 @@ mod tests {
                 "tooling",
             ),
             ("xtask alone", &["xtask/src/x.rs"], "tooling"),
-            ("the launcher", &[".hylla/launcher/src/main.rs"], "tooling"),
+            ("the launcher", &[".hylla/launcher/src/main.rs"], "hosted"),
             ("the tools' manifest", &[".hylla/Cargo.toml"], "tooling"),
             (
                 "the install script alone",
