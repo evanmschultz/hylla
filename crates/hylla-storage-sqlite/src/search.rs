@@ -71,7 +71,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, Row, TransactionBehavior};
 
 use crate::board_text::PinCheck;
-use crate::window::{ALIASED_NODE_IDENTITY, push_snapshot_predicate};
+use crate::window::{ALIASED_NODE_IDENTITY, Layout, push_snapshot_predicate};
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
 /// The FTS5 virtual table + sync triggers, run once by
@@ -288,10 +288,10 @@ impl SqliteStorage {
         let index = self.keyword_index()?;
         let pin_check = match index {
             KeywordIndex::Legacy => None,
-            KeywordIndex::Compact => PinCheck::of(q.scope.as_ref(), q.snapshot)?,
+            KeywordIndex::Compact => PinCheck::of(self.layout(), q.scope.as_ref(), q.snapshot)?,
         };
         let limit = page_rows(&q);
-        let (sql, params) = search_sql(&q, offset, limit, index);
+        let (sql, params) = search_sql(self.layout(), &q, offset, limit, index);
         let steps = self.conn.read_steps();
         self.conn
             .with_read(move |conn| {
@@ -329,9 +329,11 @@ impl SqliteStorage {
         let index = self.keyword_index()?;
         let pin_check = match index {
             KeywordIndex::Legacy => None,
-            KeywordIndex::Compact => PinCheck::of(Some(scope), Some(SnapshotPredicate::At(at)))?,
+            KeywordIndex::Compact => {
+                PinCheck::of(self.layout(), Some(scope), Some(SnapshotPredicate::At(at)))?
+            }
         };
-        let (sql, params) = prefix_ids_sql(scope, prefix, at, index);
+        let (sql, params) = prefix_ids_sql(self.layout(), scope, prefix, at, index);
         let steps = self.conn.read_steps();
         self.conn
             .with_read(move |conn| {
@@ -374,12 +376,13 @@ impl SqliteStorage {
         if self.keyword_index()? != KeywordIndex::Compact {
             return Ok(None);
         }
+        let layout = self.layout();
         let mut asks: Vec<(String, Vec<Value>)> = words
             .iter()
-            .map(|word| terms_sql(scope, TermAsk::Word(word), at))
+            .map(|word| terms_sql(layout, scope, TermAsk::Word(word), at))
             .collect();
         if let Some(prefix) = prefix {
-            asks.push(terms_sql(scope, TermAsk::Prefix(prefix), at));
+            asks.push(terms_sql(layout, scope, TermAsk::Prefix(prefix), at));
         }
         self.read_terms(scope, asks, at).await
     }
@@ -392,7 +395,7 @@ impl SqliteStorage {
         asks: Vec<(String, Vec<Value>)>,
         at: Snapshot,
     ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, SqliteError> {
-        let pin_check = PinCheck::of(Some(scope), Some(SnapshotPredicate::At(at)))?;
+        let pin_check = PinCheck::of(self.layout(), Some(scope), Some(SnapshotPredicate::At(at)))?;
         let steps = self.conn.read_steps();
         self.conn
             .with_read(move |conn| {
@@ -452,9 +455,9 @@ impl SqliteStorage {
         let index = self.keyword_index()?;
         let pin_check = match index {
             KeywordIndex::Legacy => None,
-            KeywordIndex::Compact => PinCheck::of(q.scope.as_ref(), q.snapshot)?,
+            KeywordIndex::Compact => PinCheck::of(self.layout(), q.scope.as_ref(), q.snapshot)?,
         };
-        let (sql, params) = keyword_sql(&q, index, Some(&ids_json(rows)), None);
+        let (sql, params) = keyword_sql(self.layout(), &q, index, Some(&ids_json(rows)), None);
         let steps = self.conn.read_steps();
         self.conn
             .with_read(move |conn| {
@@ -490,6 +493,7 @@ impl SqliteStorage {
         if self.keyword_index()? != KeywordIndex::Compact {
             return Ok(None);
         }
+        let layout = self.layout();
         let only = ids_json(rows);
         let asks: Vec<(String, Vec<Value>)> = if rows.is_empty() {
             Vec::new()
@@ -497,7 +501,7 @@ impl SqliteStorage {
             words
                 .iter()
                 .map(|word| {
-                    let (mut sql, mut params) = terms_sql(scope, TermAsk::Word(word), at);
+                    let (mut sql, mut params) = terms_sql(layout, scope, TermAsk::Word(word), at);
                     sql.push_str(&format!(
                         " AND v.doc IN ({})",
                         rowids_of(scope, &mut params)
@@ -544,6 +548,7 @@ impl KeywordIndex {
 }
 
 fn prefix_ids_sql(
+    layout: Layout,
     scope: &hylla_model::Scope,
     prefix: &str,
     at: Snapshot,
@@ -553,6 +558,7 @@ fn prefix_ids_sql(
     let mut clauses = vec![format!("{table} MATCH ?1")];
     let mut params: Vec<Value> = vec![Value::Text(format!("{} *", fts5_phrase(prefix)))];
     push_snapshot_predicate(
+        layout,
         &mut clauses,
         &mut params,
         Some(SnapshotPredicate::At(at)),
@@ -586,7 +592,12 @@ enum TermAsk<'a> {
 
 /// The rows of `scope` open at `at` that hold the words `ask` names, read
 /// from the word list, which drives the join as the index drives `search_sql`.
-fn terms_sql(scope: &hylla_model::Scope, ask: TermAsk<'_>, at: Snapshot) -> (String, Vec<Value>) {
+fn terms_sql(
+    layout: Layout,
+    scope: &hylla_model::Scope,
+    ask: TermAsk<'_>,
+    at: Snapshot,
+) -> (String, Vec<Value>) {
     let (mut clauses, mut params) = match ask {
         TermAsk::Word(word) => (
             vec!["v.term = ?1".to_owned()],
@@ -604,6 +615,7 @@ fn terms_sql(scope: &hylla_model::Scope, ask: TermAsk<'_>, at: Snapshot) -> (Str
         ),
     };
     push_snapshot_predicate(
+        layout,
         &mut clauses,
         &mut params,
         Some(SnapshotPredicate::At(at)),
@@ -633,17 +645,19 @@ fn page_rows(q: &SearchQuery) -> usize {
 }
 
 fn search_sql(
+    layout: Layout,
     q: &SearchQuery,
     offset: usize,
     limit: usize,
     index: KeywordIndex,
 ) -> (String, Vec<Value>) {
-    keyword_sql(q, index, None, Some((offset, limit)))
+    keyword_sql(layout, q, index, None, Some((offset, limit)))
 }
 
 /// The keyword statement for `q`: kept to the rows of `only` (a JSON list of
 /// node ids) when given, and one page of it, `(offset, limit)`, when given.
 fn keyword_sql(
+    layout: Layout,
     q: &SearchQuery,
     index: KeywordIndex,
     only: Option<&str>,
@@ -657,7 +671,13 @@ fn keyword_sql(
     // typed time-travel with the SAME comparator + working-band exclusion
     // the node/edge reads apply. Pushed right after the MATCH operand so the
     // positional param order stays MATCH → snapshot → scope → kind → limit.
-    push_snapshot_predicate(&mut clauses, &mut params, q.snapshot, ALIASED_NODE_IDENTITY);
+    push_snapshot_predicate(
+        layout,
+        &mut clauses,
+        &mut params,
+        q.snapshot,
+        ALIASED_NODE_IDENTITY,
+    );
 
     if let Some(scope) = &q.scope {
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
@@ -922,6 +942,7 @@ mod tests {
                         ..SearchQuery::default()
                     };
                     let (sql, params) = search_sql(
+                        storage.layout(),
                         &query,
                         20,
                         DEFAULT_SEARCH_LIMIT as usize,
@@ -2237,7 +2258,7 @@ END;
             kind: Some("work.card".into()),
             ..SearchQuery::default()
         };
-        let (sql, _) = search_sql(&query, 0, 20, KeywordIndex::Legacy);
+        let (sql, _) = search_sql(Layout::NullOpen, &query, 0, 20, KeywordIndex::Legacy);
         assert!(
             sql.starts_with(
                 "SELECT n.node_id, n.kind, n.name, -bm25(nodes_fts) AS relevance, n.veracity
@@ -2257,6 +2278,7 @@ END;
         );
         assert!(!sql.contains("board_text"));
         let (prefix, _) = prefix_ids_sql(
+            Layout::NullOpen,
             &Scope::Artifact(artifact),
             "wav",
             Snapshot::new(Snapshot::SCALE),
@@ -2278,7 +2300,7 @@ END;
             "{prefix}"
         );
         assert!(!prefix.contains("board_text"));
-        let (compact, _) = search_sql(&query, 0, 20, KeywordIndex::Compact);
+        let (compact, _) = search_sql(Layout::NullOpen, &query, 0, 20, KeywordIndex::Compact);
         assert_eq!(compact, sql.replace("nodes_fts", "board_text"));
     }
 
@@ -2310,6 +2332,7 @@ END;
                     ..SearchQuery::default()
                 };
                 let (sql, params) = search_sql(
+                    storage.layout(),
                     &query,
                     20,
                     DEFAULT_SEARCH_LIMIT as usize,
