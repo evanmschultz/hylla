@@ -26,7 +26,7 @@ use thiserror::Error;
 
 use crate::embedding::EmbeddingUnits;
 use crate::lsp::documents::{Document, Documents};
-use crate::lsp::ready::{self, GateAsked, NotReady, ReadyGates};
+use crate::lsp::ready::{GateAsked, NotReady, ReadyGates};
 use crate::lsp::session::{LspSessions, SessionOutput, SessionScope};
 use crate::lsp::symbols::{self, ByLanguage, ContainmentDepth, Plan, SymbolError};
 
@@ -40,7 +40,7 @@ pub const LSP_CALLS_PROVENANCE: &str = "lsp.call_hierarchy@0.1.0";
 #[error(
     "`{language}` server `{command}` did not answer {} within the declared {} = {} ms{}. Nothing \
      was published. {} If it is still loading, declare a longer bound: {}. Last seen: {cause}",
-    About(request, path),
+    About(request, *asked_at, path),
     Declared(bound, language, *own_bound),
     after.as_millis(),
     per_attempt.map_or_else(String::new, |each| format!(
@@ -48,7 +48,7 @@ pub const LSP_CALLS_PROVENANCE: &str = "lsp.call_hierarchy@0.1.0";
         Declared("call_timeout_ms", language, *own_bound),
         each.as_millis()
     )),
-    Meaning(bound, *still_loading, request),
+    Meaning(bound, *still_loading, *asked_at),
     Fix(bound, language, *own_bound)
 )]
 pub struct ServerTimedOut {
@@ -60,6 +60,10 @@ pub struct ServerTimedOut {
     pub path: Utf8PathBuf,
     /// What was asked: the readiness probe or the request method.
     pub request: String,
+    /// Which readiness gate asked, if one did; the message reads this, never
+    /// the words of `request`. Not serialized: `request` already names it.
+    #[serde(skip)]
+    pub asked_at: AskedAt,
     /// The declared bound that expired, by its settings name.
     pub bound: &'static str,
     /// The declared value of `bound`.
@@ -82,6 +86,18 @@ pub struct ServerTimedOut {
     pub own_bound: bool,
     /// bage's refusal, verbatim.
     pub cause: String,
+}
+
+/// Which readiness gate asked a request that ran out its bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskedAt {
+    /// No gate that names its places: a query, or a readiness wait whose
+    /// places are not known.
+    Unnamed,
+    /// The gate at a declaration's own name.
+    OwnName,
+    /// The gate at uses of imported names.
+    Uses,
 }
 
 /// Where a bound is declared, as its settings name.
@@ -128,12 +144,12 @@ impl std::fmt::Display for Fix<'_> {
 /// What was asked, and about which file where the request does not name
 /// its places itself: a readiness probe that names them may have asked in
 /// several files.
-struct About<'a>(&'a str, &'a Utf8Path);
+struct About<'a>(&'a str, AskedAt, &'a Utf8Path);
 
 impl std::fmt::Display for About<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self(request, path) = self;
-        if request.starts_with(ready::AT_OWN_NAME) || request.starts_with(ready::AT_USES) {
+        let Self(request, asked_at, path) = self;
+        if *asked_at != AskedAt::Unnamed {
             f.write_str(request)
         } else {
             write!(f, "{request} for {path}")
@@ -144,7 +160,7 @@ impl std::fmt::Display for About<'_> {
 /// What one expired bound says about the server, given whether it said it
 /// was still loading and what was asked, so the message names the likely
 /// cause rather than blaming the machine.
-struct Meaning<'a>(&'a str, bool, &'a str);
+struct Meaning<'a>(&'a str, bool, AskedAt);
 
 impl std::fmt::Display for Meaning<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -155,7 +171,7 @@ impl std::fmt::Display for Meaning<'_> {
                  the project's build scripts and proc macros, kept for the next ingest of the \
                  same branch, so a later ingest loads faster.",
             ),
-            "ready_deadline_ms" if self.2.starts_with(ready::AT_OWN_NAME) => f.write_str(
+            "ready_deadline_ms" if self.2 == AskedAt::OwnName => f.write_str(
                 "The server gave no answer at the declaration's own name it was asked about \
                  within the bound, though a server that has loaded a project holding the file \
                  answers there at least with the declaration itself. It may still be loading \
@@ -164,11 +180,13 @@ impl std::fmt::Display for Meaning<'_> {
             ),
             "ready_deadline_ms" => f.write_str(
                 "The server never showed that it had loaded a project holding the probed files: \
-                 none of the probed places led out of its file within the bound. Most often the names \
-                 probed there come from code the server cannot find, such as a package that is \
-                 not installed or a runtime whose type definitions it lacks, or from a project \
-                 it was not told to load (`hylla lsp list` shows the declaration); waiting \
-                 longer does not cure that.",
+                 none of the probed places led out of its file within the bound. The first \
+                 places probed use names that a project file declares. So the server most \
+                 likely did not load the project that holds them: it was not told to load it \
+                 (`hylla lsp list` shows the declaration), or its project config does not map \
+                 the path alias or workspace package those names come through. Waiting longer \
+                 does not cure that. It cures only a server that is still loading and has no \
+                 ready signal to say so.",
             ),
             _ => f.write_str(
                 "The server is running but did not answer this request. It may still be \
@@ -821,6 +839,7 @@ fn refusal_with_hint(
     // A readiness probe names every place it asked at, so a reader sees
     // which names never led out of their files.
     let probe = asked.request();
+    let asked_at = asked.kind();
     let (path, source) = match *source {
         LspError::BatchStopped { cause, .. } => (cause_file(root, &cause).unwrap_or(path), cause),
         source => (path, Box::new(source)),
@@ -869,16 +888,17 @@ fn refusal_with_hint(
         // is a server still loading, a probe that never resolved one that
         // loaded something else.
         LspError::ReadySignalDeadline { after, .. } => {
-            Some((probe, "ready_deadline_ms", after, None, true))
+            Some((probe, asked_at, "ready_deadline_ms", after, None, true))
         }
         LspError::ReadyProbeDeadline { after, .. }
         | LspError::ReadyProbesDeadline { after, .. } => {
-            Some((probe, "ready_deadline_ms", after, None, false))
+            Some((probe, asked_at, "ready_deadline_ms", after, None, false))
         }
         // A single unanswered call is retried by bage and only ever surfaces
         // as this deadline.
         LspError::QueryDeadline { method, after, .. } => Some((
             format!("`{method}`"),
+            AskedAt::Unnamed,
             "query_deadline_ms",
             after,
             Some(call_timeout),
@@ -887,12 +907,13 @@ fn refusal_with_hint(
         _ => None,
     };
     match expired {
-        Some((request, bound, after, per_attempt, still_loading)) => {
+        Some((request, asked_at, bound, after, per_attempt, still_loading)) => {
             CallEdgeError::TimedOut(Box::new(ServerTimedOut {
                 language: language.to_owned(),
                 command: command.to_owned(),
                 path,
                 request,
+                asked_at,
                 bound,
                 after,
                 per_attempt,
@@ -1228,6 +1249,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::lsp::ready;
     use crate::lsp::symbols::{LanguageSymbols, Symbol};
 
     fn artifact() -> ArtifactRef {
@@ -2177,6 +2199,32 @@ class K {
                 assert!(!told.contains(needle), "{name}: {needle:?} in {told}");
             }
         }
+    }
+
+    /// The message reads which gate asked from its kind, never from the
+    /// request's words: a request that only opens with a gate's words is
+    /// named with its file and gets no gate's meaning.
+    #[test]
+    fn a_request_worded_like_a_gate_is_not_read_as_one() {
+        let timed = ServerTimedOut {
+            language: "rust".into(),
+            command: "rust-analyzer".into(),
+            path: "src/lib.rs".into(),
+            request: format!("{} as a method name", ready::AT_OWN_NAME),
+            asked_at: AskedAt::Unnamed,
+            bound: "ready_deadline_ms",
+            after: Duration::from_secs(120),
+            per_attempt: None,
+            still_loading: false,
+            own_bound: false,
+            cause: "lsp: not ready".into(),
+        };
+        let told = timed.to_string();
+        assert!(told.contains("as a method name for src/lib.rs"), "{told}");
+        assert!(
+            !told.contains("the declaration's own name it was asked about"),
+            "{told}"
+        );
     }
 
     /// A ready server's refusal of a call question fails the pass naming the
