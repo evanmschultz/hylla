@@ -511,9 +511,6 @@ pub fn derive(
         ));
     }
 
-    let lockfile_changed = changed
-        .iter()
-        .find(|c| ci_job::SCANNED_LOCKFILES.contains(&c.as_str()));
     if on("frontend-static") {
         checks.push(task(
             "no-font-sources",
@@ -591,7 +588,7 @@ pub fn derive(
                 .to_owned(),
         );
     }
-    if on("frontend-static") || lockfile_changed.is_some() {
+    if on("frontend-static") || licence_lock_changed(changed) {
         checks.push(task("licences", "licence lists current", licences::check));
     }
 
@@ -2795,12 +2792,32 @@ mod lane_hold {
     }
 }
 
+/// Whether a changed file is one the licence check reads.
+fn licence_lock_changed(changed: &[String]) -> bool {
+    changed
+        .iter()
+        .any(|c| licences::READ_LOCKFILES.contains(&c.as_str()))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
     use crate::gate_map::{Package, RootDelta};
+
+    #[test]
+    fn only_the_lock_files_the_licence_check_reads_select_it() {
+        for (file, selects) in [
+            ("Cargo.lock", false),
+            ("mobile/pnpm-lock.yaml", false),
+            ("app/src-tauri/Cargo.lock", true),
+            ("mobile/src-tauri/Cargo.lock", true),
+            ("app/pnpm-lock.yaml", true),
+        ] {
+            assert_eq!(licence_lock_changed(&[file.to_owned()]), selects, "{file}");
+        }
+    }
 
     fn root() -> PathBuf {
         crate::workspace_root().expect("the test binary runs inside the workspace")
@@ -3011,18 +3028,13 @@ mod tests {
             left: &["lint", "frontend-unit", "workspace-features"],
         },
         Case {
-            what: "a root lock change: the licence check, the duplicate scans and the scanners",
+            what: "a root lock change: the duplicate scans and the scanners, no licence check",
             changed: &["Cargo.lock"],
             lock: Some(&["a"]),
             files: &[],
             everything: false,
-            has: &[
-                "licences",
-                "duplicate-deps-workspace",
-                "deps-osv",
-                "deps-deny-workspace",
-            ],
-            lacks: &["doc-counts"],
+            has: &["duplicate-deps-workspace", "deps-osv", "deps-deny-workspace"],
+            lacks: &["doc-counts", "licences"],
             heavy: &[
                 (
                     "clippy",
