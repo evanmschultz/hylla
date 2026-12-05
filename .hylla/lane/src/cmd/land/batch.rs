@@ -1183,7 +1183,7 @@ fn finish(
     }
     for m in landed {
         match Here::find(&m.lane) {
-            Ok(lane) => done = free_landed(&lane, main, keep_build, m.kept(), done),
+            Ok(lane) => done = free_landed(&lane, main, keep_build, &m.branch, m.kept(), done),
             Err(e) => println!("{} build output not freed: {e}", m.lane),
         }
     }

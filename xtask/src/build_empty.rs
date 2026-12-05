@@ -1218,10 +1218,6 @@ pub fn run(args: &[String]) -> Result<i32> {
         println!("{why}");
         return Ok(EXIT_REFUSED);
     }
-    let folders = folders
-        .iter()
-        .map(std::path::absolute)
-        .collect::<io::Result<Vec<_>>>()?;
     let place = Place {
         roots: ROOTS
             .iter()
@@ -1230,10 +1226,40 @@ pub fn run(args: &[String]) -> Result<i32> {
         log: Path::new(ROOTS[0]).join(LOG_NAME),
         own_build: own_build(),
     };
+    run_at(&place, &folders, flags)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn scoped(root: &Path, folders: &[PathBuf]) -> Result<i32> {
+    let place = Place {
+        roots: vec![root.to_owned()],
+        log: if ROOTS.iter().any(|path| Path::new(path) == root) {
+            Path::new(ROOTS[0]).join(LOG_NAME)
+        } else {
+            root.join(LOG_NAME)
+        },
+        own_build: own_build(),
+    };
+    run_at(
+        &place,
+        folders,
+        Flags {
+            delete: true,
+            skip_busy: true,
+            main_build: false,
+        },
+    )
+}
+
+fn run_at(place: &Place, folders: &[PathBuf], flags: Flags) -> Result<i32> {
+    let folders = folders
+        .iter()
+        .map(std::path::absolute)
+        .collect::<io::Result<Vec<_>>>()?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let report = run_with(&RealDisk, &Lsof, &place, &folders, flags, now);
+    let report = run_with(&RealDisk, &Lsof, place, &folders, flags, now);
     for line in &report.lines {
         println!("{line}");
     }

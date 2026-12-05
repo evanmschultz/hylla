@@ -36,6 +36,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Read the owner of one direct child of the marked volume. Never change it.
+    InspectOwner { folder: Utf8PathBuf },
     /// Create or confirm the worktree's build folder and print `CARGO_TARGET_DIR=<folder>`.
     /// Then add the worktree, the folder and its `-tauri` and `-mobile` siblings to sccache's
     /// basedirs list, and say what happened in one line on stderr; that step never fails the claim.
@@ -179,6 +181,16 @@ fn main() -> anyhow::Result<()> {
     };
     let sccache = sccache_config(cli.sccache_config);
     match cli.command {
+        Cmd::InspectOwner { folder } => {
+            anyhow::ensure!(
+                folder.parent() == Some(root.path()) && folder.canonicalize_utf8()? == folder,
+                "not a canonical child of the marked volume"
+            );
+            println!(
+                "{}",
+                serde_json::to_string(&hylla_build_clean::read_owner(&folder)?)?
+            );
+        }
         Cmd::Claim {
             worktree,
             adopt: false,

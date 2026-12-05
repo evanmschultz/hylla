@@ -1,7 +1,6 @@
 //! The lane lock: one lane command at a time changes a lane's index or files. Each command that
 //! does (a sync's merge, `commit`, `cut --slot`, `release`, `free`) takes an exclusive
-//! advisory lock, as `File::try_lock` takes one (an flock, the same call the gate checkout's lock
-//! uses), on [`LOCK_FILE`] in the lane's own git folder, never among its files, and holds it until
+//! whole-file advisory lock (an open-file-description lock on macOS) on [`LOCK_FILE`] in the lane's own git folder, never among its files, and holds it until
 //! it ends. Two runs of `lane land` that end together each sync every lane; without the lock one
 //! sync's failure path could abort the other's merge half-way and leave the lane's index and files
 //! behind its new head. A second command in the same lane waits a bounded time, then gives up and
@@ -92,7 +91,84 @@ pub fn describe(text: &str) -> String {
 /// A held lane, released when this drops.
 #[derive(Debug)]
 pub struct LaneHold {
-    _file: File,
+    file: File,
+    line: String,
+    current: std::cell::Cell<bool>,
+}
+
+impl LaneHold {
+    /// Authorize exactly this invocation. A later folder needs uninterrupted custody:
+    /// any other lane command overwrites the request or its consumption receipt.
+    /// Return the worker result separately from the receipt check so a worker error is not lost.
+    pub fn handoff<T>(
+        &self,
+        main: &str,
+        args: &[&str],
+        run: impl FnOnce([u8; 32]) -> T,
+    ) -> std::io::Result<(T, std::io::Result<()>)> {
+        use std::io::{Error, Read as _};
+        if !self.current.get() {
+            return Err(Error::other("cleanup lane changed hands"));
+        }
+        let mut id = [0; 32];
+        File::open("/dev/urandom")?.read_exact(&mut id)?;
+        let issued = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(Error::other)?
+            .as_secs();
+        // Only the digest goes into the lock file. Waiters can read that file.
+        let mut hash = std::process::Command::new("git")
+            .current_dir(main)
+            .args(["hash-object", "--stdin"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()?;
+        hash.stdin
+            .take()
+            .ok_or_else(|| Error::other("no hash input"))?
+            .write_all(&id)?;
+        let output = hash.wait_with_output()?;
+        if !output.status.success() {
+            return Err(Error::other("cannot hash cleanup request"));
+        }
+        let digest = std::str::from_utf8(&output.stdout)
+            .map_err(Error::other)?
+            .trim();
+        if !matches!(digest.len(), 40 | 64) || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::other("invalid cleanup digest"));
+        }
+        let record = serde_json::to_string(&(digest, issued, main, args))?;
+        let pending = format!("{}{record}", self.line);
+        let receipt = format!("{}used {digest}", self.line);
+        let mut file = &self.file;
+        file.set_len(0)?;
+        file.rewind()?;
+        file.write_all(pending.as_bytes())?;
+        self.current.set(false);
+        file.unlock()?;
+        let result = run(id);
+        let received = (|| {
+            // An active worker keeps the lock even when cargo or the caller has ended.
+            file.try_lock().map_err(Error::other)?;
+            file.rewind()?;
+            let mut state = String::new();
+            (&mut file).take(65537).read_to_string(&mut state)?;
+            if state != receipt && state != pending {
+                return Err(Error::other("cleanup lane changed hands"));
+            }
+            // Revoke an unconsumed request before a late worker can use it.
+            file.set_len(0)?;
+            file.rewind()?;
+            file.write_all(self.line.as_bytes())?;
+            self.current.set(true);
+            if state == receipt {
+                Ok(())
+            } else {
+                Err(Error::other("cleanup worker did not consume its request"))
+            }
+        })();
+        Ok((result, received))
+    }
 }
 
 /// A lane another command still held when the wait ran out.
@@ -155,7 +231,13 @@ pub fn hold_at(
     mut pause: impl FnMut(),
     mut say: impl FnMut(&str),
 ) -> std::io::Result<std::result::Result<LaneHold, Held>> {
-    let mut file = OpenOptions::new()
+    let mut options = OpenOptions::new();
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = options
         .read(true)
         .write(true)
         .create(true)
@@ -169,7 +251,11 @@ pub fn hold_at(
                 file.set_len(0)?;
                 file.seek(SeekFrom::Start(0))?;
                 file.write_all(me.line().as_bytes())?;
-                return Ok(Ok(LaneHold { _file: file }));
+                return Ok(Ok(LaneHold {
+                    file,
+                    line: me.line(),
+                    current: true.into(),
+                }));
             }
             Err(TryLockError::WouldBlock) => {}
             Err(TryLockError::Error(e)) => return Err(e),

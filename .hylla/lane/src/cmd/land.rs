@@ -297,6 +297,7 @@ pub fn run(
                     &here,
                     &main,
                     keep_build,
+                    &branch,
                     kept(&head),
                     after_merge(&here, &main, merge, &head, kept(&head)),
                 )
@@ -315,7 +316,10 @@ pub fn run(
                 let merge = landed.merge.clone().unwrap_or_default();
                 let kept = Kept::CleanMerges(&local);
                 let done = after_merge(&here, &main, &merge, &landed_head, kept);
-                (free_landed(&here, &main, keep_build, kept, done), landed)
+                (
+                    free_landed(&here, &main, keep_build, &branch, kept, done),
+                    landed,
+                )
             }
             None => (Done::All, Landed::default()),
         });
@@ -650,7 +654,7 @@ pub fn run(
     println!("landed {head} as {merge} (#{number})");
     cancel_dead_runs(&gh, mode, &branch, &head);
     let done = after_merge(&here, &main, &merge, &head, kept(&head));
-    let done = free_landed(&here, &main, keep_build, kept(&head), done);
+    let done = free_landed(&here, &main, keep_build, &branch, kept(&head), done);
     Ok((
         done,
         Landed {
@@ -1405,7 +1409,14 @@ fn not_installed(main: &Utf8Path, path: &Utf8Path, outcome: &Outcome) -> String 
 /// The last step after a merge: frees the build output of the lane that landed, as
 /// [`crate::free::after_land`] does, unless `--keep-build` asks to keep it, the lane holds
 /// commits that did not land, or it is the gate's checkout. It never changes `done`.
-fn free_landed(here: &Here, main: &Utf8Path, keep_build: bool, kept: Kept<'_>, done: Done) -> Done {
+fn free_landed(
+    here: &Here,
+    main: &Utf8Path,
+    keep_build: bool,
+    branch: &str,
+    kept: Kept<'_>,
+    done: Done,
+) -> Done {
     let why = if keep_build {
         Some("as --keep-build asks")
     } else if matches!(kept, Kept::Unlanded(_)) {
@@ -1415,11 +1426,39 @@ fn free_landed(here: &Here, main: &Utf8Path, keep_build: bool, kept: Kept<'_>, d
     } else {
         None
     };
-    let scope = match why {
-        Some(_) => Err(String::new()),
-        None => crate::free::Scope::read(&here.git, &here.top),
+    if let Some(why) = why {
+        println!("build output: left, {why}");
+        return done;
+    }
+    let prepare = || -> Result<_> {
+        let hold = crate::lane_lock::hold_or_fail(&here.git, &here.top, "land cleanup")?;
+        if here.git.branch()?.as_deref() != Some(branch) || !here.git.is_clean(true)? {
+            return Err(Error::Failed("the landed lane changed".into()));
+        }
+        let base = format!("{REMOTE}/{DEFAULT_BRANCH}");
+        if !here.git.is_ancestor("HEAD", &base)? && !only_clean_merges(&here.git, "HEAD", &base)? {
+            return Err(Error::Failed(
+                "the lane holds work that did not land".into(),
+            ));
+        }
+        let scope = crate::free::Scope::read(&here.git, &here.top).map_err(Error::Failed)?;
+        Ok((hold, scope))
     };
-    crate::free::after_land(&crate::free::RealEdge { main }, scope, why, done)
+    match prepare() {
+        Ok((hold, scope)) => crate::free::after_land(
+            &crate::free::RealEdge {
+                main,
+                worker: Some((&hold, &scope)),
+            },
+            Ok(scope.clone()),
+            None,
+            done,
+        ),
+        Err(e) => {
+            println!("build output: nothing freed: {e}");
+            done
+        }
+    }
 }
 
 /// The install's argv for cargo in the main checkout, so main's own xtask writes `root`'s rules.

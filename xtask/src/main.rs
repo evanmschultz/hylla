@@ -172,6 +172,8 @@ mod gate_stamp;
 mod incremental_cap;
 mod job_log;
 mod job_times;
+#[cfg(target_os = "macos")]
+mod lane_cleanup;
 mod licences;
 #[cfg(test)]
 mod module_lines;
@@ -275,6 +277,11 @@ fn main() -> Result<()> {
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         Some("object-prune") => object_prune::run(&std::env::args().skip(2).collect::<Vec<_>>()),
+        #[cfg(target_os = "macos")]
+        Some("lane-cleanup") => std::process::exit(lane_cleanup::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        )?),
         Some("build-trim") => build_trim::run(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),

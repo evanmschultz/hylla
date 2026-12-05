@@ -161,6 +161,11 @@ pub fn sweep(
     opts: &SweepOptions<'_>,
     open_files: &dyn Fn(&Utf8Path) -> OpenFiles,
 ) -> Result<SweepReport> {
+    let _hold = if opts.dry_run {
+        None
+    } else {
+        Some(root.try_hold()?)
+    };
     if opts.repos.is_empty() {
         return Err(Error::NoRepo);
     }

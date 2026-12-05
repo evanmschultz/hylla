@@ -46,7 +46,14 @@ pub fn run(cwd: &Utf8Path, name: &str, path: &Utf8Path) -> Result<Done> {
             return Ok(Done::Partial);
         }
     };
-    let lines = free_lane(&RealEdge { main: &repo.main }, POLICY, &scope);
+    let lines = free_lane(
+        &RealEdge {
+            main: &repo.main,
+            worker: Some((&_hold, &scope)),
+        },
+        POLICY,
+        &scope,
+    );
     let mut done = Done::All;
     for line in lines {
         println!("{}", line.text);

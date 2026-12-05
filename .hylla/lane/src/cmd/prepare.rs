@@ -31,6 +31,9 @@ pub fn run(cwd: &Utf8Path, name: &str, path: &Utf8Path) -> Result<Done> {
     if lane.is_main || lane.is_gate {
         return Err(Refusal::PrepareGateOrMain.into());
     }
+    // Registration is written after the claim subprocess exits; keep it in the same
+    // lane exclusion as cleanup even when the new target is on a different volume.
+    let _hold = crate::lane_lock::hold_or_fail(&lane.git(), &lane.path, "prepare")?;
     let roots = roots_from(std::env::var_os(BUILD_VOLUME_VAR)).map_err(Error::Failed)?;
 
     let named = build_folder(&lane.path)?;
