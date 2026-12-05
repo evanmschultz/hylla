@@ -40,21 +40,24 @@ pub struct CardBoard {
     /// place.
     pub order: Arc<BoardOrder>,
     /// The decisions `settings.db` holds whose answers `work.db` does not
-    /// hold yet; none when no settings were given, or when a card read by its
-    /// id was asked no place.
+    /// hold yet; none when the place was asked with no settings, or not asked.
     pub ahead: DecisionsAhead,
 }
 
-/// Whether a read of one card counts its place in its column.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CardPlace {
+/// Whether a read of one card counts its place in its column, and with which
+/// settings. Only a counted place lays decisions over the card, so a place
+/// not shown carries no settings.
+#[derive(Clone, Copy)]
+pub enum CardPlace<'a> {
     /// Counted: a card read by its id then reads the order row of every card
     /// of its column, and of the column a pending decision on it moves it to.
-    Counted,
+    /// With settings, each decision `settings.db` holds is laid over the
+    /// order, as every screen shows it.
+    Counted(Option<&'a SettingsDb>),
     /// Not counted: the reader shows no place. A card read by its id reads no
     /// other card and no decision, and its entry has no position. A card taken
     /// from a held board keeps the position the board already holds: it costs
-    /// no read.
+    /// no read, and no decision is laid over it.
     NotShown,
 }
 
@@ -70,9 +73,9 @@ pub enum CardBoardRead {
 
 impl WorkGraph {
     /// Card `id` at the latest write and what its board entry is made of.
-    /// With `settings`, each decision `settings.db` holds is laid over the
-    /// order, as every screen shows it; a card read by its id with no place
-    /// asked shows none. The write it was read at is [`CardBoard::head`]'s.
+    /// A place counted with settings has each decision `settings.db` holds
+    /// laid over the order, as every screen shows it ([`CardPlace`]). The
+    /// write it was read at is [`CardBoard::head`]'s.
     ///
     /// # Errors
     /// A malformed row of the card or its thread, a malformed order row, a
@@ -85,15 +88,15 @@ impl WorkGraph {
     pub async fn card_board(
         &self,
         id: &NodeId,
-        settings: Option<&SettingsDb>,
-        place: CardPlace,
+        place: CardPlace<'_>,
     ) -> Result<CardBoardRead, WorkError> {
         let Some(board) = self.held_board_now().await? else {
             let at = self.high_water().await?;
-            return self.card_by_id(id, at, settings, place).await;
+            return self.card_by_id(id, at, place).await;
         };
         let mut read = Self::card_on_board(board, id)?;
-        if let (CardBoardRead::Card(card), Some(settings)) = (&mut read, settings) {
+        if let (CardBoardRead::Card(card), CardPlace::Counted(Some(settings))) = (&mut read, place)
+        {
             card.ahead = DecisionsAhead::read(self, &card.head, settings).await?;
             if !card.ahead.is_empty() {
                 card.ahead
@@ -135,14 +138,13 @@ impl WorkGraph {
         })))
     }
 
-    /// Card `id` at `at`, read by its id alone, with the decisions
-    /// `settings` holds laid over it when given and its place is asked.
+    /// Card `id` at `at`, read by its id alone, with the decisions the
+    /// settings of a counted `place` hold laid over it.
     async fn card_by_id(
         &self,
         id: &NodeId,
         at: Snapshot,
-        settings: Option<&SettingsDb>,
-        place: CardPlace,
+        place: CardPlace<'_>,
     ) -> Result<CardBoardRead, WorkError> {
         let one = std::slice::from_ref(id);
         let rows: Vec<Node> = self
@@ -177,18 +179,18 @@ impl WorkGraph {
         }
         let mut head = self.card_thread_head_at(id, at).await?;
         self.hold_step_run(&mut head, id, at).await?;
-        let (ahead, order) = match (place, settings) {
-            (CardPlace::Counted, Some(settings)) => {
+        let (ahead, order) = match place {
+            CardPlace::Counted(Some(settings)) => {
                 let facts = self.card_facts_of_at(one, at).await?;
                 self.card_place_now(id, &head, &facts, settings, at).await?
             }
-            (CardPlace::Counted, None) => {
+            CardPlace::Counted(None) => {
                 let facts = self.card_facts_of_at(one, at).await?;
                 let ahead = DecisionsAhead::default();
                 let order = self.card_place_at(&facts, &ahead, at).await?;
                 (ahead, order)
             }
-            (CardPlace::NotShown, _) => (DecisionsAhead::default(), BoardOrder::default()),
+            CardPlace::NotShown => (DecisionsAhead::default(), BoardOrder::default()),
         };
         Ok(CardBoardRead::Card(Box::new(CardBoard {
             head,
@@ -465,7 +467,7 @@ mod tests {
                     work.board_head().await.expect("board");
                 }
                 let read = work
-                    .card_board(id, None, CardPlace::Counted)
+                    .card_board(id, CardPlace::Counted(None))
                     .await
                     .expect("read");
                 assert_eq!(found(&read), *expected, "{name}, board held: {held}");
@@ -480,7 +482,7 @@ mod tests {
         let s = seeded().await;
         let work = graph(&s.store).await;
         let CardBoardRead::Card(read) = work
-            .card_board(&s.free, None, CardPlace::Counted)
+            .card_board(&s.free, CardPlace::Counted(None))
             .await
             .expect("read")
         else {
@@ -499,7 +501,7 @@ mod tests {
         assert!(free.is_some() && beside.is_some(), "its column is placed");
         assert_ne!(free, beside);
         let CardBoardRead::Card(read) = work
-            .card_board(&s.free, None, CardPlace::NotShown)
+            .card_board(&s.free, CardPlace::NotShown)
             .await
             .expect("read")
         else {
@@ -519,7 +521,7 @@ mod tests {
         let work = graph(&s.store).await;
         work.board_head().await.expect("board");
         let CardBoardRead::Card(read) = work
-            .card_board(&s.free, None, CardPlace::NotShown)
+            .card_board(&s.free, CardPlace::NotShown)
             .await
             .expect("read")
         else {
@@ -535,7 +537,7 @@ mod tests {
         let s = seeded().await;
         let work = graph(&s.store).await;
         let CardBoardRead::Card(read) = work
-            .card_board(&s.archived, None, CardPlace::Counted)
+            .card_board(&s.archived, CardPlace::Counted(None))
             .await
             .expect("read")
         else {
@@ -642,7 +644,7 @@ mod tests {
             ("a free card", &s.free, false),
         ] {
             let CardBoardRead::Card(read) = work
-                .card_board(id, None, CardPlace::Counted)
+                .card_board(id, CardPlace::Counted(None))
                 .await
                 .expect("read")
             else {

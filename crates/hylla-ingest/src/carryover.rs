@@ -9,7 +9,7 @@
 //! re-ingest re-spends the whole corpus's tokens.
 //!
 //! A node is a seed when it is new or its own text changed
-//! ([`own_text_changed`]): its kind, name, content, file or own span hash, or
+//! (`own_text_changed`): its kind, name, content, file or own span hash, or
 //! the block directly above it back to the nearest blank line, in any syntax.
 //! A container's own text is its whole span: its span hash covers its header
 //! and every piece it holds. A node is a seed too when its dependency targets
@@ -874,6 +874,62 @@ mod tests {
                 summaries_carried: 1,
                 summaries_invalidated: 3,
             }
+        );
+    }
+
+    /// A call into a function split into pieces reaches every piece, so a
+    /// change in a piece below the head makes the caller stale, not only a
+    /// change in the head. The call here is hand-built and moved by the split's
+    /// `repoint_edges`; `tests/it/split_callers.rs` proves the same at ingest
+    /// level, with the call the language-server pass makes.
+    #[test]
+    fn a_change_in_any_piece_of_a_split_callee_makes_its_caller_stale() {
+        let split = |body: &str| {
+            let mut nodes = vec![
+                node("big", body),
+                node("caller", "caller body"),
+                node("unrelated", "unrelated body"),
+            ];
+            let mut edges = vec![edge("caller", "big", EdgeFamily::DependsOn, Some("calls"))];
+            let size = crate::split::SplitSize::checked_against_cap(
+                std::num::NonZeroUsize::new(20).expect("positive"),
+                u64::MAX,
+            )
+            .expect("under any cap");
+            let report =
+                crate::split::split_oversized_content(&mut nodes, &mut edges, size, &|_| true)
+                    .expect("no piece id collision");
+            assert_eq!(
+                report.units[0].pieces.len(),
+                3,
+                "precondition: three pieces"
+            );
+            (nodes, edges)
+        };
+        let (old, previous_edges) =
+            split("aaaaaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbbbbb\ncccccccccccccccccc\n");
+        let (mut candidate, edges) =
+            split("aaaaaaaaaaaaaaaaaa\nBBBBBBBBBBBBBBBBBB\ncccccccccccccccccc\n");
+        let previous = previous_of(
+            old.into_iter()
+                .map(|mut n| {
+                    n.enrichment = summarized("any", "").enrichment;
+                    n
+                })
+                .collect(),
+        );
+
+        carry_summaries(&previous, &previous_edges, &mut candidate, &edges);
+
+        assert_eq!(
+            summary_of(&candidate, "caller"),
+            None,
+            "the second piece changed and the caller calls it"
+        );
+        assert_eq!(
+            summary_of(&candidate, "unrelated"),
+            Some("summary of any".to_owned()),
+            "control: a node that calls nothing keeps its summary"
         );
     }
 

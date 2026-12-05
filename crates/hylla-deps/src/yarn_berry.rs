@@ -28,6 +28,7 @@ use crate::manifest::{
     GraphBuilder, LockGraph, ManifestError, yarn_alias_target, yarn_descriptor_name,
     yarn_installed_name, yarn_request_keys,
 };
+use crate::source::{LockSource, git_at_commit, join_relative};
 use crate::yaml::{self, Yaml};
 
 /// The lockfile name every error of this reader carries.
@@ -47,6 +48,8 @@ pub(crate) fn is_berry(content: &str) -> bool {
 struct Entry {
     package: String,
     version: String,
+    source: LockSource,
+    checksum: Option<String>,
     requests: Vec<(String, String)>,
     /// Each peer's name and range.
     peers: Vec<(String, String)>,
@@ -93,7 +96,12 @@ pub(crate) fn read(content: &str) -> Result<LockGraph, ManifestError> {
     // For each entry, the entries that depend on it.
     let mut dependants: Vec<Vec<usize>> = vec![Vec::new(); entries.len()];
     for (index, e) in entries.iter().enumerate() {
-        graph.pin(&e.package, &e.version);
+        graph.pin(
+            &e.package,
+            &e.version,
+            e.source.clone(),
+            e.checksum.iter().cloned().collect(),
+        );
         for (name, range) in &e.requests {
             match resolve(name, range) {
                 Some(target) => {
@@ -183,10 +191,84 @@ fn entry(item: &yaml::Entry) -> Result<Entry, ManifestError> {
     Ok(Entry {
         package: package.to_owned(),
         version: version.to_owned(),
+        source: field("resolution").map_or(LockSource::ASSUMED, resolution_source),
+        checksum: field("checksum").map(str::to_owned),
         requests,
         peers,
         optional_peers,
     })
+}
+
+/// The source a `resolution` (`name@<protocol>...`) names. The `npm:`
+/// protocol installs from the registry the project's settings name, which
+/// the lock does not; a git source carries `#commit=`; a `workspace:`
+/// names its folder. A `link:`, `portal:` or `file:` path is relative to
+/// the workspace its `::locator=` names; one whose workspace cannot be told
+/// is kept as written.
+fn resolution_source(resolution: &str) -> LockSource {
+    let Some(name) = yarn_descriptor_name(resolution) else {
+        return LockSource::Other(resolution.to_owned());
+    };
+    let rest = &resolution[name.len() + 1..];
+    if rest.starts_with("npm:") {
+        return LockSource::ASSUMED;
+    }
+    if let Some(folder) = rest.strip_prefix("workspace:") {
+        let folder = folder.split("::").next().unwrap_or_default();
+        return LockSource::Path(Some(folder.to_owned()));
+    }
+    let local = ["link:", "portal:", "file:"]
+        .iter()
+        .find_map(|protocol| rest.strip_prefix(protocol));
+    if let Some(written) = local {
+        let (folder, params) = written.split_once("::").unwrap_or((written, ""));
+        return locator_workspace(params).map_or_else(
+            || LockSource::Other(rest.to_owned()),
+            |workspace| LockSource::Path(Some(join_relative(&workspace, folder))),
+        );
+    }
+    git_at_commit(rest)
+        .filter(|_| rest.contains("#commit="))
+        .unwrap_or_else(|| LockSource::Other(rest.to_owned()))
+}
+
+/// The folder of the workspace a `locator=` parameter names
+/// (`app%40workspace%3A.` is `.`). `None` when no locator is written or it
+/// names no workspace.
+fn locator_workspace(params: &str) -> Option<String> {
+    let encoded = params
+        .split('&')
+        .find_map(|param| param.strip_prefix("locator="))?;
+    let locator = percent_decoded(encoded)?;
+    let name = yarn_descriptor_name(&locator)?;
+    locator[name.len() + 1..]
+        .strip_prefix("workspace:")
+        .map(str::to_owned)
+}
+
+/// `text` with each `%XX` escape decoded; `None` when the bytes are not
+/// UTF-8. A `%` with no two hex digits after it is kept as written.
+fn percent_decoded(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let escape = (bytes[i] == b'%')
+            .then(|| text.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match escape {
+            Some(byte) => {
+                out.push(byte);
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// The entries of the mapping under `key`; none when the key is absent or empty.
@@ -413,6 +495,42 @@ __metadata:
                 ("string-width", "4.2.3"),
             ]
         );
+    }
+
+    /// A `link:`, `portal:` or `file:` path is relative to the workspace its
+    /// `::locator=` names; the source is relative to the lock's folder. A path
+    /// whose workspace cannot be told is kept as written.
+    #[test]
+    fn a_local_resolution_is_relative_to_its_locators_workspace() {
+        let path = |folder: &str| LockSource::Path(Some(folder.to_owned()));
+        let other = |text: &str| LockSource::Other(text.to_owned());
+        let cases = [
+            (
+                "linked@link:./linked::locator=app%40workspace%3A.",
+                path("linked"),
+            ),
+            (
+                "shared@link:../shared::locator=lib%40workspace%3Apackages%2Flib",
+                path("packages/shared"),
+            ),
+            (
+                "local@portal:./local::locator=app%40workspace%3A.",
+                path("local"),
+            ),
+            (
+                "v@file:./v.tgz::locator=%40scope%2Flib%40workspace%3Apackages%2Flib",
+                path("packages/lib/v.tgz"),
+            ),
+            (
+                "x@link:./x::locator=dep%40npm%3A1.0.0",
+                other("link:./x::locator=dep%40npm%3A1.0.0"),
+            ),
+            ("y@link:./y", other("link:./y")),
+            ("lib@workspace:packages/lib", path("packages/lib")),
+        ];
+        for (resolution, want) in cases {
+            assert_eq!(resolution_source(resolution), want, "{resolution}");
+        }
     }
 
     /// Every edge names the entry its descriptor lists; a peer goes to what

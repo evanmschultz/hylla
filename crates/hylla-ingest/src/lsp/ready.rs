@@ -6,7 +6,7 @@
 //! name empty — which a pass would read as "calls nothing". So a server is
 //! ready only on an answer that reaches ANOTHER file, at one of several uses
 //! of imported names ([`Client::await_ready_by`]), asked in three tiers
-//! ([`Origin`]). First, uses whose import reaches, by its module name, a
+//! (`Origin`). First, uses whose import reaches, by its module name, a
 //! file of the same language family that declares the name: a loaded server
 //! always follows such a name. Next, uses of a name such a file declares
 //! where the import cannot be traced to it (a path alias, a bare package
@@ -122,6 +122,18 @@ pub(crate) const AT_OWN_NAME: &str = "the readiness probe at the declaration's o
 /// at uses of imported names.
 pub(crate) const AT_USES: &str = "the readiness probe at the uses of imported names";
 
+/// Which readiness gate asked a request that ran out its bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskedAt {
+    /// No gate that names its places: a query, or a readiness wait whose
+    /// places are not known.
+    Unnamed,
+    /// The gate at a declaration's own name.
+    OwnName,
+    /// The gate at uses of imported names.
+    Uses,
+}
+
 /// Where a readiness gate asked, when no answer there showed the project
 /// loaded within the bound.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +155,15 @@ impl GateAsked {
 
     fn uses(probes: &[Probe]) -> Self {
         Self::Uses(probes.iter().map(Probed::of).collect())
+    }
+
+    /// Which gate asked, as the refusal's message reads it.
+    pub(crate) fn kind(&self) -> AskedAt {
+        match self {
+            Self::Nowhere => AskedAt::Unnamed,
+            Self::OwnName(_) => AskedAt::OwnName,
+            Self::Uses(_) => AskedAt::Uses,
+        }
     }
 
     /// What a refusal says was asked: the readiness probe, and where it
@@ -362,6 +383,75 @@ fn names_a_scheme(specifier: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
+/// The modules Node provides under a bare name, which a project file never
+/// is.
+const NODE_BUILTINS: &[&str] = &[
+    "assert",
+    "async_hooks",
+    "buffer",
+    "child_process",
+    "cluster",
+    "console",
+    "constants",
+    "crypto",
+    "dgram",
+    "diagnostics_channel",
+    "dns",
+    "domain",
+    "events",
+    "fs",
+    "http",
+    "http2",
+    "https",
+    "inspector",
+    "module",
+    "net",
+    "os",
+    "path",
+    "perf_hooks",
+    "process",
+    "punycode",
+    "querystring",
+    "readline",
+    "repl",
+    "stream",
+    "string_decoder",
+    "sys",
+    "timers",
+    "tls",
+    "trace_events",
+    "tty",
+    "url",
+    "util",
+    "v8",
+    "vm",
+    "wasi",
+    "worker_threads",
+    "zlib",
+];
+
+/// The subpaths Node itself provides under a built-in's name. Any other
+/// subpath (`util/format`) is a package's, never a built-in.
+const NODE_SUBPATHS: &[&str] = &[
+    "assert/strict",
+    "dns/promises",
+    "fs/promises",
+    "path/posix",
+    "path/win32",
+    "readline/promises",
+    "stream/consumers",
+    "stream/promises",
+    "stream/web",
+    "timers/promises",
+    "util/types",
+];
+
+/// Whether an import `specifier` names a Node built-in module: exactly by
+/// its bare name (`path`) or by one of Node's own subpaths (`fs/promises`).
+fn names_a_node_builtin(specifier: &str) -> bool {
+    NODE_BUILTINS.contains(&specifier) || NODE_SUBPATHS.contains(&specifier)
+}
+
 /// The family of languages whose files import one another's names: a
 /// JavaScript file imports a TypeScript file's names, never a Rust file's.
 fn family(language: &str) -> &str {
@@ -529,19 +619,20 @@ impl Reach {
 enum Origin {
     /// The import that binds the name reaches, by its module name, a file of
     /// the same language family that declares it ([`Reach`]): a loaded server
-    /// always follows it out of its file. GateAsked first.
+    /// always follows it out of its file. Asked first.
     Reached,
     /// A file of the same language family declares the name, but the import
     /// cannot be traced to it: a path alias, a bare package or module name, a
     /// Rust path from another crate, or a path to a file that may re-export
-    /// it. GateAsked next. Either tier chooses the import gate, so a scope whose
+    /// it. Asked next. Either tier chooses the import gate, so a scope whose
     /// project imports cannot be traced is never left to the own-name gate,
     /// which a server with no ready signal passes while it still loads.
     Declared,
-    /// Neither, or a scheme module (`node:fs`) or Rust's standard library
-    /// binds the name: it leaves its file only when the server has that
-    /// runtime or package, so it proves nothing about the project. GateAsked
-    /// last, and never the reason a gate is planned.
+    /// Neither, or a runtime module binds the name (a scheme module such as
+    /// `node:fs`, a Node built-in such as `fs`, or Rust's standard library):
+    /// it leaves its file only when the server has that runtime or package,
+    /// so it proves nothing about the project. Asked last, and never the
+    /// reason a gate is planned.
     Outside,
 }
 
@@ -553,8 +644,8 @@ struct Binding {
     name: String,
     /// Where that module's name leads.
     reach: Reach,
-    /// Whether that module is the runtime's: a scheme module, or Rust's
-    /// standard library.
+    /// Whether that module is the runtime's: a scheme module, a Node
+    /// built-in module, or Rust's standard library.
     runtime: bool,
 }
 
@@ -587,6 +678,7 @@ fn bindings(file: &FileFacts, files: &HashSet<&Utf8Path>) -> Vec<Binding> {
                 from = parent.to_owned();
             }
             let runtime = names_a_scheme(&from)
+                || (family == "script" && names_a_node_builtin(&from))
                 || (family == "rust"
                     && matches!(from.split("::").next(), Some("std" | "core" | "alloc")));
             out.push(Binding {
@@ -603,6 +695,12 @@ fn bindings(file: &FileFacts, files: &HashSet<&Utf8Path>) -> Vec<Binding> {
 /// The folder a Rust module `name` that `file` declares (`mod name;`) is
 /// read from, when the project's file list shows its file there: beside a
 /// crate root or `mod.rs`, else in the folder named after the file.
+///
+/// A crate root is `lib.rs` or `main.rs`; a file directly under `src/bin`
+/// unless `src/bin.rs` makes that folder a module; and `build.rs` or a file
+/// directly under `tests`, `examples` or `benches` beside a crate's
+/// `src/lib.rs` or `src/main.rs`, so a module folder of that name inside
+/// `src` is not read as one.
 fn rust_module(file: &FileFacts, name: &str, files: &HashSet<&Utf8Path>) -> Option<Utf8PathBuf> {
     let declares = file
         .scopes
@@ -617,9 +715,26 @@ fn rust_module(file: &FileFacts, name: &str, files: &HashSet<&Utf8Path>) -> Opti
     }
     let path = &file.linkage.file_path;
     let folder = path.parent()?;
-    let base = match path.file_name()? {
-        "lib.rs" | "main.rs" | "mod.rs" => folder.to_owned(),
-        _ => folder.join(path.file_stem()?),
+    let holds_a_crate = |at: &Utf8Path| {
+        ["src/lib.rs", "src/main.rs"]
+            .iter()
+            .any(|root| files.contains(at.join(root).as_path()))
+    };
+    let root = match path.file_name()? {
+        "lib.rs" | "main.rs" | "mod.rs" => true,
+        "build.rs" => holds_a_crate(folder),
+        _ => match (folder.file_name(), folder.parent()) {
+            (Some("tests" | "examples" | "benches"), Some(up)) => holds_a_crate(up),
+            (Some("bin"), Some(src)) => {
+                src.file_name() == Some("src") && !files.contains(src.join("bin.rs").as_path())
+            }
+            _ => false,
+        },
+    };
+    let base = if root {
+        folder.to_owned()
+    } else {
+        folder.join(path.file_stem()?)
     };
     let at = base.join(name);
     (files.contains(at.with_extension("rs").as_path())
@@ -640,20 +755,41 @@ fn project_files<'a>(
         .collect()
 }
 
-/// The [`Origin`] of `use_site`, in `file`, whose imports bind `bound`.
+/// The files each name is declared in, `declared` split by the language
+/// family of each declaring file, so a plan works out each file's family
+/// once.
+fn by_family<'a>(
+    declared: &HashMap<&'a str, HashSet<&'a Utf8Path>>,
+) -> HashMap<&'static str, HashMap<&'a str, Vec<&'a Utf8Path>>> {
+    let mut families: HashMap<&Utf8Path, Option<&'static str>> = HashMap::new();
+    let mut out: HashMap<&'static str, HashMap<&str, Vec<&Utf8Path>>> = HashMap::new();
+    for (name, files) in declared {
+        for &file in files {
+            if let Some(family) = *families.entry(file).or_insert_with(|| family_at(file)) {
+                out.entry(family)
+                    .or_default()
+                    .entry(*name)
+                    .or_default()
+                    .push(file);
+            }
+        }
+    }
+    out
+}
+
+/// The [`Origin`] of `use_site`, in `file`, whose imports bind `bound`,
+/// `declared` holding the files of `file`'s language family each name is
+/// declared in.
 fn origin(
     use_site: &Occurrence,
     file: &FileFacts,
     bound: &[Binding],
-    declared: &HashMap<&str, HashSet<&Utf8Path>>,
+    declared: &HashMap<&str, Vec<&Utf8Path>>,
 ) -> Origin {
-    let family = family(file.linkage.lang.name());
     let declares = |name: &str, at: &dyn Fn(&Utf8Path) -> bool| {
-        declared.get(name).is_some_and(|files| {
-            files
-                .iter()
-                .any(|f| *f != file.linkage.file_path && family_at(f) == Some(family) && at(f))
-        })
+        declared
+            .get(name)
+            .is_some_and(|files| files.iter().any(|f| *f != file.linkage.file_path && at(f)))
     };
     let binding: Vec<&Binding> = bound
         .iter()
@@ -790,6 +926,8 @@ impl ReadyGates {
             outside: Vec<Probe>,
         }
         let files = project_files(facts, declared);
+        let families = by_family(declared);
+        let none = HashMap::new();
         let mut by_language: BTreeMap<String, Uses> = BTreeMap::new();
         for file in facts {
             let Some(label) = serving(scopes, file.linkage.lang.name(), &file.linkage.file_path)
@@ -797,25 +935,31 @@ impl ReadyGates {
                 continue;
             };
             let held = by_language.entry(label.to_owned()).or_default();
-            if [&held.reached, &held.declared, &held.outside]
-                .iter()
-                .all(|probes| probes.len() >= READY_CANDIDATES)
-            {
+            // The gate asks the first tier first and keeps only the bound, so
+            // once that tier is full no later file changes it.
+            if held.reached.len() >= READY_CANDIDATES {
                 continue;
             }
             let Some(scopes) = file.scopes.as_ref() else {
                 continue;
             };
-            let bound = bindings(file, &files);
-            // Per file, the first use of each origin.
-            let (mut reached, mut known, mut outside) = (None, None, None);
             // `_` names nothing a server resolves; bage refuses a probe on it.
-            for use_site in scopes
+            let mut uses = scopes
                 .occurrences
                 .iter()
                 .filter(|o| o.resolution == Resolution::ImportedName && o.name != "_")
-            {
-                let first = match origin(use_site, file, &bound, declared) {
+                .peekable();
+            if uses.peek().is_none() {
+                continue;
+            }
+            let bound = bindings(file, &files);
+            let declared_here = families
+                .get(family(file.linkage.lang.name()))
+                .unwrap_or(&none);
+            // Per file, the first use of each origin.
+            let (mut reached, mut known, mut outside) = (None, None, None);
+            for use_site in uses {
+                let first = match origin(use_site, file, &bound, declared_here) {
                     Origin::Reached => &mut reached,
                     Origin::Declared => &mut known,
                     Origin::Outside => &mut outside,
@@ -1183,6 +1327,62 @@ mod tests {
                 "run.mjs",
                 "import { spawn } from \"child_process\";\n\nexport function run() {\n  return spawn(\"ls\");\n}\n",
                 &[("spawn", "src/lib.rs"), ("spawn", "spawner.mjs")],
+                Origin::Outside,
+            ),
+            (
+                "a bare path import beside a project join",
+                "typescript",
+                "run.ts",
+                "import { join } from \"path\";\n\nexport const p = join(\"a\", \"b\");\n",
+                &[("join", "src/join.ts")],
+                Origin::Outside,
+            ),
+            (
+                "a runtime module's subpath beside a project name",
+                "typescript",
+                "run.ts",
+                "import { readFile } from \"fs/promises\";\n\nexport const t = readFile(\"a\");\n",
+                &[("readFile", "src/files.ts")],
+                Origin::Outside,
+            ),
+            (
+                "a made-up subpath of a runtime module (util/format) beside a project name",
+                "typescript",
+                "run.ts",
+                "import { f } from \"util/format\";\n\nexport const t = f(\"a\");\n",
+                &[("f", "src/f.ts")],
+                Origin::Declared,
+            ),
+            (
+                "a made-up subpath of a runtime module (events/bus) beside a project name",
+                "typescript",
+                "run.ts",
+                "import { f } from \"events/bus\";\n\nexport const t = f(\"a\");\n",
+                &[("f", "src/f.ts")],
+                Origin::Declared,
+            ),
+            (
+                "a made-up subpath of a runtime module (crypto/hash) beside a project name",
+                "typescript",
+                "run.ts",
+                "import { f } from \"crypto/hash\";\n\nexport const t = f(\"a\");\n",
+                &[("f", "src/f.ts")],
+                Origin::Declared,
+            ),
+            (
+                "a real Node subpath (stream/web) beside a project name",
+                "typescript",
+                "run.ts",
+                "import { ReadableStream } from \"stream/web\";\n\nexport const t = new ReadableStream();\n",
+                &[("ReadableStream", "src/streams.ts")],
+                Origin::Outside,
+            ),
+            (
+                "a bare package that is no runtime module beside a project name",
+                "typescript",
+                "run.ts",
+                "import { useState } from \"react\";\n\nexport const s = useState(1);\n",
+                &[("useState", "src/hooks.ts")],
                 Origin::Declared,
             ),
             (
@@ -1247,7 +1447,7 @@ mod tests {
                 "run.ts",
                 "import { readFileSync } from \"fs\";\n\nexport const text = readFileSync(\"a\");\n",
                 &[("readFileSync", "src/fs.ts")],
-                Origin::Declared,
+                Origin::Outside,
             ),
             (
                 "a bare package name no project file declares a name of",
@@ -1330,6 +1530,62 @@ mod tests {
                 Origin::Reached,
             ),
             (
+                "a module an integration test root declares",
+                "rust",
+                "tests/a.rs",
+                "mod helpers;\n\nuse helpers::assist;\n\n#[test]\nfn t() {\n    assist();\n}\n",
+                &[("assist", "tests/helpers.rs"), ("run", "src/lib.rs")],
+                Origin::Reached,
+            ),
+            (
+                "a module a binary root under src/bin declares",
+                "rust",
+                "src/bin/tool.rs",
+                "mod cli;\n\nuse cli::run;\n\nfn main() {\n    run();\n}\n",
+                &[("run", "src/bin/cli.rs")],
+                Origin::Reached,
+            ),
+            (
+                "a module an example root declares",
+                "rust",
+                "examples/demo.rs",
+                "mod setup;\n\nuse setup::start;\n\nfn main() {\n    start();\n}\n",
+                &[("start", "examples/setup.rs"), ("run", "src/main.rs")],
+                Origin::Reached,
+            ),
+            (
+                "a module a bench root declares",
+                "rust",
+                "benches/speed.rs",
+                "mod setup;\n\nuse setup::start;\n\nfn main() {\n    start();\n}\n",
+                &[("start", "benches/setup.rs"), ("run", "src/lib.rs")],
+                Origin::Reached,
+            ),
+            (
+                "a module a build script declares",
+                "rust",
+                "build.rs",
+                "mod generate;\n\nuse generate::emit;\n\nfn main() {\n    emit();\n}\n",
+                &[("emit", "generate.rs"), ("run", "src/lib.rs")],
+                Origin::Reached,
+            ),
+            (
+                "a tests module inside src is no crate root",
+                "rust",
+                "src/tests/a.rs",
+                "mod helpers;\n\nuse helpers::assist;\n\npub fn t() {\n    assist();\n}\n",
+                &[("assist", "src/tests/helpers.rs"), ("run", "src/lib.rs")],
+                Origin::Declared,
+            ),
+            (
+                "a build.rs module inside src is no crate root",
+                "rust",
+                "src/build.rs",
+                "mod generate;\n\nuse generate::emit;\n\npub fn t() {\n    emit();\n}\n",
+                &[("emit", "src/generate.rs"), ("run", "src/lib.rs")],
+                Origin::Declared,
+            ),
+            (
                 "the same path with no module declared: another crate",
                 "rust",
                 "src/lib.rs",
@@ -1405,6 +1661,11 @@ mod tests {
         }
         let file = &facts[0];
         let files = project_files(facts, &by_name);
+        let families = by_family(&by_name);
+        let none = HashMap::new();
+        let declared_here = families
+            .get(family(file.linkage.lang.name()))
+            .unwrap_or(&none);
         let use_site = file
             .scopes
             .as_ref()
@@ -1415,7 +1676,7 @@ mod tests {
                     .find(|o| o.resolution == Resolution::ImportedName)
             })
             .expect("a use of an imported name");
-        origin(use_site, file, &bindings(file, &files), &by_name)
+        origin(use_site, file, &bindings(file, &files), declared_here)
     }
 
     /// A scope whose imports cannot be traced to the files that declare their
@@ -1506,6 +1767,36 @@ mod tests {
                 character,
             });
             assert_eq!(probed.to_string(), want, "{name}");
+        }
+    }
+
+    /// A specifier is a Node built-in only by a built-in's exact name or one
+    /// of Node's own subpaths: a made-up subpath of a built-in is a package.
+    #[test]
+    fn a_node_builtin_is_an_exact_name_or_a_real_subpath() {
+        let cases = [
+            ("fs", true),
+            ("path", true),
+            ("fs/promises", true),
+            ("path/posix", true),
+            ("path/win32", true),
+            ("stream/promises", true),
+            ("stream/web", true),
+            ("stream/consumers", true),
+            ("timers/promises", true),
+            ("util/types", true),
+            ("dns/promises", true),
+            ("readline/promises", true),
+            ("assert/strict", true),
+            ("util/format", false),
+            ("events/bus", false),
+            ("crypto/hash", false),
+            ("fs/promises/x", false),
+            ("react", false),
+            ("", false),
+        ];
+        for (specifier, builtin) in cases {
+            assert_eq!(names_a_node_builtin(specifier), builtin, "{specifier:?}");
         }
     }
 
@@ -1785,5 +2076,27 @@ export function g(): number {
         assert_eq!(probes.len(), READY_CANDIDATES);
         let distinct: HashSet<&Utf8PathBuf> = probes.iter().map(|p| &p.path).collect();
         assert_eq!(distinct.len(), READY_CANDIDATES);
+    }
+
+    /// Once the first tier holds the bound, later files change nothing, so
+    /// the plan does not read them: here the last file is gone from disk, and
+    /// reading it would fail the plan.
+    #[test]
+    fn planning_stops_once_the_first_tier_is_full() {
+        let reaching =
+            "use crate::lib::take;\n\npub fn g(v: &mut Vec<u32>) -> Vec<u32> {\n    take(v)\n}\n";
+        let runtime =
+            "use std::mem::swap;\n\npub fn g(a: &mut u32, b: &mut u32) {\n    swap(a, b)\n}\n";
+        let mut files: Vec<(String, &str)> = (0..READY_CANDIDATES)
+            .map(|i| (format!("f{i:02}.rs"), reaching))
+            .collect();
+        files.push(("z.rs".to_owned(), runtime));
+        let borrowed: Vec<(&str, &str)> = files.iter().map(|(p, s)| (p.as_str(), *s)).collect();
+        let (dir, documents, facts) = world(&borrowed);
+        std::fs::remove_file(dir.path().join("z.rs")).expect("remove z.rs");
+        let gates = plan_imports("rust", &facts, &documents, &[("take", "lib.rs")]);
+        let probes = candidates(&gates, "rust");
+        assert_eq!(probes.len(), READY_CANDIDATES);
+        assert!(probes.iter().all(|p| p.path != "z.rs"), "{probes:?}");
     }
 }

@@ -2601,8 +2601,9 @@ where
             ) {
                 Ok(plans) => Arc::new(plans),
                 Err(error) => {
-                    // Planning asks no server, so none was waited for.
-                    phase.end_after("lsp.warmup", std::time::Duration::ZERO);
+                    // Planning asks no server, so no warm-up is recorded, and
+                    // dropping `phase` ends `lsp.passes` as incomplete.
+                    drop(phase);
                     return Err(error.into());
                 }
             };
@@ -3518,10 +3519,6 @@ impl<'t> PhaseClock<'t> {
         );
     }
 
-    fn end_after(mut self, before: &'static str, head: std::time::Duration) {
-        self.end_head(before, head);
-    }
-
     /// Ends the phase `before`, which held this phase's first `head` of wall
     /// time: recorded as `before` for that span, and this phase keeps the
     /// rest, so the two sum to the wall time and neither is counted twice.
@@ -3540,10 +3537,11 @@ impl<'t> PhaseClock<'t> {
     }
 }
 
-/// Records the language-server passes' time, in the order each part ended:
-/// the warm-up, the head of `passes`; then each pass, as
-/// the passes' `Asked::spans` lists them, with its edge count when the fold
-/// gave one; then `passes` itself, finished only when the fold succeeded.
+/// Records the language-server passes' time: first the warm-up, the head of
+/// `passes`, though a fast session may end a pass before the last server is
+/// ready; then each pass in the order it ended, as the passes' `Asked::spans`
+/// lists them, with its edge count when the fold gave one; then `passes`
+/// itself, finished only when the fold succeeded.
 fn record_passes(
     mut passes: PhaseClock<'_>,
     warm_up: std::time::Duration,
@@ -6923,7 +6921,19 @@ mod tests {
     }
 
     /// [`rust_analyzer`] with `declare` applied to each shipped candidate.
+    /// The test must run in nextest's `real-server` group
+    /// ([`crate::testing::assert_in_real_server_group`]).
     fn rust_analyzer_declared(
+        declare: impl Fn(crate::lsp::detect::ServerCandidate) -> crate::lsp::detect::ServerCandidate,
+    ) -> LanguageServers {
+        crate::testing::assert_in_real_server_group();
+        shipped_rust_declared(declare)
+    }
+
+    /// The shipped rust declaration, `declare` applied to each candidate, for
+    /// a test that starts no server: its project refuses at the locate step,
+    /// which runs before any server spawns.
+    fn shipped_rust_declared(
         declare: impl Fn(crate::lsp::detect::ServerCandidate) -> crate::lsp::detect::ServerCandidate,
     ) -> LanguageServers {
         let shipped = hylla_settings::shipped_lsp_declarations().expect("shipped seed parses");
@@ -9900,7 +9910,9 @@ mod tests {
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
-                rust_analyzer()
+                // The real `cargo locate-project` refuses `fixtures/stray`
+                // before any server spawns, so no real server starts here.
+                shipped_rust_declared(|candidate| candidate)
                     .in_workspace_root(workspace)
                     .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
@@ -11708,6 +11720,7 @@ mod tests {
             let (blobs, _bd) = blob_store();
             let mut bounds = session_bounds(std::time::Duration::from_secs(60));
             bounds.ready_deadline = std::time::Duration::from_secs(120);
+            crate::testing::assert_in_real_server_group();
             let tsc = LanguageServers::new([(
                 "typescript".to_owned(),
                 vec![crate::lsp::detect::ServerCandidate::new(
@@ -11788,6 +11801,7 @@ mod tests {
         ] {
             std::fs::write(root.join(path), text).expect("write fixture");
         }
+        crate::testing::assert_in_real_server_group();
         let shipped = hylla_settings::shipped_lsp_declarations().expect("shipped seed parses");
         let go = shipped
             .iter()
@@ -12056,6 +12070,7 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = std::time::Duration::from_secs(120);
+        crate::testing::assert_in_real_server_group();
         let gopls = LanguageServers::new([(
             "go".to_owned(),
             vec![crate::lsp::detect::ServerCandidate::new(
@@ -12437,7 +12452,8 @@ mod tests {
         tracing::subscriber::with_default(events.clone(), || {
             let mut phase = PhaseClock::start(&timings, &artifact, "lsp.passes");
             phase.started -= std::time::Duration::from_millis(300);
-            phase.end_after("lsp.warmup", std::time::Duration::from_millis(200));
+            phase.end_head("lsp.warmup", std::time::Duration::from_millis(200));
+            drop(phase);
             PhaseClock::start(&timings, &artifact, "parse").finish(1);
         });
         let events = events.0.lock().unwrap();
