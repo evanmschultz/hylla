@@ -14,7 +14,7 @@
 
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use hylla_llm::{
@@ -212,6 +212,32 @@ pub fn counting_text_embedding_runtime(
         EmbeddingsReply::Vectors(call.inputs.iter().map(|t| text_vector(t)).collect())
     });
     (runtime(&base_url, model, max_input_tokens, fallback), calls)
+}
+
+/// A runtime under `model` whose vectors are [`text_vector`] of `salt` and
+/// the input, plus every input its own provider received, call by call. Two
+/// salts give one text two vectors, so a test can tell a vector copied from an
+/// earlier ingest from one made again.
+#[must_use]
+pub fn recording_text_embedding_runtime(
+    model: &str,
+    salt: &'static str,
+) -> (ContentEmbeddingRuntime, Arc<Mutex<Vec<Vec<String>>>>) {
+    let inputs = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&inputs);
+    let (base_url, _) = spawn_embeddings_server(move |call| {
+        seen.lock().expect("inputs").push(call.inputs.clone());
+        EmbeddingsReply::Vectors(
+            call.inputs
+                .iter()
+                .map(|t| text_vector(&format!("{salt}{t}")))
+                .collect(),
+        )
+    });
+    (
+        runtime(&base_url, model, 8_192, FallbackPolicy::Reject),
+        inputs,
+    )
 }
 
 /// The shipped per-language unit declaration, as a host reading a freshly
