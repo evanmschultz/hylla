@@ -724,7 +724,7 @@ export function FlowSurface({
   } | null>(null);
   const focused =
     focusedAt !== null && focusedAt.index === index ? focusedAt.box : null;
-  // The box that had the keys when the canvas took over, the same way: the
+  // The box that has the keys while the canvas shows, the same way: the
   // surface holds the keys meanwhile, and gives them back when the box is on
   // the page again, if it is still of this layout.
   const parked = useRef<{ box: number; index: FlowIndex } | null>(null);
@@ -1515,8 +1515,12 @@ export function FlowSurface({
   } | null>(null);
   const stepOpen =
     stepState !== null && stepState.index === index ? stepState : null;
+  // The box a step gave the keys to, until it is on the page.
+  const pendingFocus = useRef<{ box: number; index: FlowIndex } | null>(null);
   // A new layout closes the list. Its keys go back to the box it opened
-  // from, when the new layout has that box on the page, else to the surface.
+  // from, as goTo gives them, so the next step starts from it: on the page it
+  // takes them; off the page it is drawn and then takes them; while the
+  // canvas shows, the surface takes them with that box parked.
   const stepGone =
     stepState !== null && stepState.index !== index ? stepState : null;
   useLayoutEffect(() => {
@@ -1531,8 +1535,17 @@ export function FlowSurface({
       box === undefined || overview
         ? null
         : host.querySelector<HTMLElement>(`[data-flow-node="${box}"]`);
-    (el ?? host).focus({ preventScroll: true });
-  }, [stepGone, nodeIndex, overview]);
+    if (el !== null) {
+      el.focus({ preventScroll: true });
+      return;
+    }
+    if (box !== undefined && overview) parked.current = { box, index };
+    // The surface holds the keys until an off-page box is drawn.
+    host.focus({ preventScroll: true });
+    if (box === undefined || overview) return;
+    pendingFocus.current = { box, index };
+    setFocusedAt({ box, index });
+  }, [stepGone, nodeIndex, overview, index]);
 
   // The list's size as drawn: its names wrap, so it is measured, not guessed.
   const [stepSize, setStepSize] = useState({ w: 0, h: 0 });
@@ -1554,8 +1567,6 @@ export function FlowSurface({
     return () => observer.disconnect();
   }, [stepShown, measureStep]);
 
-  // The box a step gave the keys to, until it is on the page.
-  const pendingFocus = useRef<{ box: number; index: FlowIndex } | null>(null);
   useLayoutEffect(() => {
     const want = pendingFocus.current;
     if (want === null) return;

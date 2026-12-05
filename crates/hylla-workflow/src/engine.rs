@@ -42,6 +42,7 @@ use std::fs::File;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -76,6 +77,9 @@ use crate::validate::{ValidationError, validate};
 pub struct CancelToken {
     rx: watch::Receiver<bool>,
     tx: Arc<watch::Sender<bool>>,
+    /// The same request as a plain flag, for sync code that cannot await the
+    /// channel: a hook's interrupt handler reads it.
+    flag: Arc<AtomicBool>,
 }
 
 impl Default for CancelToken {
@@ -91,6 +95,7 @@ impl CancelToken {
         Self {
             rx,
             tx: Arc::new(tx),
+            flag: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -99,6 +104,14 @@ impl CancelToken {
     /// that is unreachable — ignored deliberately.
     pub fn cancel(&self) {
         let _ = self.tx.send(true);
+        // Raised after the send: whoever sees the flag also sees the channel
+        // cancelled, so a hook halted by it is never mistaken for a hook failure.
+        self.flag.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The cancel request as a flag a sync interrupt handler can read.
+    fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.flag)
     }
 
     /// Whether cancellation has been requested.
@@ -1033,6 +1046,7 @@ struct RunCtx<S> {
     sem: Arc<Semaphore>,
     retry: RetryPolicy,
     cancel: CancelToken,
+    clock: Clock,
 }
 
 impl<S> RunCtx<S> {
@@ -1078,6 +1092,7 @@ pub struct Engine<S> {
     emitter: Arc<EventEmitter>,
     max_concurrency: usize,
     retry: RetryPolicy,
+    clock: Clock,
 }
 
 impl<S: AgentSpawner + 'static> Engine<S> {
@@ -1098,7 +1113,15 @@ impl<S: AgentSpawner + 'static> Engine<S> {
             emitter,
             max_concurrency,
             retry,
+            clock: Arc::new(now_unix_ms),
         }
+    }
+
+    /// The same engine reading gate time from `clock` instead of the wall clock.
+    #[cfg(test)]
+    fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Execute one run to a terminal [`RunReport`].
@@ -1178,6 +1201,7 @@ impl<S: AgentSpawner + 'static> Engine<S> {
             sem: Arc::new(Semaphore::new(self.max_concurrency)),
             retry: self.retry.clone(),
             cancel,
+            clock: self.clock.clone(),
         });
 
         // A failed append may or may not have stored the row, so until it returns the drive
@@ -1376,7 +1400,7 @@ impl<S: AgentSpawner + 'static> Engine<S> {
             GateStatus::Answered => return Err(not_waiting("answered")),
             GateStatus::Expired => return Err(not_waiting("expired")),
         }
-        if now_unix_ms() >= row.open.deadline_ms {
+        if (self.clock)() >= row.open.deadline_ms {
             return Err(EngineError::GateExpired {
                 run_id: spec.run_id.clone(),
                 step_key: gate.to_string(),
@@ -1541,6 +1565,10 @@ async fn logged_end(
         (None, None) => LoggedEnd::Clear,
     })
 }
+
+/// The source of Unix milliseconds that gate deadlines are stated in and
+/// checked against; the wall clock outside tests.
+type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 /// Wall-clock Unix milliseconds — the clock gate deadlines are stated in.
 fn now_unix_ms() -> i64 {
@@ -2058,6 +2086,31 @@ fn select_conditional_arm(
     Ok(None)
 }
 
+/// Pick a conditional's arm on a blocking thread, raced against `cancel`. The
+/// blocking task is JOINED on both legs, so no quickjs thread outlives the step.
+async fn select_arm_or_cancel(
+    rt: HookRuntime,
+    arms: Vec<Arm>,
+    input: Value,
+    cancel: &CancelToken,
+) -> Result<Result<Option<usize>, (usize, HookError)>, StepOrEngine> {
+    // The flag halts the predicate at its next interrupt tick, so the join below
+    // returns at once instead of waiting out the hook deadline.
+    let rt = rt.with_cancel(cancel.flag());
+    let mut handle =
+        tokio::task::spawn_blocking(move || select_conditional_arm(&rt, &arms, &input));
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            // Reap the blocking task before leaving scope; its result is unused
+            // because the run is aborting.
+            let _ = handle.await;
+            Err(StepOrEngine::Cancelled)
+        }
+        r = &mut handle => r.map_err(|e| StepOrEngine::Engine(EngineError::Task(e.to_string()))),
+    }
+}
+
 /// Execute one `conditional` node: resolve its explicit `inputs` → cache-check
 /// (folding the hook seed, AC6) → on miss, pick the arm by predicate under the
 /// sandboxed hook runtime → run ONLY that arm's body → cache the completion.
@@ -2096,24 +2149,8 @@ async fn run_conditional<S: AgentSpawner + 'static>(
         return Err(StepOrEngine::Cancelled);
     }
 
-    // Predicate evaluation on a blocking thread, raced against cancel. Owned
-    // clones move in (the runtime is `Send`); the handle is JOINED on both legs.
     let rt = HookRuntime::with_kinds(HookLimits::default(), seed, (*ctx.hook_kinds).clone());
-    let arms_eval = arms.clone();
-    let input_eval = resolved.clone();
-    let mut handle =
-        tokio::task::spawn_blocking(move || select_conditional_arm(&rt, &arms_eval, &input_eval));
-    let selected = tokio::select! {
-        biased;
-        _ = ctx.cancel.cancelled() => {
-            // Cancelled mid-eval: still JOIN the blocking task (bounded by the hook
-            // wall-clock deadline) so the quickjs thread is reaped before we leave
-            // scope, then report the cancel. Result discarded — the run is aborting.
-            let _ = handle.await; // why: reap the joined blocking task; value unused on cancel.
-            return Err(StepOrEngine::Cancelled);
-        }
-        r = &mut handle => r.map_err(|e| StepOrEngine::Engine(EngineError::Task(e.to_string())))?,
-    };
+    let selected = select_arm_or_cancel(rt, arms.clone(), resolved.clone(), &ctx.cancel).await?;
 
     let arm_index = match selected {
         Ok(Some(i)) => i,
@@ -2309,7 +2346,7 @@ async fn settle_gate<S: AgentSpawner + 'static>(
             let cause = row.settled_event.map(EventId);
             take_expiry(ctx, site, scopes, output, cause).await
         }
-        GateStatus::Waiting if now_unix_ms() < row.open.deadline_ms => {
+        GateStatus::Waiting if (ctx.clock)() < row.open.deadline_ms => {
             Err(StepOrEngine::Suspended(SuspendedGate::from_row(&row)))
         }
         GateStatus::Waiting => {
@@ -2384,7 +2421,7 @@ async fn open_gate<S>(ctx: &RunCtx<S>, gate: &Gate, key_str: String, done: Cause
             }),
         )
         .await?;
-    let deadline_ms = now_unix_ms().saturating_add(timeout);
+    let deadline_ms = (ctx.clock)().saturating_add(timeout);
     ctx.emitter
         .settings()
         .gate_open(&GateOpen {
@@ -4290,58 +4327,45 @@ mod tests {
         );
     }
 
-    /// AC5 (cancellation) + W9-D falsifier RIDER: cancelling while a predicate
-    /// busy-loops must JOIN the blocking eval task BEFORE `run` returns — no
-    /// detached quickjs thread outlives the run. LOCKED via blocking-pool
-    /// saturation: the runtime is built with a SINGLE blocking thread, so the
-    /// parked `while(true)` predicate owns it until its 1s hook deadline. Once
-    /// `run` returns `Cancelled`, a probe `spawn_blocking` MUST complete fast —
-    /// proving the eval task was reaped (the `handle.await` at `run_conditional`'s
-    /// cancel arm ran). Delete that join and the detached predicate still owns the
-    /// sole blocking thread, the probe queues behind it, and the 300ms timeout
-    /// trips → this test FAILS (the join is load-bearing, not decorative).
+    /// AC5 (cancellation): a cancel halts a busy-looping predicate at once, long
+    /// before its 30 s hook deadline, and the blocking task is JOINED before the
+    /// step returns: with a SINGLE blocking thread, a probe queued after the
+    /// return runs. Fails without the cancel flag in the hook runtime: the
+    /// predicate keeps the thread until its deadline and the 10 s bound trips.
     #[test]
-    fn conditional_cancel_joins_blocking_eval() {
-        use std::sync::atomic::AtomicBool;
+    fn a_cancel_halts_a_running_predicate_and_joins_its_thread() {
         let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
+            .worker_threads(2)
             .max_blocking_threads(1)
             .enable_all()
             .build()
             .expect("runtime");
         rt.block_on(async {
-            let (_tmp, cache) = cache_dir();
-            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-            let d = cond_def(
-                Inputs::new(),
-                vec![
-                    arm(Some("(() => { while (true) {} })()"), "t"),
-                    arm(None, "d"),
-                ],
-            );
-            let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+            let limits = HookLimits {
+                ops_budget: u64::MAX,
+                deadline: Duration::from_secs(30),
+                ..HookLimits::default()
+            };
+            let arms = vec![
+                arm(Some("(() => { while (true) {} })()"), "t"),
+                arm(None, "d"),
+            ];
             let cancel = CancelToken::new();
-            let c2 = cancel.clone();
-            let run = tokio::spawn(async move { engine.run(seeded_spec("r", d, 1), cancel).await });
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            c2.cancel();
-            let r = run.await.expect("join run").expect("run");
-            assert_eq!(r.status, RunStatus::Cancelled);
+            cancel.cancel();
+            let selected = tokio::time::timeout(
+                Duration::from_secs(10),
+                select_arm_or_cancel(HookRuntime::new(limits, 1), arms, json!({}), &cancel),
+            )
+            .await
+            .expect("the cancel halts the predicate before its deadline");
+            assert!(matches!(selected, Err(StepOrEngine::Cancelled)));
 
-            // Join-lock probe: the sole blocking thread must be FREE now. Without
-            // the cancel-arm join the detached predicate holds it until the 1s
-            // deadline, so this probe cannot complete within 300ms.
-            let marker = Arc::new(AtomicBool::new(false));
-            let m2 = marker.clone();
-            let probe = tokio::task::spawn_blocking(move || m2.store(true, Ordering::SeqCst));
-            tokio::time::timeout(Duration::from_millis(300), probe)
+            let probe = tokio::task::spawn_blocking(|| 7);
+            let probed = tokio::time::timeout(Duration::from_secs(10), probe)
                 .await
-                .expect("blocking thread free ⇒ predicate eval was joined")
+                .expect("the sole blocking thread is free: the predicate was joined")
                 .expect("probe join");
-            assert!(
-                marker.load(Ordering::SeqCst),
-                "probe ran ⇒ join reaped the eval task"
-            );
+            assert_eq!(probed, 7);
         });
     }
 
@@ -4983,9 +5007,11 @@ mod tests {
     async fn a_refused_drive_does_not_expire_the_waiting_gate() {
         let stores = SharedStores::new().await;
         let run_id = "run-unknown-end-expiry";
-        let definition = gate_def(30, GateExpiry::Fail);
+        let definition = gate_def(600_000, GateExpiry::Fail);
+        let clock = FakeClock::new();
         let first = stores
             .engine(FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)), 0)
+            .with_clock(clock.clock())
             .run(spec(run_id, definition.clone()), CancelToken::new())
             .await
             .expect("first drive");
@@ -4993,7 +5019,7 @@ mod tests {
         stores
             .mark_unknown_end(run_id, &definition.id, "elsewhere")
             .await;
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        clock.advance(600_001);
         let gate_before = stores.db.gate_get(run_id, "ask").await.expect("get");
         assert_eq!(
             gate_before.as_ref().map(|g| g.status),
@@ -5004,6 +5030,7 @@ mod tests {
         let spawns = fake.spawns.clone();
         let refused = stores
             .engine(fake, 0)
+            .with_clock(clock.clock())
             .drive(spec(run_id, definition), CancelToken::new())
             .await;
         assert_eq!(refused.start, RunStart::NotStarted);
@@ -6914,6 +6941,26 @@ mod tests {
     // ---- A declared human gate suspends, survives a restart,
     // and resumes on an answer or its declared expiry ----
 
+    /// A gate clock that moves only when a test advances it.
+    struct FakeClock(Arc<std::sync::atomic::AtomicI64>);
+
+    impl FakeClock {
+        fn new() -> Self {
+            Self(Arc::new(std::sync::atomic::AtomicI64::new(
+                1_700_000_000_000,
+            )))
+        }
+
+        fn clock(&self) -> Clock {
+            let now = Arc::clone(&self.0);
+            Arc::new(move || now.load(Ordering::SeqCst))
+        }
+
+        fn advance(&self, ms: i64) {
+            self.0.fetch_add(ms, Ordering::SeqCst);
+        }
+    }
+
     /// `s0 → ask(gated) → next`, where `next` reads the gate's answer as a
     /// declared input. `fallback` is the dormant expiry handler when `expiry`
     /// names it.
@@ -7174,7 +7221,7 @@ mod tests {
         );
     }
 
-    /// THE ORACLE (b): a gate whose short declared timeout lapses unanswered
+    /// THE ORACLE (b): a gate whose declared timeout lapses unanswered
     /// fires its declared `on_expiry` step, which stands in for the recipient:
     /// its output is the answer the next step receives, and it records the
     /// expiry event as its cause. A late answer is refused.
@@ -7184,7 +7231,7 @@ mod tests {
         let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
         let (_tmp, cache) = cache_dir();
         let run_id = "run-expiry";
-        let definition = gate_def(50, GateExpiry::Step("fallback".into()));
+        let definition = gate_def(600_000, GateExpiry::Step("fallback".into()));
         let fake = FakeHarness::new(|req| {
             if req.step_key == "fallback" {
                 Behavior::Ok(json!("auto-approved"), 0)
@@ -7193,14 +7240,16 @@ mod tests {
             }
         });
         let received = fake.received.clone();
-        let engine = Engine::new(fake, cache, emitter, 4, RetryPolicy::none());
+        let clock = FakeClock::new();
+        let engine =
+            Engine::new(fake, cache, emitter, 4, RetryPolicy::none()).with_clock(clock.clock());
 
         let first = engine
             .run(spec(run_id, definition.clone()), CancelToken::new())
             .await
             .expect("first drive");
         assert_eq!(first.status, RunStatus::Suspended);
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        clock.advance(600_000);
 
         let late = engine
             .resume(
@@ -7241,14 +7290,16 @@ mod tests {
     #[tokio::test]
     async fn an_unanswered_fail_gate_fails_the_run_after_the_timeout() {
         let (_tmp, cache) = cache_dir();
+        let clock = FakeClock::new();
         let engine = Engine::new(
             FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)),
             cache,
             emitter().await,
             4,
             RetryPolicy::none(),
-        );
-        let definition = gate_def(30, GateExpiry::Fail);
+        )
+        .with_clock(clock.clock());
+        let definition = gate_def(600_000, GateExpiry::Fail);
         let first = engine
             .run(
                 spec("run-fail-gate", definition.clone()),
@@ -7257,7 +7308,7 @@ mod tests {
             .await
             .expect("first drive");
         assert_eq!(first.status, RunStatus::Suspended);
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        clock.advance(600_000);
         let driven = engine
             .run(spec("run-fail-gate", definition), CancelToken::new())
             .await

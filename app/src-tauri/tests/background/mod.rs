@@ -799,16 +799,17 @@ pub fn signal_token(token: &Token, sig: Signal) -> std::io::Result<bool> {
     probe_or_signal(token, number)
 }
 
+/// Whether the instance `token` names still runs. A pid reused by a new
+/// process that is itself exiting reads as present: the caller only waits on,
+/// within its own limit.
 #[cfg(target_os = "macos")]
 pub fn instance_present(token: &Token) -> std::io::Result<bool> {
     let pid = i32::try_from(token.pid())
         .ok()
         .filter(|&p| p > 1)
         .ok_or_else(|| std::io::Error::other("invalid launch pid"))?;
-    if let Some(now) = token_of(token.pid()) {
-        // Credentials can change within one lifetime. The kernel's pidversion
-        // distinguishes two lifetimes at this pid without signalling either.
-        return Ok(now.0[7] == token.0[7]);
+    if let Some(present) = present_by_reread(token, token_of(token.pid())) {
+        return Ok(present);
     }
     // A denied task-name read does not prove exit. Signal zero via kill only
     // queries the pid; ESRCH here proves the original instance cannot remain.
@@ -824,6 +825,11 @@ pub fn instance_present(token: &Token) -> std::io::Result<bool> {
     if let Some(present) = ps_stat(pid).as_deref().and_then(present_by_stat) {
         return Ok(present);
     }
+    // The pid may have been reaped and taken by a new process since the
+    // first read; that one's identity names another lifetime.
+    if let Some(present) = present_by_reread(token, token_of(token.pid())) {
+        return Ok(present);
+    }
     Err(std::io::Error::other(
         "pid exists but its instance identity is unreadable",
     ))
@@ -833,12 +839,20 @@ pub fn instance_present(token: &Token) -> std::io::Result<bool> {
 /// (`ps` then ends 1 and says nothing); `None` for any other failure.
 #[cfg(target_os = "macos")]
 fn ps_stat(pid: libc::c_int) -> Option<String> {
-    let out = Command::new("ps")
+    let out = Command::new("/bin/ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
         .output()
         .ok()?;
     let none_there = out.status.code() == Some(1) && out.stdout.is_empty() && out.stderr.is_empty();
     (out.status.success() || none_there).then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Whether the instance `token` names is the one at its pid now, from a read
+/// of that pid's identity: `None` when the read failed. Credentials can
+/// change within one lifetime; the kernel's pidversion distinguishes two
+/// lifetimes at one pid without signalling either.
+pub fn present_by_reread(token: &Token, now: Option<Token>) -> Option<bool> {
+    now.map(|now| now.0[7] == token.0[7])
 }
 
 /// Whether the instance a pid held is still present, from what `ps -o stat=`

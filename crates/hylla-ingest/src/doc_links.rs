@@ -90,7 +90,7 @@ impl DocLinks {
         html_anchors: &[HtmlAnchor],
     ) -> Self {
         debug_assert_eq!(sections.len(), section_ids.len(), "one id per section");
-        let anchors = github_slugs(sections.iter().map(|s| s.title.as_str()))
+        let anchors = github_slugs(sections.iter().map(|s| s.anchor_text.as_str()))
             .into_iter()
             .zip(section_ids.iter().cloned())
             .collect();
@@ -470,14 +470,26 @@ mod tests {
                 "in a heading's own line",
                 "# A\n\n## <a id=\"h\"></a>Sub\n",
                 "h",
-                // A section's title is its heading's text as written.
-                Some("<a id=\"h\"></a>Sub"),
+                // A section's title is its heading's text with its inline HTML dropped.
+                Some("Sub"),
             ),
             (
                 "a heading's slug is made without its inline HTML",
                 "# A\n\n## <a id=\"h\"></a>Sub\n",
                 "sub",
-                Some("<a id=\"h\"></a>Sub"),
+                Some("Sub"),
+            ),
+            (
+                "the space after a dropped tag stays in the slug, not in the title",
+                "# A\n\n## <a id=\"h\"></a> Sub\n",
+                "-sub",
+                Some("Sub"),
+            ),
+            (
+                "the space before a dropped tag stays in the slug, not in the title",
+                "# A\n\n## Sub <a name=\"h\"></a>\n",
+                "sub-",
+                Some("Sub"),
             ),
             (
                 "the deepest section that holds it",
@@ -585,14 +597,19 @@ mod tests {
     }
 
     /// A heading that holds an `<a id>` is named by its id and by its slug,
-    /// and both name the one section.
+    /// and both name the one section. The two headings' titles differ only in
+    /// a character reference, which a title keeps as written.
     #[test]
     fn a_heading_s_id_and_its_slug_name_the_same_section() {
-        let src = "# A\n\n## <a id=\"h\"></a>Sub\n\n## Sub\n";
+        let src = "# A\n\n## <a id=\"h\"></a>Sub &amp; Co\n\n## Sub & Co\n";
         let by_id = named_by(src, "h");
-        assert_eq!(by_id.as_deref(), Some("<a id=\"h\"></a>Sub"));
-        assert_eq!(named_by(src, "sub"), by_id, "the slug");
-        assert_eq!(named_by(src, "sub-1").as_deref(), Some("Sub"), "the repeat");
+        assert_eq!(by_id.as_deref(), Some("Sub &amp; Co"));
+        assert_eq!(named_by(src, "sub--co"), by_id, "the slug");
+        assert_eq!(
+            named_by(src, "sub--co-1").as_deref(),
+            Some("Sub & Co"),
+            "the repeat"
+        );
     }
 
     #[test]

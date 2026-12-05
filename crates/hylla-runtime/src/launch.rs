@@ -876,8 +876,8 @@ pub enum LaunchFault {
         state: AgentState,
     },
     /// A take-over of a name from a record of an earlier boot was refused before that record
-    /// was ended: the start folder the record keeps is missing, is not a folder, or could not
-    /// be checked, so the new agent could not start there.
+    /// was ended: the start folder the record keeps is missing, is not a folder, cannot be
+    /// entered, or could not be checked, so the new agent could not start there.
     #[error(transparent)]
     KeptStartFolder(Box<KeptStartFolderError>),
     /// The board entry was not minted.
@@ -969,8 +969,9 @@ pub enum KeptStartFolderFault {
     /// Something other than a folder is at the path.
     #[error("is not a folder")]
     NotAFolder,
-    /// The path could not be read: a folder above it that cannot be searched, a loop of links,
-    /// or a disk fault. The folder may well be there.
+    /// The path could not be read: the folder or one above it cannot be searched, a loop of
+    /// links, or a disk fault. The folder may well be there. It also covers a folder that is
+    /// there but cannot be entered (no search permission).
     #[error("could not be checked ({0})")]
     Unchecked(#[source] std::io::Error),
 }
@@ -1647,17 +1648,23 @@ async fn saved_found(
     starting_only(record, name).map(SavedFound::Starting)
 }
 
-/// Checks that the start folder `record` keeps is there and is a folder, before a take-over
-/// of its name ends it: a launch that cannot start there would end the record for nothing.
+/// Checks that the start folder `record` keeps is there, is a folder and can be entered, before
+/// a take-over of its name ends it: a launch that cannot start there would end the record for
+/// nothing.
 /// `type_name` is the record's type, for the way out the refusal names.
 ///
 /// # Errors
 /// [`LaunchFault::KeptStartFolder`] when the folder is missing, is not a folder, or cannot be
-/// checked.
+/// entered or checked.
 fn kept_start_folder(record: &AgentRecord, type_name: &str) -> Result<(), LaunchFault> {
     let folder = record.agent.start_folder.as_str();
     let why = match std::fs::metadata(folder) {
-        Ok(meta) if meta.is_dir() => return Ok(()),
+        // The path through the folder needs search permission on it, as the start's change of
+        // folder does.
+        Ok(meta) if meta.is_dir() => match std::fs::metadata(Path::new(folder).join(".")) {
+            Ok(_) => return Ok(()),
+            Err(err) => KeptStartFolderFault::Unchecked(err),
+        },
         Ok(_) => KeptStartFolderFault::NotAFolder,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => KeptStartFolderFault::Missing,
         Err(err) => KeptStartFolderFault::Unchecked(err),
@@ -2069,7 +2076,7 @@ pub async fn launch_types(settings: &SettingsDb) -> Result<Vec<LaunchType>, Sett
 /// [`LaunchError`] at [`LaunchStep::Record`] when the saved record cannot be read, is missing,
 /// or is not starting and not one the launch would take the name back from
 /// ([`LaunchFault::NotStarting`]), or for such a record whose kept start folder is missing,
-/// is not a folder, or cannot be checked when a program is found
+/// is not a folder, cannot be entered, or cannot be checked when a program is found
 /// ([`LaunchFault::KeptStartFolder`]); at [`LaunchStep::Line`] for a given name that is not a
 /// board name
 /// or starts with a hyphen ([`LaunchFault::Draw`] with
@@ -2762,9 +2769,9 @@ async fn saved_start<W: SignalWatch>(
 /// folders, with the call it keeps under the ask's own, as a saved start of it would; with a
 /// new short id and a new host, as a new start. The record is ended in the new record's save,
 /// which proves the earlier boot again, and the caller is told so in [`Starting::took_over`].
-/// A start folder the record keeps that is missing, is not a folder, or cannot be checked
-/// stops it before that save. Every stop before that save leaves `record` as found, and the prompt file unread; from
-/// the save on, the stops are those of [`draw_start`].
+/// A start folder the record keeps that is missing, is not a folder, cannot be entered, or
+/// cannot be checked stops it before that save. Every stop before that save leaves `record` as
+/// found, and the prompt file unread; from the save on, the stops are those of [`draw_start`].
 async fn taken_over_start<W: SignalWatch>(
     context: &Context<'_>,
     watch: &mut Watch<'_, W>,
@@ -8565,29 +8572,41 @@ mod tests {
     }
 
     /// A saved start that would take a name over from a record of an earlier boot whose kept
-    /// start folder is gone, is not a folder, or cannot be checked, is refused before that record
-    /// is ended: the record keeps its state, its name and its short id, nothing new is saved,
-    /// and the line names the folder and what a person can do, which is not to restore a folder
-    /// that could not be checked. The preview refuses it in the same words.
+    /// start folder is gone, is not a folder, cannot be entered, or cannot be checked, is refused
+    /// before that record is ended: the record keeps its state, its name and its short id,
+    /// nothing new is saved, and the line names the folder and what a person can do, which is not
+    /// to restore a folder that could not be checked. The preview refuses it in the same words.
     ///
     /// Red: in `taken_over_start`, drop the check of the kept start folder: the draw ends the
-    /// record, and the start fails after it.
+    /// record, and the start fails after it. Also red: in `kept_start_folder`, drop the check
+    /// that the folder can be entered: a folder with no search permission passes.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn a_take_over_whose_start_folder_is_gone_leaves_the_record_as_found() {
+        use std::os::unix::fs::PermissionsExt as _;
         #[derive(Debug, Clone, Copy)]
         enum Kept {
             Gone,
             AFile,
             ALoopOfLinks,
+            NoEntry,
+        }
+        /// Gives the folder back its search permission, so the test's folder can be removed.
+        struct Enterable(std::path::PathBuf);
+        impl Drop for Enterable {
+            fn drop(&mut self) {
+                // WHY ignored: a folder already removed needs no permission back.
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+            }
         }
         const RESTORE: &str = "Restore the folder and run the same command again";
         const FIX_CAUSE: &str = "Fix the cause in brackets and run the same command again";
-        for kept in [Kept::Gone, Kept::AFile, Kept::ALoopOfLinks] {
+        for kept in [Kept::Gone, Kept::AFile, Kept::ALoopOfLinks, Kept::NoEntry] {
             let case = &format!("{kept:?}");
             let f = fixture().await;
             f.add_type("coder", "codex", "{type}{n}").await;
             let work = f.temp.path().join("work");
+            let _enterable = Enterable(work.clone());
             let (why, advice) = match kept {
                 Kept::Gone => ("does not exist".to_owned(), RESTORE),
                 Kept::AFile => {
@@ -8598,6 +8617,16 @@ mod tests {
                     // A link to itself is a path no one can read, whoever runs the test.
                     std::os::unix::fs::symlink(&work, &work).expect("a link to itself");
                     let err = std::fs::metadata(&work).expect_err("a loop of links");
+                    (format!("could not be checked ({err})"), FIX_CAUSE)
+                }
+                Kept::NoEntry => {
+                    std::fs::create_dir(&work).expect("the kept start folder");
+                    std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o000))
+                        .expect("no permission on the folder");
+                    // Root enters any folder: then this case has nothing to show.
+                    let Err(err) = std::fs::metadata(work.join(".")) else {
+                        continue;
+                    };
                     (format!("could not be checked ({err})"), FIX_CAUSE)
                 }
             };
