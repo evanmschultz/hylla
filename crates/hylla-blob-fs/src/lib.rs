@@ -1,7 +1,7 @@
 //! Content-addressed filesystem blob store for Hylla.
 //!
-//! SPEC §6.6.6: binary content (original
-//! doc bytes, rendered page images) must never live in the graph — a graph
+//! Binary content (original doc bytes, rendered page images) never lives in
+//! the graph — a graph
 //! node only ever carries a `{hash, content_type, byte_len}` triple pointing
 //! at bytes stored here, under `<root>/blobs/<sha256-hex>`.
 //!
