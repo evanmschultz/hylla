@@ -83,13 +83,14 @@ pub struct GraphLeg {
     pub seeds: GraphSeeds,
     /// Direction, edge kinds, hops and node limit.
     pub bounds: TraversalBounds,
-    /// Whether the walk keeps package and lock file nodes
+    /// Whether the walk keeps the background kinds, package and lock file nodes
     /// ([`hylla_model::LOCK_GRAPH_KIND_PREFIXES`]). Off, the walk never enters
-    /// one, as the graph view leaves them out: they take none of its node limit,
-    /// no path runs through them, and they are not in its hits or its truncation
-    /// report, save the count in [`crate::analytics::Truncation::left_out`].
-    /// A keyword leg that names their kind, or a named seed that is one, asks
-    /// for them too, and then the whole walk keeps them, from every seed.
+    /// one, as the graph view leaves them out: they take none of its node
+    /// limit, no path runs through them, and they are not in its hits or its
+    /// truncation report, save the count in
+    /// [`crate::analytics::Truncation::left_out`]. A keyword leg that names
+    /// their kind, or a named seed that is one, asks for them too, and then the
+    /// whole walk keeps them, from every seed.
     pub include_packages: bool,
 }
 
@@ -834,10 +835,11 @@ mod tests {
         assert_eq!(result.elided, 20);
     }
 
-    /// Nodes named `serde`: a code symbol, a package and a lock file whose text
-    /// names it. Each holds a vector; the package and lock file vectors stand
-    /// for what an older build's store may hold, so they are planted while the
-    /// rows read as code and the rows are then put back.
+    /// Nodes named `serde`: a code symbol and two background kinds, a package
+    /// and a lock file whose text names it. Each holds a vector; the package
+    /// and lock file vectors stand for what an older build's store may hold, so
+    /// they are planted while the rows read as code and the rows are then put
+    /// back.
     async fn lock_graph_fixture() -> SqliteStorage {
         use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
 
@@ -891,10 +893,11 @@ mod tests {
         result.hits.iter().map(|h| h.hit.kind.to_string()).collect()
     }
 
-    /// A mixed query that names no kind leaves out lock files and packages on
-    /// its keyword and vector legs alike, and still finds the code symbol that
-    /// shares the package's name. A keyword leg that names a package kind finds
-    /// the package: they hold no vector of their own, so only keyword finds them.
+    /// A mixed query that names no kind leaves out the background kinds, lock
+    /// files and packages, on its keyword and vector legs alike, and still
+    /// finds the code symbol that shares the package's name. A keyword leg that
+    /// names a package kind finds the package: they hold no vector of their
+    /// own, so only keyword finds them.
     #[tokio::test]
     async fn a_mixed_query_leaves_out_lock_files_and_packages_unless_its_kind_names_them() {
         let storage = lock_graph_fixture().await;
@@ -944,10 +947,10 @@ mod tests {
         }
     }
 
-    /// The graph leg leaves package and lock file nodes out of its walk and its
-    /// hits by default, with every node it reached only through one; the flag,
-    /// a keyword leg that names the kind, or a named seed that is one brings
-    /// them back.
+    /// The graph leg leaves the background kinds (package and lock file nodes)
+    /// out of its walk and its hits by default, with every node it reached
+    /// only through one; the flag, a keyword leg that names the kind, or a
+    /// named seed that is one brings them back.
     #[tokio::test]
     async fn the_graph_leg_leaves_packages_out_unless_asked() {
         let (storage, nodes) = fixture().await;

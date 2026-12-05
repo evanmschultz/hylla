@@ -130,10 +130,13 @@ async fn implements_edge_from_server_rust() {
         .find(|n| n.core.name == "Shape" && n.core.kind.ends_with("trait_item"))
         .map(|n| n.core.id.clone())
         .expect("precondition: trait `Shape` node exists");
-    // The exact set, not merely the presence of the wanted edge: the pass
-    // drops a site the queried declaration holds itself, and `impl Shape for
-    // Square` is such a site, so without that drop a second edge lands on the
-    // impl block. Provenance is asserted as the literal the pass owes, never
+    // The exact set, not merely the presence of the wanted edge. Asked about
+    // the trait, the server names a site inside `impl Shape for Square`, whose
+    // innermost declaration is the impl block, not the trait: that site is
+    // followed to `Square`, the one wanted edge. Asked about the impl block
+    // itself, the server names the block's own header, a site the queried
+    // declaration holds itself: the pass drops it, so no second edge lands on
+    // the impl block. Provenance is asserted as the literal the pass owes, never
     // that pass's own constant: a statically resolved edge satisfies an
     // identity-only assertion just as well, and a constant compared to itself
     // locks nothing.

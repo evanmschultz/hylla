@@ -1,0 +1,68 @@
+# Deletes the caches of main that no run reads any more.
+#
+# Every Rust cache is saved by a push or a night on main, under a key that ends in the lock hash
+# and, for most, the commit. A restore reads the newest entry of its lock hash, or, when there is
+# none, the newest under the prefix, so older entries of a lock hash are never read, yet they
+# count against the repository's cache limit, and space above the free part is billed.
+# scripts/prune-actions-cache.sh keeps the newest two of each job, system, toolchain and lock hash
+# and deletes the rest (its header says how it groups them).
+#
+# No `node-cache-` prefix is pruned: setup-node restores only its exact key, and app-update.yml
+# hashes other lock files than hosted-gate.yml and nightly.yml under the same key prefix, so
+# pruning could delete a key a workflow still reads. Those caches are small.
+#
+# It runs when a workflow that saves caches ends on main, once a day in case such an event is
+# missed, and by hand. GitHub starts a workflow_run only from this file on the default branch, so
+# a change here takes effect once it is in main.
+#
+# EVERY PINNED THING IS EXACT: each action is pinned by full commit SHA with its release beside
+# it, as in ci.yml. actions/checkout v7.0.1.
+
+name: cache prune
+
+on:
+    workflow_run:
+        workflows: ["hosted gate", "nightly", "app update"]
+        types: [completed]
+        branches: [main]
+    # 14:43 UTC: after the night's runs have saved their caches.
+    schedule:
+        - cron: "43 14 * * *"
+    workflow_dispatch:
+
+permissions: {}
+
+# Two prunes never run at once: each would try to delete what the other deletes.
+concurrency:
+    group: cache-prune
+    cancel-in-progress: false
+
+jobs:
+    prune:
+        name: prune old caches
+        # Off while the repository is private: then every runner minute is billed.
+        if: github.event.repository.private == false && github.event.repository.visibility == 'public'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        permissions:
+            # Deleting a cache needs actions: write; the checkout needs contents: read.
+            actions: write
+            contents: read
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Prune
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+              run: >-
+                  bash scripts/prune-actions-cache.sh
+                  rust-v1-tests-
+                  rust-v1-lint-
+                  rust-v1-xtask-
+                  rust-v1-mac-crates-
+                  rust-v1-mac-tauri-
+                  rust-v1-app-update-

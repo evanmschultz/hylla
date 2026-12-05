@@ -17,10 +17,10 @@
 # would report the designed reds as failures.
 #
 # test-threads: a run outside the gate leaves the gate the rest of the machine, so
-# `default` runs 6 tests at once: half of this project's 12-core reference machine. nextest takes
+# `default` runs 6 tests at once: half of a 12-core machine. nextest takes
 # only a fixed count, "num-cpus", or "num-cpus minus N" (a negative number), never a share of the
-# cores, so the count is fixed. The gate's own checkout runs `--profile gate` (below), which xtask
-# passes only where `.hylla/gate-checkout` exists (`xtask/src/gate_checkout.rs`).
+# cores, so the count is fixed. The hosted gate and nightly pass `--profile gate` (below); xtask
+# passes it only where `.hylla/gate-checkout` exists (`xtask/src/gate_checkout.rs`).
 [profile.default]
 default-filter = 'not package(hylla-foundation)'
 slow-timeout = { period = "45s", terminate-after = 2 }
@@ -61,7 +61,7 @@ threads-required = 4
 test-group = 'real-server'
 
 # Three groups of tests run one at a time, so one never competes with another for the cores it
-# measures (developer, 2026-11-13), and real language servers start one test at a time. A group bounds its members against each other only; every other
+# measures and real language servers start one test at a time. A group bounds its members against each other only; every other
 # test still runs beside them. Each filter names exact targets and tests, and
 # `xtask/tests/nextest_groups.rs` fails when one no longer exists in the tree.
 #
@@ -115,7 +115,7 @@ filter = '''package(=hylla-work) & binary(=it) & (
 test-group = 'timing'
 
 # Search cost across board sizes: each builds several large boards and measures the rows or steps
-# a search reads; under load one can reach the 90 s kill.
+# a search reads; beside other seeds one can reach the 90 s kill, so they run one at a time.
 [[profile.default.overrides]]
 filter = '''package(=hylla-work) & binary(=it) & (
     test(=board_search_narrow::a_keyword_search_costs_what_its_hits_name_on_any_board_size)
@@ -139,9 +139,8 @@ filter = '''package(=hylla-work) & binary(=it) & (
 test-group = 'timing'
 
 # Big-board cost measures: each seeds a board of hundreds or thousands of cards in SQLite and then
-# measures a read. Two seeds beside each other on a full gate run take one seed alone to 88 s, at
-# the edge of the 90 s kill, against 13 s with no other seed beside it; card
-# slow-three-board-channel-measure-tests-time-out-at-90-s-when-the-machine-is-at-its-edge-2026-11-22.
+# measures a read. Two seeds beside each other slow each other toward the 90 s kill, so they run
+# one at a time.
 [[profile.default.overrides]]
 filter = '''package(=hylla-mcp) & kind(lib) & (
     test(=board_channel::tests::answered_question_event_batch_cost_is_measured)
@@ -194,15 +193,14 @@ filter = 'package(=hylla-work) & binary(=it) & test(=notice_cost::the_bell_list_
 test-group = 'timing'
 
 # Cursor cost at growing history: it seeds several long histories and can reach the 90 s kill beside
-# the board-size budgets on a full gate run.
+# the board-size budgets, so it runs one at a time.
 [[profile.default.overrides]]
 filter = 'package(=hylla-work) & kind(lib) & test(=head::cursor::tests::one_new_item_costs_the_same_however_many_were_sent_before)'
 test-group = 'timing'
 
 # COST AND MEASURE TESTS, by where they live, not one by one: each seeds a large board or a long
-# history and measures a read or a write. On a full gate run beside the sessions' own builds, any
-# of them can reach the 90 s kill, a different one each round, so the whole family runs one at a
-# time. A new test in one of these modules or files joins by its place.
+# history and measures a read or a write. Beside other heavy work any of them can reach the 90 s
+# kill, so the whole family runs one at a time. A new test in one of these modules or files joins by its place.
 [[profile.default.overrides]]
 filter = '''package(=hylla-mcp) & kind(lib) & (
     test(/read_cost_tests::/) | test(/measure/)

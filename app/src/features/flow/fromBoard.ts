@@ -42,14 +42,16 @@ const isCardRead = (read: FlowRead): read is KanbanCardGraph =>
 
 /**
  * The nouns a flow's words use for a node and an edge, each in its one and
- * its many form. `edge` follows "a" in the sentence of a whole graph with no
- * edges.
+ * its many form, and why an edge is not drawn. `edge` follows "a" in the
+ * sentence of a whole graph with no edges.
  */
 export interface FlowNouns {
   readonly node: string;
   readonly nodes: string;
   readonly edge: string;
   readonly edges: string;
+  /** Why an edge the read named is not drawn, as the words end. */
+  readonly notDrawnWhy: string;
 }
 
 export const BOARD_NOUNS: FlowNouns = {
@@ -57,6 +59,7 @@ export const BOARD_NOUNS: FlowNouns = {
   nodes: "cards",
   edge: "tie",
   edges: "ties",
+  notDrawnWhy: "an end is not a card here.",
 };
 
 export interface FlowInput {
@@ -78,7 +81,11 @@ export interface FlowInput {
   readonly focus: string | null;
   /** The read is the whole board's. */
   readonly whole: boolean;
-  /** Edges whose end is no card of the read, or repeat an edge already kept. */
+  /**
+   * Edges the read named that are not drawn. The board drops only an edge
+   * whose end is no card of the read: a repeat adds its links to the kept
+   * edge's count. The code flow also drops a repeat of a kept edge.
+   */
   readonly dropped: number;
 }
 
@@ -119,23 +126,36 @@ export function fromBoard(
   const lower: number[] = [];
   const kind: number[] = [];
   const edges: FlowEdgeContent[] = [];
-  const seen = new Set<string>();
+  // Each kept edge's place in `edges`, by id: links into different entries
+  // of the focus are one line, and their counts add up on it.
+  const kept = new Map<string, number>();
   let dropped = 0;
   for (const edge of read.edges) {
     const from = index.get(edge.from);
     const to = index.get(edge.to);
-    const id = `${edge.kind}:${edge.from}->${edge.to}`;
-    if (from === undefined || to === undefined || seen.has(id)) {
+    if (from === undefined || to === undefined) {
       dropped += 1;
       continue;
     }
-    seen.add(id);
+    const id = `${edge.kind}:${edge.from}->${edge.to}`;
+    const links = edge.count ?? 1;
+    const at = kept.get(id);
+    if (at !== undefined) {
+      const was = edges[at];
+      edges[at] = { ...was, count: (was.count ?? 1) + links };
+      continue;
+    }
+    kept.set(id, edges.length);
     const fromIsUpper = UPPER_IS_FROM[edge.kind];
     upper.push(fromIsUpper ? from : to);
     lower.push(fromIsUpper ? to : from);
     const wait = edge.kind === "wait";
     kind.push(wait ? EdgeKind.wait : EdgeKind.level);
-    edges.push({ id, kind: wait ? "wait" : "level" });
+    edges.push(
+      links > 1
+        ? { id, kind: wait ? "wait" : "level", count: links }
+        : { id, kind: wait ? "wait" : "level" },
+    );
   }
   const width = new Float64Array(n).fill(BOARD_BOX_WIDTH);
   const height = new Float64Array(n).fill(BOARD_BOX_HEIGHT);
@@ -206,7 +226,7 @@ export function shownWords(
     );
   if (input.dropped > 0)
     words.push(
-      `${count(input.dropped, edge, edges)} not drawn: an end is not ${a(node)} here, or it repeats ${a(edge)}.`,
+      `${count(input.dropped, edge, edges)} not drawn: ${nouns.notDrawnWhy}`,
     );
   return words;
 }

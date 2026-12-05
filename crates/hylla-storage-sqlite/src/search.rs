@@ -25,15 +25,12 @@
 //! outside the pin (a stale/newer version, or an uncommitted GDD working-band
 //! row on a range read) must never surface as a search result.
 //!
-//! **Kind filter (bake-off fix):** a verified bake-off run showed
-//! `kind:"code.struct_item"` returning mixed kinds at identical bm25 scores
-//! — [`hylla_model::SearchQuery::kind`], when present, was not applied at
-//! all before this fix, so the caller-supplied kind was silently ignored
-//! rather than narrowing the result set. [`SqliteStorage::search`] now applies
-//! it as a strict `n.kind = ?` SQL `WHERE` predicate (never a ranking
-//! boost/tiebreak) so a kind-filtered query can only ever return that exact
-//! kind. A query that names no kind leaves out lock files and their packages
-//! (see `push_lock_graph_exclusion`).
+//! **Kind filter:** [`SqliteStorage::search`] applies
+//! [`hylla_model::SearchQuery::kind`], when present, as a strict `n.kind = ?`
+//! SQL `WHERE` predicate (never a ranking boost/tiebreak), so a kind-filtered
+//! query can only ever return that exact kind. A query that names no kind
+//! leaves out the background kinds, lock files and their packages (see
+//! `push_lock_graph_exclusion`).
 //!
 //! Known, honestly-documented limitations of this MVP unit (not silently
 //! papered over): [`hylla_model::SearchQuery::fields`] and `::imports` are
@@ -676,7 +673,7 @@ fn keyword_sql(
     if let Some(kind) = &q.kind {
         // Strict exact-match filter, not a ranking boost — a
         // kind-filtered query must only ever return that exact kind (see
-        // this module's doc comment for the bake-off bug this fixes).
+        // this module's doc comment).
         clauses.push("n.kind = ?".to_string());
         params.push(Value::Text(kind.to_string()));
     } else {
@@ -747,12 +744,13 @@ fn ids_json(ids: &[NodeId]) -> String {
     .to_string()
 }
 
-/// The clause a search that names no kind carries: no lock file and no package
-/// it pins ([`hylla_model::LOCK_GRAPH_KIND_PREFIXES`]). They stay in the graph
-/// for walking the dependency chain; a search finds them only by naming their
-/// kind. The clause sits in the statement, before its `LIMIT`, so a left-out
-/// row never takes a place on the page; the index still drives the join, and
-/// the clause reads only the `kind` of a row the join has already fetched.
+/// The clause a search that names no kind carries: no background kind, so no
+/// lock file and no package it pins
+/// ([`hylla_model::LOCK_GRAPH_KIND_PREFIXES`]). They stay in the graph for
+/// walking the dependency chain; a search finds them only by naming their kind.
+/// The clause sits in the statement, before its `LIMIT`, so a left-out row
+/// never takes a place on the page; the index still drives the join, and the
+/// clause reads only the `kind` of a row the join has already fetched.
 ///
 /// Each prefix is a half-open range: every kind from the prefix up to the
 /// prefix and U+10FFFF begins with it, since no kind holds that character.
@@ -939,7 +937,7 @@ mod tests {
         ];
         for snapshot in predicates {
             for scoped in [false, true] {
-                // A search that names no kind carries the lock file exclusion
+                // A search that names no kind carries the background-kind exclusion
                 // instead of the kind filter; both must read the same plan.
                 let mut plans = Vec::new();
                 for kind in [None, Some("work.card".into())] {
@@ -1493,9 +1491,9 @@ mod tests {
         vec![symbol, package, lock_file]
     }
 
-    /// A search that names no kind leaves out lock files and the packages they
-    /// pin; one that names such a kind finds it. A code symbol that shares the
-    /// package's name is found either way.
+    /// A search that names no kind leaves out the background kinds, lock files
+    /// and the packages they pin; one that names such a kind finds it. A code
+    /// symbol that shares the package's name is found either way.
     #[tokio::test]
     async fn a_default_search_leaves_out_lock_files_and_packages_and_a_kind_filter_finds_them() {
         let storage = store().await;
@@ -1532,9 +1530,10 @@ mod tests {
         }
     }
 
-    /// The lock file and package rows leave the match inside the statement,
-    /// before its `LIMIT`: a page whose best matches are packages is still
-    /// full of other rows, and says it is complete only when it is.
+    /// The background-kind rows (lock files and packages) leave the match
+    /// inside the statement, before its `LIMIT`: a page whose best matches are
+    /// packages is still full of other rows, and says it is complete only when
+    /// it is.
     #[tokio::test]
     async fn left_out_kinds_never_take_a_place_on_the_page() {
         let storage = store().await;

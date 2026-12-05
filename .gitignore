@@ -29,11 +29,13 @@ playwright-report/
 /.hylla/*
 !/.hylla/constitutions.json
 !/.hylla/launcher/
-!/.hylla/build-clean/
-!/.hylla/lane/
 !/.hylla/explain-kit/
 **/.hylla/runtime/
 **/.hylla/blobs/
+
+# --- Local tools ---
+# The local tools' own git repository; its README is tools/README.md in the main checkout.
+/tools/
 
 # --- Environment / secrets ---
 .env

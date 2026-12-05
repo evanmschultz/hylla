@@ -92,9 +92,9 @@ const PACKAGES: KeptChoice<GraphPackages> = {
 };
 
 /**
- * Whether the map draws packages and lock files, off until turned on, and
- * whether the choice is known yet: the map reads nothing for the fallback
- * while the kept choice is read.
+ * Whether the map draws the background kinds (packages and lock files), off
+ * until turned on, and whether the choice is known yet: the map reads nothing
+ * for the fallback while the kept choice is read.
  *
  * @param store as for {@link useGraphPaneLayout}.
  */

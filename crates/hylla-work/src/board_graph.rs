@@ -29,14 +29,14 @@
 //! them apart. A tie into either, or into an id that holds no card, draws
 //! nothing and is not counted.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::num::NonZeroU32;
 
 use futures::TryStreamExt;
 use hylla_model::{Node, NodeId, NodeQuery, Snapshot, SnapshotPredicate};
 use hylla_settings::BoardNames;
 
-use crate::card_graph::{Among, Around, graph_card, sees};
+use crate::card_graph::{Among, Gathered, card_edges, graph_card, sees};
 use crate::{CardEdge, CardGraphLeftOut, GraphCard, Sight, WorkError, WorkGraph, WorkNodeKind};
 
 /// Cards a board graph shows when the caller names no bound.
@@ -157,22 +157,13 @@ impl WorkGraph {
             kept_out: &kept_out,
             parents_first: true,
         };
-        let mut edges: BTreeSet<Around> = BTreeSet::new();
+        let mut edges = Gathered::new();
         let max_ties = bounds.max_ties.get() as usize;
         self.edges_among(&among, duties, max_ties, at, &mut edges, &mut left_out)
             .await?;
-        let edges = edges
-            .into_iter()
-            .map(|(kind, from, to, entry)| CardEdge {
-                from,
-                to,
-                kind,
-                entry,
-            })
-            .collect();
         Ok(BoardGraph {
             cards,
-            edges,
+            edges: card_edges(edges),
             left_out,
         })
     }

@@ -286,6 +286,28 @@ describe("mapHoverPlace", () => {
     }
   });
 
+  it("keeps the dot clear when no free part holds the box off it", () => {
+    // A narrow canvas whose sheet leaves a short band above it, and a box of
+    // two lines: no free part holds the box off its dot, so it may cross the
+    // sheet's margin, never the dot.
+    const narrow = { w: 320, h: 640 };
+    const tall = { w: 160, h: 64 };
+    const target = dot(160, 48);
+    const cover: Rect = { left: 0, top: 96, right: 320, bottom: 640 };
+    const at = mapHoverPlace(target, tall, narrow, gap, cover);
+    const box = {
+      left: at.left,
+      top: at.top,
+      right: at.left + tall.w,
+      bottom: at.top + tall.h,
+    };
+    expect(overlaps(box, target)).toBe(false);
+    expect(box.left).toBeGreaterThanOrEqual(0);
+    expect(box.top).toBeGreaterThanOrEqual(0);
+    expect(box.right).toBeLessThanOrEqual(narrow.w);
+    expect(box.bottom).toBeLessThanOrEqual(narrow.h);
+  });
+
   it("places the box as the flow does while no info box is open", () => {
     const target = dot(300, 200);
     expect(mapHoverPlace(target, size, room, gap, null)).toEqual({

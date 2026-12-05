@@ -1,16 +1,16 @@
 # Hosted CI: the light checks only.
 #
-# The local gate (`cargo xtask ci-job changed --base origin/main`) is what a merge waits for.
-# This workflow runs beside it on GitHub's free Linux runners and holds no merge: a red here is
-# a card. It runs only what needs no build of the workspace: the format check, and the
-# dependency checks (advisories, licences, sources). Anything that compiles the workspace or
-# runs a test stays on the Mac: a hosted Rust build took 56 minutes, the Mac takes about 5.
+# The merge gate is the hosted check `gate` of `hosted-gate.yml`, which a pull request needs green
+# on its exact head commit. This workflow runs beside it on GitHub's free Linux runners and holds
+# no merge: a red here is a card. It runs only what needs no build of the workspace: the format
+# check, and the dependency checks (advisories, licences, sources). Anything that compiles the
+# workspace or runs a test stays in the hosted gate's build and test jobs.
 #
 # The heavier checks no gate round runs are in `nightly.yml`, on a schedule and by hand, never on
 # a pull request; it holds no merge either.
 #
 # The dependency job also runs once a day, so a new advisory shows here before it turns a
-# local round red at its end.
+# pull request's gate red.
 #
 # Never name a larger runner here: larger runners are billed, also for a public repository.
 #
@@ -29,7 +29,7 @@ name: ci
 on:
     pull_request:
         branches: [main]
-    # 13:17 UTC is early morning Pacific: before the day's first local round.
+    # 13:17 UTC is early morning Pacific: before the day's work starts.
     schedule:
         - cron: "17 13 * * *"
     workflow_dispatch:
@@ -97,7 +97,7 @@ jobs:
                   tool: cargo-deny@0.20.2,osv-scanner@2.6.0
                   fallback: none
 
-            # The same command and the same two ignore files as the local `deps-security` job.
+            # The same command and the same two ignore files as `cargo xtask ci-job deps-security`.
             # An explicit --config applies that one file to every lockfile.
             - name: osv-scanner, every shipped lockfile
               run: >-

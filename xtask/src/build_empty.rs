@@ -88,7 +88,8 @@ pub const BAD_LOG_NAME: &str = "build-empty.log.bad";
 pub const LOG_LIMIT: usize = 1 << 20;
 
 /// The file in a lane's build folder that names the worktree owning it. Twin of `OWNER_MARKER` in
-/// `.hylla/build-clean/src/lib.rs` (hylla-build-clean), which xtask does not depend on.
+/// `tools/build-clean/src/lib.rs` (hylla-build-clean, in the local tools' own repository), which
+/// xtask does not depend on.
 pub const OWNER_MARKER: &str = ".hylla-build-owner";
 
 /// The cache-directory tag cargo writes; it stays when a build folder is emptied.
@@ -101,7 +102,7 @@ const KEEP_ON_EMPTY: [&str; 2] = [OWNER_MARKER, CACHEDIR_TAG];
 const TOOL_ENTRIES: [&str; 4] = ["heavy-bin", "heavy-queue", "lane-bin", "serve.sh"];
 
 /// The stable build's folders begin so. Twin of `KEEP_PREFIXES` in
-/// `.hylla/build-clean/src/sweep.rs`.
+/// `tools/build-clean/src/sweep.rs`.
 const STABLE_PREFIX: &str = "hylla-stable-";
 
 /// sccache's cache folder is `/Volumes/HyllaBuild/sccache` (`[cache.disk] dir` in
@@ -110,7 +111,7 @@ const STABLE_PREFIX: &str = "hylla-stable-";
 const SCCACHE: &str = "sccache";
 
 /// Build folders that belong to a checkout though they carry no owner marker: the main checkout's
-/// and the gate's. Twin of `KEEP` in `.hylla/build-clean/src/sweep.rs`.
+/// and the gate's. Twin of `KEEP` in `tools/build-clean/src/sweep.rs`.
 const KNOWN_LANES: [&str; 6] = [
     "hylla-build-main",
     "hylla-build-main-tauri",
@@ -131,7 +132,7 @@ const MAIN_BUILDS: [&str; 3] = [
 const MAIN_BUILD_REFUSAL: &str = "it is the main checkout's warm build (hylla-build-main or its -tauri/-mobile sibling); freeing it loses that warm build and the next tool install rebuilds it; pass --main-build to free it";
 
 /// The siblings cargo makes beside a lane's build folder for the two Tauri crates. Twin of
-/// `SIBLING_SUFFIXES` in `.hylla/build-clean/src/lib.rs`.
+/// `SIBLING_SUFFIXES` in `tools/build-clean/src/lib.rs`.
 const SIBLING_SUFFIXES: [&str; 2] = ["-tauri", "-mobile"];
 
 /// The folders cargo (and cargo-nextest) make at a build folder's top level, a target triple aside.
@@ -246,7 +247,7 @@ impl From<Reopen> for Locks {
 }
 
 /// What the open-file check found in a folder. Twin of `OpenFiles` in
-/// `.hylla/build-clean/src/sweep.rs`.
+/// `tools/build-clean/src/sweep.rs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Open {
     Clear,
@@ -1143,7 +1144,7 @@ impl Disk for RealDisk {
 /// The macOS `lsof`, by absolute path so no PATH entry can stand in for it.
 const LSOF: &str = "/usr/sbin/lsof";
 
-/// `lsof +D`. Twin of `lsof_open_files` in `.hylla/build-clean/src/sweep.rs`.
+/// `lsof +D`. Twin of `lsof_open_files` in `tools/build-clean/src/sweep.rs`.
 pub struct Lsof;
 
 impl OpenCheck for Lsof {
@@ -1159,7 +1160,7 @@ impl OpenCheck for Lsof {
 /// warning can mean a part of the folder was not read. Found: pids on stdout, exit 0 or 1 (macOS
 /// lsof exits 1 for a `+D` search even when it found some). Nothing found: no output, exit 1, as
 /// lsof(8) documents. Anything else is unknown. Twin of `read_lsof` in
-/// `.hylla/build-clean/src/sweep.rs`.
+/// `tools/build-clean/src/sweep.rs`.
 fn read_lsof(status: ExitStatus, stdout: &[u8], stderr: &[u8]) -> Open {
     let said = String::from_utf8_lossy(stderr);
     let unknown = || Open::Unknown(format!("{LSOF} {status}: {}", said.trim()));

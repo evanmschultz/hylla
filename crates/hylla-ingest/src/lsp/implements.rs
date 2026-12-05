@@ -470,6 +470,10 @@ struct Followed {
 enum Step {
     /// Follow the site at this index of the chunk's definition requests.
     Follow(usize),
+    /// Follow the site at this index, inside the queried declaration itself,
+    /// to learn what the declaration's own name refers to: never an
+    /// implementor of it ([`names_its_own_obligation`]).
+    Names(usize),
     /// The server named a position outside the file's bytes.
     Unplaceable(LspError),
 }
@@ -564,6 +568,7 @@ fn follow<'d>(
             }
         };
         let mut own = Vec::new();
+        let mut named = Vec::new();
         for site in answer {
             // The site is where the implementor NAMES what it implements, not
             // the implementor's own declaration; only the server can carry
@@ -586,17 +591,29 @@ fn follow<'d>(
                     break;
                 }
             };
-            if names_its_own_obligation(site_symbols, at, &query.node) {
-                continue;
-            }
-            own.push(Step::Follow(sites.len()));
-            sites.push(Site {
+            let site = Site {
                 path: site.path,
                 rel,
                 text: site_document.text(),
                 line: site.start_line,
                 character: site.start_char,
-            });
+            };
+            if names_its_own_obligation(site_symbols, at, &query.node) {
+                named.push(site);
+                continue;
+            }
+            own.push(Step::Follow(sites.len()));
+            sites.push(site);
+        }
+        // A site inside the query names what the query's own name refers to:
+        // rust-analyzer answers an inherent impl with every impl block of its
+        // type, its own among them, and every block's header leads to the
+        // type. It is followed only when there are implementors to judge.
+        if !stopped && !own.is_empty() {
+            for site in named {
+                own.push(Step::Names(sites.len()));
+                sites.push(site);
+            }
         }
         steps.push(Ok(own));
     }
@@ -654,9 +671,11 @@ fn follow<'d>(
             let mut failed_site = None;
             let answer = steps.and_then(|steps| {
                 let mut found = Vec::new();
+                let mut referred = Vec::new();
                 for step in steps {
-                    let index = match step {
-                        Step::Follow(index) => index,
+                    let (index, names) = match step {
+                        Step::Follow(index) => (index, false),
+                        Step::Names(index) => (index, true),
                         Step::Unplaceable(e) => return Err(e),
                     };
                     let site = &sites[index];
@@ -675,13 +694,25 @@ fn follow<'d>(
                     // the project, so its refusal to follow it is not a gap
                     // either: it fails the pass, named at the site.
                     let answer = answer.inspect_err(|_| failed_site = Some(index))?;
-                    found.extend(answer.into_iter().map(|declaration| Implementor {
+                    let declarations = answer.into_iter().map(|declaration| Implementor {
                         of: query.node.clone(),
                         path: declaration.path,
                         line: declaration.start_line,
                         character: declaration.start_char,
-                    }));
+                    });
+                    if names {
+                        referred.extend(declarations);
+                    } else {
+                        found.extend(declarations);
+                    }
                 }
+                // What the query's own name refers to is not its implementor,
+                // as the server places both.
+                found.retain(|i| {
+                    !referred
+                        .iter()
+                        .any(|r| (&r.path, r.line, r.character) == (&i.path, i.line, i.character))
+                });
                 Ok(found)
             });
             refused_at.push(failed_site);
@@ -759,7 +790,7 @@ fn unfollowed(steps: Vec<Result<Vec<Step>, LspError>>) -> Vec<Result<Vec<Impleme
                     .into_iter()
                     .find_map(|step| match step {
                         Step::Unplaceable(e) => Some(e),
-                        Step::Follow(_) => None,
+                        Step::Follow(_) | Step::Names(_) => None,
                     })
                     .map_or(Ok(Vec::new()), Err)
             })
@@ -958,11 +989,11 @@ fn copied(error: &LspError) -> LspError {
 /// Whether the site at `at` is the queried declaration NAMING what it
 /// implements, rather than something implementing it.
 ///
-/// An impl block names its trait inside its own span, so asking a server about
-/// that block answers with a position no declaration narrower than the block
-/// holds. A NESTED declaration at the site — `class B(A)` written inside
-/// `class A` — is a real implementor, which a plain "inside the query's span"
-/// test would have dropped silently.
+/// An impl block names its trait or its type inside its own span, so asking a
+/// server about that block answers with a position no declaration narrower
+/// than the block holds. A NESTED declaration at the site — `class B(A)`
+/// written inside `class A` — is a real implementor, which a plain "inside
+/// the query's span" test would have dropped silently.
 fn names_its_own_obligation(site_symbols: &[symbols::Symbol], at: u64, query: &NodeId) -> bool {
     symbols::innermost(site_symbols, at).is_some_and(|s| &s.id == query)
 }
@@ -1858,6 +1889,82 @@ mod tests {
                 implemented(&id(from), id("Shape_0"), Some(&home), at),
                 expected,
                 "{case}"
+            );
+        }
+    }
+
+    /// rust-analyzer names every impl block of a type, its own included, to
+    /// a query at an inherent impl's header, and each block's header leads to
+    /// the type: an inherent impl is implemented by nothing, so no query of
+    /// one finds an implementor. A trait's implementors are still found,
+    /// `Many` among them, whatever the chunks.
+    #[test]
+    fn an_inherent_impl_is_implemented_by_nothing() {
+        // Two bytes a line, so line `n` is the one-byte span at `2 * n`.
+        let line = |name: &str, n: u64, queryable: bool| Symbol {
+            queryable,
+            ..symbol(name, 2 * n, 2 * n + 1, 1)
+        };
+        let decls = vec![
+            line("Many", 0, false),
+            line("impl Many 1", 1, true),
+            line("impl Many 2", 2, true),
+            line("impl Many 3", 3, true),
+            line("Shape", 4, true),
+            line("Square", 5, false),
+            line("impl Shape for Square", 6, false),
+            line("impl Shape for Many", 7, false),
+        ];
+        let document = Arc::new(crate::lsp::documents::Document::new("x\n".repeat(40)));
+        let queries: Vec<Query> = (1..=4u32)
+            .map(|n| Query {
+                node: decls[n as usize].id.clone(),
+                path: "src/lib.rs".into(),
+                document: Arc::clone(&document),
+                line: n,
+                character: 0,
+                start: u64::from(n) * 2,
+                end: u64::from(n) * 2 + 1,
+            })
+            .collect();
+        let mut declared = LanguageSymbols::default();
+        declared
+            .files
+            .insert("src/lib.rs".into(), (document, decls.clone()));
+        let lines = |lines: &[u32]| -> Vec<SymbolLocation> {
+            lines.iter().map(|&n| at("src/lib.rs", n, 0)).collect()
+        };
+        for in_flight in [1, 2, 4] {
+            let in_flight = NonZeroUsize::new(in_flight).expect("nonzero");
+            let mut progress = symbols::QueryProgress::new(PASS, "rust", queries.len());
+            let answered = answered(
+                Utf8Path::new("/root"),
+                &queries,
+                &declared,
+                in_flight,
+                &mut progress,
+                |hop, asked| {
+                    asked
+                        .iter()
+                        .map(|q| {
+                            Ok(match (hop, q.line) {
+                                (Hop::Implementation, 1..=3) => lines(&[1, 2, 3, 7]),
+                                (Hop::Implementation, 4) => lines(&[6, 7]),
+                                (Hop::Definition, 1..=3 | 7) => lines(&[0]),
+                                (Hop::Definition, 6) => lines(&[5]),
+                                (hop, n) => panic!("{hop:?} asked at line {n}"),
+                            })
+                        })
+                        .collect()
+                },
+            )
+            .expect("every ask answered");
+            let found: Vec<(&NodeId, u32)> =
+                answered.found.iter().map(|i| (&i.of, i.line)).collect();
+            assert_eq!(
+                found,
+                [(&decls[4].id, 5), (&decls[4].id, 0)],
+                "{in_flight} in flight: only Shape is implemented, by Square and Many"
             );
         }
     }

@@ -35,8 +35,8 @@ pub struct KeywordPart {
     /// Indexed fields to match; empty = the index's default fields.
     #[serde(default)]
     pub fields: Vec<String>,
-    /// Keep only this node kind (exact match). Without it, a search leaves out lock file and
-    /// package nodes; name their kind to find them.
+    /// Keep only this node kind (exact match). Without it, a search leaves out the background
+    /// kinds (lock file and package nodes); name their kind to find them.
     #[serde(default)]
     pub kind: Option<String>,
     /// Keep only this language.
@@ -76,10 +76,11 @@ pub struct GraphPart {
     /// Most nodes walked. Omit for the declared `query.graph.max_nodes`.
     #[serde(default)]
     pub max_nodes: Option<u32>,
-    /// Walk package and lock file nodes too. Off by default: the walk leaves
-    /// them out, spends no limit on them, runs no path through them, and counts
-    /// them in `cuts.packages_left_out`. A keyword `kind` that names their kind,
-    /// or a seed that is one, keeps them for the whole walk, from every seed.
+    /// Walk the background kinds (package and lock file nodes) too. Off by
+    /// default: the walk leaves them out, spends no limit on them, runs no
+    /// path through them, and counts them in `cuts.packages_left_out`. A
+    /// keyword `kind` that names their kind, or a seed that is one, keeps
+    /// them for the whole walk, from every seed.
     #[serde(default)]
     pub include_packages: bool,
 }
@@ -197,10 +198,11 @@ pub struct QueryCutsDto {
     pub below_min_score: usize,
     /// Candidates past `k`.
     pub past_k: usize,
-    /// Package and lock file nodes the graph part's walk met and left out,
-    /// because nothing asked for them (`graph.include_packages`, a keyword
-    /// `kind` that names their kind, or a seed that is one). At least this
-    /// many: a capped hub's unread edges are not counted.
+    /// Background nodes (package and lock file nodes) the graph part's walk
+    /// met and left out, because nothing asked for them
+    /// (`graph.include_packages`, a keyword `kind` that names their kind, or
+    /// a seed that is one). At least this many: a capped hub's unread edges are
+    /// not counted.
     pub packages_left_out: usize,
 }
 
@@ -288,9 +290,9 @@ impl HyllaServer {
                        embeddings, no summaries). Vector search is exact unless the operator \
                        declared the approximate index. Every cut is counted in `cuts` and in each part's \
                        `truncated`. The graph part seeds from the top text hits unless `seeds` \
-                       is given; direction defaults to out. The graph part leaves package and \
-                       lock file nodes out unless graph.include_packages is true, and counts \
-                       them in cuts.packages_left_out. Records no activation."
+                       is given; direction defaults to out. The graph part leaves the background \
+                       kinds (package and lock file nodes) out unless graph.include_packages \
+                       is true, and counts them in cuts.packages_left_out. Records no activation."
     )]
     async fn hylla_query_tool(
         &self,

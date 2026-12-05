@@ -8,15 +8,11 @@
 //! explicit `limit` whose truncation is reported on the result the same way
 //! every other bounded storage read reports it.
 //!
-//! **Kind filter (bake-off fix):** a verified bake-off run against this
-//! repo's own history showed the top-10 `god_nodes` results were entirely
-//! `graphify-out/*.json` data blobs and a binary `.icns` icon (bage's
-//! `Lang::Text` line-per-block fallback on unparseable binary content) — real
-//! architecture (a `Storage` trait, `HyllaServer`, ...) never surfaced,
-//! because raw degree alone can't distinguish "a struct with 5 real callers"
-//! from "one giant JSON object's 5000 key/value pairs". [`god_nodes`]
-//! defaults the ranking to [`is_behavior_carrier`] kinds (named code
-//! declarations + doc sections) and requires an explicit
+//! **Kind filter:** raw degree alone cannot tell "a struct with 5 real callers"
+//! from "one giant JSON object's 5000 key/value pairs", so data blobs and
+//! binary files parsed line by line would crowd out real architecture.
+//! [`god_nodes`] defaults the ranking to [`is_behavior_carrier`] kinds (named
+//! code declarations + doc sections) and requires an explicit
 //! `include_kinds`/`include_all` override to see anything else — never
 //! silently, since the result always reports which [`KindFilter`] it applied
 //! ([`GodNodesResult::kind_filter`]).
@@ -106,7 +102,7 @@ pub enum KindFilter {
 /// True for a structural `kind` worth centrality-ranking by default: a named
 /// code declaration (`code.function_item`, `code.struct_item`, ...) or a doc
 /// section (`doc.Section`) — never a data-grammar/blob/registry kind (see
-/// this module's doc comment for the bake-off bug this excludes).
+/// this module's doc comment for why).
 ///
 /// `code.*` kinds are suffix-classified against bage's raw tree-sitter
 /// grammar node name (everything after the `code.` prefix `hylla-ingest`'s

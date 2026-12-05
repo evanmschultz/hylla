@@ -1,8 +1,9 @@
 //! [`graph_view()`] — one scope's drawable graph: every node that passes the
 //! decl-level kind filter and every edge, each slim-projected, with true
 //! totals and an account of what could not be drawn, plus the optional
-//! concept-group overlay. Package and lock file nodes, and their edges, are
-//! left out unless the caller asks for them or names their kind.
+//! concept-group overlay. The background kinds (package and lock file nodes),
+//! and their edges, are left out unless the caller asks for them or names
+//! their kind.
 //!
 //! Both reads are cursor-drained to completion, never a bounded page, so the
 //! totals are the scan's own counts. Both are narrow: storage selects only the
@@ -43,12 +44,13 @@ pub fn passes_decl_level_filter(kind: &str, allow: &[String]) -> bool {
     }
 }
 
-/// Whether a [`GraphView`] leaves `kind` out, with every edge to or from it:
-/// a package or lock file node ([`hylla_model::LOCK_GRAPH_KIND_PREFIXES`])
-/// under the decl-level default (an empty `allow`) while `include_packages`
-/// is off. The developer ruled that they stay in the graph, so the dependency
-/// chain can be walked on request, and stay out of the default view. A caller
-/// that names their kind in `allow` gets them, as a search that names it does.
+/// Whether a [`GraphView`] leaves `kind` out, with every edge to or from it: a
+/// background kind, a package or lock file node
+/// ([`hylla_model::LOCK_GRAPH_KIND_PREFIXES`]), under the decl-level default
+/// (an empty `allow`) while `include_packages` is off. The developer ruled that
+/// they stay in the graph, so the dependency chain can be walked on request,
+/// and stay out of the default view. A caller that names their kind in `allow`
+/// gets them, as a search that names it does.
 pub fn left_out_by_default(kind: &str, allow: &[String], include_packages: bool) -> bool {
     allow.is_empty() && !include_packages && is_lock_graph_kind(kind)
 }
@@ -124,9 +126,10 @@ pub struct GraphViewEdge {
 /// cannot tell a reader whether widening `kinds` would bring the edge back.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct GraphExclusions {
-    /// Nodes dropped by the kind filter, the package and lock file nodes the
-    /// default leaves out ([`left_out_by_default`]) among them. `node_total +
-    /// nodes` equals the open-window node count of `scope`.
+    /// Nodes dropped by the kind filter, the background nodes (package and
+    /// lock file nodes) the default leaves out ([`left_out_by_default`])
+    /// among them. `node_total + nodes` equals the open-window node count of
+    /// `scope`.
     pub nodes: u64,
     /// The same total split by node kind — the filter's own accounting, never
     /// a re-scan.
@@ -145,10 +148,10 @@ pub struct GraphExclusions {
     /// endpoint is the cause the viewer cannot act on, and the buckets stay
     /// disjoint so their sum is the true undrawable total.
     pub edges_dangling_unresolved: u64,
-    /// Edges to or from a package or lock file node the default leaves out
-    /// ([`left_out_by_default`]). They are NOT in `edges` and NOT in
-    /// `edge_total`: an edge into the dependency chain leads nowhere the view
-    /// draws. Asking for packages brings them back.
+    /// Edges to or from a background node (a package or lock file node) the
+    /// default leaves out ([`left_out_by_default`]). They are NOT in `edges`
+    /// and NOT in `edge_total`: an edge into the dependency chain leads
+    /// nowhere the view draws. Asking for packages brings them back.
     pub edges_left_out: u64,
 }
 
@@ -205,8 +208,9 @@ pub enum GraphViewError {
 /// Reads `scope`'s drawable graph: the nodes that pass
 /// [`passes_decl_level_filter`] under `kinds`, every edge, the exclusion
 /// account, and the concept groups when `include_concept_groups` is set.
-/// Package and lock file nodes and their edges are left out unless
-/// `include_packages` is set or `kinds` names them ([`left_out_by_default`]).
+/// The background kinds (package and lock file nodes) and their edges are left
+/// out unless `include_packages` is set or `kinds` names them
+/// ([`left_out_by_default`]).
 ///
 /// Both storage reads are drained whole, with no limit, so the exclusion is
 /// applied here, as each row streams in: no left-out row can take the place
@@ -232,7 +236,7 @@ pub async fn graph_view(
     // to tell which number lied.
     let mut excluded = GraphExclusions::default();
     let mut filtered_ids: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
-    // The package and lock file nodes left out with their edges.
+    // The background nodes (package and lock file nodes) left out with their edges.
     let mut left_out_ids: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
     while let Some(node) = node_stream.next().await {
         let node = node?;
@@ -1179,10 +1183,10 @@ mod tests {
         }
     }
 
-    /// Package and lock file nodes stay out of the default view with every edge
-    /// that touches one, and are counted where they are left out; the flag
-    /// brings them back, and a caller that names the kind gets it. Each case
-    /// also equals the view the full rows give.
+    /// The background kinds (package and lock file nodes) stay out of the
+    /// default view with every edge that touches one, and are counted where
+    /// they are left out; the flag brings them back, and a caller that names
+    /// the kind gets it. Each case also equals the view the full rows give.
     #[tokio::test]
     async fn graph_view_leaves_packages_and_lock_files_out_by_default() {
         use hylla_model::EdgeFamily as F;

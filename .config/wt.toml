@@ -1,6 +1,6 @@
 # worktrunk project hooks: each worktree gets its own scratch build folder, and the folder goes
 # when the worktree does. `hylla-build` is installed outside every worktree (see
-# .hylla/build-clean/wt.toml.example); worktrunk shell-escapes each variable itself.
+# tools/build-clean/wt.toml.example); worktrunk shell-escapes each variable itself.
 #
 # pre-start also writes the folder into the worktree's `.hylla/cargo-build.toml`, which the tracked
 # `.cargo/config.toml` includes, so a plain `cargo ...` in the worktree builds there.
@@ -31,7 +31,7 @@
 # claim adds the lane's checkout, its build folder and the two siblings to sccache's basedirs
 # list (`~/Library/Application Support/Mozilla.sccache/config`, or $SCCACHE_CONF), and release
 # takes them out. The sccache server reads that list only when it starts.
-# `.hylla/build-clean/tests/hook_config.rs` runs these hooks.
+# `tools/build-clean/tests/hook_config.rs`, in the local tools' own repository, runs these hooks.
 
 [pre-start]
 hylla-build = '''dir="$(hylla-build claim {{ worktree_path }})" && dir="${dir#CARGO_TARGET_DIR=}" && mkdir -p {{ worktree_path }}/.hylla && { printf '[build]\ntarget-dir = "%s"\n' "$dir"; case {{ worktree_path }} in */wt-batch3) ;; *) printf 'jobs = %s\n' "$(( ($(getconf _NPROCESSORS_ONLN) + 1) / 2 ))" ;; esac; } > {{ worktree_path }}/.hylla/cargo-build.toml && echo "CARGO_TARGET_DIR=$dir"'''

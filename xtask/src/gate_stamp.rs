@@ -75,8 +75,9 @@ pub fn dir(root: &Path) -> Result<PathBuf> {
 /// The main checkout of the repository `root` is in: the folder that holds git's common `.git`
 /// folder, the one [`dir`] also reads, so a lane that holds `main` never takes its place. Only
 /// when the common folder is not a `.git` folder (a bare repository) is it the worktree on
-/// `main` that `git worktree list` names. The lane tool (`.hylla/lane/src/lanes.rs`,
-/// `main_checkout`) holds the same rule; a change updates both. This copy does not canonicalize
+/// `main` that `git worktree list` names. The lane tool (`tools/lane/src/lanes.rs`,
+/// `main_checkout`, in the local tools' own repository) holds the same rule; a change updates
+/// both. This copy does not canonicalize
 /// the path: callers only join folders onto it.
 pub fn main_checkout(root: &Path) -> Result<PathBuf> {
     let common = ci_job::git(
@@ -1073,8 +1074,8 @@ pub fn utc(secs: u64) -> String {
 }
 
 /// The UTC calendar date of `secs` since the Unix epoch, as year, month and day. The lane tool
-/// (`.hylla/lane/src/log.rs`, `civil`) holds the same rule, since it cannot depend on xtask; a
-/// change updates both.
+/// (`tools/lane/src/log.rs`, `civil`, in the local tools' own repository) holds the same rule,
+/// since it cannot depend on xtask; a change updates both.
 pub fn civil(secs: u64) -> (i64, i64, i64) {
     let days = i64::try_from(secs / 86_400).unwrap_or(0);
     let z = days + 719_468;

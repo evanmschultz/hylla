@@ -20,7 +20,7 @@ import { kindWords } from "@/features/flow/fromCodeFlow";
 import type { HyllaGraph } from "./toGraphology";
 
 /** A box on screen, in the canvas's own pixels. */
-type Rect = {
+export type Rect = {
   readonly left: number;
   readonly top: number;
   readonly right: number;
@@ -127,7 +127,9 @@ export function createMapHover(
  * ({@link hoverPlace}), but inside the part of the canvas the info box
  * `cover` leaves free beside the point, so it never lies under that box.
  * Of the free parts that hold the point, the first where the box fits whole
- * off its point wins, the largest first.
+ * off its point wins, the largest first. When none holds it off its point,
+ * the box keeps clear of the point even if it then crosses the info box's
+ * margin: the point is what the pointer is on.
  */
 export function mapHoverPlace(
   target: Rect,
@@ -147,6 +149,11 @@ export function mapHoverPlace(
         };
   if (c === null || c.left >= c.right || c.top >= c.bottom)
     return hoverPlace(target, size, room, gap);
+  const offPoint = (p: { left: number; top: number }) =>
+    p.left >= target.right ||
+    p.left + size.w <= target.left ||
+    p.top >= target.bottom ||
+    p.top + size.h <= target.top;
   const x = (target.left + target.right) / 2;
   const y = (target.top + target.bottom) / 2;
   const frees: Rect[] = [
@@ -175,23 +182,19 @@ export function mapHoverPlace(
       { w, h },
       gap,
     );
-    const left = at.left + f.left;
-    const top = at.top + f.top;
-    const offPoint =
-      left >= target.right ||
-      left + size.w <= target.left ||
-      top >= target.bottom ||
-      top + size.h <= target.top;
+    const p = { left: at.left + f.left, top: at.top + f.top };
     return {
-      left,
-      top,
-      fits: size.w + 2 * gap <= w && size.h + 2 * gap <= h && offPoint,
+      ...p,
+      fits: size.w + 2 * gap <= w && size.h + 2 * gap <= h && offPoint(p),
     };
   });
-  const best = placed.find((p) => p.fits) ?? placed[0];
-  return best === undefined
-    ? hoverPlace(target, size, room, gap)
-    : { left: best.left, top: best.top };
+  const best = placed.find((p) => p.fits);
+  if (best !== undefined) return { left: best.left, top: best.top };
+  const whole = hoverPlace(target, size, room, gap);
+  const first = placed[0];
+  return first === undefined || offPoint(whole)
+    ? whole
+    : { left: first.left, top: first.top };
 }
 
 /**

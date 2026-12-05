@@ -70,6 +70,7 @@ describe("fromBoard", () => {
         kind: "level" | "wait";
         upper: string;
         lower: string;
+        count?: number;
       }[];
       dropped: number;
     }[] = [
@@ -148,18 +149,48 @@ describe("fromBoard", () => {
         dropped: 0,
       },
       {
-        name: "an edge to a card outside the read, and a repeat, are dropped",
+        name: "an edge to a card outside the read is dropped, and a repeat adds its links to the edge",
         graph: read(
           [card("a"), card("b")],
           [
             { from: "a", to: "gone", kind: "link" },
             { from: "a", to: "b", kind: "link" },
-            { from: "a", to: "b", kind: "link", entry: "e2" },
+            { from: "a", to: "b", kind: "link", entry: "e2", count: 2 },
           ],
         ),
         nodes: ["a", "b"],
-        edges: [{ id: "link:a->b", kind: "level", upper: "a", lower: "b" }],
-        dropped: 2,
+        edges: [
+          { id: "link:a->b", kind: "level", upper: "a", lower: "b", count: 3 },
+        ],
+        dropped: 1,
+      },
+      {
+        name: "three links between two cards are one edge with count 3",
+        graph: read(
+          [card("a"), card("b")],
+          [{ from: "a", to: "b", kind: "link", count: 3 }],
+        ),
+        nodes: ["a", "b"],
+        edges: [
+          { id: "link:a->b", kind: "level", upper: "a", lower: "b", count: 3 },
+        ],
+        dropped: 0,
+      },
+      {
+        name: "one link gives no count",
+        graph: read(
+          [card("a"), card("b"), card("c")],
+          [
+            { from: "a", to: "b", kind: "link" },
+            { from: "a", to: "c", kind: "link", count: 1 },
+          ],
+        ),
+        nodes: ["a", "b", "c"],
+        edges: [
+          { id: "link:a->b", kind: "level", upper: "a", lower: "b" },
+          { id: "link:a->c", kind: "level", upper: "a", lower: "c" },
+        ],
+        dropped: 0,
       },
     ];
     for (const c of cases) {
@@ -181,6 +212,7 @@ describe("fromBoard", () => {
           kind: e.kind,
           upper: ids[out.graph.upper[k]],
           lower: ids[out.graph.lower[k]],
+          ...(e.count === undefined ? {} : { count: e.count }),
         }));
         expect(got, name).toEqual(c.edges);
         expect(Array.from(out.graph.kind), name).toEqual(
@@ -526,7 +558,7 @@ describe("shownWords", () => {
         ),
         words: [
           "2 cards · 1 tie",
-          "1 tie not drawn: an end is not a card here, or it repeats a tie.",
+          "1 tie not drawn: an end is not a card here.",
         ],
       },
       {
@@ -537,12 +569,12 @@ describe("shownWords", () => {
             { from: "a", to: "b", kind: "link" },
             { from: "b", to: "c", kind: "parent" },
             { from: "a", to: "gone", kind: "link" },
-            { from: "a", to: "b", kind: "link", entry: "e1" },
+            { from: "gone", to: "c", kind: "wait" },
           ],
         ),
         words: [
           "3 cards · 2 ties",
-          "2 ties not drawn: an end is not a card here, or it repeats a tie.",
+          "2 ties not drawn: an end is not a card here.",
         ],
       },
     ];

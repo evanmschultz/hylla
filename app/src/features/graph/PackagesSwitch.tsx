@@ -1,8 +1,9 @@
 /**
- * The graph bar's packages switch. Package and lock file nodes stay in the
- * graph so the dependency chain can be walked, and stay off the map until a
- * person turns this on. A switch a screen reader hears by its full name, with
- * its state; Space toggles it, as every switch does.
+ * The graph bar's packages switch. Package and lock file nodes are background
+ * kinds: they stay in the graph so the dependency chain can be walked, and
+ * stay off the map until a person turns this on. A switch a screen reader
+ * hears by its full name, with its state; Space toggles it, as every switch
+ * does.
  */
 
 import { Switch } from "@/components/ui/switch";

@@ -523,7 +523,7 @@ t_the_push_paths_skip_docs_rules_tooling_and_the_phone() (
   test -n "$PATHS" || fail "the workflow names no push paths"
   for f in AGENTS.md CLAUDE.md README.md PLANNING.md docs/BOARD_SETUP.md .hylla/constitutions.json \
     .claude/hooks/x.sh .claude/skills/x/SKILL.md .config/wt.toml xtask/src/gate_map.rs \
-    .hylla/lane/src/main.rs scripts/update-from-github.sh \
+    .hylla/explain-kit/build.mjs scripts/update-from-github.sh \
     scripts/update-from-github.test.sh .github/workflows/hosted-gate.yml \
     .github/workflows/app-update.yml mobile/src-tauri/src/lib.rs mobile/ios/x.swift \
     app/tests/e2e/x.spec.ts app/docs/x.md app/src-tauri/tests/it/main.rs; do

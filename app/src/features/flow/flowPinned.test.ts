@@ -57,6 +57,16 @@ const edgesOf = (input: FlowInput) =>
   });
 
 describe("subFlowInput", () => {
+  it("keeps the count of links a kept edge stands for", () => {
+    const full = fromBoard({
+      ...BOARD,
+      cards: ["a", "b"].map(card),
+      edges: [{ from: "a", to: "b", kind: "link", count: 3 }],
+    });
+    const sub = subFlowInput(full, new Set(["a", "b"]));
+    expect(sub.input.edges.map((edge) => edge.count)).toEqual([3]);
+  });
+
   it("keeps exactly the pinned box's chain from the whole graph, for each box", () => {
     const full = fromBoard(BOARD);
     const links = flowLinks(full);
@@ -137,7 +147,7 @@ describe("subFlowInput", () => {
     expect(all.input.dropped).toBe(1);
     expect(shownWords(all.input)).toEqual([
       "7 cards · 6 ties",
-      "1 tie not drawn: an end is not a card here, or it repeats a tie.",
+      "1 tie not drawn: an end is not a card here.",
     ]);
   });
 

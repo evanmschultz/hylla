@@ -26,7 +26,7 @@
 //! The cards that wait on the focus are not read: no stored edge leads from a
 //! card to the duties that wait on it. [`CardGraph::waits_on_focus`] says so.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::pin::Pin;
 
@@ -92,6 +92,11 @@ pub struct CardEdge {
     /// when it names one of the focus's entries rather than the card.
     /// `None` for every other edge.
     pub entry: Option<NodeId>,
+    /// How many stored links the edge stands for: the link rows the read
+    /// took from `from`'s text and from the entries on it, each once. 1 for
+    /// a parent or a wait edge. With [`CardGraphLeftOut::ties_unread`] set,
+    /// more may exist.
+    pub count: usize,
 }
 
 /// One card of the graph.
@@ -173,6 +178,29 @@ const TIES: [WorkEdgeKind; 2] = [WorkEdgeKind::ChildOf, WorkEdgeKind::RefersTo];
 /// One edge as the read gathers it: kind, `from`, `to` and the entry on the
 /// focus a link into it names.
 pub(crate) type Around = (CardEdgeKind, NodeId, NodeId, Option<NodeId>);
+
+/// A stored parent or link row, by its `from` and `to`: the read around
+/// the focus and the read out of the shown cards can both take one row, and
+/// it counts once.
+type Row = (NodeId, NodeId);
+
+/// Each edge as the reads gather it, with the stored rows behind it. A wait
+/// stands for no row.
+pub(crate) type Gathered = BTreeMap<Around, BTreeSet<Row>>;
+
+/// The edges `gathered` holds, in its order, each counting its rows.
+pub(crate) fn card_edges(gathered: Gathered) -> Vec<CardEdge> {
+    gathered
+        .into_iter()
+        .map(|((kind, from, to, entry), rows)| CardEdge {
+            from,
+            to,
+            kind,
+            entry,
+            count: rows.len().max(1),
+        })
+        .collect()
+}
 
 /// The cards a read of the ties among shown cards starts from, and what it
 /// may draw.
@@ -270,47 +298,52 @@ impl WorkGraph {
         // Each tie around the focus, its far end taken to the card it is or
         // sits on, in the order a view lists them, with the entry on the
         // focus a link into it names.
-        let mut around: Vec<Around> = Vec::new();
+        // Each comes with the row it was read from; a wait with none.
+        let mut around: Vec<(Around, Option<Row>)> = Vec::new();
         let mut gone: BTreeSet<NodeId> = BTreeSet::new();
-        let mut place =
-            |kind: CardEdgeKind, end: &NodeId, outward: bool, entry: Option<&NodeId>| match far(
-                end,
-                &entry_cards,
-            ) {
-                Far::Card(other) if outward => around.push((kind, focus.clone(), other, None)),
-                Far::Card(other) => around.push((kind, other, focus.clone(), entry.cloned())),
+        let mut place = |kind: CardEdgeKind, row: &Edge, outward: bool, entry: Option<&NodeId>| {
+            let end = if outward { &row.to } else { &row.from };
+            let row = Some((row.from.clone(), row.to.clone()));
+            match far(end, &entry_cards) {
+                Far::Card(other) if outward => {
+                    around.push(((kind, focus.clone(), other, None), row))
+                }
+                Far::Card(other) => {
+                    around.push(((kind, other, focus.clone(), entry.cloned()), row));
+                }
                 Far::Gone => {
                     gone.insert(end.clone());
                 }
                 Far::Elsewhere => left_out.links_elsewhere += 1,
-            };
+            }
+        };
         for kind in TIES {
             let edge_kind = edge_kind(kind);
             for edge in out.iter().filter(|e| is(e, kind)) {
-                place(edge_kind, &edge.to, true, None);
+                place(edge_kind, edge, true, None);
             }
             for edge in into.iter().filter(|e| is(e, kind)) {
-                place(edge_kind, &edge.from, false, None);
+                place(edge_kind, edge, false, None);
             }
         }
         for (_, edge) in &focus_links {
-            place(CardEdgeKind::Link, &edge.to, true, None);
+            place(CardEdgeKind::Link, edge, true, None);
         }
         for edge in &into_entries {
-            place(CardEdgeKind::Link, &edge.from, false, Some(&edge.to));
+            place(CardEdgeKind::Link, edge, false, Some(&edge.to));
         }
         left_out.not_shown += gone.len();
         around.extend(
             focus_waits
                 .iter()
-                .map(|on| (CardEdgeKind::Wait, focus.clone(), on.clone(), None)),
+                .map(|on| ((CardEdgeKind::Wait, focus.clone(), on.clone(), None), None)),
         );
         // A tie of the focus to itself, through one of its own entries or
         // duties, draws nothing.
-        around.retain(|(_, from, to, _)| from != to);
+        around.retain(|((_, from, to, _), _)| from != to);
         let mut candidates: Vec<NodeId> = Vec::new();
         let mut met: HashSet<&NodeId> = HashSet::new();
-        for (_, from, to, _) in &around {
+        for ((_, from, to, _), _) in &around {
             let other = if from == focus { to } else { from };
             if met.insert(other) {
                 candidates.push(other.clone());
@@ -337,10 +370,13 @@ impl WorkGraph {
         }
         let shown: HashSet<&NodeId> = cards.iter().map(|c| &c.id).collect();
 
-        let mut edges: BTreeSet<Around> = around
-            .into_iter()
-            .filter(|(_, from, to, _)| shown.contains(from) && shown.contains(to))
-            .collect();
+        let mut edges = Gathered::new();
+        for (edge, row) in around {
+            let (_, from, to, _) = &edge;
+            if shown.contains(from) && shown.contains(to) {
+                edges.entry(edge).or_default().extend(row);
+            }
+        }
         let duties = self.card_duties_of_at(&seen, at, sight, names).await?;
         let kept_out = HashSet::new();
         let among = Among {
@@ -356,27 +392,19 @@ impl WorkGraph {
             .iter()
             .filter(|on| *on != focus && !shown.contains(on))
             .count();
-        let edges = edges
-            .into_iter()
-            .map(|(kind, from, to, entry)| CardEdge {
-                from,
-                to,
-                kind,
-                entry,
-            })
-            .collect();
         Ok(Some(CardGraph {
             cards,
-            edges,
+            edges: card_edges(edges),
             waits_on_focus: WaitsOnFocus::NotRead,
             left_out,
         }))
     }
 
     /// Draws into `edges` the parent, link and wait edges out of
-    /// `among.from` whose far end is a card of `among.shown`, and counts in
-    /// `left_out` what it cannot draw. `duties` holds the duties of each card
-    /// of `among.from`, in that order.
+    /// `among.from` whose far end is a card of `among.shown`, each with the
+    /// rows it was read from, and counts in `left_out` what it cannot draw.
+    /// `duties` holds the duties of each card of `among.from`, in that
+    /// order.
     ///
     /// It reads the parent and link rows out of those cards, up to `max_ties`
     /// rows, in one read or, with `among.parents_first`, the parent rows and
@@ -390,7 +418,7 @@ impl WorkGraph {
         duties: Vec<CardDuties>,
         max_ties: usize,
         at: Snapshot,
-        edges: &mut BTreeSet<Around>,
+        edges: &mut Gathered,
         left_out: &mut CardGraphLeftOut,
     ) -> Result<(), WorkError> {
         let mut budget = max_ties;
@@ -425,14 +453,14 @@ impl WorkGraph {
                 } else {
                     CardEdgeKind::Link
                 };
-                (kind, edge.from, edge.to)
+                let row = (edge.from.clone(), edge.to.clone());
+                (kind, edge.from, edge.to, row)
             })
-            .chain(
-                links
-                    .into_iter()
-                    .map(|(card, edge)| (CardEdgeKind::Link, card, edge.to)),
-            );
-        for (kind, from, end) in between {
+            .chain(links.into_iter().map(|(card, edge)| {
+                let row = (edge.from, edge.to.clone());
+                (CardEdgeKind::Link, card, edge.to, row)
+            }));
+        for (kind, from, end, row) in between {
             let to = match far(&end, &entry_cards) {
                 Far::Card(to) => to,
                 // A link into a card the reader may not see is not counted
@@ -460,7 +488,10 @@ impl WorkGraph {
                 && among.focus.is_some_and(|focus| to == *focus)
                 && end != to)
                 .then_some(end);
-            edges.insert((kind, from, to, entry));
+            edges
+                .entry((kind, from, to, entry))
+                .or_default()
+                .insert(row);
         }
         left_out.ties += into_kept_out.len();
         for (id, duties) in among.from.iter().zip(duties) {
@@ -469,7 +500,9 @@ impl WorkGraph {
                     continue;
                 }
                 if among.shown.contains(&on) {
-                    edges.insert((CardEdgeKind::Wait, id.clone(), on, None));
+                    edges
+                        .entry((CardEdgeKind::Wait, id.clone(), on, None))
+                        .or_default();
                 } else {
                     left_out.waits_elsewhere += 1;
                 }

@@ -6,10 +6,10 @@
  * and the next pairing reads its board as on a first start.
  */
 
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
 import { onPairingEndLeft } from "@/lib/pairingEndLeft";
 import { endPairing } from "@/lib/remote/linkStatus";
-import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { countCommentsOnce, markSeen, seenQuestions } from "./seen";
 

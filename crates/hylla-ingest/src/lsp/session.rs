@@ -77,6 +77,21 @@ pub enum LanguageServerSessionError {
         /// Every directory the command named no project for, in path order.
         dirs: Vec<UnlocatedDir>,
     },
+    /// No declared locate command was started, in any directory, because this
+    /// process's SIGCHLD setting could let a stop on the bound signal another
+    /// process group.
+    #[error(
+        "ingest refused: the declared `{command}` (lsp_servers workspace.projects.locate) \
+         was not started for `{language}`: {cause}"
+    )]
+    LocateNotStarted {
+        /// Parser language name.
+        language: String,
+        /// The command as declared, joined for reading.
+        command: String,
+        /// Why no command may start, and what to change.
+        cause: String,
+    },
     /// The declared root could not be resolved to the absolute path a server
     /// is rooted at.
     #[error("ingest refused: resolve language server root {root}: {cause}")]
@@ -1104,6 +1119,8 @@ impl LspSessions {
 /// [`LanguageServerSessionError::ProjectNotLocated`] naming EVERY directory,
 /// in path order, whose command could not run, failed, printed nothing, or
 /// outran `within`, so one run shows all there is to fix.
+/// [`LanguageServerSessionError::LocateNotStarted`], once, when this
+/// process's SIGCHLD setting lets no locate command start.
 fn locate_projects(
     root: &Utf8Path,
     language: &str,
@@ -1111,6 +1128,17 @@ fn locate_projects(
     dirs: &BTreeSet<Utf8PathBuf>,
     within: Duration,
 ) -> Result<BTreeMap<String, BTreeSet<Utf8PathBuf>>, LanguageServerSessionError> {
+    if dirs.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    // One answer for the whole run, not the same one for each directory.
+    if let Some(cause) = sigchld_refusal(&sigchld_setting()) {
+        return Err(LanguageServerSessionError::LocateNotStarted {
+            language: language.to_owned(),
+            command: discovery.locate.join(" "),
+            cause,
+        });
+    }
     let dirs: Vec<&Utf8PathBuf> = dirs.iter().collect();
     let width = std::thread::available_parallelism().map_or(4, NonZeroUsize::get);
     let mut answers: Vec<Result<String, String>> = Vec::with_capacity(dirs.len());
@@ -1195,6 +1223,15 @@ fn locate_one(dir: &Utf8Path, argv: &[String], within: Duration) -> Result<Strin
     use std::process::{Command, Stdio};
 
     let (program, args) = argv.split_first().ok_or("is empty")?;
+    // A command reaped unasked frees its group id at its exit, so a kill on
+    // the bound could reach another group: such a command is not started.
+    // Refuse, do not reset: a library does not change a process-wide signal
+    // setting, and no known start path of ours inherits SIGCHLD ignored.
+    // `locate_projects` reports this once per run; this guard covers any
+    // other caller.
+    if let Some(why) = sigchld_refusal(&sigchld_setting()) {
+        return Err(format!("was not started: {why}"));
+    }
     let deadline = std::time::Instant::now() + within;
     let mut child = Command::new(program)
         .args(args)
@@ -1248,6 +1285,56 @@ fn locate_one(dir: &Utf8Path, argv: &[String], within: Duration) -> Result<Strin
         &bound,
         LOCATE_CLEANUP_GRACE,
     )
+}
+
+/// Why this process's SIGCHLD setting makes the system reap a child at its
+/// exit, unasked, given the setting's handler and flags; `None` when it does
+/// not. Pure: it reads and changes no signal state.
+fn reaps_children_unasked(handler: libc::sighandler_t, flags: libc::c_int) -> Option<&'static str> {
+    if handler == libc::SIG_IGN {
+        Some("ignores SIGCHLD")
+    } else if flags & libc::SA_NOCLDWAIT != 0 {
+        Some("sets SA_NOCLDWAIT on SIGCHLD")
+    } else {
+        None
+    }
+}
+
+/// This process's SIGCHLD setting as `sigaction` reads it: its handler and
+/// flags, or why it could not be read.
+type SigchldSetting = Result<(libc::sighandler_t, libc::c_int), String>;
+
+/// Why no locate command may start under `setting`, said whole for the
+/// person who starts the program; `None` when a child stays unreaped until
+/// this process waits for it.
+fn sigchld_refusal(setting: &SigchldSetting) -> Option<String> {
+    let start_plainly = "start the program with SIGCHLD at its default";
+    match setting {
+        Ok((handler, flags)) => reaps_children_unasked(*handler, *flags).map(|why| {
+            format!(
+                "this process {why}, so the system would reap the command at its exit and a \
+                 stop on the bound could signal another process group; {start_plainly}"
+            )
+        }),
+        Err(cause) => Some(format!(
+            "the SIGCHLD setting of this process could not be read ({cause}), so nothing shows \
+             that the command stays unreaped until a stop on the bound; {start_plainly}"
+        )),
+    }
+}
+
+/// This process's current SIGCHLD setting. It reads the setting and changes
+/// nothing.
+fn sigchld_setting() -> SigchldSetting {
+    // SAFETY: an all-zero `sigaction` is a valid value of the plain C struct.
+    let mut now: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: a null new action only reads the setting into `now`, which
+    // this frame owns.
+    let read = unsafe { libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut now) };
+    if read != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok((now.sa_sigaction, now.sa_flags))
 }
 
 /// The most a refused locate run spends polling for its command's exit after
@@ -1320,10 +1407,13 @@ impl std::fmt::Display for GroupKill {
 /// The leader stays unreaped through the group call: on both paths that reach
 /// this function, no reap of ours precedes it.
 ///
-/// Assumption, not established here: the group signal is safe only while the
-/// command is unreaped, since its unreaped leader holds the group's id. That
-/// holds only if nothing else in this process reaps this child: no other
-/// waiter, and SIGCHLD not ignored.
+/// The group signal is safe only while the command is unreaped, since its
+/// unreaped leader holds the group's id. That holds only if nothing else in
+/// this process reaps this child. `locate_one` starts no command while this
+/// process ignores SIGCHLD or sets SA_NOCLDWAIT on it. That check is a
+/// snapshot taken before the spawn, so the setting must not change during a
+/// run. Assumption, not established here: no other waiter in this process
+/// reaps it.
 fn stop_unreaped(child: &mut impl LocateChild, grace: Duration) -> String {
     let cleanup_deadline = std::time::Instant::now() + grace;
     let group_killed = child.kill_group();
@@ -2815,6 +2905,139 @@ mod tests {
             false
         });
         assert!(gone, "`{left}` outlived the locate run");
+    }
+
+    /// The SIGCHLD settings under which the system reaps a child unasked are
+    /// named, and the others are not.
+    #[test]
+    fn a_sigchld_setting_that_reaps_children_unasked_is_named() {
+        let handler: libc::sighandler_t = 0x1000;
+        for (case, action, flags, reaps) in [
+            ("the default", libc::SIG_DFL, 0, false),
+            ("a handler", handler, 0, false),
+            (
+                "a handler with other flags",
+                handler,
+                libc::SA_RESTART,
+                false,
+            ),
+            ("ignored", libc::SIG_IGN, 0, true),
+            (
+                "the default with SA_NOCLDWAIT",
+                libc::SIG_DFL,
+                libc::SA_NOCLDWAIT,
+                true,
+            ),
+            (
+                "a handler with SA_NOCLDWAIT",
+                handler,
+                libc::SA_NOCLDWAIT,
+                true,
+            ),
+        ] {
+            assert_eq!(
+                reaps_children_unasked(action, flags).is_some(),
+                reaps,
+                "{case}"
+            );
+        }
+    }
+
+    /// The refusal says what is wrong: a setting that reaps is named with
+    /// what it would do, and a setting that could not be read says so, and
+    /// never claims the system would reap.
+    #[test]
+    fn a_sigchld_refusal_says_whether_the_setting_reaps_or_could_not_be_read() {
+        let reaps = sigchld_refusal(&Ok((libc::SIG_IGN, 0))).expect("ignored refuses");
+        assert!(reaps.contains("ignores SIGCHLD"), "{reaps}");
+        assert!(
+            reaps.contains("the system would reap the command"),
+            "{reaps}"
+        );
+        assert!(reaps.contains("SIGCHLD at its default"), "{reaps}");
+        assert_eq!(sigchld_refusal(&Ok((libc::SIG_DFL, 0))), None);
+        let unread =
+            sigchld_refusal(&Err("Bad address".to_owned())).expect("an unread setting refuses");
+        assert!(
+            unread.contains("SIGCHLD setting of this process could not be read"),
+            "{unread}"
+        );
+        assert!(unread.contains("Bad address"), "{unread}");
+        assert!(!unread.contains("would reap"), "{unread}");
+        assert!(unread.contains("SIGCHLD at its default"), "{unread}");
+    }
+
+    /// Set only in the copy of this test program that
+    /// `a_locate_run_is_not_started_while_sigchld_is_ignored` starts.
+    const SIGCHLD_IGNORED_RUN: &str = "HYLLA_INGEST_TEST_SIGCHLD_IGNORED_RUN";
+
+    /// A process that ignores SIGCHLD starts no locate command and says why:
+    /// the system would reap the command at its exit, so its group id could
+    /// pass to another group before a kill on the bound. The ignored state
+    /// lives only in a copy of this test program, started with SIGCHLD
+    /// ignored, so no other test runs under it.
+    #[test]
+    fn a_locate_run_is_not_started_while_sigchld_is_ignored() {
+        if std::env::var_os(SIGCHLD_IGNORED_RUN).is_some() {
+            let dir = tempfile::TempDir::new().expect("tempdir");
+            let root = Utf8Path::from_path(dir.path()).expect("utf8").to_owned();
+            let marker = root.join("started");
+            let argv = vec![
+                "sh".to_owned(),
+                "-c".to_owned(),
+                format!("touch '{marker}'; echo /proj/Cargo.toml"),
+            ];
+            let cause = locate_one(&root, &argv, Duration::from_secs(20))
+                .expect_err("no locate command starts while SIGCHLD is ignored");
+            assert!(cause.contains("SIGCHLD"), "{cause}");
+            let err = locate_projects(
+                &root,
+                "rust",
+                &ProjectDiscovery {
+                    locate: argv,
+                    option: "/linkedProjects".into(),
+                },
+                &["", "a", "b"].into_iter().map(Utf8PathBuf::from).collect(),
+                Duration::from_secs(20),
+            )
+            .expect_err("no locate command starts while SIGCHLD is ignored");
+            let said = err.to_string();
+            assert_eq!(
+                said.matches("SIGCHLD at its default").count(),
+                1,
+                "one run says it once, not once for each directory: {said}"
+            );
+            assert!(!marker.exists(), "a command started: {said}");
+            return;
+        }
+        use std::os::unix::process::CommandExt;
+        let name = format!(
+            "{}::a_locate_run_is_not_started_while_sigchld_is_ignored",
+            module_path!()
+                .split_once("::")
+                .map_or(module_path!(), |(_, rest)| rest)
+        );
+        let mut copy = std::process::Command::new(std::env::current_exe().expect("test program"));
+        copy.args(["--exact", &name, "--nocapture"])
+            .env(SIGCHLD_IGNORED_RUN, "1");
+        // SAFETY: `signal` is async-signal-safe, and it changes only the
+        // copy about to start, never this test process.
+        unsafe {
+            copy.pre_exec(|| {
+                if libc::signal(libc::SIGCHLD, libc::SIG_IGN) == libc::SIG_ERR {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let ran = copy.output().expect("run the copy of this test program");
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&ran.stdout),
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        assert!(ran.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "the copy ran no test: {said}");
     }
 
     /// A locate command that records each signal and reap asked of it, and

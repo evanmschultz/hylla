@@ -442,11 +442,13 @@ To read another point in time, pass a pin: `@LATEST`,
 count ingests; release versions and commit numbers identify releases — they are different axes.
 
 **`hylla_search`** runs keyword search by default over names and content. `kind` filters exactly,
-and `imports` switches to a reverse import lookup. Results come in pages of up to 20, ranked within
-each page; pass the returned cursor to continue. The `fields` parameter is accepted but not applied
-yet, and a `language` filter is refused. For vector search, pass `"mode": {"k": 20}` — `k` is your
-choice of neighbour count; there is no default. Vector search reads the current HEAD only and
-refuses `fields`, `imports`, `language`, `kind`, `version_range`, a cursor and historical pins.
+and `imports` switches to a reverse import lookup. A search that names no `kind` leaves out the
+background kinds: lock file and package nodes. They stay in the graph; name their kind to find
+them. Results come in pages of up to 20, ranked within each page; pass the returned cursor to
+continue. The `fields` parameter is accepted but not applied yet, and a `language` filter is
+refused. For vector search, pass `"mode": {"k": 20}` — `k` is your choice of neighbour count;
+there is no default. Vector search reads the current HEAD only and refuses `fields`, `imports`,
+`language`, `kind`, `version_range`, a cursor and historical pins.
 
 By default a search records which nodes it returned, which feeds ranking; set `"reinforce": false`
 to skip that. Ranking settings (the `weights` row or the environment):
