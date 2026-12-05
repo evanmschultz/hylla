@@ -1200,8 +1200,9 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   Mac jobs), and only while the repository is public. `cargo xtask gate-plan` selects its jobs from
   the changed files; a change to local tools alone (above) runs only the checks that still read
   them. It runs the format and lock checks, the dependency scans, `cargo xtask ci-job
-  lint`, the gate's test build once as a nextest archive and six hashed partitions of it side by
-  side, the two front-end jobs, the tests of the crates with macOS code and `ci-job tauri-suites` on
+  lint`, the gate's test build once as a nextest archive and hashed partitions of it side by
+  side (one when the plan selects at most `gate_map::ONE_PART_MAX_PACKAGES` packages, else six),
+  the two front-end jobs, the tests of the crates with macOS code and `ci-job tauri-suites` on
   a Mac runner. The partitions compile nothing: their test step sets `TEST_PROGRAMS_PREBUILT`
   (`hylla_config::test_programs_env`), so a stand-in program that a test starts through
   `hylla_test_support` comes from the archive as it is, and a missing one fails its test. Every
@@ -1244,7 +1245,7 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   (`gate_map::mac_scope`), and its summary then says "hand-over tests left out"; the nightly runs
   them every night. The filter names the tests' own program only while
   `crates/hylla-sessions/tests/handover.rs` exists in the checkout. Its job `gate` is the one check to
-  require. On a pull request a job, the test build with its six partitions as one group, or one
+  require. On a pull request a job, the test build with every partition of its run's split as one group, or one
   of the frontend job's two steps, that an earlier run of the same pull request passed on an
   ancestor head does not run again when the map's plan of the change from that head to the tree
   under test, main's changes included, does not select it. A frontend step is judged by its own

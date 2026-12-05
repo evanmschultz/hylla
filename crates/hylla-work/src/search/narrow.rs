@@ -7,12 +7,15 @@
 //! ([`hylla_storage::Storage::work_card_places`]): one statement over the
 //! card rows, mapping no text and walking no thread. The keyword index names the rows that match; the edges from each
 //! hit to its card say which card's text it is, and only a hit on a card the
-//! filters keep has its row read. A last word typed in part stands for the
-//! words on the board it begins, so the rows whose words begin with it are
+//! filters keep has its row read. A query of one word typed in part stands for
+//! the words on the board it begins, so the rows whose words begin with it are
 //! read too ([`hylla_storage::Storage::keyword_prefix_ids`]). The cards the
 //! page returns are read last, for their titles and their questions.
 //!
-//! A page of a keyword search, and the keyword part of a mixed search, read
+//! A page of a keyword search, and of a mixed search that needs not every
+//! word, reads its keyword hits best first and stops once the page is sure
+//! ([`walk`]). Where the store cannot read so,
+//! a page of a keyword search, and the keyword part of a mixed search, read
 //! no hit's row to rank when the file's index lists its words (Compact). The
 //! list says which words a beginning stands for and which row holds each word
 //! in which column. The edges say whose card, and the index scores each hit.
@@ -137,10 +140,12 @@ impl Listed {
 }
 
 /// The keyword part of a mixed search: ranked from the index's list of its
-/// words, its reasons read for the page alone, or ranked from every hit's row.
+/// words, its reasons read for the page alone, or ranked from every hit's row;
+/// or, for a page, begun as a walk of its hits best first that fusion reads on.
 enum KeywordPart {
     Listed(Listed),
     Read(super::Ranked),
+    Walked(Box<walk::Walk>),
 }
 
 /// What one narrow search has read, so far.
@@ -186,6 +191,7 @@ impl Narrow<'_> {
             below_threshold,
             board_rows_read,
             keyword_hits_read,
+            narrow_fell_back,
             publication_overrun_ms,
         } = meant.report;
         debug_assert!(
@@ -198,6 +204,7 @@ impl Narrow<'_> {
                 && changed_while_embedding.is_empty()
                 && board_rows_read == 0
                 && keyword_hits_read == 0
+                && !narrow_fell_back
                 && publication_overrun_ms.is_none(),
             "the meaning part counts only what it is taken in for"
         );
@@ -320,68 +327,41 @@ impl WorkGraph {
             }
             _ => None,
         };
-        // The keyword part of a mixed search ranked from the index, whose
-        // reasons are read once the page is known.
-        let mut reasons_left: Option<Listed> = None;
         let (page, total, end) = match listed {
             Some(paged) => paged,
-            None => {
-                let ranked = match (query, vectors) {
-                    (None, _) => None,
-                    (Some(BoardQuery::Keyword(text)), _) => Some(
-                        self.timed_keyword(&mut narrow, text, &mut report, steps)
-                            .await?,
-                    ),
-                    (Some(BoardQuery::Vector(text)), Some(vectors)) => {
-                        let sight = narrow.sight();
-                        let meant = self.narrow_vector(&sight, vectors, text, steps).await?;
-                        Some(narrow.take_meaning(meant, &mut report))
-                    }
-                    (Some(BoardQuery::Mixed { text, weights }), Some(vectors)) => {
-                        // The meaning part reads none of what the keyword part
-                        // writes, so neither waits on the other.
-                        let sight = narrow.sight();
-                        let (keyword, meant) = side_by_side(
-                            self.timed_mixed_keyword(&mut narrow, text, &mut report, steps),
-                            self.narrow_vector(&sight, vectors, text, steps),
-                        )
-                        .await?;
-                        let vector = narrow.take_meaning(meant, &mut report);
-                        let started = Instant::now();
-                        let keyword = match keyword {
-                            KeywordPart::Listed(listed) => {
-                                let ranked = listed.ranked();
-                                reasons_left = Some(listed);
-                                ranked
-                            }
-                            KeywordPart::Read(ranked) => ranked,
-                        };
-                        let fused = fuse(&narrow.board, keyword, vector, weights)?;
-                        steps.ended(SearchStep::Fuse, started);
-                        Some(fused)
-                    }
-                    (Some(_), None) => return Err(WorkError::VectorSearchUnavailable),
-                };
-                let matched = matches(&narrow.board, ranked, &mut report);
-                let total = matched.len();
-                let end = page_end(req.limit, offset, total);
-                let total = MatchCount::Exactly(total);
-                let mut page: Vec<_> = matched
-                    .into_iter()
-                    .skip(offset)
-                    .take(end.saturating_sub(offset))
-                    .collect();
-                if let Some(listed) = &reasons_left {
-                    // The keyword part's rows and time, counted with the rest
-                    // of it.
-                    let started = Instant::now();
-                    let before = narrow.rows_read;
-                    self.listed_reasons(&mut narrow, listed, &mut page).await?;
-                    steps.add(Part::Keyword, narrow.rows_read - before);
-                    steps.extend(SearchStep::KeywordPart, started);
+            None => match (query, vectors) {
+                (None, _) => {
+                    self.ranked_page(&mut narrow, None, None, offset, &mut report, steps)
+                        .await?
                 }
-                (page, total, end)
-            }
+                (Some(BoardQuery::Keyword(text)), _) => {
+                    let ranked = self
+                        .timed_keyword(&mut narrow, text, &mut report, steps)
+                        .await?;
+                    self.ranked_page(&mut narrow, Some(ranked), None, offset, &mut report, steps)
+                        .await?
+                }
+                (Some(BoardQuery::Vector(text)), Some(vectors)) => {
+                    let sight = narrow.sight();
+                    let meant = self.narrow_vector(&sight, vectors, text, steps).await?;
+                    let ranked = narrow.take_meaning(meant, &mut report);
+                    self.ranked_page(&mut narrow, Some(ranked), None, offset, &mut report, steps)
+                        .await?
+                }
+                (Some(BoardQuery::Mixed { text, weights }), Some(vectors)) => {
+                    self.mixed_page(
+                        &mut narrow,
+                        text,
+                        weights,
+                        vectors,
+                        offset,
+                        &mut report,
+                        steps,
+                    )
+                    .await?
+                }
+                (Some(_), None) => return Err(WorkError::VectorSearchUnavailable),
+            },
         };
         let shown: Vec<usize> = page.iter().map(|(idx, _, _)| *idx).collect();
         let started = Instant::now();
@@ -397,6 +377,97 @@ impl WorkGraph {
             .map(|(idx, score, reasons)| hit(&narrow.board.cards[idx], score, reasons))
             .collect();
         Ok(page_of(at, cards, total, end, report))
+    }
+
+    /// One page of every card `ranked` holds, best first, or of every kept
+    /// card with no query, out of an exact count. `reasons_left` adds the
+    /// keyword reasons the index's word list left for the page's cards.
+    async fn ranked_page(
+        &self,
+        narrow: &mut Narrow<'_>,
+        ranked: Option<super::Ranked>,
+        reasons_left: Option<&Listed>,
+        offset: usize,
+        report: &mut BoardSearchReport,
+        steps: &SearchSteps,
+    ) -> Result<Paged, WorkError> {
+        let matched = matches(&narrow.board, ranked, report);
+        let total = matched.len();
+        let end = page_end(narrow.req.limit, offset, total);
+        let mut page: Vec<_> = matched
+            .into_iter()
+            .skip(offset)
+            .take(end.saturating_sub(offset))
+            .collect();
+        if let Some(listed) = reasons_left {
+            // The keyword part's rows and time, counted with the rest of it.
+            let started = Instant::now();
+            let before = narrow.rows_read;
+            self.listed_reasons(narrow, listed, &mut page).await?;
+            steps.add(Part::Keyword, narrow.rows_read - before);
+            steps.extend(SearchStep::KeywordPart, started);
+        }
+        Ok((page, MatchCount::Exactly(total), end))
+    }
+
+    /// One page of a mixed search: the keyword part and the meaning part side
+    /// by side, then fused. The meaning part reads none of what the keyword
+    /// part writes, so neither waits on the other. A page that needs not
+    /// every word, from a store that scores a few rows alone, walks the
+    /// keyword hits best first and stops once fusion can no longer change it
+    /// ([`Self::walked_mixed_page`]); its further keyword reads are timed
+    /// with the fusion.
+    #[allow(clippy::too_many_arguments)]
+    async fn mixed_page(
+        &self,
+        narrow: &mut Narrow<'_>,
+        text: &str,
+        weights: &super::MixedWeights,
+        vectors: super::Meaning<&BoardVectors>,
+        offset: usize,
+        report: &mut BoardSearchReport,
+        steps: &SearchSteps,
+    ) -> Result<Paged, WorkError> {
+        // With every word, a card waits on its whole thread to match, and a
+        // page reads nearly every hit: the whole read costs less.
+        let end = narrow
+            .req
+            .limit
+            .filter(|_| !narrow.req.every_word)
+            .map(|limit| offset.saturating_add(limit.get()));
+        let sight = narrow.sight();
+        let (keyword, meant) = side_by_side(
+            self.timed_mixed_keyword(narrow, text, end, report, steps),
+            self.narrow_vector(&sight, vectors, text, steps),
+        )
+        .await?;
+        let vector = narrow.take_meaning(meant, report);
+        let started = Instant::now();
+        let (keyword, reasons_left) = match keyword {
+            KeywordPart::Walked(walk) => {
+                let before = narrow.rows_read;
+                let paged = self
+                    .walked_mixed_page(narrow, *walk, vector, weights, offset, report)
+                    .await?;
+                steps.add(Part::Keyword, narrow.rows_read - before);
+                steps.read(Part::KeywordHits, report.keyword_hits_read);
+                steps.ended(SearchStep::Fuse, started);
+                return Ok(paged);
+            }
+            KeywordPart::Listed(listed) => (listed.ranked(), Some(listed)),
+            KeywordPart::Read(ranked) => (ranked, None),
+        };
+        let fused = fuse(&narrow.board, keyword, vector, weights)?;
+        steps.ended(SearchStep::Fuse, started);
+        self.ranked_page(
+            narrow,
+            Some(fused),
+            reasons_left.as_ref(),
+            offset,
+            report,
+            steps,
+        )
+        .await
     }
 
     /// Every card at the pin from where it sits, in id order, with every
@@ -480,10 +551,11 @@ impl WorkGraph {
         Ok(ranked)
     }
 
-    /// The keyword part of a mixed search: from the index's list of its words
-    /// where the file keeps one ([`Self::listed_keyword`]), from every hit's
-    /// row where it does not. Its time and the rows it read are recorded in
-    /// `steps`.
+    /// The keyword part of a mixed search: for a page that ends at `end`,
+    /// begun as a walk of its hits best first where the store scores a few
+    /// rows alone; else from the index's list of its words where the file
+    /// keeps one ([`Self::listed_keyword`]), from every hit's row where it
+    /// does not. Its time and the rows it read are recorded in `steps`.
     ///
     /// From the list, it carries the list's gap that [`Self::listed_keyword`]
     /// names. Card edge-compact-keyword-word-list-folding-2026-11-13.
@@ -491,11 +563,31 @@ impl WorkGraph {
         &self,
         narrow: &mut Narrow<'_>,
         text: &str,
+        end: Option<usize>,
         report: &mut BoardSearchReport,
         steps: &SearchSteps,
     ) -> Result<KeywordPart, WorkError> {
         let started = Instant::now();
         let before = narrow.rows_read;
+        if let Some(end) = end
+            && self.walkable(narrow).await?
+        {
+            let counted = report.clone();
+            let mut walk = self.walk_start(narrow, text, end).await?;
+            self.list_hits(narrow, &mut walk, report).await?;
+            if walk.stuck {
+                // The store named a page of hits it returned already: the
+                // walk cannot answer, so the part is read as a whole list is.
+                *report = counted;
+                report.narrow_fell_back = true;
+            } else {
+                self.read_more(narrow, &mut walk, report).await?;
+                steps.read(Part::Keyword, narrow.rows_read - before);
+                steps.read(Part::KeywordHits, report.keyword_hits_read);
+                steps.ended(SearchStep::KeywordPart, started);
+                return Ok(KeywordPart::Walked(Box::new(walk)));
+            }
+        }
         if let Some(listed) = self.listed_keyword(narrow, text, report).await? {
             steps.read(Part::Keyword, narrow.rows_read - before);
             steps.read(Part::KeywordHits, report.keyword_hits_read);
