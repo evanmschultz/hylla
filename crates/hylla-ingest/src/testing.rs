@@ -255,10 +255,44 @@ pub fn serverless_languages() -> crate::LanguageServers {
     crate::LanguageServers::default().with_language_requirements(serverless_requirements())
 }
 
+/// Panics when nextest runs this test outside its `real-server` group. A
+/// test that starts a real language server runs in that group, which
+/// `.config/nextest.toml` fills by exact test name, so two real servers never
+/// index on the same cores at once and miss their ready deadlines. Each helper
+/// that hands a test a real server's declaration calls this. Under a plain
+/// `cargo test`, which sets no group, it passes.
+///
+/// # Panics
+/// Under nextest, when this test's group is not `real-server`.
+pub fn assert_in_real_server_group() {
+    if let Err(refusal) = real_server_group(
+        std::env::var("NEXTEST").ok().as_deref(),
+        std::env::var("NEXTEST_TEST_GROUP").ok().as_deref(),
+    ) {
+        panic!("{refusal}");
+    }
+}
+
+/// `Err` naming the fix when nextest (`NEXTEST` set) runs a test in any group
+/// (`NEXTEST_TEST_GROUP`, `@global` when in none) but `real-server`. A
+/// nextest older than 0.9.90 names no group, and passes.
+fn real_server_group(nextest: Option<&str>, group: Option<&str>) -> Result<(), String> {
+    match (nextest, group) {
+        (Some(_), Some(group)) if group != "real-server" => Err(format!(
+            "this test starts a real language server in nextest's {group} group: name it in a \
+             `real-server` group override of `.config/nextest.toml`, as the tests there are"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// The shipped rust-analyzer declaration with its real readiness signal, for
 /// integration fixtures whose subject is cross-file language-server edges.
+/// The test must run in nextest's `real-server` group
+/// ([`assert_in_real_server_group`]).
 #[must_use]
 pub fn rust_analyzer() -> crate::LanguageServers {
+    assert_in_real_server_group();
     let shipped = hylla_settings::shipped_lsp_declarations().expect("shipped seed parses");
     let rust = shipped
         .iter()
@@ -657,6 +691,46 @@ mod tests {
     use super::*;
     use crate::IngestPipeline;
     use crate::embedding::ContentFallback;
+
+    /// The real-server guard refuses only under nextest, and there only a
+    /// group other than `real-server`, each case named.
+    #[test]
+    fn a_real_server_test_runs_in_its_group() {
+        let cases = [
+            ("plain cargo test", None, None, true),
+            (
+                "plain cargo test, a group left set",
+                None,
+                Some("@global"),
+                true,
+            ),
+            (
+                "nextest, in the group",
+                Some("1"),
+                Some("real-server"),
+                true,
+            ),
+            ("nextest, in no group", Some("1"), Some("@global"), false),
+            (
+                "nextest, in another group",
+                Some("1"),
+                Some("timing"),
+                false,
+            ),
+            ("nextest naming no group", Some("1"), None, true),
+        ];
+        for (case, nextest, group, passes) in cases {
+            let checked = real_server_group(nextest, group);
+            assert_eq!(checked.is_ok(), passes, "{case}: {checked:?}");
+            if let Err(refusal) = checked {
+                assert!(
+                    refusal.contains(group.unwrap_or_default())
+                        && refusal.contains(".config/nextest.toml"),
+                    "{case}: the refusal names the group and the fix: {refusal}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn content_embedding_runtime_carries_declared_test_values() {

@@ -135,7 +135,7 @@ pub(crate) type Select = fn(&EmbeddingUnits, &NodeCore) -> Result<bool, Embeddin
 /// How many containers stand above each node, read from the `contains` edges
 /// of the graph the symbols come from.
 ///
-/// [`innermost`] resolves by this rather than by span width because a split
+/// `innermost` resolves by this rather than by span width because a split
 /// cuts a unit and the unit nested inside it INDEPENDENTLY: a parent piece can
 /// be narrower than a child it holds, and the narrowest holding span is then
 /// the parent. Containment survives the cut — a piece keeps the children its

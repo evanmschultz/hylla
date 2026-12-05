@@ -16,7 +16,7 @@
 //! [`DocLinkReport`], and so is a fragment that names no anchor.
 //!
 //! Each file's links are read while the file is built, on the ingest's
-//! workers; [`resolve`] then joins them once per ingest against an index of
+//! workers; `resolve` then joins them once per ingest against an index of
 //! the walked files' nodes, built from the candidate graph in memory. No link
 //! reads the store.
 

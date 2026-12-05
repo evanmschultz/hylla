@@ -13,7 +13,7 @@
 //! `bage::inspect::outline` and observing zero symbols. tree-sitter-md
 //! nests headings as `section` nodes whose byte range already IS the
 //! heading's containment span (a `section`'s children include any nested
-//! sub-`section`s), so [`collect_sections`] recovers the same
+//! sub-`section`s), so `collect_sections` recovers the same
 //! parent/ordinal shape [`crate::builder::ids::nest`] recovers for code
 //! blocks, without needing that helper.
 //!
@@ -803,7 +803,7 @@ fn only_anchor_markup(text: &[u8]) -> bool {
     true
 }
 
-/// One Markdown heading section discovered by [`collect_sections`]: its
+/// One Markdown heading section discovered by `collect_sections`: its
 /// containment parent (index into the same output `Vec`, or `None` for a
 /// top-level section), its title text, its byte/line span (the WHOLE
 /// section including any nested sub-sections, matching how

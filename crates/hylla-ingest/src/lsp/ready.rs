@@ -6,7 +6,7 @@
 //! name empty — which a pass would read as "calls nothing". So a server is
 //! ready only on an answer that reaches ANOTHER file, at one of several uses
 //! of imported names ([`Client::await_ready_by`]), asked in three tiers
-//! ([`Origin`]). First, uses whose import reaches, by its module name, a
+//! (`Origin`). First, uses whose import reaches, by its module name, a
 //! file of the same language family that declares the name: a loaded server
 //! always follows such a name. Next, uses of a name such a file declares
 //! where the import cannot be traced to it (a path alias, a bare package
