@@ -39,13 +39,14 @@
 //                         `codex mcp get --json` shows it, and start nothing
 
 import { spawn } from 'node:child_process';
-import { mkdtempSync, chmodSync, rmSync, openSync, closeSync, readFileSync, appendFileSync } from 'node:fs';
+import { mkdtempSync, chmodSync, rmSync, openSync, closeSync, readFileSync, readdirSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import net from 'node:net';
 import { startRelay } from './relay.mjs';
 import { pickCodex, describePick, defaultCodexHome } from './codex-pick.mjs';
+import { toolFilter } from './board-event.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 // The TUI does not shorten a socket path; macOS allows 103 bytes.
@@ -248,10 +249,18 @@ catch (e) {
   process.exit(e instanceof UsageError ? 2 : 1);
 }
 
-let dir, p, logFd, relay, server, tui, preflight, serverClosed, finished = false, tuiStarted = false, tuiExitAt = null;
+let dir, p, logFd, relay, server, tui, preflight, serverClosed, finished = false, tuiStarted = false, tuiExitAt = null, canCall = () => true;
 const log = (s) => { if (!finished && p) { try { appendFileSync(p.log, 'relay: ' + s + '\n'); } catch {} } };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The final line's advice for items that may not have reached the model; it
+// names only tools the session's filters let it call.
+function finalAdvice() {
+  const read = canCall('hylla_card_get') ? 'read each with hylla_card_get' : 'open each card in the Hylla app (hylla_card_get is off in this session)';
+  const ack = canCall('hylla_card_ack') ? 'ack it with hylla_card_ack' : canCall('hylla_card_ack_batch') ? 'ack it with hylla_card_ack_batch' : null;
+  return read + (ack ? ' and ' + ack + ' if it is not acked' : '; this session cannot ack them (its ack tools are off)');
+}
 
 const cleanup = async (code) => {
   if (finished) return; finished = true;
@@ -274,24 +283,40 @@ const cleanup = async (code) => {
     teeStuck = await waitTee(TEE_STOP_MS);
     if (teeStuck && signalGroup('SIGTERM')) teeStuck = await waitTee(2000);
   }
-  // Each tee that said hello ends its report with `tee <pid> ended`. It writes
-  // the report before it leaves the relay, but a tee with no live link at its
-  // end leaves no sign of that, so the launcher waits for the line, a while.
-  const readReport = () => { try { return readFileSync(p.teeReport, 'utf8'); } catch { return ''; } };
+  // Each tee writes its report to <teeReport>.<pid>, and its final one, at its
+  // exit, ends with `tee <pid> ended`. A tee with no live link at its end
+  // leaves no sign of that, so the launcher waits for the line, a while.
+  const readReport = (pid) => { try { return readFileSync(p.teeReport + '.' + pid, 'utf8'); } catch { return null; } };
+  // The tees that said hello, and any that wrote a report without one.
+  const teePids = () => {
+    const pids = new Set(relay?.teePids() ?? []);
+    try { for (const n of readdirSync(dir)) { const m = /^tee-report\.(\d+)$/.exec(n); if (m) pids.add(Number(m[1])); } } catch {}
+    return [...pids];
+  };
   if (relay && p) {
     const until = Date.now() + REPORT_WAIT_MS;
-    const ended = () => { const r = readReport(); return relay.teePids().every((pid) => r.includes('tee ' + pid + ' ended\n')); };
+    const ended = () => teePids().every((pid) => (readReport(pid) ?? '').endsWith('tee ' + pid + ' ended\n'));
     while (!ended() && Date.now() < until) await sleep(50);
   }
   relay?.close();
-  let tail = '', unconfirmed = [], dropped = [];
+  let tail = '', unconfirmed = [], dropped = [], acksUnconfirmed = [], othersUnconfirmed = [];
+  const noReport = [], provisional = [];
   try { tail = readFileSync(p.log, 'utf8').split('\n').slice(-20).join('\n'); } catch {}
-  // The tee's report names the items the relay never confirmed, and the items
-  // it dropped while the relay was away.
+  // Each tee's report names the items the relay never confirmed, the items it
+  // dropped while the relay was away, and the same for acks and not-for-us
+  // notices. A tee with no report, or only a provisional one, may have lost
+  // more: that is said, never read as none.
   if (p) {
-    const r = readReport();
-    for (const m of r.matchAll(/^\d+ item\(s\) handed to the relay without its receipt: (.*)$/gm)) unconfirmed.push(...m[1].split(', '));
-    for (const m of r.matchAll(/^(\d+) item\(s\) dropped while the relay was away: (.*)$/gm)) dropped.push({ count: Number(m[1]), ids: m[2] ? m[2].split(', ') : [] });
+    for (const pid of teePids()) {
+      const r = readReport(pid);
+      if (r === null) { noReport.push(pid); continue; }
+      if (!r.endsWith('tee ' + pid + ' ended\n')) provisional.push(pid);
+      const ids = (s) => (s ? s.split(', ') : []);
+      for (const m of r.matchAll(/^\d+ item\(s\) handed to the relay without its receipt: (.*)$/gm)) unconfirmed.push(...ids(m[1]));
+      for (const m of r.matchAll(/^(\d+) item\(s\) dropped while the relay was away: (.*)$/gm)) dropped.push({ count: Number(m[1]), ids: ids(m[2]) });
+      for (const m of r.matchAll(/^(\d+) ack\(s\) (?:told to the relay without its receipt|dropped while the relay was away): (.*)$/gm)) acksUnconfirmed.push({ count: Number(m[1]), ids: ids(m[2]) });
+      for (const m of r.matchAll(/^(\d+) not-for-us item\(s\) (?:told to the relay without its receipt|dropped while the relay was away): (.*)$/gm)) othersUnconfirmed.push({ count: Number(m[1]), ids: ids(m[2]) });
+    }
   }
   if (logFd !== undefined) { try { closeSync(logFd); } catch {} }
   if (dir) rmSync(dir, { recursive: true, force: true });
@@ -309,9 +334,18 @@ const cleanup = async (code) => {
     if (unconfirmed.length) line += '; ' + unconfirmed.length + ' handed by the board server without the relay\'s receipt (' + unconfirmed.join(', ') + ')';
     const droppedCount = dropped.reduce((n, d) => n + d.count, 0);
     if (droppedCount) line += '; ' + droppedCount + ' dropped by the board server while the relay was away (' + dropped.flatMap((d) => d.ids).join(', ') + ')';
-    if (s.failed || s.unknown || s.unreadCount || unconfirmed.length || droppedCount) line += '; read each with hylla_card_get and ack it with hylla_card_ack if it is not acked';
+    const acksMissed = acksUnconfirmed.reduce((n, d) => n + d.count, 0);
+    if (acksMissed) line += '; ' + acksMissed + ' ack(s) by the model the relay did not confirm, not counted above (' + acksUnconfirmed.flatMap((d) => d.ids).join(', ') + ')';
+    for (const pid of noReport) line += '; no report from board server ' + pid + ': losses unknown';
+    for (const pid of provisional) line += '; only a provisional report from board server ' + pid + ': later losses unknown';
+    if (s.failed || s.unknown || s.unreadCount || unconfirmed.length || droppedCount) line += '; ' + finalAdvice();
     // Never read here, and never to be acked here: the names show whether an alias is missing.
-    if (s.notForUs) line += '; not for this session: ' + s.notForUsItems.map((i) => i.itemId + ' to ' + (i.to.length ? i.to.join(',') : 'no name')).join(', ') + '; add --alias if one is ours';
+    // Not counted as items to read: they are another session's.
+    const othersMissed = othersUnconfirmed.reduce((n, d) => n + d.count, 0);
+    if (s.notForUs || othersMissed) {
+      const named = [...s.notForUsItems.map((i) => i.itemId + ' to ' + (i.to.length ? i.to.join(',') : 'no name')), ...othersUnconfirmed.flatMap((d) => d.ids).filter((id) => !s.notForUsItems.some((i) => i.itemId === id))];
+      line += '; not for this session: ' + named.join(', ') + '; add --alias if one is ours';
+    }
     if (teeStuck) line += '; gave up waiting ' + TEE_STOP_MS / 1000 + ' s for the board server to stop: it may still run and hold the board name';
     process.stderr.write(line + '\n');
   }
@@ -352,7 +386,9 @@ async function main() {
   if (o.printEntry) { process.stdout.write(JSON.stringify(w.entry, null, 2) + '\n'); return cleanup(0); }
   const { cfg } = w;
   const names = [o.name, ...o.aliases];
-  relay = await startRelay({ tuiSocket: p.tui, upstreamSocket: p.as, eventSocket: p.ev, recipients: names, log });
+  // The entry's tool filters bind the model too: advice names only tools it can call.
+  canCall = toolFilter(w.entry?.enabled_tools, w.entry?.disabled_tools);
+  relay = await startRelay({ tuiSocket: p.tui, upstreamSocket: p.as, eventSocket: p.ev, recipients: names, log, canCall });
   if (finished) return;
   // Its own process group: a ^C in this terminal reaches the TUI's group, never
   // the app-server or the board server under it.

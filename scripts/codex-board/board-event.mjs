@@ -77,7 +77,29 @@ export function validEvent(e) {
 
 // The turn/start toolOutput that carries one event to the model. It is tool
 // output, never user text.
-export function eventToolOutput(e) {
+// How the model acks an item, with the first ack tool the session's filters let
+// it call; null when they allow none.
+function ackWith(cardId, itemId, canCall) {
+  if (canCall('hylla_card_ack')) return { tool: 'hylla_card_ack', card_key: cardId, item_id: itemId };
+  if (canCall('hylla_card_ack_batch')) return { tool: 'hylla_card_ack_batch', items: [{ card_key: cardId, item_id: itemId }] };
+  return null;
+}
+const NO_ACK = 'This session cannot ack it: its tool filters turn hylla_card_ack and hylla_card_ack_batch off, so the item stays unacked.';
+const NO_ACK_MANY = 'This session cannot ack them: its tool filters turn hylla_card_ack and hylla_card_ack_batch off, so they stay unacked.';
+
+// What a person or the model can do about an item that may not have reached
+// the model. It names only tools the session's filters let it call.
+export function readAckAdvice(cardId, itemId, canCall = () => true, { ifNotAcked = false } = {}) {
+  const read = canCall('hylla_card_get')
+    ? 'Read it with hylla_card_get (card_id ' + cardId + ', include_threads true).'
+    : 'This session cannot read it: its tool filters turn hylla_card_get off; open card ' + cardId + ' in the Hylla app to read it.';
+  const ack = ackWith(cardId, itemId, canCall);
+  if (!ack) return read + ' ' + NO_ACK;
+  const how = ack.tool === 'hylla_card_ack' ? 'hylla_card_ack (card_key ' + cardId + ', item_id ' + itemId + ')' : 'hylla_card_ack_batch (items [{card_key ' + cardId + ', item_id ' + itemId + '}])';
+  return read + ' Then ack it with ' + how + (ifNotAcked ? ' if it is not acked yet.' : '.');
+}
+
+export function eventToolOutput(e, canCall = () => true) {
   const board_event = { kind: e.kind, card_id: e.cardId, item_id: e.itemId, author: e.author, to: e.to, text: e.text };
   if (e.title) board_event.title = e.title;
   for (const k of ['action', 'questionId', 'answerId', 'followUpId']) if (e[k]) board_event[k] = e[k];
@@ -87,7 +109,7 @@ export function eventToolOutput(e) {
     name: EVENT_TOOL,
     output: JSON.stringify({
       board_event,
-      after_reading: { tool: 'hylla_card_ack', card_key: e.cardId, item_id: e.itemId },
+      after_reading: ackWith(e.cardId, e.itemId, canCall) ?? { no_ack: NO_ACK },
     }),
     retain: true,
   };
@@ -95,13 +117,17 @@ export function eventToolOutput(e) {
 
 // The turn/start toolOutput that tells the model of items that did not reach
 // it: the board hands an item to a session once, so the model must fetch it.
-export function lossToolOutput(items) {
+export function lossToolOutput(items, canCall = () => true) {
+  const read = canCall('hylla_card_get') ? 'Read each with hylla_card_get (card_id, include_threads true)' : 'You cannot read them here: the session\'s tool filters turn hylla_card_get off, so tell the person to open each card in the Hylla app';
+  const ack = ackWith('', '', canCall);
+  const then = !ack ? '. ' + NO_ACK_MANY
+    : ack.tool === 'hylla_card_ack' ? ', then ack it with hylla_card_ack (card_key = its card_id, item_id).'
+    : ', then ack them with hylla_card_ack_batch (items: each card_key = its card_id, item_id).';
   return {
     name: EVENT_TOOL,
     output: JSON.stringify({
       board_items_not_delivered: items.map((i) => ({ card_id: i.cardId, item_id: i.itemId, reason: i.why })),
-      what_to_do: 'These Hylla board items were addressed to you but did not reach you, and the board does not send them again. '
-        + 'Read each with hylla_card_get (card_id, include_threads true), then ack it with hylla_card_ack (card_key = its card_id, item_id).',
+      what_to_do: 'These Hylla board items were addressed to you but did not reach you, and the board does not send them again. ' + read + then,
     }),
     retain: true,
   };

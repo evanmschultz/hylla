@@ -14,7 +14,7 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import net from 'node:net';
 import { startRelay, FrameReader, encodeFrame, acceptKey } from './relay.mjs';
-import { decodeChannelEvent } from './board-event.mjs';
+import { decodeChannelEvent, toolFilter } from './board-event.mjs';
 import { execFileSync } from 'node:child_process';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
@@ -152,6 +152,8 @@ const control = (path, cmd) => new Promise((resolve, reject) => {
 const note = (kind, card_id, item_id, to, extra = {}) => ({ content: 'display text only', meta: { kind, card_id, item_id, to, ...extra } });
 const boardEvents = (model) => model.requests.filter((r) => r.last?.type === 'function_call_output').map((r) => ({ name: r.last.name, ...JSON.parse(r.last.output) }));
 const turnsOn = (client, method) => client.seen.filter((m) => m.method === method);
+// A tee's report: <prefix>.<pid>, or <prefix> itself as an older tee wrote it.
+const teeReport = (prefix, pid) => { for (const f of [prefix + '.' + pid, prefix]) if (existsSync(f)) return readFileSync(f, 'utf8'); return null; };
 
 test('addressed board events start one turn each on the TUI thread, through the relay', { timeout: 120000 }, async () => {
   // This case counts turns; loss notices have their own cases.
@@ -464,7 +466,7 @@ async function scripted(handle, opts = {}) {
   const paths = { as: join(root, 'as.sock'), tui: join(root, 'tui.sock'), ev: join(root, 'ev.sock') };
   const up = await fakeUpstream(paths.as, handle);
   const logs = [];
-  const relay = await startRelay({ tuiSocket: paths.tui, upstreamSocket: paths.as, eventSocket: paths.ev, recipients: opts.recipients ?? [RECIPIENT], log: (s) => logs.push(s), retryBaseMs: opts.retryBaseMs ?? 200, staleBusyMs: opts.staleBusyMs, injectReplyMs: opts.injectReplyMs, lossNotices: opts.lossNotices ?? true });
+  const relay = await startRelay({ tuiSocket: paths.tui, upstreamSocket: paths.as, eventSocket: paths.ev, recipients: opts.recipients ?? [RECIPIENT], log: (s) => logs.push(s), retryBaseMs: opts.retryBaseMs ?? 200, staleBusyMs: opts.staleBusyMs, injectReplyMs: opts.injectReplyMs, lossNotices: opts.lossNotices ?? true, canCall: opts.canCall });
   const client = await tuiClient(paths.tui);
   await client.request('initialize', {}, 'initialize');
   const started = await client.request('thread/start', {}, 'ts-1');
@@ -1149,7 +1151,7 @@ test('mcp-tee: honours tool filters, only logs items for others, keeps items unt
     assert.equal(await Promise.race([closed, sleep(10000).then(() => 'timeout')]), 0, 'stderr: ' + out.stderr);
     assert.match(out.stderr, /hylla mcp-tee: 1 item\(s\) handed to the relay without its receipt: k-3\n/);
     // The same line goes to the report file, where the launcher reads it.
-    assert.equal(readFileSync(join(root, 'report'), 'utf8'), '1 item(s) handed to the relay without its receipt: k-3\ntee ' + p.pid + ' ended\n');
+    assert.equal(teeReport(join(root, 'report'), p.pid), '1 item(s) handed to the relay without its receipt: k-3\ntee ' + p.pid + ' ended\n');
   } finally {
     if (p.exitCode === null) { p.kill('SIGTERM'); await Promise.race([closed, sleep(3000)]); }
     for (const c of conns) c.sock.destroy();
@@ -1704,12 +1706,13 @@ test('mcp-tee: a full keep drops an item and the report names it; a signal write
     await waitFor(() => /dropped d-2/.test(err), 5000, 'd-2 dropped; stderr: ' + err);
     // SIGTERM while the serve under it ignores it: the report is there at once.
     p.kill('SIGTERM');
-    await waitFor(() => existsSync(reportFile), 2000, 'the report; stderr: ' + err);
-    assert.equal(readFileSync(reportFile, 'utf8'), '1 item(s) handed to the relay without its receipt: d-1\n1 item(s) dropped while the relay was away: d-2\ntee ' + p.pid + ' ended\n');
+    await waitFor(() => teeReport(reportFile, p.pid) !== null, 2000, 'the report; stderr: ' + err);
+    const lost = '1 item(s) handed to the relay without its receipt: d-1\n1 item(s) dropped while the relay was away: d-2\n';
+    assert.equal(teeReport(reportFile, p.pid), lost + 'tee ' + p.pid + ' provisional\n');
     assert.equal(p.exitCode, null, 'the tee still waits for its serve');
     process.kill(servePid, 'SIGKILL');
     await Promise.race([closed, sleep(5000)]);
-    assert.equal(readFileSync(reportFile, 'utf8').match(/ended/g).length, 1, 'written once');
+    assert.equal(teeReport(reportFile, p.pid), lost + 'tee ' + p.pid + ' ended\n', 'the exit writes the final report over the provisional one');
   } finally {
     if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL');
     if (servePid) { try { process.kill(servePid, 'SIGKILL'); } catch {} }
@@ -1748,6 +1751,304 @@ test('launch.mjs names the items the board server handed over without a receipt,
     assert.match(line, /; not for this session: x-1 to other; add --alias if one is ours$/, 'stderr: ' + err);
     await waitFor(() => gone(teePid) && gone(servePid), 8000, 'the tee and its serve to stop');
     assert.deepEqual(readdirSync(root).filter((n) => n.startsWith('cxb-')), [], 'the private folder is removed');
+  } finally {
+    if (p && p.exitCode === null && p.signalCode === null) p.kill('SIGKILL');
+    for (const pid of [teePid, servePid]) if (pid && !gone(pid)) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+    try { const sp = Number(readFileSync(join(root, 'app-server.pid'), 'utf8')); if (!gone(sp)) process.kill(sp, 'SIGKILL'); } catch {}
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+
+// A tee under test, with a relay side the test drives: each connection's lines,
+// and receipts only while confirm() says so.
+async function teeRig({ teeArgs = [], serveArgs = [], confirm = () => true, prefix = 'cxb-v-' } = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  const conns = [];
+  const evServer = net.createServer((sock) => {
+    const c = { sock, lines: [] };
+    conns.push(c);
+    createLines(sock, (l) => {
+      const m = JSON.parse(l);
+      c.lines.push(m);
+      if (confirm() && m.seq !== undefined) sock.write(JSON.stringify({ type: 'received', seq: m.seq }) + '\n');
+    });
+  });
+  await new Promise((r) => evServer.listen(join(root, 'ev.sock'), r));
+  const ctl = join(root, 'ctl.sock'), report = join(root, 'report');
+  const p = spawn(process.execPath, [join(HERE, 'mcp-tee.mjs'), '--relay', join(root, 'ev.sock'), '--recipient', 'b-new', '--report', report, ...teeArgs, '--', process.execPath, join(HERE, 'fixtures/fake-hylla-serve.mjs'), '--control', ctl, ...serveArgs], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const out = { stdout: '', stderr: '' };
+  p.stdout.on('data', (c) => { out.stdout += c; });
+  p.stderr.on('data', (c) => { out.stderr += c; });
+  const closed = new Promise((r) => p.on('close', (code) => r(code)));
+  const toTee = (m) => p.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
+  toTee({ id: 1, method: 'initialize', params: {} });
+  toTee({ method: 'notifications/initialized' });
+  await waitFor(() => existsSync(ctl), 10000, 'the fake serve');
+  const servePid = (await control(ctl, { pid: true })).pid;
+  return {
+    root, conns, all: () => conns.flatMap((c) => c.lines), ctl, report, p, out, closed, toTee, servePid,
+    cleanup: async () => {
+      if (p.exitCode === null && p.signalCode === null) { p.kill('SIGTERM'); await Promise.race([closed, sleep(3000)]); }
+      if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL');
+      try { process.kill(servePid, 'SIGKILL'); } catch {}
+      for (const c of conns) c.sock.destroy();
+      await new Promise((r) => evServer.close(r));
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+const active = { type: 'active', activeFlags: [] };
+
+test('a status read sent before later activity on its thread clears nothing', { timeout: 30000 }, async () => {
+  const cases = [
+    { name: 'a turn/started after the read went out', during: (s) => s.up.send({ method: 'turn/started', params: { threadId: 'th-1', turn: { id: 'turn-late' } } }), turn: 'turn-late' },
+    { name: 'a TUI turn/start after the read went out', during: (s) => s.client.send({ id: 'tui-ts', method: 'turn/start', params: { threadId: 'th-1', input: [] } }), turn: 'turn-tui' },
+  ];
+  for (const c of cases) {
+    let held = null;
+    const s = await scripted((msg, api) => {
+      if (msg.method === 'thread/read') {
+        if (!held) { held = msg; return; }
+        return api.reply(msg.id, { thread: { id: msg.params.threadId, status: active } });
+      }
+      // The TUI's turn is accepted; its turn/started has not come yet.
+      if (msg.id === 'tui-ts') return api.reply(msg.id, { turn: { id: 'turn-tui' } });
+      basics(msg, api);
+    }, { staleBusyMs: 300, lossNotices: false });
+    try {
+      s.up.send({ method: 'thread/status/changed', params: { threadId: 'th-1', status: active } });
+      await sleep(50);
+      assert.equal(s.relay.offer(ev('item-C1')), 'queued');
+      await waitFor(() => held, 3000, c.name + ': the first read');
+      c.during(s);
+      await sleep(100);
+      // The snapshot taken before that activity says idle.
+      s.up.reply(held.id, { thread: { id: 'th-1', status: { type: 'idle' } } });
+      await sleep(1000);
+      assert.ok(!injected(s.up).some((m) => m.method === 'turn/start'), c.name + ': no turn/start on a stale idle: ' + s.logs.join(' | '));
+      assert.ok(s.logs.some((l) => l.includes('active after the read went out')), c.name + ': ' + s.logs.join(' | '));
+      const ended = Date.now();
+      s.up.send({ method: 'turn/completed', params: { threadId: 'th-1', turn: { id: c.turn } } });
+      s.up.send({ method: 'thread/status/changed', params: { threadId: 'th-1', status: { type: 'idle' } } });
+      await waitFor(() => s.relay.stats.turnsStarted === 1, 3000, c.name + ': item-C1 once the turn ended; ' + s.logs.join(' | '));
+      assert.ok(injected(s.up).find((m) => m.method === 'turn/start').at >= ended);
+    } finally { await s.cleanup(); }
+  }
+});
+
+test('work the TUI starts on another thread holds delivery until that thread reads idle, whatever the bound thread says', { timeout: 30000 }, async () => {
+  let heldB = null, bStatus = active;
+  const s = await scripted((msg, api) => {
+    if (msg.method === 'thread/read') return api.reply(msg.id, { thread: { id: msg.params.threadId, status: msg.params.threadId === 'th-B' ? bStatus : { type: 'idle' } } });
+    if (msg.method === 'turn/start' && msg.params.threadId === 'th-B') { heldB = msg; return; }
+    basics(msg, api);
+  }, { staleBusyMs: 300, lossNotices: false });
+  try {
+    // 1. Its turn/start on B has no reply yet: the bound thread reads idle, and nothing goes.
+    s.client.send({ id: 'tui-b', method: 'turn/start', params: { threadId: 'th-B', input: [{ type: 'text', text: 'work on B' }] } });
+    await waitFor(() => heldB, 2000, 'the TUI turn/start on B');
+    assert.equal(s.relay.offer(ev('item-B1')), 'queued');
+    await sleep(1500);
+    assert.ok(!injected(s.up).some((m) => m.method === 'turn/start'), 'nothing before B replies: ' + s.logs.join(' | '));
+    // 2. B accepts; its turn/started is lost. B reads active: nothing goes.
+    s.up.reply(heldB.id, { turn: { id: 'turn-B', status: 'inProgress' } });
+    await sleep(1500);
+    assert.ok(!injected(s.up).some((m) => m.method === 'turn/start'), 'nothing while B reads active: ' + s.logs.join(' | '));
+    assert.ok(injected(s.up).some((m) => m.method === 'thread/read' && m.params.threadId === 'th-B'), 'B itself was read');
+    // 3. B reads idle: delivery goes on.
+    const idleAt = Date.now();
+    bStatus = { type: 'idle' };
+    await waitFor(() => s.relay.stats.turnsStarted === 1, 3000, 'item-B1 once B reads idle; ' + s.logs.join(' | '));
+    assert.ok(injected(s.up).find((m) => m.method === 'turn/start').at >= idleAt);
+  } finally { await s.cleanup(); }
+});
+
+test('the bound thread reading notLoaded holds delivery and warns the TUI once', { timeout: 30000 }, async () => {
+  let status = { type: 'notLoaded' };
+  const s = await scripted((msg, api) => {
+    if (msg.method === 'thread/read') return api.reply(msg.id, { thread: { id: msg.params.threadId, status } });
+    basics(msg, api);
+  }, { staleBusyMs: 300, lossNotices: false });
+  try {
+    s.up.send({ method: 'thread/status/changed', params: { threadId: 'th-1', status: active } });
+    await sleep(50);
+    assert.equal(s.relay.offer(ev('item-NB')), 'queued');
+    await sleep(1300);
+    assert.ok(!injected(s.up).some((m) => m.method === 'turn/start'), 'no turn/start on a notLoaded bound thread: ' + s.logs.join(' | '));
+    assert.ok(injected(s.up).filter((m) => m.method === 'thread/read').length >= 2, 'read more than once');
+    const warned = s.client.seen.filter((m) => m.method === 'warning' && /not loaded/.test(m.params.message));
+    assert.equal(warned.length, 1, 'one warning');
+    status = { type: 'idle' };
+    await waitFor(() => s.relay.stats.turnsStarted === 1, 3000, 'item-NB once it reads idle; ' + s.logs.join(' | '));
+  } finally { await s.cleanup(); }
+});
+
+test('no late reply to a relay read reaches the TUI, however many timed out', { timeout: 60000 }, async () => {
+  const held = [];
+  const s = await scripted((msg, api) => {
+    if (msg.method === 'thread/read') { held.push(msg); return; }
+    basics(msg, api);
+  }, { staleBusyMs: 20, injectReplyMs: 10, lossNotices: false });
+  try {
+    s.up.send({ method: 'thread/status/changed', params: { threadId: 'th-1', status: active } });
+    await sleep(50);
+    s.relay.offer(ev('item-LR'));
+    await waitFor(() => held.length >= 80, 30000, '80 timed-out reads; ' + held.length);
+    for (const m of held.splice(0)) s.up.reply(m.id, { thread: { id: 'th-1', status: active } });
+    await sleep(500);
+    const leaked = s.client.seen.filter((m) => m.method === undefined && String(m.id).startsWith('hylla-relay-'));
+    assert.deepEqual(leaked.map((m) => m.id), [], 'every late reply is the relay\'s own');
+  } finally { await s.cleanup(); }
+});
+
+test('mcp-tee: no late reply to a read reaches Codex, however many timed out', { timeout: 60000 }, async () => {
+  const t = await teeRig({ teeArgs: ['--read-timeout-ms', '30'] });
+  try {
+    const ids = Array.from({ length: 70 }, (_, i) => 'h-' + i);
+    await control(t.ctl, { entries: Object.fromEntries(ids.map((id) => [id, { card_id: 'c-' + id, entry: { node_id: id, author: 'dev', body: id, to: ['b-new'] } }])), hold: ids });
+    for (const id of ids) await control(t.ctl, { emit: note('comment', 'c-' + id, id, 'b-new') });
+    await waitFor(() => t.all().filter((m) => m.type === 'board_unread').length === ids.length, 30000, 'every read timed out; stderr: ' + t.out.stderr.slice(-500));
+    await control(t.ctl, { release: ids });
+    const dropped = () => (t.out.stderr.match(/late reply to hylla-tee-\S+ dropped/g) ?? []).length;
+    const leaked = () => t.out.stdout.match(/"id":"hylla-tee-[^"]+"/g) ?? [];
+    await waitFor(() => dropped() + leaked().length === ids.length, 5000, 'every late reply; stderr: ' + t.out.stderr.slice(-500));
+    assert.deepEqual(leaked(), [], 'no reply to a tee read reached Codex');
+    assert.equal(dropped(), ids.length);
+  } finally { await t.cleanup(); }
+});
+
+test('mcp-tee: a batch ack counts only items whose own outcome the reply names', { timeout: 30000 }, async () => {
+  const t = await teeRig();
+  try {
+    const acks = () => t.all().filter((m) => m.type === 'board_acked').map((m) => m.itemId);
+    const replied = (id) => waitFor(() => t.out.stdout.includes('"id":"' + id + '"'), 3000, 'the reply to ' + id);
+    const cases = [
+      { name: 'a board batch reply with no outcomes', replies: { hylla_board_batch: {} }, tool: 'hylla_board_batch', items: [{ op: 'ack', card_key: 'c-1', item_id: 'a-1' }] },
+      { name: 'a board batch whose ack did not land', replies: { hylla_board_batch: { items: [{ index: 0, status: 'refused' }] } }, tool: 'hylla_board_batch', items: [{ op: 'ack', card_key: 'c-2', item_id: 'a-2' }] },
+      { name: 'an ack batch reply with no outcomes', replies: { hylla_card_ack_batch: {} }, tool: 'hylla_card_ack_batch', items: [{ card_key: 'c-3', item_id: 'a-3' }] },
+      { name: 'an ack batch reply naming another item', replies: { hylla_card_ack_batch: { items: [{ card_id: 'c-x', item_id: 'other', receipt_id: 'r' }] } }, tool: 'hylla_card_ack_batch', items: [{ card_key: 'c-4', item_id: 'a-4' }] },
+    ];
+    for (const [n, c] of cases.entries()) {
+      await control(t.ctl, { replies: c.replies });
+      t.toTee({ id: 'k-' + n, method: 'tools/call', params: { name: c.tool, arguments: { author: 'orch', items: c.items } } });
+      await replied('k-' + n);
+    }
+    await sleep(200);
+    assert.deepEqual(acks(), [], 'none counts');
+    // With the real reply shapes each counts.
+    await control(t.ctl, { replies: { hylla_board_batch: { items: [{ index: 0, status: 'landed' }] }, hylla_card_ack_batch: { items: [{ card_id: 'c-6', item_id: 'a-6', receipt_id: 'r-6' }] } } });
+    t.toTee({ id: 'k-5', method: 'tools/call', params: { name: 'hylla_board_batch', arguments: { author: 'orch', items: [{ op: 'ack', card_key: 'c-5', item_id: 'a-5' }] } } });
+    t.toTee({ id: 'k-6', method: 'tools/call', params: { name: 'hylla_card_ack_batch', arguments: { items: [{ card_key: 'c-6', item_id: 'a-6' }] } } });
+    await waitFor(() => acks().length === 2, 3000, 'the landed acks');
+    assert.deepEqual(acks(), ['a-5', 'a-6']);
+  } finally { await t.cleanup(); }
+});
+
+test('mcp-tee: the report a signal writes is provisional, and the exit writes the final one with what came after', { timeout: 30000 }, async () => {
+  const t = await teeRig({ serveArgs: ['--ignore-term'], confirm: () => false });
+  try {
+    const entry = (id) => ({ card_id: 'c-' + id, entry: { node_id: id, author: 'dev', body: 'b ' + id, to: ['b-new'] } });
+    await control(t.ctl, { entries: { 'p-1': entry('p-1'), 'p-2': entry('p-2') } });
+    await control(t.ctl, { emit: note('comment', 'c-p-1', 'p-1', 'b-new') });
+    await waitFor(() => t.all().some((m) => m.event?.itemId === 'p-1'), 5000, 'p-1 handed over');
+    t.p.kill('SIGTERM');
+    await waitFor(() => teeReport(t.report, t.p.pid) !== null, 2000, 'the signal report');
+    const early = teeReport(t.report, t.p.pid);
+    // The serve ignores SIGTERM and goes on: an item after the signal.
+    await control(t.ctl, { emit: note('comment', 'c-p-2', 'p-2', 'b-new') });
+    await waitFor(() => t.all().some((m) => m.event?.itemId === 'p-2'), 5000, 'p-2 handed over');
+    process.kill(t.servePid, 'SIGKILL');
+    await Promise.race([t.closed, sleep(5000)]);
+    assert.equal(teeReport(t.report, t.p.pid), '2 item(s) handed to the relay without its receipt: p-1, p-2\ntee ' + t.p.pid + ' ended\n', 'the final report has the item that came after the signal');
+    assert.equal(early, '1 item(s) handed to the relay without its receipt: p-1\ntee ' + t.p.pid + ' provisional\n', 'the signal report says it is provisional');
+  } finally { await t.cleanup(); }
+});
+
+test('mcp-tee: ack and not-for-us notices are kept until confirmed and sent again after a reconnect', { timeout: 30000 }, async () => {
+  let confirming = false;
+  const t = await teeRig({ confirm: () => confirming });
+  try {
+    await control(t.ctl, { emit: note('comment', 'c-o', 'o-1', 'other') });
+    t.toTee({ id: 'ack-1', method: 'tools/call', params: { name: 'hylla_card_ack', arguments: { card_key: 'c-k', item_id: 'k-1' } } });
+    const kinds = (c) => c.lines.filter((m) => m.seq !== undefined).map((m) => m.type + ':' + m.itemId).sort();
+    await waitFor(() => kinds(t.conns[0]).length === 2, 5000, 'both notices; ' + JSON.stringify(t.all()));
+    assert.deepEqual(kinds(t.conns[0]), ['board_acked:k-1', 'board_skipped:o-1']);
+    confirming = true;
+    t.conns[0].sock.destroy();
+    await waitFor(() => t.conns.length === 2 && kinds(t.conns[1]).length === 2, 5000, 'both again after the reconnect');
+    t.p.stdin.end();
+    await Promise.race([t.closed, sleep(10000)]);
+    assert.equal(teeReport(t.report, t.p.pid), 'tee ' + t.p.pid + ' ended\n', 'nothing left without a receipt');
+  } finally { await t.cleanup(); }
+});
+
+test('the relay confirms ack and not-for-us notices, and counts each once', { timeout: 30000 }, async () => {
+  const s = await scripted((msg, api) => { basics(msg, api); }, { lossNotices: false });
+  try {
+    const sock = net.connect(s.paths.ev);
+    const got = [];
+    createLines(sock, (l) => got.push(JSON.parse(l)));
+    await new Promise((r) => sock.on('connect', r));
+    for (const seq of [1, 2]) sock.write(JSON.stringify({ type: 'board_acked', itemId: 'k-1', cardId: 'c-k', seq }) + '\n');
+    sock.write(JSON.stringify({ type: 'board_skipped', itemId: 'o-1', cardId: 'c-o', to: ['other'], reason: 'x', seq: 3 }) + '\n');
+    await waitFor(() => got.length === 3, 2000, 'three receipts: ' + JSON.stringify(got));
+    assert.deepEqual(got.map((m) => m.seq), [1, 2, 3]);
+    assert.equal(s.relay.stats.acked, 1);
+    assert.equal(s.relay.stats.notForUs, 1);
+    sock.destroy();
+  } finally { await s.cleanup(); }
+});
+
+test('advice to read or ack names no tool the session\'s filters turn off', { timeout: 30000 }, async () => {
+  const s = await scripted((msg, api) => {
+    if (msg.method === 'turn/start' && String(msg.id).startsWith('hylla-relay-') && msg.params.toolOutput && itemOf(msg) === 'item-E') return api.error(msg.id, 'refused');
+    basics(msg, api);
+  }, { retryBaseMs: 20, canCall: toolFilter(null, ['hylla_card_get', 'hylla_card_ack', 'hylla_card_ack_batch']) });
+  try {
+    assert.equal(s.relay.offer(ev('item-E')), 'queued');
+    await waitFor(() => s.relay.stats.failed === 1 && s.relay.stats.notices === 1, 5000, 'the loss and its notice; ' + s.logs.join(' | '));
+    assert.equal(s.relay.offer(ev('item-E2')), 'queued');
+    await waitFor(() => s.relay.stats.turnsStarted === 1, 5000, 'item-E2');
+    const warning = s.client.seen.find((m) => m.method === 'warning' && m.params.message.includes('item-E'));
+    const notice = JSON.parse(injected(s.up).find((m) => noticeOf(m)).params.toolOutput.output);
+    const event = JSON.parse(injected(s.up).find((m) => itemOf(m) === 'item-E2').params.toolOutput.output);
+    const prescribes = /(read|ack) (it|each|them) with hylla_card_(get|ack)/i;
+    for (const [what, text] of [['warning', warning.params.message], ['notice', notice.what_to_do], ['event', JSON.stringify(event.after_reading)]]) {
+      assert.doesNotMatch(text, prescribes, what + ': ' + text);
+      assert.ok(!/"tool":"hylla_card_ack/.test(text), what + ': ' + text);
+    }
+    assert.match(warning.params.message, /Hylla app/);
+    assert.match(warning.params.message, /cannot ack it/);
+    assert.match(event.after_reading.no_ack, /cannot ack it/);
+  } finally { await s.cleanup(); }
+});
+
+test('launch.mjs says a board server that left no report may have lost items, never that none were lost', { timeout: 60000 }, async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'cxb-n-')));
+  const fakeCodex = join(root, 'fake-codex'), ctl = join(root, 'ctl.sock');
+  writeFakeCodex(fakeCodex, root);
+  let p, teePid, servePid;
+  const gone = (pid) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+  try {
+    const serve = [process.execPath, join(HERE, 'fixtures/fake-hylla-serve.mjs'), '--control', ctl, '--board-channel', 'm'];
+    p = spawn(process.execPath, [join(HERE, 'launch.mjs'), '--board-name', 'm', '--serve-json', JSON.stringify(serve), '--codex', fakeCodex],
+      { cwd: root, env: { PATH: '/usr/bin:/bin', TMPDIR: root + '/', CODEX_HOME: join(root, 'no-codex-home'), FAKE_LISTEN: '1', FAKE_RUN_TEE: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let err = '';
+    p.stderr.on('data', (c) => { err += c; });
+    const closed = new Promise((r) => p.on('close', (code, signal) => r({ code, signal })));
+    await waitFor(() => existsSync(join(root, 'tui.pid')) && existsSync(ctl), 15000, 'the TUI stand-in and the serve; stderr: ' + err);
+    teePid = Number(readFileSync(join(root, 'tee.pid'), 'utf8'));
+    servePid = (await control(ctl, { pid: true })).pid;
+    await sleep(300);
+    // The tee dies with no chance to write its report.
+    process.kill(teePid, 'SIGKILL');
+    p.kill('SIGTERM');
+    const end = await Promise.race([closed, sleep(25000).then(() => 'timeout')]);
+    assert.notEqual(end, 'timeout', err);
+    const line = err.split('\n').find((l) => l.startsWith('codex-board: 0 board event turn(s) started')) ?? '';
+    assert.match(line, new RegExp('; no report from board server ' + teePid + ': losses unknown'), 'stderr: ' + err);
   } finally {
     if (p && p.exitCode === null && p.signalCode === null) p.kill('SIGKILL');
     for (const pid of [teePid, servePid]) if (pid && !gone(pid)) { try { process.kill(pid, 'SIGKILL'); } catch {} }

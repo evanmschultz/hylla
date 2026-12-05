@@ -91,12 +91,15 @@ and kills the TUI 3 s later if it still runs. After the app-server stops, it
 waits up to 8 s for the board server under it (the tee and its `hylla serve`)
 to stop, so the board name is free when it ends. A tee still there then gets
 SIGTERM through the app-server's process group, and 2 s more. Each tee writes
-its report before it leaves the relay, and ends it with a line `tee <pid> ended`;
-the launcher waits up to 3 s more for that line from each tee that named
-itself on the event socket. Then it writes one line on stderr:
+its report to its own file in the launcher's folder. A signal, and the end of
+its link to the relay, write it as provisional (last line `tee <pid>
+provisional`); its exit writes the final one over it (last line `tee <pid>
+ended`), with whatever came after. The launcher waits up to 3 s more for the
+final report of each tee that named itself on the event socket. Then it writes
+one line on stderr:
 
 ```
-codex-board: <n> board event turn(s) started; <a> item(s) acked by the model[; events stopped: <reason>][; delivery ended: ...][; <m> not delivered (<item ids>)][; <u> unknown, may or may not have reached the model (<item ids>)][; <k> not read here (<item ids>)][; <h> handed by the board server without the relay's receipt (<item ids>)][; <d> dropped by the board server while the relay was away (<item ids>)][; read each with hylla_card_get and ack it with hylla_card_ack if it is not acked][; not for this session: <item id> to <names>, ...; add --alias if one is ours][; gave up waiting 8 s for the board server to stop: ...]
+codex-board: <n> board event turn(s) started; <a> item(s) acked by the model[; events stopped: <reason>][; delivery ended: ...][; <m> not delivered (<item ids>)][; <u> unknown, may or may not have reached the model (<item ids>)][; <k> not read here (<item ids>)][; <h> handed by the board server without the relay's receipt (<item ids>)][; <d> dropped by the board server while the relay was away (<item ids>)][; <c> ack(s) by the model the relay did not confirm, not counted above (<item ids>)][; no report from board server <pid>: losses unknown][; only a provisional report from board server <pid>: later losses unknown][; read each with hylla_card_get and ack it with hylla_card_ack if it is not acked][; not for this session: <item id> to <names>, ...; add --alias if one is ours][; gave up waiting 8 s for the board server to stop: ...]
 ```
 
 A turn counts as started only when the app-server's reply to its turn/start
@@ -104,9 +107,17 @@ names a turn whose status is not `failed`, and that turn's `turn/started`
 then names the bound thread. A started turn does not say the model read the
 item. `acked by the model` counts items whose `hylla_card_ack` or
 `hylla_card_ack_batch` call, or `ack` item of a `hylla_board_batch` call,
-passed through the tee and succeeded; an ack item of a batch counts only when
-its own outcome says `landed`. An ack call with no reply within the tee's read
-timeout (10 s) is forgotten and counts nothing.
+passed through the tee and succeeded. An item of a batch counts only when the
+reply names its own outcome: a `hylla_board_batch` item whose status is
+`landed`, or a `hylla_card_ack_batch` item with its receipt. A batch reply
+that names no outcomes counts nothing. An ack call with no reply within the
+tee's read timeout (10 s) is forgotten and counts nothing.
+
+A tee with no report, or only a provisional one, may have lost items it never
+named: the final line says so, and never reads it as none lost. The advice
+clause names only tools the entry's `enabled_tools` and `disabled_tools` let
+the model call; with `hylla_card_get` off it says to open each card in the
+Hylla app, and with every ack tool off it says this session cannot ack them.
 
 `events stopped` appears only when delivery stopped while the TUI ran (see
 below). `delivery ended` appears when the TUI lost its connection to the relay
@@ -125,19 +136,24 @@ last 20 lines of its log follow that line.
   When the entry's `enabled_tools` or `disabled_tools` turn that read tool off,
   the tee never calls it: the event carries only the notification's own text and
   names, with `unverified` set, and the model sees that mark.
-  The tee keeps each item it hands to the relay until the relay answers with a
-  `received` line, and sends it again when it reconnects. It keeps up to 1000;
+  The tee keeps each item it hands to the relay, and each ack and not-for-us
+  notice, until the relay answers with a `received` line, and sends it again
+  when it reconnects. It keeps up to 1000;
   one more is dropped, with a line on stderr. Each connection to the relay
-  starts with a `tee_hello` line that names the tee's pid. When it exits, it
-  names the items still without a receipt, and the items it dropped, on stderr
-  and in a report file in the launcher's folder, which the final line reads. It
-  writes the report before it closes its link to the relay, and on SIGTERM,
-  SIGINT or SIGHUP at once, since a tee stopped by a signal may not get to its
-  end.
+  starts with a `tee_hello` line that names the tee's pid. It names the items,
+  acks and notices still without a receipt, and those it dropped, on stderr and
+  in its report file (`tee-report.<pid>` in the launcher's folder), which the
+  final line reads. On SIGTERM, SIGINT or SIGHUP, and before it closes its link
+  to the relay, it writes the report at once as provisional, since a tee
+  stopped by a signal may not get to its end; at its exit it writes the final
+  report over it.
   It tells the relay of each `hylla_card_ack` or `hylla_card_ack_batch` call,
   and each `ack` item of a `hylla_board_batch` call, that passes through it and
   succeeds. Its own read ids carry a random part, and
-  only a reply to one of its own reads is kept from Codex.
+  only a reply to one of its own reads is kept from Codex. The id of a read
+  that timed out is kept until its late reply comes or the serve exits, so no
+  late reply reaches Codex; that memory grows by one id per timeout over the
+  serve's life.
   When the serve exits, the tee exits after the serve's last output; when the
   tee's input ends, it stops a serve still running 5 s later.
 - `relay.mjs` accepts one TUI connection and refuses every later one, a
@@ -160,23 +176,36 @@ last 20 lines of its log follow that line.
 - It starts no turn while the TUI works on another thread: from a TUI request
   that names a thread other than the bound one until a TUI request names the
   bound thread again. The TUI shows one warning that says items wait and why.
-  When the TUI names no other thread for 60 s, the relay reads the bound
-  thread's status (`thread/read`); if the server says it is idle, delivery goes
-  on. A turn that runs on another thread (an agent's, a detached review's)
-  holds delivery until it ends.
+  When the TUI names no other thread for 60 s, the relay reads the status
+  (`thread/read`) of the bound thread and of the thread the TUI last named;
+  only if the server says both are idle does delivery go on. The bound
+  thread's idle alone never ends the wait.
+  A turn/start, review/start or compact the TUI sends for another thread holds
+  delivery until its reply; the turn its reply names then holds it until its
+  `turn/completed`, or until that thread reads idle. A turn that runs on
+  another thread (an agent's, a detached review's) holds delivery until it ends.
   If the person submits while an event's turn/start is on its way, the stock
   app-server folds the later request into the running turn, so both reach the model.
-- A TUI `review/start` holds events until its turn's `turn/started` shows (2 s
-  at most), then for as long as that turn runs, on whichever thread.
+- A TUI `review/start` whose reply names its review thread holds events for as
+  long as its turn runs there. One whose reply names no thread holds events
+  until its turn's `turn/started` shows (2 s at most), then for as long as that
+  turn runs, on whichever thread.
 - A turn/start refused while a turn runs waits for the thread to be idle
   (`turn/completed`, or `thread/status/changed` to a state other than active,
   on the bound thread), however long the turn runs. It does not count as a try.
   Silence is not idle: if a busy thread sends nothing for 60 s, the relay asks
   the app-server for its status with a `thread/read` of its own, and clears it
-  only when the server says `idle` or `notLoaded` (a thread the server has not
-  loaded runs no turn). A thread the server says is active or in `systemError`,
-  or that gets no answer, gets no turn/start; the relay asks again after another
-  60 s. The first `systemError` of a thread also shows the TUI one warning. The
+  only when the server says `idle`, or `notLoaded` for a thread other than the
+  bound one (a thread the server has not loaded runs no turn). A read counts
+  only if nothing about its thread came after the read went out: no turn/start
+  request or reply, and no notification. A later one makes the read a stale
+  snapshot, and it clears nothing. The bound thread reading `notLoaded` holds
+  delivery: the stock app-server (0.173, 0.174) refuses a turn/start on a
+  thread it has not loaded (`thread not found`). A thread the server says is
+  active, in `systemError` or (the bound one) `notLoaded`, or that gets no
+  answer, gets no turn/start; the relay asks again after another 60 s. The
+  first `systemError` of a thread, and the first `notLoaded` of the bound
+  thread, also show the TUI one warning. The
   relay never writes its `thread/read` inside a TUI message that is still
   arriving in parts; it waits for the message's end.
   A turn/start refused while the thread is idle is tried again after 1 s, then
@@ -190,15 +219,22 @@ last 20 lines of its log follow that line.
   shows a warning that says to check the item with `hylla_card_get` and ack it
   if it is not acked. A reply with no turn, or a turn that failed at once, is
   unknown too.
+- Every warning and loss notice that says how to read or ack an item names only
+  tools the entry's tool filters let the model call. With `hylla_card_get` off
+  it says to open the card in the Hylla app; with `hylla_card_ack` off it names
+  `hylla_card_ack_batch`, and with both off it says this session cannot ack the
+  item. An event's `after_reading` follows the same rule.
 - The relay's own request ids carry a random part per launch, and it keeps from
   the TUI only a reply whose id is one it sent. A TUI request with any other id
-  gets its reply.
+  gets its reply. The id of each of its requests that timed out is kept until
+  its late reply comes or the TUI connection ends, so no late reply reaches the
+  TUI; that memory grows by one id per timeout over the connection's life.
 - The serve hands each item to a session once; it does not send it again in the
-  same session. So when an item does not reach the model (three counted refusals, a read
-  of it that fails or times out, a `to` that names none of the session's names,
-  or delivery stopped by a resume, a fork or a second thread), the TUI shows a
-  warning that names the card id and the item id and says to read it with
-  `hylla_card_get` and ack it with `hylla_card_ack`. The TUI shows that warning
+  same session. So when an item addressed to this session does not reach the
+  model (three counted refusals, a read of it that fails or times out, or
+  delivery stopped by a resume, a fork or a second thread), the TUI shows a
+  warning that names the card id and the item id and says how to read and ack
+  it. The TUI shows that warning
   only as a counter in its footer, listed on F2, so while delivery still works the relay also
   starts one turn whose tool output (`board_items_not_delivered`) names the
   items and says how to read and ack them. Losses that come while such a turn
@@ -207,9 +243,10 @@ last 20 lines of its log follow that line.
   duplicate once the server accepted a turn/start for it, once its fate is
   unknown, or once it is lost, so an item the tee sends again is lost only once.
 - An item whose `to`, or whose read-back `to`, names none of the session's
-  names is not for this session. The tee does not read it in the first case.
-  In both, neither the TUI nor the model is told to read or ack it, and no turn
-  starts for it. The serve already routes items to the session by its names and
+  names is not for this session, and one rule holds for it: nothing of it goes
+  to the model, and it is never acked here. The tee does not read it back in
+  the first case. Neither the TUI nor the model is told to read or ack it, no
+  turn starts for it, and it is not counted as a loss. The serve already routes items to the session by its names and
   aliases, so such an item usually means an alias missing from `--alias`: the
   TUI shows one warning that names the item and the names it is addressed to and
   says to add `--alias` if one is ours, and the final line names them the same way.
@@ -246,7 +283,12 @@ leaves the app-server running. The
 cases for refusals, races, frame splits, other threads, status reads, reply
 timeouts and id collisions use a scripted app-server and a hand-written TUI
 client. The tee's cases for tool filters, receipts, acks, a full keep, the
-report on a signal and id collisions use a relay side the test drives. One
+report on a signal and id collisions use a relay side the test drives.
+Status reads that a later turn makes stale, work the TUI starts on another
+thread, a bound thread that reads `notLoaded`, more than 64 late replies, batch
+ack replies with no outcomes, a report written after a signal, notices sent
+again after a reconnect, advice under tool filters, and a tee that leaves no
+report each have a case that fails on the relay before these rules. One
 launcher case runs the tee under an app-server stand-in whose link to the relay
 is cut before any receipt, and checks that the final line names the item. When `HYLLA_BIN` names a `hylla` program, or `hylla` is on PATH, one case
 runs the tee against a real `hylla serve --board-channel` with `HOME` and

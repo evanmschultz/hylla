@@ -13,24 +13,27 @@
 // arrays, as the Codex entry has them) forbid is never made; the event then
 // carries only what the notification says, marked unverified.
 //
-// The tee keeps each item it hands to the relay until the relay sends a
-// `received` line for it, sends it again after a reconnect, and names the
-// items still without one on its last stderr line. A `hylla_card_ack` that
+// The tee keeps each item it hands to the relay, and each ack and not-for-us
+// notice, until the relay sends a `received` line for it, sends it again after
+// a reconnect, and names those still without one on its last stderr lines. A `hylla_card_ack` that
 // passes through it and succeeds, or an ack item of a `hylla_card_ack_batch` or
 // `hylla_board_batch` call, is told to the relay as `board_acked`.
 //
 // Usage: node mcp-tee.mjs --relay <event socket> --recipient <name> [--recipient <alias>...]
 //          [--read-timeout-ms <ms>] [--enabled-tools <json>] [--disabled-tools <json>]
 //          [--report <file>] [--max-kept <n>] -- <serve command...>
-// --report names a file the tee appends its report to, before it leaves the
-// relay socket: the items without a receipt, the items dropped while the relay
-// was away, and last a line `tee <pid> ended`. The app-server does not pass a
-// board server's stderr on, and the launcher reads the file. --max-kept lowers
+// --report names a path prefix: the tee writes its report to <prefix>.<pid>, and
+// writes it whole again each time, so the last write is the report. It names
+// the items, acks and not-for-us notices without a receipt and what was dropped
+// while the relay was away, and ends with `tee <pid> provisional` (on a signal,
+// and before it leaves the relay socket) or `tee <pid> ended` (at its exit, the
+// only final report). The app-server does not pass a board server's stderr on,
+// and the launcher reads the file. --max-kept lowers
 // the number of items kept for a relay that is away (for tests).
 
 import { spawn } from 'node:child_process';
 import net from 'node:net';
-import { appendFileSync } from 'node:fs';
+import { renameSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { CHANNEL_METHOD, decodeChannelEvent, toolFilter } from './board-event.mjs';
 
@@ -47,8 +50,6 @@ const MAX_REPORT_IDS = 100;
 const READ_TIMEOUT_MS = 10000;
 // How long the serve may outlive the end of this process's input.
 const CHILD_GRACE_MS = 5000;
-// Ids of reads that timed out, kept so a late reply is told apart from a stray one.
-const MAX_TIMED_OUT = 64;
 
 function parseArgs(argv) {
   const out = { cmd: [], names: [], readTimeoutMs: READ_TIMEOUT_MS, enabled: null, disabled: null, maxKept: MAX_KEPT };
@@ -89,15 +90,17 @@ function parse(bytes) { try { return JSON.parse(bytes.toString('utf8')); } catch
 
 const warn = (s) => process.stderr.write('hylla mcp-tee: ' + s + '\n');
 
-// The link to the relay. An item (send with receipt) is kept until the relay's
-// `received` line names its seq, and is written again on each new connection.
-// Each connection starts with a `tee_hello` line naming this process, so the
-// launcher knows whose report to wait for.
+// The link to the relay. Each line sent with a receipt is kept until the
+// relay's `received` line names its seq, and is written again on each new
+// connection. Each connection starts with a `tee_hello` line naming this
+// process, so the launcher knows whose report to wait for.
+// The kinds of kept lines, as the report names them.
+const KINDS = { board_event: 'item', board_unread: 'item', board_acked: 'ack', board_skipped: 'skipped' };
 function relayLink(path, maxKept) {
   let sock = null, backlog = [], stopped = false, timer = null, seq = 0, onSettled = null;
   const kept = new Map();
-  // Items dropped because `kept` was full: their count and the first ids.
-  const dropped = { count: 0, ids: [] };
+  // Lines dropped because `kept` was full, by kind: their count and the first ids.
+  const dropped = { item: { count: 0, ids: [] }, ack: { count: 0, ids: [] }, skipped: { count: 0, ids: [] } };
   const connect = () => {
     if (stopped) return;
     const s = net.connect(path);
@@ -118,31 +121,37 @@ function relayLink(path, maxKept) {
   connect();
   return {
     dropped,
-    unresolved: () => [...kept.values()].map((k) => k.itemId),
+    // The kept lines still without a receipt, by kind: their ids.
+    unresolved: () => {
+      const out = { item: [], ack: [], skipped: [] };
+      for (const k of kept.values()) out[k.kind].push(k.itemId);
+      return out;
+    },
     send(obj, receipt = false) {
       const what = obj.event?.itemId ?? obj.itemId ?? 'an event';
       if (receipt) {
+        const kind = KINDS[obj.type] ?? 'item';
         if (kept.size >= maxKept) {
-          dropped.count++;
-          if (dropped.ids.length < MAX_REPORT_IDS) dropped.ids.push(what);
+          dropped[kind].count++;
+          if (dropped[kind].ids.length < MAX_REPORT_IDS) dropped[kind].ids.push(what);
           return warn('relay unreachable; dropped ' + what);
         }
         obj = { ...obj, seq: ++seq };
         const line = JSON.stringify(obj) + '\n';
-        kept.set(obj.seq, { line, itemId: what });
-        if (sock) sock.write(line);
+        // Kept after the link ended too: the report at exit names it.
+        kept.set(obj.seq, { line, itemId: what, kind });
+        if (sock && !stopped) sock.write(line);
         return;
       }
       const l = JSON.stringify(obj) + '\n';
-      if (sock) sock.write(l); else if (backlog.length < maxKept) backlog.push(l); else warn('relay unreachable; dropped ' + what);
+      if (sock && !stopped) sock.write(l); else if (backlog.length < maxKept) backlog.push(l); else warn('relay unreachable; dropped ' + what);
     },
-    // Waits a short while for the receipts still owed, calls beforeEnd with the
-    // ids of the items the relay never confirmed, then ends the link: the
-    // launcher stops waiting once the link is gone, so the report comes first.
+    // Waits a short while for the receipts still owed, calls beforeEnd, then
+    // ends the link.
     async stop(beforeEnd) {
       if (kept.size && sock) await new Promise((r) => { const t = setTimeout(r, RECEIPT_WAIT_MS); onSettled = () => { clearTimeout(t); r(); }; });
       stopped = true; clearTimeout(timer);
-      beforeEnd([...kept.values()].map((k) => k.itemId));
+      beforeEnd();
       if (sock) { const s = sock; await new Promise((r) => { const t = setTimeout(r, 1000); s.end(() => { clearTimeout(t); r(); }); }); }
     },
   };
@@ -159,12 +168,17 @@ function ackItems(name, a) {
   return [];
 }
 
-// The acks a successful reply landed. A board batch names each item's status;
-// an ack counts only when its own item landed.
-function landed(acked, result) {
+// The acks a successful reply landed. hylla_card_ack's reply is its receipt.
+// A batch counts an item only when the reply names that item's own outcome: a
+// board batch item whose status is `landed`, or a hylla_card_ack_batch item
+// with its receipt. A reply that names no outcomes confirms nothing.
+function landed(name, acked, result) {
+  if (name === 'hylla_card_ack') return acked;
   let outcomes = result?.structuredContent?.items;
   if (!Array.isArray(outcomes)) { try { outcomes = JSON.parse(result?.content?.find?.((c) => c.type === 'text')?.text).items; } catch { outcomes = undefined; } }
-  return acked.filter((a) => a.index === undefined || !Array.isArray(outcomes) || outcomes.find((o) => o?.index === a.index)?.status === 'landed');
+  if (!Array.isArray(outcomes)) return [];
+  if (name === 'hylla_board_batch') return acked.filter((a) => outcomes.some((o) => o?.index === a.index && o?.status === 'landed'));
+  return acked.filter((a) => outcomes.some((o) => o?.item_id === a.itemId && typeof o?.receipt_id === 'string' && o.receipt_id));
 }
 
 function main() {
@@ -175,20 +189,29 @@ function main() {
   // Codex's ack calls on their way, by request id: the items they ack and a
   // timer that forgets a call with no reply.
   const ackCalls = new Map();
-  let reported = false;
-  // The report, written once: on the way out, or at once on a signal, since a
-  // tee stopped by one may not get to the end.
-  function report(unresolved) {
-    if (reported) return;
-    reported = true;
-    const lines = [];
-    if (unresolved.length) lines.push(unresolved.length + ' item(s) handed to the relay without its receipt: ' + unresolved.join(', '));
-    const d = relay.dropped;
-    if (d.count) lines.push(d.count + ' item(s) dropped while the relay was away: ' + d.ids.join(', '));
-    for (const l of lines) warn(l);
+  let lastReport = null, lastWarned = '', ended = false;
+  // The report, written whole each time. A signal or the end of the link
+  // writes it as provisional, since a tee stopped by a signal may not get to
+  // its end; the exit writes the final one, with whatever came after.
+  function report(final) {
+    if (ended) return;
+    if (final) ended = true;
+    const u = relay.unresolved(), d = relay.dropped, lines = [];
+    if (u.item.length) lines.push(u.item.length + ' item(s) handed to the relay without its receipt: ' + u.item.join(', '));
+    if (d.item.count) lines.push(d.item.count + ' item(s) dropped while the relay was away: ' + d.item.ids.join(', '));
+    if (u.ack.length) lines.push(u.ack.length + ' ack(s) told to the relay without its receipt: ' + u.ack.join(', '));
+    if (d.ack.count) lines.push(d.ack.count + ' ack(s) dropped while the relay was away: ' + d.ack.ids.join(', '));
+    if (u.skipped.length) lines.push(u.skipped.length + ' not-for-us item(s) told to the relay without its receipt: ' + u.skipped.join(', '));
+    if (d.skipped.count) lines.push(d.skipped.count + ' not-for-us item(s) dropped while the relay was away: ' + d.skipped.ids.join(', '));
+    const text = [...lines, 'tee ' + process.pid + (final ? ' ended' : ' provisional')].join('\n') + '\n';
+    if (text === lastReport) return;
+    lastReport = text;
+    if (lines.join('\n') !== lastWarned) { lastWarned = lines.join('\n'); for (const l of lines) warn(l); }
     if (!args.report) return;
-    try { appendFileSync(args.report, [...lines, 'tee ' + process.pid + ' ended'].join('\n') + '\n', { mode: 0o600 }); } catch (e) { warn('cannot write ' + args.report + ': ' + e.message); }
+    const file = args.report + '.' + process.pid;
+    try { writeFileSync(file + '.tmp', text, { mode: 0o600 }); renameSync(file + '.tmp', file); } catch (e) { warn('cannot write ' + file + ': ' + e.message); }
   }
+  process.on('exit', () => report(true));
   const pending = new Map();
   const timedOut = new Set();
   let seq = 0, ready = false, childGone = false, graceTimer = null;
@@ -200,8 +223,9 @@ function main() {
       const id = PRIVATE_ID + (++seq);
       const timer = setTimeout(() => {
         pending.delete(id);
+        // Kept until its reply comes or the serve ends: one id per timeout in
+        // the serve's life, so no late reply of it ever reaches Codex.
         timedOut.add(id);
-        if (timedOut.size > MAX_TIMED_OUT) timedOut.delete(timedOut.values().next().value);
         reject(new Error(name + ' got no reply in ' + args.readTimeoutMs + ' ms'));
       }, args.readTimeoutMs);
       pending.set(id, (msg) => {
@@ -233,7 +257,7 @@ function main() {
       }
       if (notForUs) {
         warn('not for us: ' + (itemId ?? '') + ': ' + drop);
-        if (typeof itemId === 'string' && typeof cardId === 'string') relay.send({ type: 'board_skipped', cardId, itemId, to: to ?? [], reason: drop });
+        if (typeof itemId === 'string' && typeof cardId === 'string') relay.send({ type: 'board_skipped', cardId, itemId, to: to ?? [], reason: drop }, true);
         return;
       }
       warn('dropped ' + (itemId ?? '') + ': ' + drop);
@@ -252,7 +276,7 @@ function main() {
         clearTimeout(ackCalls.get(key)?.timer);
         const timer = setTimeout(() => ackCalls.delete(key), args.readTimeoutMs);
         timer.unref();
-        ackCalls.set(key, { acked, timer });
+        ackCalls.set(key, { name: msg.params?.name, acked, timer });
       }
     }
     if (msg?.method === 'notifications/initialized' && !ready) { ready = true; for (const r of waiting.splice(0)) r(); }
@@ -278,7 +302,7 @@ function main() {
       if (call) {
         ackCalls.delete(key);
         clearTimeout(call.timer);
-        if (!msg.error && !msg.result?.isError) for (const a of landed(call.acked, msg.result)) relay.send({ type: 'board_acked', itemId: a.itemId, cardId: a.cardId });
+        if (!msg.error && !msg.result?.isError) for (const a of landed(call.name, call.acked, msg.result)) relay.send({ type: 'board_acked', itemId: a.itemId, cardId: a.cardId }, true);
       }
     }
     process.stdout.write(bytes);
@@ -288,8 +312,8 @@ function main() {
   child.stdin.on('error', () => {});
   process.stdout.on('error', () => child.kill('SIGTERM'));
 
-  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { report(relay.unresolved()); child.kill('SIGTERM'); });
-  child.on('error', (e) => { warn('cannot start the serve: ' + e.message); childGone = true; relay.stop(report).then(() => process.exit(127)); });
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { report(false); child.kill('SIGTERM'); });
+  child.on('error', (e) => { warn('cannot start the serve: ' + e.message); childGone = true; relay.stop(() => report(false)).then(() => process.exit(127)); });
   child.on('exit', () => { childGone = true; });
   // 'close' comes after the serve's stdout has ended, so its last lines, a
   // reply to a pending read among them, are out: only then do reads fail.
@@ -297,10 +321,12 @@ function main() {
     clearTimeout(graceTimer);
     childGone = true;
     for (const [id, cb] of pending) { pending.delete(id); cb({ error: { message: 'the serve exited' } }); }
+    // No reply comes from a serve that has exited.
+    timedOut.clear();
     process.exitCode = code ?? (signal ? 1 : 0);
     // Let the reads failed just above tell the relay, then flush every pipe before exiting.
     const settled = Promise.race([chain, new Promise((r) => setTimeout(r, 1000))]);
-    settled.then(() => relay.stop(report)).then(() => {
+    settled.then(() => relay.stop(() => report(false))).then(() => {
       process.stderr.write('', () => process.stdout.write('', () => process.exit()));
     });
   });

@@ -8,7 +8,9 @@
 // are answered now) or {"answerHeldAndExit": true} (every held read is answered,
 // then the serve exits at once). With --ignore-eof it keeps running
 // after its input ends, as a stuck serve would; with --ignore-term it ignores SIGTERM.
-// hylla_board_batch answers each item as landed.
+// hylla_board_batch answers each item as landed, and hylla_card_ack_batch each
+// item with a receipt, as the real serve does; {"replies": {tool: result}} makes
+// a tool answer with that structured result instead.
 
 import net from 'node:net';
 import { createInterface } from 'node:readline';
@@ -17,11 +19,13 @@ const control = process.argv[process.argv.indexOf('--control') + 1];
 const ignoreEof = process.argv.includes('--ignore-eof');
 if (process.argv.includes('--ignore-term')) process.on('SIGTERM', () => {});
 const ACKS = new Set(['hylla_card_ack', 'hylla_card_ack_batch']);
-let entries = {}, cards = {}, hold = new Set();
+let entries = {}, cards = {}, hold = new Set(), replies = {};
 const calls = [];
 const held = [];
 function answer(id, name, a) {
-  if (ACKS.has(name)) return result(id, { acked: true });
+  if (name in replies) return result(id, replies[name]);
+  if (name === 'hylla_card_ack_batch') return result(id, { items: a.items.map((i, n) => ({ card_id: i.card_key, item_id: i.item_id, recipient: 'fake', receipt_id: 'r-' + n, at: 0, written: true })) });
+  if (ACKS.has(name)) return result(id, { card_id: a.card_key, item_id: a.item_id, recipient: 'fake', receipt_id: 'r-0', at: 0, written: true });
   const found = name === 'hylla_board_entry_get' ? entries[a.entry_id] : name === 'hylla_card_get' ? cards[a.card_id] : undefined;
   if (found) result(id, found);
   else send({ id, result: { isError: true, content: [{ type: 'text', text: 'not found' }] } });
@@ -40,7 +44,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', (line)
   } else if (m.method === 'tools/call') {
     const { name, arguments: a } = m.params;
     calls.push({ id: m.id, name, a });
-    if (name === 'hylla_board_batch') return result(m.id, { items: a.items.map((it, index) => ({ index, tool: 'hylla_card_' + it.op, status: 'landed' })) });
+    if (name === 'hylla_board_batch') return result(m.id, name in replies ? replies[name] : { items: a.items.map((it, index) => ({ index, tool: 'hylla_card_' + it.op, status: 'landed' })) });
     if (hold.has(a.entry_id ?? a.card_id ?? a.item_id)) { held.push({ id: m.id, name, a }); return; }
     answer(m.id, name, a);
   } else if (m.method === 'ping') {
@@ -57,6 +61,7 @@ const server = net.createServer((sock) => {
     if (c.cards) cards = { ...cards, ...c.cards };
     if (c.emit) send({ method: 'notifications/claude/channel', params: c.emit });
     if (c.hold) hold = new Set([...hold, ...c.hold]);
+    if (c.replies) replies = { ...replies, ...c.replies };
     if (c.sayAndExit) { sock.write('{"ok":true}\n'); process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...c.sayAndExit }) + '\n', () => process.exit(3)); return; }
     if (c.release) for (const h of held.splice(0)) { if (c.release.includes(h.a.entry_id ?? h.a.card_id ?? h.a.item_id)) answer(h.id, h.name, h.a); else held.push(h); }
     if (c.answerHeldAndExit) {
