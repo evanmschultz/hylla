@@ -193,8 +193,9 @@ export const DOCK_BOX_CLASS =
 /**
  * What a box has to show:
  *
- * - absent: no graph at all (empty, failed, or none drawn yet), so a box the
- *   graph fills has nothing; its button is muted and says why.
+ * - absent: no graph at all (empty, failed, or none drawn yet), or the Flow
+ *   layout is shown, which mounts no canvas; so a box the graph fills has
+ *   nothing; its button is muted and says why.
  * - rebuilding: a graph is there, but the canvas that fills the box is being
  *   built again from a newer view; the box opens and says "Updating…".
  * - filled: the box shows its content. The picker and the ingest form are
@@ -317,10 +318,15 @@ export function boxState(box: BarBox, graph: BoxState): BoxState {
   return graphFills(box) ? graph : "filled";
 }
 
-/** The graph's state from whether there is one and whether its canvas is
- * mounted. */
-export function graphState(present: boolean, canvasIn: boolean): BoxState {
-  if (!present) return "absent";
+/** The graph's state from whether there is one, whether its canvas is
+ * mounted, and whether the Flow layout is shown: Flow mounts no canvas, so
+ * nothing fills the boxes the graph fills there. */
+export function graphState(
+  present: boolean,
+  canvasIn: boolean,
+  flow = false,
+): BoxState {
+  if (!present || flow) return "absent";
   return canvasIn ? "filled" : "rebuilding";
 }
 

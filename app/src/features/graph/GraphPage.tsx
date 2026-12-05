@@ -207,6 +207,8 @@ function GraphBody({
   const framed = useGraphHosts() !== null;
   /** The flow's way in to its selected box, for the info box's Go in. */
   const [goIn, setGoIn] = React.useState<GoIn | null>(null);
+  /** The kinds of the drawn flow's nodes, for the search's kind filter. */
+  const [flowKinds, setFlowKinds] = React.useState<readonly string[]>([]);
   /** The node's info box, set while it is mounted. The canvas reads it as a
    * ref, so it measures a box mounted in the same commit as its selection. */
   const sheetRef = React.useRef<HTMLElement | null>(null);
@@ -326,12 +328,13 @@ function GraphBody({
             touch={layout.band === "phone" || isPhoneBuild()}
             room={room === "none" ? null : room}
             onGoInChange={setGoIn}
+            onKindsChange={setFlowKinds}
           />
         </div>
         {/* The map's search sits in the canvas; with no canvas the flow
             draws it, so a node can be picked here. */}
         <InHost part="search">
-          <SearchPane inBar={framed} />
+          <SearchPane inBar={framed} flowKinds={flowKinds} />
         </InHost>
         <div className={roomClass} data-testid="graph-flow-detail-room">
           <NodeDetailPanel
@@ -531,6 +534,7 @@ function GraphFrame(): React.ReactElement {
     <GraphShell
       layout={layout}
       rootRef={rootRef}
+      flow={paneLayout === "flow"}
       layoutChoice={
         <>
           <GraphLayoutChoice

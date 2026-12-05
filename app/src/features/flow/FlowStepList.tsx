@@ -4,7 +4,7 @@
  * opens. Up and Down move through it, Home and End go to its ends, Enter or
  * a press on a name picks it, and Escape closes it; the surface gives the
  * keys back to the box it opened from. Left and Right do nothing while it is
- * open; with Cmd, Ctrl or Alt they are the app's. A press anywhere in it keeps the keys in the list; when the keys
+ * open. Every key with Cmd, Ctrl or Alt is the app's. A press anywhere in it keeps the keys in the list; when the keys
  * leave it, it closes. The wheel scrolls it while it can scroll that way. Nothing happens on hover, and
  * every colour is the theme's (flow.css).
  */
@@ -82,6 +82,8 @@ export function FlowStepList({
         aria-labelledby={labelId}
         aria-activedescendant={optionId(active)}
         onKeyDown={(e) => {
+          // A chord belongs to the app or the system.
+          if (e.ctrlKey || e.altKey || e.metaKey) return;
           switch (e.key) {
             case "ArrowDown":
               setActive((place) => Math.min(last, place + 1));
@@ -101,8 +103,6 @@ export function FlowStepList({
               break;
             case "ArrowLeft":
             case "ArrowRight":
-              // A chord belongs to the app or the system.
-              if (e.ctrlKey || e.altKey || e.metaKey) return;
               break;
             case "Escape":
               onClose(true);

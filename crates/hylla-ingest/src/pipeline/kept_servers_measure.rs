@@ -10,7 +10,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use futures::TryStreamExt;
 use hylla_blob_fs::FsBlobStore;
 use hylla_doc::PdfiumDocLoader;
@@ -34,6 +34,9 @@ const REF_VAR: &str = "HYLLA_MEASURE_SOURCE_REF";
 const EDIT_FILE_VAR: &str = "HYLLA_MEASURE_EDIT_FILE";
 const CACHE_PRIMING_VAR: &str = "HYLLA_MEASURE_CACHE_PRIMING";
 const SCRATCH_PARENT_VAR: &str = "HYLLA_MEASURE_SCRATCH_PARENT";
+const KEEP_DB_VAR: &str = "HYLLA_MEASURE_KEEP_DB";
+/// The only volume a kept copy of the measure's store may be written to.
+const KEEP_DB_ROOT: &str = "/Volumes/HyllaBuild";
 const DEFAULT_EDIT_FILE: &str = "crates/hylla-model/src/lib.rs";
 
 /// The file whose function body the body-only case changes: it holds plain
@@ -176,6 +179,41 @@ fn commit(
         no_hooks,
         &["commit", "--quiet", "--no-verify", "-m", message],
     )
+}
+
+/// Why `path` may not take a kept copy of the store, or `None` when it may:
+/// it must be a new absolute path inside the build volume.
+fn keep_db_refusal(path: &Utf8Path, exists: bool) -> Option<String> {
+    let inside = path.is_absolute()
+        && path.starts_with(KEEP_DB_ROOT)
+        && !path.components().any(|c| c == Utf8Component::ParentDir);
+    if !inside {
+        Some(format!("{KEEP_DB_VAR}={path} lies outside {KEEP_DB_ROOT}"))
+    } else if exists {
+        Some(format!("{KEEP_DB_VAR}={path} exists already"))
+    } else {
+        None
+    }
+}
+
+/// Copies the closed store `db` to `keep`. A closed store has folded its
+/// write-ahead log into the file; a log left with content means the copy would
+/// miss writes, so it refuses rather than keep a partial store.
+fn keep_db(db: &Utf8Path, keep: &Utf8Path) {
+    if let Some(refusal) = keep_db_refusal(keep, keep.as_std_path().symlink_metadata().is_ok()) {
+        panic!("{refusal}");
+    }
+    let wal = Utf8PathBuf::from(format!("{db}-wal"));
+    if let Ok(meta) = std::fs::metadata(&wal)
+        && meta.len() > 0
+    {
+        panic!(
+            "{wal} still holds {} bytes after the store closed; a copy of {db} would miss them",
+            meta.len()
+        );
+    }
+    let bytes = std::fs::copy(db, keep).unwrap_or_else(|e| panic!("copy {db} to {keep}: {e}"));
+    println!("MEASURE kept {keep} {bytes}");
 }
 
 /// Every process, as `ps` lists it: pid to (parent pid, program).
@@ -342,14 +380,18 @@ impl Measured {
 }
 
 /// One ingest exactly as `ingest_inner` runs it, with the phase timings kept
-/// for the caller and the lease's identity read before it goes back to the
-/// pool.
+/// for the caller and the servers it held. A successful ingest gives its lease
+/// back to the pool itself, so its servers are read from the pool's warm entry
+/// for `artifact`, and it reused them when the pool started none; a failed one
+/// leaves the lease here, and its identity is read before it goes back.
 async fn ingest_once(
     pipeline: &Pipeline,
+    pool: &LspSessionPool,
     repo: &Utf8Path,
     artifact: &ArtifactRef,
     snapshot: i64,
 ) -> Measured {
+    let spawned_before = pool.spawned().len();
     let timings = Timings::default();
     let cancel = CancelToken::new();
     let mut lease = None;
@@ -392,6 +434,15 @@ async fn ingest_once(
             let pids = lease.server_pids();
             warn_close_failures(lease.release().await);
             (Some(reused), pids)
+        }
+        None if outcome.is_ok() => {
+            let pids = pool
+                .warm()
+                .into_iter()
+                .filter(|warm| warm.key.artifact == *artifact)
+                .flat_map(|warm| warm.pids)
+                .collect();
+            (Some(pool.spawned().len() == spawned_before), pids)
         }
         None => (None, Vec::new()),
     };
@@ -606,7 +657,7 @@ async fn measure(
             make_change(label, repo, no_hooks, edit_file)?;
         }
         let spawned_before = pool.spawned().len();
-        let measured = ingest_once(pipeline, repo, artifact, i64::from(n)).await;
+        let measured = ingest_once(pipeline, pool, repo, artifact, i64::from(n)).await;
         measured.print(n, label);
         look_at_servers(n, &measured, seen);
         if let Err(e) = &measured.outcome {
@@ -695,6 +746,54 @@ fn every_case_commits_its_change_on_a_real_repository() {
     );
 }
 
+/// A kept copy goes only to a new absolute path on the build volume.
+#[test]
+fn a_kept_store_copy_goes_only_to_a_new_path_on_the_build_volume() {
+    let cases = [
+        (
+            "new path on the volume",
+            "/Volumes/HyllaBuild/b/p0.db",
+            false,
+            None,
+        ),
+        (
+            "taken path",
+            "/Volumes/HyllaBuild/b/p0.db",
+            true,
+            Some("exists already"),
+        ),
+        ("other folder", "/tmp/p0.db", false, Some("outside")),
+        (
+            "relative path",
+            "Volumes/HyllaBuild/p0.db",
+            false,
+            Some("outside"),
+        ),
+        (
+            "climbs out",
+            "/Volumes/HyllaBuild/../tmp/p0.db",
+            false,
+            Some("outside"),
+        ),
+        (
+            "look-alike volume",
+            "/Volumes/HyllaBuildX/p0.db",
+            false,
+            Some("outside"),
+        ),
+    ];
+    for (name, path, exists, want) in cases {
+        let got = keep_db_refusal(Utf8Path::new(path), exists);
+        match want {
+            None => assert_eq!(got, None, "{name}"),
+            Some(words) => assert!(
+                got.as_deref().is_some_and(|r| r.contains(words)),
+                "{name}: {got:?}"
+            ),
+        }
+    }
+}
+
 /// The measure classifies with the shipped unit declaration: with none, the
 /// first declared node of a served language fails the ingest as undeclared.
 #[tokio::test]
@@ -716,6 +815,7 @@ async fn the_measure_classifies_with_the_shipped_unit_declaration() {
 
 /// Run: HYLLA_MEASURE_SOURCE_REPO=<repo> [HYLLA_MEASURE_SOURCE_REF=<ref>]
 /// [HYLLA_MEASURE_CACHE_PRIMING=on|off] [HYLLA_MEASURE_SCRATCH_PARENT=<dir>]
+/// [HYLLA_MEASURE_KEEP_DB=<new path under /Volumes/HyllaBuild>]
 /// cargo test -p hylla-ingest --lib kept_servers_measure -- --ignored --nocapture
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "measures a real repository with real language servers; run by hand"]
@@ -732,6 +832,13 @@ async fn measure_ingest_again_with_the_language_servers_kept() {
         Ok("off") => Some(false),
         Ok(other) => panic!("{CACHE_PRIMING_VAR}={other}: say on or off"),
     };
+    // Checked before the run, so a refused path costs no measure.
+    let keep = std::env::var(KEEP_DB_VAR).ok().map(Utf8PathBuf::from);
+    if let Some(keep) = &keep
+        && let Some(refusal) = keep_db_refusal(keep, keep.as_std_path().symlink_metadata().is_ok())
+    {
+        panic!("{refusal}");
+    }
     // The language servers build into the scratch folder, so a caller can put
     // it on a build volume rather than the system temp folder.
     let scratch = match std::env::var(SCRATCH_PARENT_VAR) {
@@ -885,6 +992,9 @@ async fn measure_ingest_again_with_the_language_servers_kept() {
     }
     for (pid, program) in &children_alive {
         println!("MEASURE SURVIVOR descendant pid={pid} program={program}");
+    }
+    if let Some(keep) = &keep {
+        keep_db(&base.join("measure.db"), keep);
     }
     drop(scratch);
 

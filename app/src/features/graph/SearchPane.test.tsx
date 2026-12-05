@@ -389,6 +389,102 @@ describe("the nearest part of the view that holds a node", () => {
 });
 
 describe("the kind filter", () => {
+  const options = () =>
+    [
+      ...screen
+        .getByTestId("search-kind")
+        .querySelectorAll<HTMLOptionElement>("option"),
+    ].map((o) => o.value);
+
+  afterEach(() => {
+    useGraphStore.setState({ view: null });
+  });
+
+  it("offers in Flow only the kinds of the drawn flow and of the hits, never the map's", async () => {
+    vi.useFakeTimers();
+    desktop({
+      hits: [
+        {
+          id: "a@main/x",
+          name: "x",
+          kind: "code.struct_item",
+          language: null,
+          score: 1,
+        },
+      ],
+    });
+    useGraphStore.setState({
+      view: {
+        nodes: [
+          { id: "a@main/f", name: "f.rs", kind: "file.Source" },
+          { id: "a@main/m", name: "m", kind: "code.mod_item" },
+        ],
+      } as never,
+    });
+    render(<SearchPane flowKinds={["code.function_item", "code.impl_item"]} />);
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Search query"), {
+        target: { value: "x" },
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 10);
+    });
+    expect(options()).toEqual([
+      "__any__",
+      "code.function_item",
+      "code.impl_item",
+      "code.struct_item",
+    ]);
+  });
+
+  it("offers on the map the kinds of the view and of the hits", () => {
+    desktop({ hits: [] });
+    useGraphStore.setState({
+      view: {
+        nodes: [
+          { id: "a@main/f", name: "f.rs", kind: "file.Source" },
+          { id: "a@main/m", name: "m", kind: "code.mod_item" },
+        ],
+      } as never,
+    });
+    render(<SearchPane focusNode={() => true} />);
+    expect(options()).toEqual(["__any__", "code.mod_item", "file.Source"]);
+  });
+
+  it("drops a chosen kind the options no longer hold: the select reads Any kind and the search filters nothing", async () => {
+    vi.useFakeTimers();
+    const sent: (string | null)[] = [];
+    mockWindows("main");
+    mockIPC((cmd, args) => {
+      if (cmd !== "hylla_search") throw `the test's desktop has no ${cmd}`;
+      sent.push((args as { query: { kind: string | null } }).query.kind);
+      return { items: [], next_cursor: null, truncated: false };
+    });
+    const { rerender } = render(
+      <SearchPane flowKinds={["code.function_item", "code.impl_item"]} />,
+    );
+    const settle = () =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 10);
+      });
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Search query"), {
+        target: { value: "x" },
+      });
+      fireEvent.change(screen.getByTestId("search-kind"), {
+        target: { value: "code.impl_item" },
+      });
+    });
+    await settle();
+    expect(sent[sent.length - 1]).toBe("code.impl_item");
+    rerender(<SearchPane flowKinds={["code.function_item"]} />);
+    await settle();
+    expect(sent[sent.length - 1]).toBeNull();
+    const select = screen.getByTestId("search-kind") as HTMLSelectElement;
+    expect(select.value).toBe("__any__");
+  });
+
   it("shows its whole value on the phone: a short word in sight, the whole one read", () => {
     desktop({ hits: [] });
     render(

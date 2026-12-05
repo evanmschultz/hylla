@@ -1278,9 +1278,9 @@ const FIXTURE_LINK_EDGES: &[(&str, &str, &str)] = &[
     ),
     (
         "a heading's anchor is made without its inline HTML, and its id names the same \
-         section; the stored title keeps the HTML",
+         section; the stored title drops the HTML too",
         "README.md#Missing:7",
-        "docs/anchors.md#<a id=\"tagged\"></a>Sub:14",
+        "docs/anchors.md#Sub:14",
     ),
 ];
 

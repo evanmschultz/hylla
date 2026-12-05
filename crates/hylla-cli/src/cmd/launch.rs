@@ -232,6 +232,11 @@ pub enum LaunchReport {
         handed_on: Vec<String>,
         /// The core's words for why no program was found; `None` when one was.
         no_program: Option<String>,
+        /// The record of an earlier boot whose name a saved start takes back; `None` when it
+        /// takes none back. When `no_program` is set (`exit_status` is 1, no program found), the
+        /// launch stops before it takes the name back and the record is left as it was, so read
+        /// `exit_status` together with this field.
+        takes_back: Option<Box<TakesBack>>,
         /// The lines a person reads, in the core's words.
         #[serde(skip)]
         lines: Vec<String>,
@@ -309,6 +314,17 @@ pub struct PreviewRows {
     /// The project's repository file when the launch read one. No launch reads it until a
     /// trust step for its rows is ruled, so it is `None`.
     pub repo_file: Option<PathBuf>,
+}
+
+/// The record of an earlier boot whose name a previewed saved start takes back.
+#[derive(Debug, Serialize)]
+pub struct TakesBack {
+    /// The name the record holds.
+    pub name: String,
+    /// The record's short id.
+    pub from: String,
+    /// The start folder the record keeps, where the new agent starts.
+    pub start_folder: String,
 }
 
 /// One component of a previewed line and where it was found.
@@ -445,7 +461,9 @@ pub(crate) mod unix {
     };
     use hylla_settings::{CallSaved, LineSource, SettingsDb};
 
-    use super::{ComponentHome, LaunchArgs, LaunchReport, PreviewRows, PreviewWord, SavedRow};
+    use super::{
+        ComponentHome, LaunchArgs, LaunchReport, PreviewRows, PreviewWord, SavedRow, TakesBack,
+    };
     use crate::cmd::common::{self, HostEnv};
 
     /// What the core takes for `args`, from the data root `env` names and this process.
@@ -589,6 +607,13 @@ pub(crate) mod unix {
             program,
             handed_on,
             no_program,
+            takes_back: previewed.takes_back.map(|back| {
+                Box::new(TakesBack {
+                    name: back.name,
+                    from: back.from.as_str().to_owned(),
+                    start_folder: back.start_folder,
+                })
+            }),
             lines,
             exit,
         }

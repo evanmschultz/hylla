@@ -125,9 +125,13 @@ await vi.hoisted(async () => {
 vi.mock("./GraphCanvas", async (importOriginal) => {
   const real = await importOriginal<typeof import("./GraphCanvas")>();
   const { useEffect } = await import("react");
+  const { useGraphDrawn } = await import("./graphLayout");
   return {
     ...real,
+    // Mounted in the frame, it fills the boxes the graph fills, as the
+    // canvas does.
     GraphCanvas: ({ onReady }: { onReady?: () => void }) => {
+      useGraphDrawn(true);
       useEffect(() => {
         if (desktop.readyMounts <= 0) return;
         desktop.readyMounts -= 1;
@@ -379,6 +383,49 @@ describe("the graph page in the Flow layout", () => {
     render(<GraphPage />);
     await waitFor(() => expect(boxes()).toEqual(["leaf", "root"]));
     expect(screen.getByLabelText("Search query")).toBeTruthy();
+  });
+
+  it("offers in the kind filter only what Flow has, never the map's kinds", async () => {
+    render(<GraphPage />);
+    await waitFor(() => expect(desktop.views).toHaveLength(1));
+    await act(async () =>
+      desktop.views[0]?.answer({
+        ...VIEW,
+        nodes: [
+          ...VIEW.nodes,
+          {
+            id: "big@main/src",
+            name: "src",
+            kind: "file.Source",
+            has_children: true,
+            enriched: false,
+          },
+        ],
+        node_total: 2,
+      }),
+    );
+    await waitFor(() => expect(boxes()).toEqual(["leaf", "root"]));
+    await waitFor(() =>
+      expect(
+        [
+          ...screen
+            .getByTestId("search-kind")
+            .querySelectorAll<HTMLOptionElement>("option"),
+        ].map((o) => o.value),
+      ).toEqual(["__any__", "code.function_item"]),
+    );
+  });
+
+  it("never says the graph's boxes are updating while Flow is shown", async () => {
+    desktop.layout = "graph";
+    desktop.readyMounts = 1;
+    render(<GraphPage />);
+    await waitFor(() => expect(desktop.views).toHaveLength(1));
+    await act(async () => desktop.views[0]?.answer(VIEW));
+    await waitFor(() => expect(screen.getByTestId("canvas-stub")).toBeTruthy());
+    fireEvent.click(screen.getByRole("radio", { name: "Flow" }));
+    await waitFor(() => expect(boxes()).toEqual(["leaf", "root"]));
+    expect(screen.queryAllByTestId("graph-box-updating")).toEqual([]);
   });
 
   it("says the renderer is missing back on the map until the new canvas is ready", async () => {

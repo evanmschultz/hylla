@@ -2003,6 +2003,181 @@ describe("FlowSurface arrow keys", () => {
     expect(document.activeElement).toBe(surface);
   });
 
+  it("gives the keys back to the box the list opened from when a new layout shows it zoomed out or off screen", () => {
+    // s leads to m, and m to x and y. Far apart, the flow opens at its start,
+    // where m is off screen; with low boxes it opens zoomed out.
+    const ids = ["s", "m", "x", "y"];
+    const ends = [
+      ["s", "m"],
+      ["m", "x"],
+      ["m", "y"],
+    ] as const;
+    const at = (id: string) => ids.indexOf(id);
+    const relayout = () =>
+      levelLayout(
+        ids.map((id) => ({ id, width: 200, height: 50 })),
+        ends.map(([upper, lower], k) => ({
+          id: `e${k}`,
+          upper,
+          lower,
+          kind: "level" as const,
+        })),
+        { direction: "RIGHT", levelGap: 3000 },
+      );
+    const edgeEnds = {
+      upper: Int32Array.from(ends.map(([upper]) => at(upper))),
+      lower: Int32Array.from(ends.map(([, lower]) => at(lower))),
+    };
+    const cases = [
+      { name: "off screen", height: 50, zoomedOut: false },
+      { name: "zoomed out", height: 20, zoomedOut: true },
+    ];
+    for (const { name, height, zoomedOut } of cases) {
+      const onNodeStep = vi.fn();
+      const boxWidth = new Float64Array(ids.length).fill(200);
+      const boxHeight = new Float64Array(ids.length).fill(height);
+      const element = (layout: ReturnType<typeof relayout>) => (
+        <div style={{ width: 1200, height: 800 }}>
+          <FlowSurface
+            layout={layout}
+            boxWidth={boxWidth}
+            boxHeight={boxHeight}
+            nodes={ids.map((id) => ({ id, title: `Box ${id}` }))}
+            edges={ends.map((_, k) => ({
+              id: `e${k}`,
+              kind: "level" as const,
+            }))}
+            edgeEnds={edgeEnds}
+            label="Board flow"
+            selected="s"
+            onNodeClick={vi.fn()}
+            onNodeDoubleClick={vi.fn()}
+            onNodePin={vi.fn()}
+            onNodeStep={onNodeStep}
+            onUnpin={vi.fn()}
+            onClearSelection={vi.fn()}
+            onBackgroundClick={vi.fn()}
+          />
+        </div>
+      );
+      const view = render(element(relayout()));
+      const canvas = () => view.container.querySelector("canvas.flow-overview");
+      expect(canvas() !== null, name).toBe(zoomedOut);
+      const surface = screen.getByRole("region", { name: "Board flow" });
+      const press = (key: string) =>
+        fireEvent.keyDown(document.activeElement ?? surface, { key });
+      act(() => surface.focus());
+      // A step to m gives it the keys. Home takes the view back to the start,
+      // and the next step opens the list from m, off screen.
+      press("ArrowRight");
+      expect(onNodeStep, name).toHaveBeenLastCalledWith("m");
+      press("Home");
+      press("ArrowRight");
+      expect(screen.getByRole("listbox"), name).toBeTruthy();
+      view.rerender(element(relayout()));
+      expect(screen.queryByRole("listbox"), name).toBeNull();
+      expect(canvas() !== null, name).toBe(zoomedOut);
+      // Zoomed out, the surface holds the keys with m parked; off screen, m
+      // is drawn and takes them.
+      const m = view.container.querySelector('[data-flow-node="1"]');
+      expect(m === null, name).toBe(zoomedOut);
+      expect(document.activeElement, name).toBe(zoomedOut ? surface : m);
+      // The next arrow steps from m, not from the selected s.
+      press("ArrowRight");
+      expect(onNodeStep, name).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("listbox"), name).toBeTruthy();
+      cleanup();
+    }
+  });
+
+  it("gives the keys to the box a later step reaches, after a new layout closed the list off screen", () => {
+    // s leads to m, and m to x and y. Far apart, the flow opens at its start,
+    // where m is off screen. The next layout drops m to y, so a step from m
+    // goes straight to x.
+    const ids = ["s", "m", "x", "y"];
+    const at = (id: string) => ids.indexOf(id);
+    const relayout = (ends: readonly (readonly [string, string])[]) => ({
+      layout: levelLayout(
+        ids.map((id) => ({ id, width: 200, height: 50 })),
+        ends.map(([upper, lower], k) => ({
+          id: `e${k}`,
+          upper,
+          lower,
+          kind: "level" as const,
+        })),
+        { direction: "RIGHT", levelGap: 3000 },
+      ),
+      ends,
+    });
+    const onNodeStep = vi.fn();
+    const onNodePin = vi.fn();
+    const boxWidth = new Float64Array(ids.length).fill(200);
+    const boxHeight = new Float64Array(ids.length).fill(50);
+    const element = ({ layout, ends }: ReturnType<typeof relayout>) => (
+      <div style={{ width: 1200, height: 800 }}>
+        <FlowSurface
+          layout={layout}
+          boxWidth={boxWidth}
+          boxHeight={boxHeight}
+          nodes={ids.map((id) => ({ id, title: `Box ${id}` }))}
+          edges={ends.map((_, k) => ({ id: `e${k}`, kind: "level" as const }))}
+          edgeEnds={{
+            upper: Int32Array.from(ends.map(([upper]) => at(upper))),
+            lower: Int32Array.from(ends.map(([, lower]) => at(lower))),
+          }}
+          label="Board flow"
+          selected="s"
+          onNodeClick={vi.fn()}
+          onNodeDoubleClick={vi.fn()}
+          onNodePin={onNodePin}
+          onNodeStep={onNodeStep}
+          onUnpin={vi.fn()}
+          onClearSelection={vi.fn()}
+          onBackgroundClick={vi.fn()}
+        />
+      </div>
+    );
+    const view = render(
+      element(
+        relayout([
+          ["s", "m"],
+          ["m", "x"],
+          ["m", "y"],
+        ]),
+      ),
+    );
+    const canvas = () => view.container.querySelector("canvas.flow-overview");
+    expect(canvas()).toBeNull();
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    const press = (key: string) =>
+      fireEvent.keyDown(document.activeElement ?? surface, { key });
+    act(() => surface.focus());
+    press("ArrowRight");
+    expect(onNodeStep).toHaveBeenLastCalledWith("m");
+    press("Home");
+    press("ArrowRight");
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    view.rerender(
+      element(
+        relayout([
+          ["s", "m"],
+          ["m", "x"],
+        ]),
+      ),
+    );
+    expect(screen.queryByRole("listbox")).toBeNull();
+    // One step from m reaches x, which takes the keys.
+    press("ArrowRight");
+    expect(onNodeStep).toHaveBeenLastCalledWith("x");
+    expect(document.activeElement?.getAttribute("data-flow-node")).toBe("2");
+    // Zoomed out until the canvas shows, the surface holds the keys for x.
+    for (let i = 0; i < 40 && canvas() === null; i++) press("-");
+    expect(canvas()).not.toBeNull();
+    expect(document.activeElement).toBe(surface);
+    press("P");
+    expect(onNodePin).toHaveBeenLastCalledWith("x");
+  });
+
   it("stays open on a press on its label or round its names", () => {
     const { calls, view, surface, press } = stepSetup("RIGHT", {
       selected: "a",
@@ -2063,6 +2238,35 @@ describe("FlowSurface arrow keys", () => {
       view.container.querySelector<HTMLElement>(".flow-world")?.style
         .transform ?? "",
     ).toBe(before);
+    expect(calls.onNodeStep).not.toHaveBeenCalled();
+  });
+
+  it("leaves every other key with Cmd, Ctrl or Alt to the app while the list is open", () => {
+    const { calls, surface, press } = stepSetup("RIGHT", { selected: "a" });
+    act(() => surface.focus());
+    press("ArrowRight");
+    const list = screen.getByRole("listbox");
+    // Away from the first name, so Up and Home would move it.
+    press("ArrowDown");
+    const active = list.getAttribute("aria-activedescendant");
+    const chords = [{ metaKey: true }, { ctrlKey: true }, { altKey: true }];
+    const keys = [
+      "ArrowUp",
+      "ArrowDown",
+      "Home",
+      "End",
+      "Enter",
+      " ",
+      "Escape",
+    ];
+    for (const chord of chords) {
+      for (const key of keys) {
+        const name = `${Object.keys(chord)[0]} ${JSON.stringify(key)}`;
+        expect(fireEvent.keyDown(list, { key, ...chord }), name).toBe(true);
+        expect(screen.queryByRole("listbox"), name).toBe(list);
+        expect(list.getAttribute("aria-activedescendant"), name).toBe(active);
+      }
+    }
     expect(calls.onNodeStep).not.toHaveBeenCalled();
   });
 

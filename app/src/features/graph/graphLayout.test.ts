@@ -3,11 +3,13 @@ import {
   BAR_BOX_CLASS,
   barBoxClass,
   barBoxId,
+  boxState,
   DOCK_BOX_CLASS,
   DOCK_REM,
   dockBoxClass,
   FREE_MIN_REM,
   graphLayoutFor,
+  graphState,
   SIDE_BOX_REM,
   WIDE_FROM_REM,
   WIDE_LAYOUT,
@@ -111,5 +113,64 @@ describe("a box opened from the bar", () => {
     // An empty box hidden by CSS left its button saying it was open.
     expect(BAR_BOX_CLASS).not.toMatch(/:empty/);
     expect(DOCK_BOX_CLASS).not.toMatch(/:empty/);
+  });
+});
+
+describe("what the graph gives the boxes it fills", () => {
+  it("follows the graph and the canvas on the map, and is absent in Flow, where no canvas fills them", () => {
+    const cases = [
+      {
+        name: "map, no graph",
+        present: false,
+        canvasIn: false,
+        flow: false,
+        want: "absent",
+      },
+      {
+        name: "map, canvas out for a rebuild",
+        present: true,
+        canvasIn: false,
+        flow: false,
+        want: "rebuilding",
+      },
+      {
+        name: "map, canvas in",
+        present: true,
+        canvasIn: true,
+        flow: false,
+        want: "filled",
+      },
+      {
+        name: "Flow, no graph",
+        present: false,
+        canvasIn: false,
+        flow: true,
+        want: "absent",
+      },
+      {
+        name: "Flow, a graph and no canvas",
+        present: true,
+        canvasIn: false,
+        flow: true,
+        want: "absent",
+      },
+    ] as const;
+    for (const c of cases) {
+      expect(graphState(c.present, c.canvasIn, c.flow), c.name).toBe(c.want);
+    }
+  });
+
+  it("leaves the picker and the ingest form filled in Flow; the boxes the canvas fills are absent", () => {
+    const flow = graphState(true, false, true);
+    const cases = [
+      { box: "artifacts", want: "filled" },
+      { box: "ingest", want: "filled" },
+      { box: "concepts", want: "absent" },
+      { box: "status", want: "absent" },
+      { box: "legend", want: "absent" },
+    ] as const;
+    for (const c of cases) {
+      expect(boxState(c.box, flow), c.box).toBe(c.want);
+    }
   });
 });

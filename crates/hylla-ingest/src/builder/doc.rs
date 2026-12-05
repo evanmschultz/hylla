@@ -649,6 +649,20 @@ fn html_tag(text: &[u8], at: usize) -> Option<HtmlTag<'_>> {
 /// makes a heading's anchor from the heading's rendered text, which holds no
 /// tag and no reference.
 pub(crate) fn heading_text(text: &str) -> String {
+    drop_inline_html(text, true)
+}
+
+/// `text`, a heading's inline Markdown, with its raw HTML dropped as
+/// [`heading_text`] drops it, and its character references kept as written:
+/// the text of a section's title. A heading's anchor is not made from it but
+/// from the text as written ([`MarkdownSection::anchor_text`]), since a
+/// title is trimmed and GitHub keeps the space beside a dropped tag.
+fn without_inline_html(text: &str) -> String {
+    drop_inline_html(text, false)
+}
+
+/// [`heading_text`], decoding character references only when `decode`.
+fn drop_inline_html(text: &str, decode: bool) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -664,7 +678,7 @@ pub(crate) fn heading_text(text: &str) -> String {
             at = end;
             continue;
         }
-        if let Some((decoded, end)) = char_reference(bytes, at) {
+        if let Some((decoded, end)) = char_reference(bytes, at).filter(|_| decode) {
             out.extend_from_slice(decoded.encode_utf8(&mut [0; 4]).as_bytes());
             at = end;
             continue;
@@ -813,8 +827,12 @@ fn only_anchor_markup(text: &[u8]) -> bool {
 pub struct MarkdownSection {
     /// Index of the enclosing section in the same output, `None` at the top.
     pub parent: Option<usize>,
-    /// The heading text, trimmed — the section node's name.
+    /// The heading text with its raw HTML dropped, trimmed — the section
+    /// node's name.
     pub title: String,
+    /// The heading text as written, trimmed: the text its GitHub anchor is
+    /// made from (`crate::doc_links::github_slug`). Never stored.
+    pub(crate) anchor_text: String,
     /// Inclusive start byte of the whole section.
     pub start_byte: usize,
     /// Exclusive end byte of the whole section, sub-sections included.
@@ -856,12 +874,13 @@ fn collect_sections(
             // preamble (not a real grammar shape today, but keeps this
             // correct if it ever occurs) are still discovered.
             match heading_title(child, src) {
-                Some(title) => {
+                Some((title, anchor_text)) => {
                     let ordinal = *counters.entry(parent).or_insert(0);
                     counters.insert(parent, ordinal + 1);
                     out.push(MarkdownSection {
                         parent,
                         title,
+                        anchor_text,
                         start_byte: child.start_byte,
                         end_byte: child.end_byte,
                         start_line: child.start_point.row + 1,
@@ -879,18 +898,26 @@ fn collect_sections(
     }
 }
 
-/// The heading title text for a `section` node: its first `*_heading`
-/// child's `inline` grandchild, trimmed. `None` when the section has no
+/// The heading title text for a `section` node, and its anchor text: its
+/// first `*_heading` child's `inline` grandchild, as written and trimmed,
+/// is the anchor text; the title is that text with its raw HTML dropped
+/// ([`without_inline_html`]) and trimmed, or the text as written when that
+/// leaves nothing, since a section's name is never empty. `None` when the section has no
 /// heading structure at all — the synthetic tree-sitter-md wrapper for
 /// preamble/headless content, which [`collect_sections`] must skip rather
 /// than mint as a phantom empty-slug `doc.Section` (see its doc comment).
-fn heading_title(section: &MdNode, src: &[u8]) -> Option<String> {
+fn heading_title(section: &MdNode, src: &[u8]) -> Option<(String, String)> {
     section
         .children
         .iter()
         .find(|c| c.kind.ends_with("heading"))
         .and_then(|heading| heading.children.iter().find(|c| c.kind == "inline"))
-        .map(|inline| node_text(inline, src))
+        .map(|inline| {
+            let raw = node_text(inline, src);
+            let title = without_inline_html(&raw).trim().to_owned();
+            let title = if title.is_empty() { raw.clone() } else { title };
+            (title, raw)
+        })
 }
 
 /// The raw source text of `n`, bounds-guarded and trimmed; empty when the
@@ -1100,6 +1127,65 @@ mod tests {
         ];
         for (name, src, want) in cases {
             assert_eq!(anchors(src), *want, "{name}");
+        }
+    }
+
+    /// A section's title is its heading's text with its raw HTML dropped:
+    /// each tag and each closed comment goes, the text between stays, and a
+    /// code span, a backslash escape and a character reference stay as
+    /// written (card 2c3c83d3-9de5-40e0-ad26-522b7e34a312).
+    #[test]
+    fn a_section_title_drops_the_heading_s_inline_html() {
+        let cases: &[(&str, &str, &str)] = &[
+            ("plain", "## Sub\n", "Sub"),
+            (
+                "an anchor before the text",
+                "## <a id=\"h\"></a>Sub\n",
+                "Sub",
+            ),
+            (
+                "an anchor after the text",
+                "## Sub <a name=\"h\"></a>\n",
+                "Sub",
+            ),
+            (
+                "an inline element keeps its text",
+                "## A <b>bold</b> word\n",
+                "A bold word",
+            ),
+            ("a self-closing tag", "## Line<br/>break\n", "Linebreak"),
+            ("a closed comment", "## Sub <!-- note -->\n", "Sub"),
+            (
+                "a tag in a code span stays",
+                "## `<a id=\"x\">` tag\n",
+                "`<a id=\"x\">` tag",
+            ),
+            ("a backslash escape stays", "## \\<a> tag\n", "\\<a> tag"),
+            (
+                "a bare angle bracket stays",
+                "## 1 < 2 and 3 <4\n",
+                "1 < 2 and 3 <4",
+            ),
+            (
+                "a generic reads as a tag, as on GitHub",
+                "## Vec<T> rules\n",
+                "Vec rules",
+            ),
+            (
+                "a character reference stays as written",
+                "## A &amp; B &lt;b&gt;\n",
+                "A &amp; B &lt;b&gt;",
+            ),
+            (
+                "a heading of tags only keeps its text as written",
+                "## <a id=\"x\"></a>\n",
+                "<a id=\"x\"></a>",
+            ),
+        ];
+        for (name, src, want) in cases {
+            let sections = markdown_sections(src.as_bytes()).expect("parse");
+            let titles: Vec<&str> = sections.iter().map(|s| s.title.as_str()).collect();
+            assert_eq!(titles, [*want], "{name}");
         }
     }
 }

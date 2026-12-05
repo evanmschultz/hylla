@@ -145,6 +145,48 @@ async fn builder_doc_preamble_before_first_heading_does_not_mint_a_phantom_secti
     );
 }
 
+/// A heading made only of inline HTML still gives a section with a name, so
+/// the build's change set applies: an empty name fails the whole apply
+/// (card 2c3c83d3-9de5-40e0-ad26-522b7e34a312).
+#[tokio::test]
+async fn builder_doc_a_heading_of_tags_only_gives_a_named_section_that_applies() {
+    let cases: &[(&str, &str)] = &[
+        ("an empty anchor", "## <a id=\"x\"></a>\n"),
+        ("a logo image", "# <img src=\"logo.svg\" alt=\"X\">\n"),
+        ("a comment", "## <!-- note -->\n"),
+    ];
+    for (n, (name, src)) in cases.iter().enumerate() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new(format!("github.com/me/doc-tags-{n}"), "main").unwrap();
+        let out = DocBuilder::new(&base(&storage, &artifact).await)
+            .build_bytes(
+                &artifact,
+                Snapshot::new(1),
+                camino::Utf8Path::new("README.md"),
+                src.as_bytes(),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{name}: build: {e}"));
+        let titles: Vec<&str> = out
+            .nodes
+            .iter()
+            .filter(|n| n.core.kind.as_str() == "doc.Section")
+            .map(|n| n.core.name.as_str())
+            .collect();
+        assert_eq!(titles.len(), 1, "{name}: {titles:?}");
+        assert!(!titles[0].is_empty(), "{name}: the section has a name");
+        storage
+            .apply(hylla_model::ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: out.nodes,
+                edges: out.edges,
+            })
+            .await
+            .unwrap_or_else(|e| panic!("{name}: apply: {e}"));
+    }
+}
+
 /// Regression for the same bug in the fully headless case: a markdown file
 /// with no heading anywhere must yield zero `doc.Section` nodes, not one
 /// empty-slug phantom whose id is the file id with a bare trailing slash.

@@ -113,6 +113,8 @@ function HitName({
  * The graph window's search + focus panel. The kind facet's options are derived
  * from what is actually present (kinds in the current view + returned hits) rather
  * than a speculative hardcoded set — it only ever offers a value that can match.
+ * In the flow layout the drawn flow's kinds take the view's place: the flow
+ * draws no view, and the view's kinds change while the map loads.
  *
  * NO language facet: the live storage adapter has
  * no language column and returns a typed "language filter not supported" error on
@@ -128,6 +130,10 @@ export interface SearchPaneProps {
   /** Drawn in a row of the frame: the bar or the wide band's search row,
    * with its list under the row. */
   inBar?: boolean;
+  /** The kinds of the drawn flow's nodes, given while the flow layout is
+   * shown: the kind filter then offers these and the hits' kinds, never the
+   * view's. */
+  flowKinds?: readonly string[];
 }
 
 /**
@@ -168,6 +174,7 @@ export function pickWords(
 export function SearchPane({
   focusNode,
   inBar = false,
+  flowKinds,
 }: SearchPaneProps): React.ReactElement {
   const scope = useGraphStore((s) => s.scope);
   const view = useGraphStore((s) => s.view);
@@ -250,28 +257,38 @@ export function SearchPane({
     loadMore,
   } = useSearch();
 
+  // Kind options: distinct kinds visible in the current view, or in the drawn
+  // flow while the flow layout is shown, PLUS any kind seen in results (a
+  // hit's kind may be filtered out of the decl-level view). Sorted for stable,
+  // scannable ordering.
+  const kindOptions = useMemo(() => {
+    const set = new Set<string>(flowKinds);
+    if (flowKinds === undefined)
+      for (const n of view?.nodes ?? []) set.add(n.kind);
+    for (const h of hits) set.add(h.kind);
+    return [...set].sort();
+  }, [flowKinds, view, hits]);
+
+  // A chosen kind the options no longer offer (the drawn flow changed and no
+  // hit holds it) reads and searches as any kind, never as a hidden filter.
+  // While a search is in flight its hits are empty, so the choice holds then.
+  const chosenKind =
+    kind === ANY || status === "loading" || kindOptions.includes(kind)
+      ? kind
+      : ANY;
+
   // Debounced re-search on ANY input/facet/scope change. `submit` is stable, so
   // this fires purely on the actual inputs (never a re-subscribe loop). `language`
   // is pinned null — the adapter can't filter on it (see file docstring).
   useEffect(() => {
     submit({
       query,
-      kind: kind === ANY ? null : kind,
+      kind: chosenKind === ANY ? null : chosenKind,
       language: null,
       scope,
     });
     setPickNote(null);
-  }, [query, kind, scope, submit]);
-
-  // Kind options: distinct kinds visible in the current view PLUS any kind seen
-  // in results (a hit's kind may be filtered out of the decl-level view). Sorted
-  // for stable, scannable ordering.
-  const kindOptions = useMemo(() => {
-    const set = new Set<string>();
-    for (const n of view?.nodes ?? []) set.add(n.kind);
-    for (const h of hits) set.add(h.kind);
-    return [...set].sort();
-  }, [view, hits]);
+  }, [query, chosenKind, scope, submit]);
 
   /**
    * Select the hit in the store AND fly the camera to it, then close the list.
@@ -323,7 +340,7 @@ export function SearchPane({
     <label className={kindHost === null ? "block" : "w-full min-w-0"}>
       <span className="sr-only">Filter by kind</span>
       <select
-        value={kind}
+        value={chosenKind}
         onChange={(e) => {
           setKind(e.target.value);
           setListOpen(true);

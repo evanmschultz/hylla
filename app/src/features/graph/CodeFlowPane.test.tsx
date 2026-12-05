@@ -216,6 +216,48 @@ const request = (focus: string, mode: CodeFlowMode = "calls") => ({
   request: { focus, mode, hops_up: 1, hops_down: 1 },
 });
 
+describe("the kinds the pane draws", () => {
+  it("tells the drawn flow's kinds, sorted and once each, and none while nothing is drawn", async () => {
+    const told: (readonly string[])[] = [];
+    useGraphStore.setState({ selection: "f" });
+    const fake = fakeClient();
+    render(
+      <div style={{ width: 1200, height: 800 }}>
+        <CodeFlowPane
+          client={fake.client}
+          onKindsChange={(k) => told.push(k)}
+        />
+      </div>,
+    );
+    expect(told[told.length - 1]).toEqual([]);
+    const flow = around("f", ["u"], ["d", "e"]);
+    await fake.answer({
+      ...flow,
+      nodes: flow.nodes.map((n) =>
+        n.id === "u"
+          ? { ...n, kind: "code.impl_item" }
+          : n.id === "d"
+            ? { ...n, kind: "code.call_expression" }
+            : n,
+      ),
+    });
+    await waitFor(() =>
+      expect(told[told.length - 1]).toEqual([
+        "code.call_expression",
+        "code.function_item",
+        "code.impl_item",
+      ]),
+    );
+    // A new scope has no drawing until its own read answers.
+    act(() =>
+      useGraphStore.setState({
+        scope: { Artifact: { artifact_id: "other", branch: "main" } },
+      }),
+    );
+    await waitFor(() => expect(told[told.length - 1]).toEqual([]));
+  });
+});
+
 /** The pane drawn around f, which u calls and which calls d. */
 async function drawnAroundF() {
   useGraphStore.setState({ selection: "f" });

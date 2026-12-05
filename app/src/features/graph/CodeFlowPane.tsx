@@ -140,6 +140,7 @@ export const CODE_FLOW_MAPPING: FlowMapping<CodeFlowAnswer> = {
       leftOut,
       error: null,
       ...(noCalls ? { note: NO_CALLS } : {}),
+      kinds: [...new Set(flow.nodes.map((node) => node.kind))].sort(),
     };
   },
 };
@@ -224,6 +225,7 @@ export function CodeFlowPane({
   touch = false,
   room = null,
   onGoInChange,
+  onKindsChange,
 }: {
   /** Injected client (tests); defaults to auto-detect. */
   readonly client?: HyllaClient;
@@ -236,6 +238,9 @@ export function CodeFlowPane({
   readonly room?: "side" | "bottom" | null;
   /** Told the way in to the selected box, for the info box's Go in. */
   readonly onGoInChange?: (goIn: GoIn | null) => void;
+  /** Told the kinds of the drawn flow's nodes, as the core names them, each
+   * time they change; none while nothing is drawn. */
+  readonly onKindsChange?: (kinds: readonly string[]) => void;
 }): ReactElement {
   const scope = useGraphStore((s) => s.scope);
   const selection = useGraphStore((s) => s.selection);
@@ -316,6 +321,14 @@ export function CodeFlowPane({
     // Held while the kept mode is read, so no read runs in the fallback mode.
     !modeKnown,
   );
+
+  // One text per set of kinds, so a new answer with the same kinds tells
+  // nothing again.
+  const kindsText =
+    flow.state === "ready" ? JSON.stringify(flow.kinds ?? []) : "[]";
+  useEffect(() => {
+    onKindsChange?.(JSON.parse(kindsText) as string[]);
+  }, [kindsText, onKindsChange]);
 
   const onSelect = useCallback(
     (id: string | null) => {

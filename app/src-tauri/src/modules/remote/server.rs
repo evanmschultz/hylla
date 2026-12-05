@@ -271,11 +271,11 @@ impl RemoteServer {
         self.held().iter().all(|(_, task)| !task.is_finished())
     }
 
-    /// What each held phone's latest wait has come to, by its key, so a test waits on the
+    /// What each held phone's waits have come to, by its key, so a test waits on the
     /// hold itself rather than guessing with the clock.
     #[cfg(test)]
-    pub(crate) fn park_seen(&self) -> watch::Receiver<HashMap<[u8; KEY_LEN], ParkSeen>> {
-        self.shared.park_seen.subscribe()
+    pub(crate) fn park_seen(&self) -> super::testing::ParkBook {
+        super::testing::ParkBook::new(self.shared.park_seen.subscribe())
     }
 
     /// Ends every serve task as a fault would, leaving this value in place.
@@ -514,9 +514,9 @@ pub(super) struct Shared {
     /// a machine that has since changed. Bounded by the enrolled devices,
     /// through `forget_unenrolled`.
     faults: Mutex<HashMap<[u8; KEY_LEN], DeviceFault>>,
-    /// What [`park`] last did with each phone, by its key, for tests only.
+    /// What [`park`] has done with each phone, by its key, for tests only.
     #[cfg(test)]
-    park_seen: watch::Sender<HashMap<[u8; KEY_LEN], ParkSeen>>,
+    park_seen: watch::Sender<HashMap<[u8; KEY_LEN], ParkLog>>,
     /// The declared frame bound, [`MAX_FRAME_BYTES_KEY`].
     max_frame: usize,
     buckets: RecordBuckets,
@@ -830,24 +830,8 @@ impl Shared {
     /// Records how `public`'s wait in [`park`] stands, for tests only.
     #[cfg(test)]
     fn park_saw(&self, public: &[u8; KEY_LEN], seen: ParkSeen) {
-        self.park_seen.send_modify(|book| {
-            book.insert(*public, seen);
-        });
-    }
-
-    /// Records a parked phone let in: by the Resume when its wait was seen, else
-    /// unwaited. Called once [`park`] has handed back the admission, so it is certain.
-    #[cfg(test)]
-    fn park_let_in(&self, public: &[u8; KEY_LEN]) {
-        self.park_seen.send_modify(|book| {
-            let woken = book.get(public) == Some(&ParkSeen::Waiting);
-            let seen = if woken {
-                ParkSeen::LetInByResume
-            } else {
-                ParkSeen::LetInUnwaited
-            };
-            book.insert(*public, seen);
-        });
+        self.park_seen
+            .send_modify(|book| ParkLog::record(book, public, seen));
     }
 
     /// Subscribed under the same lock the device was checked under. A pause is
@@ -1644,9 +1628,20 @@ async fn admission<S, F>(
     if parked {
         let public = *session.remote_static();
         match park(&shared, epoch, &public, (started + park_bound(), arrived)).await {
-            Unparked::Admit(fresh) => {
+            Unparked::Admit {
+                fresh,
                 #[cfg(test)]
-                shared.park_let_in(&public);
+                woken,
+            } => {
+                #[cfg(test)]
+                shared.park_saw(
+                    &public,
+                    if woken {
+                        ParkSeen::LetInByResume
+                    } else {
+                        ParkSeen::LetInUnwaited
+                    },
+                );
                 log::info!("remote: {path} a parked phone is let in on resume");
                 shared.authenticated(&public);
                 epoch = fresh;
@@ -1659,7 +1654,7 @@ async fn admission<S, F>(
                         Unparked::StillPaused => ParkSeen::HeldToTheBound,
                         Unparked::Removed => ParkSeen::Removed,
                         Unparked::Ended => ParkSeen::Ended,
-                        Unparked::Admit(_) => {
+                        Unparked::Admit { .. } => {
                             unreachable!("an admitted phone is served by the arm above")
                         }
                     },
@@ -1669,7 +1664,7 @@ async fn admission<S, F>(
                 let (code, reason) = match outcome {
                     Unparked::StillPaused => CLOSE_PAUSED,
                     Unparked::Removed => CLOSE_REMOVED,
-                    Unparked::Admit(_) | Unparked::Ended => (CLOSE_REJECTED, REJECTED_REASON),
+                    Unparked::Admit { .. } | Unparked::Ended => (CLOSE_REJECTED, REJECTED_REASON),
                 };
                 let close = Message::Close(Some(CloseFrame {
                     code,
@@ -1847,7 +1842,12 @@ struct Resumed {
 /// How a parked phone's wait ended.
 enum Unparked {
     /// The desktop resumed; serve it under this fresh subscription.
-    Admit(watch::Receiver<u64>),
+    Admit {
+        fresh: watch::Receiver<u64>,
+        /// The dial waited for the Resume, rather than finding the pause already lifted.
+        #[cfg(test)]
+        woken: bool,
+    },
     /// Still paused at the bound; the phone is told so and dials again.
     StillPaused,
     /// Stopped, or its network taken away, meanwhile.
@@ -1870,6 +1870,8 @@ async fn park(
     public: &[u8; KEY_LEN],
     (until, arrived): (Instant, SocketAddr),
 ) -> Unparked {
+    #[cfg(test)]
+    let mut waited = false;
     loop {
         if shared.stopped.load(Ordering::SeqCst) {
             return Unparked::Ended;
@@ -1887,14 +1889,22 @@ async fn park(
                 return Unparked::Removed;
             }
             if !shared.paused.load(Ordering::SeqCst) {
-                return shared
-                    .admit_epoch(&store)
-                    .map_or(Unparked::Ended, Unparked::Admit);
+                return shared.admit_epoch(&store).map_or(Unparked::Ended, |fresh| {
+                    Unparked::Admit {
+                        fresh,
+                        #[cfg(test)]
+                        woken: waited,
+                    }
+                });
             }
             // Under the store lock the pause flips under, so a Resume a test sends after
-            // seeing this reaches the `changed` below.
+            // seeing this reaches the `changed` below. Once a dial, so each dial's wait
+            // counts once.
             #[cfg(test)]
-            shared.park_saw(public, ParkSeen::Waiting);
+            if !waited {
+                shared.park_saw(public, ParkSeen::Waiting);
+                waited = true;
+            }
         }
         tokio::select! {
             changed = epoch.changed() => {
@@ -1927,6 +1937,37 @@ pub(crate) enum ParkSeen {
     Removed,
     /// Stopped, or its network taken away; the phone gets the uniform refusal.
     Ended,
+}
+
+/// What [`park`] has recorded for one phone, for tests only: how many of its dials have
+/// waited, and the newest record. The count keeps a wait seen after its end has become the
+/// newest record, so a test task that looks late still finds the hold it waited for.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ParkLog {
+    pub(crate) waits: usize,
+    pub(crate) latest: ParkSeen,
+}
+
+#[cfg(test)]
+impl ParkLog {
+    /// Adds `seen` to `public`'s log in `book`.
+    pub(crate) fn record(
+        book: &mut HashMap<[u8; KEY_LEN], ParkLog>,
+        public: &[u8; KEY_LEN],
+        seen: ParkSeen,
+    ) {
+        let waited = usize::from(seen == ParkSeen::Waiting);
+        book.entry(*public)
+            .and_modify(|log| {
+                log.waits += waited;
+                log.latest = seen;
+            })
+            .or_insert(ParkLog {
+                waits: waited,
+                latest: seen,
+            });
+    }
 }
 
 /// How long a paused desktop holds a proven phone before telling it it is still
@@ -3420,5 +3461,49 @@ mod tests {
             )
         );
         drop(phone);
+    }
+
+    /// A dial seen waiting stays seen once its wait has ended, so a test task that wakes only
+    /// after the bound still finds the hold it was waiting for.
+    #[tokio::test]
+    async fn a_wait_that_ended_before_the_test_looked_is_still_seen_held() {
+        let key = [7; KEY_LEN];
+        let book = watch::Sender::new(HashMap::new());
+        let mut seen = testing::ParkBook::new(book.subscribe());
+        for record in [ParkSeen::Waiting, ParkSeen::HeldToTheBound] {
+            book.send_modify(|b| ParkLog::record(b, &key, record));
+        }
+        let mut dial = tokio::spawn(std::future::pending::<()>());
+        testing::held_by_the_pause(&mut seen, &key, &mut dial).await;
+        dial.abort();
+        assert_eq!(seen.latest(&key), Some(ParkSeen::HeldToTheBound));
+    }
+
+    /// A parked dial that finds the pause already lifted is let in without waiting, and
+    /// says so, so the test record tells it from a dial a Resume woke.
+    #[tokio::test]
+    async fn a_parked_dial_that_finds_the_pause_lifted_is_admitted_unwaited() {
+        let _fresh = testing::fresh();
+        let server = whole()
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let link = testing::pairing_link(&server);
+        let key = testing::Phone::try_pair(
+            &link,
+            StaticKeypair::generate().expect("a phone key"),
+            WS_PATH,
+        )
+        .await
+        .expect("the pairing admits")
+        .key
+        .clone();
+        let epoch = server.shared.epoch.subscribe();
+        let until = Instant::now() + park_bound();
+        let woken = match park(&server.shared, epoch, key.public(), (until, server.addr())).await {
+            Unparked::Admit { woken, .. } => Some(woken),
+            Unparked::StillPaused | Unparked::Ended | Unparked::Removed => None,
+        };
+        assert_eq!(woken, Some(false));
     }
 }
