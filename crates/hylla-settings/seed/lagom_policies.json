@@ -160,7 +160,7 @@
   },
   {
     "name": "orchestrator",
-    "note": "A hand-launched orch session: the whole board, its queue and its columns, no corpus. Its corpus reads come with the corpus connection. Mint it with --board-channel, --card-scope free and --serve unbound.",
+    "note": "A hand-launched orch session: the whole board, its queue and its columns, the desktop's terminals and agent launch, no corpus. Its corpus reads come with the corpus connection. Mint it with --board-channel, --card-scope free and --serve unbound.",
     "policy": {
       "lagom_policy": 1,
       "default_presence": "drop",
@@ -311,6 +311,9 @@
         "hylla_card_create": { "presence": "keep" },
         "hylla_question_answer": { "presence": "keep" },
         "hylla_question_ask": { "presence": "keep" },
+        "hylla_agent_launch": { "presence": "keep" },
+        "hylla_terminal_list": { "presence": "keep" },
+        "hylla_terminal_close": { "presence": "keep" },
         "hylla_workflow_run": {
           "presence": "drop",
           "description": "passthrough"
