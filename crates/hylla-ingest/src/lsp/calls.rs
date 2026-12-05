@@ -1144,21 +1144,28 @@ fn bind(
         return Ok(Bound::External(callee.from.clone()));
     };
     let from = calling_unit(callee, units);
-    let Some((target, file_units)) = callee_unit(by_language, root, callee)? else {
+    let Some((target, path, file_units)) = callee_unit(by_language, root, callee)? else {
         return Ok(Bound::External(from));
     };
-    let pieces = symbols::pieces_of(file_units, &target.id, |s| (&s.id, s.start, s.end));
-    // A piece of a split function calling that function calls itself: one
-    // self-loop on the calling piece, which is no edge, so the pieces of one
-    // unit never depend on each other.
-    Ok(if pieces.contains(&from) {
-        Bound::Recursion(from)
-    } else {
-        Bound::Calls(from, pieces)
-    })
+    // Only a TRUE self-loop is recursion, so this is judged against the unit
+    // the call is ATTRIBUTED to. A later piece calling its own head is a real
+    // dependency: without the edge that piece computes dependency level 0 and
+    // is never re-summarised when the head changes.
+    if target.id == from {
+        return Ok(Bound::Recursion(from));
+    }
+    let pieces = symbols::pieces_of(file_units, &target.id, symbols::piece_span);
+    if pieces.contains(&from) {
+        return Ok(Bound::Calls(from, vec![target.id.clone()]));
+    }
+    let site = callee.site.filter(|_| callee.from_path == *path);
+    Ok(Bound::Calls(
+        from,
+        symbols::outside(pieces, file_units, site, symbols::piece_span),
+    ))
 }
 
-/// The unit a callee a server named lands on, with every unit of its file;
+/// The unit a callee a server named lands on, with its file and every unit of it;
 /// `None` when the callee lies outside every unit of the graph.
 ///
 /// The callee's file is looked up among the files of every served language,
@@ -1179,7 +1186,7 @@ fn callee_unit<'s>(
     by_language: &'s symbols::ByLanguage,
     root: &Utf8Path,
     callee: &Callee,
-) -> Result<Option<(&'s symbols::Symbol, &'s [symbols::Symbol])>, CallEdgeError> {
+) -> Result<Option<CalleeUnit<'s>>, CallEdgeError> {
     let Some((language, path, (document, file_units))) = Utf8Path::new(&callee.path)
         .strip_prefix(root)
         .ok()
@@ -1205,8 +1212,11 @@ fn callee_unit<'s>(
         })? as u64;
     Ok(symbols::bound_at(file_units, byte)
         .or_else(|| symbols::innermost(file_units, byte))
-        .map(|target| (target, file_units.as_slice())))
+        .map(|target| (target, path, file_units.as_slice())))
 }
+
+/// The unit a callee lands on, its file's path, and every unit of that file.
+type CalleeUnit<'s> = (&'s symbols::Symbol, &'s Utf8PathBuf, &'s [symbols::Symbol]);
 
 pub(crate) fn calls_edge(from: NodeId, to: NodeId, scope: &Scope, version: Snapshot) -> Edge {
     Edge {
@@ -1689,17 +1699,25 @@ class K {
         }
     }
 
-    /// A call into a split function binds to every piece of it, and a call a
-    /// piece makes to its own function is one self-loop on that piece: no
-    /// edge between the pieces of one unit.
+    /// A call into a split function binds to every piece of it. A later piece
+    /// calling its own function binds to the head only, the piece the call
+    /// names, and the head calling it is recursion. A unit nested in a piece
+    /// binds to every piece but the one holding it.
     #[test]
-    fn a_call_into_a_split_function_binds_to_every_piece_and_never_between_its_pieces() {
+    fn a_call_into_a_split_function_binds_to_every_piece_and_a_later_piece_to_its_head() {
         let mut by_language = symbols::ByLanguage::new();
         let mut wide = split_unit_symbols();
-        wide.files
-            .get_mut(Utf8Path::new("lib.rs"))
-            .expect("lib.rs")
-            .0 = Arc::new(Document::new("x".repeat(200)));
+        let lib = wide.files.get_mut(Utf8Path::new("lib.rs")).expect("lib.rs");
+        lib.0 = Arc::new(Document::new("x".repeat(200)));
+        lib.1.push(Symbol {
+            id: unit("nested"),
+            start: 120,
+            end: 180,
+            name_at: Some(125),
+            binding: None,
+            depth: 2,
+            queryable: true,
+        });
         let other = Symbol {
             id: unit("other"),
             start: 0,
@@ -1734,8 +1752,15 @@ class K {
                 "a later piece calls its own function",
                 unit("wide_0"),
                 "lib.rs",
+                Some(110),
+                Bound::Calls(unit("wide_1"), vec![unit("wide_0")]),
+            ),
+            (
+                "a unit nested in a later piece calls the function",
+                unit("wide_0"),
+                "lib.rs",
                 Some(150),
-                Bound::Recursion(unit("wide_1")),
+                Bound::Calls(unit("nested"), vec![unit("wide_0")]),
             ),
         ] {
             let call = Callee {

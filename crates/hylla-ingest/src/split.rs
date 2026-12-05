@@ -516,9 +516,9 @@ fn cut_point(rest: &str, limit: usize, at_line_start: bool, cuts: Splitter) -> O
 /// An `annotates` edge INTO one binds a tier-2 marker to the BYTES it marks, so
 /// it follows them to the piece holding the site; left on the head, the pieces
 /// below it would carry no tier-2 scope at all. A dependency edge INTO one
-/// ([`Edge::is_dependency_ordering`]) fans out to EVERY piece: a call names
-/// the whole function, which is all of its pieces, so a change in any piece
-/// reaches the caller. Ids do not change. Every other edge INTO one (a link, a
+/// ([`Edge::is_dependency_ordering`]) fans out to EVERY piece but the one
+/// holding its source: a call names the whole function, which is all of its
+/// pieces, so a change in any piece reaches the caller. Ids do not change. Every other edge INTO one (a link, a
 /// rename alias) lands on the head, so it is counted once. Only edges that
 /// exist when the split runs are moved here: the language-server passes run
 /// later and fan out their own edges over the pieces (`symbols::pieces_of`).
@@ -605,7 +605,16 @@ fn repoint_edges(
                         rebuilt.push(moved);
                     }
                     Some(pieces) => {
-                        for piece in pieces {
+                        // A piece holding the source holds it by containment.
+                        let source = position_of(&moved.from);
+                        let holds_source = |piece: &NodeId| {
+                            source.zip(piece_bytes.get(piece)).is_some_and(
+                                |((path, at), (file, from, to))| {
+                                    file == path && (*from..*to).contains(at)
+                                },
+                            )
+                        };
+                        for piece in pieces.iter().filter(|piece| !holds_source(piece)) {
                             let mut fanned = moved.clone();
                             fanned.to = piece.clone();
                             rebuilt.push(fanned);
@@ -1693,6 +1702,43 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A unit nested in a piece of a split unit that calls that unit lands on
+    /// every piece but the one holding it: that piece holds it by containment.
+    #[test]
+    fn an_incoming_call_from_a_unit_nested_in_a_piece_skips_that_piece() {
+        let big = "aaaaaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbbbbb\ncccccccccccccccccc\n";
+        let wide = id(&["lib.rs", "wide"]);
+        let nested = id(&["lib.rs", "wide", "nested"]);
+        let mut nodes = vec![
+            node(wide.clone(), Some(big), 0),
+            node(nested.clone(), Some("n"), 25),
+        ];
+        let mut edges = vec![Edge {
+            relation_kind: Some("calls".into()),
+            ..depends(nested.clone(), wide.clone())
+        }];
+
+        let report = split_oversized_content(&mut nodes, &mut edges, size(20), &unit_rule())
+            .expect("no piece id collision");
+
+        assert_eq!(
+            report.units[0].pieces.len(),
+            3,
+            "precondition: three pieces"
+        );
+        let mut targets: Vec<NodeId> = edges
+            .iter()
+            .filter(|e| e.from == nested)
+            .map(|e| e.to.clone())
+            .collect();
+        targets.sort();
+        assert_eq!(
+            targets,
+            vec![wide.piece(0), wide.piece(2)],
+            "the second piece holds byte 25, where the caller opens"
+        );
     }
 
     /// Both endpoints split: the `to` side must not consume the edge and leave

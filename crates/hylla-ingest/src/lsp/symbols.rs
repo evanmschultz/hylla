@@ -918,11 +918,10 @@ impl Binders {
 }
 
 /// Where the whole unit ends of each bound symbol that heads a split unit,
-/// by index: the end of the last piece that tiles on from it
-/// ([`NodeId::piece`] names the pieces `_0`, `_1`, …). A head piece ends
-/// where the next piece starts, so the text after its own end is that piece's
-/// and says nothing about whether the function is wrapped. Each piece is
-/// walked once, by its own head.
+/// by index: the end of the last piece of it ([`split_run`]). A head piece
+/// ends where the next piece starts, so the text after its own end is that
+/// piece's and says nothing about whether the function is wrapped. Each piece
+/// is walked once, by its own head.
 fn unit_ends(symbols: &[Symbol]) -> HashMap<usize, u64> {
     let heads: Vec<(usize, &str)> = symbols
         .iter()
@@ -933,37 +932,70 @@ fn unit_ends(symbols: &[Symbol]) -> HashMap<usize, u64> {
     if heads.is_empty() {
         return HashMap::new();
     }
-    let spans: HashMap<&str, (u64, u64)> = symbols
+    let by_id: HashMap<&str, PieceSpan<'_>> = symbols
         .iter()
-        .map(|symbol| (symbol.id.as_str(), (symbol.start, symbol.end)))
+        .map(|symbol| (symbol.id.as_str(), piece_span(symbol)))
         .collect();
     heads
         .into_iter()
         .map(|(index, unit)| {
-            let mut end = symbols[index].end;
-            for ordinal in 1_u32.. {
-                match spans.get(format!("{unit}_{ordinal}").as_str()) {
-                    Some(&(start, next_end)) if start == end => end = next_end,
-                    _ => break,
-                }
-            }
+            let end = split_run(&by_id, unit)
+                .last()
+                .map_or(symbols[index].end, |&(_, _, end, _)| end);
             (index, end)
         })
         .collect()
 }
 
-/// Every piece of the split unit `bound` is a piece of, in byte order, or
-/// `bound` alone when no split cut it.
+/// One unit as [`split_run`] reads it: its id, its span, and whether it
+/// carries a name (a name inside its bytes, or a binding before them).
+pub(crate) type PieceSpan<'u> = (&'u NodeId, u64, u64, bool);
+
+/// A [`Symbol`] as [`split_run`] reads it.
+pub(crate) fn piece_span(symbol: &Symbol) -> PieceSpan<'_> {
+    (
+        &symbol.id,
+        symbol.start,
+        symbol.end,
+        symbol.name_at.is_some() || symbol.binding.is_some(),
+    )
+}
+
+/// The pieces of the split unit `unit`, in byte order, from its `_0`; empty
+/// when `by_id` holds no `_0`.
 ///
 /// A split names its pieces `_0`, `_1`, … ([`NodeId::piece`]) and they tile
-/// the unit's bytes, so the pieces are the `_N` siblings that follow on from
-/// the head without a gap, as [`unit_ends`] walks them. A dependency on a
-/// split unit is a dependency on all of its bytes: each pass that binds an
-/// edge's target to a unit makes one edge to each of these.
+/// the unit's bytes, so a piece starts where the one before it ends. The name
+/// of a split unit stands on one piece only, the one that holds it, so a
+/// second named sibling is a real item spelled `x_1`, not a piece.
+fn split_run<'u>(by_id: &HashMap<&str, PieceSpan<'u>>, unit: &str) -> Vec<PieceSpan<'u>> {
+    let Some(&head) = by_id.get(format!("{unit}_0").as_str()) else {
+        return Vec::new();
+    };
+    let mut run = vec![head];
+    let (mut end, mut named) = (head.2, head.3);
+    for ordinal in 1_u32.. {
+        match by_id.get(format!("{unit}_{ordinal}").as_str()) {
+            Some(&piece) if piece.1 == end && !(named && piece.3) => {
+                end = piece.2;
+                named |= piece.3;
+                run.push(piece);
+            }
+            _ => break,
+        }
+    }
+    run
+}
+
+/// Every piece of the split unit `bound` is a piece of, in byte order, or
+/// `bound` alone when no split cut it ([`split_run`]).
+///
+/// A dependency on a split unit is a dependency on all of its bytes: each pass
+/// that binds an edge's target to a unit makes one edge to each of these.
 pub(crate) fn pieces_of<U>(
     units: &[U],
     bound: &NodeId,
-    span: impl Fn(&U) -> (&NodeId, u64, u64),
+    span: impl Fn(&U) -> PieceSpan<'_>,
 ) -> Vec<NodeId> {
     let whole = || vec![bound.clone()];
     let Some((unit, ordinal)) = bound.as_str().rsplit_once('_') else {
@@ -972,34 +1004,49 @@ pub(crate) fn pieces_of<U>(
     if ordinal.is_empty() || !ordinal.bytes().all(|b| b.is_ascii_digit()) {
         return whole();
     }
-    let siblings: HashMap<&str, (&NodeId, u64, u64)> = units
+    let by_id: HashMap<&str, PieceSpan<'_>> = units
         .iter()
         .map(span)
-        .filter(|(id, _, _)| {
+        .filter(|(id, ..)| {
             id.as_str()
                 .strip_prefix(unit)
                 .is_some_and(|rest| rest.starts_with('_'))
         })
         .map(|piece| (piece.0.as_str(), piece))
         .collect();
-    let Some(&(head, _, mut end)) = siblings.get(format!("{unit}_0").as_str()) else {
-        return whole();
-    };
-    let mut pieces = vec![head.clone()];
-    for ordinal in 1_u32.. {
-        match siblings.get(format!("{unit}_{ordinal}").as_str()) {
-            Some(&(piece, start, next_end)) if start == end => {
-                pieces.push(piece.clone());
-                end = next_end;
-            }
-            _ => break,
-        }
-    }
-    if pieces.len() > 1 && pieces.contains(bound) {
-        pieces
+    let run = split_run(&by_id, unit);
+    if run.len() > 1 && run.iter().any(|(id, ..)| *id == bound) {
+        run.into_iter().map(|(id, ..)| id.clone()).collect()
     } else {
         whole()
     }
+}
+
+/// `pieces` of one split unit less each one whose span holds `at`, a byte of
+/// the edge's source in the same file. A unit nested in a piece is held by
+/// that piece, and a dependency on its own container would make the
+/// container wait on its member's summary. `None`, or a unit no split cut,
+/// keeps every piece.
+pub(crate) fn outside<U>(
+    pieces: Vec<NodeId>,
+    units: &[U],
+    at: Option<u64>,
+    span: impl Fn(&U) -> PieceSpan<'_>,
+) -> Vec<NodeId> {
+    let Some(at) = at.filter(|_| pieces.len() > 1) else {
+        return pieces;
+    };
+    let holding: HashSet<&NodeId> = units
+        .iter()
+        .map(span)
+        .filter(|&(id, start, end, _)| (start..end).contains(&at) && pieces.contains(id))
+        .map(|(id, ..)| id)
+        .collect();
+    pieces
+        .iter()
+        .filter(|piece| !holding.contains(piece))
+        .cloned()
+        .collect()
 }
 
 /// Whether the declaration starting at `start` is a `const` one, behind
@@ -2487,13 +2534,17 @@ class K {
     }
 
     /// A unit bound to any piece of a split unit names every piece of it, in
-    /// order; a unit no split cut, a lone `_0` and a sibling that does not
-    /// tile on name only themselves.
+    /// order; a unit no split cut, a lone `_0`, a sibling that does not tile
+    /// on and a second named sibling name only themselves.
     #[test]
     fn every_piece_of_a_split_unit_is_found_from_any_of_its_pieces() {
         let unit = |name: &str, start, end| Symbol {
             id: node_id(name),
             ..symbol(name, start, end)
+        };
+        let named = |name: &str, start, end| Symbol {
+            name_at: Some(start),
+            ..unit(name, start, end)
         };
         let units = [
             unit("wide_0", 0, 10),
@@ -2503,6 +2554,10 @@ class K {
             unit("gap_1", 60, 70),
             unit("lone_0", 80, 90),
             unit("plain", 90, 99),
+            named("real_0", 100, 110),
+            named("real_1", 110, 120),
+            unit("late_0", 130, 140),
+            named("late_1", 140, 150),
         ];
         let ids = |names: &[&str]| names.iter().copied().map(node_id).collect::<Vec<_>>();
         for (case, bound, expected) in [
@@ -2515,9 +2570,20 @@ class K {
             ("a unit no split cut", "plain", ids(&["plain"])),
             ("a lone _0", "lone_0", ids(&["lone_0"])),
             ("a sibling that does not tile on", "gap_1", ids(&["gap_1"])),
+            (
+                "two real items whose spans touch",
+                "real_0",
+                ids(&["real_0"]),
+            ),
+            ("the second of those real items", "real_1", ids(&["real_1"])),
+            (
+                "a split whose name stands on a later piece",
+                "late_0",
+                ids(&["late_0", "late_1"]),
+            ),
         ] {
             assert_eq!(
-                pieces_of(&units, &node_id(bound), |s| (&s.id, s.start, s.end)),
+                pieces_of(&units, &node_id(bound), piece_span),
                 expected,
                 "{case}"
             );

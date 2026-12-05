@@ -281,9 +281,8 @@ pub(crate) fn fold(
                     .get(&answer.language)
                     .and_then(|declared| declared.files.get(&path))
                     .and_then(|(_, file_symbols)| {
-                        symbols::innermost(file_symbols, start).map(|s| {
-                            symbols::pieces_of(file_symbols, &s.id, |s| (&s.id, s.start, s.end))
-                        })
+                        symbols::innermost(file_symbols, start)
+                            .map(|s| symbols::pieces_of(file_symbols, &s.id, symbols::piece_span))
                     })
                     .unwrap_or_else(|| vec![file_id])
             };

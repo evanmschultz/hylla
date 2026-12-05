@@ -149,6 +149,9 @@ struct Unit {
     binding: Option<u64>,
     /// Containers above it: what [`innermost`] resolves by.
     depth: u32,
+    /// Whether it carries a name: what tells a piece of a split unit from a
+    /// real item spelled `x_1` ([`symbols::pieces_of`]).
+    named: bool,
 }
 
 /// One file of the ingested tree: its bytes, its own node, and the declared
@@ -295,6 +298,7 @@ pub(crate) fn plan(
                     end: locator.end_byte,
                     binding: symbols::binding_of(names, &node.core.id, locator.start_byte),
                     depth: depth.of_node(&node.core.id),
+                    named: names.contains_key(&node.core.id),
                 });
         }
     }
@@ -500,7 +504,8 @@ pub(crate) fn fold(
 /// Every piece of the unit a definition inside the asking file names, when
 /// that is an edge of its own: the answer stands on one of the file's
 /// `declared` names, the use sits in a unit, and the named unit is neither
-/// that unit, nor the split unit it is a piece of, nor one holding it.
+/// that unit nor one holding it. A piece holding the use is left out; a
+/// later piece of the named unit reaches the named piece only.
 ///
 /// A unit holding the use already holds it by containment, and a dependency on
 /// it would make the container wait on its own member's summary. An answer on
@@ -511,31 +516,39 @@ fn same_file_target(
     declared: Option<&HashSet<u64>>,
     definition: &Definition,
 ) -> Vec<NodeId> {
-    same_file_unit(file, declared, definition)
-        .map(|to| pieces(&file.units, &to))
-        .filter(|to| !to.contains(&definition.from))
-        .unwrap_or_default()
-}
-
-/// The unit [`same_file_target`] names before it is read as pieces.
-fn same_file_unit(
-    file: &FileIndex,
-    declared: Option<&HashSet<u64>>,
-    definition: &Definition,
-) -> Option<NodeId> {
-    let byte = file
+    let Some(byte) = file
         .document
         .byte_offset(definition.line, definition.character)
-        .ok()? as u64;
+        .ok()
+        .map(|byte| byte as u64)
+    else {
+        return Vec::new();
+    };
     if !declared.is_some_and(|names| names.contains(&byte)) {
-        return None;
+        return Vec::new();
     }
-    let from = file.units.iter().find(|u| u.id == definition.from)?;
-    let to = bound_or_innermost(&file.units, byte)?;
+    let (Some(from), Some(to)) = (
+        file.units.iter().find(|u| u.id == definition.from),
+        bound_or_innermost(&file.units, byte),
+    ) else {
+        return Vec::new();
+    };
+    if to.id == from.id {
+        return Vec::new();
+    }
+    let pieces = pieces(&file.units, &to.id);
+    // A later piece naming its own unit depends on the piece the name stands
+    // on, so that piece is re-summarised when the named one changes.
+    if pieces.contains(&from.id) {
+        return vec![to.id.clone()];
+    }
     // A split keeps each child inside the piece that holds its first byte, so
     // a shallower unit holding that byte is one of its containers.
-    let holds_from = to.depth < from.depth && to.start <= from.start && from.start < to.end;
-    (to.id != from.id && !holds_from).then(|| to.id.clone())
+    let holds_from = |u: &Unit| u.depth < from.depth && u.start <= from.start && from.start < u.end;
+    pieces
+        .into_iter()
+        .filter(|piece| !file.units.iter().any(|u| &u.id == piece && holds_from(u)))
+        .collect()
 }
 
 /// Runs on the blocking pool: gate, then every definition query of one
@@ -756,7 +769,7 @@ fn bound_or_innermost(units: &[Unit], byte: u64) -> Option<&Unit> {
 
 /// Every piece of the unit `bound` names ([`symbols::pieces_of`]).
 fn pieces(units: &[Unit], bound: &NodeId) -> Vec<NodeId> {
-    symbols::pieces_of(units, bound, |u| (&u.id, u.start, u.end))
+    symbols::pieces_of(units, bound, |u| (&u.id, u.start, u.end, u.named))
 }
 
 /// The DEEPEST unit whose span holds `byte`, by containment.
@@ -810,6 +823,7 @@ mod tests {
             end,
             binding: None,
             depth,
+            named: false,
         }
     }
 
@@ -1603,6 +1617,58 @@ mod tests {
         ];
         for (case, definition) in cases {
             assert_eq!(folded(vec![definition]), BTreeSet::new(), "{case}");
+        }
+    }
+
+    /// A same-file answer on a split unit's name reaches every piece of it. A
+    /// later piece naming its own unit reaches the head only, the piece that
+    /// holds the name; the head naming it is no edge; and a unit nested in a
+    /// piece reaches every piece but the one holding it.
+    #[test]
+    fn a_same_file_answer_on_a_split_unit_reaches_its_pieces_but_never_its_container() {
+        let mut units = vec![
+            unit("lib.rs/wide_0", 0, 100, 1),
+            unit("lib.rs/wide_1", 100, 200, 1),
+            unit("lib.rs/wide_2", 200, 300, 1),
+            unit("lib.rs/wide/inner", 220, 260, 2),
+            unit("lib.rs/other", 300, 400, 1),
+        ];
+        units[0].named = true;
+        units[3].named = true;
+        units[4].named = true;
+        let file = FileIndex {
+            document: Arc::new(Document::new("x".repeat(400))),
+            file_id: id_of("lib.rs"),
+            units,
+        };
+        let declared = HashSet::from([3]);
+        let ids = |names: &[&str]| names.iter().copied().map(id_of).collect::<Vec<_>>();
+        for (case, from, expected) in [
+            (
+                "another unit",
+                "lib.rs/other",
+                ids(&["lib.rs/wide_0", "lib.rs/wide_1", "lib.rs/wide_2"]),
+            ),
+            ("a later piece", "lib.rs/wide_1", ids(&["lib.rs/wide_0"])),
+            ("the head", "lib.rs/wide_0", Vec::new()),
+            (
+                "a unit nested in a later piece",
+                "lib.rs/wide/inner",
+                ids(&["lib.rs/wide_0", "lib.rs/wide_1"]),
+            ),
+        ] {
+            let definition = Definition {
+                from: id_of(from),
+                from_file: id_of("lib.rs"),
+                path: "/root/lib.rs".to_owned(),
+                line: 0,
+                character: 3,
+            };
+            assert_eq!(
+                same_file_target(&file, Some(&declared), &definition),
+                expected,
+                "{case}"
+            );
         }
     }
 

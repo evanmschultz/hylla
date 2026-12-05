@@ -161,16 +161,30 @@ async fn a_call_into_a_split_function_reaches_every_piece_and_a_change_in_one_re
             .collect::<Vec<_>>()
     );
 
-    write("src/wide.rs", &wide("-"));
-    pipeline
-        .ingest(&root, artifact, Snapshot::committed(2).expect("snapshot"))
-        .await
-        .expect("second ingest");
-    let (nodes, edges) = graph(&storage, &scope).await;
     let previous: HashMap<NodeId, Node> = previous_nodes
         .into_iter()
         .map(|n| (n.core.id.clone(), n))
         .collect();
+    pipeline
+        .ingest(
+            &root,
+            artifact.clone(),
+            Snapshot::committed(2).expect("snapshot"),
+        )
+        .await
+        .expect("unchanged ingest");
+    let (same_nodes, same_edges) = graph(&storage, &scope).await;
+    assert!(
+        !restated(&previous, &previous_edges, &same_nodes, &same_edges).contains(&caller),
+        "control: with no piece changed, the caller keeps its summary"
+    );
+
+    write("src/wide.rs", &wide("-"));
+    pipeline
+        .ingest(&root, artifact, Snapshot::committed(3).expect("snapshot"))
+        .await
+        .expect("changed ingest");
+    let (nodes, edges) = graph(&storage, &scope).await;
     let owed = restated(&previous, &previous_edges, &nodes, &edges);
 
     let region = |nodes: &[Node], id: &NodeId| {
