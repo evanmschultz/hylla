@@ -255,7 +255,7 @@ mod tests {
             .parse_lock_graph(fixture!("cargo/lock.toml"))
             .unwrap();
         let cargo_sources = CargoManifestParser
-            .parse_lock_graph(fixture!("cargo-sources/Cargo.lock"))
+            .parse_lock_graph(fixture!("cargo-sources/lock.toml"))
             .unwrap();
         let npm = NpmManifestParser
             .parse_lock_graph(fixture!("npm/package-lock.json"))
@@ -264,7 +264,7 @@ mod tests {
             .parse_lock_graph(fixture!("pnpm-deprecated/lock.yaml"))
             .unwrap();
         let pnpm_sources = PnpmManifestParser
-            .parse_lock_graph(fixture!("pnpm-sources/pnpm-lock.yaml"))
+            .parse_lock_graph(fixture!("pnpm-sources/lock.yaml"))
             .unwrap();
         let bun = BunManifestParser
             .parse_lock_graph(fixture!("bun/bun.lock"))
