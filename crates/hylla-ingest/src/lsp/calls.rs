@@ -26,6 +26,7 @@ use thiserror::Error;
 
 use crate::embedding::EmbeddingUnits;
 use crate::lsp::documents::{Document, Documents};
+pub use crate::lsp::ready::AskedAt;
 use crate::lsp::ready::{GateAsked, NotReady, ReadyGates};
 use crate::lsp::session::{LspSessions, SessionOutput, SessionScope};
 use crate::lsp::symbols::{self, ByLanguage, ContainmentDepth, Plan, SymbolError};
@@ -39,7 +40,7 @@ pub const LSP_CALLS_PROVENANCE: &str = "lsp.call_hierarchy@0.1.0";
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize)]
 #[error(
     "`{language}` server `{command}` did not answer {} within the declared {} = {} ms{}. Nothing \
-     was published. {} If it is still loading, declare a longer bound: {}. Last seen: {cause}",
+     was published. {} If it is still loading, declare a longer bound: {}. {}: {cause}",
     About(request, *asked_at, path),
     Declared(bound, language, *own_bound),
     after.as_millis(),
@@ -49,7 +50,8 @@ pub const LSP_CALLS_PROVENANCE: &str = "lsp.call_hierarchy@0.1.0";
         each.as_millis()
     )),
     Meaning(bound, *still_loading, *asked_at),
-    Fix(bound, language, *own_bound)
+    Fix(bound, language, *own_bound),
+    LastSeen(*asked_at)
 )]
 pub struct ServerTimedOut {
     /// Parser language name.
@@ -86,18 +88,6 @@ pub struct ServerTimedOut {
     pub own_bound: bool,
     /// bage's refusal, verbatim.
     pub cause: String,
-}
-
-/// Which readiness gate asked a request that ran out its bound.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AskedAt {
-    /// No gate that names its places: a query, or a readiness wait whose
-    /// places are not known.
-    Unnamed,
-    /// The gate at a declaration's own name.
-    OwnName,
-    /// The gate at uses of imported names.
-    Uses,
 }
 
 /// Where a bound is declared, as its settings name.
@@ -150,9 +140,29 @@ impl std::fmt::Display for About<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self(request, asked_at, path) = self;
         if *asked_at != AskedAt::Unnamed {
-            f.write_str(request)
+            write!(f, "{request} ({PROBED_STYLE})")
         } else {
             write!(f, "{request} for {path}")
+        }
+    }
+}
+
+/// How the probed places a gate names are written.
+const PROBED_STYLE: &str = "lines and columns one-based, paths relative to the root";
+
+/// How bage writes the places in its own words.
+const BAGE_STYLE: &str = "lines and columns zero-based, paths absolute";
+
+/// The label of bage's own words: where the message also names our probed
+/// places, it says that bage writes places in another style.
+struct LastSeen(AskedAt);
+
+impl std::fmt::Display for LastSeen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0 == AskedAt::Unnamed {
+            f.write_str("Last seen")
+        } else {
+            write!(f, "Last seen, in bage's words ({BAGE_STYLE})")
         }
     }
 }
@@ -2189,7 +2199,9 @@ class K {
             };
             assert_eq!(timed.request, request, "{name}");
             let told = refused.to_string();
-            for needle in [request, meaning, "not told to load"] {
+            let probed = format!("{request} ({PROBED_STYLE})");
+            let last_seen = format!("Last seen, in bage's words ({BAGE_STYLE}): ");
+            for needle in [probed.as_str(), meaning, "not told to load", &last_seen] {
                 assert!(
                     told.contains(needle),
                     "{name}: missing {needle:?} in {told}"

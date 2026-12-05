@@ -122,6 +122,18 @@ pub(crate) const AT_OWN_NAME: &str = "the readiness probe at the declaration's o
 /// at uses of imported names.
 pub(crate) const AT_USES: &str = "the readiness probe at the uses of imported names";
 
+/// Which readiness gate asked a request that ran out its bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskedAt {
+    /// No gate that names its places: a query, or a readiness wait whose
+    /// places are not known.
+    Unnamed,
+    /// The gate at a declaration's own name.
+    OwnName,
+    /// The gate at uses of imported names.
+    Uses,
+}
+
 /// Where a readiness gate asked, when no answer there showed the project
 /// loaded within the bound.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,8 +158,7 @@ impl GateAsked {
     }
 
     /// Which gate asked, as the refusal's message reads it.
-    pub(crate) fn kind(&self) -> crate::lsp::calls::AskedAt {
-        use crate::lsp::calls::AskedAt;
+    pub(crate) fn kind(&self) -> AskedAt {
         match self {
             Self::Nowhere => AskedAt::Unnamed,
             Self::OwnName(_) => AskedAt::OwnName,
@@ -373,7 +384,7 @@ fn names_a_scheme(specifier: &str) -> bool {
 }
 
 /// The modules Node provides under a bare name, which a project file never
-/// is. A subpath (`fs/promises`) names the same module.
+/// is.
 const NODE_BUILTINS: &[&str] = &[
     "assert",
     "async_hooks",
@@ -419,11 +430,26 @@ const NODE_BUILTINS: &[&str] = &[
     "zlib",
 ];
 
-/// Whether an import `specifier` names a Node built-in module by its bare
-/// name (`path`) or a subpath of it (`fs/promises`).
+/// The subpaths Node itself provides under a built-in's name. Any other
+/// subpath (`util/format`) is a package's, never a built-in.
+const NODE_SUBPATHS: &[&str] = &[
+    "assert/strict",
+    "dns/promises",
+    "fs/promises",
+    "path/posix",
+    "path/win32",
+    "readline/promises",
+    "stream/consumers",
+    "stream/promises",
+    "stream/web",
+    "timers/promises",
+    "util/types",
+];
+
+/// Whether an import `specifier` names a Node built-in module: exactly by
+/// its bare name (`path`) or by one of Node's own subpaths (`fs/promises`).
 fn names_a_node_builtin(specifier: &str) -> bool {
-    let module = specifier.split('/').next().unwrap_or(specifier);
-    NODE_BUILTINS.contains(&module)
+    NODE_BUILTINS.contains(&specifier) || NODE_SUBPATHS.contains(&specifier)
 }
 
 /// The family of languages whose files import one another's names: a
@@ -1320,6 +1346,38 @@ mod tests {
                 Origin::Outside,
             ),
             (
+                "a made-up subpath of a runtime module (util/format) beside a project name",
+                "typescript",
+                "run.ts",
+                "import { f } from \"util/format\";\n\nexport const t = f(\"a\");\n",
+                &[("f", "src/f.ts")],
+                Origin::Declared,
+            ),
+            (
+                "a made-up subpath of a runtime module (events/bus) beside a project name",
+                "typescript",
+                "run.ts",
+                "import { f } from \"events/bus\";\n\nexport const t = f(\"a\");\n",
+                &[("f", "src/f.ts")],
+                Origin::Declared,
+            ),
+            (
+                "a made-up subpath of a runtime module (crypto/hash) beside a project name",
+                "typescript",
+                "run.ts",
+                "import { f } from \"crypto/hash\";\n\nexport const t = f(\"a\");\n",
+                &[("f", "src/f.ts")],
+                Origin::Declared,
+            ),
+            (
+                "a real Node subpath (stream/web) beside a project name",
+                "typescript",
+                "run.ts",
+                "import { ReadableStream } from \"stream/web\";\n\nexport const t = new ReadableStream();\n",
+                &[("ReadableStream", "src/streams.ts")],
+                Origin::Outside,
+            ),
+            (
                 "a bare package that is no runtime module beside a project name",
                 "typescript",
                 "run.ts",
@@ -1709,6 +1767,36 @@ mod tests {
                 character,
             });
             assert_eq!(probed.to_string(), want, "{name}");
+        }
+    }
+
+    /// A specifier is a Node built-in only by a built-in's exact name or one
+    /// of Node's own subpaths: a made-up subpath of a built-in is a package.
+    #[test]
+    fn a_node_builtin_is_an_exact_name_or_a_real_subpath() {
+        let cases = [
+            ("fs", true),
+            ("path", true),
+            ("fs/promises", true),
+            ("path/posix", true),
+            ("path/win32", true),
+            ("stream/promises", true),
+            ("stream/web", true),
+            ("stream/consumers", true),
+            ("timers/promises", true),
+            ("util/types", true),
+            ("dns/promises", true),
+            ("readline/promises", true),
+            ("assert/strict", true),
+            ("util/format", false),
+            ("events/bus", false),
+            ("crypto/hash", false),
+            ("fs/promises/x", false),
+            ("react", false),
+            ("", false),
+        ];
+        for (specifier, builtin) in cases {
+            assert_eq!(names_a_node_builtin(specifier), builtin, "{specifier:?}");
         }
     }
 
