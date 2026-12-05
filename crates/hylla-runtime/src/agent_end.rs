@@ -4,10 +4,13 @@
 //!
 //! It ends no process and starts nothing. The caller passes the record's end time and the read
 //! of the board-name locks; the board step stamps its own marks.
+//!
+//! The end of an agent's terminal ends its record alone, found by that terminal
+//! ([`terminal_has_ended`](crate::agent_end::terminal_has_ended)).
 
 use std::time::SystemTime;
 
-use hylla_settings::{AgentRecord, AgentState, SettingsDb, SettingsError, ShortId};
+use hylla_settings::{AgentExit, AgentRecord, AgentState, SettingsDb, SettingsError, ShortId};
 use hylla_work::queue_holder::HolderObservation;
 use hylla_work::{Author, EndedHolder, EndedMarks, Reader, Sight, WorkError, WorkGraph};
 
@@ -161,6 +164,27 @@ where
     )
     .await
     .map_err(BoardStepError::Marks)
+}
+
+/// Records that the terminal `terminal` has ended as `exit`: the living or lost agent whose
+/// record holds it is marked ended at `at` with that exit, and its name is free to be drawn
+/// again. A starting agent's record is left to the launch that saved it. `Ok(None)` when no
+/// such agent holds it, and nothing is written. It reads and writes nothing on the
+/// board, as the end that `hylla launch` writes for its own child does not.
+///
+/// It ends no process: the terminal's shell is gone, and a program it started may still run.
+///
+/// # Errors
+/// As [`SettingsDb::agent_record_end_holding_terminal`]; nothing is written then.
+pub async fn terminal_has_ended(
+    settings: &SettingsDb,
+    terminal: &str,
+    at: SystemTime,
+    exit: AgentExit,
+) -> Result<Option<AgentRecord>, SettingsError> {
+    settings
+        .agent_record_end_holding_terminal(terminal, at.into(), exit)
+        .await
 }
 
 /// Marks the stored record of the agent with `short_id` ended at `at` and frees its name, or
