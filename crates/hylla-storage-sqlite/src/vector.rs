@@ -1032,7 +1032,7 @@ fn parse_facet(raw: &str) -> Result<EmbeddingFacet, SqliteError> {
 /// through a handle's configured capability: an unconfigured handle must still
 /// maintain history another configured handle created, and an absent table is a
 /// valid vector-less store rather than a backend error.
-fn node_embeddings_table_present(tx: &Connection) -> Result<bool, SqliteError> {
+pub(crate) fn node_embeddings_table_present(tx: &Connection) -> Result<bool, SqliteError> {
     let mut stmt = tx.prepare(
         "SELECT 1 FROM sqlite_master
              WHERE type = 'table' AND name = 'node_embeddings'",
