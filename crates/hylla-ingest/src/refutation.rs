@@ -310,8 +310,8 @@ where
 
 /// Whether the bubble crosses this edge: the dependency FAMILY plus a verb the
 /// caller declared. Both halves are load-bearing — the family alone admits
-/// `cites` and `renamed-to`, and a verb alone would admit nothing, since only
-/// `depends_on` rows carry one.
+/// `cites`, and a verb alone would admit nothing, since only `depends_on` rows
+/// carry one.
 fn travels(edge: &Edge, policy: &RefutationPolicy) -> bool {
     match edge.edge_family {
         EdgeFamily::DependsOn => edge
