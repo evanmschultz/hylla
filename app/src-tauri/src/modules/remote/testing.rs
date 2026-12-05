@@ -20,29 +20,60 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::link_store::{LinkStore, LinkTtls};
-use super::server::{start_if_declared, ParkSeen, RemoteError, RemoteServer};
+use super::server::{start_if_declared, ParkLog, ParkSeen, RemoteError, RemoteServer};
 
-/// What each held phone's latest wait has come to, by its key: [`RemoteServer::park_seen`].
-pub(crate) type ParkBook = tokio::sync::watch::Receiver<HashMap<[u8; KEY_LEN], ParkSeen>>;
+/// What each held phone's waits have come to, by its key ([`RemoteServer::park_seen`]), and
+/// how many of each phone's waits the test has already been shown.
+pub(crate) struct ParkBook {
+    seen: tokio::sync::watch::Receiver<HashMap<[u8; KEY_LEN], ParkLog>>,
+    shown: HashMap<[u8; KEY_LEN], usize>,
+}
 
-/// Returns once the dial of the phone holding `public` waits in the pause's hold. A dial
-/// that ends first fails the test with how it ended, so a refusal is named at once.
+impl ParkBook {
+    /// Shows the test only the waits that begin from now on.
+    pub(crate) fn new(seen: tokio::sync::watch::Receiver<HashMap<[u8; KEY_LEN], ParkLog>>) -> Self {
+        let shown = seen
+            .borrow()
+            .iter()
+            .map(|(public, log)| (*public, log.waits))
+            .collect();
+        Self { seen, shown }
+    }
+
+    /// The newest record of `public`'s waits.
+    pub(crate) fn latest(&self, public: &[u8; KEY_LEN]) -> Option<ParkSeen> {
+        self.seen.borrow().get(public).map(|log| log.latest)
+    }
+}
+
+/// Returns once the dial of the phone holding `public` has waited in the pause's hold: a
+/// wait the test has not been shown yet, even one that has already ended. A dial that ends
+/// with no wait fails the test with how it ended, so a refusal is named at once.
 pub(crate) async fn held_by_the_pause<T: fmt::Debug>(
-    seen: &mut ParkBook,
+    book: &mut ParkBook,
     public: &[u8; KEY_LEN],
     dial: &mut tokio::task::JoinHandle<T>,
 ) {
+    let shown = book.shown.get(public).copied().unwrap_or(0);
+    let seen = &mut book.seen;
     let held = async {
         tokio::select! {
-            waited = seen.wait_for(|book| book.get(public) == Some(&ParkSeen::Waiting)) => {
-                waited.map(drop).map_err(|_| "the server stopped".to_owned())
+            // The record first, so a dial whose wait and end both came before this look
+            // counts as held.
+            biased;
+            waited = seen.wait_for(|log| log.get(public).is_some_and(|log| log.waits > shown)) => {
+                waited
+                    .map(|log| log.get(public).map_or(shown, |log| log.waits))
+                    .map_err(|_| "the server stopped".to_owned())
             }
             ended = &mut *dial => Err(format!("the dial ended before it was held: {ended:?}")),
         }
     };
     // The test's own patience for the dial to reach the hold, not a bound under test.
     match tokio::time::timeout(Duration::from_secs(10), held).await {
-        Ok(Ok(())) => {}
+        Ok(Ok(waits)) => {
+            book.shown.insert(*public, waits);
+        }
         Ok(Err(why)) => panic!("{why}"),
         Err(_) => panic!("the dial was not held within 10 s"),
     }
