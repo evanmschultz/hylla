@@ -4,16 +4,17 @@
 use camino::Utf8Path;
 
 use crate::cmd::land::only_clean_merges;
+use crate::declared::HyllaProgram;
 use crate::free::{POLICY, RealEdge, Scope, free_lane};
 use crate::lane_lock::hold_or_fail;
 use crate::lanes::{Here, Repo};
 use crate::name::SessionName;
-use crate::rules::{Cmd, Refusal, decide};
+use crate::rules::{Cmd, Refusal, authorize};
 use crate::{DEFAULT_BRANCH, Done, REMOTE, Result};
 
 pub fn run(cwd: &Utf8Path, name: &str, path: &Utf8Path) -> Result<Done> {
     let name = SessionName::parse(name)?;
-    decide(&name, Cmd::Free, None)?;
+    authorize(&name, Cmd::Free, None, &HyllaProgram)?;
     let here = Here::find(cwd)?;
     let repo = Repo::load(&here)?;
     let lane = repo.lane(path)?;

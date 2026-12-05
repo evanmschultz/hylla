@@ -435,7 +435,7 @@ fn refusals_before_the_proof_push_nothing_and_call_neither_gh_nor_cargo() {
     let l = Land::new();
     assert_refused(
         &l.land(&["--as", "astra5c"]),
-        "Only an orch may run lane land",
+        "Only a session whose declared agent type is orch may run lane land",
     );
     assert_refused(
         &l.fx.lane(&l.fx.main, &["land", "--as", "orch"]),
@@ -733,7 +733,7 @@ fn lane_free_frees_only_a_landed_lane_and_only_for_an_orch() {
                 "astra5c",
                 lane,
                 false,
-                "Only an orch may run lane free",
+                "Only a session whose declared agent type is orch may run lane free",
             ),
             (
                 "the main checkout",

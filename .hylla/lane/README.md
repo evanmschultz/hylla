@@ -10,17 +10,70 @@ write it out. The folder `.hylla/lane` is named in the root `Cargo.toml`, `.giti
 
 ## --as is a claim
 
-Every command that writes takes `--as <name>`: your board session name, like `orch`, `orch2` or
-`astra5c`. The name is your claim. It keeps honest agents in order; it is not a security
-boundary. The tool cannot see whether a helper (subagent) calls it. A helper never runs
-`lane commit`: that is a rule you keep, not one the tool can check.
+Every command that writes takes `--as <name>`: your board session name, like `napier` or
+`astra5c`. The name is your claim, and only the key the tool reads your agent type by: its
+spelling grants nothing. It keeps honest agents in order; it is not a security boundary. The
+tool cannot see whether a helper (subagent) calls it. A helper never runs `lane commit`: that is
+a rule you keep, not one the tool can check.
 
 ## Who may run what
 
-| Name | status | commit | cut, own, sync, release, land, free, prepare, commit --conclude-merge |
+Every command but `status` reads the agent type the board declares for the name with
+`hylla --json board agents`, the hylla program found on PATH. That list names each session that holds its name now, with the agent record that holds the name
+(`starting`, `living` or `lost`) and that record's type. The tool never opens a Hylla store
+itself, and takes no type from a flag or a variable. Before it asks, it removes every variable
+whose name starts with `HYLLA_` from the hylla program's environment, so a caller cannot point
+the read at another store. It trusts PATH to find `hylla`, as it does for `git`, `gh` and `wt`.
+
+A record in any of the three states grants its type, `lost` too. The developer ruled it: "Your
+recs. We revisit if it is an issue in the future" (his answer on board card
+`2609a50a-e0b1-412a-a7b6-8ae374bfe36e`; the recommendation was to keep all three). Look again
+when the end of a terminal ends the agent's record (board card
+`launcher-04-the-end-of-a-terminal-ends-the-agent-2026-11-24`).
+
+| Declared type | status | commit | cut, own, sync, release, land, free, prepare, commit --conclude-merge |
 |---|---|---|---|
-| an orch: `orch`, or `orch` followed by digits | yes | yes, in any lane | yes, on any worktree |
-| anyone else | yes | only in the lane recorded as theirs | no |
+| `orch` | yes | yes, in any lane | yes, on any worktree |
+| `builder` | yes | only in the lane recorded as theirs | no |
+| any other type | yes | no | no |
+
+The type must be known for certain, or the command refuses (77) and names why: the hylla program
+is missing, fails, does not answer within 10 s (then the tool stops it) or prints no agents list;
+the list says a name's lock could not be read and does not hold this name; no running session holds the name; no agent record holds it (a session started
+by hand, not by `hylla launch`, has none); its record is in another state; or the list names it
+more than once. A lock of another session that could not be read refuses no name the list holds.
+A name your session held before, or an older spelling of it, is refused like any name no running
+session holds: pass your session's current board name, or ask your orch. A hylla program that is
+missing, fails, does not answer in time or prints no agents list is the developer's to repair,
+with the install, `scripts/stable-install.sh`; the refusal says so.
+
+### What this read proves, and what it does not
+
+The tool proves the agent type the board declares for the name. It does not prove who typed the
+name: `--as` stays the caller's honest claim.
+
+The list holds a name only while that session's board serve runs. So these are refused, each with
+exit 77 and its sentence:
+
+- an agent whose record states a type but whose board serve is not running now;
+- a session whose tool starts no board serve under its name;
+- a session started by hand, or a serve pinned to a card: no agent record holds its name, so it
+  has no declared type.
+
+Not proven: that a builder passes. The fixtures prove the rule on a stub list; no real builder
+session has run the tool. Two checks prove it, each in a disposable lane: a builder started by
+`hylla launch` runs `lane commit` in its own lane; a builder on the Codex line does the same.
+Until both have passed, no builder is given a lane under this tool. If one is refused, its exact
+refusal goes on the card of the piece, and that builder's path stays blocked until the tool reads
+the declared type without the live list, or the developer rules.
+
+### When the read fails
+
+A broken or half-installed `hylla`, or a board that cannot be read, refuses every command but
+`status`. No flag and no variable goes around it. The orch that runs the install finishes or
+repeats it with `scripts/stable-install.sh`, which runs no lane command. If that does not bring
+`hylla --json board agents` back, the developer reinstalls by hand. Until then lanes stay as they
+are: the tool has written nothing.
 
 Nobody commits on `main` or in the main checkout.
 
@@ -120,7 +173,7 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
   the sync pauses 2 s and tries that lane again, at most 5 tries in all. Before each new try it
   looks whether the lane already holds `origin/main` (the other process merged it); then the line
   is `already current`. A lock held through every try gives `<lane> skipped: another git process
-  holds its lock; run lane sync --as orch --lane <lane> again`. The sync never removes a lock file.
+  holds its lock; run lane sync --as <your name> --lane <lane> again`. The sync never removes a lock file.
 - `lane sync --as <orch> --keep-conflict <absolute path>`: the same for that one lane, never
   with `--lane` or `--all`, but a conflict is not aborted: the merge stays in progress and the
   line names every conflicting file. A lane with a live build is skipped as above. Resolve and
