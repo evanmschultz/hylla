@@ -168,6 +168,7 @@ async fn reads_as_open(storage: &SqliteStorage, seeded: Seeded) -> bool {
 /// row, and moves the high water by its start only.
 #[tokio::test]
 async fn a_row_whose_end_is_the_open_end_reads_as_open() {
+    let layout = crate::window::Layout::NullOpen;
     let cases = [
         // (name, seeded, high water: nodes and edges count the row's start)
         ("node", Seeded::Node, committed(2)),
@@ -200,6 +201,7 @@ async fn a_row_whose_end_is_the_open_end_reads_as_open() {
                 move |conn| {
                     crate::artifact_mutation::reject_unpublished_committed_state(
                         conn,
+                        layout,
                         &artifact,
                         Some(committed(2).value()),
                     )
@@ -235,6 +237,7 @@ async fn a_row_whose_end_is_the_open_end_reads_as_open() {
 /// `apply`, the board's closed-change reads, and the Compact pin check.
 #[tokio::test]
 async fn the_closed_row_reads_leave_the_open_end_out() {
+    let layout = crate::window::Layout::NullOpen;
     let cases = [
         // (name, the stored end of node `c` and of the edge, rows each read finds)
         ("closed", committed(5).value(), 1),
@@ -282,32 +285,36 @@ async fn the_closed_row_reads_leave_the_open_end_out() {
                 let reads: [(&str, String, Vec<Value>); 7] = [
                     (
                         "node overlap",
-                        crate::apply::CLOSED_WINDOW_OVERLAP_SQL.to_owned(),
+                        crate::apply::CLOSED_WINDOW_OVERLAP_SQL
+                            .get(layout)
+                            .to_owned(),
                         with(node.clone()),
                     ),
                     (
                         "node overlap chunk",
-                        crate::apply::closed_node_overlaps_sql(1),
+                        crate::apply::closed_node_overlaps_sql(layout, 1),
                         with(node),
                     ),
                     (
                         "edge overlap",
-                        crate::apply::CLOSED_EDGE_WINDOW_OVERLAP_SQL.to_owned(),
+                        crate::apply::CLOSED_EDGE_WINDOW_OVERLAP_SQL
+                            .get(layout)
+                            .to_owned(),
                         with(edge.clone()),
                     ),
                     (
                         "edge overlap chunk",
-                        crate::apply::closed_edge_overlaps_sql(1),
+                        crate::apply::closed_edge_overlaps_sql(layout, 1),
                         with(edge),
                     ),
                     (
                         "board nodes closed",
-                        crate::work_changes::NODES_CLOSED_SQL.to_owned(),
+                        crate::work_changes::NODES_CLOSED_SQL.get(layout).to_owned(),
                         with(since.clone()),
                     ),
                     (
                         "board edges closed",
-                        crate::work_changes::edges_sql("idx_edges_closed", "snapshot_end"),
+                        crate::work_changes::edges_sql(layout, "idx_edges_closed", "snapshot_end"),
                         with(since),
                     ),
                     (
@@ -383,13 +390,14 @@ fn indexes(plan: &[String]) -> Vec<String> {
 /// endpoint index and its start index.
 #[tokio::test]
 async fn the_open_end_guard_keeps_each_statement_on_its_index() {
+    let layout = crate::window::Layout::NullOpen;
     let storage = SqliteStorage::open_in_memory().await.expect("open");
     storage.ensure_schema().await.expect("schema");
     storage
         .conn
-        .with_read(|conn| {
+        .with_read(move |conn| {
             let board_edges_closed =
-                crate::work_changes::edges_sql("idx_edges_closed", "snapshot_end");
+                crate::work_changes::edges_sql(layout, "idx_edges_closed", "snapshot_end");
             let guarded = [
                 (
                     "node pre-session close",
@@ -403,19 +411,34 @@ async fn the_open_end_guard_keeps_each_statement_on_its_index() {
                 ),
                 ("edge residue", crate::edge_rows::DELETE_WORKING_RESIDUE_SQL),
                 ("edge reopen", crate::edge_rows::REOPEN_EDGE_GUARDED_SQL),
-                ("node anomaly", crate::reconcile::REOPEN_ANOMALY_SQL),
-                ("edge anomaly", crate::reconcile::REOPEN_EDGE_ANOMALY_SQL),
-                ("node overlap", crate::apply::CLOSED_WINDOW_OVERLAP_SQL),
+                (
+                    "node anomaly",
+                    crate::reconcile::REOPEN_ANOMALY_SQL.get(layout),
+                ),
+                (
+                    "edge anomaly",
+                    crate::reconcile::REOPEN_EDGE_ANOMALY_SQL.get(layout),
+                ),
+                (
+                    "node overlap",
+                    crate::apply::CLOSED_WINDOW_OVERLAP_SQL.get(layout),
+                ),
                 (
                     "node overlap chunk",
-                    crate::apply::FULL_CLOSED_NODE_OVERLAPS_SQL.as_str(),
+                    crate::apply::FULL_CLOSED_NODE_OVERLAPS_SQL[layout.index()].as_str(),
                 ),
-                ("edge overlap", crate::apply::CLOSED_EDGE_WINDOW_OVERLAP_SQL),
+                (
+                    "edge overlap",
+                    crate::apply::CLOSED_EDGE_WINDOW_OVERLAP_SQL.get(layout),
+                ),
                 (
                     "edge overlap chunk",
-                    crate::apply::FULL_CLOSED_EDGE_OVERLAPS_SQL.as_str(),
+                    crate::apply::FULL_CLOSED_EDGE_OVERLAPS_SQL[layout.index()].as_str(),
                 ),
-                ("board nodes closed", crate::work_changes::NODES_CLOSED_SQL),
+                (
+                    "board nodes closed",
+                    crate::work_changes::NODES_CLOSED_SQL.get(layout),
+                ),
                 ("board edges closed", board_edges_closed.as_str()),
                 ("pin outrun", crate::board_text::OUTRUN_SQL),
             ];
