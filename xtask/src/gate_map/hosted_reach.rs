@@ -26,7 +26,7 @@ const HOSTED_COMMANDS: [(&str, &str); 4] = [
 
 /// The top-level xtask modules that are local tools: no hosted command reaches them, and each of
 /// their files is a local tool in [`RULES`], but the run service's files the gate takes items
-/// from ([`RUN_SERVICE_ITEMS`], and the start-time read their process table calls). `bin` is the folder of xtask's other programs.
+/// from ([`RUN_SERVICE_ITEMS`]). `bin` is the folder of xtask's other programs.
 const LOCAL_TOOL_MODULES: [&str; 19] = [
     "bin",
     "board_db_report",
@@ -54,9 +54,8 @@ const RUN_SERVICE: &str = "heavy_queue";
 
 /// The run service's items the gate's code names, each with the file under
 /// `xtask/src/heavy_queue/` that defines it. Those files run every job. The items take nothing
-/// else of the run service: the constants are literals, and the process table's start-time read
-/// is `hylla_harness`'s, which `fixture_runner.rs` re-exports.
-const RUN_SERVICE_ITEMS: [(&str, &str); 6] = [
+/// else of the run service: each is a literal constant.
+const RUN_SERVICE_ITEMS: [(&str, &str); 4] = [
     (
         "heavy_queue::config::DEFAULT_GATE_MARKER_LIMIT_SECS",
         "config.rs",
@@ -70,8 +69,6 @@ const RUN_SERVICE_ITEMS: [(&str, &str); 6] = [
         "operator_job.rs",
     ),
     ("heavy_queue::operator_job::MAX_SECS_MAX", "operator_job.rs"),
-    ("heavy_queue::service::ProcessTable", "service.rs"),
-    ("heavy_queue::service::Processes", "service.rs"),
 ];
 
 fn root() -> PathBuf {
@@ -612,8 +609,8 @@ fn no_hosted_job_reaches_a_narrowed_xtask_file() {
 }
 
 /// The gate's code names exactly the run-service items [`RUN_SERVICE_ITEMS`] lists; the files
-/// defining them run every job; each constant among them is a literal; and the process table's
-/// start-time read, the one call the gate makes on it, is `hylla_harness`'s.
+/// defining them run every job; each is a literal constant; and the gate checkout reads a
+/// process's start time from `hylla_harness`, not through the run service.
 #[test]
 fn the_gate_takes_only_the_named_run_service_items() {
     let root = root();
@@ -633,9 +630,6 @@ fn the_gate_takes_only_the_named_run_service_items() {
             "{path} defines {item}, yet it is narrowed or a local tool"
         );
         let name = item.rsplit("::").next().unwrap();
-        if !name.chars().all(|c| c.is_ascii_uppercase() || c == '_') {
-            continue;
-        }
         let text = std::fs::read_to_string(root.join(&path)).unwrap();
         let head = format!("pub const {name}: ");
         let line = text
@@ -651,37 +645,15 @@ fn the_gate_takes_only_the_named_run_service_items() {
             || (!value.is_empty() && value.chars().all(|c| "0123456789_ *+".contains(c)));
         assert!(literal, "{path}: {name} is no longer a literal: {line}");
     }
-    for (file, text) in &reach.files {
-        for (at, _) in text.match_indices("ProcessTable.") {
-            assert!(
-                text[at + "ProcessTable.".len()..].starts_with("start_time("),
-                "{file} calls the process table for more than its start-time read"
-            );
-        }
-    }
-    let service = std::fs::read_to_string(root.join("xtask/src/heavy_queue/service.rs")).unwrap();
-    let table = service
-        .split_once("impl Processes for ProcessTable {")
-        .map(|(_, rest)| rest)
-        .expect("service.rs implements Processes for ProcessTable");
-    let start_time = table
-        .split_once("fn start_time(")
-        .map(|(_, rest)| rest.split("\n    fn ").next().unwrap_or_default())
-        .expect("ProcessTable has its start-time read");
-    assert_eq!(
-        start_time.matches("super::").count(),
-        1,
-        "ProcessTable's start-time read names more of the run service: {start_time}"
-    );
+    let checkout = reach
+        .files
+        .iter()
+        .find(|(file, _)| file == "xtask/src/gate_checkout.rs")
+        .map(|(_, text)| text)
+        .expect("a hosted command reaches gate_checkout.rs");
     assert!(
-        start_time.contains("super::fixture_runner::read_proc_info(pid)"),
-        "{start_time}"
-    );
-    let runner =
-        std::fs::read_to_string(root.join("xtask/src/heavy_queue/fixture_runner.rs")).unwrap();
-    assert!(
-        runner.contains("pub(crate) use hylla_harness::proc_probe::{ProcInfo, read_proc_info};"),
-        "fixture_runner.rs no longer re-exports hylla_harness's start-time read"
+        checkout.contains("hylla_harness::proc_probe::read_proc_info(pid)"),
+        "gate_checkout.rs no longer reads a process's start time from hylla_harness"
     );
 }
 
@@ -708,7 +680,8 @@ fn a_narrowed_xtask_file_runs_xtask_alone() {
         ("xtask/src/lane_cleanup.rs", false),
         ("xtask/tests/constitution.rs", false),
         ("xtask/src/heavy_queue/config.rs", true),
-        ("xtask/src/heavy_queue/service.rs", true),
+        ("xtask/src/heavy_queue/service.rs", false),
+        ("xtask/src/heavy_queue/fixture_runner.rs", false),
         ("xtask/src/gate_map.rs", true),
         ("xtask/src/ci_job.rs", true),
         ("xtask/src/pinned_python.rs", true),
@@ -789,13 +762,9 @@ fn every_xtask_module_has_one_class() {
             ));
         }
     }
-    // The files defining the items, and `fixture_runner.rs`, whose start-time read the process
-    // table calls (`the_gate_takes_only_the_named_run_service_items`).
     let item_files: BTreeSet<String> = RUN_SERVICE_ITEMS
         .iter()
-        .map(|(_, f)| *f)
-        .chain(["fixture_runner.rs"])
-        .map(|f| format!("xtask/src/{RUN_SERVICE}/{f}"))
+        .map(|(_, f)| format!("xtask/src/{RUN_SERVICE}/{f}"))
         .collect();
     let mut files = Vec::new();
     rust_files_under(&root, "xtask/src", &mut files);
