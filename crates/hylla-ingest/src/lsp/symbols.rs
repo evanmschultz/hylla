@@ -1170,7 +1170,7 @@ pub(crate) async fn built_one(
     Documents,
     crate::builder::code::BuildOutput,
 ) {
-    use hylla_model::{ArtifactRef, Scope, Snapshot};
+    use hylla_model::{ArtifactRef, Snapshot};
     let dir = tempfile::TempDir::new().expect("tempdir");
     let root = Utf8Path::from_path(dir.path()).expect("utf8").to_owned();
     std::fs::write(root.join(path), src).expect("write");
@@ -1178,16 +1178,12 @@ pub(crate) async fn built_one(
         .parse_bytes(Utf8Path::new(path), src.as_bytes())
         .expect("parse");
     let artifact = ArtifactRef::new("example/symbols", "main").expect("artifact");
-    let store =
-        crate::pipeline::StorageNodeLookup::holding(&Scope::Artifact(artifact.clone()), Vec::new())
-            .await;
-    let built = crate::builder::CodeBuilder::new(&store)
+    let built = crate::builder::CodeBuilder::new()
         .build_file(
             &artifact,
             Snapshot::committed(1).expect("snapshot"),
             &parsed,
         )
-        .await
         .expect("build");
     let documents = Documents::new(Arc::new(SourceTree::dir(root)));
     (dir, documents, built)
@@ -1926,21 +1922,17 @@ class K {
     /// takes it for the function's own.
     #[tokio::test]
     async fn only_a_name_inside_a_nodes_own_bytes_is_named_inside() {
-        use hylla_model::{Scope, Snapshot};
+        use hylla_model::Snapshot;
         let src = "const f = () => 1;\nconst o = { k: () => 2 };\n";
         let parsed = crate::parser::FileParser::new()
             .parse_bytes(Utf8Path::new("a.ts"), src.as_bytes())
             .expect("parse");
-        let store =
-            crate::pipeline::StorageNodeLookup::holding(&Scope::Artifact(artifact()), Vec::new())
-                .await;
-        let built = crate::builder::CodeBuilder::new(&store)
+        let built = crate::builder::CodeBuilder::new()
             .build_file(
                 &artifact(),
                 Snapshot::committed(1).expect("snapshot"),
                 &parsed,
             )
-            .await
             .expect("build");
         let names: HashMap<NodeId, u64> = built.name_starts.iter().cloned().collect();
         let named: Vec<(&str, &str)> = named_inside(&built.nodes, &names)

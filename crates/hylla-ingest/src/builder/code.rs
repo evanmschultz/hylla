@@ -1,75 +1,35 @@
 //! Code builder: turns one [`ParsedFile`] into `hylla-model` nodes/edges —
 //! a file node, one node per declaration block with `contains` edges
-//! recovered from [`ids::nest`]'s containment tree, and the store-backed rename
-//! handling [`registry`] provides. NO cross-file edge is minted here or anywhere
-//! else in this crate from source text: cross-file edges come from a language
-//! server (`crate::lsp`), and a language with no server gets none rather than a
-//! guessed one.
+//! recovered from [`ids::nest`]'s containment tree. NO cross-file edge is
+//! minted here or anywhere else in this crate from source text: cross-file
+//! edges come from a language server (`crate::lsp`), and a language with no
+//! server gets none rather than a guessed one.
 //!
-//! ## Identity: two independent anchor signals, not one
+//! ## Identity: a declaration's id is its path
 //!
-//! A pure source-order ordinal (`(parent, kind, Nth-occurrence)`) is NOT a
-//! stable slot key on its own: inserting, removing, or reordering ANY
-//! same-kind sibling shifts every later sibling's ordinal, so re-resolving
-//! purely by ordinal against prior state compares an unrelated declaration's
-//! history to whatever now happens to sit at that position — misattributing
-//! identity (a brand-new decl silently "becomes" an old one; the decl that
-//! actually used to be there gets misidentified as yet another shifted
-//! sibling). To avoid this, [`CodeBuilder::build_file`] resolves each block
-//! through TWO signals, in order:
-//!
-//! 1. **Content match** (order-independent): a block whose full byte range
-//!    is byte-for-byte unchanged from a prior ingest — same file, same
-//!    `kind`, same `region_hash` — keeps its recorded slug regardless of
-//!    where it now sits among its siblings. This alone defeats the sibling-
-//!    insertion misattribution above: an untouched declaration's identity
-//!    never depends on its position.
-//! 2. **Ordinal fallback**, restricted to blocks the content pass did NOT
-//!    match, resolved a WHOLE `(parent, kind)` group at once rather than
-//!    block-by-block — see [`resolve_unmatched_group`]'s doc for why a
-//!    single running counter is still not enough: a brand-new sibling
-//!    inserted BEFORE a renamed one at the same level would otherwise
-//!    "steal" the renamed decl's ordinal slot (the new decl inherits the
-//!    old stable id and a fabricated `renamed-to` edge, while the actually-
-//!    renamed decl mints a fresh identity — exactly backwards). If the
-//!    group resolution's claimed prior slug was ALREADY claimed this
-//!    ingest by a content match (a stale anchor pointing at a slot the real
-//!    owner already resolved through signal 1), that evidence is discarded
-//!    and the candidate mints a fresh identity instead of a false rename.
-//!    Slot claims within a group are made by name-similarity ONLY when a
-//!    candidate is the UNIQUE best match on both sides — a tie (two
-//!    candidates equally similar to one prior slot, or vice versa) is
-//!    NEVER broken by falling back to source position, since that is
-//!    exactly the misattribution shape above wearing a different hat; a
-//!    genuine tie mints a fresh identity for every party to it instead.
-//!
-//! Both signals can hand a block a slug its CURRENT name would not mint, so
-//! the siblings under one parent are settled together last
-//! ([`settle_sibling_slugs`]): a held slug outranks a fresh one, and a fresh
-//! block never takes a slug a sibling holds.
+//! A declaration's id is its parent's id plus the slug its current name
+//! mints. Every sibling under one parent shares one [`SlugDeduper`] scope,
+//! whatever its kind, so no two siblings share an id. A renamed declaration
+//! therefore gets a new id: the old id is absent from the ingest and closes,
+//! and the new one opens. Nothing is recorded to carry an id across a rename.
 
 use std::collections::{HashMap, HashSet};
 
-use camino::Utf8Path;
 use hylla_model::{
     ArtifactRef, ConfidenceTier, ContainsSpan, Edge, EdgeFamily, Node, NodeCore, NodeId,
-    NodeIdBuilder, Scope, SlugDeduper, Snapshot, SnapshotWindow, evict_id_bounds,
+    NodeIdBuilder, Scope, SlugDeduper, Snapshot, SnapshotWindow,
 };
 use thiserror::Error;
 
 use bage::inspect::Tier2Family;
 
 use crate::builder::ids::{self, BlockPos};
-use crate::builder::registry::{self, NodeLookup, RecordedSlot, SlotIds};
 use crate::parser::{ParsedBlock, ParsedFile, ParsedGap, ParsedSite};
 use crate::plan::MintedKinds;
 
 /// Errors building a [`BuildOutput`] from a [`ParsedFile`].
 #[derive(Debug, Error)]
-pub enum BuildError<E: std::error::Error + Send + Sync + 'static> {
-    /// The registry's store-backed slot lookup failed.
-    #[error("slot registry lookup failed: {0}")]
-    Registry(#[source] E),
+pub enum BuildError {
     /// Two nodes minted for the same file collided on the same primary
     /// [`NodeId`]. Always a bug in this builder's identity resolution — a
     /// silent last-write-wins upsert into storage would drop one of the two
@@ -85,12 +45,11 @@ pub enum BuildError<E: std::error::Error + Send + Sync + 'static> {
 pub struct BuildOutput {
     /// Every node minted for this file: the file node itself, one node per
     /// declaration block, one per interstitial run between a container's
-    /// blocks, and each block's `registry.SlotAnchor` bookkeeping
-    /// row.
+    /// blocks, and one per tier-2 site.
     pub nodes: Vec<Node>,
     /// `contains` (structural, `EXTRACTED`; spanned when the child is a
-    /// piece) and `renamed-to` (`INFERRED`) edges only — no cross-file edge is
-    /// minted from source text.
+    /// piece) and `annotates` edges only — no cross-file edge is minted from
+    /// source text.
     pub edges: Vec<Edge>,
     /// Each declaration node's name start, where a language server is asked
     /// about it: inside the declaration's own bytes, or before them for a
@@ -100,38 +59,31 @@ pub struct BuildOutput {
     pub name_starts: Vec<(NodeId, u64)>,
 }
 
-/// Builds graph content from parsed files against a store-backed slot
-/// registry (see the module doc for why `R: NodeLookup` rather than a
-/// concrete storage type).
-pub struct CodeBuilder<'r, R: NodeLookup> {
-    reader: &'r R,
-}
+/// Builds graph content from parsed files. It reads no prior state: every
+/// id is the declaration's path.
+#[derive(Debug, Default)]
+pub struct CodeBuilder;
 
-impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
-    /// Builds a `CodeBuilder` reading prior slot state through `reader`.
-    pub fn new(reader: &'r R) -> Self {
-        Self { reader }
+impl CodeBuilder {
+    /// Builds a `CodeBuilder`.
+    pub fn new() -> Self {
+        Self
     }
 
-    /// Builds the file node, one node per declaration block, containment
-    /// edges, and any rename alias edges for `parsed`. No cross-file edge is
-    /// minted here; those come from a language server.
-    ///
-    /// See the module doc for why identity resolution is two signals
-    /// (content match, then a content-match-scoped ordinal fallback) rather
-    /// than a single source-order ordinal.
+    /// Builds the file node, one node per declaration block, and containment
+    /// edges for `parsed`. No cross-file edge is minted here; those come
+    /// from a language server.
     ///
     /// # Errors
-    /// - [`BuildError::Registry`] if a slot lookup against `reader` fails.
-    /// - [`BuildError::DuplicateNodeId`] if this file's own blocks resolve
-    ///   two nodes onto the same primary [`NodeId`] (an identity-resolution
-    ///   bug, never expected — see [`BuildError::DuplicateNodeId`]'s doc).
-    pub async fn build_file(
+    /// [`BuildError::DuplicateNodeId`] if this file's own blocks resolve two
+    /// nodes onto the same primary [`NodeId`] (an identity bug, never
+    /// expected — see [`BuildError::DuplicateNodeId`]'s doc).
+    pub fn build_file(
         &self,
         artifact: &ArtifactRef,
         version: Snapshot,
         parsed: &ParsedFile,
-    ) -> Result<BuildOutput, BuildError<R::Error>> {
+    ) -> Result<BuildOutput, BuildError> {
         let scope = Scope::Artifact(artifact.clone());
         let file_segment = parsed.file_path.as_str().to_string();
         let file_id = NodeIdBuilder::new(artifact)
@@ -152,217 +104,30 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
         let (block_ordinals, gap_ordinals) =
             piece_ordinals(&parsed.blocks, &positions, &parsed.gaps);
 
-        // Pass 1 — content match, order-independent: does a prior ingest
-        // already record an anchor for THIS exact file+kind+region_hash? If
-        // so this block is byte-for-byte unchanged and keeps its recorded
-        // slug no matter where it now sits among its siblings (module doc,
-        // signal 1). Every matched slug is tracked in `consumed_slugs` so
-        // pass 2's ordinal fallback can recognize a stale anchor that
-        // belongs to an already-resolved sibling rather than to itself.
-        let mut content_matches: Vec<Option<String>> = Vec::with_capacity(parsed.blocks.len());
-        let mut consumed_slugs: HashSet<String> = HashSet::new();
-        // Two-or-more SIBLINGS (same `pos.parent`, same `kind`) can be
-        // byte-for-byte IDENTICAL — most commonly a bare attribute repeated
-        // verbatim (`#[test]` above every fn in a test module), or an
-        // identical statement duplicated across two different function
-        // bodies — so `(kind, region_hash)` alone is not always a unique
-        // fingerprint within one file. `content_chains[i]` is this block's
-        // full ancestor fingerprint chain (built from its PARENT's own
-        // already-computed chain, since `ids::nest` + source-order iteration
-        // guarantee a parent's index always precedes its children's), so two
-        // identical-content blocks under two DIFFERENT parents never share a
-        // chain even when a same-(parent, kind, region_hash) occurrence
-        // counter alone would otherwise collide them. It never affects the
-        // common case (content unique among its `(parent, kind)` siblings is
-        // always the sole member of its local group, so it always gets
-        // ordinal 0 there, independent of the raw sibling-index values —
-        // which is what keeps signal 1 position-independent for that case).
-        let mut content_ordinals: HashMap<(Option<usize>, String, String), u32> = HashMap::new();
-        let mut content_chains: Vec<String> = Vec::with_capacity(parsed.blocks.len());
-        for (i, block) in parsed.blocks.iter().enumerate() {
-            let group_key = (
-                positions[i].parent,
-                block.kind.clone(),
-                block.locator.region_hash.as_str().to_string(),
-            );
-            let counter = content_ordinals.entry(group_key).or_insert(0);
-            let ordinal = *counter;
-            *counter += 1;
-
-            let parent_chain: &str = match positions[i].parent {
-                Some(p) => &content_chains[p],
-                None => file_segment.as_str(),
-            };
-            let chain = format!(
-                "{parent_chain}/{}:{}:{ordinal}",
-                block.kind,
-                block.locator.region_hash.as_str()
-            );
-
-            let content_id = content_anchor_id(artifact, &chain);
-            let found = self
-                .reader
-                .lookup(&scope, &content_id)
-                .await
-                .map_err(BuildError::Registry)?;
-            let slug = found.map(|n| n.core.name.as_str().to_string());
-            if let Some(slug) = &slug {
-                consumed_slugs.insert(slug.clone());
-            }
-            content_matches.push(slug);
-            content_chains.push(chain);
-        }
-
         let mut resolved_segments: Vec<Vec<String>> = Vec::with_capacity(parsed.blocks.len());
         let mut resolved_ids: Vec<NodeId> = Vec::with_capacity(parsed.blocks.len());
         let mut dedup = SlugDeduper::new();
-        // Each block's current-name-derived slug, computed once per block in
-        // ascending source order among its siblings.
-        let mut candidate_slugs: HashMap<usize, String> = HashMap::new();
-        let mut resolved_parents: HashSet<Option<usize>> = HashSet::new();
-        let mut slot_decisions: HashMap<usize, SlotDecision> = HashMap::new();
-        // Each parent's blocks in source order, gathered once: a file holds
-        // as many parents as blocks, so finding siblings by a scan per parent
-        // would cost the square of the block count.
-        let mut children_of: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
-        for (j, pos) in positions.iter().enumerate() {
-            children_of.entry(pos.parent).or_default().push(j);
-        }
+        // Each parent's dedup scope key, built once, when its first child
+        // asks for it.
+        let mut child_scopes: Vec<Option<String>> = Vec::with_capacity(parsed.blocks.len());
 
         for (i, block) in parsed.blocks.iter().enumerate() {
-            let pos: &BlockPos = &positions[i];
-            let (parent_segments, parent_id): (Vec<String>, NodeId) = match pos.parent {
+            let (parent_segments, parent_id): (Vec<String>, NodeId) = match positions[i].parent {
                 Some(p) => (resolved_segments[p].clone(), resolved_ids[p].clone()),
                 None => (vec![file_segment.clone()], file_id.clone()),
             };
 
-            // Every sibling under one parent is resolved together, the first
-            // time any of them is reached: a slug is unique only among ALL
-            // its siblings, and which slugs are already held is known only
-            // once every sibling's content match and rename claim is.
-            if resolved_parents.insert(pos.parent) {
-                let siblings: &[usize] = children_of
-                    .get(&pos.parent)
-                    .expect("every block's parent has the block among its children");
-
-                // Scoped by parent path ONLY, deliberately NOT also by
-                // `block.kind`: a resolved `NodeId` carries no kind marker,
-                // so `struct Foo` and `impl Foo` under one parent must be
-                // deduped against EACH OTHER or both mint `Foo` and collide.
-                let dedup_scope = parent_segments.join("/");
-                for &j in siblings {
-                    candidate_slugs.insert(
-                        j,
-                        dedup.next(&dedup_scope, effective_name(&parsed.blocks[j].name)),
-                    );
-                }
-
-                // Signal 2: resolve each WHOLE (parent, kind) group of
-                // unmatched siblings together — see `resolve_unmatched_group`'s
-                // doc for why per-block greedy ordinal matching alone is
-                // insufficient.
-                let mut kinds: Vec<&str> = Vec::new();
-                for &j in siblings {
-                    let kind = parsed.blocks[j].kind.as_str();
-                    if !kinds.contains(&kind) {
-                        kinds.push(kind);
-                    }
-                }
-                let mut decisions: HashMap<usize, SlotDecision> = HashMap::new();
-                let mut groups: Vec<SlotGroup> = Vec::with_capacity(kinds.len());
-                for kind in kinds {
-                    let of_kind = siblings
-                        .iter()
-                        .copied()
-                        .filter(|&j| parsed.blocks[j].kind == kind);
-                    let members: Vec<(usize, String)> = of_kind
-                        .clone()
-                        .filter(|&j| content_matches[j].is_none())
-                        .map(|j| (j, candidate_slugs[&j].clone()))
-                        .collect();
-                    // The names the unchanged siblings of this kind carry: a
-                    // recorded slot naming one belongs to that sibling, and
-                    // any other recorded slot to a declaration that is gone.
-                    let held: HashSet<String> = of_kind
-                        .filter(|&j| content_matches[j].is_some())
-                        .map(|j| candidate_slugs[&j].clone())
-                        .collect();
-                    let prior = prior_slots(self.reader, &scope, artifact, &parent_segments, kind)
-                        .await
-                        .map_err(BuildError::Registry)?;
-                    if !members.is_empty() {
-                        decisions.extend(resolve_unmatched_group(&members, &prior, |slot| {
-                            consumed_slugs.contains(&slot.owns) || held.contains(&slot.name)
-                        }));
-                    }
-                    groups.push(SlotGroup {
-                        kind,
-                        members,
-                        prior,
-                        held,
-                    });
-                }
-
-                let settled = settle_sibling_slugs(
-                    siblings,
-                    &content_matches,
-                    decisions,
-                    &candidate_slugs,
-                    |j| effective_name(&parsed.blocks[j].name),
-                );
-                // Slots are written only once every sibling is settled: the
-                // id a slot records as owned is the settled one, which a
-                // collision with a sibling can move off a claimed slug.
-                for group in &groups {
-                    out.nodes.extend(group.slot_rows(
-                        &scope,
-                        artifact,
-                        &parent_segments,
-                        &settled,
-                        version,
-                    ));
-                }
-                slot_decisions.extend(settled);
-            }
-
-            // `renamed_from`, once `Some`, is the OLD slug this block's
-            // primary id must alias FROM — the only case that mints a
-            // `renamed-to` edge.
-            let SlotDecision {
-                stable_slug,
-                renamed_from,
-                ..
-            } = slot_decisions.remove(&i).expect(
-                "every sibling under this block's parent is settled before any is read back",
-            );
-
-            let candidate_slug = candidate_slugs
-                .get(&i)
-                .cloned()
-                .expect("candidate_slug computed for every block above");
-
-            let own_segments = child_segments(&parent_segments, &stable_slug);
+            // Scoped by parent path ONLY, deliberately NOT also by
+            // `block.kind`: a `NodeId` carries no kind marker, so
+            // `struct Foo` and `impl Foo` under one parent must be deduped
+            // against EACH OTHER or both mint `Foo` and collide.
+            let scope_key: &str = match positions[i].parent {
+                Some(p) => child_scopes[p].get_or_insert_with(|| parent_segments.join("/")),
+                None => &file_segment,
+            };
+            let slug = dedup.next(scope_key, effective_name(&block.name));
+            let own_segments = child_segments(&parent_segments, &slug);
             let id = ids::build_id(artifact, &own_segments);
-
-            // The content anchor always gets (re)written under this
-            // block's CURRENT bytes, recording its resolved slug — this is
-            // what lets a future unchanged re-ingest hit signal 1 directly.
-            let content_id = content_anchor_id(artifact, &content_chains[i]);
-            out.nodes.push(registry::bookkeeping_node(
-                &content_id,
-                &scope,
-                &stable_slug,
-                version,
-            ));
-
-            if renamed_from.is_some() {
-                // `id` already carries the prior (stable) slug; the alias
-                // edge's target is the id a fresh encounter of the CURRENT
-                // name would compute.
-                let naive_id =
-                    ids::build_id(artifact, &child_segments(&parent_segments, &candidate_slug));
-                out.edges.push(rename_edge(&id, &naive_id, &scope, version));
-            }
 
             // A grammar reads a name inside the declaration's bytes, or before
             // them where a binding names a function expression.
@@ -380,6 +145,7 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
 
             resolved_segments.push(own_segments);
             resolved_ids.push(id);
+            child_scopes.push(None);
         }
 
         // Interstitial pieces: the bytes between a container's blocks, so the
@@ -415,13 +181,12 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
         // enclosing tier-1 decl (or the file node when no decl encloses it).
         //
         // Identity is DETERMINISTIC + DISPOSABLE: (enclosing decl segments +
-        // family + intra-(parent, family) ordinal) — NO slot-registry anchor
-        // and NO content/ordinal-fallback pass. Sites are re-derived every
-        // parse and never carried across edits, so a stable slot key would be
-        // meaningless; the deterministic id lets a forward-only re-ingest
-        // close the prior window + mint fresh via the same identity triple.
-        // Tier-2 nodes deliberately get NEITHER `imports` NOR `renamed-to`/LLM
-        // edges — three-tier sourcing routes those to tier-1 decls only.
+        // family + intra-(parent, family) ordinal). Sites are re-derived every
+        // parse and never carried across edits; the deterministic id lets a
+        // forward-only re-ingest close the prior window + mint fresh via the
+        // same identity triple. Tier-2 nodes deliberately get NEITHER
+        // `imports` NOR LLM edges — three-tier sourcing routes those to
+        // tier-1 decls only.
         let mut tier2_ordinals: HashMap<(Option<usize>, &'static str), u32> = HashMap::new();
         for site in &parsed.sites {
             let enclosing = innermost_enclosing_block(&parsed.blocks, site);
@@ -448,9 +213,8 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                 .push(annotates_edge(&id, parent_id, &scope, version));
         }
 
-        // Defense in depth against a resolution bug reintroducing the
-        // collision this whole scheme exists to prevent: reject rather
-        // than let a downstream `apply` upsert silently last-write-win two
+        // Defense in depth against an identity bug minting one id twice:
+        // reject rather than let a downstream `apply` upsert silently last-write-win two
         // different decls onto the same primary id.
         let mut seen_ids: HashSet<NodeId> = HashSet::with_capacity(out.nodes.len());
         for node in &out.nodes {
@@ -486,40 +250,6 @@ fn effective_name(name: &str) -> &str {
     }
 }
 
-/// The content-match anchor id for a block, given its precomputed `chain`
-/// (module doc, signal 1; `build_file`'s `content_chains` computation) — the
-/// full ancestor fingerprint path of `kind:region_hash:ordinal` segments up
-/// to the file root. Built from CONTENT fingerprints alone (never a resolved
-/// name-based parent segment), so this lookup never depends on another
-/// block's SLUG having resolved first — every block in the file can still be
-/// probed in one pass (`build_file`'s pass 1) in plain source order,
-/// regardless of containment nesting, because a parent's chain is always
-/// computed before its children's (`ids::nest` + source-order guarantee: a
-/// parent's index always precedes its children's).
-///
-/// Minted through [`evict_id_bounds`], which owns the content-anchor root
-/// segment: eviction brackets exactly these ids, so a second spelling of that
-/// segment here would let the two drift back into a stringly contract.
-fn content_anchor_id(artifact: &ArtifactRef, chain: &str) -> NodeId {
-    evict_id_bounds(artifact, Utf8Path::new(chain)).exact_content_anchor
-}
-
-/// One unmatched block's resolved identity within its `(parent, kind)`
-/// group, produced by [`resolve_unmatched_group`].
-struct SlotDecision {
-    /// The slug this block's primary [`NodeId`] must be built from — the
-    /// slug its claimed slot owns, else the block's own
-    /// current-name-derived candidate slug.
-    stable_slug: String,
-    /// `Some(owned_slug)` only if the slug this block's claimed slot owns
-    /// differs from what its current name mints — the only case that mints a
-    /// `renamed-to` alias edge.
-    renamed_from: Option<String>,
-    /// Whether `stable_slug` is a recorded prior slug this block claimed, as
-    /// opposed to one minted fresh from its current name.
-    claimed: bool,
-}
-
 /// The id segments of a child named `slug` under `parent_segments`: the ONE
 /// place a declared name becomes an id segment, so a `/` inside a name never
 /// splits the id (see [`hylla_model::escape_name_segment`]).
@@ -527,324 +257,6 @@ fn child_segments(parent_segments: &[String], slug: &str) -> Vec<String> {
     let mut segments = parent_segments.to_vec();
     segments.push(hylla_model::escape_name_segment(slug).into_owned());
     segments
-}
-
-/// Settles the final slug of every sibling under one parent so no two share
-/// one.
-///
-/// A slug held by history outranks one minted fresh: a byte-for-byte unchanged
-/// block keeps the slug it was recorded under first, then a rename claim keeps
-/// the prior slug it claimed. Neither need equal what the block's CURRENT name
-/// would mint — a rename keeps its old slug, and an upgraded parser can name
-/// the same bytes differently — so a new block's own name can dedupe onto a
-/// slug a sibling already holds. A fresh block therefore steps to the next
-/// `-N` suffix no sibling holds. A claim or content slug that is itself already
-/// held falls back to fresh the same way rather than collide.
-///
-/// Returns one [`SlotDecision`] per sibling. `claims` holds
-/// [`resolve_unmatched_group`]'s decision for every sibling with no content
-/// match.
-fn settle_sibling_slugs<'n>(
-    siblings: &[usize],
-    content_matches: &[Option<String>],
-    mut claims: HashMap<usize, SlotDecision>,
-    candidate_slugs: &HashMap<usize, String>,
-    base_name: impl Fn(usize) -> &'n str,
-) -> HashMap<usize, SlotDecision> {
-    let mut taken: HashSet<String> = HashSet::with_capacity(siblings.len());
-    let mut settled: HashMap<usize, SlotDecision> = HashMap::with_capacity(siblings.len());
-    let mut fresh: Vec<usize> = Vec::new();
-
-    for &j in siblings {
-        if let Some(slug) = &content_matches[j] {
-            if taken.insert(slug.clone()) {
-                settled.insert(
-                    j,
-                    SlotDecision {
-                        stable_slug: slug.clone(),
-                        renamed_from: None,
-                        claimed: true,
-                    },
-                );
-            } else {
-                fresh.push(j);
-            }
-        }
-    }
-    for &j in siblings {
-        if content_matches[j].is_some() {
-            continue;
-        }
-        let decision = claims
-            .remove(&j)
-            .expect("resolve_unmatched_group decides every unmatched sibling");
-        if decision.claimed && taken.insert(decision.stable_slug.clone()) {
-            settled.insert(j, decision);
-        } else {
-            fresh.push(j);
-        }
-    }
-
-    fresh.sort_unstable();
-    for j in fresh {
-        let candidate = &candidate_slugs[&j];
-        let slug = if taken.contains(candidate) {
-            (2u32..)
-                .map(|n| format!("{}-{n}", base_name(j)))
-                .find(|s| !taken.contains(s))
-                .expect("an unbounded suffix range always has a free slug")
-        } else {
-            candidate.clone()
-        };
-        taken.insert(slug.clone());
-        settled.insert(
-            j,
-            SlotDecision {
-                stable_slug: slug,
-                renamed_from: None,
-                claimed: false,
-            },
-        );
-    }
-    settled
-}
-
-/// The shared leading-character run length between `a` and `b` — a cheap
-/// similarity score used by [`resolve_unmatched_group`] to disambiguate
-/// which of several unmatched candidates a recorded prior slug most likely
-/// belongs to. Chosen over full edit distance because it needs no extra
-/// dependency and cheaply captures the common "append/replace a suffix"
-/// rename shape (`foo` -> `foo2`, `Handler` -> `HandlerV2`); critically, an
-/// EXACT match (an unrenamed decl whose ordinal merely drifted) always
-/// scores maximally, so it always wins the greedy assignment below over any
-/// merely-partial-prefix contender.
-fn prefix_similarity(a: &str, b: &str) -> usize {
-    a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count()
-}
-
-/// Resolves EVERY unmatched block sharing one `(parent, kind)` group
-/// together, rather than block-by-block, so a same-level sibling insertion
-/// can never misattribute a genuinely renamed sibling's identity onto an
-/// unrelated new sibling purely because it happens to land at that
-/// sibling's old ordinal position.
-///
-/// # Why block-by-block ordinal matching alone is insufficient
-///
-/// A pure per-block, first-come ordinal probe (numbered by source position
-/// among unmatched siblings) cannot distinguish "the decl that used to be
-/// at slot 0 moved to slot 1 because something new was inserted before it"
-/// from "the decl that is now at slot 0 IS the one slot 0 used to record" —
-/// both look identical from position alone. This resolves the ambiguity
-/// with the only other signal available without a full content diff: name
-/// similarity ([`prefix_similarity`]). Every candidate in the group is
-/// scored against every LIVE (non-stale) recorded slot in the group, and
-/// slots are claimed one similarity level at a time (highest first); a
-/// pairing is only claimed when it is the UNIQUE candidate at that level on
-/// BOTH sides. A single unmatched candidate against a single live prior
-/// slot (e.g. `foo` -> `bar`, no shared prefix) is always unambiguous and
-/// claims normally — position is never consulted, deliberately: it is the
-/// exact signal that produces the misattribution this function exists to
-/// prevent, so a genuine tie mints a fresh identity for every party to it
-/// instead of guessing by position.
-///
-/// A member is matched on the NAME a slot recorded — the name its declaration
-/// carried last, the closest thing to its current one — and a claim takes the
-/// id the slot OWNS, which no rename changes.
-///
-/// `prior` is every slot the group recorded, not just the first
-/// `members.len()`: a renamed declaration's slot may sit past them, behind an
-/// unchanged or deleted sibling's, and an unseen slot is a rename lost or
-/// claimed by the wrong member. A slot `taken` names a declaration this
-/// ingest already resolved, and no member may claim it.
-///
-/// Returns the resolved [`SlotDecision`] per block index.
-fn resolve_unmatched_group(
-    members: &[(usize, String)],
-    prior: &[RecordedSlot],
-    taken: impl Fn(&RecordedSlot) -> bool,
-) -> HashMap<usize, SlotDecision> {
-    // Score every (member, live prior slot) pair. The live slots are gathered
-    // first: a group with no recorded slot — every first ingest — scores
-    // nothing, rather than walking every member past every empty slot.
-    let live: Vec<(usize, &RecordedSlot)> = prior
-        .iter()
-        .enumerate()
-        .filter(|(_, slot)| !taken(slot))
-        .collect();
-    let mut scored: Vec<(usize, usize, usize)> = Vec::new();
-    for (member_pos, (_, candidate_slug)) in members.iter().enumerate() {
-        for &(prior_ordinal, slot) in &live {
-            scored.push((
-                member_pos,
-                prior_ordinal,
-                prefix_similarity(candidate_slug, &slot.name),
-            ));
-        }
-    }
-
-    // Claim strictly by descending similarity score, processing one score
-    // level at a time, and ONLY when a (member, prior) pairing is the
-    // UNIQUE candidate on BOTH sides among what remains unclaimed at that
-    // score level — never by falling back to source position to break a
-    // genuine tie. A positional tie-break silently reproduces the exact
-    // misattribution this function exists to prevent (module doc): a
-    // brand-new sibling that happens to share AS MUCH name-similarity with
-    // a stale slot as the genuinely renamed sibling would otherwise "win"
-    // that slot purely because it landed at the slot's old ordinal
-    // position. When two-or-more candidates are equally good matches for
-    // one prior slot (or one candidate is equally close to two-or-more
-    // prior slots), there is no signal left to break the tie correctly —
-    // minting a fresh identity for every party to the tie is the fail-safe
-    // choice: it can under-detect a genuine rename in a truly ambiguous
-    // case, but it never fabricates a rename edge onto the wrong target.
-    let mut claimed_priors: HashSet<usize> = HashSet::new();
-    let mut claimed_members: HashSet<usize> = HashSet::new();
-    let mut claim: HashMap<usize, usize> = HashMap::new();
-
-    let mut score_levels: Vec<usize> = scored.iter().map(|&(_, _, score)| score).collect();
-    score_levels.sort_unstable();
-    score_levels.dedup();
-    for &score in score_levels.iter().rev() {
-        let round: Vec<(usize, usize)> = scored
-            .iter()
-            .filter(|&&(member_pos, prior_ordinal, s)| {
-                s == score
-                    && !claimed_members.contains(&member_pos)
-                    && !claimed_priors.contains(&prior_ordinal)
-            })
-            .map(|&(member_pos, prior_ordinal, _)| (member_pos, prior_ordinal))
-            .collect();
-
-        let mut member_counts: HashMap<usize, usize> = HashMap::new();
-        let mut prior_counts: HashMap<usize, usize> = HashMap::new();
-        for &(member_pos, prior_ordinal) in &round {
-            *member_counts.entry(member_pos).or_insert(0) += 1;
-            *prior_counts.entry(prior_ordinal).or_insert(0) += 1;
-        }
-
-        for (member_pos, prior_ordinal) in round {
-            if member_counts[&member_pos] == 1 && prior_counts[&prior_ordinal] == 1 {
-                claimed_members.insert(member_pos);
-                claimed_priors.insert(prior_ordinal);
-                claim.insert(member_pos, prior_ordinal);
-            }
-        }
-    }
-
-    members
-        .iter()
-        .enumerate()
-        .map(|(member_pos, (block_index, candidate_slug))| {
-            let decision = match claim.get(&member_pos) {
-                Some(&prior_ordinal) => {
-                    let owns = prior[prior_ordinal].owns.clone();
-                    let renamed_from = (owns != *candidate_slug).then(|| owns.clone());
-                    SlotDecision {
-                        stable_slug: owns,
-                        renamed_from,
-                        claimed: true,
-                    }
-                }
-                None => SlotDecision {
-                    stable_slug: candidate_slug.clone(),
-                    renamed_from: None,
-                    claimed: false,
-                },
-            };
-            (*block_index, decision)
-        })
-        .collect()
-}
-
-/// One `(parent, kind)` group's slot state for this ingest: what the prior
-/// ingest recorded, and which blocks changed.
-struct SlotGroup<'k> {
-    kind: &'k str,
-    /// The blocks with no content match, in source order, each with the slug
-    /// its current name mints.
-    members: Vec<(usize, String)>,
-    /// Every slot a prior ingest recorded, in ordinal order.
-    prior: Vec<RecordedSlot>,
-    /// The current names of the unchanged blocks.
-    held: HashSet<String>,
-}
-
-impl SlotGroup<'_> {
-    /// Every slot row this group writes for the next ingest.
-    ///
-    /// Each changed block records, at its own ordinal among `members`, the
-    /// slug its current name mints beside the id it settled on, so a stable
-    /// re-ingest under a new name still finds the id it owns. Then each
-    /// `prior` slot an unchanged block still `held` is re-stated, packed right
-    /// after: a re-ingest closes every row of a file it does not re-state, so
-    /// without this an unchanged re-ingest would close the whole registry and
-    /// a rename on the ingest after it would find no slot.
-    ///
-    /// A slot naming no current declaration is NOT carried: its declaration is
-    /// gone, and a slot that outlived it would hand its identity to whatever
-    /// unrelated declaration is added next. The slots are packed with no gap,
-    /// which is what lets [`prior_slots`] stop at the first missing ordinal.
-    fn slot_rows(
-        &self,
-        scope: &Scope,
-        artifact: &ArtifactRef,
-        parent_segments: &[String],
-        settled: &HashMap<usize, SlotDecision>,
-        version: Snapshot,
-    ) -> Vec<Node> {
-        let changed = self.members.iter().map(|(j, candidate_slug)| RecordedSlot {
-            name: candidate_slug.clone(),
-            owns: settled[j].stable_slug.clone(),
-        });
-        let carried = self
-            .prior
-            .iter()
-            .filter(|slot| self.held.contains(&slot.name))
-            .cloned();
-        changed
-            .chain(carried)
-            .enumerate()
-            .flat_map(|(ordinal, recorded)| {
-                let slot = slot_ids(artifact, parent_segments, self.kind, ordinal);
-                registry::rows(&slot, scope, &recorded, version)
-            })
-            .collect()
-    }
-}
-
-/// The name-independent slot of the `ordinal`-th `kind` block under one
-/// parent.
-fn slot_ids(
-    artifact: &ArtifactRef,
-    parent_segments: &[String],
-    kind: &str,
-    ordinal: usize,
-) -> SlotIds {
-    SlotIds::new(artifact, parent_segments, &format!("#{kind}-{ordinal}"))
-}
-
-/// Every slot a prior ingest recorded for one `(parent, kind)` group, in
-/// ordinal order.
-///
-/// Reading stops at the first missing ordinal because every ingest writes a
-/// group's slots with no gap ([`SlotGroup::slot_rows`]), and a re-ingest
-/// closes every slot it does not re-state.
-async fn prior_slots<R: NodeLookup>(
-    reader: &R,
-    scope: &Scope,
-    artifact: &ArtifactRef,
-    parent_segments: &[String],
-    kind: &str,
-) -> Result<Vec<RecordedSlot>, R::Error> {
-    let mut slots = Vec::new();
-    for ordinal in 0.. {
-        let slot = slot_ids(artifact, parent_segments, kind, ordinal);
-        match registry::read(reader, scope, &slot).await? {
-            Some(recorded) => slots.push(recorded),
-            None => break,
-        }
-    }
-    Ok(slots)
 }
 
 /// Builds the per-file holder node: the root of the file's ordered piece
@@ -887,9 +299,8 @@ fn file_node(
 }
 
 /// Builds one declaration node. `content` = the EXACT source slice of the
-/// block's locator byte range (`ParsedBlock::content`) — identity still keys on
-/// the locator's `region_hash`, not on this field, so populating it does not
-/// disturb the two-pass content-match/ordinal-fallback resolution.
+/// block's locator byte range (`ParsedBlock::content`). Identity is the
+/// declaration's path and never reads this field.
 fn decl_node(
     id: &NodeId,
     scope: &Scope,
@@ -927,7 +338,6 @@ fn site_kind(family: &str) -> String {
 
 /// Every kind [`CodeBuilder::build_file`] stores for `parsed`, spelled by the
 /// same helpers the node constructors use, so the plan names what nodes carry.
-/// Slot anchors are left out: bookkeeping, never summarized.
 pub(crate) fn minted_kinds(parsed: &ParsedFile) -> MintedKinds {
     let mut kinds = MintedKinds::default();
     kinds.fixed.insert(hylla_model::node::SOURCE_FILE_KIND);
@@ -1002,8 +412,8 @@ fn innermost_enclosing_block(blocks: &[ParsedBlock], site: &ParsedSite) -> Optio
 /// found no named child (a bare `return;`) so `Node::validate` never rejects
 /// an empty name. It carries NO content: a site is a MARKER on bytes a piece
 /// already holds, and its locator is how it points at them — copying them here
-/// would store the same bytes twice. No slot anchor: identity
-/// is disposable, keyed only on the deterministic id built by the caller.
+/// would store the same bytes twice. Identity is disposable, keyed only on the
+/// deterministic id built by the caller.
 fn tier2_node(
     id: &NodeId,
     scope: &Scope,
@@ -1179,25 +589,6 @@ fn interstitial_node(id: &NodeId, scope: &Scope, gap: &ParsedGap, version: Snaps
     }
 }
 
-fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
-    Edge {
-        from: from.clone(),
-        to: to.clone(),
-        // Rename-alias edges carry the `renamed-to` verb; the three
-        // structural families offer no dedicated alias family, so they ride
-        // the open-enumeration `depends_on` verb slot.
-        edge_family: EdgeFamily::DependsOn,
-        relation_kind: Some("renamed-to".into()),
-        scope: scope.clone(),
-        algo_provenance: "hylla-ingest.rename_registry@0.1.0".into(),
-        confidence: 0.8,
-        confidence_tier: ConfidenceTier::Inferred,
-        veracity: None,
-        span: None,
-        version: SnapshotWindow::open(version),
-    }
-}
-
 /// The deterministic per-file holder node id for a root-relative `file_path` —
 /// mirrors [`CodeBuilder::build_file`]'s own `file_id` derivation so the
 /// cross-file pass keys the SAME id the file node was minted under. An absolute
@@ -1207,26 +598,18 @@ pub fn file_node_id(artifact: &ArtifactRef, file_path: &str) -> NodeId {
 }
 
 #[cfg(test)]
-mod content_anchor_bounds_tests {
+mod build_bounds_tests {
     use camino::Utf8Path;
-    use hylla_model::{ArtifactRef, SLOT_ANCHOR_KIND, Scope, Snapshot, evict_id_bounds};
+    use hylla_model::{ArtifactRef, SLOT_ANCHOR_KIND, Snapshot, evict_id_bounds};
 
-    use super::{CodeBuilder, NodeId};
+    use super::CodeBuilder;
     use crate::parser::FileParser;
-    use crate::pipeline::StorageNodeLookup;
-
-    /// A first ingest's base: a real store holding nothing, so every slot
-    /// resolves `New` — the state that makes the builder MINT anchors rather
-    /// than reuse recorded ones.
-    async fn fresh_store(artifact: &ArtifactRef) -> StorageNodeLookup {
-        StorageNodeLookup::holding(&Scope::Artifact(artifact.clone()), Vec::new()).await
-    }
 
     /// A minified data file nests hundreds of thousands of blocks under tens of
     /// thousands of parents. Grouping siblings per parent must cost one pass,
     /// never a scan of every block per parent (minutes at this size).
-    #[tokio::test]
-    async fn a_one_line_5_mb_json_builds_in_linear_time() {
+    #[test]
+    fn a_one_line_5_mb_json_builds_in_linear_time() {
         let mut src = String::from("{\"items\":[");
         let mut n = 0;
         while src.len() < 5 * 1024 * 1024 {
@@ -1244,11 +627,9 @@ mod content_anchor_bounds_tests {
             .unwrap();
         let artifact = ArtifactRef::new("github.com/me/big", "main").unwrap();
 
-        let store = fresh_store(&artifact).await;
         let started = std::time::Instant::now();
-        let out = CodeBuilder::new(&store)
+        let out = CodeBuilder::new()
             .build_file(&artifact, Snapshot::committed(1).unwrap(), &parsed)
-            .await
             .unwrap();
         let took = started.elapsed();
         assert!(out.nodes.len() > parsed.blocks.len());
@@ -1259,64 +640,51 @@ mod content_anchor_bounds_tests {
         );
     }
 
-    /// The join between minting and eviction: ids the builder actually EMITS
-    /// must fall inside the bounds their file evicts under. Asserted on real
-    /// builder output, never by comparing two spellings of the prefix, which
-    /// stays green when both are wrong together.
-    #[tokio::test]
-    async fn emitted_content_anchors_fall_inside_the_evict_bounds_of_their_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = Utf8Path::from_path(dir.path()).unwrap().join("anchors.rs");
-        std::fs::write(&path, "fn alpha() {}\nfn beta() {}\n").unwrap();
-        let parsed = FileParser::new().parse_file(&path).unwrap();
-
+    /// The join between minting and eviction: every id the builder EMITS
+    /// below the file node falls inside the bounds its file evicts under,
+    /// and none is a slot row. Asserted on real builder output, never by
+    /// comparing two spellings of the prefix, which stays green when both are
+    /// wrong together.
+    #[test]
+    fn emitted_ids_fall_inside_the_evict_bounds_of_their_file_and_none_is_a_slot_row() {
+        let parsed = FileParser::new()
+            .parse_bytes(
+                Utf8Path::new("anchors.rs"),
+                b"fn alpha() {}\nstruct Beta;\nimpl Beta {\n    fn gamma() {}\n}\n",
+            )
+            .unwrap();
         let artifact = ArtifactRef::new("github.com/me/anchors", "main").unwrap();
-        let store = fresh_store(&artifact).await;
-        let out = CodeBuilder::new(&store)
+        let out = CodeBuilder::new()
             .build_file(&artifact, Snapshot::committed(1).unwrap(), &parsed)
-            .await
             .unwrap();
 
         let bounds = evict_id_bounds(&artifact, &parsed.file_path);
-        let anchors: Vec<&NodeId> = out
-            .nodes
-            .iter()
-            .filter(|n| n.core.kind == SLOT_ANCHOR_KIND)
-            .map(|n| &n.core.id)
-            .collect();
-        assert_eq!(
-            anchors.len(),
-            4,
-            "two decls, each with an ordinal and a content anchor: {anchors:?}"
-        );
-
-        let mut in_content = 0;
-        for id in anchors {
-            let s = id.as_str().to_string();
-            let content = bounds.content_anchor_children.contains(&s);
-            in_content += usize::from(content);
+        assert!(out.nodes.len() > 1, "{:?}", out.nodes);
+        for node in &out.nodes {
+            assert_ne!(node.core.kind, SLOT_ANCHOR_KIND, "{}", node.core.id);
+            let id = node.core.id.as_str().to_owned();
             assert!(
-                content || bounds.primary_children.contains(&s),
-                "{id} escapes both eviction arms {:?} / {:?}",
-                bounds.primary_children,
-                bounds.content_anchor_children
+                id == bounds.exact_primary.as_str() || bounds.primary_children.contains(&id),
+                "{id} escapes the eviction bounds {:?}",
+                bounds.primary_children
             );
         }
-        assert_eq!(in_content, 2, "one content anchor per decl");
     }
 }
 
 #[cfg(test)]
 mod item_identity_tests {
     use camino::Utf8Path;
-    use hylla_model::{ArtifactRef, Node, Scope, Snapshot};
+    use hylla_model::{ArtifactRef, Node, Snapshot};
 
     use super::CodeBuilder;
     use crate::parser::{FileParser, ParsedFile};
-    use crate::pipeline::StorageNodeLookup;
+
+    /// Declaration ids as (kind, id), sorted.
+    type DeclIds = Vec<(String, String)>;
 
     /// Every declaration node of `out` as (kind, id), sorted.
-    fn decl_ids(nodes: &[Node]) -> Vec<(String, String)> {
+    fn decl_ids(nodes: &[Node]) -> DeclIds {
         let mut ids: Vec<(String, String)> = nodes
             .iter()
             .filter(|n| n.core.kind.as_str().starts_with("code.") && n.core.locator.is_some())
@@ -1327,23 +695,16 @@ mod item_identity_tests {
         ids
     }
 
-    /// Builds `v1` over an empty store, then `v2` over a store holding what
-    /// `v1` wrote, as a re-ingest does; returns both builds' declaration ids.
-    async fn ingest_twice(
-        v1: &ParsedFile,
-        v2: &ParsedFile,
-    ) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    /// Builds `v1`, then `v2`, as two ingests do; returns both builds'
+    /// declaration ids.
+    fn ingest_twice(v1: &ParsedFile, v2: &ParsedFile) -> (DeclIds, DeclIds) {
         let artifact = ArtifactRef::new("github.com/me/items", "main").expect("artifact");
-        let scope = Scope::Artifact(artifact.clone());
-        let first = CodeBuilder::new(&StorageNodeLookup::holding(&scope, Vec::new()).await)
+        let first = CodeBuilder::new()
             .build_file(&artifact, Snapshot::committed(1).expect("snapshot"), v1)
-            .await
             .expect("build v1");
-        let second =
-            CodeBuilder::new(&StorageNodeLookup::holding(&scope, first.nodes.clone()).await)
-                .build_file(&artifact, Snapshot::committed(2).expect("snapshot"), v2)
-                .await
-                .expect("build v2");
+        let second = CodeBuilder::new()
+            .build_file(&artifact, Snapshot::committed(2).expect("snapshot"), v2)
+            .expect("build v2");
         (decl_ids(&first.nodes), decl_ids(&second.nodes))
     }
 
@@ -1354,11 +715,10 @@ mod item_identity_tests {
     }
 
     /// A store ingested while every block stood alone keeps its items' ids
-    /// when they take in the block above them: the content anchors miss (the
-    /// bytes widened), and the ordinal fallback carries each item by its
-    /// parent, kind and name. The attribute nodes are gone.
-    #[tokio::test]
-    async fn items_keep_their_ids_when_they_take_in_the_block_above() {
+    /// when they take in the block above them: each id is the item's path,
+    /// which the widened bytes do not change. The attribute nodes are gone.
+    #[test]
+    fn items_keep_their_ids_when_they_take_in_the_block_above() {
         let cases = [
             (
                 "lib.rs",
@@ -1387,7 +747,7 @@ mod item_identity_tests {
                 items.blocks.iter().map(|b| &b.locator).collect::<Vec<_>>(),
                 "{path}: the items widen"
             );
-            let (before, after) = ingest_twice(&outline, &items).await;
+            let (before, after) = ingest_twice(&outline, &items);
             let expected: Vec<(String, String)> = before
                 .into_iter()
                 .filter(|(kind, _)| kind != "code.attribute_item")
@@ -1401,8 +761,8 @@ mod item_identity_tests {
     /// the decorator's bytes and sits under the file (`m.py/g`), and what it
     /// holds moves with it: the one change the developer accepted. After it,
     /// removing or adding the decorator keeps every id.
-    #[tokio::test]
-    async fn a_decorated_python_definition_moves_up_once_and_then_keeps_its_ids() {
+    #[test]
+    fn a_decorated_python_definition_moves_up_once_and_then_keeps_its_ids() {
         let decorated = "@cache\ndef g():\n    class Inner:\n        pass\n";
         let plain = "def g():\n    class Inner:\n        pass\n";
         let pair = |kind: &str, path: &str| {
@@ -1414,7 +774,7 @@ mod item_identity_tests {
         let outline = FileParser::new()
             .parse_outline_only(Utf8Path::new("m.py"), decorated.as_bytes())
             .expect("parse");
-        let (before, after) = ingest_twice(&outline, &parse("m.py", decorated)).await;
+        let (before, after) = ingest_twice(&outline, &parse("m.py", decorated));
         assert_eq!(
             before,
             [
@@ -1433,18 +793,18 @@ mod item_identity_tests {
             "the one change accepted"
         );
         for (from, to) in [(decorated, plain), (plain, decorated)] {
-            let (before, after) = ingest_twice(&parse("m.py", from), &parse("m.py", to)).await;
+            let (before, after) = ingest_twice(&parse("m.py", from), &parse("m.py", to));
             assert_eq!(after, before, "{from:?} to {to:?}");
         }
     }
 
     /// A decorator added to a Python class and its method is part of each:
     /// neither is re-identified, and no holder node appears.
-    #[tokio::test]
-    async fn adding_a_python_decorator_keeps_the_class_and_method_ids() {
+    #[test]
+    fn adding_a_python_decorator_keeps_the_class_and_method_ids() {
         let plain = "class A:\n    def m(self):\n        pass\n\ndef g():\n    pass\n";
         let decorated = "@dataclass\nclass A:\n    @staticmethod\n    def m():\n        pass\n\n@cache\ndef g():\n    pass\n";
-        let (before, after) = ingest_twice(&parse("m.py", plain), &parse("m.py", decorated)).await;
+        let (before, after) = ingest_twice(&parse("m.py", plain), &parse("m.py", decorated));
         assert_eq!(after, before);
     }
 }

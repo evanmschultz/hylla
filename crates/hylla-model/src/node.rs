@@ -108,9 +108,10 @@ pub fn content_fingerprint(
         .expect("xxh64 renders as 16 lowercase-hex chars")
 }
 
-/// The EXACT `kind` of the locator-less, content-less bookkeeping row the slot
-/// registry spine mints per real node. The one PRODUCTION minting site is
-/// `hylla-ingest`'s `builder::registry::bookkeeping_node`.
+/// The EXACT `kind` of a locator-less, content-less bookkeeping row a stored
+/// graph may still hold. No ingest writes one: an id is its path, so nothing
+/// records an id across a rename. Readers keep refusing the kind so a stored
+/// row never reaches embedding, enrichment or a view.
 ///
 /// Public here because [`NodeCore::embedding_eligibility`] is the single
 /// authority over embed-pass entry, and its bookkeeping arm matches this

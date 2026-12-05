@@ -1638,16 +1638,12 @@ class K {
         let parsed = crate::parser::FileParser::new()
             .parse_bytes(Utf8Path::new("bound.ts"), src.as_bytes())
             .expect("parse");
-        let store =
-            crate::pipeline::StorageNodeLookup::holding(&Scope::Artifact(artifact()), Vec::new())
-                .await;
-        let built = crate::builder::CodeBuilder::new(&store)
+        let built = crate::builder::CodeBuilder::new()
             .build_file(
                 &artifact(),
                 Snapshot::committed(1).expect("snapshot"),
                 &parsed,
             )
-            .await
             .expect("build");
         let names: HashMap<NodeId, u64> = built.name_starts.iter().cloned().collect();
         let (_, plans, unnamed) = plan_calls(
