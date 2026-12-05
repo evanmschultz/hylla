@@ -693,7 +693,7 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
         const text = r.error.message ?? JSON.stringify(r.error);
         if (r.error.code === -32601 || NO_QUEUE.test(text)) queueRefused(text, [event]);
         else lose(event, 'Codex refused its queue/add: ' + String(text).slice(0, 200));
-      } else if (typeof r.result?.queuedSubmission?.id !== 'string') {
+      } else if (typeof r.result?.queuedSubmission?.id !== 'string' || r.result.queuedSubmission.id === '') {
         unknown(event, 'its queue/add reply named no queued submission', t);
       } else {
         pendingIds.delete(event.itemId);

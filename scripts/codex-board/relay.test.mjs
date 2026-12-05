@@ -1300,6 +1300,36 @@ test('a started user message with matching text but another client id is not the
   } finally { await s.cleanup(); }
 });
 
+// A queue/add reply whose submission id is empty names no queued submission:
+// the line is unknown, never queued, and a matching start still makes it started.
+for (const c of [
+  { name: 'stays unknown', start: false },
+  { name: 'a matching start makes it started', start: true },
+]) {
+  test('a queue/add reply with an empty submission id is handled as one that names none: ' + c.name, { timeout: 30000 }, async () => {
+    const s = await scripted((msg, api) => {
+      if (msg.method === 'thread/queue/add') return api.reply(msg.id, { queuedSubmission: { id: '', clientUserMessageId: msg.params.clientUserMessageId, input: msg.params.input } });
+      basics(msg, api);
+    });
+    try {
+      s.relay.offer(ev('e-1'));
+      await waitFor(() => s.relay.stats.queued + s.relay.stats.unknown === 1, 3000, 'e-1 judged; ' + s.logs.join(' | '));
+      if (!c.start) {
+        assert.equal(s.relay.stats.unknown, 1);
+        assert.deepEqual(s.relay.stats.unknownIds, ['e-1']);
+        assert.equal(s.relay.stats.queued, 0);
+        return;
+      }
+      const add = adds(s.up)[0];
+      s.up.tui().send({ method: 'item/started', params: { threadId: 'th-1', turnId: 't', item: { type: 'userMessage', id: 'u', clientId: add.params.clientUserMessageId, content: add.params.input } } });
+      await waitFor(() => s.relay.stats.queued === 1, 3000, 'e-1 started; ' + s.logs.join(' | '));
+      assert.equal(s.relay.stats.unknown, 0);
+      assert.deepEqual(s.relay.stats.queuedIds, ['e-1']);
+      assert.deepEqual(s.relay.notAcked(), ['e-1']);
+    } finally { await s.cleanup(); }
+  });
+}
+
 // A queue entry the relay did not queue is never deleted. The sentinel is
 // queued by another connection to the app-server, on the same thread. The
 // relay deletes by the submission id its own queue/add reply named.
