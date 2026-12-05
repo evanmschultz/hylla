@@ -213,22 +213,30 @@ type SetUp = Box<dyn Fn(&Fixture)>;
 #[test]
 fn every_doubt_about_the_type_refuses() {
     let napier = running("napier", Some(("orch", "living")));
-    let cases: [(&str, SetUp); 8] = [
+    // Each case with the repair its refusal names: the install for a hylla program that cannot
+    // answer, the session's current name for a name the list lacks.
+    let install = "scripts/stable-install.sh";
+    let current = "pass your session's current board name";
+    let cases: [(&str, &str, SetUp); 8] = [
         (
             "an unknown name",
+            current,
             Box::new(|fx: &Fixture| fx.declare(&[("georg", "orch")])),
         ),
         (
             // The session holds the name napier-2 now; napier is how it was spelled before.
             "an older spelling of the session's own name",
+            current,
             Box::new(|fx: &Fixture| fx.declare(&[("napier-2", "orch")])),
         ),
         (
             "a read that fails",
+            install,
             Box::new(|fx: &Fixture| fx.hylla_fails("hylla: settings.db is locked")),
         ),
         (
             "no hylla program",
+            install,
             Box::new(|fx: &Fixture| {
                 std::fs::remove_file(fx.bin.join("hylla")).expect("remove stub hylla");
                 assert_eq!(
@@ -240,13 +248,14 @@ fn every_doubt_about_the_type_refuses() {
         ),
         (
             "output that is not the list",
+            install,
             Box::new(|fx: &Fixture| fx.agents_json("not json")),
         ),
-        ("two records for one name", {
+        ("two records for one name", current, {
             let twice = agents_report(&[napier.clone(), napier.clone()], "null");
             Box::new(move |fx: &Fixture| fx.agents_json(&twice))
         }),
-        ("a list that may miss a name and lacks it", {
+        ("a list that may miss a name and lacks it", current, {
             let unread = agents_report(
                 &[running("georg", Some(("orch", "living")))],
                 r#""a lock could not be read""#,
@@ -255,12 +264,13 @@ fn every_doubt_about_the_type_refuses() {
         }),
         (
             "a session no agent record holds",
+            current,
             Box::new(|fx: &Fixture| {
                 fx.agents_json(&agents_report(&[running("napier", None)], "null"));
             }),
         ),
     ];
-    for (case, set_up) in cases {
+    for (case, repair, set_up) in cases {
         let fx = Fixture::new();
         let lane = fx.make_lane("feat-a");
         fx.set_owner("feat-a", "napier");
@@ -280,14 +290,62 @@ fn every_doubt_about_the_type_refuses() {
                 err.contains("declared agent type of napier"),
                 "{case} {args:?}: {err}"
             );
-            assert!(
-                err.contains("pass your session's current board name"),
-                "{case} {args:?}: {err}"
-            );
+            assert!(err.contains(repair), "{case} {args:?}: {err}");
+            let other = if repair == install { current } else { install };
+            assert!(!err.contains(other), "{case} {args:?}: {err}");
         }
         assert_eq!(fx.owner("feat-a").as_deref(), Some("napier"), "{case}");
         assert_eq!(fx.head(&lane), before, "{case}");
     }
+}
+
+/// A hylla program that never answers is stopped after the bound and refuses, naming the
+/// install as the repair. The test's bound is 50 ms; the stub would wait 600 s.
+#[test]
+fn a_hylla_program_that_never_answers_refuses() {
+    let fx = Fixture::new();
+    let lane = fx.make_lane("feat-a");
+    fx.hylla_hangs();
+    let started = std::time::Instant::now();
+    let out = fx
+        .cmd(common::BIN, &lane)
+        .env("LANE_TEST_HYLLA_WAIT_MS", "50")
+        .args(["sync", "--as", "orch", "--lane", lane.as_str()])
+        .output()
+        .expect("spawn lane");
+    let err = stderr(&out);
+    assert_eq!(code(&out), REFUSED, "{err}");
+    assert!(err.contains("did not answer in time"), "{err}");
+    assert!(err.contains("scripts/stable-install.sh"), "{err}");
+    assert!(err.contains("developer"), "{err}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(60),
+        "the tool waited for the stub: {:?}",
+        started.elapsed()
+    );
+}
+
+/// No HYLLA_ variable of the caller reaches the hylla program, so no caller points the read at
+/// another store.
+#[test]
+fn the_read_gets_no_hylla_variable_of_the_caller() {
+    let fx = Fixture::new();
+    let lane = fx.make_lane("feat-a");
+    let out = fx
+        .cmd(common::BIN, &lane)
+        .env("HYLLA_DATA_DIR", fx.base.join("made-up"))
+        .env("HYLLA_STORAGE__DB_PATH", fx.base.join("made-up/db"))
+        .args(["sync", "--as", "orch", "--lane", lane.as_str()])
+        .output()
+        .expect("spawn lane");
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let names = fx.hylla_env();
+    assert!(
+        names.iter().any(|n| n == "STUB_DIR"),
+        "the stub saw no environment: {names:?}"
+    );
+    let leaked: Vec<_> = names.iter().filter(|n| n.starts_with("HYLLA_")).collect();
+    assert!(leaked.is_empty(), "{leaked:?}");
 }
 
 #[test]

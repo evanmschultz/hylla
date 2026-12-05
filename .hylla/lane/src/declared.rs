@@ -4,15 +4,19 @@
 //! comes from the agent type the board declares for the session that holds that name now. The
 //! read is `hylla --json board agents`, the hylla program's own list of who runs now, each name
 //! with the agent record that holds it and that record's type. The tool never opens a Hylla
-//! store itself, and takes no type from its caller. Every doubt refuses: a read that fails, a
-//! name absent from a list that may miss it, a name no running session holds, a session with no agent record,
+//! store itself, takes no type from its caller, and removes the caller's HYLLA_ variables before
+//! it runs the program. Every doubt refuses: a read that fails or does not answer within its
+//! bound, a name absent from a list that may miss it, a name no running session holds, a session with no agent record,
 //! and a name listed twice.
 
-use std::process::{Command, Stdio};
+use std::io::Read;
+use std::process::{Child, Command, Stdio};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::machine::HYLLA;
+use crate::machine::{HYLLA, HYLLA_VAR_PREFIX, hylla_wait};
 
 /// The hylla program's arguments for the list of who runs now, as JSON.
 pub const AGENTS_ARGS: [&str; 3] = ["--json", "board", "agents"];
@@ -52,7 +56,8 @@ impl AgentKind {
 /// Why the declared type of a name is not known.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TypeFault {
-    /// The hylla program could not be run, failed, or printed no agents list.
+    /// The hylla program could not be run, failed, did not answer in time, or printed no agents
+    /// list.
     #[error("{0}")]
     Unreadable(String),
     /// The list says a name's lock could not be read, and this name is not on it.
@@ -87,24 +92,86 @@ pub struct HyllaProgram;
 impl DeclaredTypes for HyllaProgram {
     fn type_of(&self, name: &str) -> Result<AgentKind, TypeFault> {
         let shown = format!("{HYLLA} {}", AGENTS_ARGS.join(" "));
-        let out = Command::new(HYLLA)
-            .args(AGENTS_ARGS)
+        let mut cmd = Command::new(HYLLA);
+        cmd.args(AGENTS_ARGS)
             .stdin(Stdio::null())
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // The hylla program takes its store from HYLLA_ variables; none of the caller's reaches
+        // it, so no caller points the read at another store.
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with(HYLLA_VAR_PREFIX) {
+                cmd.env_remove(key);
+            }
+        }
+        let mut child = cmd
+            .spawn()
             .map_err(|e| TypeFault::Unreadable(format!("could not start {shown}: {e}")))?;
-        if !out.status.success() {
-            let code = out
-                .status
+        let stdout = drain(child.stdout.take());
+        let stderr = drain(child.stderr.take());
+        let bound = hylla_wait();
+        let status = wait_within(&mut child, bound)
+            .map_err(|e| TypeFault::Unreadable(format!("could not wait for {shown}: {e}")))?
+            .ok_or_else(|| {
+                TypeFault::Unreadable(format!(
+                    "{shown} did not answer in time, within {} ms, and was stopped",
+                    bound.as_millis()
+                ))
+            })?;
+        let (stdout, stderr) = (joined(stdout), joined(stderr));
+        if !status.success() {
+            let code = status
                 .code()
                 .map_or_else(|| "signal".to_owned(), |c| c.to_string());
-            let stderr = String::from_utf8_lossy(&out.stderr);
+            let stderr = String::from_utf8_lossy(&stderr);
             let tail: Vec<&str> = stderr.trim().lines().rev().take(3).collect();
             let detail = tail.into_iter().rev().collect::<Vec<_>>().join(" | ");
             return Err(TypeFault::Unreadable(format!(
                 "{shown} failed (exit {code}): {detail}"
             )));
         }
-        kind_in(&String::from_utf8_lossy(&out.stdout), name)
+        kind_in(&String::from_utf8_lossy(&stdout), name)
+    }
+}
+
+/// A thread that reads all of `pipe`, so a child that prints much never blocks on a full pipe.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> Option<JoinHandle<Vec<u8>>> {
+    pipe.map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            // A read that breaks off keeps what it read; the exit status still judges the run.
+            let _ = pipe.read_to_end(&mut bytes);
+            bytes
+        })
+    })
+}
+
+/// What a [`drain`] thread read.
+fn joined(reader: Option<JoinHandle<Vec<u8>>>) -> Vec<u8> {
+    reader
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default()
+}
+
+/// The child's exit status, or `None` when it has not ended within `bound`: then it is killed
+/// and reaped.
+fn wait_within(
+    child: &mut Child,
+    bound: Duration,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    let deadline = Instant::now() + bound;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            // It may end between the look and the kill; the reap below holds either way.
+            let _ = child.kill();
+            child.wait()?;
+            return Ok(None);
+        }
+        std::thread::sleep((deadline - now).min(Duration::from_millis(10)));
     }
 }
 

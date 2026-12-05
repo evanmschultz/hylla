@@ -19,11 +19,15 @@ Every command but status reads the agent type the board declares for that name w
 board agents (the hylla program found on PATH): the session that holds the name now and the agent \
 record that holds it. A session whose declared agent type is orch may run every command on any \
 worktree. One whose type is builder may only commit, and only in the lane recorded as its own. \
-Every other type only reads. When the type cannot be known for certain (the hylla program fails \
-or is missing, no running session holds the name, no agent record holds it, or the list names it \
-twice), the command refuses (77). A list that says a lock could not be read refuses only a name \
-it does not hold. A name the session held before, or an older spelling of it, is refused: pass \
-the session's current board name.
+Every other type only reads. When the type cannot be known for certain (the hylla program is \
+missing, fails, does not answer within 10 s or prints no agents list; no running session holds \
+the name, no agent record holds it, or the list names it twice), the command refuses (77). A \
+hylla program that cannot answer is repaired by the developer with the install, \
+scripts/stable-install.sh. A list that says a lock could not be read refuses only a name it does \
+not hold. A name the session held before, or an older spelling of it, is refused: pass the \
+session's current board name. The tool takes no type from a flag or a variable: it removes every \
+HYLLA_ variable from the hylla program's environment, and trusts PATH to find hylla as it does \
+git, gh and wt.
 
 Every call that parses appends one JSON line to the main checkout's \
 .hylla/logs/lane/<UTC date>.jsonl. A line that cannot be written is one warning on stderr and \

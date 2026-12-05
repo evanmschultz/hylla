@@ -10,7 +10,7 @@ write it out. The folder `.hylla/lane` is named in the root `Cargo.toml`, `.giti
 
 ## --as is a claim
 
-Every command that writes takes `--as <name>`: your board session name, like `napier`, `orch2` or
+Every command that writes takes `--as <name>`: your board session name, like `napier` or
 `astra5c`. The name is your claim, and only the key the tool reads your agent type by: its
 spelling grants nothing. It keeps honest agents in order; it is not a security boundary. The
 tool cannot see whether a helper (subagent) calls it. A helper never runs `lane commit`: that is
@@ -19,10 +19,17 @@ a rule you keep, not one the tool can check.
 ## Who may run what
 
 Every command but `status` reads the agent type the board declares for the name with
-`hylla --json board agents`, the hylla program found on PATH, as `git`, `gh` and `wt` are. That
-list names each session that holds its name now, with the agent record that holds the name
+`hylla --json board agents`, the hylla program found on PATH. That list names each session that holds its name now, with the agent record that holds the name
 (`starting`, `living` or `lost`) and that record's type. The tool never opens a Hylla store
-itself, and takes no type from its caller: no flag and no variable states one.
+itself, and takes no type from a flag or a variable. Before it asks, it removes every variable
+whose name starts with `HYLLA_` from the hylla program's environment, so a caller cannot point
+the read at another store. It trusts PATH to find `hylla`, as it does for `git`, `gh` and `wt`.
+
+A record in any of the three states grants its type, `lost` too. The developer ruled it: "Your
+recs. We revisit if it is an issue in the future" (his answer on board card
+`2609a50a-e0b1-412a-a7b6-8ae374bfe36e`; the recommendation was to keep all three). Look again
+when the end of a terminal ends the agent's record (board card
+`launcher-04-the-end-of-a-terminal-ends-the-agent-2026-11-24`).
 
 | Declared type | status | commit | cut, own, sync, release, land, free, prepare, commit --conclude-merge |
 |---|---|---|---|
@@ -31,12 +38,14 @@ itself, and takes no type from its caller: no flag and no variable states one.
 | any other type | yes | no | no |
 
 The type must be known for certain, or the command refuses (77) and names why: the hylla program
-is missing, fails or prints no agents list; the list says a name's lock could not be read and
-does not hold this name; no running session holds the name; no agent record holds it (a session started
+is missing, fails, does not answer within 10 s (then the tool stops it) or prints no agents list;
+the list says a name's lock could not be read and does not hold this name; no running session holds the name; no agent record holds it (a session started
 by hand, not by `hylla launch`, has none); its record is in another state; or the list names it
 more than once. A lock of another session that could not be read refuses no name the list holds.
 A name your session held before, or an older spelling of it, is refused like any name no running
-session holds: pass your session's current board name, or ask your orch.
+session holds: pass your session's current board name, or ask your orch. A hylla program that is
+missing, fails, does not answer in time or prints no agents list is the developer's to repair,
+with the install, `scripts/stable-install.sh`; the refusal says so.
 
 ### What this read proves, and what it does not
 

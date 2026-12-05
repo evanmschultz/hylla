@@ -116,6 +116,23 @@ pub const CARGO: &str = "cargo";
 /// The hylla program, which reads the declared agent type of a board name; found on PATH.
 pub const HYLLA: &str = "hylla";
 
+/// How long the hylla program may take to print the list of who runs now before it is stopped
+/// and the command refuses.
+pub const HYLLA_WAIT: Duration = Duration::from_secs(10);
+
+/// Variable, for tests only, that names in milliseconds the bound to use in place of
+/// [`HYLLA_WAIT`], so a test of a hylla program that never answers takes no time. Unset, or not a
+/// whole number, the bound is `HYLLA_WAIT`.
+pub const TEST_HYLLA_WAIT_VAR: &str = "LANE_TEST_HYLLA_WAIT_MS";
+
+/// The bound the read of the hylla program waits for.
+pub fn hylla_wait() -> Duration {
+    step_of(std::env::var(TEST_HYLLA_WAIT_VAR).ok().as_deref()).unwrap_or(HYLLA_WAIT)
+}
+
+/// Name prefix of the hylla program's own variables, which the tool removes before it runs it.
+pub const HYLLA_VAR_PREFIX: &str = "HYLLA_";
+
 #[cfg(test)]
 mod tests {
     use super::*;

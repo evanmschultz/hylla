@@ -3,7 +3,7 @@
 
 use camino::Utf8PathBuf;
 
-use crate::declared::{AgentKind, DeclaredTypes};
+use crate::declared::{AgentKind, DeclaredTypes, TypeFault};
 use crate::name::SessionName;
 
 /// The commands the role table judges.
@@ -51,12 +51,16 @@ pub fn authorize(
     if cmd == Cmd::Status {
         return Ok(());
     }
-    let kind = types
-        .type_of(name.as_str())
-        .map_err(|fault| Refusal::TypeUnknown {
+    let kind = types.type_of(name.as_str()).map_err(|fault| match fault {
+        TypeFault::Unreadable(why) => Refusal::HyllaUnreadable {
             name: name.to_string(),
-            why: fault.to_string(),
-        })?;
+            why,
+        },
+        other => Refusal::TypeUnknown {
+            name: name.to_string(),
+            why: other.to_string(),
+        },
+    })?;
     decide(name, &kind, cmd, owner)
 }
 
@@ -101,8 +105,12 @@ pub fn decide(
 /// A refusal by a rule. Each text is one sentence that says what to do instead.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
-    #[error("Pass your board session name with --as, like orch2 or astra5c.")]
+    #[error("Pass your board session name with --as, like napier or astra5c.")]
     BadName,
+    #[error(
+        "The declared agent type of {name} could not be read ({why}); the hylla program on PATH is missing or broken, so ask the developer to repair it with the install, scripts/stable-install.sh."
+    )]
+    HyllaUnreadable { name: String, why: String },
     #[error(
         "The declared agent type of {name} could not be read ({why}); pass your session's current board name, or ask your orch on the piece's card."
     )]
@@ -356,6 +364,7 @@ impl Refusal {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::BadName => "BadName",
+            Self::HyllaUnreadable { .. } => "HyllaUnreadable",
             Self::TypeUnknown { .. } => "TypeUnknown",
             Self::NotABuilder { .. } => "NotABuilder",
             Self::BadBuilder => "BadBuilder",
@@ -424,8 +433,6 @@ impl Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use crate::declared::TypeFault;
 
     fn n(s: &str) -> SessionName {
         SessionName::parse(s).expect("name")
@@ -600,13 +607,20 @@ mod tests {
             ("a session with no record", "hand", TypeFault::NoRecord),
         ];
         for (case, who, fault) in cases {
+            let want = match &fault {
+                TypeFault::Unreadable(why) => Refusal::HyllaUnreadable {
+                    name: who.into(),
+                    why: why.clone(),
+                },
+                other => Refusal::TypeUnknown {
+                    name: who.into(),
+                    why: other.to_string(),
+                },
+            };
             for cmd in ORCH_ONLY.into_iter().chain([Cmd::Commit]) {
                 assert_eq!(
                     authorize(&n(who), cmd, Some(who), &types),
-                    Err(Refusal::TypeUnknown {
-                        name: who.into(),
-                        why: fault.to_string(),
-                    }),
+                    Err(want.clone()),
                     "{case} {cmd:?}"
                 );
             }
@@ -625,6 +639,10 @@ mod tests {
     fn every_refusal() -> Vec<Refusal> {
         vec![
             Refusal::BadName,
+            Refusal::HyllaUnreadable {
+                name: "napier".into(),
+                why: "hylla --json board agents did not answer in time".into(),
+            },
             Refusal::TypeUnknown {
                 name: "napier".into(),
                 why: "no running session holds this name in hylla board agents".into(),

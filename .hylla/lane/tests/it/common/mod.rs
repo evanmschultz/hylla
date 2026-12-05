@@ -56,12 +56,15 @@ fi
 exec /opt/homebrew/bin/git "$@"
 "#;
 
-/// The stub `hylla` the tool finds on PATH: it logs its argv, answers only
-/// `--json board agents`, fails with the text of `hylla-fails` when that file is in
-/// `$STUB_DIR`, and else prints `agents.json` there; with no such file it fails as a missing
-/// list would.
+/// The stub `hylla` the tool finds on PATH: it logs its argv and writes the names of its
+/// environment to `hylla.env`, answers only `--json board agents`, never answers when
+/// `hylla-hangs` is in `$STUB_DIR`, fails with the text of `hylla-fails` when that file is
+/// there, and else prints `agents.json` there; with no such file it fails as a missing list
+/// would.
 const STUB_HYLLA: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$STUB_DIR/hylla.log"
+env | sed 's/=.*//' > "$STUB_DIR/hylla.env"
+[ -f "$STUB_DIR/hylla-hangs" ] && exec sleep 600
 [ "$*" = "--json board agents" ] || { echo "stub hylla: unexpected $*" >&2; exit 2; }
 [ -f "$STUB_DIR/hylla-fails" ] && { cat "$STUB_DIR/hylla-fails" >&2; exit 1; }
 exec cat "$STUB_DIR/agents.json"
@@ -388,6 +391,20 @@ impl Fixture {
     /// Makes the stub `hylla` fail with `text` on stderr.
     pub fn hylla_fails(&self, text: &str) {
         fs::write(self.stub.join("hylla-fails"), format!("{text}\n")).expect("hylla knob");
+    }
+
+    /// Makes the stub `hylla` never answer.
+    pub fn hylla_hangs(&self) {
+        fs::write(self.stub.join("hylla-hangs"), "").expect("hylla knob");
+    }
+
+    /// The names of the environment the stub `hylla` last ran with, one per line.
+    pub fn hylla_env(&self) -> Vec<String> {
+        fs::read_to_string(self.stub.join("hylla.env"))
+            .expect("the stub hylla ran")
+            .lines()
+            .map(str::to_owned)
+            .collect()
     }
 
     /// Every argv the stub `hylla` saw, one line each.
