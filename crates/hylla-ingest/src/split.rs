@@ -515,8 +515,13 @@ fn cut_point(rest: &str, limit: usize, at_line_start: bool, cuts: Splitter) -> O
 /// it, taking that piece's range as its span and a fresh ordinal in byte order.
 /// An `annotates` edge INTO one binds a tier-2 marker to the BYTES it marks, so
 /// it follows them to the piece holding the site; left on the head, the pieces
-/// below it would carry no tier-2 scope at all. Every other edge INTO one lands
-/// on the head, where a reference to the DECLARATION resolves.
+/// below it would carry no tier-2 scope at all. A dependency edge INTO one
+/// ([`Edge::is_dependency_ordering`]) fans out to EVERY piece but the one
+/// holding its source: a call names the whole function, which is all of its
+/// pieces, so a change in any piece reaches the caller. Ids do not change. Every other edge INTO one (a link, a
+/// rename alias) lands on the head, so it is counted once. Only edges that
+/// exist when the split runs are moved here: the language-server passes run
+/// later and fan out their own edges over the pieces (`symbols::pieces_of`).
 ///
 /// SPANS TILE ONLY WHERE THE PIECES CARRY REAL BYTE RANGES, and the ordinals
 /// are contiguous either way — so a contiguous ordinal run is NOT evidence of a
@@ -588,15 +593,34 @@ fn repoint_edges(
                     renumber.insert(from.clone());
                 }
                 let mut moved = edge;
-                if let Some(pieces) = to_pieces {
-                    moved.to = if moved.relation_kind.as_deref() == Some(ANNOTATES_VERB) {
-                        piece_holding(pieces, piece_bytes, position_of(&from))
-                    } else {
-                        pieces[0].clone()
-                    };
-                }
                 moved.from = from;
-                rebuilt.push(moved);
+                match to_pieces {
+                    None => rebuilt.push(moved),
+                    Some(pieces) if moved.relation_kind.as_deref() == Some(ANNOTATES_VERB) => {
+                        moved.to = piece_holding(pieces, piece_bytes, position_of(&moved.from));
+                        rebuilt.push(moved);
+                    }
+                    Some(pieces) if !moved.is_dependency_ordering() => {
+                        moved.to = pieces[0].clone();
+                        rebuilt.push(moved);
+                    }
+                    Some(pieces) => {
+                        // A piece holding the source holds it by containment.
+                        let source = position_of(&moved.from);
+                        let holds_source = |piece: &NodeId| {
+                            source.zip(piece_bytes.get(piece)).is_some_and(
+                                |((path, at), (file, from, to))| {
+                                    file == path && (*from..*to).contains(at)
+                                },
+                            )
+                        };
+                        for piece in pieces.iter().filter(|piece| !holds_source(piece)) {
+                            let mut fanned = moved.clone();
+                            fanned.to = piece.clone();
+                            rebuilt.push(fanned);
+                        }
+                    }
+                }
             }
         }
     }
@@ -969,8 +993,8 @@ mod tests {
                 .filter(|e| e.relation_kind.as_deref() == Some("calls")
                     && e.to.as_str().starts_with(original.as_str()))
                 .count(),
-            1,
-            "an incoming call lands on exactly one piece, never fanned out"
+            pieces.len(),
+            "an incoming call lands on every piece, once each"
         );
     }
 
@@ -1487,8 +1511,8 @@ mod tests {
     /// A tier-2 marker binds to the BYTES it marks, so it must follow them into
     /// the piece that holds them. Left on the head, every site in the unit
     /// annotates one piece and the tier-2 scope of the pieces below it is
-    /// empty. Every OTHER incoming family names the DECLARATION, which is the
-    /// head, so this family is placed differently on purpose.
+    /// empty. Every OTHER incoming family names the whole unit, so it lands on
+    /// every piece; this family is placed differently on purpose.
     #[test]
     fn an_annotates_edge_lands_on_the_piece_whose_bytes_its_site_marks() {
         let big = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu";
@@ -1528,10 +1552,22 @@ mod tests {
             locator.start_byte,
             locator.end_byte
         );
+        let mut called: Vec<NodeId> = edges
+            .iter()
+            .filter(|e| e.from == caller)
+            .map(|e| e.to.clone())
+            .collect();
+        called.sort();
+        let mut pieces: Vec<NodeId> = nodes
+            .iter()
+            .map(|n| n.core.id.clone())
+            .filter(|n| n.as_str().starts_with(&format!("{wide}_")))
+            .collect();
+        pieces.sort();
+        assert!(pieces.len() > 1, "precondition: the unit splits");
         assert_eq!(
-            target(&caller),
-            wide.piece(0),
-            "a call names the declaration, so it still lands on the head"
+            called, pieces,
+            "a call names the whole unit, so it lands on every piece"
         );
     }
 
@@ -1593,6 +1629,118 @@ mod tests {
         );
     }
 
+    /// A call names the whole function, and a split function is all of its
+    /// pieces: an incoming dependency lands on EVERY piece, so a change in any
+    /// piece reaches its callers. An `annotates` edge stays on the one piece
+    /// whose bytes its site marks. Any other verb (a link, a rename alias) is
+    /// no dependency and stays on the head, so it is counted once.
+    ///
+    /// A unit test of `repoint_edges` on hand-built edges: the language-server
+    /// passes make their edges after the split, and `tests/it/split_callers.rs`
+    /// proves those at ingest level.
+    #[test]
+    fn an_incoming_reference_to_a_split_unit_lands_on_every_piece() {
+        let big = "aaaaaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbbbbb\ncccccccccccccccccc\n";
+        let wide = id(&["lib.rs", "wide"]);
+        let site = id(&["lib.rs", "wide", "#tier2:resource:0"]);
+        let caller = id(&["lib.rs", "caller"]);
+        for verb in [
+            "calls",
+            "imports",
+            hylla_model::edge::ANNOTATES_VERB,
+            hylla_model::edge::LINKS_TO_VERB,
+            "renamed-to",
+        ] {
+            let mut nodes = vec![
+                node(wide.clone(), Some(big), 0),
+                node(site.clone(), Some("s"), 25),
+                node(caller.clone(), Some("c"), 500),
+            ];
+            let from = if verb == hylla_model::edge::ANNOTATES_VERB {
+                site.clone()
+            } else {
+                caller.clone()
+            };
+            let mut edges = vec![Edge {
+                relation_kind: Some(verb.into()),
+                ..depends(from.clone(), wide.clone())
+            }];
+
+            let report = split_oversized_content(&mut nodes, &mut edges, size(20), &unit_rule())
+                .expect("no piece id collision");
+
+            let pieces = &report
+                .units
+                .iter()
+                .find(|u| u.original == wide)
+                .expect("the function splits")
+                .pieces;
+            assert_eq!(pieces.len(), 3, "{verb}: precondition: three pieces");
+            let mut targets: Vec<NodeId> = edges
+                .iter()
+                .filter(|e| e.from == from && e.relation_kind.as_deref() == Some(verb))
+                .map(|e| e.to.clone())
+                .collect();
+            targets.sort();
+            if verb == hylla_model::edge::ANNOTATES_VERB {
+                assert_eq!(
+                    targets,
+                    vec![wide.piece(1)],
+                    "{verb}: the site at byte 25 marks the second piece only"
+                );
+            } else if verb == hylla_model::edge::LINKS_TO_VERB || verb == "renamed-to" {
+                assert_eq!(
+                    targets,
+                    vec![wide.piece(0)],
+                    "{verb}: no dependency, so one edge, on the head"
+                );
+            } else {
+                assert_eq!(
+                    targets,
+                    vec![wide.piece(0), wide.piece(1), wide.piece(2)],
+                    "{verb}: one edge per piece"
+                );
+            }
+        }
+    }
+
+    /// A unit nested in a piece of a split unit that calls that unit lands on
+    /// every piece but the one holding it: that piece holds it by containment.
+    #[test]
+    fn an_incoming_call_from_a_unit_nested_in_a_piece_skips_that_piece() {
+        let big = "aaaaaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbbbbb\ncccccccccccccccccc\n";
+        let wide = id(&["lib.rs", "wide"]);
+        let nested = id(&["lib.rs", "wide", "nested"]);
+        let mut nodes = vec![
+            node(wide.clone(), Some(big), 0),
+            node(nested.clone(), Some("n"), 25),
+        ];
+        let mut edges = vec![Edge {
+            relation_kind: Some("calls".into()),
+            ..depends(nested.clone(), wide.clone())
+        }];
+
+        let report = split_oversized_content(&mut nodes, &mut edges, size(20), &unit_rule())
+            .expect("no piece id collision");
+
+        assert_eq!(
+            report.units[0].pieces.len(),
+            3,
+            "precondition: three pieces"
+        );
+        let mut targets: Vec<NodeId> = edges
+            .iter()
+            .filter(|e| e.from == nested)
+            .map(|e| e.to.clone())
+            .collect();
+        targets.sort();
+        assert_eq!(
+            targets,
+            vec![wide.piece(0), wide.piece(2)],
+            "the second piece holds byte 25, where the caller opens"
+        );
+    }
+
     /// Both endpoints split: the `to` side must not consume the edge and leave
     /// `from` naming an id the split removed.
     #[test]
@@ -1621,9 +1769,10 @@ mod tests {
     }
 
     /// Both sides split and the target is NESTED in the source: the edge leaves
-    /// from the source piece holding the target's bytes. The target's own id is
-    /// gone by then, so only its first piece can place it; landing on the head
-    /// instead leaves the piece that really uses it depending on nothing.
+    /// from the source piece holding the target's bytes, once for each target
+    /// piece. The target's own id is gone by then, so only its first piece can
+    /// place it; leaving from the head instead leaves the piece that really
+    /// uses it depending on nothing.
     #[test]
     fn an_edge_to_a_nested_unit_that_also_split_leaves_the_piece_holding_it() {
         let file = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi";
@@ -1654,23 +1803,37 @@ mod tests {
             "precondition: both endpoints split: {:?}",
             report.units
         );
-        let [edge] = edges.as_slice() else {
-            panic!("one dependency in, one out: {edges:?}");
+        let child_pieces = &report
+            .units
+            .iter()
+            .find(|u| u.original == child)
+            .expect("the child split")
+            .pieces;
+        let mut targets: Vec<NodeId> = edges.iter().map(|e| e.to.clone()).collect();
+        targets.sort();
+        let mut expected = child_pieces.clone();
+        expected.sort();
+        assert_eq!(
+            targets, expected,
+            "a reference lands on every piece, once each"
+        );
+        let sources: HashSet<&NodeId> = edges.iter().map(|e| &e.from).collect();
+        let [source] = sources.into_iter().collect::<Vec<_>>()[..] else {
+            panic!("every fanned edge leaves one source piece: {edges:?}");
         };
-        assert_eq!(edge.to, child.piece(0), "a reference names the head");
         let holder = nodes
             .iter()
-            .find(|n| n.core.id == edge.from)
+            .find(|n| &n.core.id == source)
             .expect("the source is a live node");
         let l = holder.core.locator.as_ref().expect("piece keeps a locator");
         assert!(
             (l.start_byte..l.end_byte).contains(&20),
             "the target opens at byte 20, outside {}'s {}..{}",
-            edge.from,
+            source,
             l.start_byte,
             l.end_byte
         );
-        assert_ne!(edge.from, unit.piece(0), "the head ends before byte 20");
+        assert_ne!(source, &unit.piece(0), "the head ends before byte 20");
     }
 
     /// `_N` is the ruled spelling, so a sibling genuinely named `wide_0` leaves

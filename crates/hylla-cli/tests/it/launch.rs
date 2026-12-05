@@ -488,6 +488,17 @@ impl Root {
     /// Saves a living record `aaaaaa` of the shipped `builder` type that holds `name` and
     /// starts in the start folder, as a host of an earlier boot saved it, and its short id.
     async fn living_record_of_an_earlier_boot(&self, name: &str) -> ShortId {
+        self.living_record_of_an_earlier_boot_in(name, &self.start())
+            .await
+    }
+
+    /// [`Self::living_record_of_an_earlier_boot`] with `start_folder` as the folder its record
+    /// keeps.
+    async fn living_record_of_an_earlier_boot_in(
+        &self,
+        name: &str,
+        start_folder: &Path,
+    ) -> ShortId {
         let settings = self.settings();
         let old = ShortId::parse("aaaaaa").expect("a short id");
         settings
@@ -496,7 +507,7 @@ impl Root {
                 name: name.to_owned(),
                 type_id: Root::builder(&settings).await.id,
                 terminal: None,
-                start_folder: self.start().to_str().expect("utf8").into(),
+                start_folder: start_folder.to_str().expect("utf8").into(),
                 hylla_made_start_folder: false,
                 working_folder: None,
                 started_at: std::time::SystemTime::now().into(),
@@ -1545,6 +1556,88 @@ async fn save_profile_with_start_saves_then_starts_the_edited_call() {
             .is_err(),
         "the profile is saved for the project, not in the user's rows"
     );
+}
+
+/// `--save-profile` with `--start` saves nothing when the preview refuses the launch: the
+/// command previews the launch first. One case each: no `claude` on the search path, and a
+/// take-over of a name whose kept start folder is gone. Each stops as the plain launch stops: the
+/// stop on stderr and nothing on stdout, `"outcome": "stopped"` under `--json`, exit 1. No
+/// profile and no component is saved, no record is made or changed, no run folder is made, and
+/// nothing starts.
+///
+/// Red: in `run` in `crates/hylla-cli/src/cmd/launch.rs`, change `if start {` before the save
+/// to `if false {`: the rows are saved, and then the launch is refused.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn save_profile_with_start_saves_nothing_when_the_preview_refuses_the_launch() {
+    #[derive(Debug, Clone, Copy)]
+    enum Refused {
+        NoProgram,
+        KeptFolderGone,
+    }
+    for refused in [Refused::NoProgram, Refused::KeptFolderGone] {
+        let case = format!("{refused:?}");
+        let root = Root::new().await;
+        let who = match refused {
+            Refused::NoProgram => "builder".to_owned(),
+            Refused::KeptFolderGone => {
+                root.recording_stand_in();
+                let gone = root.base.join("gone");
+                root.living_record_of_an_earlier_boot_in("ana", &gone).await;
+                "--saved=ana".to_owned()
+            }
+        };
+        let before = root.records().await;
+        let call = [
+            "launch",
+            &who,
+            "--word=6.2=plan",
+            "--save-profile=mine",
+            "--user",
+            "--start",
+        ];
+        let launched = root.run(&call);
+        let shown = String::from_utf8(launched.stdout.clone()).expect("utf8");
+        let stderr = stderr_of(&launched);
+        assert_eq!(launched.status.code(), Some(1), "{case}: {shown}{stderr}");
+        assert_eq!(shown, "", "{case}: the stop is not on stdout");
+        let stop = match refused {
+            Refused::NoProgram => {
+                "hylla launch: stopped at the program search: no program \"claude\""
+            }
+            Refused::KeptFolderGone => {
+                "hylla launch: stopped at the agent record: the start folder "
+            }
+        };
+        assert!(stderr.contains(stop), "{case}: {stderr}");
+        assert!(!stderr.contains("saved start"), "{case}: {stderr}");
+
+        let json = root.run(&[&["--json"][..], &call[..]].concat());
+        assert_eq!(json.status.code(), Some(1), "{case}: {}", stderr_of(&json));
+        let report: Value = serde_json::from_slice(&json.stdout).expect("the stop is JSON");
+        assert_eq!(report["outcome"], "stopped", "{case}: {report}");
+
+        let settings = root.settings();
+        let profile = ProfileName::parse("mine").expect("a name");
+        assert!(
+            settings.start_profile_get(&profile).await.is_err(),
+            "{case}: no profile is saved"
+        );
+        let component = ProfileName::parse("mine-claude-permission-mode").expect("a name");
+        assert!(
+            settings.start_component_get(&component).await.is_err(),
+            "{case}: no component is saved"
+        );
+        assert_eq!(
+            root.records().await,
+            before,
+            "{case}: no record made or changed"
+        );
+        assert!(!root.has_run_folder(), "{case}: no run folder is left");
+        if matches!(refused, Refused::KeptFolderGone) {
+            assert!(!root.out().join("args").exists(), "{case}: nothing started");
+        }
+    }
 }
 
 /// `--save-component PLACE:NAME` with `--user` saves the edited words of that place as a new

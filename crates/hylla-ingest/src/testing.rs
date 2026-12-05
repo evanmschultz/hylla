@@ -281,10 +281,43 @@ pub fn serverless_languages() -> crate::LanguageServers {
     crate::LanguageServers::default().with_language_requirements(serverless_requirements())
 }
 
+/// Panics when nextest runs this test outside its `real-server` group. A
+/// test that starts a real language server runs in that group, which
+/// `.config/nextest.toml` fills by exact test name, so two real servers never
+/// index on the same cores at once and miss their ready deadlines. Each helper
+/// that hands a test a real server's declaration calls this. Under a plain
+/// `cargo test`, which sets no group, it passes.
+///
+/// # Panics
+/// Under nextest, when this test's group is not `real-server`.
+pub fn assert_in_real_server_group() {
+    if let Err(refusal) =
+        real_server_group(hylla_config::nextest_env::nextest_test_group().as_deref())
+    {
+        panic!("{refusal}");
+    }
+}
+
+/// `Err` naming the fix when nextest runs a test in any group (`@global` when
+/// in none) but `real-server`. No group, as under a plain `cargo test` or a
+/// nextest older than 0.9.90, passes.
+fn real_server_group(group: Option<&str>) -> Result<(), String> {
+    match group {
+        Some(group) if group != "real-server" => Err(format!(
+            "this test starts a real language server in nextest's {group} group: name it in a \
+             `real-server` group override of `.config/nextest.toml`, as the tests there are"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// The shipped rust-analyzer declaration with its real readiness signal, for
 /// integration fixtures whose subject is cross-file language-server edges.
+/// The test must run in nextest's `real-server` group
+/// ([`assert_in_real_server_group`]).
 #[must_use]
 pub fn rust_analyzer() -> crate::LanguageServers {
+    assert_in_real_server_group();
     let shipped = hylla_settings::shipped_lsp_declarations().expect("shipped seed parses");
     let rust = shipped
         .iter()
@@ -683,6 +716,30 @@ mod tests {
     use super::*;
     use crate::IngestPipeline;
     use crate::embedding::ContentFallback;
+
+    /// The real-server guard refuses only a nextest group other than
+    /// `real-server`, each case named. Whether a group counts at all is
+    /// `hylla_config::nextest_env`'s test.
+    #[test]
+    fn a_real_server_test_runs_in_its_group() {
+        let cases = [
+            ("no group", None, true),
+            ("nextest, in the group", Some("real-server"), true),
+            ("nextest, in no group", Some("@global"), false),
+            ("nextest, in another group", Some("timing"), false),
+        ];
+        for (case, group, passes) in cases {
+            let checked = real_server_group(group);
+            assert_eq!(checked.is_ok(), passes, "{case}: {checked:?}");
+            if let Err(refusal) = checked {
+                assert!(
+                    refusal.contains(group.unwrap_or_default())
+                        && refusal.contains(".config/nextest.toml"),
+                    "{case}: the refusal names the group and the fix: {refusal}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn content_embedding_runtime_carries_declared_test_values() {
