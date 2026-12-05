@@ -87,8 +87,9 @@ pub struct GraphLeg {
     /// ([`hylla_model::LOCK_GRAPH_KIND_PREFIXES`]). Off, the walk never enters
     /// one, as the graph view leaves them out: they take none of its node limit,
     /// no path runs through them, and they are not in its hits or its truncation
-    /// report. A keyword leg that names their kind, or a named seed that is one,
-    /// asks for them too.
+    /// report, save the count in [`crate::analytics::Truncation::left_out`].
+    /// A keyword leg that names their kind, or a named seed that is one, asks
+    /// for them too, and then the whole walk keeps them, from every seed.
     pub include_packages: bool,
 }
 
@@ -271,16 +272,17 @@ pub async fn hybrid(
                 .as_ref()
                 .and_then(|keyword| keyword.query.kind.as_deref())
                 .is_some_and(is_lock_graph_kind);
-            let named_seed = match &leg.seeds {
-                GraphSeeds::Nodes(ids) => {
-                    open_node_labels_by_ids(storage, &query.scope, ids, Some(query.at))
-                        .await?
-                        .values()
-                        .any(|label| is_lock_graph_kind(&label.kind))
-                }
-                GraphSeeds::TopHits(_) => false,
-            };
-            let with_packages = leg.include_packages || named_kind || named_seed;
+            let with_packages = leg.include_packages
+                || named_kind
+                || match &leg.seeds {
+                    GraphSeeds::Nodes(ids) => {
+                        open_node_labels_by_ids(storage, &query.scope, ids, Some(query.at))
+                            .await?
+                            .values()
+                            .any(|label| is_lock_graph_kind(&label.kind))
+                    }
+                    GraphSeeds::TopHits(_) => false,
+                };
             let keep = move |kind: &str| with_packages || !is_lock_graph_kind(kind);
             let walk =
                 neighbourhood_kept(storage, &query.scope, query.at, &seeds, &leg.bounds, &keep)
@@ -1136,5 +1138,36 @@ mod tests {
                 "{why}: an edge touches a left-out node"
             );
         }
+    }
+
+    /// With packages already asked for, the walk reads its named seeds once,
+    /// itself: no second label read asks whether a seed is a package.
+    #[tokio::test]
+    async fn named_seeds_are_read_once_when_packages_are_asked_for() {
+        use std::sync::atomic::Ordering;
+
+        use crate::analytics::counting_storage::CountingNodeRows;
+
+        let (storage, nodes) = fixture().await;
+        let storage = CountingNodeRows::new(storage);
+        let mut q = query(
+            None,
+            Some(GraphSeeds::Nodes(vec![nodes[3].core.id.clone()])),
+            fusion(1.0, 1.0),
+        );
+        q.graph.as_mut().expect("graph leg").include_packages = true;
+
+        // Nothing is admitted, so no activation is read: this store has none.
+        let result = hybrid(&storage, q, &shipped_default_weights(), |_| false)
+            .await
+            .expect("hybrid");
+
+        let walk = result.graph.expect("graph leg ran");
+        assert_eq!(walk.nodes.len(), 1, "the seed, which has no edges");
+        assert_eq!(
+            storage.node_rows.load(Ordering::SeqCst),
+            1,
+            "the walk's own read of its one seed"
+        );
     }
 }
