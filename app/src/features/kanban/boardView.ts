@@ -144,19 +144,20 @@ export function searchWords(text: string): string[] {
 }
 
 /**
- * What the search box asks, by the board search's own rule: the
- * last word, while nothing follows it, is the start of a word; every other
- * word is whole.
+ * What the search box asks, by the board search's own rule: a query of one
+ * word, while nothing follows it, is the start of a word; every word of a
+ * longer query is whole.
  */
 export interface AskedWords {
   whole: readonly string[];
-  /** The last word while it is still being typed; `null` once it ends. */
+  /** The one word asked while it is still being typed; `null` once it ends. */
   prefix: string | null;
 }
 
 export function askedWords(text: string): AskedWords {
   const words = searchWords(text);
-  const typing = /[\p{L}\p{N}]$/u.test(text.normalize("NFC"));
+  const typing =
+    words.length === 1 && /[\p{L}\p{N}]$/u.test(text.normalize("NFC"));
   const prefix = typing ? (words.pop() ?? null) : null;
   return { whole: words, prefix };
 }

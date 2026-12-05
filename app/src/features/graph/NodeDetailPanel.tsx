@@ -384,9 +384,11 @@ export function NodeDetailPanel({
   );
   // Only the detail read for this selection: the last node's never shows.
   const shown = status === "ready" && detailFor === selection ? detail : null;
-  // A node that is part of no file has no source to open.
+  // A node that is part of no file has no source to open, and one whose detail
+  // has not come yet is not known to be part of one.
   const sourceButton = source.open !== null &&
-    shown?.node.core.locator !== null && (
+    shown !== null &&
+    shown.node.core.locator !== null && (
       <Button
         type="button"
         variant="outline"

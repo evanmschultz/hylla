@@ -7,7 +7,7 @@ members = ["crates/*", "xtask", ".hylla/launcher"]
 exclude = ["app/src-tauri", "mobile/src-tauri"]
 
 [workspace.package]
-version = "0.0.21"
+version = "0.0.22"
 edition = "2024"
 # WHY equal to rust-toolchain.toml: the only compiler we build and test with is the declared floor.
 rust-version = "1.99.0"

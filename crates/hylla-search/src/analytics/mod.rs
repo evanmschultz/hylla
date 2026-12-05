@@ -37,6 +37,8 @@ pub mod god_nodes;
 pub mod graph_view;
 pub mod neighbourhood;
 pub mod node_source;
+#[cfg(test)]
+pub(crate) mod scratch;
 pub mod shortest_path;
 pub mod stats;
 pub mod step;

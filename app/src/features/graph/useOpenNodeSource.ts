@@ -19,14 +19,15 @@ import { useGraphStore } from "./store";
 export type OpenNodeSource = (id: NodeId) => Promise<NoSourceReason | null>;
 
 /**
- * The open for the graph's scope, or `null` where no editor is mounted or no
- * scope is chosen yet: a caller then offers nothing to open.
+ * The open for the graph's scope, or `null` where no editor is mounted, no
+ * scope is chosen yet, or the scope is the corpus, which has no checkout to
+ * hold a node's file: a caller then offers nothing to open.
  */
 export function useOpenNodeSource(client?: HyllaClient): OpenNodeSource | null {
   const open = useSourceOpener((s) => s.open);
   const scope = useGraphStore((s) => s.scope);
   return React.useMemo(() => {
-    if (open === null || scope === null) return null;
+    if (open === null || scope === null || scope === "Corpus") return null;
     return async (id) => {
       const source = await (client ?? createHyllaClient()).nodeSource(
         scope,

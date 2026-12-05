@@ -13,16 +13,22 @@ use std::num::NonZeroUsize;
 use std::time::Instant;
 
 use camino::Utf8PathBuf;
+use futures::TryStreamExt;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, NodeIdBuilder, Scope, SearchQuery,
-    Snapshot, SnapshotPredicate, SnapshotWindow,
+    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EmbeddingFacet, Node, NodeIdBuilder,
+    NodeQuery, Scope, SearchQuery, Snapshot, SnapshotPredicate, SnapshotWindow, UnitWeight,
 };
+use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
 use hylla_test_support::board_format::{BoardFormat, prepare_board_file};
+use hylla_test_support::fixture_server::{
+    BagOfWordsServer, bag_of_words_vector, spawn_bag_of_words_embeddings_server,
+};
 use hylla_test_support::rows::open_sql;
 use hylla_work::{
-    Author, BoardQuery, BoardSearch, BoardSearchPage, DeclaredColumns, MatchCount, NewCard,
-    NewWorkNode, SearchSteps, WorkEdgeKind, WorkGraph, WorkNodeKind,
+    Author, BoardEmbedder, BoardQuery, BoardSearch, BoardSearchPage, BoardVectors, DeclaredColumns,
+    MatchCount, MixedWeights, NewCard, NewWorkNode, SearchSteps, WorkEdgeKind, WorkError,
+    WorkGraph, WorkNodeKind,
 };
 
 /// The query the fault was measured with.
@@ -545,4 +551,598 @@ async fn a_paged_keyword_search_reads_by_its_page_and_gives_the_whole_lists_page
 #[tokio::test(flavor = "multi_thread")]
 async fn a_paged_keyword_search_reads_by_its_page_and_gives_the_whole_lists_page_compact() {
     pages_match_the_whole_list(BoardFormat::Compact).await;
+}
+
+/// The sentence the fault was measured with, on a board the size it was
+/// measured on: about fifteen thousand hits, of which a page reads a few
+/// times its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sentence_on_the_measured_board_reads_by_its_page() {
+    let board = generated(BoardFormat::Legacy, CARDS, 1, COMMENTS_PER_CARD).await;
+    let text = format!("{QUERY} ");
+    let (_, _, index_hits) = index_alone(&board, &text).await;
+    assert!(
+        index_hits > 10_000,
+        "control: nearly every row is a hit: {index_hits}"
+    );
+    let whole = board
+        .work
+        .search_board(&asked(&text, false, None), None)
+        .await
+        .expect("whole list");
+    let page = board
+        .work
+        .search_board(&asked(&text, false, Some(8)), None)
+        .await
+        .expect("page");
+    let over = same_page("the measured sentence", &page, &whole, 0, 8);
+    assert!(over.is_none(), "the read follows the page: {over:?}");
+    // Typed with nothing after its last word, a query of several words reads
+    // what it reads with a space after it: every word of it is whole.
+    let rows = |text: &str| {
+        let text = text.to_owned();
+        let work = &board.work;
+        async move {
+            let steps = SearchSteps::default();
+            let page = work
+                .search_board_timed(&asked(&text, false, Some(8)), None, None, &steps)
+                .await
+                .expect("page");
+            let read = (
+                steps.rows().keyword,
+                page.report.keyword_hits_read,
+                page.report.board_rows_read,
+            );
+            (page.cards, read)
+        }
+    };
+    assert_eq!(QUERY.split(' ').count(), 16, "control: sixteen words");
+    let (typed_cards, typed) = rows(QUERY).await;
+    let (ended_cards, ended) = rows(&text).await;
+    assert_eq!(typed_cards, ended_cards, "the same page");
+    assert_eq!(
+        typed, ended,
+        "keyword rows, hits and board rows read, typed and ended"
+    );
+}
+
+// ------------------------------------------------------------------ mixed
+
+const DIM: u32 = 16;
+const FIXTURE_MODEL: &str = "fixture-bag-of-words";
+const PROVIDER_REFUSES: &str = "providerrefusesthis";
+
+/// The lowest threshold a cosine allows: every card with a vector ranks by
+/// meaning, so the meaning part names many cards the keyword part has not
+/// read yet.
+const KEEP_ALL: f64 = -1.0;
+
+/// The board model as an operator declares it, routed to `fixture`.
+fn embedder(fixture: &BagOfWordsServer) -> BoardEmbedder {
+    let mut declared = cascade();
+    declared.push(
+        Layer::defaults(&format!(
+            "[models.embed_board]\nmodel = \"fx/{FIXTURE_MODEL}\"\nembedding_dim = {DIM}\n\
+             max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nmax_batch_tokens = 100000\n\n\
+             [providers.fx]\nbase_url = \"{}/v1\"\nauth_mode = \"none\"\n\
+             timeout_ms = 5000\nconnect_timeout_ms = 5000\n",
+            fixture.base_url
+        ))
+        .expect("board model declaration"),
+    );
+    BoardEmbedder::resolve(&declared, "embed_board")
+        .unwrap_or_else(|e| panic!("the declared route resolves: {}", e.explain()))
+}
+
+/// Mixed weights on the range the shipped corpus weights declare.
+fn weights(keyword: f64, vector: f64) -> MixedWeights {
+    let mut declared = Cascade::new();
+    declared.push(Layer::defaults(hylla_config::WEIGHTS_DEFAULTS_TOML).expect("weights"));
+    let range = hylla_config::resolve_weights_config(&declared).expect("weights resolve");
+    MixedWeights {
+        keyword: UnitWeight::new(keyword).expect("unit"),
+        vector: UnitWeight::new(vector).expect("unit"),
+        base_scale: range.base_scale.value,
+        relevance_half_saturation: range.relevance_half_saturation.value,
+    }
+}
+
+/// Stores the fixture's vector of every third card's text, as the board's
+/// embed worker stores it: some cards rank by meaning alone, some by their
+/// words alone, some by both. Returns how many it stored.
+async fn store_card_vectors(board: &Generated, vectors: &BoardVectors) -> usize {
+    let rows: Vec<Node> = board
+        .work
+        .storage()
+        .nodes(NodeQuery::default())
+        .try_collect()
+        .await
+        .expect("rows");
+    let writes: Vec<EmbeddingWrite> = rows
+        .iter()
+        .filter(|row| WorkNodeKind::of_id(&row.core.id) == Some(WorkNodeKind::Card))
+        .step_by(3)
+        .map(|row| {
+            let content: serde_json::Value =
+                serde_json::from_str(row.core.content.as_deref().expect("content")).expect("json");
+            let text = format!(
+                "{}\n\n{}",
+                content["title"].as_str().unwrap_or_default(),
+                content["body"].as_str().unwrap_or_default()
+            );
+            EmbeddingWrite {
+                node_id: row.core.id.clone(),
+                facet: EmbeddingFacet::Content,
+                expected_snapshot_start: row.version.snapshot_start,
+                expected_content_fingerprint: row.core.content_fingerprint(),
+                outcome: EmbeddingOutcome::Embedded(bag_of_words_vector(&text, DIM as usize)),
+            }
+        })
+        .collect();
+    let stored = writes.len();
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
+    hylla_search::vector::apply_embedding_outcomes(
+        vectors.graph().storage().as_ref(),
+        &scope,
+        writes,
+    )
+    .await
+    .expect("the cards' vectors");
+    stored
+}
+
+/// The key of the card [`add_meaning_only`] adds.
+const MEANING_ONLY: &str = "meaning-only";
+
+/// The mixed case whose first page holds [`MEANING_ONLY`].
+const MEANING_FIRST: &str = "a sentence, meaning first";
+
+/// Adds a card that holds no word of `text` and whose stored vector is
+/// `text`'s own: the meaning part ranks it first, the keyword part never.
+async fn add_meaning_only(board: &Generated, vectors: &BoardVectors, text: &str) {
+    let declared = DeclaredColumns::new(COLUMNS).expect("columns");
+    let card = board
+        .work
+        .create_card(
+            NewCard {
+                key: MEANING_ONLY.to_owned(),
+                author: writer(),
+                title: "zorblat".to_owned(),
+                column: COLUMNS[0].to_owned(),
+                body: "quimble frobnozzle".to_owned(),
+                to: Vec::new(),
+            },
+            &declared,
+        )
+        .await
+        .expect("meaning-only card");
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
+    let row = board
+        .work
+        .storage()
+        .get_node(&scope, &card.id)
+        .await
+        .expect("its row");
+    hylla_search::vector::apply_embedding_outcomes(
+        vectors.graph().storage().as_ref(),
+        &scope,
+        vec![EmbeddingWrite {
+            node_id: row.core.id.clone(),
+            facet: EmbeddingFacet::Content,
+            expected_snapshot_start: row.version.snapshot_start,
+            expected_content_fingerprint: row.core.content_fingerprint(),
+            outcome: EmbeddingOutcome::Embedded(bag_of_words_vector(text, DIM as usize)),
+        }],
+    )
+    .await
+    .expect("its vector");
+}
+
+/// One mixed case: its name, the text, every word, the weights (keyword,
+/// meaning), and whether its page must read the rows of fewer than half its
+/// hits.
+type MixedCase = (&'static str, &'static str, bool, (f64, f64), bool);
+
+/// A mixed search for `text` that returns `limit` cards a page, or every
+/// match.
+fn mixed(text: &str, every_word: bool, limit: Option<usize>, by: (f64, f64)) -> BoardSearch {
+    BoardSearch {
+        query: Some(BoardQuery::Mixed {
+            text: text.to_owned(),
+            weights: weights(by.0, by.1),
+        }),
+        every_word,
+        limit: limit.and_then(NonZeroUsize::new),
+        ..BoardSearch::default()
+    }
+}
+
+/// Every query of the table on one generated board of `format`, searched
+/// by words and meaning together, first page and second, against the whole
+/// list; and a sentence's page reads the rows of fewer than half its hits.
+async fn mixed_pages_match_the_whole_list(format: BoardFormat) {
+    let board = generated(format, PAGE_CARDS, 1, PAGE_COMMENTS).await;
+    add_few(&board.work).await;
+    let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
+    let vectors = BoardVectors::open(&board.work, &cascade(), embedder(&fixture), KEEP_ALL)
+        .await
+        .expect("vectors");
+    assert!(
+        store_card_vectors(&board, &vectors).await > PAGE_CARDS / 4,
+        "control: many cards rank by meaning"
+    );
+    let limit = 8;
+    let sentence =
+        "the id of a repository with several worktrees which snapshot of main a branch builds on ";
+    add_meaning_only(&board, &vectors, sentence).await;
+    let cases: [MixedCase; 8] = [
+        ("one word", "board ", false, (0.4, 0.6), false),
+        ("a sentence", sentence, false, (0.4, 0.6), true),
+        // A card only its meaning finds holds a place on the first page; its
+        // hits are read by its thread, not by reading every hit.
+        (MEANING_FIRST, sentence, false, (0.1, 0.9), true),
+        ("a sentence, words first", sentence, false, (0.9, 0.1), true),
+        // Typed with nothing after its last word, a query of several words
+        // reads every word whole.
+        (
+            "a sentence typed",
+            "the id of a repository with several worktrees whi",
+            false,
+            (0.4, 0.6),
+            false,
+        ),
+        // With every word, a mixed page reads every hit whole.
+        ("every word", "branch builds main ", true, (0.4, 0.6), false),
+        ("no keyword hits", "zqxjv ", false, (0.4, 0.6), false),
+        (
+            "fewer keyword hits than a page",
+            "pelicanfew ",
+            false,
+            (0.5, 0.5),
+            false,
+        ),
+    ];
+    let mut dear = Vec::new();
+    for (name, text, every_word, by, saves) in cases {
+        let name = format!("{format:?} mixed {name}");
+        let whole = board
+            .work
+            .search_board(&mixed(text, every_word, None, by), Some(&vectors))
+            .await
+            .expect("whole list");
+        let mut req = mixed(text, every_word, Some(limit), by);
+        let steps = SearchSteps::default();
+        let first = board
+            .work
+            .search_board_timed(&req, Some(&vectors), None, &steps)
+            .await
+            .expect("first page");
+        if name.ends_with(MEANING_FIRST) {
+            assert!(
+                whole
+                    .cards
+                    .iter()
+                    .take(limit)
+                    .any(|card| card.key == MEANING_ONLY),
+                "control: the card only its meaning finds is on the first page"
+            );
+        }
+        // The index lists every hit for a mixed page at once; the page takes
+        // them best first and stops once no hit left can change it, so the
+        // bound on hits read is not the measure: the rows the keyword part
+        // reads are, a row or two for each hit taken.
+        let _ = same_page(&format!("{name} page 1"), &first, &whole, 0, limit);
+        let (rows, hits) = (steps.rows().keyword, whole.report.keyword_hits_read);
+        eprintln!("{name} page 1: keyword rows {rows} for {hits} hits");
+        if saves && rows * 2 >= hits {
+            dear.push(format!("{name}: keyword rows {rows} for {hits} hits"));
+        }
+        let Some(next) = first.next_cursor.clone() else {
+            continue;
+        };
+        req.after = Some(next);
+        let second = board
+            .work
+            .search_board(&req, Some(&vectors))
+            .await
+            .expect("second page");
+        let _ = same_page(&format!("{name} page 2"), &second, &whole, limit, limit);
+    }
+    assert!(
+        dear.is_empty(),
+        "a sentence's page reads the rows of fewer than half its hits: {dear:#?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paged_mixed_search_reads_by_its_page_and_gives_the_whole_lists_page_legacy() {
+    mixed_pages_match_the_whole_list(BoardFormat::Legacy).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paged_mixed_search_reads_by_its_page_and_gives_the_whole_lists_page_compact() {
+    mixed_pages_match_the_whole_list(BoardFormat::Compact).await;
+}
+
+/// Prints what one mixed search costs on the measured board of `format`:
+/// its wall time, hits read and steps, three times each.
+async fn print_mixed_costs(format: BoardFormat) {
+    let board = generated(format, CARDS, 1, COMMENTS_PER_CARD).await;
+    let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
+    let vectors = BoardVectors::open(&board.work, &cascade(), embedder(&fixture), KEEP_ALL)
+        .await
+        .expect("vectors");
+    store_card_vectors(&board, &vectors).await;
+    let text = format!("{QUERY} ");
+    for (name, every_word, by) in [
+        ("sentence", false, (0.4, 0.6)),
+        ("sentence_words_first", false, (0.9, 0.1)),
+        ("sentence_every_word", true, (0.4, 0.6)),
+    ] {
+        for run in 0..3 {
+            let steps = SearchSteps::default();
+            let started = Instant::now();
+            let page = board
+                .work
+                .search_board_timed(
+                    &mixed(&text, every_word, Some(8), by),
+                    Some(&vectors),
+                    None,
+                    &steps,
+                )
+                .await
+                .expect("search");
+            eprintln!(
+                "board_search_mixed_cost format={format:?} case={name} run={run} ms={} \
+                 matched={:?} hits_read={} steps: {steps}",
+                started.elapsed().as_millis(),
+                page.matched,
+                page.report.keyword_hits_read
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measure, run by hand: it prints and judges nothing"]
+async fn board_search_mixed_cost_legacy() {
+    print_mixed_costs(BoardFormat::Legacy).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measure, run by hand: it prints and judges nothing"]
+async fn board_search_mixed_cost_compact() {
+    print_mixed_costs(BoardFormat::Compact).await;
+}
+
+/// A store may return an unbounded keyword read in pages: a mixed page
+/// lists every page of hits, so it gives the whole list's page. The meaning
+/// part reads the board's file, not the capped store.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mixed_page_lists_every_page_of_hits_a_store_returns() {
+    let board = generated(BoardFormat::Compact, 200, 1, 1).await;
+    let capped = WorkGraph::from_storage(std::sync::Arc::new(
+        super::board_search_compact::CloseBeforeSearch::capped(
+            std::sync::Arc::clone(board.work.storage()),
+            std::num::NonZeroU32::new(7).expect("not zero"),
+        ),
+    ))
+    .await
+    .expect("capped graph");
+    let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
+    let vectors = BoardVectors::open(&board.work, &cascade(), embedder(&fixture), KEEP_ALL)
+        .await
+        .expect("vectors");
+    store_card_vectors(&board, &vectors).await;
+    let text = "repository snapshot ";
+    let whole = board
+        .work
+        .search_board(&mixed(text, false, None, (0.4, 0.6)), Some(&vectors))
+        .await
+        .expect("whole list");
+    assert!(
+        whole.report.keyword_hits_read > 7 * 3,
+        "control: the hits span several pages: {}",
+        whole.report.keyword_hits_read
+    );
+    let page = capped
+        .search_board(&mixed(text, false, Some(8), (0.4, 0.6)), Some(&vectors))
+        .await
+        .expect("page");
+    let _ = same_page("paged hits", &page, &whole, 0, 8);
+}
+
+/// Prints what a mixed page costs on a board of a few thousand hits whose
+/// first page holds a card only its meaning finds, beside the whole list.
+async fn print_meaning_only_costs(format: BoardFormat) {
+    let board = generated(format, PAGE_CARDS, 1, PAGE_COMMENTS).await;
+    let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
+    let vectors = BoardVectors::open(&board.work, &cascade(), embedder(&fixture), KEEP_ALL)
+        .await
+        .expect("vectors");
+    store_card_vectors(&board, &vectors).await;
+    let text = format!("{QUERY} ");
+    add_meaning_only(&board, &vectors, &text).await;
+    for (name, limit) in [("page", Some(8)), ("whole", None)] {
+        for run in 0..3 {
+            let steps = SearchSteps::default();
+            let started = Instant::now();
+            let page = board
+                .work
+                .search_board_timed(
+                    &mixed(&text, false, limit, (0.1, 0.9)),
+                    Some(&vectors),
+                    None,
+                    &steps,
+                )
+                .await
+                .expect("search");
+            let first = page
+                .cards
+                .iter()
+                .take(8)
+                .any(|card| card.key == MEANING_ONLY);
+            eprintln!(
+                "board_search_meaning_only_cost format={format:?} case={name} run={run} ms={} \
+                 on_first_page={first} matched={:?} hits_read={} keyword_rows={} steps: {steps}",
+                started.elapsed().as_millis(),
+                page.matched,
+                page.report.keyword_hits_read,
+                steps.rows().keyword
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measure, run by hand: it prints and judges nothing"]
+async fn board_search_meaning_only_cost_legacy() {
+    print_meaning_only_costs(BoardFormat::Legacy).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measure, run by hand: it prints and judges nothing"]
+async fn board_search_meaning_only_cost_compact() {
+    print_meaning_only_costs(BoardFormat::Compact).await;
+}
+
+/// One case of a store whose cursors may misbehave: its name, the most hits
+/// a read returns, the cursor fault, whether it searches by meaning too, the
+/// page's limit, and what the search ends in.
+type CursorCase = (
+    &'static str,
+    Option<std::num::NonZeroU32>,
+    super::board_search_compact::CursorFault,
+    bool,
+    Option<usize>,
+    Ends,
+);
+
+/// What a paged search through a store whose cursors misbehave ends in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// The whole list's page; `fell_back` when the walk gave up.
+    Page { fell_back: bool },
+    /// An error: no short list.
+    Refused,
+}
+
+/// A store whose keyword cursor names a page already read never makes a
+/// search page forever or return a short list: a page's walk stops and the
+/// search reads every hit instead, and says so; a read of every hit that
+/// cannot go on fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_keyword_cursor_that_repeats_ends_the_paging_and_never_a_short_list() {
+    use super::board_search_compact::{CloseBeforeSearch, CursorFault};
+    let board = generated(BoardFormat::Compact, 200, 1, 1).await;
+    let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
+    let vectors = BoardVectors::open(&board.work, &cascade(), embedder(&fixture), KEEP_ALL)
+        .await
+        .expect("vectors");
+    store_card_vectors(&board, &vectors).await;
+    let text = "repository snapshot ";
+    let seven = std::num::NonZeroU32::new(7);
+    // A cycle shows only from the third read, so its walk reads by twos.
+    let two = std::num::NonZeroU32::new(2);
+    let by = (0.4, 0.6);
+    let cases: [CursorCase; 7] = [
+        (
+            "keyword, honest",
+            seven,
+            CursorFault::Honest,
+            false,
+            Some(8),
+            Ends::Page { fell_back: false },
+        ),
+        (
+            "keyword, repeats the cursor sent",
+            seven,
+            CursorFault::RepeatsSent,
+            false,
+            Some(8),
+            Ends::Page { fell_back: true },
+        ),
+        (
+            "keyword, cycles to the first cursor",
+            two,
+            CursorFault::RepeatsFirst,
+            false,
+            Some(8),
+            Ends::Page { fell_back: true },
+        ),
+        (
+            "mixed, honest, paged by seven",
+            seven,
+            CursorFault::Honest,
+            true,
+            Some(8),
+            Ends::Page { fell_back: false },
+        ),
+        (
+            "mixed, repeats, paged by seven",
+            seven,
+            CursorFault::RepeatsSent,
+            true,
+            Some(8),
+            Ends::Refused,
+        ),
+        (
+            "whole list, repeats, paged by seven",
+            seven,
+            CursorFault::RepeatsSent,
+            false,
+            None,
+            Ends::Refused,
+        ),
+        (
+            "whole list, cycles, paged by seven",
+            seven,
+            CursorFault::RepeatsFirst,
+            false,
+            None,
+            Ends::Refused,
+        ),
+    ];
+    for (name, cap, fault, by_meaning, limit, ends) in cases {
+        let req = if by_meaning {
+            mixed(text, false, limit, by)
+        } else {
+            asked(text, false, limit)
+        };
+        let whole_req = BoardSearch {
+            limit: None,
+            ..req.clone()
+        };
+        let whole = board
+            .work
+            .search_board(&whole_req, Some(&vectors))
+            .await
+            .expect("whole list");
+        // A keyword page's walk reads by pages of its cap; its fallback reads
+        // every hit in one page.
+        let inner = std::sync::Arc::clone(board.work.storage());
+        let store = std::sync::Arc::new(match (by_meaning, limit, cap) {
+            (false, Some(_), Some(cap)) => CloseBeforeSearch::paging_bounded(inner, cap, fault),
+            _ => CloseBeforeSearch::paging(inner, cap, fault),
+        });
+        let faulty = WorkGraph::from_storage(store.clone()).await.expect("graph");
+        let got = faulty.search_board(&req, Some(&vectors)).await;
+        if fault != CursorFault::Honest {
+            assert!(store.repeated(), "{name}: control: a cursor repeated");
+        }
+        match (ends, got) {
+            (Ends::Page { fell_back }, Ok(page)) => {
+                let _ = same_page(name, &page, &whole, 0, limit.unwrap_or(usize::MAX));
+                assert_eq!(page.report.narrow_fell_back, fell_back, "{name}: says so");
+            }
+            (Ends::Refused, Err(error)) => assert!(
+                matches!(error, WorkError::KeywordCursorRepeats),
+                "{name}: {error}"
+            ),
+            (ends, got) => panic!(
+                "{name}: wanted {ends:?}, got {:?}",
+                got.map(|p| p.cards.len())
+            ),
+        }
+    }
 }

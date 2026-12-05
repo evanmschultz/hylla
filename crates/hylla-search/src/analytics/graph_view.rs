@@ -684,24 +684,6 @@ mod tests {
         assert!(!child_view.has_children);
     }
 
-    /// A scratch folder for one test's database file, removed when the test
-    /// ends, pass or fail.
-    struct ScratchDir(std::path::PathBuf);
-
-    impl ScratchDir {
-        fn new(test: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("{test}-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).expect("scratch folder");
-            Self(dir)
-        }
-    }
-
-    impl Drop for ScratchDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     /// A whole-scope drawing reads only the columns it draws. Every node row
     /// of the scope is broken in its locator and the contains edge in its
     /// confidence tier, columns the narrow reads never take: the full row
@@ -710,7 +692,8 @@ mod tests {
     /// full, and only that row.
     #[tokio::test]
     async fn graph_view_reads_only_the_columns_it_draws() {
-        let scratch = ScratchDir::new("graph-view-reads-only-the-columns-it-draws");
+        let scratch =
+            crate::analytics::scratch::Scratch::new("graph-view-reads-only-the-columns-it-draws");
         let path = scratch.0.join("graph.db");
         let sqlite = SqliteStorage::open_local(&path).await.expect("open");
         Storage::ensure_schema(&sqlite)

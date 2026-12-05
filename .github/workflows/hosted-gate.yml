@@ -19,8 +19,9 @@
 #               point of its own), and `ci-job deps-security` when the map selects it.
 #   lint        `cargo xtask ci-job lint`.
 #   rust-build  The gate's test build (`TEST_BUILD` in ci_job.rs), made once as a nextest archive.
-#   rust-tests  Six hashed partitions of that archive side by side: the gate's own split
-#               (`gate_map::TEST_PARTITIONS`), each with nextest's whole 20-minute run ceiling.
+#   rust-tests  Hashed partitions of that archive side by side, each with nextest's whole
+#               20-minute run ceiling: one when the plan selects at most
+#               `gate_map::ONE_PART_MAX_PACKAGES` packages, else six (`gate_map::hosted_test_parts`).
 #   lsp-tools   gopls, built once beside the test build for every partition.
 #   frontend    `ci-job frontend-static` and `ci-job frontend-unit`.
 #   mac-crates  The tests of the workspace crates whose code, tests or manifest hold a gate that
@@ -50,8 +51,8 @@
 # THE CARRY. A push to a pull request runs only what changed since an earlier run passed it. The
 # changes job reads, with its own token (`actions: read`), this workflow's completed runs of the
 # pull request's branch, newest first, only those whose head is an ancestor of the new head, at
-# most ten. A job, a group that passes together (rust build, lsp tools and the six partitions,
-# all eight green), or one of frontend's two steps (each run by its own output, judged by the
+# most ten. A job, a group that passes together (rust build, lsp tools and every partition of
+# the run's split, all green), or one of frontend's two steps (each run by its own output, judged by the
 # step's own conclusion), is carried when its newest verdict in those runs is a pass on head E and
 # the map's plan of the change from E to the tree under test does not select it; main's changes
 # since E are in that change. A failure ends the walk; a skip, or a cancel together with its whole
@@ -200,6 +201,7 @@ jobs:
         outputs:
             lint: ${{ steps.plan.outputs.lint }}
             test: ${{ steps.plan.outputs.test }}
+            test_parts: ${{ steps.plan.outputs.test_parts }}
             test_packages: ${{ steps.plan.outputs.test_packages }}
             mac_crates: ${{ steps.plan.outputs.mac_crates }}
             mac_packages: ${{ steps.plan.outputs.mac_packages }}
@@ -305,7 +307,7 @@ jobs:
                   plan_code+='|xtask/src/gate_map/push_base\.rs$|xtask/src/gate_run\.rs$'
                   plan_code+='|xtask/src/gate_stamp\.rs$|xtask/src/incremental_cap\.rs$'
                   plan_code+='|xtask/src/job_log\.rs$|xtask/src/job_times\.rs$'
-                  plan_code+='|xtask/src/licences\.rs$|xtask/src/nightly_timer\.rs$'
+                  plan_code+='|xtask/src/licences\.rs$'
                   plan_code+='|xtask/src/no_fonts\.rs$|xtask/src/object_prune\.rs$'
                   plan_code+='|xtask/src/owned_pins\.rs$|xtask/src/pinned_python\.rs$'
                   plan_code+='|xtask/src/self_ingest_shape\.rs$'
@@ -754,7 +756,7 @@ jobs:
                   if-no-files-found: error
 
     rust-tests:
-        name: rust tests ${{ matrix.partition }}/6
+        name: rust tests ${{ matrix.partition }}/${{ strategy.job-total }}
         needs: [changes, rust-build, lsp-tools]
         # Off while the repository is private: then every runner minute is billed.
         if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && needs.changes.outputs.test == 'true' }}
@@ -765,8 +767,9 @@ jobs:
             contents: read
         strategy:
             fail-fast: false
+            # One part for a narrow selection, six for a wide one (`gate_map::hosted_test_parts`).
             matrix:
-                partition: [1, 2, 3, 4, 5, 6]
+                partition: ${{ fromJSON(needs.changes.outputs.test_parts) }}
         env:
             # As the gate's push recipe sets them: a missing pdfium library or a file system that
             # ignores permission bits fails its tests instead of skipping them.
@@ -942,13 +945,14 @@ jobs:
             # --extract-to puts the archive's target/ at $GITHUB_WORKSPACE/target, the path the tests'
             # compile-time env!("CARGO_BIN_EXE_…") names. --no-tests=warn: a narrowed selection can leave a
             # partition no test.
-            - name: Tests, partition ${{ matrix.partition }} of 6
+            - name: Tests, partition ${{ matrix.partition }} of ${{ strategy.job-total }}
               env:
                   # This job compiles nothing: the stand-in programs a test starts come in the archive
                   # beside the test programs, and `hylla_test_support` uses them as they are, never
                   # asking cargo (`hylla_config::test_programs_env`).
                   TEST_PROGRAMS_PREBUILT: "1"
                   PARTITION: ${{ matrix.partition }}
+                  PARTS: ${{ strategy.job-total }}
                   PACKAGES: ${{ needs.changes.outputs.test_packages }}
               run: |
                   set -euo pipefail
@@ -964,7 +968,7 @@ jobs:
                   echo "filter: $filter"
                   cargo nextest run --archive-file "$RUNNER_TEMP/archive/nextest-archive.tar.zst" \
                       --extract-to "$GITHUB_WORKSPACE" --workspace-remap "$GITHUB_WORKSPACE" \
-                      --profile gate -E "$filter" --partition "hash:$PARTITION/6" \
+                      --profile gate -E "$filter" --partition "hash:$PARTITION/$PARTS" \
                       --no-tests=warn --no-fail-fast
 
     frontend:

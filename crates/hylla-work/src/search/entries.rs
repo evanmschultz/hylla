@@ -27,8 +27,9 @@ pub struct EntriesFound {
     pub rows: HashMap<NodeId, WorkNode>,
 }
 
-/// The words a picker query asks for, read as a keyword board search reads
-/// them: the last word, while nothing follows it, is the start of a word.
+/// The words a picker query asks for: the last word, while nothing follows
+/// it, is the start of a word, however many words come before it; every
+/// other word is whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryWords(Asked);
 
@@ -36,7 +37,7 @@ impl EntryWords {
     /// The words `text` asks for.
     #[must_use]
     pub fn of(text: &str) -> Self {
-        Self(Asked::of(text))
+        Self(Asked::last_typed(text))
     }
 
     /// Whether `text` asks for no word at all.
@@ -63,8 +64,8 @@ impl EntryWords {
                 .any(long)
     }
 
-    /// Whether `text` holds every whole word asked and a word the last one
-    /// begins.
+    /// Whether `text` holds every whole word asked and a word the one typed
+    /// in part begins.
     #[must_use]
     pub fn held_by(&self, text: &str) -> bool {
         let held = words(text);
@@ -76,7 +77,8 @@ impl EntryWords {
                 .is_none_or(|p| held.iter().any(|w| w.starts_with(p.as_str())))
     }
 
-    /// Whether `line` holds any one word asked, or a word the last one begins.
+    /// Whether `line` holds any one word asked, or a word the one typed in
+    /// part begins.
     #[must_use]
     pub fn touches(&self, line: &str) -> bool {
         words(line).iter().any(|w| {
@@ -265,6 +267,9 @@ mod tests {
         assert!(asked.touches("a plan"));
         assert!(asked.touches("ready now"));
         assert!(!asked.touches("nothing here"));
+        let whole = EntryWords::of("ready pl ");
+        assert!(!whole.held_by("The plan is ready."));
+        assert!(whole.held_by("Ready, pl."));
         assert!(EntryWords::of(" -- ").is_empty());
         assert!(!EntryWords::of("pl").is_empty());
     }

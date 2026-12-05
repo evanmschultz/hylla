@@ -30,8 +30,8 @@ use hylla_test_support::fixture_server::{
 use hylla_test_support::rows::open_sql;
 use hylla_work::{
     AttachPolicy, AttachmentFile, Author, BoardEmbedder, BoardQuery, BoardSearch, BoardSearchPage,
-    BoardVectors, CardState, DeclaredColumns, MixedWeights, NewCard, NewQuestion, NewWorkNode,
-    WorkEdgeKind, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
+    BoardVectors, CardState, DeclaredColumns, MatchCount, MixedWeights, NewCard, NewQuestion,
+    NewWorkNode, WorkEdgeKind, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
 };
 
 const DIM: u32 = 16;
@@ -533,6 +533,30 @@ fn reply(page: &BoardSearchPage) -> String {
     serde_json::to_string(&page).expect("serialise")
 }
 
+/// A narrow page as the whole read counts it. A paged mixed search that stops
+/// once its page is sure counts only a floor and what it read, so then the
+/// floor must pass the page's end within the whole count, and the rest of the
+/// reply must match.
+fn counted_as_whole(
+    name: &str,
+    mut narrow: BoardSearchPage,
+    whole: &BoardSearchPage,
+) -> BoardSearchPage {
+    if let MatchCount::AtLeast(floor) = narrow.matched {
+        let total = whole.matched.known();
+        assert!(
+            narrow.cards.len() < floor && floor <= total,
+            "{name}: a floor past the page, within the whole count: {floor} of {total}"
+        );
+        assert!(narrow.truncated, "{name}: a floor says more follow");
+        narrow.matched = whole.matched;
+        narrow.report.not_matched = whole.report.not_matched;
+        narrow.report.metadata_only_hits = whole.report.metadata_only_hits;
+        narrow.report.keyword_hits_read = whole.report.keyword_hits_read;
+    }
+    narrow
+}
+
 /// Each search read whole, then read narrow. Every page of each is read.
 /// Returns the pieces the narrow pages counted as waiting for a vector.
 async fn agree(work: &WorkGraph, vectors: &BoardVectors, settings: &SettingsDb) -> usize {
@@ -542,9 +566,7 @@ async fn agree(work: &WorkGraph, vectors: &BoardVectors, settings: &SettingsDb) 
         for page_no in 0..10 {
             let whole = work
                 .search_board_whole_read_by_meaning(&req, Some(vectors), Some(settings))
-                .await
-                .map(|page| reply(&page))
-                .map_err(|e| e.to_string());
+                .await;
             let narrow = work
                 .search_board_deciding(&req, Some(vectors), Some(settings))
                 .await;
@@ -559,8 +581,14 @@ async fn agree(work: &WorkGraph, vectors: &BoardVectors, settings: &SettingsDb) 
                 );
                 waiting += page.report.not_embedded_yet;
             }
+            let name = format!("{name}, page {page_no}");
+            let narrow = match (narrow, &whole) {
+                (Ok(page), Ok(whole)) => Ok(counted_as_whole(&name, page, whole)),
+                (narrow, _) => narrow,
+            };
             let narrow = narrow.map(|page| reply(&page)).map_err(|e| e.to_string());
-            assert_eq!(narrow, whole, "{name}, page {page_no}");
+            let whole = whole.map(|page| reply(&page)).map_err(|e| e.to_string());
+            assert_eq!(narrow, whole, "{name}");
             match next {
                 Some(cursor) => req.after = Some(cursor),
                 None => break,

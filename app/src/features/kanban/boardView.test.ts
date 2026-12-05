@@ -265,11 +265,11 @@ describe("filters", () => {
     expect(cardMatches(card, f({ text: "release" }), found())).toBe(true);
   });
 
-  it("the last word typed is the start of a word; the others, and an ended last word, are whole (DL-560)", () => {
+  it("one word typed is the start of a word; an ended word, and every word of several, are whole", () => {
     const card = free("k", { created_seq: 1, title: "Fix the pelican" });
     expect(cardMatches(card, f({ text: "pel" }), null)).toBe(true);
-    expect(cardMatches(card, f({ text: "fix pel" }), null)).toBe(true);
-    for (const ended of ["pel ", "pel.", "pel fix", "fi pelican"])
+    expect(cardMatches(card, f({ text: "fix pelican" }), null)).toBe(true);
+    for (const ended of ["pel ", "pel.", "pel fix", "fi pelican", "fix pel"])
       expect(cardMatches(card, f({ text: ended }), null), ended).toBe(false);
   });
 

@@ -89,10 +89,12 @@ function longColumn(n = CARDS, at = n - 1): KanbanBoard {
   };
 }
 
+// Each tile's own button carries its card's id. Found by tag and by value:
+// jsdom matches such a selector many times faster than a scan of every tile,
+// and the key bursts below read the board after each press.
 const drawn = (id: string) =>
-  [...document.querySelectorAll<HTMLElement>("[data-board-card-id]")].find(
-    (el) => el.dataset.boardCardId === id,
-  );
+  document.querySelector<HTMLElement>(`button[data-board-card-id="${id}"]`) ??
+  undefined;
 
 beforeEach(() => {
   stubDraftStorage();
@@ -301,9 +303,9 @@ function movingDesk(pinned: readonly string[] = []) {
 }
 
 const tilesIn = (column: string) =>
-  document.querySelectorAll(
-    `section[data-column="${column}"] [data-board-card-id]`,
-  ).length;
+  document
+    .querySelector(`section[data-column="${column}"]`)
+    ?.querySelectorAll("button[data-board-card-id]").length ?? 0;
 
 describe("a move on a windowed board draws no more than focus needs", () => {
   for (const [column, n] of Object.entries(LONG)) {

@@ -308,6 +308,38 @@ describe("mapHoverPlace", () => {
     expect(box.bottom).toBeLessThanOrEqual(narrow.h);
   });
 
+  it("lets the box overlap the info box least when no free part holds it", () => {
+    // A narrow canvas whose sheet leaves a band too short for the box and
+    // its margins. Each case names the most of the box the sheet may cover.
+    const narrow = { w: 320, h: 640 };
+    const tall = { w: 160, h: 64 };
+    const band: Rect = { left: 0, top: 70, right: 320, bottom: 640 };
+    const cases: [string, Rect, Rect, number][] = [
+      // Over the whole canvas the box would stand at the dot's top, 50 rows
+      // into the sheet; in the band it crosses the sheet by 2 rows.
+      ["a dot low in the band", dot(40, 60), band, 2 * tall.w],
+      ["a dot high in the band", dot(40, 12), band, 2 * tall.w],
+    ];
+    const area = (a: Rect, b: Rect) =>
+      Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) *
+      Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+    for (const [name, target, cover, most] of cases) {
+      const at = mapHoverPlace(target, tall, narrow, gap, cover);
+      const box = {
+        left: at.left,
+        top: at.top,
+        right: at.left + tall.w,
+        bottom: at.top + tall.h,
+      };
+      expect(overlaps(box, target), name).toBe(false);
+      expect(box.left, name).toBeGreaterThanOrEqual(0);
+      expect(box.top, name).toBeGreaterThanOrEqual(0);
+      expect(box.right, name).toBeLessThanOrEqual(narrow.w);
+      expect(box.bottom, name).toBeLessThanOrEqual(narrow.h);
+      expect(area(box, cover), name).toBeLessThanOrEqual(most);
+    }
+  });
+
   it("places the box as the flow does while no info box is open", () => {
     const target = dot(300, 200);
     expect(mapHoverPlace(target, size, room, gap, null)).toEqual({

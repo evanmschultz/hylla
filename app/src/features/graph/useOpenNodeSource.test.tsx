@@ -83,4 +83,15 @@ describe("useOpenNodeSource", () => {
     rerender();
     expect(result.current).toBeNull();
   });
+
+  it("offers nothing in the corpus, where no checkout holds a node's file", () => {
+    setSourceOpener(vi.fn());
+    useGraphStore.setState({ scope: "Corpus" });
+    const { client } = clientAnswering({
+      kind: "no_source",
+      reason: "no_root",
+    });
+    const { result } = renderHook(() => useOpenNodeSource(client));
+    expect(result.current).toBeNull();
+  });
 });

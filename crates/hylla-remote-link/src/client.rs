@@ -13,7 +13,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use futures::{SinkExt, StreamExt};
+use futures::{FutureExt, SinkExt, StreamExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -310,9 +310,11 @@ impl SealedClient {
     }
 
     /// Next complete app frame, or the desktop's sealed CLOSE. Unbounded in time on purpose: an
-    /// idle terminal is not a failure. Sends the chaff tail while it waits. Cancel-safe: a chaff
-    /// record is sealed only once the socket can take it, in the same poll, so cancelling never
-    /// strands a sealed record and never skips a nonce.
+    /// idle terminal is not a failure. Sends the chaff tail while it waits. A desktop that has gone
+    /// fails a chaff write, but what it sent before it went, its CLOSE most of all, is read first:
+    /// the write's error ends the link only when the socket holds nothing more. Cancel-safe: a
+    /// chaff record is sealed only once the socket can take it, in the same poll, so cancelling
+    /// never strands a sealed record and never skips a nonce.
     pub async fn recv(&mut self) -> Result<Inbound, ClientError> {
         loop {
             let record = match self.pacer.deadline() {
@@ -321,9 +323,9 @@ impl SealedClient {
                     let due = tokio::time::Instant::from_std(due);
                     tokio::select! {
                         record = next_binary(&mut self.ws, Phase::Admitted) => record?,
-                        () = tokio::time::sleep_until(due) => {
-                            self.chaff().await?;
-                            continue;
+                        () = tokio::time::sleep_until(due) => match self.chaff().await {
+                            Ok(()) => continue,
+                            Err(failed) => self.held_record().await.ok_or(failed)?,
                         }
                     }
                 }
@@ -349,6 +351,15 @@ impl SealedClient {
                 }
             }
         }
+    }
+
+    /// The next record the socket already holds, without waiting for the peer to send more. One
+    /// yield first lets the runtime see bytes that arrived since the socket was last read.
+    async fn held_record(&mut self) -> Option<Vec<u8>> {
+        tokio::task::yield_now().await;
+        next_binary(&mut self.ws, Phase::Admitted)
+            .now_or_never()?
+            .ok()
     }
 
     async fn chaff(&mut self) -> Result<(), ClientError> {
