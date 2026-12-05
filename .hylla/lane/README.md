@@ -191,11 +191,13 @@ line is `<lane> merged, but its index or files do not match its new head at <n> 
      (the gate's e2e marker is fresh or a run holds the gate checkout's lock), since the install
      script waits for a running round to end. A tooling change (`xtask/`, `.claude/hooks/`, the
      tool crates `.hylla/lane/`, `.hylla/build-clean/` and `.hylla/launcher/`, the explainer kit
-     `.hylla/explain-kit/`, and `scripts/` other than the install script)
-     lands with `--tooling`, once `cargo xtask ci-job lint` and the tool's own tests pass on H:
-     every changed path must be a tooling path or a docs or rules path as `--docs-only` takes it,
-     since each of those lands with no gate round. A tooling path is under one of those folders, a
-     tool's own `.md` there included, and is not an install-script file. Nothing else under
+     `.hylla/explain-kit/`, the manifest and lock of the workspace the lane and build-clean tools
+     share, `.hylla/Cargo.toml` and `.hylla/Cargo.lock`, and `scripts/` other than the install
+     script) lands with `--tooling`, once `cargo xtask ci-job lint` and the tool's own tests pass
+     on H: every changed path must be a tooling path or a docs or rules path as `--docs-only` takes
+     it, since each of those lands with no gate round. A tooling path is under one of those
+     folders, a tool's own `.md` there included, and is not an install-script file, or it is one
+     of those two files by its exact name. Nothing else under
      `.hylla/` is tooling: `.hylla/cargo-build.toml`, `.hylla/cargo-tauri.toml`,
      `.hylla/gate-checkout` and `.hylla/heavy-run.toml` feed the app build or the gate, and
      `.hylla/constitutions.json` passes only as a rules path. The install script is neither. A
@@ -545,7 +547,8 @@ for R in one landing, whatever R's run says.
 `--tooling` has no gate run, so it asks no map: it refuses (77) when main changed anything under
 `xtask/` (the lint that judged the change), or under a tool folder H's change changes too
 (`scripts/`, or two folders deep under a dot-folder, such as `.hylla/lane/` or
-`.claude/hooks/`): merge main in, run lint and the tool's own tests on the new head, and land
+`.claude/hooks/`; `.hylla/Cargo.toml` and `.hylla/Cargo.lock`, which the two tools share, count
+as both `.hylla/lane/` and `.hylla/build-clean/`): merge main in, run lint and the tool's own tests on the new head, and land
 again. Otherwise it prints `main moved N commit(s) since H, but not under xtask or a tool this
 change changes; landing it`. `--docs-only`, `--install-script` and a local gate receipt never ask.
 There is no flag that skips this check.
