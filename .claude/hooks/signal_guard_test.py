@@ -341,6 +341,7 @@ DENIED_WITH_NO_HYLLA = [
 
 FAIL_CLOSED = HERE / "fail_closed.py"
 SETTINGS = HERE.parent / "settings.json"
+ALERT_VARS = ("HYLLA_TERMINAL", "TMUX", "TMUX_PANE")
 
 
 def judge(command: str, rows=ROWS) -> str:
@@ -362,8 +363,10 @@ def raw_hook(stdin: str, env: dict | None = None) -> str:
 def through_fail_closed(command: str, guards: list[str]) -> str:
     """The verdict `guards` give under fail_closed.py, as the settings line runs them."""
     event = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+    # Without these the runner would send a real attention alert to the terminal running the suite.
+    env = {k: v for k, v in os.environ.items() if k not in ALERT_VARS}
     run = subprocess.run([sys.executable, "-B", str(FAIL_CLOSED), *guards], input=event,
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, text=True, timeout=60, env=env)
     if run.returncode == 2:
         return f"deny (exit 2: {run.stderr.strip()[-200:]})"
     if run.returncode == 0 and '"deny"' in run.stdout:
