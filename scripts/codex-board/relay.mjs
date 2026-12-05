@@ -118,14 +118,15 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
   // relay handled, its card and one of the session's names. A queued line is
   // not a read: only an ack says the model read an item. ackOther: acks whose
   // receipt names another item, card or recipient: not counted as acked.
-  // ackUnreadable: acks whose successful reply the tee could not read a
-  // receipt from: not counted as acked, and dropped once the item is acked.
+  // ackUnreadable: acks whose successful reply the tee could not read a whole
+  // receipt from (receipt id, card, item and recipient): not counted as acked,
+  // and dropped once the item is acked.
   // An ack for an item already acked is ignored.
   // removed: queued lines the relay took out of the queue of a thread the TUI
   // left, before they ran. mayRun: lines of such a thread the relay could not
   // take out, or whose state it does not know. rejectedLines: lines on the
   // event socket from a connection that is not the tee's.
-  const stats = { bound: false, threadId: null, refused: null, stopped: null, stoppedAt: null, queueRefused: null, queued: 0, queuedIds: [], acked: 0, ackedIds: [], ackOther: 0, ackOtherIds: [], ackUnreadable: 0, ackUnreadableIds: [], duplicates: 0, wrongRecipient: 0, notForUs: 0, notForUsItems: [], ackable: [], failed: 0, lost: [], unknown: 0, unknownIds: [], unread: [], unreadCount: 0, removed: [], mayRun: [], rejectedConnections: 0, rejectedLines: 0, cards: {} };
+  const stats = { bound: false, threadId: null, refused: null, stopped: null, stoppedAt: null, queueRefused: null, queued: 0, queuedIds: [], acked: 0, ackedIds: [], ackOther: 0, ackOtherIds: [], ackUnreadable: 0, ackUnreadableIds: [], duplicates: 0, wrongRecipient: 0, notForUs: 0, notForUsItems: [], ackable: [], failed: 0, lost: [], unknown: 0, unknownIds: [], unread: [], unreadCount: 0, removed: [], removedCount: 0, mayRun: [], mayRunCount: 0, startedLeft: [], startedLeftCount: 0, ackableOver: 0, notAckedTrimmed: 0, resent: 0, rejectedConnections: 0, rejectedLines: 0, cards: {} };
   // The session's board name: a board batch ack names it as its author.
   const author = [...names][0];
   const noteCard = (itemId, cardId) => { if (Object.keys(stats.cards).length < 500 && typeof cardId === 'string' && cardId) stats.cards[itemId] = cardId; };
@@ -155,6 +156,11 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     for (const id of ids.keys()) if (!records.has(id)) { ids.delete(id); return; }
   }
   const addId = (set, id) => { set.add(id); capIds(set); };
+  // Ids the final line counts but cannot name: verified items to ack past the
+  // ackable list's cap, and lines that ran unacked whose records went at the
+  // record cap. Each keeps at most maxIds; an ack that counts takes its id out.
+  const ackableOver = new Set(), trimmedNotAcked = new Set();
+  const keepCapped = (set, id) => { set.add(id); if (set.size > maxIds) set.delete(set.values().next().value); };
   // Each item the relay was handed, by item id: ids and states only, never the
   // item's text. cardId and kind say how to read and ack it; unverified is
   // true when the item was not read back, as verified() reads it; state is its
@@ -162,11 +168,13 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
   // submission id the relay's own queue/add reply named) say which line in
   // which queue is the relay's. early: the line's item/started came before the
   // reply to its queue/add. drained: a drain set out to take the line out.
+  // afterLeave: its line started on the thread after the TUI left it.
+  // countedUnknown: it is counted in stats.unknown.
   const records = new Map();
   function record(e, state) {
     let r = records.get(e.itemId);
     if (!r) {
-      r = { itemId: e.itemId, cardId: e.cardId, kind: typeof e.kind === 'string' ? e.kind.slice(0, 50) : null, unverified: !verified(e), state, thread: null, clientId: null, submissionId: null, early: false, drained: false, named: false };
+      r = { itemId: e.itemId, cardId: e.cardId, kind: typeof e.kind === 'string' ? e.kind.slice(0, 50) : null, unverified: !verified(e), state, thread: null, clientId: null, submissionId: null, early: false, drained: false, afterLeave: false, named: false, countedUnknown: false };
       records.set(e.itemId, r);
       if (typeof e.cardId === 'string' && e.cardId) { cardOf.delete(e.itemId); cardOf.set(e.itemId, e.cardId); capIds(cardOf); }
     }
@@ -182,7 +190,11 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     if (records.size <= maxRecords) return;
     for (const [id, r] of records) {
       if (records.size <= maxRecords) break;
-      if (FINISHED.has(r.state)) records.delete(id);
+      if (!FINISHED.has(r.state)) continue;
+      // A line that ran and is not acked leaves notAcked() with its record: the
+      // final line says how many, as it can no longer name them.
+      if (r.state === 'started' && !ackedIds.has(id)) { keepCapped(trimmedNotAcked, id); stats.notAckedTrimmed = trimmedNotAcked.size; }
+      records.delete(id);
     }
   }
   // The tee processes that said hello on the event socket, by pid.
@@ -223,7 +235,13 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
 
   // A verified item that may not have reached the model, and that the relay has
   // not seen acked: the final line names it as one to ack.
-  function noteAckable(e) { if (verified(e) && !ackedIds.has(e.itemId) && stats.ackable.length < 100 && !stats.ackable.includes(e.itemId)) stats.ackable.push(e.itemId); }
+  // Past the list's cap such an item is kept in a capped id set, counted in
+  // ackableOver for the final line, until an ack for it counts.
+  function noteAckable(e) {
+    if (!verified(e) || ackedIds.has(e.itemId) || stats.ackable.includes(e.itemId)) return;
+    if (stats.ackable.length < 100) stats.ackable.push(e.itemId);
+    else { keepCapped(ackableOver, e.itemId); stats.ackableOver = ackableOver.size; }
+  }
   const advice = (e, opts = {}) => readAckAdvice(e.cardId, e.itemId, canCall, { verified: verified(e), author, kind: e.kind, ...opts });
 
   // quiet: the caller names the item in the one warning of its cause.
@@ -247,14 +265,24 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
   function unknown(event, why, t) {
     pendingIds.delete(event.itemId);
     addId(handledIds, event.itemId);
+    noteCard(event.itemId, event.cardId);
+    const r = records.get(event.itemId) ?? record(event, 'unknown');
+    if (t) r.thread = t;
+    // A line the app-server showed starting before this outcome: it reached
+    // the queue and ran, so it is queued and started, and is named as not
+    // acked until an ack comes, whatever became of its reply.
+    if (r.early) {
+      r.state = 'started';
+      stats.queued++;
+      if (stats.queuedIds.length < 100) stats.queuedIds.push(event.itemId);
+      log('item ' + event.itemId + ' started on thread ' + r.thread + ' before ' + why + '; it is not sent again');
+      return;
+    }
+    // Otherwise it may sit in thread t's queue, under no submission id the relay knows.
+    r.state = 'unknown';
+    r.countedUnknown = true;
     stats.unknown++;
     if (stats.unknownIds.length < 100) stats.unknownIds.push(event.itemId);
-    noteCard(event.itemId, event.cardId);
-    // A line seen starting before this outcome started; otherwise it may sit
-    // in thread t's queue, under no submission id the relay knows.
-    const r = records.get(event.itemId) ?? record(event, 'unknown');
-    r.state = r.early ? 'started' : 'unknown';
-    if (t) r.thread = t;
     log('item ' + event.itemId + ' unknown: ' + why + '; its line may or may not be queued, and is not sent again');
     noteAckable(event);
     warnTui('Hylla board item ' + event.itemId + ' on card ' + event.cardId + ' may or may not have reached the model (' + String(why).slice(0, 200)
@@ -310,12 +338,15 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     if (typeof n?.itemId !== 'string' || !n.itemId) return;
     if (ackedIds.has(n.itemId)) { log('an ack for item ' + n.itemId + ', already acked, ignored'); return; }
     const r = n.receipt;
-    if (!r || typeof r !== 'object') {
+    // Every ack route's receipt names a receipt id, a card, an item and a
+    // recipient; one missing any of them is as unreadable as none.
+    const whole = !!r && typeof r === 'object' && ['receiptId', 'cardId', 'itemId', 'recipient'].every((k) => typeof r[k] === 'string' && r[k].length > 0);
+    if (!whole) {
       stats.ackUnreadable++;
       if (stats.ackUnreadableIds.length < 100) stats.ackUnreadableIds.push(n.itemId);
       unreadableAcks.set(n.itemId, (unreadableAcks.get(n.itemId) ?? 0) + 1);
       capIds(unreadableAcks);
-      log('an ack whose receipt the tee could not read: item ' + n.itemId);
+      log('an ack whose receipt the tee could not read, or that misses its receipt id, card, item or recipient: item ' + n.itemId);
       return;
     }
     if (!cardOf.has(n.itemId) && !closed) return hold(n);
@@ -337,6 +368,8 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     if (stats.ackedIds.length < 100) stats.ackedIds.push(n.itemId);
     const at = stats.ackable.indexOf(n.itemId);
     if (at >= 0) stats.ackable.splice(at, 1);
+    if (ackableOver.delete(n.itemId)) stats.ackableOver = ackableOver.size;
+    if (trimmedNotAcked.delete(n.itemId)) stats.notAckedTrimmed = trimmedNotAcked.size;
     // Unreadable acks that came before for this item are not named beside it.
     const before = unreadableAcks.get(n.itemId);
     if (before) {
@@ -388,11 +421,15 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     const until = Date.now() + drainMs;
     const left = () => Math.max(0, until - Date.now());
     const items = [];
+    // The line whose queue/add is on its way when queueing stops: whatever its
+    // reply or its start says, the drain judges and names it.
+    const inFlight = sending ? records.get(sending.event.itemId) : null;
     await takeOut(old, items, left);
     // A queue/add on its way: its outcome says whether its line is in the queue.
     if (sending) { let t; await Promise.race([sending.done, new Promise((r) => { t = setTimeout(r, left()); })]); clearTimeout(t); }
     if (sending) { const { event, conn } = sending; sending = null; unknown(event, 'its queue/add got no reply before queueing stopped', old); conn.end('its queue/add got no reply'); }
     await takeOut(old, items, left);
+    if (inFlight && !items.includes(inFlight)) items.push(inFlight);
     finishDrain(items, reason);
   }
 
@@ -430,14 +467,22 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     for (const r of items) {
       if (r.state === 'draining' || (r.thread && IN_QUEUE.has(r.state))) r.state = 'mayRun';
       if (!['removed', 'mayRun', 'started'].includes(r.state) || r.named) continue;
-      // A line that started before any drain took it ran as usual: not named.
-      if (r.state === 'started' && !r.drained) continue;
+      // A line that started while the TUI was on its thread ran as usual: not
+      // named. One that started after the TUI left it, during the drain or
+      // while its queue/add reply was on its way, ran out of sight: named.
+      if (r.state === 'started' && !r.drained && !r.afterLeave) continue;
       r.named = true;
-      if (r.state === 'started') { ran.push(r); continue; }
+      noteCard(r.itemId, r.cardId);
+      if (r.state === 'started') {
+        ran.push(r);
+        stats.startedLeftCount++;
+        if (stats.startedLeft.length < 100) stats.startedLeft.push(r.itemId);
+        continue;
+      }
       (r.state === 'removed' ? removed : mayRun).push(r);
+      if (r.state === 'removed') stats.removedCount++; else stats.mayRunCount++;
       const list = r.state === 'removed' ? stats.removed : stats.mayRun;
       if (list.length < 100) list.push(r.itemId);
-      noteCard(r.itemId, r.cardId);
       noteAckable(r);
     }
     const named = (rs) => rs.map((r) => r.itemId + ' on card ' + r.cardId).join(', ');
@@ -579,6 +624,8 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
       } else if (r.error) {
         const text = r.error.message ?? JSON.stringify(r.error);
         if (r.error.code === -32601 || NO_QUEUE.test(text)) queueRefused(text, [event]);
+        // A line seen starting reached the queue and ran, whatever the reply says.
+        else if (rec.early) unknown(event, 'Codex refused its queue/add: ' + String(text).slice(0, 200), t);
         else lose(event, 'Codex refused its queue/add: ' + String(text).slice(0, 200));
       } else if (typeof r.result?.queuedSubmission?.id !== 'string') {
         unknown(event, 'its queue/add reply named no queued submission', t);
@@ -646,12 +693,27 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
   // while the drain takes the line out says the line ran.
   function started(item, t) {
     if (item?.type !== 'userMessage' || typeof item.clientId !== 'string' || !item.clientId) return;
+    // After the TUI left t, a start there runs out of its sight.
+    const unseen = refused && t === leftThread;
     for (const r of records.values()) {
       if (r.clientId !== item.clientId || r.thread !== t) continue;
+      if (unseen && (r.state === 'adding' || IN_QUEUE.has(r.state) || r.state === 'draining')) r.afterLeave = true;
       if (r.state === 'adding') { r.early = true; log('item ' + r.itemId + ' started on thread ' + t + ' before its queue/add reply'); }
-      else if (IN_QUEUE.has(r.state) || r.state === 'draining') { r.state = 'started'; log('item ' + r.itemId + ' started on thread ' + t); }
+      else if (IN_QUEUE.has(r.state) || r.state === 'draining') { r.state = 'started'; startedKnown(r); log('item ' + r.itemId + ' started on thread ' + t); }
     }
     trim();
+  }
+
+  // A line counted unknown that is then seen starting reached the queue and
+  // ran: it is counted queued instead, as one seen starting before its outcome is.
+  function startedKnown(r) {
+    if (!r.countedUnknown) return;
+    r.countedUnknown = false;
+    stats.unknown--;
+    const at = stats.unknownIds.indexOf(r.itemId);
+    if (at >= 0) stats.unknownIds.splice(at, 1);
+    stats.queued++;
+    if (stats.queuedIds.length < 100) stats.queuedIds.push(r.itemId);
   }
 
   // What the server sends the TUI, observed: the reply to its thread/start
@@ -759,16 +821,21 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
   // notices and acks. A line of another kind from any other connection is
   // dropped with no receipt.
   const TEE_LINES = new Set(['board_event', 'board_unread', 'board_skipped', 'board_acked']);
+  // The lines each tee sent, by its pid and the line's seq: a tee sends a line
+  // again on each new connection until a receipt names it, and a line seen
+  // before is confirmed again but never judged or counted twice (an ack's
+  // unreadable or mismatched receipt among them). At most maxIds are kept.
+  const seenLines = new Set();
   function onEvents(sock) {
     eventConns.add(sock);
-    let fromTee = false, lines = 0;
+    let fromTee = false, lines = 0, pid = null;
     sock.on('error', () => {});
     sock.on('close', () => eventConns.delete(sock));
     createInterface({ input: sock, crlfDelay: Infinity }).on('line', (line) => {
       const first = ++lines === 1;
       let m; try { m = JSON.parse(line); } catch { log('a line on the event socket that is not JSON dropped'); return; }
       if (m?.type === 'tee_hello') {
-        if (first && Number.isInteger(m.pid) && m.pid > 0) { fromTee = true; if (teePids.size < 64) teePids.add(m.pid); }
+        if (first && Number.isInteger(m.pid) && m.pid > 0) { fromTee = true; pid = m.pid; if (teePids.size < 64) teePids.add(m.pid); }
         else log('a tee hello that is not the first line of its connection, or names no pid, ignored');
         return;
       }
@@ -777,6 +844,14 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
         log('a ' + m.type + ' line from an event socket connection that did not begin with the tee\'s hello rejected');
         return;
       }
+      const key = TEE_LINES.has(m?.type) && Number.isInteger(m.seq) ? pid + ':' + m.seq : null;
+      if (key !== null && seenLines.has(key)) {
+        stats.resent++;
+        log('a ' + m.type + ' line the tee sent again (seq ' + m.seq + ') confirmed again, not judged twice');
+        sock.write(JSON.stringify({ type: 'received', seq: m.seq, itemId: m.event?.itemId ?? m.itemId }) + '\n');
+        return;
+      }
+      if (key !== null) { seenLines.add(key); if (seenLines.size > maxIds) seenLines.delete(seenLines.values().next().value); }
       if (m?.type === 'board_event') offer(m.event);
       else if (m?.type === 'board_unread') unread(m);
       else if (m?.type === 'board_skipped') skipped(m);
@@ -807,7 +882,8 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     ackedIds: () => new Set(ackedIds),
     // The items whose line was queued and not taken out again that the relay
     // has not seen acked: they may have run without an ack, or not run yet.
-    notAcked: () => [...records.values()].filter((r) => (r.state === 'queued' || r.state === 'started') && !ackedIds.has(r.itemId) && r.submissionId).map((r) => r.itemId),
+    // A line seen starting counts whatever became of its queue/add reply.
+    notAcked: () => [...records.values()].filter((r) => ((r.state === 'queued' && r.submissionId) || r.state === 'started') && !ackedIds.has(r.itemId)).map((r) => r.itemId),
     // What the relay holds about items, for a test or a person debugging it:
     // ids and states only.
     snapshot: () => ({ records: [...records.values()].map((r) => ({ ...r })), acked: [...ackedIds], handled: handledIds.size, pending: pendingIds.size, unread: unreadIds.size, notForUs: notForUsIds.size, waiting: waiting.map((e) => e.itemId), sending: sending?.event.itemId ?? null }),

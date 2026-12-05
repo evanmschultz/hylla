@@ -15,7 +15,8 @@
 // structured content. Every receipt names --recipient (default fake) as the
 // recipient, as the real serve names its channel author.
 // hylla_card_get with include_threads true also returns the card's entries as
-// one thread. {"modelSees": {item id: {to: [...]}}} makes every read the model
+// one thread, save a board change (an entry of kind board_change), which only
+// hylla_board_entry_get returns, as in the real serve. {"modelSees": {item id: {to: [...]}}} makes every read the model
 // makes (a call whose id is not the tee's own) show that item with that `to`:
 // the tee's read-back still sees the fixture table.
 
@@ -38,7 +39,8 @@ function read(name, a, byModel) {
   if (name !== 'hylla_card_get') return undefined;
   const card = cards[a.card_id] && seen(cards[a.card_id], byModel);
   if (a.include_threads !== true) return card;
-  const thread = Object.values(entries).filter((e) => e.card_id === a.card_id).map((e) => seen(e.entry, byModel));
+  // As the real serve: a board change line is never in a card's thread.
+  const thread = Object.values(entries).filter((e) => e.card_id === a.card_id && e.entry?.kind !== 'board_change').map((e) => seen(e.entry, byModel));
   if (!card && !thread.length) return undefined;
   return { ...(card ?? { card_id: a.card_id }), threads: [{ entries: thread }] };
 }

@@ -18,8 +18,9 @@
 // a reconnect, and names those still without one on its last stderr lines. A `hylla_card_ack` that
 // passes through it and succeeds, or an ack item of a `hylla_card_ack_batch` or
 // `hylla_board_batch` call, is told to the relay as `board_acked`, with the
-// receipt the serve's reply names: its card id, item id and recipient, which is
-// the session that acked; null when the tee cannot read a receipt from it.
+// receipt the serve's reply names: its receipt id, card id, item id and
+// recipient, which is the session that acked; null when the tee cannot read a
+// whole receipt from it.
 //
 // Usage: node mcp-tee.mjs --relay <event socket> --recipient <name> [--recipient <alias>...]
 //          [--read-timeout-ms <ms>] [--enabled-tools <json>] [--disabled-tools <json>]
@@ -181,21 +182,24 @@ function structured(result) {
 
 // What the serve's receipt says was acked, and who acked it: the recipient is
 // the acking session, the serve's own channel author. The serve itself refuses
-// an ack for an item not addressed to the session. The relay counts an ack only
-// when these match an item it handled and one of the session's names. A reply
-// the tee cannot read a receipt from gives null: the relay counts that ack as
-// one whose receipt is unreadable.
-const receiptOf = (r) => (r && typeof r === 'object' && !Array.isArray(r) ? {
-  cardId: typeof r.card_id === 'string' ? r.card_id : null,
-  itemId: typeof r.item_id === 'string' ? r.item_id : null,
-  recipient: typeof r.recipient === 'string' ? r.recipient : null,
-} : null);
+// an ack for an item not addressed to the session. Every ack route's receipt
+// (hylla_card_ack's reply, each hylla_card_ack_batch item, a landed
+// hylla_board_batch ack item's result) names the same four fields: receipt id,
+// card id, item id and recipient. A receipt missing any of them gives null, as
+// does a reply the tee cannot read: the relay counts that ack as one whose
+// receipt is unreadable. The relay counts an ack only when a whole receipt
+// matches an item it handled and one of the session's names.
+const filled = (v) => typeof v === 'string' && v.length > 0;
+const receiptOf = (r) => (r && typeof r === 'object' && !Array.isArray(r)
+  && filled(r.receipt_id) && filled(r.card_id) && filled(r.item_id) && filled(r.recipient)
+  ? { receiptId: r.receipt_id, cardId: r.card_id, itemId: r.item_id, recipient: r.recipient } : null);
 
 // The acks a successful reply landed, each with the receipt the reply names.
 // hylla_card_ack's reply is its receipt. A batch counts an item only when the
 // reply names that item's own outcome: a board batch item whose status is
-// `landed` (its result is the receipt), or a hylla_card_ack_batch item with
-// its receipt. A reply that names no outcomes confirms nothing.
+// `landed` (its result is the receipt), or the hylla_card_ack_batch item
+// naming its item id (the item is the receipt). A reply that names no outcomes
+// confirms nothing. receiptOf judges each receipt the same way.
 function landed(name, acked, result) {
   const value = structured(result);
   if (name === 'hylla_card_ack') return acked.map((a) => ({ ...a, receipt: receiptOf(value) }));
@@ -204,7 +208,7 @@ function landed(name, acked, result) {
   if (name === 'hylla_board_batch') {
     return acked.flatMap((a) => { const o = outcomes.find((x) => x?.index === a.index && x?.status === 'landed'); return o ? [{ ...a, receipt: receiptOf(o.result) }] : []; });
   }
-  return acked.flatMap((a) => { const o = outcomes.find((x) => x?.item_id === a.itemId && typeof x?.receipt_id === 'string' && x.receipt_id); return o ? [{ ...a, receipt: receiptOf(o) }] : []; });
+  return acked.flatMap((a) => { const o = outcomes.find((x) => x?.item_id === a.itemId); return o ? [{ ...a, receipt: receiptOf(o) }] : []; });
 }
 
 function main() {

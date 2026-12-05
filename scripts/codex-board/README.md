@@ -114,25 +114,34 @@ final report of each tee that named itself on the event socket. Then it writes
 one line on stderr:
 
 ```
-codex-board: <n> board item(s) queued; <a> item(s) acked by the model[; the Codex queue was refused: <message>][; events stopped: <reason>][; delivery ended: ...][; <m> not queued (<item id> on card <card id>, ...)][; <u> unknown, may or may not have reached the model (...)][; <k> not read here (...)][; not run, removed from the Codex queue: <item id> on card <card id>, ...][; may run on the old thread: ...][; queued but not acked, may have run without an ack or not run yet: ...][; <h> handed by the board server without the relay's receipt (...)][; <d> dropped by the board server while the relay was away (...)][; ack confirmation unknown (...)][; ack(s) not sent to the relay, so not counted (...)][; <o> ack for another item or recipient, not counted (...)][; <q> ack receipt(s) unreadable, not counted (...)][; <r> line(s) on the event socket not from the tee's connection, rejected][; no report from board server <pid>: losses unknown][; only a provisional report from board server <pid>: later losses unknown][; <advice>][; not for this session: <item id> on card <card id> to <names>, ...; add --alias if one is ours][; gave up waiting 8 s for the board server to stop: ...]
+codex-board: <n> board item(s) queued; <a> item(s) acked by the model[; the Codex queue was refused: <message>][; events stopped: <reason>][; delivery ended: ...][; <m> not queued (<item id> on card <card id>, ...)][; <u> unknown, may or may not have reached the model (...)][; <k> not read here (...)][; not run, removed from the Codex queue: <item id> on card <card id>, ...][; may run on the old thread: ...][; started on the old thread before it could be taken out: ...][; queued but not acked, may have run without an ack or not run yet: ...][; <h> handed by the board server without the relay's receipt (...)][; <d> dropped by the board server while the relay was away (...)][; ack confirmation unknown (...)][; ack(s) not sent to the relay, so not counted (...)][; <o> ack for another item or recipient, not counted (...)][; <q> ack receipt(s) unreadable or incomplete, not counted (...)][; <r> line(s) on the event socket not from the tee's connection, rejected][; no report from board server <pid>: losses unknown][; only a provisional report from board server <pid>: later losses unknown][; <advice>][; not for this session: <item id> on card <card id> to <names>, ...; add --alias if one is ours][; gave up waiting 8 s for the board server to stop: ...]
 ```
 
 `queued` counts lines the app-server put in the queue. A queued line is not a
 read: `acked by the model` counts the ack calls that passed through the tee and
 succeeded. The serve itself refuses an ack for an item not addressed to the
 session. Its receipt's `recipient` is the session that acked, the serve's own
-channel author. An ack counts only when its receipt names an item the relay
-was handed, that item's card, and one of the session's names as that session.
-Any other ack is named as `ack for another item or recipient`, not counted. A
-successful ack reply the tee cannot read a receipt from is named as `ack
-receipt unreadable`, not counted, unless the item is acked later. Once an
+channel author. Every ack route (`hylla_card_ack`, each item of
+`hylla_card_ack_batch`, each landed ack item of `hylla_board_batch`) must
+give a receipt with its receipt id, card, item and recipient. An ack counts only
+when that whole receipt names an item the relay was handed, that item's card,
+and one of the session's names as that session. Any other ack is named as `ack
+for another item or recipient`, not counted. A successful ack reply the tee
+cannot read a whole receipt from (none, or one missing any of the four) is
+named as `ack receipt unreadable or incomplete`, not counted, unless the item
+is acked later. A line the tee sends again after a reconnect (the same tee and
+seq) is confirmed again but judged and counted once. Once an
 item is acked, every later ack for it is ignored. An ack for an item the relay
 has not recorded yet waits for it, at most 60 s and 1000 acks at once, and is
 judged when the item is recorded; past that, or at the relay's close, it is
 named as an ack for another item. Lines on the event
 socket from a connection that did not begin with the tee's hello are counted
 as rejected. Each queued item the model did not ack is named, as it may have run
-without an ack or not run yet. Before it stops the app-server, the launcher
+without an ack or not run yet; a line the app-server showed starting counts
+here even when its queue/add reply was lost. Each list the relay keeps names
+at most 100 ids; where its count is larger, the final line says how many more
+it did not name (`N more not named (past the list's cap)`), and so for items
+whose records went at the record cap. Before it stops the app-server, the launcher
 waits up to 8 s while the relay takes its lines that have not started out of
 Codex's queue (see below). The advice clause says how to find each item that may not have
 reached the model, names an ack only for items that were read back, and names
@@ -148,7 +157,15 @@ those lines, control and bidi characters show as `?`, as in a TUI warning.
 - `mcp-tee.mjs` is the `hylla_board` MCP server the app-server starts. It runs
   the real serve, passes every line both ways, and reads each channel item back
   (`hylla_board_entry_get`, or `hylla_card_get` for a card) before it sends it
-  to the relay. It keeps each item, ack and not-for-us notice until the relay's
+  to the relay. An item whose read the tool filters turn off is marked
+  `verification unavailable`: the relay never queues it, and tells the TUI
+  how to find it.
+- Every queued line and every recovery text name the read that returns the
+  exact item: `hylla_board_entry_get` by its id for any kind but a card, when
+  the filters allow it; else `hylla_card_get` with its thread for a comment,
+  question, follow-up or answer. A board change is in no card read (the serve
+  leaves it out of the thread), so with `hylla_board_entry_get` off it is
+  found only in the Hylla app. It keeps each item, ack and not-for-us notice until the relay's
   `received` line, and writes a report the final line reads.
 - `relay.mjs` forwards the TUI's frames to the app-server unchanged and binds
   the thread from the TUI's own `thread/start` reply. It writes nothing on the
@@ -209,8 +226,10 @@ those lines, control and bidi characters show as `?`, as in a TUI warning.
     refused, or no answer came), and a line whose queue/add reply named no
     submission id, are named as `may run on the old thread`. A line the
     app-server showed starting before the TUI left is not named there; one it
-    showed starting on the old thread while the drain ran is named in the TUI
-    warning as `started on the old thread before it could be taken out`.
+    showed starting on the old thread after the TUI left (while the drain ran,
+    or while its queue/add reply was still on its way, or lost) is named in the
+    TUI warning and the final line as `started on the old thread before it
+    could be taken out`.
   - The relay's record of an item holds ids and states only, never its text,
     title or author. A session keeps at most 1000 records, in every state.
     Past that the oldest finished records go. When 1000 lines are still
