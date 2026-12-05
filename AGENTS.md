@@ -375,10 +375,10 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
      merges it with `--ff-only`.
   4. That orch runs, from the main checkout,
      `cargo xtask heavy-run --holder <its name> --wait -- sh tools/install.sh` (route 2: the run
-     service takes no checkout outside this repository), and posts the install's last lines on
+     service takes no checkout of another repository, and `tools/` is one), and posts the install's last lines on
      the card.
   5. After a good install the builder removes its clone. After a failed one nothing is
-     installed, and the builder fixes forward on a new branch. That orch puts a bad install back
+     installed; `tools/` keeps the merged commit, and the builder fixes forward on a new branch. That orch puts a bad install back
      with `sh tools/install.sh --rollback`.
   (card fc97ba5c-5998-4e83-a8dc-2d6f55bddb7e)
 - When the developer says "update AGENTS.md" or "update the constitutions", orch does the steps
@@ -513,7 +513,7 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
   asking the developer: the contents of build folders, test apps, saved compile state, old run logs.
   Before a removal, check that the path is inside one of the two volumes and that no run is
   live in it (`lsof +D <folder>`). Never the folders under "Never touch" while in use, never the run
-  service's own files, never a path outside the two volumes. Any other agent asks the developer on
+  service's own files, never a path outside the two volumes but as the next bullet says. Any other agent asks the developer on
   its own Q card before such a removal.
 - On `/Volumes/Theseus`, the orch that owns the standing tooling duty row may empty
   `hylla-build-tools` when `lsof +D /Volumes/Theseus/hylla-build-tools` shows nothing. The tools'
@@ -653,7 +653,7 @@ Use memory only for short-lived notes. Each note names its replacement card with
 
 ## shared: non-orch agents use read-only git
 
-Orch alone pushes, opens and merges pull requests, merges main into branches, cuts branches, and makes and removes worktrees. A builder commits on its own branch in the worktree orch gave it, or on a branch it makes in its own clone of `tools/` (AGENTS.md "Local tools"): one lowercase conventional subject, no body. It never pushes, merges, switches a branch or touches another worktree. Every other agent (verifier, researcher, planner, helper) uses read-only git, even if a brief asks for a write. A saved component keeps its caller's limit.
+Orch alone pushes, opens and merges pull requests, merges main into branches, cuts branches, and makes and removes worktrees. A builder commits on its own branch in the worktree orch gave it, or on a branch it makes in its own clone of `tools/` (AGENTS.md "Local tools"): one lowercase conventional subject, no body. It never pushes, merges, switches a branch (making its branch in its clone of `tools/` aside) or touches another worktree. Every other agent (verifier, researcher, planner, helper) uses read-only git, even if a brief asks for a write. A saved component keeps its caller's limit.
 
 ## shared: user-facing renames need developer approval
 
