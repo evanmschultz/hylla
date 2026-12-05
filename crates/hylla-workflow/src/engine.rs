@@ -2149,6 +2149,15 @@ async fn run_conditional<S: AgentSpawner + 'static>(
         return Err(StepOrEngine::Cancelled);
     }
 
+    // Logged before the predicate runs, so a watcher knows the check has begun.
+    ctx.emit_caused(
+        EventName::ConditionalEvaluating,
+        cause.clone(),
+        Some(key_str.clone()),
+        json!({}),
+    )
+    .await?;
+
     let rt = HookRuntime::with_kinds(HookLimits::default(), seed, (*ctx.hook_kinds).clone());
     let selected = select_arm_or_cancel(rt, arms.clone(), resolved.clone(), &ctx.cancel).await?;
 
@@ -4367,6 +4376,91 @@ mod tests {
                 .expect("probe join");
             assert_eq!(probed, 7);
         });
+    }
+
+    /// A cancel that arrives while a conditional checks its predicate ends the
+    /// run as cancelled, through `Engine::run`. The test cancels on the
+    /// `conditional_evaluating` event, never on the clock. The predicate never
+    /// ends by itself, so without the cancel the run fails at the hook deadline
+    /// instead.
+    #[tokio::test]
+    async fn a_cancel_during_a_predicate_cancels_the_run() {
+        let (_tmp, cache) = cache_dir();
+        let emitter = emitter().await;
+        let d = cond_def(
+            Inputs::new(),
+            vec![
+                arm(Some("(() => { while (true) {} })()"), "t"),
+                arm(None, "d"),
+            ],
+        );
+        let fake = FakeHarness::new(|_| panic!("a cancelled conditional runs no arm"));
+        let mut live = emitter.subscribe();
+        let engine = Engine::new(fake, cache, emitter.clone(), 4, RetryPolicy::none());
+        let cancel = CancelToken::new();
+        let run = engine.run(seeded_spec("r", d, 1), cancel.clone());
+        let drive = async {
+            await_events(&mut live, EventName::ConditionalEvaluating, 1).await;
+            cancel.cancel();
+        };
+        let (r, ()) = tokio::time::timeout(HOLD_WAIT, async { tokio::join!(run, drive) })
+            .await
+            .expect("the run ends once cancelled");
+        let r = r.expect("a cancel is a run outcome, not an error");
+        assert_eq!(r.status, RunStatus::Cancelled);
+
+        let names: Vec<(String, Option<String>)> = emitter
+            .events_after(Some("0"), Some("r"), None)
+            .await
+            .expect("evs")
+            .items
+            .into_iter()
+            .map(|e| (e.name.wire().to_owned(), e.step_key))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("run_started".to_owned(), None),
+                ("conditional_evaluating".to_owned(), Some("c".to_owned())),
+                ("run_cancelled".to_owned(), None),
+            ],
+        );
+    }
+
+    /// A conditional logs `conditional_evaluating` once per predicate check,
+    /// before the `gate_passed` naming its arm; a completion-cache hit checks
+    /// no predicate and logs none.
+    #[tokio::test]
+    async fn conditional_evaluating_is_logged_per_check_and_not_on_a_cache_hit() {
+        let (_tmp, cache) = cache_dir();
+        let emitter = emitter().await;
+        let d = || cond_def(Inputs::new(), vec![arm(Some("true"), "t"), arm(None, "d")]);
+        for (case, fake) in [
+            (
+                "a miss checks",
+                FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)),
+            ),
+            (
+                "a hit checks nothing",
+                FakeHarness::new(|_| panic!("a hit runs no arm")),
+            ),
+        ] {
+            Engine::new(fake, cache.clone(), emitter.clone(), 4, RetryPolicy::none())
+                .run(seeded_spec("r", d(), 1), CancelToken::new())
+                .await
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+        }
+        let at_c: Vec<String> = emitter
+            .events_after(Some("0"), Some("r"), None)
+            .await
+            .expect("evs")
+            .items
+            .into_iter()
+            .filter(|e| e.step_key.as_deref() == Some("c"))
+            .map(|e| e.name.wire().to_owned())
+            .filter(|n| n == "conditional_evaluating" || n == "gate_passed")
+            .collect();
+        assert_eq!(at_c, ["conditional_evaluating", "gate_passed"]);
     }
 
     /// AC6/AC7 (same-seed byte replay): two fresh runs (distinct run ids, distinct

@@ -1,5 +1,5 @@
 //! Declared workflow event vocabulary + envelope + persist-then-broadcast
-//! emitter (DES-183's agent-honesty surface).
+//! emitter (the agent-honesty surface).
 //!
 //! Event names are an OPEN registry: a name exists because a row in
 //! `settings.db`'s `workflow_event_names` declares it, with its scope and the
@@ -142,11 +142,15 @@ impl EventName {
     /// A completed agent's transcript was promoted to audit.db.
     pub const AgentPromotedToAudit: EventName =
         EventName::seed("agent_promoted_to_audit", EventScope::Agent, None);
+    /// A conditional began to check its predicates; a cache hit checks none
+    /// and logs none. It moves no card: the `gate_passed` that follows does.
+    pub const ConditionalEvaluating: EventName =
+        EventName::seed("conditional_evaluating", EventScope::Gate, None);
 }
 
 impl EventName {
     /// Every seed handle, in seed-row order.
-    pub const SEEDED: [EventName; 21] = [
+    pub const SEEDED: [EventName; 22] = [
         EventName::RunStarted,
         EventName::RunFailed,
         EventName::RunCancelled,
@@ -168,6 +172,7 @@ impl EventName {
         EventName::AgentSpawned,
         EventName::AgentPromotedToAudit,
         EventName::HumanGateExpired,
+        EventName::ConditionalEvaluating,
     ];
 
     const fn seed(wire: &'static str, scope: EventScope, column: Option<Column>) -> EventName {
@@ -819,12 +824,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// AC4: the golden seed snapshot — the EXACT 21 seed names, in order, and
+    /// AC4: the golden seed snapshot — the EXACT 22 seed names, in order, and
     /// `wire()` agreeing with `serde` Serialize. Any add/rename/drop of a seed
     /// breaks this on purpose.
     #[test]
     fn golden_event_name_snapshot() {
-        const EXPECTED: [&str; 21] = [
+        const EXPECTED: [&str; 22] = [
             "run_started",
             "run_failed",
             "run_cancelled",
@@ -846,6 +851,7 @@ mod tests {
             "agent_spawned",
             "agent_promoted_to_audit",
             "human_gate_expired",
+            "conditional_evaluating",
         ];
         assert_eq!(EventName::SEEDED.len(), EXPECTED.len());
         for (name, expect) in EventName::SEEDED.into_iter().zip(EXPECTED) {

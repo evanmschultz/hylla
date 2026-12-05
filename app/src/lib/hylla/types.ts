@@ -912,6 +912,7 @@ export const SEEDED_WORKFLOW_EVENT_NAMES = [
   "agent_spawned",
   "agent_promoted_to_audit",
   "human_gate_expired",
+  "conditional_evaluating",
 ] as const;
 
 /** One name Hylla itself seeds — the subset a consumer may reason about. */

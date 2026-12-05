@@ -287,7 +287,7 @@ mod tests {
         let db = SettingsDb::open_in_memory().await.expect("open");
         let events = db.vocab_event_list(None).await.expect("events").items;
         let columns = db.vocab_column_list(None).await.expect("columns").items;
-        assert_eq!(events.len(), 21);
+        assert_eq!(events.len(), 22);
         assert_eq!(columns.len(), 9);
         let waiting = db
             .vocab_event_get("human_gate_waiting")
@@ -308,7 +308,7 @@ mod tests {
         }
         uuids.sort_unstable();
         uuids.dedup();
-        assert_eq!(uuids.len(), 30);
+        assert_eq!(uuids.len(), 31);
     }
 
     /// Only the shipped "needs you" column asks the developer; the choice is the
