@@ -144,10 +144,10 @@
   position: absolute;
   transform: translate(-50%, -50%);
   padding: 0 0.25rem;
-  border-radius: 0.25rem;
+  border-radius: var(--radius-sm);
   background: var(--background);
   color: var(--muted-foreground);
-  font-size: max(var(--fs-small, 0.6875rem), calc(var(--fs-body, 0.75rem) / var(--flow-k, 1)));
+  font-size: max(var(--fs-body, 0.75rem), calc(var(--fs-small, 0.6875rem) / var(--flow-k, 1)));
   line-height: 1.2;
   white-space: nowrap;
   pointer-events: none;
