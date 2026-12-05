@@ -3383,15 +3383,18 @@ struct ServerStart {
 
 impl ServerStart {
     /// Starts the servers on the blocking pool. The workspace copy, its
-    /// canonical paths and a warm entry's resync are plain file work: on a
-    /// runtime thread they would hold that thread, and on a single-threaded
-    /// runtime the parse itself, for as long as they take.
+    /// canonical paths and a warm entry's resync are plain file work, kept
+    /// off the runtime's threads. The start's own requests run by `block_on`
+    /// on the runtime: on a multi-threaded runtime, as ingests run, they move
+    /// beside the parse; on a single-threaded one, as many tests run, they
+    /// move only while the runtime's one thread waits. Its time counts from
+    /// here, so it includes any wait for a blocking thread.
     fn spawn(artifact: &ArtifactRef, plan: ServerStartPlan) -> Self {
         tracing::info!(artifact = %artifact, phase = "lsp.start", "ingest phase started");
         let servers = plan.detected.len();
         let runtime = tokio::runtime::Handle::current();
+        let started = std::time::Instant::now();
         let task = tokio::task::spawn_blocking(move || {
-            let started = std::time::Instant::now();
             let ServerStartPlan {
                 pool,
                 session,
@@ -3502,8 +3505,10 @@ impl Default for Deferred {
 impl DeferredTrace {
     /// Writes the held lines to `trace`, then passes each later line straight
     /// on. The held lines wait for room in the trace's channel: they come in
-    /// one burst, which can be larger than its declared capacity. Lines the
-    /// start records meanwhile are held too, so the order stays the start's.
+    /// one burst, which can be larger than its declared capacity. Before the
+    /// switch the channel drains, so the burst does not leave it full for the
+    /// lines passed on, which never wait. Lines the start records meanwhile
+    /// are held too, so the order stays the start's.
     async fn attach(&self, trace: &crate::lsp::trace::RunTrace) {
         loop {
             let held = {
@@ -3512,15 +3517,23 @@ impl DeferredTrace {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 match &mut *state {
-                    Deferred::Held(held) if !held.is_empty() => std::mem::take(held),
-                    Deferred::Held(_) => {
-                        *state = Deferred::Passed(trace.sink("lsp.start"));
-                        return;
-                    }
+                    Deferred::Held(held) => std::mem::take(held),
                     Deferred::Passed(_) => return,
                 }
             };
-            trace.record_held("lsp.start", &held).await;
+            if held.is_empty() {
+                trace.wait_until_drained().await;
+                let mut state = self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if matches!(&*state, Deferred::Held(held) if held.is_empty()) {
+                    *state = Deferred::Passed(trace.sink("lsp.start"));
+                    return;
+                }
+            } else {
+                trace.record_held("lsp.start", &held).await;
+            }
         }
     }
 }
@@ -8169,11 +8182,8 @@ mod tests {
         }
     }
 
-    /// Lines a start recorded before the trace file opened all reach it, in
-    /// order, though they are many more than the trace's channel holds at
-    /// once.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn held_start_lines_all_reach_a_trace_smaller_than_their_burst() {
+    /// The lines one scripted start records while no trace is attached.
+    async fn scripted_start_handshake() -> Vec<RequestTraceEvent> {
         let (_dir, root) = rust_repo();
         let (_ws, workspace) = workspace_base();
         let (blobs, _bd) = blob_store();
@@ -8216,7 +8226,44 @@ mod tests {
             Deferred::Passed(_) => panic!("no trace was attached"),
         };
         assert!(!handshake.is_empty(), "the start traced nothing");
-        for _ in 1..64 {
+        handshake
+    }
+
+    /// A start line recorded just after the held lines were replayed is not
+    /// lost to a channel the replay left full: the switch to passing lines
+    /// straight on waits until the channel has room again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_first_start_line_after_the_replay_waits_for_room() {
+        let handshake = scripted_start_handshake().await;
+        let [first, later, ..] = handshake.as_slice() else {
+            panic!("the start traced fewer than two lines: {handshake:?}");
+        };
+        let (trace, mut tap) = crate::lsp::trace::RunTrace::held_open(1);
+        let deferred = DeferredTrace::default();
+        deferred.record(first);
+        let mut attach = std::pin::pin!(deferred.attach(&trace));
+        assert!(
+            futures::poll!(attach.as_mut()).is_pending(),
+            "the replay filled the channel, so the switch must wait for room"
+        );
+        deferred.record(later);
+        let ((), seen) = tokio::join!(attach, async { [tap.next().await, tap.next().await] });
+        deferred.record(later);
+        let after = tap.next().await;
+        trace.check().expect("the line after the switch found room");
+        let key = |event: &RequestTraceEvent| Some((event.method.clone(), event.request_id));
+        assert_eq!(seen, [key(first), key(later)]);
+        assert_eq!(after, key(later));
+    }
+
+    /// Lines a start recorded before the trace file opened all reach it, in
+    /// order, though they are many more than the trace's channel holds at
+    /// once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn held_start_lines_all_reach_a_trace_smaller_than_their_burst() {
+        let handshake = scripted_start_handshake().await;
+        let deferred = DeferredTrace::default();
+        for _ in 0..64 {
             for event in &handshake {
                 deferred.record(event);
             }
