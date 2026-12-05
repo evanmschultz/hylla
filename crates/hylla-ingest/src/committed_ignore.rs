@@ -69,6 +69,11 @@ impl CommittedIgnore {
 
     /// Whether root-relative file `path` is left out.
     pub(crate) fn ignores(&self, path: &Utf8Path) -> bool {
+        self.ignores_entry(path, false)
+    }
+
+    /// Whether root-relative `path`, a folder when `is_dir`, is left out.
+    pub(crate) fn ignores_entry(&self, path: &Utf8Path, is_dir: bool) -> bool {
         if self.rules.is_empty() {
             return false;
         }
@@ -82,7 +87,7 @@ impl CommittedIgnore {
                 return true;
             }
         }
-        self.decide(path, false)
+        self.decide(path, is_dir)
     }
 
     /// The nearest rule file with a matching pattern decides; none ignores

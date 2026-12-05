@@ -210,7 +210,6 @@ impl World {
                 "default",
                 "--artifact-id",
                 "github.com/hylla-io/ts-readiness-fixture",
-                "--allow-dirty",
             ])
             .output()
             .expect("spawn hylla");
