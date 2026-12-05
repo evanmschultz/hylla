@@ -3235,6 +3235,14 @@ pub trait Storage: Send + Sync {
     }
 
     /// Streams pinned incident edges for an identity set. `incoming` selects targets.
+    ///
+    /// Order: outgoing edges (`incoming` false) stream by source, then target,
+    /// edge family and relation kind; incoming edges by target, then source,
+    /// edge family and relation kind. Identities compare as their bytes. A
+    /// `kinds` filter keeps that order, so the first edge of a kind among one
+    /// identity's edges of every kind is the first a read of that kind alone
+    /// streams: a caller may take an identity's first edge of a kind as the one
+    /// it names, and from either read.
     fn edges_by_ids_at(
         &self,
         _scope: &Scope,
