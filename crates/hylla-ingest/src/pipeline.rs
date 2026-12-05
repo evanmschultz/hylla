@@ -6314,8 +6314,8 @@ mod tests {
     /// build embedded still holds an open vector on its lock file node; an
     /// ingest that finds the lock file unchanged closes that vector row. The
     /// test reads the store's vector rows for the node, not a search: a
-    /// default search leaves lock files out, so it would pass with or without
-    /// the row.
+    /// default search leaves the background kinds out, lock files among them,
+    /// so it would pass with or without the row.
     #[tokio::test]
     async fn a_kept_lock_file_does_not_keep_an_older_builds_vector() {
         use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
