@@ -1,3 +1,3 @@
-# SYNTHETIC bad-nature fixture (OQ6) — RetractionNature value outside the known set must fail loud.
+# SYNTHETIC bad-nature fixture — RetractionNature value outside the known set must fail loud.
 Record ID,Title,Subject,Institution,Journal,Publisher,Country,Author,URLS,ArticleType,RetractionDate,RetractionDOI,RetractionPubMedID,OriginalPaperDate,OriginalPaperDOI,OriginalPaperPubMedID,RetractionNature,Reason,Paywalled,Notes
 1,Synthetic Study D,Biology,Synthetic U,Journal of Synthesis,Synthetic Press,United States,D. Author,,Research Article,8/4/2023 0:00,10.1234/bad.d,0,4/4/2021 0:00,10.1234/synthetic.d,0,Banana,Unknown,No,synthetic
