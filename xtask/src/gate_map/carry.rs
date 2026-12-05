@@ -851,7 +851,10 @@ mod tests {
                 GROUPS
                     .iter()
                     .filter_map(|g| g.parts)
-                    .flat_map(|p| (1..=6).map(move |k| format!("{p} {k}/6"))),
+                    .flat_map(|p| {
+                        let n = super::super::HOSTED_TEST_PARTS;
+                        (1..=n).map(move |k| format!("{p} {k}/{n}"))
+                    }),
             )
             .chain(["changes", "quick", "gate"].map(str::to_owned))
             .collect();

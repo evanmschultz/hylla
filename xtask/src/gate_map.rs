@@ -2147,11 +2147,12 @@ pub const HOSTED_TEST_PARTS: u32 = 6;
 pub const ONE_PART_MAX_PACKAGES: usize = 4;
 
 /// The hosted `rust-tests` matrix for `packages` (as [`test_packages`] names them): `[1]` for a
-/// selection of at most [`ONE_PART_MAX_PACKAGES`] packages or none, every part up to
-/// [`HOSTED_TEST_PARTS`] for a wider one or `--workspace`.
+/// selection of one to [`ONE_PART_MAX_PACKAGES`] packages, every part up to [`HOSTED_TEST_PARTS`]
+/// for a wider one, `--workspace` or a blank list (the workflow's Tests step runs the whole
+/// workspace for a blank list).
 pub fn hosted_test_parts(packages: &str) -> String {
     let count = packages.split_whitespace().count();
-    let parts = if packages.trim() == "--workspace" || count > ONE_PART_MAX_PACKAGES {
+    let parts = if count == 0 || packages.trim() == "--workspace" || count > ONE_PART_MAX_PACKAGES {
         HOSTED_TEST_PARTS
     } else {
         1
@@ -7369,18 +7370,27 @@ GATE_FLAKES=/owned/flakes
             "{names:?}"
         );
         assert!(!names.contains("hylla-model"), "{names:?}");
-        assert_eq!(docs["test_parts"], "[1]", "{docs:?}");
+        // A blank package list is the wide split; the `rust-tests` job is skipped when `test` is false.
+        assert_eq!(docs["test"], "false", "{docs:?}");
+        assert_eq!(docs["test_parts"], all_parts(), "{docs:?}");
         assert_eq!(leaf["test_parts"], "[1]", "{leaf:?}");
-        assert_eq!(unknown["test_parts"], "[1,2,3,4,5,6]", "{unknown:?}");
+        assert_eq!(unknown["test_parts"], all_parts(), "{unknown:?}");
     }
 
-    /// A narrow selection runs its hosted tests as one part; a wide one or every package as
-    /// `HOSTED_TEST_PARTS`.
+    /// The matrix list of every hosted test part, `[1,...,HOSTED_TEST_PARTS]`.
+    fn all_parts() -> String {
+        let list: Vec<String> = (1..=HOSTED_TEST_PARTS).map(|k| k.to_string()).collect();
+        format!("[{}]", list.join(","))
+    }
+
+    /// A narrow selection runs its hosted tests as one part; a wide one, every package or a blank
+    /// list as `HOSTED_TEST_PARTS`.
     #[test]
     fn the_hosted_test_parts_follow_the_selection_size() {
-        let six = "[1,2,3,4,5,6]";
+        let six = all_parts();
+        let six = six.as_str();
         let cases: &[(&str, &str, &str)] = &[
-            ("nothing selected", "", "[1]"),
+            ("nothing selected", "", six),
             ("xtask alone", "xtask", "[1]"),
             ("two packages", "mapeq xtask", "[1]"),
             (
