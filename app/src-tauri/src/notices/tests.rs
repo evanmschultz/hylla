@@ -425,13 +425,15 @@ fn the_request_and_outcome_wire_shapes_are_what_the_webview_speaks() {
     assert_eq!(
         serde_json::to_value(NoticeOutcome {
             desktop: DesktopRoute::System,
-            desktop_error: Some("refused".to_owned()),
+            desktop_error: Some(PostError::TimedOut),
             phone: PhoneRoute::DesktopInUse,
             phone_error: None,
             board_unchecked: true,
         })
         .unwrap(),
-        serde_json::json!({"desktop": "system", "desktopError": "refused",
+        serde_json::json!({"desktop": "system",
+                           "desktopError": {"kind": "timed_out",
+                                            "message": PostError::TimedOut.to_string()},
                            "phone": "desktop_in_use", "phoneError": null,
                            "boardUnchecked": true})
     );
@@ -1167,8 +1169,8 @@ async fn a_desktop_notice_that_fails_still_reaches_the_phone() {
         "{outcome:?}"
     );
     assert_eq!(
-        outcome.desktop_error.as_deref(),
-        Some("Notification Center refused it"),
+        outcome.desktop_error,
+        Some(PostError::Failed("Notification Center refused it".to_owned())),
         "the desktop's failure is reported"
     );
     assert_eq!(outcome.phone_error, None, "{outcome:?}");
@@ -1219,7 +1221,12 @@ async fn a_post_macos_refuses_is_heard_on_the_phone() {
         (DesktopRoute::System, PhoneRoute::Sent),
         "{outcome:?}"
     );
-    assert!(outcome.desktop_error.is_some(), "{outcome:?}");
+    // The webview tells a standing refusal from one failed post by `kind`.
+    assert_eq!(
+        serde_json::to_value(&outcome).expect("outcome")["desktopError"],
+        serde_json::json!({"kind": "refused", "message": PostError::Refused.to_string()}),
+        "{outcome:?}"
+    );
     assert_eq!(log.lock().expect("log").len(), 1, "the phone heard nothing");
 }
 

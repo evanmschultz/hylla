@@ -168,8 +168,9 @@ pub enum PhoneRoute {
 pub struct NoticeOutcome {
     pub desktop: DesktopRoute,
     /// The system notice was due and could not be shown; the phone's route is
-    /// decided and attempted all the same.
-    pub desktop_error: Option<String>,
+    /// decided and attempted all the same. Typed, so the webview says a
+    /// standing refusal once and a failed post each time.
+    pub desktop_error: Option<PostError>,
     pub phone: PhoneRoute,
     pub phone_error: Option<String>,
     /// The phone was due this wait, but whether a board question already
@@ -729,7 +730,6 @@ where
         (Ok(_), _) => {}
     }
     let (phone, phone_error) = pushed.unwrap_or((phone, None));
-    let desktop_error = desktop_error.map(|e| e.to_string());
     // Kinds and routes only: the text can name a command or a path.
     log::info!(
         "notices: {:?} went to desktop {desktop:?}, phone {phone:?}",

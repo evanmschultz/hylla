@@ -30,7 +30,7 @@ beforeEach(() => {
 });
 
 describe("a system notice that did not show", () => {
-  it("says the person turned Hylla's notices off once per run, and every other failure each time", async () => {
+  it("says a standing refusal once per run, and every other failure each time", async () => {
     const cases: {
       label: string;
       failure: unknown;
@@ -42,6 +42,12 @@ describe("a system notice that did not show", () => {
         failure: REFUSED,
         toasts: 1,
         words: REFUSED.message,
+      },
+      {
+        label: "no notification center",
+        failure: { kind: "no_centre", message: "not an app bundle" },
+        toasts: 1,
+        words: "not an app bundle",
       },
       {
         label: "the main thread did not take it in time",
