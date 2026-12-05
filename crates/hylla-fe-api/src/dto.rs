@@ -1632,6 +1632,20 @@ pub struct KanbanCardEdge {
     /// by node id. Absent for every other edge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
+    /// How many stored links the edge stands for, as the core read counts
+    /// them. Absent on the wire when one.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub count: usize,
+}
+
+/// An edge's count when the wire carries none.
+const fn one() -> usize {
+    1
+}
+
+/// Whether an edge's count is the one the wire leaves out.
+const fn is_one(count: &usize) -> bool {
+    *count == 1
 }
 
 /// Whether the cards that wait on the focus were read.
@@ -2540,6 +2554,34 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    /// An edge's count is on the wire only when it is above one, and an edge
+    /// that carries none reads as one.
+    #[test]
+    fn a_card_edge_carries_its_count_only_above_one() {
+        let edge = |count| KanbanCardEdge {
+            from: "a".into(),
+            to: "b".into(),
+            kind: KanbanCardEdgeKind::Link,
+            entry: None,
+            count,
+        };
+        for (count, wire) in [
+            (
+                1,
+                serde_json::json!({"from": "a", "to": "b", "kind": "link"}),
+            ),
+            (
+                3,
+                serde_json::json!({"from": "a", "to": "b", "kind": "link", "count": 3}),
+            ),
+        ] {
+            let value = serde_json::to_value(edge(count)).expect("to_value");
+            assert_eq!(value, wire, "count {count}");
+            let back: KanbanCardEdge = serde_json::from_value(wire).expect("from_value");
+            assert_eq!(back, edge(count), "count {count}");
+        }
+    }
 
     #[test]
     fn parse_node_id_round_trips_a_plain_string() {

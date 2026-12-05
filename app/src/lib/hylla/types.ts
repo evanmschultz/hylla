@@ -1961,6 +1961,11 @@ export interface KanbanCardEdge {
    * Absent for every other edge.
    */
   entry?: string;
+  /**
+   * How many stored links the edge stands for. Absent when one, and for a
+   * parent or a wait edge.
+   */
+  count?: number;
 }
 
 /**

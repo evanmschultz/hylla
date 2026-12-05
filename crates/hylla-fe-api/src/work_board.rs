@@ -734,6 +734,7 @@ fn card_edge(edge: CardEdge) -> KanbanCardEdge {
             CardEdgeKind::Wait => KanbanCardEdgeKind::Wait,
         },
         entry: edge.entry.map(|entry| entry.as_str().to_owned()),
+        count: edge.count,
     }
 }
 
@@ -3071,6 +3072,75 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    /// A core edge maps to its client edge whole: kind, ends, entry and
+    /// count. A count of one is absent on the wire; any other is there.
+    #[test]
+    fn a_card_edge_maps_to_its_client_edge_whole() {
+        let artifact = ArtifactRef::new(WORK_ARTIFACT_ID, WORK_BRANCH).expect("artifact");
+        let id = |key: &str| {
+            hylla_model::NodeIdBuilder::new(&artifact)
+                .segment("card")
+                .segment(key)
+                .build()
+        };
+        let (a, b, e) = (id("a"), id("b"), id("e"));
+        let cases = [
+            (
+                "a parent edge",
+                CardEdgeKind::Parent,
+                None,
+                1,
+                KanbanCardEdgeKind::Parent,
+                serde_json::json!({"from": a.as_str(), "to": b.as_str(), "kind": "parent"}),
+            ),
+            (
+                "a wait edge",
+                CardEdgeKind::Wait,
+                None,
+                1,
+                KanbanCardEdgeKind::Wait,
+                serde_json::json!({"from": a.as_str(), "to": b.as_str(), "kind": "wait"}),
+            ),
+            (
+                "a link of one",
+                CardEdgeKind::Link,
+                None,
+                1,
+                KanbanCardEdgeKind::Link,
+                serde_json::json!({"from": a.as_str(), "to": b.as_str(), "kind": "link"}),
+            ),
+            (
+                "a link of three to an entry",
+                CardEdgeKind::Link,
+                Some(e.clone()),
+                3,
+                KanbanCardEdgeKind::Link,
+                serde_json::json!({"from": a.as_str(), "to": b.as_str(), "kind": "link", "entry": e.as_str(), "count": 3}),
+            ),
+        ];
+        for (name, kind, entry, count, client_kind, wire) in cases {
+            let edge = card_edge(CardEdge {
+                from: a.clone(),
+                to: b.clone(),
+                kind,
+                entry: entry.clone(),
+                count,
+            });
+            assert_eq!(
+                edge,
+                KanbanCardEdge {
+                    from: a.as_str().to_owned(),
+                    to: b.as_str().to_owned(),
+                    kind: client_kind,
+                    entry: entry.map(|entry| entry.as_str().to_owned()),
+                    count,
+                },
+                "{name}"
+            );
+            assert_eq!(serde_json::to_value(&edge).expect("json"), wire, "{name}");
+        }
+    }
 
     /// A refusal names an item in the board's word, with the article it takes.
     #[test]
