@@ -272,7 +272,7 @@ pub fn secs_of_rfc3339(text: &str) -> Option<u64> {
 }
 
 /// Days since 1970-01-01 of the proleptic Gregorian date `y`-`m`-`d`; the inverse of [`civil`].
-/// xtask holds the same rule (`nightly_timer::days_from_civil`); a change updates both.
+/// xtask holds the same rule (`gate_stamp::days_from_civil`); a change updates both.
 fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
