@@ -363,7 +363,7 @@ struct State {
 /// without rowids), the parent table and the key's number.
 type ForeignKeyRow = (String, Option<i64>, String, i64);
 
-type Failed = (Phase, Why);
+pub(crate) type Failed = (Phase, Why);
 
 fn copy_and_clean<E: BackupEdge + ?Sized>(
     edge: &E,
@@ -527,7 +527,7 @@ fn name_part(part: String) -> Result<String, Failed> {
 /// Readies the folder `backups`: made open to its owner only when absent,
 /// and refused when it is a link, not a folder, someone else's, or open to
 /// others.
-fn prepare_folder<E: BackupEdge + ?Sized>(
+pub(crate) fn prepare_folder<E: BackupEdge + ?Sized>(
     edge: &E,
     dir: &Path,
     backups: &Path,
@@ -745,12 +745,16 @@ fn open_immutable(path: &Path) -> rusqlite::Result<Connection> {
 }
 
 fn hash(path: &Path) -> io::Result<(u64, String)> {
-    let mut file = std::fs::File::open(path)?;
+    hash_of(std::fs::File::open(path)?)
+}
+
+/// The size and lowercase-hex SHA-256 of every byte `reader` gives.
+pub(crate) fn hash_of(mut reader: impl Read) -> io::Result<(u64, String)> {
     let mut digest = Sha256::new();
     let mut buffer = vec![0_u8; 1 << 16];
     let mut size = 0_u64;
     loop {
-        let read = file.read(&mut buffer)?;
+        let read = reader.read(&mut buffer)?;
         if read == 0 {
             break;
         }

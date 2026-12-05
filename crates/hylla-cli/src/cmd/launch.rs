@@ -12,7 +12,10 @@
 //! ([`crate::cmd::launch_screen`]).
 //!
 //! `--save-profile` and `--save-component` hand the core a save of the edited call; the core
-//! saves it and, unless `--start` is given too, starts nothing.
+//! saves it and, unless `--start` is given too, starts nothing. With `--start` the launch is
+//! previewed first: a launch the preview refuses, no program found among them, saves nothing and
+//! stops as the plain launch stops. A refusal the preview cannot see, such as a taken name or an
+//! unreadable prompt file, still comes after the save.
 
 use std::path::PathBuf;
 
@@ -160,7 +163,10 @@ pub struct LaunchArgs {
     /// not there, is in no project a later launch finds, so its save needs --user.
     #[arg(long, requires = "save")]
     pub user: bool,
-    /// With --save-profile or --save-component: start the launch after the save.
+    /// With --save-profile or --save-component: start the launch after the save. The launch is
+    /// previewed first: a launch the preview refuses, no program found among them, saves nothing.
+    /// A refusal the preview cannot see, such as a taken name or an unreadable prompt file, still
+    /// comes after the save.
     #[arg(long, requires = "save")]
     pub start: bool,
 }
@@ -426,6 +432,17 @@ pub async fn run(env: &HostEnv, args: LaunchArgs) -> anyhow::Result<LaunchReport
         });
     }
     if !save.is_empty() {
+        if start {
+            match launch_preview(&ask).await {
+                // The preview found no program: the plain start stops at the same search, and
+                // its stop is the report.
+                Ok(previewed) if previewed.exit_status() != 0 => {
+                    return Ok(unix::start(ask).await);
+                }
+                Ok(_) => {}
+                Err(err) => return Ok(unix::stopped(&err)),
+            }
+        }
         let saved = match save_call(&ask, &save).await {
             Ok(saved) => saved,
             Err(err) => return Ok(unix::stopped(&err)),
