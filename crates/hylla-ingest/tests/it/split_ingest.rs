@@ -29,7 +29,7 @@ const DIMENSION: u32 = 2;
 
 /// The declared size, in characters. Small enough that the fixture's one long
 /// function must split, large enough that its neighbours must not.
-const SPLIT_CHARS: usize = 120;
+pub(super) const SPLIT_CHARS: usize = 120;
 
 /// Hylla's own client against a loopback provider answering one constant
 /// vector per input: the client is never stood in for, only the provider.
@@ -51,7 +51,7 @@ fn tiny_embedder() -> BoundedEmbedder {
     })
 }
 
-async fn store() -> SqliteStorage {
+pub(super) async fn store() -> SqliteStorage {
     let storage = SqliteStorage::open_in_memory().await.expect("open SQLite");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIMENSION).expect("non-zero"))
@@ -109,7 +109,7 @@ fn runtime_without_a_declared_size() -> ContentEmbeddingRuntime {
 
 /// The runtime is the ONE route a split size reaches ingest by, because it is
 /// the one constructor that checks the size against the model's cap.
-fn runtime() -> ContentEmbeddingRuntime {
+pub(super) fn runtime() -> ContentEmbeddingRuntime {
     runtime_without_a_declared_size()
         .with_split_size(NonZeroUsize::new(SPLIT_CHARS).expect("positive"))
         .expect("the declared size fits this model's cap")

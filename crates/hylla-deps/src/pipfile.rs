@@ -21,6 +21,7 @@ use crate::manifest::{
     DeclaredDep, GraphBuilder, LockGraph, LockedDep, ManifestError, ManifestParser,
     pep503_normalize,
 };
+use crate::source::{LockSource, registry_id};
 
 /// The lockfile name every error of this reader carries.
 const FORMAT: &str = "Pipfile.lock";
@@ -47,11 +48,34 @@ struct RawLock {
 struct RawMeta {
     #[serde(rename = "pipfile-spec")]
     pipfile_spec: Option<Value>,
+    #[serde(default)]
+    sources: Vec<RawSource>,
+}
+
+/// One package index the lock names.
+#[derive(Deserialize)]
+struct RawSource {
+    name: String,
+    url: String,
 }
 
 #[derive(Deserialize)]
 struct RawPackage {
     version: Option<String>,
+    #[serde(default)]
+    hashes: Vec<String>,
+    /// The name of the index in `_meta.sources` the package came from.
+    index: Option<String>,
+}
+
+/// The registry of the index a package names; one that names none, or an
+/// index the lock does not list, names no registry.
+fn index_source(index: Option<&str>, sources: &[RawSource]) -> LockSource {
+    index
+        .and_then(|name| sources.iter().find(|s| s.name == name))
+        .map_or(LockSource::ASSUMED, |s| {
+            LockSource::Registry(registry_id(&s.url))
+        })
 }
 
 impl ManifestParser for PipenvManifestParser {
@@ -70,7 +94,9 @@ impl ManifestParser for PipenvManifestParser {
 
     fn parse_lock_graph(&self, content: &str) -> Result<LockGraph, ManifestError> {
         let raw: RawLock = serde_json::from_str(content)?;
-        let spec = raw.meta.and_then(|m| m.pipfile_spec);
+        let (spec, sources) = raw
+            .meta
+            .map_or((None, Vec::new()), |m| (m.pipfile_spec, m.sources));
         if spec.as_ref().and_then(Value::as_u64) != Some(6) {
             return Err(ManifestError::UnsupportedLockVersion {
                 format: FORMAT,
@@ -90,7 +116,12 @@ impl ManifestParser for PipenvManifestParser {
                         entry: name.clone(),
                         detail: format!("version {version:?} is not `==` and a version"),
                     })?;
-            graph.pin(&pep503_normalize(name), version);
+            graph.pin(
+                &pep503_normalize(name),
+                version,
+                index_source(package.index.as_deref(), &sources),
+                package.hashes.clone(),
+            );
         }
         Ok(graph.finish())
     }
@@ -156,10 +187,12 @@ mod tests {
         let graph = PipenvManifestParser.parse_lock_graph(lock).unwrap();
         assert_eq!(graph.packages.len(), 14);
         assert!(graph.edges.is_empty());
-        assert!(graph.packages.contains(&LockedDep {
-            package: "python-discovery".into(),
-            version: "1.6.7".into(),
-        }));
+        assert!(
+            graph
+                .packages
+                .iter()
+                .any(|p| p.package == "python-discovery" && p.version == "1.6.7")
+        );
     }
 
     #[test]

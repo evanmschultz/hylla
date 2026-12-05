@@ -15,10 +15,13 @@
  * each move of the head.
  */
 
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { desktop } from "@/features/kanban/desktop.test-support";
 import {
   type ArtifactRef,
   type ArtifactSummary,
+  createHyllaClient,
   type GraphHead,
   type GraphView,
   type GraphViewQuery,
@@ -282,6 +285,32 @@ function fakeClient() {
     holdHeads,
     mostRunning: () => mostRunning,
   };
+}
+
+/** The error a view read over HTTP raises when the core drops the
+ * connection before it sends a byte: a server that closes every connection
+ * at once, so no other server can take its port. */
+async function realAwayError(): Promise<Error> {
+  const server = createServer();
+  server.on("connection", (socket) => socket.destroy());
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    const read = createHyllaClient({
+      transport: { kind: "http", baseUrl: `http://127.0.0.1:${port}` },
+    }).graphViewWatched({
+      scope: SCOPE_A,
+      kinds: [],
+      include_concept_groups: false,
+    });
+    // The same error rejects the answer; `settled` is the one read here.
+    read.answer.catch(() => {});
+    const outcome = await read.settled;
+    if (outcome.ok) throw new Error("a closed connection answered a view read");
+    return outcome.error as Error;
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 }
 
 async function advance(ms: number) {
@@ -1076,6 +1105,12 @@ describe("the graph reads", () => {
     });
 
     it("reads again by itself at the same head only when the core was away, never after the core failed the read", async () => {
+      // A real failed fetch of the view: the error the HTTP leg raises when
+      // no core listens, so the "away" rule is held to the transport's bytes.
+      vi.useRealTimers();
+      const away = await realAwayError();
+      vi.useFakeTimers();
+      vi.setSystemTime(0);
       const cases: {
         name: string;
         error: Error;
@@ -1134,6 +1169,12 @@ describe("the graph reads", () => {
           reads: 1,
         },
         {
+          name: "a real fetch of the view that found no core",
+          error: away,
+          headDown: false,
+          reads: 2,
+        },
+        {
           name: "a phone link that was down before the call left",
           error: new HyllaClientError("tauri", "link down", {
             cause: new RemoteNotConnected("hylla_graph_view"),
@@ -1170,6 +1211,58 @@ describe("the graph reads", () => {
         expect(reads, c.name).toHaveLength(c.reads);
         page.unmount();
       }
+    });
+
+    it("reads again by itself at most once for each head while the core keeps dropping the read", async () => {
+      const { client, reads, heads } = fakeClient();
+      mount(client);
+      const dropped = () =>
+        new HyllaClientError("network", "request to /graph_view failed");
+      await advance(0);
+      await act(async () => reads[0].fail(dropped()));
+      await advance(POLL_INTERVAL_MS);
+      expect(reads).toHaveLength(2);
+      // The head answers, yet the read is dropped again: the core is not
+      // away, so the page waits for Retry or a head move.
+      await act(async () => reads[1].fail(dropped()));
+      await advance(POLL_INTERVAL_MS * 3);
+      expect(reads).toHaveLength(2);
+      expect(useGraphStore.getState()).toMatchObject({
+        status: "error",
+        failedRead: true,
+      });
+      heads.a = { ...HEAD_A, max_snapshot: 2 };
+      await advance(POLL_INTERVAL_MS);
+      expect(reads).toHaveLength(3);
+    });
+
+    it("reads again by itself after a failed head poll, even when the core drops that read too", async () => {
+      const { client, reads, headFailures } = fakeClient();
+      mount(client);
+      await advance(0);
+      await act(async () => reads[0].ok(VIEW_A));
+      headFailures.push(new Error("head down"));
+      await advance(POLL_INTERVAL_MS);
+      expect(useGraphStore.getState()).toMatchObject({
+        status: "error",
+        failedRead: false,
+      });
+      // The head answers; the core drops again before the view read leaves.
+      await advance(POLL_INTERVAL_MS);
+      expect(reads).toHaveLength(2);
+      await act(async () =>
+        reads[1].fail(
+          new HyllaClientError("network", "request to /graph_view failed"),
+        ),
+      );
+      expect(useGraphStore.getState().failedRead).toBe(false);
+      await advance(POLL_INTERVAL_MS);
+      expect(reads).toHaveLength(3);
+      await act(async () => reads[2].ok(VIEW_A));
+      expect(useGraphStore.getState()).toMatchObject({
+        status: "ready",
+        view: VIEW_A,
+      });
     });
 
     it("reads once by itself when the head moves after a failed read", async () => {
