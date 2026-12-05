@@ -264,7 +264,9 @@ impl SqliteStorage {
     /// own: the anchors are the target's `content_fingerprint`, its EXACT typed
     /// prior enrichment, and a set-equal live `contains` child frontier whose
     /// every member still matches its own version/content/prior-enrichment
-    /// anchor. Two submitters racing from one stale read collide on the prior
+    /// anchor. A version holds one summary: a prior that is already an accepted
+    /// summary is refused, so the in-place write only ever fills a row that had
+    /// none. Two submitters racing from one stale read collide on the prior
     /// enrichment, so exactly one wins. The graft is INVERTED for this intent:
     /// only the caller's enrichment survives, every other target field comes
     /// from the in-transaction open row.
@@ -328,8 +330,9 @@ impl SqliteStorage {
     /// vector, and the node would then be permanently unsearchable by its
     /// summary with nothing left to retry. The vector is anchored on the same
     /// `snapshot_start` and content fingerprint as the submit itself, which
-    /// EnrichmentSubmit writes IN PLACE, so the summary is visible to the
-    /// facet's own accepted-summary gate within this transaction.
+    /// EnrichmentSubmit writes IN PLACE onto a row with no accepted summary yet,
+    /// so the summary is visible to the facet's own accepted-summary gate
+    /// within this transaction. A refused submit writes no vector.
     ///
     /// # Errors
     /// [`SqliteError::CasDrift`] for a non-`EnrichmentSubmit` intent or any
@@ -1769,9 +1772,9 @@ fn reject_non_advancing_veracity(
 /// enrichment payload before opening a transaction. The in-transaction state
 /// predicates (target/child open rows, containment frontier) live in
 /// [`cas_gate`]; this guard keeps an otherwise-valid enrichment anchor from
-/// authorizing unrelated graph writes ("CAS smuggling") and keeps the pass
-/// counter monotonic-by-one so a re-submitted stale payload cannot masquerade as
-/// a fresh review.
+/// authorizing unrelated graph writes ("CAS smuggling"), refuses a second
+/// summary on a version that already holds one, and keeps the pass counter one
+/// past the prior so a stale payload cannot masquerade as a fresh review.
 fn validate_enrichment_submit_batch(
     cs: &ChangeSet,
     gated_id: &NodeId,
@@ -1860,6 +1863,15 @@ fn validate_enrichment_submit_batch(
     if enrichment.review_due {
         return Err(malformed(
             "EnrichmentSubmit target enrichment must not be review_due",
+        ));
+    }
+    // A version holds one summary. Refusing an accepted prior here is enough
+    // for a racer too: the in-transaction anchor requires the open row's
+    // enrichment to equal this prior exactly, so no submit lands on a row that
+    // already holds a summary.
+    if expected_prior_enrichment.is_some_and(|prior| prior.status == EnrichmentStatus::Enriched) {
+        return Err(malformed(
+            "EnrichmentSubmit target already holds an accepted summary; a version holds one summary",
         ));
     }
     let prior_pass = expected_prior_enrichment.map_or(0, |prior| prior.review_pass);
@@ -3805,7 +3817,7 @@ fn cas_gate(
             // unchanged by a competing submit, so exact prior enrichment is what
             // makes two submitters from one stale read collide instead of
             // last-writing. Compared TYPED, not by pass counter — a competing
-            // re-review that landed different prose at the same pass is drift.
+            // submit that landed first is drift, whatever its pass.
             if row.enrichment()? != *expected_prior_enrichment {
                 return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),

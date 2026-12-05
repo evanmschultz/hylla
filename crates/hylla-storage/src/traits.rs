@@ -567,8 +567,8 @@ pub enum CasIntent {
         expected_content_fingerprint: HashHex,
         /// The EXACT enrichment the target's open row must still carry — `None`
         /// for a never-enriched node. Typed (not a hash/pass counter) so a
-        /// competing re-review that landed a different summary at the SAME
-        /// `review_pass` is still drift.
+        /// competing submit that landed first is drift. An accepted
+        /// (`Enriched`) prior is refused outright: a version holds one summary.
         expected_prior_enrichment: Option<Enrichment>,
         /// The exact live `contains` child frontier the caller grounded this
         /// summary in, keyed by child [`NodeId`]. The gate requires the live
@@ -2534,7 +2534,10 @@ pub trait Storage: Send + Sync {
     ///   still a single committed open row matching its own version, content
     ///   hash, and prior enrichment. The caller's enrichment must be
     ///   `Some(Enriched)` with `review_due == false` and `review_pass` exactly
-    ///   one past the prior pass (overflow is a reject). ONLY that enrichment is
+    ///   one past the prior pass (overflow is a reject). A version holds one
+    ///   summary, so a prior that is an accepted summary is a reject whatever
+    ///   the pass. The prior is therefore none or an ineligible record, and a
+    ///   landed pass is 1, or one past that record's pass. ONLY that enrichment is
     ///   authoritative: every other field of the target is grafted from the
     ///   in-transaction open row, so a same-version structural/veracity/embed
     ///   change is never clobbered by the submitter's stale read.
@@ -2574,8 +2577,8 @@ pub trait Storage: Send + Sync {
     ///
     /// Enrichment channel: `hylla_submit_summary` production wiring follows in
     /// Unit B. Its `EnrichmentSubmit` CAS writes enrichment IN PLACE at an
-    /// unchanged `snapshot_start`; it therefore carries exact target/content/prior
-    /// and child-frontier anchors. The submitted enrichment is authoritative;
+    /// unchanged `snapshot_start`, onto a row with no accepted summary yet; it
+    /// therefore carries exact target/content/prior and child-frontier anchors. The submitted enrichment is authoritative;
     /// every other target field is re-read from the currently-open row inside the
     /// SAME transaction, so stale state cannot revert a concurrent write.
     ///
