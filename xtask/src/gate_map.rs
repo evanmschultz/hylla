@@ -7342,7 +7342,7 @@ GATE_FLAKES=/owned/flakes
         // A blank package list is the wide split; the `rust-tests` job is skipped when `test` is false.
         assert_eq!(docs["test"], "false", "{docs:?}");
         assert_eq!(docs["test_parts"], all_parts(), "{docs:?}");
-        assert_eq!(leaf["test_parts"], "[1]", "{leaf:?}");
+        assert_eq!(tool["test_parts"], "[1]", "{tool:?}");
         assert_eq!(unknown["test_parts"], all_parts(), "{unknown:?}");
     }
 
