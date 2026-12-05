@@ -297,6 +297,29 @@ impl SettingsDb {
             .await
     }
 
+    /// Stores `word` as it stands as the state of the agent `short_id`, so another crate's
+    /// test can hold a record whose state this build does not read.
+    ///
+    /// # Errors
+    /// [`crate::SettingsError::AgentRecordNotFound`] when no agent has `short_id`; contention
+    /// or driver failures.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub async fn agent_record_set_state_text(
+        &self,
+        short_id: &ShortId,
+        word: &str,
+    ) -> Result<(), SettingsError> {
+        let sql =
+            "UPDATE agent_records SET state = ?2 WHERE short_id = ?1 RETURNING short_id".to_owned();
+        let params = vec![
+            Value::Text(short_id.as_str().to_owned()),
+            Value::Text(word.to_owned()),
+        ];
+        self.agent_record_guarded(short_id, sql, params, "given a state word", |_| Ok(()))
+            .await
+    }
+
     /// Writes `stored` into the launch call of the starting agent `short_id`.
     async fn agent_record_put_launch_call(
         &self,
