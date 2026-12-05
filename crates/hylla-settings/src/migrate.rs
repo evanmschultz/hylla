@@ -128,6 +128,7 @@
 //! then [`AGENT_RECORD_HOST_BOOT_STEP`] `agent_records.host_boot`, the boot the saving host
 //! ran in, then [`LSP_POOL_IDLE_STEP`] moves an `lsp.session_pool` row still exactly as an
 //! earlier release shipped it to the idle time this release ships, then
+//! [`CONDITIONAL_EVALUATING_STEP`] seeds the `conditional_evaluating` event name, then
 //! [`AGENT_RECORD_EXIT_STEP`] `agent_records.exit_code` and `.exit_signal`, how an agent's
 //! program ended. Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
@@ -150,7 +151,7 @@ mod race_tests;
 pub const SCHEMA_VERSION: i64 = AGENT_RECORD_EXIT_STEP;
 
 /// Each agent record keeps how its agent's program ended, so a notice of its end can say it.
-pub(crate) const AGENT_RECORD_EXIT_STEP: i64 = LSP_POOL_IDLE_STEP + 1;
+pub(crate) const AGENT_RECORD_EXIT_STEP: i64 = CONDITIONAL_EVALUATING_STEP + 1;
 
 /// The first [`AGENT_RECORD_EXIT_STEP`] column: the exit code the program ended with. NULL
 /// when a signal ended it, when its end was not read, when it has not ended, and in every
@@ -164,6 +165,9 @@ const DDL_AGENT_RECORD_EXIT_CODE: &str = "ALTER TABLE agent_records ADD COLUMN e
 /// is set. FROZEN once shipped.
 const DDL_AGENT_RECORD_EXIT_SIGNAL: &str =
     "ALTER TABLE agent_records ADD COLUMN exit_signal INTEGER";
+
+/// The version the step seeding the `conditional_evaluating` event name stamps.
+pub(crate) const CONDITIONAL_EVALUATING_STEP: i64 = LSP_POOL_IDLE_STEP + 1;
 
 /// The version the step moving an unedited `lsp.session_pool` row to the idle time this
 /// release ships stamps. ONE constant, so its place in the sequence moves in one place.
@@ -1830,6 +1834,16 @@ UPDATE settings
 
 /// The idle time the [`LSP_POOL_IDLE_STEP`] step writes: two hours.
 const LSP_POOL_IDLE_MS: i64 = 7_200_000;
+
+/// The [`CONDITIONAL_EVALUATING_STEP`] step: the shipped event a conditional
+/// logs when it begins to check its predicates. Scope `gate`, as the
+/// `gate_passed` the same conditional logs next; NULL column, so it moves no
+/// card. `INSERT OR IGNORE` keeps a row of that name the user declared first.
+/// Self-idempotent. FROZEN once shipped.
+const DDL_CONDITIONAL_EVALUATING: &str = r#"
+INSERT OR IGNORE INTO workflow_event_names (name, scope, board_column) VALUES
+    ('conditional_evaluating', 'gate', NULL);
+"#;
 
 /// The [`TERMINAL_SESSIONS_STEP`] step, once per field: a `terminal.sessions`
 /// row saved before the field existed takes the shipped value, so an existing
@@ -3651,6 +3665,14 @@ fn apply_step_on(
                 .seal()?;
             }
         }
+        from if from == CONDITIONAL_EVALUATING_STEP - 1 => {
+            // A fresh file seeds the earlier names at v18 and this one here,
+            // so no `fresh` guard. TABLE guard: a file with no vocabulary
+            // table has nothing to seed into.
+            if table_exists(tx, "workflow_event_names")? {
+                tx.execute_batch(DDL_CONDITIONAL_EVALUATING).seal()?;
+            }
+        }
         from if from == AGENT_RECORD_EXIT_STEP - 1 => {
             if table_exists(tx, "agent_records")? {
                 if !column_exists(tx, "agent_records", "exit_code")? {
@@ -4974,7 +4996,7 @@ mod tests {
         }
         assert_eq!(
             user_version(&conn).await.expect("version"),
-            LSP_POOL_IDLE_STEP
+            CONDITIONAL_EVALUATING_STEP
         );
         for column in ["exit_code", "exit_signal"] {
             assert!(
@@ -8793,12 +8815,13 @@ mod tests {
                 PROJECT_START_ROWS_STEP,
                 AGENT_RECORD_HOST_BOOT_STEP,
                 LSP_POOL_IDLE_STEP,
+                CONDITIONAL_EVALUATING_STEP,
                 AGENT_RECORD_EXIT_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
                 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
-                77, 78, 79, 80
+                77, 78, 79, 80, 81
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -9320,6 +9343,102 @@ mod tests {
             .await
             .expect("second run");
         assert_eq!(pool_row().await, first);
+    }
+
+    /// Every `workflow_event_names` row as `(name, scope, board_column, uuid)`, by name.
+    async fn event_name_rows(conn: &Connection) -> Vec<(String, String, Option<String>, String)> {
+        conn.query(
+            "SELECT name, scope, board_column, uuid FROM workflow_event_names ORDER BY name",
+            (),
+        )
+        .await
+        .expect("read")
+        .map(|row| {
+            (
+                row.get::<String>(0).expect("name"),
+                row.get::<String>(1).expect("scope"),
+                row.get::<Option<String>>(2).expect("board_column"),
+                row.get::<String>(3).expect("uuid"),
+            )
+        })
+        .collect()
+    }
+
+    /// A file a released build left just before the step gains the
+    /// `conditional_evaluating` row, scope `gate` and no column; every other
+    /// row stays as it was, so a seed the user retired stays retired. A second
+    /// run changes nothing.
+    #[tokio::test]
+    async fn the_conditional_evaluating_step_seeds_its_name_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let conn = Connection::open(path.as_std_path()).await.expect("open");
+        for from in 0..CONDITIONAL_EVALUATING_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        conn.execute(
+            "DELETE FROM workflow_event_names WHERE name = 'human_gate_expired'",
+            (),
+        )
+        .await
+        .expect("the user retires a seed");
+        let before = event_name_rows(&conn).await;
+        assert!(
+            before.iter().all(|r| r.0 != "conditional_evaluating"),
+            "the prior-version file must lack the row, or this test proves nothing"
+        );
+
+        advance(&conn, CONDITIONAL_EVALUATING_STEP - 1)
+            .await
+            .expect("the step");
+        let after = event_name_rows(&conn).await;
+        let added: Vec<_> = after.iter().filter(|r| !before.contains(r)).collect();
+        assert_eq!(added.len(), 1, "{added:?}");
+        assert_eq!(
+            (
+                added[0].0.as_str(),
+                added[0].1.as_str(),
+                added[0].2.as_deref()
+            ),
+            ("conditional_evaluating", "gate", None)
+        );
+        assert_eq!(after.len(), before.len() + 1, "no other row moves");
+        assert!(
+            after.iter().all(|r| r.0 != "human_gate_expired"),
+            "a retired seed stays retired"
+        );
+
+        run_step(&conn, CONDITIONAL_EVALUATING_STEP - 1)
+            .await
+            .expect("second run");
+        assert_eq!(event_name_rows(&conn).await, after);
+    }
+
+    /// A `conditional_evaluating` the user declared before the step is theirs:
+    /// the step keeps its scope, column and uuid.
+    #[tokio::test]
+    async fn the_conditional_evaluating_step_keeps_a_user_declaration() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let conn = Connection::open(path.as_std_path()).await.expect("open");
+        for from in 0..CONDITIONAL_EVALUATING_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        conn.execute(
+            "INSERT INTO workflow_event_names (name, scope, board_column) \
+             VALUES ('conditional_evaluating', 'step', 'running')",
+            (),
+        )
+        .await
+        .expect("the user declares the name first");
+        let before = event_name_rows(&conn).await;
+
+        drop(conn);
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        assert_eq!(event_name_rows(db.conn()).await, before);
     }
 
     /// A file a released build left at the lsp-status step gains `trust_requests`,
