@@ -189,6 +189,15 @@ async function started(
   return signal;
 }
 
+/** Takes down the bridge, the terminal and the agent store, for a next case. */
+function startAfresh(): void {
+  cleanup();
+  for (const s of session.terminalDebugStats().sessions) {
+    session.disposeSession(s.leafId);
+  }
+  useAgentStore.setState({ sessions: {}, notifications: [] });
+}
+
 describe("terminal attention as a notice", () => {
   it("a burst of attention marks for one waiting terminal is one notice, not one per mark", async () => {
     const signal = await started(tabs());
@@ -200,17 +209,63 @@ describe("terminal attention as a notice", () => {
     expect(posted()).toHaveLength(1);
   });
 
-  it("asks again only after the terminal's state changes", async () => {
+  // The hook marks a tool that ran as working, and a turn that ended as
+  // finished: either ends the wait, so the next one is told again.
+  it("asks again once the agent worked or finished its turn", async () => {
+    const cases = [
+      ["working, as after a tool ran", "working"],
+      ["finished", "finished"],
+    ] as const;
+    const told: Record<string, number> = {};
+    for (const [name, between] of cases) {
+      const before = posted().length;
+      const signal = await started(tabs());
+      signal({ id: PTY, kind: "attention" });
+      signal({ id: PTY, kind: between });
+      signal({ id: PTY, kind: "attention" });
+      told[name] = posted().length - before;
+      startAfresh();
+    }
+
+    expect(told).toEqual(Object.fromEntries(cases.map(([name]) => [name, 2])));
+  });
+
+  // A wait rebuilt from the terminal's replay as the page attached may have
+  // been told by the app's earlier run: it is a bell row, and the next wait
+  // after the agent worked is told as any other.
+  it("a replayed wait is only a bell row, and the next live wait is told", async () => {
     const signal = await started(tabs());
 
+    signal({
+      id: PTY,
+      kind: "now",
+      agent: "codex",
+      state: "attention",
+      idle: false,
+      replayed: true,
+    });
     signal({ id: PTY, kind: "attention" });
+    await new Promise((r) => setTimeout(r, 0));
+    const replayed = {
+      posted: posted().length,
+      banners: banners().length,
+      toast: screen.queryByText("Codex needs your input"),
+      bell: useAgentStore.getState().notifications.map((n) => n.kind),
+      status: useAgentStore.getState().sessions[LEAF]?.status,
+    };
     signal({ id: PTY, kind: "working" });
     signal({ id: PTY, kind: "attention" });
-    signal({ id: PTY, kind: "attention" });
-    signal({ id: PTY, kind: "finished" });
-    signal({ id: PTY, kind: "attention" });
 
-    expect(posted()).toHaveLength(3);
+    expect({ replayed, live: posted().length }).toEqual({
+      replayed: {
+        posted: 0,
+        banners: 0,
+        toast: null,
+        bell: ["attention"],
+        status: "waiting",
+      },
+      live: 1,
+    });
   });
 
   it("in a private tab carries the fixed words and is marked private", async () => {
@@ -253,25 +308,10 @@ describe("terminal attention as a notice", () => {
     expect(posted().map((r) => r.windowFocused)).toEqual([false, true]);
   });
 
-  it("a waiting terminal whose pane the window shows is one the person is looking at", async () => {
-    const signal = await started(tabs(), { activeId: 2, activeSpaceId: SPACE });
-
-    signal({ id: PTY, kind: "attention" });
-
-    expect(lastPosted()?.looking).toBe(true);
-  });
-
-  // A switch to an empty space leaves the old space's tab as the active one;
-  // the person no longer sees it.
-  it("a waiting terminal in another space is not one the person is looking at", async () => {
-    const signal = await started(tabs(), { activeId: 2, activeSpaceId: "b" });
-
-    signal({ id: PTY, kind: "attention" });
-
-    expect(lastPosted()?.looking).toBe(false);
-  });
-
-  it("a waiting terminal in a split pane the person is not in is not one the person is looking at", async () => {
+  // A switch to an empty space leaves the old space's tab as the active one,
+  // and a split shows its other panes beside the focused one: the person sees
+  // neither wait.
+  it("a waiting terminal is looked at only in the space he is in and its focused pane", async () => {
     const split = tabs({
       paneTree: {
         kind: "split",
@@ -284,11 +324,22 @@ describe("terminal attention as a notice", () => {
       },
       activeLeafId: 6,
     });
-    const signal = await started(split, { activeId: 2, activeSpaceId: SPACE });
+    const cases = [
+      ["its pane, in his space", tabs(), SPACE, true],
+      ["its pane, in another space", tabs(), "b", false],
+      ["a split's other pane, in his space", split, SPACE, false],
+    ] as const;
+    const looking: Record<string, unknown> = {};
+    for (const [name, t, activeSpaceId] of cases) {
+      const signal = await started(t, { activeId: 2, activeSpaceId });
+      signal({ id: PTY, kind: "attention" });
+      looking[name] = lastPosted()?.looking;
+      startAfresh();
+    }
 
-    signal({ id: PTY, kind: "attention" });
-
-    expect(lastPosted()?.looking).toBe(false);
+    expect(looking).toEqual(
+      Object.fromEntries(cases.map(([name, , , want]) => [name, want])),
+    );
   });
 
   it("shows the agent's own toast when the desktop keeps it in the app", async () => {
@@ -336,7 +387,7 @@ async function listening(
 
 /**
  * The agent's pane on the phone: a mirror of the desktop's terminal, since no
- * phone owns a terminal (DL-656).
+ * phone owns a terminal.
  */
 async function bindPane(): Promise<void> {
   const mirror = new DesktopMirror(ipc, desktop);
@@ -509,11 +560,7 @@ describe("an agent's finished turn as a system banner", () => {
         target,
       }),
     );
-    cleanup();
-    for (const s of session.terminalDebugStats().sessions) {
-      session.disposeSession(s.leafId);
-    }
-    useAgentStore.setState({ sessions: {}, notifications: [] });
+    startAfresh();
 
     signal = await started(tabs({ private: true, title: "prod-db" }));
     signal({ id: PTY, kind: "finished" });

@@ -24,6 +24,8 @@ type RouteArgs = {
   private?: boolean;
   /** A terminal's wait that is its agent's idle prompt: nothing was asked. */
   idle?: boolean;
+  /** Only a bell row: no toast, no system notice, nothing to the phone. */
+  bellOnly?: boolean;
   onActivate: () => void;
 };
 
@@ -40,6 +42,7 @@ export function routeAgentNotification({
   leafId = 0,
   private: isPrivate = false,
   idle = false,
+  bellOnly = false,
   onActivate,
 }: RouteArgs): void {
   // The switch someone may have turned off before Notices existed stays an
@@ -55,6 +58,19 @@ export function routeAgentNotification({
           session: ptyIdForLeaf(leafId),
         }
       : undefined;
+
+  if (bellOnly) {
+    useAgentStore.getState().pushNotification({
+      source,
+      agent,
+      kind,
+      tabId,
+      leafId,
+      session: terminal?.session ?? null,
+      read: focused && visible,
+    });
+    return;
+  }
 
   // A terminal waiting for the person is a notice: the declared Notices
   // choices decide where it goes, on the desktop and the phone.

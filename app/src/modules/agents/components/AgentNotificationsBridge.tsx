@@ -36,6 +36,7 @@ function route(
   kind: "attention" | "finished",
   ctx: Ctx,
   idle = false,
+  bellOnly = false,
 ): void {
   const info = tabInfo(ctx.tabs, session.leafId);
   const name = displayAgent(session.agent);
@@ -50,18 +51,27 @@ function route(
     body: info?.title,
     focused: ctx.focused,
     visible: lookingAt(ctx, session.tabId, session.leafId),
-    // Stop fires every turn, so finished only updates the bell; attention toasts.
+    // Stop fires every turn, so a finished turn never toasts; a wait does.
     allowToast: kind === "attention",
     tabId: session.tabId,
     leafId: session.leafId,
     private: info?.private ?? false,
     idle,
+    bellOnly,
     onActivate: () => ctx.onActivate(session.tabId, session.leafId),
   });
 }
 
-/** Where one terminal's agent stands, or null while none runs there. */
-type Standing = { agent: string; state: AgentState; idle: boolean } | null;
+/**
+ * Where one terminal's agent stands, or null while none runs there.
+ * `replayed`: rebuilt from the terminal's replay, not heard live.
+ */
+type Standing = {
+  agent: string;
+  state: AgentState;
+  idle: boolean;
+  replayed: boolean;
+} | null;
 
 function standingAfter(
   before: Standing | undefined,
@@ -69,17 +79,29 @@ function standingAfter(
 ): Standing | undefined {
   if (sig.kind === "now") {
     return sig.agent !== null && sig.state !== null
-      ? { agent: sig.agent, state: sig.state, idle: sig.idle }
+      ? {
+          agent: sig.agent,
+          state: sig.state,
+          idle: sig.idle,
+          replayed: sig.replayed === true,
+        }
       : null;
   }
   switch (sig.kind) {
     case "started":
-      return { agent: sig.agent ?? "agent", state: "working", idle: false };
+      return {
+        agent: sig.agent ?? "agent",
+        state: "working",
+        idle: false,
+        replayed: false,
+      };
     case "exited":
       return null;
     default:
       // A change to an agent never heard start says nothing of which agent.
-      return before ? { ...before, state: sig.kind, idle: sig.idle } : before;
+      return before
+        ? { ...before, state: sig.kind, idle: sig.idle, replayed: false }
+        : before;
   }
 }
 
@@ -88,16 +110,23 @@ function standingAfter(
  * owns the shells and the Notices choices, and a phone hears by push: a
  * notice the phone sent too would reach the person twice, about a tab the
  * desktop does not have. The phone shows the wait on its Terminals item.
+ * A wait rebuilt from a replay is only a bell row: the app's earlier run may
+ * already have told it.
  */
-function tellWait(session: AgentSession, ctx: Ctx, idle: boolean): void {
+function tellWait(
+  session: AgentSession,
+  ctx: Ctx,
+  idle: boolean,
+  replayed = false,
+): void {
   if (isPhoneBuild()) return;
-  route(session, "attention", ctx, idle);
+  route(session, "attention", ctx, idle, replayed);
 }
 
 /**
  * Brings `leafId`'s agent to where it stands, from however far behind: a
- * wait is told once, as a live one is, and a turn that ended while nobody
- * listened is shown without being told again.
+ * wait is told once, as a live one is, a replayed one only in the bell, and
+ * a turn that ended while nobody listened is shown without being told again.
  */
 function catchUp(leafId: number, now: Standing, ctx: Ctx): void {
   const store = useAgentStore.getState();
@@ -119,7 +148,7 @@ function catchUp(leafId: number, now: Standing, ctx: Ctx): void {
   store.setStatus(leafId, "waiting");
   if (now.state !== "attention" || !store.claimAttention(leafId)) return;
   const session = useAgentStore.getState().sessions[leafId];
-  if (session) tellWait(session, ctx, now.idle);
+  if (session) tellWait(session, ctx, now.idle, now.replayed);
 }
 
 /**
