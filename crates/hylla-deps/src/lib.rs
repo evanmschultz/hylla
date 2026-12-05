@@ -8,7 +8,8 @@
 //! that design: [`manifest`] parses the two surfaces per ecosystem (and
 //! [`pnpm`] reads pnpm's YAML lock, `yarn_berry` yarn berry's, [`npm`]
 //! npm's JSON lock, [`bun`] bun's JSONC lock, [`uv`] and [`pdm`] their TOML
-//! locks, [`pipfile`] pipenv's JSON lock),
+//! locks, [`pipfile`] pipenv's JSON lock, and [`source`] names where each
+//! pin came from),
 //! [`drift`] computes the three drift kinds a mismatch between them can
 //! represent, and [`join`] lands those drift findings onto the graph
 //! (reusing [`hylla_findings::Finding`]'s falsifiability contract) and reads
@@ -26,6 +27,7 @@ pub mod npm;
 pub mod pdm;
 pub mod pipfile;
 pub mod pnpm;
+pub mod source;
 pub mod uv;
 mod yaml;
 mod yarn_berry;
@@ -47,4 +49,5 @@ pub use nav::{
 pub use pdm::PdmManifestParser;
 pub use pipfile::PipenvManifestParser;
 pub use pnpm::{PnpmImporterDep, PnpmManifestParser};
+pub use source::{LockSource, RegistryId};
 pub use uv::UvManifestParser;
