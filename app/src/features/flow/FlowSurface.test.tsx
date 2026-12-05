@@ -2951,4 +2951,81 @@ describe("FlowSurface reveal", () => {
     expect(y0).toBeGreaterThanOrEqual(0);
     expect(y0 + boxHeight[box] * after.k).toBeLessThanOrEqual(800);
   });
+  it("keeps a box an edge reveal showed in view when the narrow band's strip then takes its height, unless the camera moved since", () => {
+    const STRIP = 40;
+    for (const panned of [false, true]) {
+      vi.stubGlobal("ResizeObserver", sizedObserver(390, 844));
+      try {
+        const { bench, layout, view } = setup();
+        const surface = screen.getByRole("region", { name: "Board flow" });
+        const pane = view.container.querySelector<HTMLElement>(".flow-view");
+        if (pane === null) throw new Error("no view");
+        // The strip is laid out under the drawing and takes its height from it.
+        const stripShown = () =>
+          view.container.querySelector(".flow-strip-row") !== null;
+        Object.defineProperty(pane, "clientWidth", { get: () => 390 });
+        Object.defineProperty(pane, "clientHeight", {
+          get: () => 844 - (stripShown() ? STRIP : 0),
+        });
+        const box = 0;
+        const id = bench.nodes[box].id;
+        const bottom = () => {
+          const c = camOf(view.container);
+          return c.y + (layout.y[box] + bench.height[box]) * c.k;
+        };
+        for (let i = 0; i < 60 && bottom() <= 844; i += 1)
+          fireEvent.keyDown(surface, { key: "ArrowUp", shiftKey: true });
+        expect(bottom()).toBeGreaterThan(844);
+        const props = {
+          layout,
+          boxWidth: bench.width,
+          boxHeight: bench.height,
+          nodes: bench.nodes,
+          edges: bench.edges,
+          label: "Board flow",
+          onNodeClick: vi.fn(),
+          onNodeDoubleClick: vi.fn(),
+          onNodePin: vi.fn(),
+          onNodeStep: vi.fn(),
+          onUnpin: vi.fn(),
+          onClearSelection: vi.fn(),
+          onBackgroundClick: vi.fn(),
+        };
+        // The room's edge reveal comes a commit before the selection does.
+        view.rerender(
+          <div style={{ width: 390, height: 844 }}>
+            <FlowSurface
+              {...props}
+              reveal={{ id, seq: 1, focus: false, edge: true }}
+            />
+          </div>,
+        );
+        expect(stripShown(), "no strip yet").toBe(false);
+        expect(bottom()).toBeCloseTo(844 - 32, 5);
+        if (panned)
+          fireEvent.keyDown(surface, { key: "ArrowDown", shiftKey: true });
+        const before = camOf(view.container);
+        view.rerender(
+          <div style={{ width: 390, height: 844 }}>
+            <FlowSurface
+              {...props}
+              selected={id}
+              reveal={{ id, seq: 1, focus: false, edge: true }}
+            />
+          </div>,
+        );
+        expect(stripShown(), "the strip").toBe(true);
+        if (panned) {
+          // The person's pan wins: the camera stays where it was left.
+          expect(camOf(view.container), "panned").toEqual(before);
+        } else {
+          expect(camOf(view.container).k).toBe(before.k);
+          expect(bottom()).toBeLessThanOrEqual(844 - STRIP);
+        }
+      } finally {
+        cleanup();
+        vi.stubGlobal("ResizeObserver", FixedResizeObserver);
+      }
+    }
+  });
 });

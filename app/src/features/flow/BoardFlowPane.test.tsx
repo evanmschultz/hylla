@@ -993,3 +993,90 @@ describe("FlowPane's pin", () => {
     );
   });
 });
+
+describe("FlowPane's room", () => {
+  function Rooming({ flow, room }: { flow: FlowState; room: string | null }) {
+    return (
+      <div style={{ width: 1200, height: 800 }}>
+        <FlowPane
+          flow={flow}
+          words={BOARD_WORDS}
+          label="Board flow"
+          direction={DEFAULT_FLOW_DIRECTION}
+          onDirectionChange={() => {}}
+          onOpen={() => {}}
+          room={room}
+        />
+      </div>
+    );
+  }
+
+  it("brings the selected box into view when the room opens while a reveal waits for a box the drawing lacks", async () => {
+    vi.stubGlobal("ResizeObserver", observerOf(1200));
+    const flow = boardFlowState(BOARD);
+    const view = render(<Rooming flow={flow} room={null} />);
+    await screen.findAllByRole("button", { name: "Card a" });
+    fireEvent.click(boxOf("b") as HTMLElement, { detail: 1 });
+    fireEvent.click(boxOf("b") as HTMLElement, { detail: 1 });
+    await waitFor(() =>
+      expect(boxOf("b")?.hasAttribute("data-pinned")).toBe(true),
+    );
+    // The drawing goes and comes back with no size yet, so the camera waits.
+    const sized: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly callback: ResizeObserverCallback) {}
+        observe(target: Element) {
+          sized.push(() =>
+            this.callback(
+              [
+                {
+                  target,
+                  contentRect: { width: 1200, height: 800 },
+                } as unknown as ResizeObserverEntry,
+              ],
+              this as unknown as ResizeObserver,
+            ),
+          );
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    view.rerender(
+      <Rooming
+        flow={{ state: "empty", words: "No cards match." }}
+        room={null}
+      />,
+    );
+    view.rerender(<Rooming flow={flow} room={null} />);
+    // Asked while the camera waits; then b leaves the graph before it is set.
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Show pinned box Card b" }),
+    );
+    const without = boardFlowState({
+      ...BOARD,
+      cards: ["a", "c", "d"].map(card),
+      edges: [],
+    });
+    view.rerender(<Rooming flow={without} room={null} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("flow-status").textContent).toMatch(/^3 cards/),
+    );
+    act(() => {
+      for (const size of sized) size();
+    });
+    await waitFor(() => expect(boxOf("c")).not.toBeNull());
+    fireEvent.click(boxOf("c") as HTMLElement, { detail: 1 });
+    expect(boxOf("c")?.hasAttribute("data-selected")).toBe(true);
+    const surface = screen.getByRole("region", { name: "Board flow" });
+    for (let i = 0; i < 40; i += 1)
+      fireEvent.keyDown(surface, { key: "ArrowRight", shiftKey: true });
+    const world = () =>
+      document.querySelector<HTMLElement>(".flow-world")?.style.transform ?? "";
+    const panned = world();
+    view.rerender(<Rooming flow={without} room="side" />);
+    expect(world()).not.toBe(panned);
+  });
+});
