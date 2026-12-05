@@ -5,8 +5,15 @@
 //! mid-transaction, and each later read of a spilled page searches the log's
 //! index, so a large apply slows as the log grows. The writer takes a larger
 //! cache for that one transaction and frees the pages above its usual size
-//! when it ends; whether the allocator then returns that memory to the system
-//! is the allocator's choice. SQLite grows
+//! when it ends. On macOS the process's footprint (the memory the system
+//! charges it, as Activity Monitor shows) then gave back most of what the
+//! raised cache took. That was measured once, with the test
+//! `measure_resident_memory_around_the_apply`, which writes one table in a
+//! process that allocates almost nothing else: the best case. A real ingest
+//! is not measured, and Linux is not measured. Resident size as `ps`
+//! reports it stayed high in the measure; the likely reason, not proven, is
+//! that the allocator leaves freed pages resident, marked reusable, until the
+//! system needs them. The test prints these numbers when run by hand. SQLite grows
 //! a cache only as pages are used, so a small apply takes no more memory
 //! (sqlite.org/pragma.html, `cache_size`: "Cache memory is allocated in smaller
 //! chunks on an as-needed basis").
@@ -194,11 +201,16 @@ fn size_in_kib(conn: &Connection, cache_size: i64) -> rusqlite::Result<i64> {
 }
 
 /// Puts a connection's cache size back to `before` when dropped. Setting the
-/// lower size frees the unused pages above it to the allocator at once: SQLite's page cache
+/// lower size frees the unused pages above it to the allocator at once: SQLite's
+/// page cache
 /// trims itself to a new limit when the limit is set (`pcache1Cachesize` in
 /// the pinned SQLite source; the pragma page does not say), so no
-/// `shrink_memory` is needed, which would also drop the pages the writer
-/// keeps under its usual size.
+/// `shrink_memory` or `sqlite3_db_release_memory` is needed: each would
+/// also drop the pages the writer keeps under its usual size, and neither,
+/// nor the allocator's own release call, lowered the footprint further in the
+/// one macOS measure of `measure_resident_memory_around_the_apply` (best case:
+/// one table, almost no other allocation; a real ingest and Linux are not
+/// measured).
 struct RestoreCache<'c> {
     conn: &'c mut Connection,
     before: i64,
@@ -475,6 +487,162 @@ mod tests {
         assert!(
             used_after < 2 * BASE_KIB * 1024,
             "after: {used_after} of {used_inside}"
+        );
+    }
+
+    /// This process's memory now, as one line of `name=KiB` pairs: the
+    /// resident memory `ps` reports and, on Apple systems, the footprint
+    /// (what Activity Monitor shows) and what the default allocator holds in
+    /// use and in all. Read-only: it runs `ps` and signals nothing.
+    fn memory_now() -> String {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .unwrap();
+        let rss: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        format!("rss_kib={rss}{}", apple_memory())
+    }
+
+    /// The footprint and the default allocator's counts, on Apple systems.
+    #[cfg(target_vendor = "apple")]
+    fn apple_memory() -> String {
+        /// `rusage_info_v0` from `<sys/resource.h>`.
+        #[repr(C)]
+        #[derive(Default)]
+        struct RusageV0 {
+            uuid: [u8; 16],
+            user_time: u64,
+            system_time: u64,
+            pkg_idle_wkups: u64,
+            interrupt_wkups: u64,
+            pageins: u64,
+            wired_size: u64,
+            resident_size: u64,
+            phys_footprint: u64,
+            proc_start_abstime: u64,
+            proc_exit_abstime: u64,
+        }
+        /// `malloc_statistics_t` from `<malloc/malloc.h>`.
+        #[repr(C)]
+        #[derive(Default)]
+        struct MallocStatistics {
+            blocks_in_use: u32,
+            size_in_use: usize,
+            max_size_in_use: usize,
+            size_allocated: usize,
+        }
+        unsafe extern "C" {
+            fn proc_pid_rusage(pid: c_int, flavor: c_int, buffer: *mut RusageV0) -> c_int;
+            fn malloc_zone_statistics(zone: *mut c_void, stats: *mut MallocStatistics);
+        }
+        let mut usage = RusageV0::default();
+        let pid = c_int::try_from(std::process::id()).unwrap();
+        // SAFETY: flavor 0 is `RUSAGE_INFO_V0`, and `usage` is a live,
+        // writable struct of its layout.
+        let code = unsafe { proc_pid_rusage(pid, 0, &raw mut usage) };
+        assert_eq!(code, 0);
+        let mut stats = MallocStatistics::default();
+        // SAFETY: a null zone sums every zone into `stats`, a live, writable
+        // struct of its layout.
+        unsafe { malloc_zone_statistics(std::ptr::null_mut(), &raw mut stats) };
+        format!(
+            " footprint_kib={} malloc_in_use_kib={} malloc_allocated_kib={}",
+            usage.phys_footprint / 1024,
+            stats.size_in_use / 1024,
+            stats.size_allocated / 1024
+        )
+    }
+
+    #[cfg(not(target_vendor = "apple"))]
+    fn apple_memory() -> String {
+        String::new()
+    }
+
+    /// Asks the system allocator to hand its free memory back to the system,
+    /// and names the call it made.
+    #[cfg(target_vendor = "apple")]
+    fn allocator_release() -> &'static str {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
+        }
+        // SAFETY: a null zone asks every zone, and a goal of 0 asks for all
+        // it can give; the call takes no other pointer.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+        "malloc_zone_pressure_relief"
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn allocator_release() -> &'static str {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> c_int;
+        }
+        // SAFETY: the call takes no pointer and only trims free heap.
+        unsafe { malloc_trim(0) };
+        "malloc_trim"
+    }
+
+    #[cfg(not(any(target_vendor = "apple", all(target_os = "linux", target_env = "gnu"))))]
+    fn allocator_release() -> &'static str {
+        "no_release_call"
+    }
+
+    /// Whether the memory of the raised cache goes back to the system after
+    /// the restore. It prints this process's memory before the apply, at its
+    /// end inside the raised cache, after the restore, after
+    /// `sqlite3_db_release_memory`, after the allocator's own release call,
+    /// and after `shrink_memory`, which also drops the usual cache. It
+    /// judges nothing but that the raised cache was used.
+    #[test]
+    #[ignore = "a measure, run by hand: it prints and judges nothing"]
+    fn measure_resident_memory_around_the_apply() {
+        const RAISED_KIB: i64 = 512 * 1024;
+        // About 400 MiB of rows, all held in the raised cache.
+        const ROWS: i64 = 100_000;
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = Connection::open(dir.path().join("cache.db")).unwrap();
+        conn.pragma_update(None, "journal_mode", "wal").unwrap();
+        conn.pragma_update(None, "cache_size", -CACHE_KIB).unwrap();
+        conn.execute_batch("CREATE TABLE pages (body BLOB)")
+            .unwrap();
+        let mut seen = vec![("before", memory_now(), cache_used_bytes(&conn))];
+        let during = with_writer_cache(&mut conn, Some(RAISED_KIB), |conn| {
+            let tx = conn.transaction()?;
+            tx.execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                 INSERT INTO pages SELECT randomblob(4000) FROM n",
+                [ROWS],
+            )?;
+            let during = ("during", memory_now(), cache_used_bytes(&tx));
+            tx.commit()?;
+            Ok::<_, rusqlite::Error>(during)
+        })
+        .unwrap();
+        let used_inside = during.2;
+        seen.push(during);
+        seen.push(("after_restore", memory_now(), cache_used_bytes(&conn)));
+        // SAFETY: the handle lives as long as the borrow of `conn`.
+        let code = unsafe { ffi::sqlite3_db_release_memory(conn.handle()) };
+        assert_eq!(code, ffi::SQLITE_OK);
+        seen.push((
+            "after_db_release_memory",
+            memory_now(),
+            cache_used_bytes(&conn),
+        ));
+        let call = allocator_release();
+        seen.push((call, memory_now(), cache_used_bytes(&conn)));
+        conn.execute_batch("PRAGMA shrink_memory").unwrap();
+        allocator_release();
+        seen.push((
+            "after_shrink_memory_and_release",
+            memory_now(),
+            cache_used_bytes(&conn),
+        ));
+        for (point, memory, used) in seen {
+            println!("MEASURE {point} {memory} cache_used_kib={}", used / 1024);
+        }
+        assert!(
+            used_inside > 256 * 1024 * 1024,
+            "the raised cache held too little to measure: {used_inside}"
         );
     }
 
