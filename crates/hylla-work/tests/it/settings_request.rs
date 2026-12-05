@@ -2680,6 +2680,49 @@ async fn read_on_cards_reads_which_card_each_request_is_on_at_once() {
     assert_eq!(one, 5, "what the read costs: {seen:?}");
 }
 
+/// The reads one call of the whole board's [`DecisionsAhead::read`] makes
+/// while `open` requests are open, each on its own card, the first `decided`
+/// of them decided.
+async fn whole_read_turns(open: usize, decided: usize) -> usize {
+    let w = world().await;
+    for i in 0..open {
+        let (_, question) = ask_on_the_board(&w, &format!("open{i}")).await;
+        if i < decided {
+            record_approve(&w, &question).await;
+        }
+    }
+    let head = w.work.head().await.expect("head");
+    w.work.observe_reads(true).expect("reader observer");
+    let ahead = DecisionsAhead::read(&w.work, &head, &w.settings)
+        .await
+        .expect("read");
+    let turns = w.work.observe_reads(false).expect("reader observer").len();
+    assert_eq!(
+        ahead.by_question.len(),
+        decided,
+        "{open} open, {decided} decided: each decision is ahead"
+    );
+    turns
+}
+
+/// Which card each decided request is on costs the whole board's
+/// [`DecisionsAhead::read`] one read for all of them, never one per request:
+/// the requests' ids, one read of the edges that name the cards of those with
+/// a decision, and each decision's own reads (its request's row, its card's
+/// row and recipient removals). With no decision ahead it reads the ids alone.
+#[tokio::test]
+async fn the_whole_read_reads_which_card_each_decision_is_on_at_once() {
+    let mut seen = Vec::new();
+    for (open, decided) in [(1, 0), (5, 0), (1, 1), (5, 5), (20, 20), (20, 3)] {
+        seen.push((open, decided, whole_read_turns(open, decided).await));
+    }
+    eprintln!("WHOLE_READ_TURNS {seen:?}");
+    for (open, decided, turns) in &seen {
+        let expected = if *decided == 0 { 1 } else { 2 + 3 * decided };
+        assert_eq!(*turns, expected, "{open} open, {decided} decided: {seen:?}");
+    }
+}
+
 /// Writes a second `on` edge from `request` to `card`, as no door writes it.
 fn add_on_edge(w: &World, request: &NodeId, card: &NodeId) {
     let plain = rusqlite::Connection::open(&w.work_db).expect("plain connection");
