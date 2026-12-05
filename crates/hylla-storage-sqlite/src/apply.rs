@@ -29,9 +29,7 @@ use rusqlite::Connection;
 
 use crate::{
     SqliteError, SqliteStorage, StoreRole,
-    artifact_mutation::{
-        bump_mutation_epoch, mutation_epoch_in_transaction, reject_applied_checkpoint,
-    },
+    artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
     edge_rows, node_rows, scope_columns,
     window::{not_open_end, window_closed, window_open},
 };
@@ -130,7 +128,7 @@ impl SqliteStorage {
     /// - [`SqliteError::SchemaTooNew`] for a file stamp this build does not
     ///   know, read again under the write lock; nothing is written.
     pub async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, SqliteError> {
-        self.apply_landing(cs, Landing::Anywhere, None).await
+        self.apply_landing(cs, Landing::Anywhere).await
     }
 
     /// Backs [`hylla_storage::Storage::apply_forward`]: [`apply`](Self::apply),
@@ -144,34 +142,13 @@ impl SqliteStorage {
     /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
     /// read again under the write lock; nothing is written.
     pub async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, SqliteError> {
-        self.apply_landing(cs, Landing::AboveHighWater, None).await
-    }
-
-    /// Backs [`hylla_storage::Storage::apply_forward_at_epoch`]:
-    /// [`apply_forward`](Self::apply_forward), refused unless the batch
-    /// scope's mutation epoch, read in the write transaction, is still
-    /// `expected_mutation_epoch`.
-    ///
-    /// # Errors
-    /// Every error [`apply_forward`](Self::apply_forward) raises, plus
-    /// [`SqliteError::MutationEpochDrift`] when the epoch moved or the batch is
-    /// corpus-scoped, which keeps no epoch.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
-    /// read again under the write lock; nothing is written.
-    pub async fn apply_forward_at_epoch(
-        &self,
-        cs: ChangeSet,
-        expected_mutation_epoch: u64,
-    ) -> Result<ApplyReport, SqliteError> {
-        self.apply_landing(cs, Landing::AboveHighWater, Some(expected_mutation_epoch))
-            .await
+        self.apply_landing(cs, Landing::AboveHighWater).await
     }
 
     async fn apply_landing(
         &self,
         cs: ChangeSet,
         landing: Landing,
-        expected_mutation_epoch: Option<u64>,
     ) -> Result<ApplyReport, SqliteError> {
         let batch_version = prevalidate_apply_batch(&cs)?;
         let role = self.role;
@@ -184,19 +161,6 @@ impl SqliteStorage {
                 };
                 if let Some(artifact) = artifact {
                     reject_applied_checkpoint(&tx, artifact, "apply")?;
-                }
-                if let Some(expected) = expected_mutation_epoch {
-                    let actual = match artifact {
-                        Some(artifact) => Some(mutation_epoch_in_transaction(&tx, artifact)?),
-                        None => None,
-                    };
-                    if actual != Some(expected) {
-                        return Err(SqliteError::MutationEpochDrift {
-                            scope: cs.scope.clone(),
-                            expected,
-                            actual,
-                        });
-                    }
                 }
                 if landing == Landing::AboveHighWater {
                     let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);

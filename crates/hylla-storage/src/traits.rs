@@ -2736,32 +2736,6 @@ pub trait Storage: Send + Sync {
         Err(StorageError::ForwardWriteUnsupported)
     }
 
-    /// [`Storage::apply_forward`] for a batch built from rows its caller read,
-    /// where any write landing since that read makes the batch wrong: the
-    /// write transaction also refuses unless the batch scope's
-    /// [`Storage::artifact_mutation_epoch`] is still `expected_mutation_epoch`.
-    ///
-    /// The landing rule alone cannot see such a write. A row rewritten at its
-    /// own snapshot, or added below the mark, leaves the mark where it was,
-    /// and every artifact write moves the epoch. The caller reads the epoch
-    /// FIRST, then the rows, so an unchanged epoch proves the rows current.
-    ///
-    /// DEFAULT REFUSES, for the reason [`Storage::apply_forward`] does.
-    ///
-    /// # Errors
-    /// [`StorageError::ForwardWriteUnsupported`] from the default; from an
-    /// override, every error [`Storage::apply_forward`] raises, plus
-    /// [`StorageError::MutationEpochDrift`] when the epoch moved or the batch
-    /// scope keeps none.
-    async fn apply_forward_at_epoch(
-        &self,
-        cs: ChangeSet,
-        expected_mutation_epoch: u64,
-    ) -> Result<ApplyReport, StorageError> {
-        let _ = (cs, expected_mutation_epoch);
-        Err(StorageError::ForwardWriteUnsupported)
-    }
-
     /// Advances a GDD working-band edit for one node IN PLACE (F5 substrate)
     /// — the primitive that keeps an in-progress edit session
     /// from minting a new committed snapshot (or ANY history row) per
@@ -4797,10 +4771,6 @@ mod tests {
         ));
         assert!(matches!(
             store.apply_forward(changes.clone()).await,
-            Err(StorageError::ForwardWriteUnsupported)
-        ));
-        assert!(matches!(
-            store.apply_forward_at_epoch(changes.clone(), 0).await,
             Err(StorageError::ForwardWriteUnsupported)
         ));
         assert!(matches!(
