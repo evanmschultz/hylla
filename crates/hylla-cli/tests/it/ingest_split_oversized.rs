@@ -384,15 +384,17 @@ async fn oversized_function_and_paragraph_publish_embedded_pieces_with_live_edge
         );
     }
     let narrow = format!("{artifact}@main/lib.rs/narrow");
-    let calls: Vec<&String> = edges
+    let mut calls: Vec<&String> = edges
         .iter()
         .filter(|(from, _, _, relation)| from == &narrow && relation == "calls")
         .map(|(_, to, _, _)| to)
         .collect();
+    calls.sort();
+    let mut every_piece: Vec<&String> = wide.iter().collect();
+    every_piece.sort();
     assert_eq!(
-        calls,
-        vec![&wide[0]],
-        "the call into the split function lands on its head piece, once"
+        calls, every_piece,
+        "the call into the split function lands on every piece of it, once each"
     );
     for pieces in [&wide, &notes] {
         for piece in pieces {
@@ -696,7 +698,8 @@ fn line_col(text: &str, byte: i64) -> (i64, i64) {
 /// Every `calls` edge out of a split unit, and no other: a later piece calling
 /// its own HEAD is a real dependency, and without it that piece depends on
 /// nothing, computes dependency level 0 and is never re-summarised when the
-/// head changes.
+/// head changes. That call lands on the head alone; a call into another split
+/// unit lands on every piece of it.
 ///
 /// The same name also sits in a comment and on another type's method — both
 /// SAME-FILE declarations, whose own call sites this file can place. So the
@@ -742,12 +745,13 @@ async fn a_split_unit_calling_itself_lands_a_calls_edge_on_its_own_head() {
         .map(|(from, to, _, _)| (from.clone(), to.clone()))
         .collect();
     calls.sort();
-    let mut expected = vec![
+    let calls_inner = piece_at(&nodes, &wide, at("inner(depth)"));
+    let mut expected: Vec<(String, String)> = inner
+        .iter()
+        .map(|piece| (calls_inner.clone(), piece.clone()))
+        .collect();
+    expected.extend([
         (recursion.clone(), head),
-        (
-            piece_at(&nodes, &wide, at("inner(depth)")),
-            inner[0].clone(),
-        ),
         (
             piece_at(&nodes, &wide, at("assist(total)")),
             format!("{artifact}@main/helpers.rs/assist"),
@@ -756,7 +760,7 @@ async fn a_split_unit_calling_itself_lands_a_calls_edge_on_its_own_head() {
             piece_at(&nodes, &wide, at("wide();")),
             format!("{artifact}@main/lib.rs/Gadget-2/wide"),
         ),
-    ];
+    ]);
     expected.sort();
     assert_eq!(
         calls, expected,
