@@ -2531,7 +2531,7 @@ async fn whole_board_now(w: &World) -> Result<(), WorkError> {
 async fn one_card_now(w: &World, card: &NodeId) -> Result<(), WorkError> {
     let graph = fresh_graph(w).await;
     match graph
-        .card_board(card, Some(&w.settings), CardPlace::Counted)
+        .card_board(card, CardPlace::Counted(Some(&w.settings)))
         .await?
     {
         CardBoardRead::Card(_) => Ok(()),
@@ -2721,6 +2721,89 @@ async fn the_whole_read_reads_which_card_each_decision_is_on_at_once() {
         let expected = if *decided == 0 { 1 } else { 2 + 3 * decided };
         assert_eq!(*turns, expected, "{open} open, {decided} decided: {seen:?}");
     }
+}
+
+/// A decision `settings.db` holds is laid over a card only when its place is
+/// counted with settings, the same whether the graph holds the board or reads
+/// the card by its id; a place counted with no settings, or not shown, holds
+/// none.
+#[tokio::test]
+async fn a_counted_place_with_settings_lays_the_decision_over_the_card() {
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "placed").await;
+    record_approve(&w, &question).await;
+    let done = decided_column(&w.settings).await.expect("declared");
+    for held in [false, true] {
+        let cases = [
+            (
+                "counted with settings",
+                CardPlace::Counted(Some(&w.settings)),
+                true,
+            ),
+            ("counted with no settings", CardPlace::Counted(None), false),
+            ("not shown", CardPlace::NotShown, false),
+        ];
+        for (name, place, ahead) in cases {
+            let graph = fresh_graph(&w).await;
+            if held {
+                graph.board_head().await.expect("board");
+            }
+            let CardBoardRead::Card(read) = graph.card_board(&card.id, place).await.expect("read")
+            else {
+                panic!("{name}, board held: {held}: a card");
+            };
+            assert_eq!(
+                read.ahead.on_question(&question.id).is_some(),
+                ahead,
+                "{name}, board held: {held}"
+            );
+            assert_eq!(
+                read.order.position(&done, &card.id).is_some(),
+                ahead,
+                "{name}, board held: {held}: in the decided column"
+            );
+        }
+    }
+}
+
+/// The reads one call of [`finish_decided`](hylla_work::settings_request::finish_decided)
+/// makes while `decided` requests are open, each on its own card and decided
+/// in `settings.db` alone, with no answer on the board.
+async fn finish_turns(decided: usize) -> usize {
+    let w = world().await;
+    for i in 0..decided {
+        let (_, question) = ask_on_the_board(&w, &format!("finish{i}")).await;
+        record_approve(&w, &question).await;
+    }
+    w.work.observe_reads(true).expect("reader observer");
+    let finished =
+        hylla_work::settings_request::finish_decided(&w.work, &w.settings, &who("developer"))
+            .await
+            .expect("finish");
+    let turns = w.work.observe_reads(false).expect("reader observer").len();
+    assert_eq!(
+        finished.answered.len(),
+        decided,
+        "{decided} decided: each is finished"
+    );
+    turns
+}
+
+/// Finishing the decisions takes which card each is on from the view it
+/// builds of the open requests, which already holds their edges: no second
+/// read of those edges.
+#[tokio::test]
+async fn finishing_decisions_reads_their_edges_once() {
+    let mut seen = Vec::new();
+    for decided in [1, 3] {
+        seen.push((decided, finish_turns(decided).await));
+    }
+    eprintln!("FINISH_TURNS {seen:?}");
+    assert_eq!(
+        seen,
+        vec![(1, 23), (3, 55)],
+        "what finishing costs: {seen:?}"
+    );
 }
 
 /// Writes a second `on` edge from `request` to `card`, as no door writes it.

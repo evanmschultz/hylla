@@ -207,6 +207,8 @@ mod tests {
         LockedDep {
             package: package.to_string(),
             version: version.to_string(),
+            source: crate::source::LockSource::ASSUMED,
+            checksums: Vec::new(),
         }
     }
 

@@ -238,7 +238,7 @@ pub enum EvictionRootError {
 /// eviction; and [`crate::walker::walk`] keeps a file out of both buckets,
 /// naming it in `Walk::not_read` instead, whenever
 /// [`crate::skiplist::SkipList::matching_rule`] or
-/// [`crate::surfaces::classify::is_surface_owned`] claims it, while
+/// `crate::surfaces::classify::is_surface_owned` claims it, while
 /// [`located_file_paths`] carries those paths back through their producers'
 /// whole-file locators — so a walker-only set evicts live build surfaces.
 /// THOSE TWO PREDICATES ARE THE RULE. A caller composing `still_seen` from a

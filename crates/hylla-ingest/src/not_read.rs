@@ -183,8 +183,8 @@ const PRIVATE_KEY_LINE_STARTS: &[&[u8]] = &[
 ];
 
 /// Whether any line of `bytes` opens a private key: it holds `-----BEGIN`
-/// and, after it, one of [`PRIVATE_KEY_MARKERS`], or it starts with one of
-/// [`PRIVATE_KEY_LINE_STARTS`]. The caller passes every byte of the file it
+/// and, after it, one of `PRIVATE_KEY_MARKERS`, or it starts with one of
+/// `PRIVATE_KEY_LINE_STARTS`. The caller passes every byte of the file it
 /// holds, so a key anywhere in them is found, and a file whose name hides
 /// what it is never reaches a node, the keyword index or an embedding.
 ///

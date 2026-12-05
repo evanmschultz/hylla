@@ -9,10 +9,24 @@ exists to stop, so every outcome here except the guards' own verdicts is a deny.
 set `onFailure: block` for what this file cannot see: a stall before its timer is armed.
 
 Each guard is imported and its `main()` run with the hook input on stdin, in order. The first
-deny wins and is passed on as the guard gave it: exit 2 with its stderr reason, or exit 0 with its
-deny decision on stdout. Every guard allowing (`main()` returns 0, prints nothing) allows. Anything
-else denies with a reason naming the guard: an exception, another return value, no `main`, output
-that is not a deny decision.
+deny wins. Every guard allowing (`main()` returns 0, prints nothing) allows. Anything else denies
+with a reason naming the guard: an exception, another return value, no `main`, output that is not a
+deny decision.
+
+Every deny this file decides leaves as exit 0 with a deny decision on stdout, because Claude Code
+reads stdout JSON only on exit 0, and only JSON can carry the alert. A guard's exit-2 deny becomes
+a decision with its stderr text as the reason. A guard's own deny decision keeps all its fields.
+With HYLLA_TERMINAL set, the decision also holds `terminalSequence`, the same OSC 777 attention
+marker the Notification hook sends, so the developer sees a refusal too. Under tmux (TMUX and
+TMUX_PANE set) the marker is written, wrapped for passthrough, to the pane's tty instead, since
+`terminalSequence` rejects the wrapped form; that write runs after the decision, within
+TMUX_TIMEOUT_S. A failure to alert changes no verdict. Every deny decision's reason is also written
+to stderr, a guard's own included, so if the decision cannot be written the deny falls back to
+exit 2 with the reason there. Never the command, which may hold a secret.
+
+The timer and the backstop below are stopped before any decision is written, so neither can add
+to it or follow it. One run writes at most one decision: a second attempt exits 2 at once, since
+two JSON objects on stdout are no deny.
 
 One process, because a process per guard costs a Python start each on every Bash call.
 
@@ -67,6 +81,12 @@ FAILURE_VERDICTS = ("timeout", "crash")
 # Set on the re-executed process, so an interpreter that still reports too old denies instead of
 # re-executing forever.
 REEXEC_VAR = "FAIL_CLOSED_REEXEC"
+# The alert is the Notification hook's attention marker (app/src-tauri/src/modules/agent.rs).
+ALERT_VAR = "HYLLA_TERMINAL"
+ALERT_SEQUENCE = "\x1b]777;notify;Hylla;attention\x07"
+TMUX_ALERT = "\x1bPtmux;\x1b\x1b]777;notify;Hylla;attention\x07\x1b\\"
+# Short: the alert runs after the decision, and only delays the call.
+TMUX_TIMEOUT_S = 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -103,11 +123,109 @@ def guard_interpreter():
     return None
 
 
+def _tmux_alert():
+    """Write the wrapped marker to the tmux pane's tty. Never changes a verdict."""
+    try:
+        import subprocess
+        shown = subprocess.run(
+            ["tmux", "display", "-p", "-t", os.environ["TMUX_PANE"], "#{pane_tty}"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=TMUX_TIMEOUT_S)
+        tty = shown.stdout.decode("utf-8", "replace").strip()
+        if tty:
+            # Non-blocking: a pane whose output is stopped must not hold the call.
+            fd = os.open(tty, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+            try:
+                os.write(fd, TMUX_ALERT.encode("utf-8"))
+            finally:
+                os.close(fd)
+    except BaseException:  # noqa: BLE001 - an alert that fails changes no verdict
+        pass
+
+
+def _under_tmux():
+    return bool(os.environ.get("TMUX") and os.environ.get("TMUX_PANE"))
+
+
+def _disarm():
+    """Stop the timer and the faulthandler backstop, so neither can fire into or after a decision."""
+    try:
+        import signal
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        # A SIGALRM already delivered runs its Python handler later; ignoring it drops that too.
+        signal.signal(signal.SIGALRM, signal.SIG_IGN)
+    except BaseException:  # noqa: BLE001 - a second decision still exits 2 below
+        pass
+    try:
+        import faulthandler
+        faulthandler.cancel_dump_traceback_later()
+    except BaseException:  # noqa: BLE001 - a backstop that fires still ends in exit 2
+        pass
+
+
+# Set once a decision is written: a second would make stdout two JSON objects, which is no deny.
+_DECIDED = [False]
+
+
+def _emit(decision, text):
+    """Leave as a deny: exit 0 with `decision`, plus the alert. `text` is the guard's own decision
+    text, written as it gave it when no alert is added. The reason also goes to stderr. When the
+    decision cannot be written, exit 2. A second decision exits 2 at once."""
+    _disarm()
+    specific = decision.get("hookSpecificOutput")
+    reason = specific.get("permissionDecisionReason") if isinstance(specific, dict) else None
+    if not isinstance(reason, str) or not reason:
+        reason = "A guard refused this call and gave no reason."
+    try:
+        sys.__stderr__.write(reason + "\n")
+        sys.__stderr__.flush()
+    except BaseException:  # noqa: BLE001 - stderr is lost; the decision still goes out
+        pass
+    if _DECIDED[0]:
+        try:
+            sys.__stderr__.write("fail_closed: a second decision was attempted, so this call is "
+                                 "denied by exit 2.\n")
+            sys.__stderr__.flush()
+        finally:
+            os._exit(DENY)
+    _DECIDED[0] = True
+    alert = bool(os.environ.get(ALERT_VAR))
+    try:
+        if alert and not _under_tmux():
+            import json
+            try:
+                text = json.dumps(dict(decision, terminalSequence=ALERT_SEQUENCE))
+            except BaseException:  # noqa: BLE001 - the guard's own deny stands as it gave it
+                pass
+        sys.__stdout__.write(text)
+        sys.__stdout__.flush()
+    except BaseException:  # noqa: BLE001 - every failure of the decision still denies
+        # At once: the unwritten bytes would fail again at interpreter exit, which exits 120.
+        os._exit(DENY)
+    # After the decision and with the timer stopped, so the alert can neither delay nor change it.
+    if alert and _under_tmux():
+        _tmux_alert()
+    return ALLOW
+
+
+def _refuse(reason):
+    """Leave as a deny decision carrying `reason`."""
+    try:
+        import json
+        decision = {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": reason}}
+        text = json.dumps(decision)
+    except BaseException:  # noqa: BLE001 - every failure of the decision still denies
+        _disarm()
+        sys.__stderr__.write(reason + "\n")
+        return DENY
+    return _emit(decision, text)
+
+
 def _deny(guard, why):
-    sys.__stderr__.write(
-        "DENIED: the {0} hook failed, so this call cannot be shown permitted "
-        "(Python {1} at {2}). {3}\n".format(guard, sys.version.split()[0], sys.executable, why))
-    return DENY
+    reason = ("DENIED: the {0} hook failed, so this call cannot be shown permitted "
+              "(Python {1} at {2}). {3}").format(guard, sys.version.split()[0], sys.executable, why)
+    return _refuse(reason)
 
 
 def _last_line(text):
@@ -115,16 +233,19 @@ def _last_line(text):
     return lines[-1].strip() if lines else "no error text"
 
 
-def _is_deny(text):
+def _deny_decision(text):
+    """`text` parsed when it is one deny decision, else None."""
     import json
     try:
         decision = json.loads(text)
     except ValueError:
-        return False
+        return None
     if not isinstance(decision, dict):
-        return False
+        return None
     specific = decision.get("hookSpecificOutput")
-    return isinstance(specific, dict) and specific.get("permissionDecision") == "deny"
+    if isinstance(specific, dict) and specific.get("permissionDecision") == "deny":
+        return decision
+    return None
 
 
 def landed_at(frame, guard_path):
@@ -297,19 +418,20 @@ def run(argv):
             timings.append((guard, time.time() - began))
             if fired[0]:
                 return too_slow(guard)
-            if err:
-                sys.__stderr__.write(err)
             if code == DENY:
                 said[0] = "deny"
-                return DENY
+                # The reason is the guard's stderr; _refuse writes it there once.
+                return _refuse(err.strip() or "A guard refused this call and gave no reason.")
+            if err:
+                sys.__stderr__.write(err)
             if code != ALLOW:
                 said[0] = "crash"
                 return _deny(guard, "It exited {0}: {1}".format(code, _last_line(err)))
             if out.strip():
-                if _is_deny(out):
+                decision = _deny_decision(out)
+                if decision is not None:
                     said[0] = "deny"
-                    sys.__stdout__.write(out)
-                    return ALLOW
+                    return _emit(decision, out)
                 return refuse(guard, "It printed output that is not a deny decision: {0!r}".format(
                     out.strip()[:200]))
         return ALLOW

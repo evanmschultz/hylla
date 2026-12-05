@@ -497,6 +497,14 @@ impl WorkHead {
         )
     }
 
+    /// The rows of `id`'s outgoing edges, in the order this view holds them.
+    /// A view just read holds them in the order the store streamed them
+    /// ([`hylla_storage::Storage::edges_by_ids_at`]); a view moved forward
+    /// holds the edges written since after them.
+    pub(crate) fn held_edges_from(&self, id: &NodeId) -> impl Iterator<Item = &Edge> {
+        self.from.get(id).into_iter().flatten().map(Arc::as_ref)
+    }
+
     /// Automatic questions use current card words while open and answer-time words once answered.
     ///
     /// Explicit questions preserve their own words. A reader may not see a

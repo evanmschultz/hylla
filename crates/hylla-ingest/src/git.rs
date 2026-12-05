@@ -26,13 +26,13 @@
 //! commands during a provenance probe (RCE). [`gix`] reads objects, refs,
 //! and the worktree DIRECTLY — no `git` process is ever spawned by this module.
 //!
-//! ## The one linked filter that must stay DEAD ([`open_worktree`])
+//! ## The one linked filter that must stay DEAD (`open_worktree`)
 //! `gix`'s `status` feature transitively links `gix-filter`, whose pipeline can
 //! spawn external `filter.<name>.clean/smudge/process` driver commands while
 //! comparing a worktree file to its index blob — the same RCE surface. Those
 //! commands come ONLY from config sections the repo trusts, extracted through
 //! [`gix::open::Options::filter_config_section`]. Every repo we open pins a
-//! predicate ([`deny_repo_local_config`]) that REJECTS every repository-local
+//! predicate (`deny_repo_local_config`) that REJECTS every repository-local
 //! (`.git/config` / worktree) config section, so the driver list is always
 //! EMPTY and `convert_to_git` finds no driver to run — filtered content is
 //! treated as-is. Conservative dirtiness is safe here (a filter we ignore can
@@ -396,7 +396,7 @@ impl std::fmt::Debug for CommitDates {
 }
 
 impl CommitDates {
-    /// Opens `repo_root` as [`open_worktree`] opens it, refused when
+    /// Opens `repo_root` as `open_worktree` opens it, refused when
     /// shallow: a cut history gives a wrong date.
     ///
     /// # Errors
@@ -838,7 +838,7 @@ fn checked_out_of(kind: gix::head::Kind) -> CheckedOut {
 /// would be a lie.
 ///
 /// The worktree-vs-index comparison runs entirely in-process; external filter
-/// drivers are structurally disabled ([`open_worktree`]), so a hostile
+/// drivers are structurally disabled (`open_worktree`), so a hostile
 /// `.gitattributes`/`.git/config` filter can never execute. Untracked detection
 /// is a filter-free directory walk; `showUntrackedFiles` is forced on regardless
 /// of (rejected) repo config, so an untracked-only dirty tree can never
@@ -1300,7 +1300,7 @@ pub fn head_state(repo_root: &Utf8Path) -> Result<HeadState, PinnedGitError> {
 /// (staged) or in the work tree (not yet staged). Only this one path is
 /// compared. A work-tree file differing only as the repository's own
 /// line-ending rules write it is not an edit, as `git status` agrees. The
-/// filter drivers stay off, as [`open_worktree`] describes.
+/// filter drivers stay off, as `open_worktree` describes.
 ///
 /// # Errors
 /// [`PinnedGitError::Malformed`] for a bad path or commit, the open errors

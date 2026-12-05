@@ -18,6 +18,8 @@ import type { CodeFlowQuery } from "./codeFlow";
 import { HyllaClientError } from "./transport";
 import {
   type Edge,
+  type GraphStep,
+  type GraphStepQuery,
   type GraphViewEdge,
   type GraphViewQuery,
   type HarnessProfile,
@@ -582,6 +584,71 @@ describe("flowView", () => {
     await expect(client.flowView(query)).resolves.toEqual(answer);
     expect(sent).toEqual([
       { url: "http://flow-view.test/flow_view", method: "POST", body: query },
+    ]);
+  });
+});
+
+describe("graphStep", () => {
+  const query: GraphStepQuery = {
+    scope: { Artifact: { artifact_id: "github.com/me/foo", branch: "main" } },
+    request: {
+      starts: ["github.com/me/foo@main/f"],
+      direction: "up",
+      relation: "contains",
+    },
+  };
+  const answer: GraphStep = {
+    items: [
+      {
+        start: "github.com/me/foo@main/f",
+        id: "github.com/me/foo@main/file",
+        kind: "code.File",
+        name: "file",
+        family: "contains",
+        verb: null,
+      },
+    ],
+    missing_ends: [],
+    left_out: 0,
+    left_out_verbs: [],
+    missing_starts: [],
+    limit: 100,
+    next_cursor: null,
+    truncated: false,
+  };
+
+  afterEach(() => {
+    clearMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("asks the desktop's hylla_graph_step with the query under its own key", async () => {
+    const calls: { cmd: string; args: unknown }[] = [];
+    mockIPC((cmd, args) => {
+      calls.push({ cmd, args });
+      return answer;
+    });
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    await expect(client.graphStep(query)).resolves.toEqual(answer);
+    expect(calls).toEqual([{ cmd: "hylla_graph_step", args: { query } }]);
+  });
+
+  it("posts the query as the body of /graph_step over HTTP", async () => {
+    const sent: { url: string; method?: string; body?: unknown }[] = [];
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      sent.push({
+        url: String(input),
+        method: init?.method,
+        body: JSON.parse(String(init?.body)),
+      });
+      return Promise.resolve(new Response(JSON.stringify(answer)));
+    });
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://graph-step.test" },
+    });
+    await expect(client.graphStep(query)).resolves.toEqual(answer);
+    expect(sent).toEqual([
+      { url: "http://graph-step.test/graph_step", method: "POST", body: query },
     ]);
   });
 });

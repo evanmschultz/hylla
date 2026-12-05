@@ -21,9 +21,10 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 use crate::manifest::{
-    DeclaredDep, GraphBuilder, LockEdge, LockGraph, LockedDep, ManifestError, ManifestParser,
-    PoetryManifestParser, pep503_normalize,
+    DeclaredDep, GraphBuilder, LockEdge, LockFileHash, LockGraph, LockedDep, ManifestError,
+    ManifestParser, PoetryManifestParser, pep503_normalize,
 };
+use crate::source::{LockSource, git_at_commit, registry_id};
 
 /// The lockfile name every error of this reader carries.
 const FORMAT: &str = "uv.lock";
@@ -55,6 +56,47 @@ struct UvPackage {
     dev_dependencies: BTreeMap<String, Vec<UvDep>>,
     #[serde(default)]
     metadata: UvMetadata,
+    sdist: Option<LockFileHash>,
+    #[serde(default)]
+    wheels: Vec<LockFileHash>,
+}
+
+impl UvPackage {
+    /// The source table's one key: `registry` (an index URL, or a folder
+    /// of files), `git` (`<url>?<ref>#<commit>`), a local `path`,
+    /// `directory`, `editable` or `virtual`, or a remote `url`.
+    fn lock_source(&self) -> LockSource {
+        let get = |key: &str| self.source.get(key).and_then(toml::Value::as_str);
+        if let Some(registry) = get("registry") {
+            return if registry.contains("://") {
+                LockSource::Registry(registry_id(registry))
+            } else {
+                LockSource::Path(Some(registry.to_owned()))
+            };
+        }
+        if let Some(git) = get("git") {
+            return git_at_commit(git).unwrap_or_else(|| LockSource::Other(git.to_owned()));
+        }
+        let local = ["path", "directory", "editable", "virtual"]
+            .iter()
+            .find_map(|key| get(key));
+        if let Some(folder) = local {
+            return LockSource::Path(Some(folder.to_owned()));
+        }
+        match get("url") {
+            Some(url) => LockSource::Other(url.to_owned()),
+            None => LockSource::ASSUMED,
+        }
+    }
+
+    /// The hash of the source archive, then of each wheel.
+    fn checksums(&self) -> Vec<String> {
+        self.sdist
+            .iter()
+            .chain(&self.wheels)
+            .filter_map(|file| file.hash.clone())
+            .collect()
+    }
 }
 
 #[derive(Deserialize)]
@@ -111,7 +153,7 @@ impl ManifestParser for UvManifestParser {
             let name = pep503_normalize(&package.name);
             let version = package.version.as_deref().unwrap_or_default();
             if !version.is_empty() {
-                graph.pin(&name, version);
+                graph.pin(&name, version, package.lock_source(), package.checksums());
             }
             let groups = package
                 .optional_dependencies

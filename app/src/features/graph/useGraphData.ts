@@ -19,8 +19,10 @@
  * ONE tick drives BOTH concerns — so a backend blip is never a permanent dead
  * page: a null scope re-attempts bootstrap, and a healthy `graph_head` while the
  * store shows a failed poll force-refetches to clear the alert even if the
- * marker did not move. A read the core could not be reached for recovers the
- * same way. A graph READ the core failed is different: it is heavy, so it is
+ * marker did not move. A view read the core could not be reached for
+ * recovers the same way, but only once for each head: a read at the same
+ * head that is dropped again waits for Retry or a head move, since a core
+ * whose head answers is not away. A graph READ the core failed is different: it is heavy, so it is
  * shown with a Retry button, and the poller starts it again by itself only
  * once for each head it has not failed at.
  *
@@ -335,6 +337,10 @@ export function useGraphData(client?: HyllaClient): void {
     // True while this mount waits on a graph read: a Retry then is served by
     // that read's end, never by a second read.
     let reading = false;
+    // True while the shown error is a view read the core could not be
+    // reached for: only then is the next read at an unmoved head the one
+    // automatic re-read of that head. A failed head poll clears it.
+    let awayRead = false;
     // Picks made before this mount belong to an earlier page: they neither
     // stop this mount's bootstrap nor override its URL link.
     const picksAtMount = store().picks;
@@ -373,8 +379,13 @@ export function useGraphData(client?: HyllaClient): void {
     }
 
     /** Reads `scope`'s view at `head`, and writes what it read while
-     * `scope` is still the store's scope. */
-    async function refetchView(scope: Scope, head: GraphHead): Promise<void> {
+     * `scope` is still the store's scope. `recovery` marks the one read
+     * again by itself at an unmoved head after the core seemed away. */
+    async function refetchView(
+      scope: Scope,
+      head: GraphHead,
+      recovery = false,
+    ): Promise<void> {
       // A view read with packages, or without, is no longer the page's once
       // the switch moves: the move reads again.
       const includePackages = store().includePackages;
@@ -441,13 +452,14 @@ export function useGraphData(client?: HyllaClient): void {
           const after = givenUpAfter(outcome.error);
           const shown = store().status === "ready" && store().view !== null;
           // A core that could not be reached failed no read: the next
-          // healthy head reads again, as after a failed poll.
-          if (after === null || !shown)
-            store().setError(
-              describeError(outcome.error),
-              !coreAway(outcome.error),
-            );
-          else
+          // healthy head reads again, as after a failed poll. Once per head:
+          // a core whose head answers but whose read is dropped again is
+          // not away, and a panicking view handler would loop.
+          if (after === null || !shown) {
+            const away = coreAway(outcome.error);
+            awayRead = away;
+            store().setError(describeError(outcome.error), recovery || !away);
+          } else
             store().setGivenUp(
               `the graph read was given up after ${after} s; this view may be old`,
             );
@@ -558,11 +570,16 @@ export function useGraphData(client?: HyllaClient): void {
         // Recover from a transient poll failure, or a read the core could not
         // be reached for: a healthy head after such an error MUST clear the
         // alert even when the marker did not move (the only other path back to
-        // ready is a data delta, which may never come).
+        // ready is a data delta, which may never come). Only the re-read after
+        // an away view read is the head's one automatic re-read.
         const recovering = store().status === "error" && !store().failedRead;
         if (forced || moved || recovering) {
           store().setHead(head);
-          await refetchView(scope, head);
+          await refetchView(
+            scope,
+            head,
+            recovering && awayRead && !forced && !moved,
+          );
         }
       } catch (err) {
         // A pick or a Retry while this step ran owns the page; its own step
@@ -575,8 +592,10 @@ export function useGraphData(client?: HyllaClient): void {
           state.picks === picks &&
           state.retries === retries &&
           !(state.status === "error" && state.failedRead)
-        )
+        ) {
+          awayRead = false;
           state.setError(describeError(err));
+        }
       }
     }
 

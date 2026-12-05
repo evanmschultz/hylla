@@ -7,7 +7,9 @@ PreToolUse hook outside a runner line); every way a guard
 can fail denies, naming the guard, a guard crashing on a real payload included; a guard that
 never returns denies within the runner's timeout; a stall inside that timeout still gets a real
 verdict; and the real guards keep their own verdicts under every `python3` this host can resolve
-to. An optional argument names another runner to test.
+to. Every deny the runner decides is exit 0 with a deny decision carrying the guard's reason, plus
+`terminalSequence` with HYLLA_TERMINAL set; an exit 2 is the fallback and the settings line's
+`|| exit 2`. An optional argument names another runner to test.
 """
 
 import json
@@ -80,6 +82,11 @@ REFUSED = [
 # whose guards judge by a root declares its own (`marked_env`).
 SCRATCH_VAR = "CASCADE_SCRATCH_ROOT"
 os.environ.pop(SCRATCH_VAR, None)
+# The alert depends on these; each case that needs them sets them itself.
+for _var in ("HYLLA_TERMINAL", "TMUX", "TMUX_PANE"):
+    os.environ.pop(_var, None)
+ALERT = "\x1b]777;notify;Hylla;attention\x07"
+TMUX_ALERT = "\x1bPtmux;\x1b\x1b]777;notify;Hylla;attention\x07\x1b\\"
 
 failures = []
 count = 0
@@ -112,8 +119,25 @@ def holding(case, *args):
         _held.checks = None
 
 
-def blocked(code, out):
-    return code == 2 or (code == 0 and '"deny"' in out)
+def decided(code, out):
+    """A deny the runner itself wrote: exit 0 with one deny decision on stdout."""
+    return code == 0 and denial(code, out, "") is not None
+
+
+def denial(code, out, err):
+    """The reason of a deny, or None when the outcome is not one. Exit 0 carries a deny decision;
+    exit 2 carries its reason on stderr."""
+    if code == 2:
+        return err
+    if code == 0:
+        try:
+            decision = json.loads(out)
+            specific = decision["hookSpecificOutput"]
+        except (ValueError, KeyError, TypeError):
+            return None
+        if isinstance(specific, dict) and specific.get("permissionDecision") == "deny":
+            return specific.get("permissionDecisionReason", "")
+    return None
 
 
 def run_runner(guards, stdin, python=sys.executable, env=None, timeout=60):
@@ -223,36 +247,38 @@ def settings_wiring():
 
 
 SYNTHETIC = {
-    # name: (source, verdict, text stdout must hold, text stderr must hold)
+    # name: (source, verdict, text the stdout decision's reason must hold, text stderr must hold);
+    # verdict 0 = allow, "deny" = a deny decision built by the runner, "json" = the guard's own
     "allow passes through": ("import sys\ndef main():\n    sys.stdin.read()\n    return 0\n",
                              0, "", ""),
     "a deny decision passes through": (
         "import json, sys\ndef main():\n    sys.stdin.read()\n"
         "    print(json.dumps({'hookSpecificOutput': {'permissionDecision': 'deny'}}))\n"
-        "    return 0\n", 0, '"deny"', ""),
-    "exit 2 passes through with its reason": (
+        "    return 0\n", "json", '"deny"', ""),
+    "a guard's exit 2 becomes a deny decision with its reason": (
         "import sys\ndef main():\n    sys.stderr.write('own reason')\n    return 2\n",
-        2, "", "own reason"),
+        "deny", "own reason", "own reason"),
     "an import error denies": ("import _hylla_no_such_module\ndef main():\n    return 0\n",
-                               2, "", "ModuleNotFoundError"),
-    "a syntax error denies": ("def (:\n", 2, "", "SyntaxError"),
-    "a runtime error denies": ("def main():\n    raise RuntimeError('boom')\n", 2, "",
-                               "RuntimeError: boom"),
-    "sys.exit(1) denies": ("import sys\ndef main():\n    sys.exit(1)\n", 2, "", "exited 1"),
-    "returning 3 denies": ("def main():\n    return 3\n", 2, "", "exited 3"),
-    "no main denies": ("X = 1\n", 2, "", "main"),
-    "output it cannot read denies": ("def main():\n    print('hello')\n    return 0\n", 2, "",
-                                     "output"),
+                               "deny", "ModuleNotFoundError", "ModuleNotFoundError"),
+    "a syntax error denies": ("def (:\n", "deny", "SyntaxError", "SyntaxError"),
+    "a runtime error denies": ("def main():\n    raise RuntimeError('boom')\n", "deny",
+                               "RuntimeError: boom", "RuntimeError: boom"),
+    "sys.exit(1) denies": ("import sys\ndef main():\n    sys.exit(1)\n", "deny", "exited 1",
+                           "exited 1"),
+    "returning 3 denies": ("def main():\n    return 3\n", "deny", "exited 3", "exited 3"),
+    "no main denies": ("X = 1\n", "deny", "main", "main"),
+    "output it cannot read denies": ("def main():\n    print('hello')\n    return 0\n", "deny",
+                                     "output", "output"),
     "an allow decision cannot override the others": (
         "import json\ndef main():\n"
         "    print(json.dumps({'hookSpecificOutput': {'permissionDecision': 'allow'}}))\n"
-        "    return 0\n", 2, "", "output"),
+        "    return 0\n", "deny", "output", "output"),
     # A rewritten line would run without the other guards judging it.
     "a rewrite denies": (
         "import json, sys\ndef main():\n    event = json.load(sys.stdin)\n"
         "    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', "
         "'updatedInput': dict(event['tool_input'], command='nice ls')}}))\n"
-        "    return 0\n", 2, "", "output"),
+        "    return 0\n", "deny", "output", "output"),
 }
 
 
@@ -261,15 +287,23 @@ def synthetic(tmp):
         guard = tmp / "synthetic_guard.py"
         guard.write_text(source, encoding="utf-8")
         code, out, err = run_runner([guard], BENIGN)
-        ok = code == want and out_has in out and err_has in err
-        if want == 2 and err_has != "own reason":
-            ok = ok and "synthetic_guard.py" in err and "DENIED" in err
+        if want == "deny":
+            reason = denial(code, out, err)
+            ok = (code == 0 and reason is not None and out_has in reason and err_has in err
+                  and json.loads(out)["hookSpecificOutput"]["hookEventName"] == "PreToolUse")
+            if out_has != "own reason":
+                ok = ok and "synthetic_guard.py" in reason and "DENIED" in reason
+        elif want == "json":
+            ok = code == 0 and out_has in out and "terminalSequence" not in out
+        else:
+            ok = code == 0 and not out.strip() and err_has in err
         check(ok, "runner: " + label, "exit=%s stdout=%r stderr=%r" % (code, out, err[-400:]))
-    code, _, err = run_runner([tmp / "absent_guard.py"], BENIGN)
-    check(code == 2 and "absent_guard.py" in err, "runner: a missing guard file denies",
-          "exit=%s %r" % (code, err[-200:]))
-    code, _, err = run_runner([], BENIGN)
-    check(code == 2 and "usage" in err, "runner: no guard named denies", "exit=%s %r" % (code, err))
+    code, out, err = run_runner([tmp / "absent_guard.py"], BENIGN)
+    check("absent_guard.py" in (denial(code, out, err) or "") and code == 0,
+          "runner: a missing guard file denies", "exit=%s %r %r" % (code, out[-200:], err[-200:]))
+    code, out, err = run_runner([], BENIGN)
+    check("usage" in (denial(code, out, err) or "") and code == 0, "runner: no guard named denies",
+          "exit=%s %r %r" % (code, out, err))
 
     allow = tmp / "allow_guard.py"
     allow.write_text("def main():\n    return 0\n", encoding="utf-8")
@@ -278,15 +312,212 @@ def synthetic(tmp):
                     "    return 2\n", encoding="utf-8")
     crash = tmp / "crash_guard.py"
     crash.write_text("def main():\n    raise ValueError('late crash')\n", encoding="utf-8")
-    code, _, err = run_runner([allow, deny], BENIGN)
-    check(code == 2 and "second says no" in err, "runner: any one guard's deny denies the call",
-          "exit=%s %r" % (code, err))
-    code, _, err = run_runner([allow, crash], BENIGN)
-    check(code == 2 and "crash_guard.py" in err, "runner: a later guard's crash denies",
-          "exit=%s %r" % (code, err))
+    code, out, err = run_runner([allow, deny], BENIGN)
+    check(code == 0 and "second says no" in (denial(code, out, err) or ""),
+          "runner: any one guard's deny denies the call", "exit=%s %r %r" % (code, out, err))
+    code, out, err = run_runner([allow, crash], BENIGN)
+    check(code == 0 and "crash_guard.py" in (denial(code, out, err) or ""),
+          "runner: a later guard's crash denies", "exit=%s %r %r" % (code, out, err))
     code, out, err = run_runner([allow, allow], BENIGN)
     check(code == 0 and not out.strip(), "runner: every guard allowing allows",
           "exit=%s %r %r" % (code, out, err))
+
+
+ALERT_GUARDS = {
+    # name: (source, text the reason must hold)
+    "a guard's exit 2": ("import sys\ndef main():\n    sys.stderr.write('own reason')\n"
+                         "    return 2\n", "own reason"),
+    "a guard's own deny decision": (
+        "import json\ndef main():\n    print(json.dumps({'systemMessage': 'kept', "
+        "'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny', "
+        "'permissionDecisionReason': 'json reason'}}))\n    return 0\n", "json reason"),
+    "a guard crash": ("def main():\n    raise ValueError('late crash')\n", "late crash"),
+}
+
+
+def alerts(tmp):
+    """A deny is exit 0 with the same reason; `terminalSequence` rides with it only when
+    HYLLA_TERMINAL is set; an allow prints nothing; under tmux the marker goes to the pane's tty."""
+    guard = tmp / "alert_guard.py"
+    for label, (source, reason_has) in ALERT_GUARDS.items():
+        guard.write_text(source, encoding="utf-8")
+        for terminal in (None, "1"):
+            env = dict(os.environ)
+            if terminal:
+                env["HYLLA_TERMINAL"] = terminal
+            code, out, err = run_runner([guard], BENIGN, env=env)
+            reason = denial(code, out, err)
+            decision = json.loads(out) if code == 0 and out.strip() else {}
+            specific = decision.get("hookSpecificOutput", {})
+            ok = (code == 0 and specific.get("permissionDecision") == "deny"
+                  and reason_has in (reason or "")
+                  and decision.get("terminalSequence") == (ALERT if terminal else None)
+                  and ("terminalSequence" in decision) == bool(terminal))
+            if label == "a guard's own deny decision":
+                ok = ok and decision.get("systemMessage") == "kept"
+            check(ok, "alert: %s denies on exit 0 with its reason, alert %s" % (
+                label, "present with HYLLA_TERMINAL" if terminal else "absent without it"),
+                "exit=%s out=%r err=%r" % (code, out[-300:], err[-200:]))
+    guard.write_text("def main():\n    return 0\n", encoding="utf-8")
+    code, out, err = run_runner([guard], BENIGN, env=dict(os.environ, HYLLA_TERMINAL="1"))
+    check(code == 0 and not out and not err, "alert: an allow prints nothing even with HYLLA_TERMINAL",
+          "exit=%s out=%r err=%r" % (code, out, err))
+    # Under tmux the marker goes to the tty the pane names, not into the decision.
+    guard.write_text(ALERT_GUARDS["a guard's exit 2"][0], encoding="utf-8")
+    bindir = tmp / "fake-tmux"
+    bindir.mkdir()
+    tty = tmp / "fake-tty"
+    tty.write_bytes(b"")
+    fake = bindir / "tmux"
+    fake.write_text('#!/bin/sh\nprintf \'%s\\n\' "$FAKE_TTY"\n', encoding="utf-8")
+    fake.chmod(0o755)
+    env = dict(os.environ, HYLLA_TERMINAL="1", TMUX="/x,1,0", TMUX_PANE="%1", FAKE_TTY=str(tty),
+               PATH="%s:%s" % (bindir, os.environ.get("PATH", "")))
+    code, out, err = run_runner([guard], BENIGN, env=env)
+    check(code == 0 and "own reason" in (denial(code, out, err) or "")
+          and "terminalSequence" not in out
+          and tty.read_bytes() == TMUX_ALERT.encode("utf-8"),
+          "alert: under tmux the wrapped marker goes to the pane's tty, not into the decision",
+          "exit=%s out=%r tty=%r" % (code, out[-200:], tty.read_bytes()))
+    tty.write_bytes(b"")
+    code, out, err = run_runner([guard], BENIGN, env=dict(env, FAKE_TTY=str(tmp / "no-such-tty")))
+    check(code == 0 and "own reason" in (denial(code, out, err) or "") and not tty.read_bytes(),
+          "alert: a tty that cannot be written changes no verdict", "exit=%s out=%r" % (code, out))
+
+
+def decision_unwritable():
+    """When the decision cannot be written, the deny exits 2 at once (the reason is already on
+    stderr). In process, since no subprocess can be made to lose its stdout; `os._exit` is caught."""
+    import importlib.util
+    import io
+    spec = importlib.util.spec_from_file_location("_fail_closed_fallback", str(RUNNER))
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+
+    class Broken(object):
+        def write(self, _):
+            raise OSError("stdout unavailable")
+
+        def flush(self):
+            pass
+
+    class Exited(Exception):
+        pass
+
+    def fake_exit(status):
+        raise Exited(status)
+    saved_out, saved_err, saved_exit = sys.__stdout__, sys.__stderr__, runner.os._exit
+    sys.__stdout__, sys.__stderr__ = Broken(), io.StringIO()
+    runner.os._exit = fake_exit
+    try:
+        try:
+            runner._deny("some_guard.py", "why")
+            code = None
+        except Exited as exited:
+            code = exited.args[0]
+        said = sys.__stderr__.getvalue()
+    finally:
+        sys.__stdout__, sys.__stderr__ = saved_out, saved_err
+        runner.os._exit = saved_exit
+    check(code == 2 and "some_guard.py" in said,
+          "alert: a decision that cannot be written falls back to exit 2 with the reason on stderr",
+          "code=%r said=%r" % (code, said))
+
+
+# The runner loaded in a process of its own, a timer and the backstop armed as `run` arms them.
+# argv: the runner, the timer's seconds, the backstop's seconds; the rest is each case's own.
+IN_WINDOW = (
+    "import faulthandler, importlib.util, signal, sys, time\n"
+    "spec = importlib.util.spec_from_file_location('fc', sys.argv[1])\n"
+    "fc = importlib.util.module_from_spec(spec)\n"
+    "spec.loader.exec_module(fc)\n"
+    "def on_alarm(signum, frame):\n"
+    "    raise fc.Timeout()\n"
+    "signal.signal(signal.SIGALRM, on_alarm)\n"
+    "signal.setitimer(signal.ITIMER_REAL, float(sys.argv[2]))\n"
+    "faulthandler.dump_traceback_later(float(sys.argv[3]), exit=True, file=sys.__stderr__)\n")
+# A decision, then the timer firing late into the same run, as `main` catches it.
+LATE_TIMER = IN_WINDOW + (
+    "try:\n"
+    "    code = fc._refuse('first reason')\n"
+    "    time.sleep(1.5)\n"
+    "except BaseException:\n"
+    "    code = fc._deny('late_guard.py', 'the timer fired after the decision')\n"
+    "sys.exit(code)\n")
+TWO_DECISIONS = IN_WINDOW + (
+    "fc._refuse('first reason')\n"
+    "sys.exit(fc._refuse('second reason'))\n")
+ONE_DECISION = IN_WINDOW + "sys.exit(fc._refuse('first reason'))\n"
+
+
+def in_window(script, timer, backstop, env=None):
+    r = subprocess.run([sys.executable, "-B", "-c", script, str(RUNNER), str(timer),
+                        str(backstop)], capture_output=True, text=True, timeout=60, env=env)
+    return r.returncode, r.stdout, r.stderr
+
+
+def one_decision():
+    """A run writes one decision, and the timer and the backstop are stopped before it is written:
+    a second JSON object on stdout would make the exit 0 no deny."""
+    code, out, err = in_window(LATE_TIMER, 0.3, 0.8)
+    try:
+        reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+    except (ValueError, KeyError, TypeError):
+        reason = None
+    check(code == 0 and reason == "first reason" and "most recent call first" not in err,
+          "one decision: a timer due after a deny is written neither fires nor adds a second",
+          "exit=%s out=%r err=%r" % (code, out[-300:], err[-300:]))
+    code, out, err = in_window(TWO_DECISIONS, 30, 32)
+    try:
+        reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+    except (ValueError, KeyError, TypeError):
+        reason = None
+    check(code == 2 and reason == "first reason" and "second decision" in err
+          and "second reason" in err,
+          "one decision: a second attempt exits 2 with its reason on stderr, stdout keeps the first",
+          "exit=%s out=%r err=%r" % (code, out[-300:], err[-300:]))
+
+
+def fake_tmux(bindir, before=""):
+    """A `tmux` that names $FAKE_TTY as the pane's tty, after running `before`."""
+    bindir.mkdir()
+    fake = bindir / "tmux"
+    fake.write_text('#!/bin/sh\n%s\nprintf \'%%s\\n\' "$FAKE_TTY"\n' % before, encoding="utf-8")
+    fake.chmod(0o755)
+    return bindir
+
+
+def alert_outside_timer(tmp):
+    """The tmux alert runs after the timer and the backstop stop, briefly, and changes no verdict
+    and no field of a guard's own deny, whatever tmux does."""
+    tty = tmp / "late-tty"
+    tty.write_bytes(b"")
+    slow = fake_tmux(tmp / "slow-tmux", "sleep 0.6")
+    env = dict(os.environ, HYLLA_TERMINAL="1", TMUX="/x,1,0", TMUX_PANE="%1", FAKE_TTY=str(tty),
+               PATH="%s:%s" % (slow, os.environ.get("PATH", "")))
+    # The timer is due while tmux answers: inside its window the alert would be cut off.
+    code, out, err = in_window(ONE_DECISION, 0.2, 0.5, env=env)
+    check(code == 0 and "first reason" in (denial(code, out, err) or "")
+          and tty.read_bytes() == TMUX_ALERT.encode("utf-8")
+          and "most recent call first" not in err,
+          "alert: the tmux alert runs with the timer and the backstop stopped",
+          "exit=%s out=%r err=%r tty=%r" % (code, out[-200:], err[-300:], tty.read_bytes()))
+    hung = fake_tmux(tmp / "hung-tmux", "exec sleep 10")
+    failing = fake_tmux(tmp / "failing-tmux", "exit 1")
+    guard = tmp / "own_deny_guard.py"
+    guard.write_text(ALERT_GUARDS["a guard's own deny decision"][0], encoding="utf-8")
+    for label, bindir in (("hangs", hung), ("fails", failing)):
+        tty.write_bytes(b"")
+        start = time.monotonic()
+        code, out, err = run_runner([guard], BENIGN, env=dict(
+            env, PATH="%s:%s" % (bindir, os.environ.get("PATH", ""))))
+        took = time.monotonic() - start
+        decision = json.loads(out) if code == 0 and out.strip() else {}
+        check(code == 0 and decision.get("systemMessage") == "kept"
+              and denial(code, out, err) == "json reason" and "json reason" in err
+              and "terminalSequence" not in decision and not tty.read_bytes() and took < 4,
+              "alert: tmux that %s leaves a guard's own deny whole, in %.1fs" % (label, took),
+              "exit=%s out=%r err=%r" % (code, out[-300:], err[-300:]))
 
 
 def stuck_run(directory, source, env, helper=None):
@@ -308,7 +539,7 @@ def stuck_run(directory, source, env, helper=None):
 def timeouts(tmp):
     """A guard that never returns denies, naming itself, within the runner's own timeout, well
     before Claude Code's. The cases overlap, since each waits out the budget."""
-    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO))
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO), HYLLA_TERMINAL="1")
     cases = (
         ("sleeps forever", "import time\ndef main():\n    time.sleep(10 ** 6)\n"),
         ("spins in Python", "def main():\n    while True:\n        pass\n"),
@@ -332,10 +563,11 @@ def timeouts(tmp):
             "import slow_helper\ndef main():\n    slow_helper.spin()\n", env,
             "def spin():\n    while True:\n        pass\n")
     for (label, _), run in zip(cases, runs):
-        code, _, err, took = run.result()
-        check(code == 2 and "stuck_guard.py" in err,
+        code, out, err, took = run.result()
+        reason = denial(code, out, err) or ""
+        check("stuck_guard.py" in reason,
               "a guard that %s DENIES in %.1fs, naming itself" % (label, took),
-              "exit=%s stderr=%r" % (code, err[-400:]))
+              "exit=%s stdout=%r stderr=%r" % (code, out[-200:], err[-400:]))
         check(took >= TIMEOUT_S - 1,
               "a guard that %s has the whole budget before the deny" % label, "took %.1fs" % took)
         if "C call" in label:
@@ -344,15 +576,18 @@ def timeouts(tmp):
                   "control: the C-call case was ended by the faulthandler backstop",
                   "stderr=%r" % err[-400:])
         else:
-            check("did not decide within %ds" % TIMEOUT_S in err,
+            check(code == 0 and json.loads(out).get("terminalSequence") == ALERT,
+                  "a guard that %s: exit 0 with the alert in the deny" % label,
+                  "exit=%s stdout=%r" % (code, out[-300:]))
+            check("did not decide within %ds" % TIMEOUT_S in reason,
                   "a guard that %s is ended by the runner's own timeout, not the backstop" % label,
                   "stderr=%r" % err[-400:])
-            check(re.search(r"the timer landed at \S*stuck_guard\.py:\d+ in main", err),
+            check(re.search(r"the timer landed at \S*stuck_guard\.py:\d+ in main", reason),
                   "a guard that %s: the deny names the line the timer landed on" % label,
                   "stderr=%r" % err[-400:])
-    code, _, err, _ = helper_run.result()
-    check(code == 2 and re.search(r"landed at \S*slow_helper\.py:[23] in spin, reached from "
-                                  r"\S*stuck_guard\.py:5 in main", err),
+    code, out, err, _ = helper_run.result()
+    check(decided(code, out) and re.search(r"landed at \S*slow_helper\.py:[23] in spin, reached from "
+                    r"\S*stuck_guard\.py:5 in main", denial(code, out, err) or ""),
           "a guard slow inside a module it imports: the deny names both lines",
           "exit=%s stderr=%r" % (code, err[-400:]))
 
@@ -446,13 +681,15 @@ def stalls(tmp):
           "exit=%s out=%r err=%r" % (code, out, err[-400:]))
     code, out, err = heavy.result()
     # The guard's words, not only a block: a timer's deny blocks too, and proves no guard judged it.
-    check(blocked(code, out) and "update socket or its token" in out + err
+    check(decided(code, out) and "update socket or its token" in out + err
           and "hook failed" not in err,
           "a shell read of the app's update token stalled %ds: the guard's own DENY, so the rest "
           "still judged it" % STALL_S,
           "exit=%s out=%r err=%r" % (code, out[-200:], err[-400:]))
     code, out, err = past.result()
-    check(code == 2, "uptime stalled past the budget: DENIED",
+    # Stopped past the backstop's time too, so on the continue both are due and either may end it.
+    check(decided(code, out) or (code == 2 and not out and "most recent call first" in err),
+          "uptime stalled past the budget: DENIED by a decision, or by the backstop",
           "exit=%s out=%r err=%r" % (code, out, err[-400:]))
 
 
@@ -541,9 +778,10 @@ def timing_log(tmp):
     check([k.get("verdict") for k in failure_lines(root)] == ["timeout"],
           "failure file: the timeout outlives the timing log rolling past it twice",
           "kept=%r" % failure_lines(root))
-    code, _, err = run_runner([crash], BENIGN, env=env)
+    code, out, err = run_runner([crash], BENIGN, env=env)
     kept = failure_lines(root)
-    check(code == 2 and "crash_guard.py" in err and [k.get("verdict") for k in kept]
+    check(code == 0 and "crash_guard.py" in (denial(code, out, err) or "")
+          and [k.get("verdict") for k in kept]
           == ["timeout", "crash"], "failure file: a crash is kept",
           "exit=%s kept=%r err=%r" % (code, kept, err[-300:]))
     with failures_file.open("a", encoding="utf-8") as grown:
@@ -562,7 +800,7 @@ def timing_log(tmp):
           "exit=%s out=%r err=%r" % (code, out, err[-300:]))
     before = len(times_lines(root))
     code, out, err = run_runner([crash], BENIGN, env=env)
-    check(code == 2 and not out.strip() and "crash_guard.py" in err
+    check(code == 0 and "crash_guard.py" in (denial(code, out, err) or "")
           and "failure log" in err and "was not written" in err
           and len(times_lines(root)) == before + 1,
           "failure file: one it cannot write leaves the deny and the timing log whole, and says so",
@@ -573,8 +811,8 @@ def timing_log(tmp):
     code, _, _ = run_runner([allow], BENIGN, env=dict(env, **{SCRATCH_VAR: str(unmarked)}))
     check(code == 0 and not list(unmarked.iterdir()),
           "timing log: a root without its marker gets no log", "found %r" % list(unmarked.iterdir()))
-    code, _, _ = run_runner([crash], BENIGN, env=dict(env, **{SCRATCH_VAR: str(unmarked)}))
-    check(code == 2 and not list(unmarked.iterdir()),
+    code, out, _ = run_runner([crash], BENIGN, env=dict(env, **{SCRATCH_VAR: str(unmarked)}))
+    check(decided(code, out) and not list(unmarked.iterdir()),
           "failure file: a root without its marker gets none", "found %r" % list(unmarked.iterdir()))
     for p in (log, rolled):
         if p.is_file():
@@ -584,11 +822,11 @@ def timing_log(tmp):
     check(code == 0 and not out.strip() and "timing log" in err and "was not written" in err,
           "timing log: a log it cannot write changes no verdict and says so",
           "exit=%s out=%r err=%r" % (code, out, err[-300:]))
-    code, _, err = run_runner([allow, deny], BENIGN, env=env)
-    check(code == 2, "timing log: a log it cannot write still lets a guard deny",
+    code, out, err = run_runner([allow, deny], BENIGN, env=env)
+    check(decided(code, out), "timing log: a log it cannot write still lets a guard deny",
           "exit=%s err=%r" % (code, err[-300:]))
-    code, _, err = run_runner([crash], BENIGN, env=env)
-    check(code == 2 and [k.get("verdict") for k in failure_lines(root)] == ["crash"],
+    code, out, err = run_runner([crash], BENIGN, env=env)
+    check(decided(code, out) and [k.get("verdict") for k in failure_lines(root)] == ["crash"],
           "failure file: a timing log it cannot write still keeps the crash",
           "exit=%s kept=%r err=%r" % (code, failure_lines(root), err[-300:]))
     log.rmdir()
@@ -689,12 +927,12 @@ def real_guards(tmp, python, newer):
             tag, json.loads(stdin)["tool_name"]), "out=%r err=%r" % (out, err[-300:]))
     for label, stdin, guards in REFUSED:
         code, out, err = run_line(line(guards), stdin, env)
-        check(blocked(code, out) and "hook failed" not in err and "does not resolve" not in out,
+        check(decided(code, out) and "hook failed" not in err and "does not resolve" not in out,
               "under %s, %s: the guard's own DENY" % (tag, label),
               "exit=%s out=%r err=%r" % (code, out[-200:], err[-300:]))
     for guards in (BASH_GUARDS, FILE_GUARDS):
         code, out, err = run_line(line(guards), "[1]", env)
-        check(blocked(code, out), "under %s, a non-object payload to %s: blocked" % (
+        check(decided(code, out), "under %s, a non-object payload to %s: blocked" % (
             tag, guards[0]), "exit=%s out=%r err=%r" % (code, out, err[-300:]))
     # A guard that raises on a NUL byte in the cwd: run by itself it exits 1 and so lets the
     # command run; under the runner it must deny, naming the guard. The guard alone runs under
@@ -719,7 +957,9 @@ def real_guards(tmp, python, newer):
           "under %s, the crash payload crashes the guard run by itself" % newer,
           "exit=%s out=%r err=%r" % (alone.returncode, alone.stdout, alone.stderr[-300:]))
     code, out, err = run_line(line([str(crashing)]), crash, env)
-    check(code == 2 and "nul_crash_guard.py hook failed" in err and "ValueError" in err,
+    reason = denial(code, out, err) or ""
+    check(decided(code, out) and "nul_crash_guard.py hook failed" in reason
+          and "ValueError" in reason,
           "under %s, a guard crashing under the runner: DENIES, naming it" % tag,
           "exit=%s out=%r err=%r" % (code, out, err[-300:]))
     # The non-object payload to the Bash guards crashes too. Both must land in this case's own root:
@@ -745,8 +985,9 @@ def no_capable_interpreter(tmp, python):
     bindir = path_bin(tmp, "old-bin", python, None)
     env = dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO), PATH="%s:/usr/bin:/bin" % bindir)
     want = "%d.%d" % GUARD_PYTHON
-    code, _, err = run_line(line(BASH_GUARDS), BENIGN, env)
-    check(code == 2 and want in err, "under %s with no Python %s+ on PATH: DENIES, naming it" % (
+    code, out, err = run_line(line(BASH_GUARDS), BENIGN, env)
+    check(decided(code, out) and want in (denial(code, out, err) or ""),
+          "under %s with no Python %s+ on PATH: DENIES by a decision, naming it" % (
         python, want), "exit=%s err=%r" % (code, err[-300:]))
 
 
@@ -763,6 +1004,10 @@ def main():
     try:
         settings_wiring()
         synthetic(tmp)
+        alerts(tmp)
+        decision_unwritable()
+        one_decision()
+        alert_outside_timer(tmp)
         # Each waits out the real budget, in its own folders and scratch root, so they overlap.
         with ThreadPoolExecutor(max_workers=3) as pool:
             waits = [pool.submit(holding, case, tmp) for case in (timeouts, stalls, timing_log)]

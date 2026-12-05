@@ -30,8 +30,9 @@ use thiserror::Error;
 
 pub use hylla_search::analytics::{
     DECL_LEVEL_EXCLUDED_KINDS, FlowCappedHub, FlowEdge, FlowMode, FlowNode, FlowRequest, FlowSide,
-    FlowTruncation, FlowView, GraphExclusions, GraphNode, GraphView, GraphViewEdge, NoSourceReason,
-    NodeSource, passes_decl_level_filter,
+    FlowTruncation, FlowView, GraphExclusions, GraphNode, GraphStep, GraphView, GraphViewEdge,
+    MissingEnd, NoSourceReason, NodeSource, StepDirection, StepItem, StepRelation, StepRequest,
+    passes_decl_level_filter,
 };
 
 /// Every way an [`crate::api::FeApi`] call can fail.
@@ -471,6 +472,18 @@ pub struct FlowViewQuery {
     pub scope: Scope,
     /// The focus, the mode and the limits, as the core takes them.
     pub request: FlowRequest,
+}
+
+/// A [`crate::api::FeApi::graph_step`] request: the scope to read, and the
+/// core's own [`StepRequest`] unchanged. An unknown key is refused naming it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphStepQuery {
+    /// The scope the step reads (one artifact, or the corpus).
+    pub scope: Scope,
+    /// The starts, the direction, the relation and the page, as the core
+    /// takes them.
+    pub request: StepRequest,
 }
 
 /// A [`crate::api::FeApi::node_source`] request: one node, by its scope and

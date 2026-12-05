@@ -29,6 +29,7 @@ use crate::manifest::{
     DeclaredDep, GraphBuilder, LockEdge, LockGraph, LockedDep, ManifestError, ManifestParser,
     NpmManifestParser,
 };
+use crate::source::{LockSource, join_relative, npm_resolved};
 use crate::yaml;
 
 /// The lockfile name every error of this reader carries.
@@ -64,7 +65,8 @@ pub struct PnpmImporterDep {
     pub dev: bool,
     /// What pnpm installed for it, without the peer suffix. An alias gives its
     /// real package; a local target keeps pnpm's own text (`link:../lib`) as
-    /// its version.
+    /// its version. Its source and checksums are the pin's; a `link:` or
+    /// `file:` target the lock does not pin is that path.
     pub resolved: LockedDep,
 }
 
@@ -144,7 +146,8 @@ fn read_lock(content: &str) -> Result<PnpmLock, ManifestError> {
                 (name.clone(), version.clone()),
             );
         }
-        graph.pin(&name, &version);
+        let (source, checksums) = resolution_source(entry);
+        graph.pin(&name, &version, source, checksums);
     }
     let edge_entries = match format {
         Format::V6 => packages,
@@ -155,10 +158,78 @@ fn read_lock(content: &str) -> Result<PnpmLock, ManifestError> {
         read_edges(entry, &name, &version, format, &sources, &mut graph)?;
     }
 
-    Ok(PnpmLock {
-        graph: graph.finish(),
-        importers: read_importers(&doc.body, format)?,
-    })
+    let graph = graph.finish();
+    let origins: Origins = graph
+        .packages
+        .iter()
+        .map(|p| {
+            (
+                (p.package.clone(), p.version.clone()),
+                (p.source.clone(), p.checksums.clone()),
+            )
+        })
+        .collect();
+    let importers = read_importers(&doc.body, format, &sources, &origins)?;
+    Ok(PnpmLock { graph, importers })
+}
+
+/// Each pin's source and checksums, by its name and version.
+type Origins = BTreeMap<(String, String), (LockSource, Vec<String>)>;
+
+/// The source and checksum a `packages` entry's `resolution` records. One
+/// with only an `integrity` came from the registry the project's settings
+/// name, which the lock does not.
+fn resolution_source(entry: &yaml::Entry) -> (LockSource, Vec<String>) {
+    let Some(resolution) = entry.value.get("resolution").map(|e| &e.value) else {
+        return (LockSource::ASSUMED, Vec::new());
+    };
+    let field = |name: &str| resolution.get(name).and_then(|e| e.value.as_text());
+    let checksums = field("integrity").map(str::to_owned).into_iter().collect();
+    let source = match field("type") {
+        Some("git") => match (field("repo"), field("commit")) {
+            (Some(repo), Some(commit)) => LockSource::Git {
+                url: repo.split(['?', '#']).next().unwrap_or_default().to_owned(),
+                commit: commit.to_owned(),
+            },
+            (repo, _) => LockSource::Other(repo.unwrap_or_default().to_owned()),
+        },
+        Some("directory") => LockSource::Path(field("directory").map(str::to_owned)),
+        _ => match field("tarball") {
+            Some(tarball) => npm_resolved(Some(tarball)),
+            None => LockSource::ASSUMED,
+        },
+    };
+    (source, checksums)
+}
+
+/// The source of an importer's target: its pin's, else a `link:` or
+/// `file:` path, which pnpm writes relative to the importer's own folder,
+/// else none named.
+fn importer_origin(
+    importer: &str,
+    package: &str,
+    version: &str,
+    written: &str,
+    sources: &SourcePins,
+    origins: &Origins,
+) -> (LockSource, Vec<String>) {
+    let pinned = sources
+        .get(strip_peers(written))
+        .cloned()
+        .unwrap_or_else(|| (package.to_owned(), version.to_owned()));
+    if let Some(origin) = origins.get(&pinned) {
+        return origin.clone();
+    }
+    let local = version
+        .strip_prefix("link:")
+        .or_else(|| version.strip_prefix("file:"));
+    match local {
+        Some(folder) => (
+            LockSource::Path(Some(join_relative(importer, folder))),
+            Vec::new(),
+        ),
+        None => (LockSource::ASSUMED, Vec::new()),
+    }
 }
 
 /// The document that describes the project.
@@ -318,14 +389,22 @@ fn read_edges(
     Ok(())
 }
 
-fn read_importers(doc: &yaml::Yaml, format: Format) -> Result<Vec<PnpmImporterDep>, ManifestError> {
+fn read_importers(
+    doc: &yaml::Yaml,
+    format: Format,
+    sources: &SourcePins,
+    origins: &Origins,
+) -> Result<Vec<PnpmImporterDep>, ManifestError> {
     let mut out = Vec::new();
+    let mut read = |importer: &str, body: &yaml::Yaml| {
+        read_importer(importer, body, format, sources, origins, &mut out)
+    };
     if doc.get("importers").is_some() {
         for importer in section(doc, "importers")? {
-            read_importer(&importer.key, &importer.value, format, &mut out)?;
+            read(&importer.key, &importer.value)?;
         }
     } else if format == Format::V6 {
-        read_importer(".", doc, format, &mut out)?;
+        read(".", doc)?;
     }
     Ok(out)
 }
@@ -334,6 +413,8 @@ fn read_importer(
     importer: &str,
     body: &yaml::Yaml,
     format: Format,
+    sources: &SourcePins,
+    origins: &Origins,
     out: &mut Vec<PnpmImporterDep>,
 ) -> Result<(), ManifestError> {
     for (block, dev) in IMPORTER_BLOCKS {
@@ -345,7 +426,10 @@ fn read_importer(
                     "importer dependency lacks `specifier` or `version`",
                 ));
             };
-            let (package, version) = resolve_dep(&dep.key, version, format);
+            let written = version;
+            let (package, version) = resolve_dep(&dep.key, written, format);
+            let (source, checksums) =
+                importer_origin(importer, &package, &version, written, sources, origins);
             out.push(PnpmImporterDep {
                 importer: importer.to_owned(),
                 declared: DeclaredDep {
@@ -353,7 +437,12 @@ fn read_importer(
                     requirement: specifier.to_owned(),
                 },
                 dev,
-                resolved: LockedDep { package, version },
+                resolved: LockedDep {
+                    package,
+                    version,
+                    source,
+                    checksums,
+                },
             });
         }
     }
@@ -608,6 +697,50 @@ snapshots:
                 row(".", "fsevents", "2.3.3", false, "fsevents", "2.3.3"),
                 row(".", "lib", "workspace:*", true, "lib", "link:../lib"),
                 row("packages/lib", "react", "19.0.0", true, "react", "19.0.0"),
+            ]
+        );
+    }
+
+    /// A `link:` or `file:` target with no pin is written relative to its
+    /// importer's own folder; its source is relative to the lock's folder.
+    #[test]
+    fn a_local_target_is_relative_to_its_importers_folder() {
+        let lock = "lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      lib:
+        specifier: workspace:*
+        version: link:packages/lib
+
+  packages/app:
+    dependencies:
+      lib:
+        specifier: workspace:*
+        version: link:../lib
+      outside:
+        specifier: link:../../../ext
+        version: link:../../../ext
+      vendored:
+        specifier: file:../../vendor/v
+        version: file:../../vendor/v
+";
+        let got: Vec<(String, String, LockSource)> = PnpmManifestParser
+            .parse_importers(lock)
+            .unwrap()
+            .into_iter()
+            .map(|d| (d.importer, d.declared.package, d.resolved.source))
+            .collect();
+        let path = |folder: &str| LockSource::Path(Some(folder.to_owned()));
+        assert_eq!(
+            got,
+            [
+                (s("."), s("lib"), path("packages/lib")),
+                (s("packages/app"), s("lib"), path("packages/lib")),
+                (s("packages/app"), s("outside"), path("../ext")),
+                (s("packages/app"), s("vendored"), path("vendor/v")),
             ]
         );
     }

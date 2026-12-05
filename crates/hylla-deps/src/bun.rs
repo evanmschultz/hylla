@@ -36,6 +36,7 @@ use crate::manifest::{
     DeclaredDep, GraphBuilder, LockEdge, LockGraph, LockedDep, ManifestError, ManifestParser,
     NpmManifestParser,
 };
+use crate::source::{LockSource, git_at_commit, npm_resolved, registry_id};
 
 /// The lockfile name every error of this reader carries.
 const FORMAT: &str = "bun.lock";
@@ -110,11 +111,13 @@ impl Needs {
     }
 }
 
-/// One placed package: its name, its resolution, what it needs, and the
-/// peers it requires.
+/// One placed package: its name, its resolution, its source and checksum,
+/// what it needs, and the peers it requires.
 struct Placed {
     name: String,
     resolution: String,
+    source: LockSource,
+    checksums: Vec<String>,
     needs: BTreeMap<String, Need>,
     peers: Vec<(String, String)>,
 }
@@ -187,6 +190,8 @@ fn read(content: &str) -> Result<LockGraph, ManifestError> {
             Placed {
                 name: name.to_owned(),
                 resolution: resolution.to_owned(),
+                source: source(resolution, items),
+                checksums: checksum(resolution, items),
                 needs,
                 peers,
             },
@@ -195,7 +200,12 @@ fn read(content: &str) -> Result<LockGraph, ManifestError> {
 
     let mut graph = GraphBuilder::default();
     for (path, package) in &placed {
-        graph.pin(&package.name, &package.resolution);
+        graph.pin(
+            &package.name,
+            &package.resolution,
+            package.source.clone(),
+            package.checksums.clone(),
+        );
         add_edges(
             &mut graph,
             &placed,
@@ -217,7 +227,12 @@ fn read(content: &str) -> Result<LockGraph, ManifestError> {
         let needs = workspace_needs(Some(root));
         match (&root.name, &root.version) {
             (Some(name), Some(version)) => {
-                graph.pin(name, version);
+                graph.pin(
+                    name,
+                    version,
+                    LockSource::Path(Some(".".to_owned())),
+                    Vec::new(),
+                );
                 add_edges(&mut graph, &placed, "", name, version, &needs);
             }
             (name, _) => {
@@ -233,6 +248,52 @@ fn read(content: &str) -> Result<LockGraph, ManifestError> {
         }
     }
     Ok(graph.finish())
+}
+
+/// True for a resolution that is a registry version: one that names no
+/// protocol and no URL.
+fn is_registry_version(resolution: &str) -> bool {
+    !resolution.contains(':')
+}
+
+/// The source a package's resolution names. A registry package's array
+/// holds its registry at index 1, empty for the default one.
+fn source(resolution: &str, items: &[Value]) -> LockSource {
+    if is_registry_version(resolution) {
+        return match items
+            .get(1)
+            .and_then(Value::as_str)
+            .filter(|r| !r.is_empty())
+        {
+            Some(registry) => LockSource::Registry(registry_id(registry)),
+            None => LockSource::ASSUMED,
+        };
+    }
+    let local = ["workspace:", "link:", "file:"]
+        .iter()
+        .find_map(|prefix| resolution.strip_prefix(prefix));
+    if let Some(folder) = local {
+        return LockSource::Path(Some(folder.to_owned()));
+    }
+    if resolution.starts_with("github:") || resolution.starts_with("git") {
+        return git_at_commit(resolution)
+            .unwrap_or_else(|| LockSource::Other(resolution.to_owned()));
+    }
+    npm_resolved(Some(resolution))
+}
+
+/// A registry package's checksum, at index 3 of its array.
+fn checksum(resolution: &str, items: &[Value]) -> Vec<String> {
+    if !is_registry_version(resolution) {
+        return Vec::new();
+    }
+    items
+        .get(3)
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty())
+        .map(str::to_owned)
+        .into_iter()
+        .collect()
 }
 
 /// A workspace's dependencies: its dev dependencies are installed too.

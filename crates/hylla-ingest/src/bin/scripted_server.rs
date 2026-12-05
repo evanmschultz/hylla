@@ -22,12 +22,17 @@
 //! `--resolve`) make the server read the project as a loaded server does:
 //! the files the client opened, and every source file under the workspace root
 //! it was given. A name then resolves to its declaration (a keyword such as
-//! `fn`, `function`, `class` or `trait` before it), in the asked file
+//! `fn`, `function`, `class`, `trait` or `const` before it, a Go method's
+//! receiver, or a class method's place first on its line), in the asked file
 //! first, then in the other files in path order; a name declared nowhere
-//! resolves to itself, and `mod NAME;` to the module's file. A test states
-//! there what the real server answers, beside the assertion that relies on
-//! it. Declared answers are a loaded server's: only a declared reload empties
-//! them. A name in those tables is a bare `NAME` or `PATH#NAME`, PATH relative
+//! resolves to itself, and `mod NAME;` to the module's file. A call made
+//! inside a function or class declared within the caller is that
+//! declaration's, not the caller's. A test states there what the real server
+//! answers, beside the assertion that relies on it. Declared answers are a
+//! loaded server's: until a declared load (`LOAD_MS` above zero) ends, a
+//! declaration resolves to itself alone and no use elsewhere, call or
+//! implementation is named, and a declared reload empties
+//! `prepareCallHierarchy` again. A name in those tables is a bare `NAME` or `PATH#NAME`, PATH relative
 //! to the workspace root.
 //!
 //! `--log PATH` appends one JSON line per message the server reads, in order:
@@ -381,6 +386,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Appends `line` to `log` in one write, so two servers that share one log
+/// file interleave whole lines, never parts of one.
+fn log_line(log: &mut impl Write, line: &Value) -> io::Result<()> {
+    log.write_all(format!("{line}\n").as_bytes())
+}
+
 impl Server {
     /// Handles one message; false once the client said `exit`.
     fn handle(self: &Arc<Self>, msg: &Value) -> io::Result<bool> {
@@ -397,7 +408,7 @@ impl Server {
                 "uri": params.pointer("/textDocument/uri").or_else(|| params.pointer("/item/uri")),
                 "position": params.get("position"),
             });
-            writeln!(lock(log), "{line}")?;
+            log_line(&mut *lock(log), &line)?;
         }
         if method == Some("exit") {
             return Ok(false);
@@ -505,7 +516,7 @@ impl Server {
             reply["id"].clone()
         };
         if let Some(log) = &self.log {
-            writeln!(lock(log), "{}", json!({"restarted": restarted}))?;
+            log_line(&mut *lock(log), &json!({"restarted": restarted}))?;
         }
         Ok(())
     }
@@ -529,7 +540,7 @@ impl Server {
             return Ok(());
         };
         if let Some(log) = &self.log {
-            writeln!(lock(log), "{}", json!({"released": [&reply["id"]]}))?;
+            log_line(&mut *lock(log), &json!({"released": [&reply["id"]]}))?;
         }
         self.write(&reply)
     }
@@ -562,7 +573,7 @@ impl Server {
         };
         if let Some(log) = &self.log {
             let ids: Vec<&Value> = group.iter().map(|reply| &reply["id"]).collect();
-            writeln!(lock(log), "{}", json!({"released": ids}))?;
+            log_line(&mut *lock(log), &json!({"released": ids}))?;
         }
         group.iter().try_for_each(|reply| self.write(reply))
     }
@@ -612,7 +623,11 @@ impl Server {
             if method == Some("textDocument/prepareCallHierarchy") && reloads && !state.loaded {
                 return Ok(json!([]));
             }
-            return Project::read(&state).answer(names, method, params);
+            let project = Project::read(&state);
+            if !state.loaded && !self.script.load.is_zero() {
+                return Ok(project.unloaded(method, params));
+            }
+            return project.answer(names, method, params);
         }
         Ok(match method {
             Some("textDocument/definition") => {
@@ -779,6 +794,28 @@ const KEYWORDS: &[&str] = &[
     "type",
     "mod",
 ];
+
+/// The keywords before a name that declare a function or a class: a body
+/// whose calls a real server names as its own.
+const BODIES: &[&str] = &["fn", "function", "func", "class"];
+
+/// The words a class method's name may follow on its line.
+const MODIFIERS: &[&str] = &[
+    "public",
+    "private",
+    "protected",
+    "static",
+    "async",
+    "readonly",
+    "override",
+    "abstract",
+    "get",
+    "set",
+];
+
+/// The words that open a block as a method opens its body, and declare
+/// nothing.
+const CONTROL: &[&str] = &["if", "for", "while", "switch", "catch", "with", "function"];
 
 /// The source files a project walk reads, by extension.
 const SOURCE: &[&str] = &["rs", "ts", "tsx", "js", "go"];
@@ -951,6 +988,43 @@ impl Project {
         })
     }
 
+    /// The declaration whose name stands at `line`:`character` of `uri`.
+    fn declaration_at(&self, uri: &str, line: u64, character: u64) -> Option<Decl> {
+        let line = usize::try_from(line).ok()?;
+        let text = self.text(uri).split('\n').nth(line)?;
+        let (start, name) = word_at(text, usize::try_from(character).ok()?)?;
+        is_declaration(text, start).then(|| Decl {
+            uri: uri.to_owned(),
+            line,
+            start,
+            name,
+        })
+    }
+
+    /// What a server still loading answers: a declaration standing at the
+    /// asked position resolves to itself, and nothing else resolves, calls or
+    /// implements.
+    fn unloaded(&self, method: Option<&str>, params: &Value) -> Value {
+        let uri = params
+            .pointer("/textDocument/uri")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let here =
+            self.declaration_at(uri, position(params, "line"), position(params, "character"));
+        match method {
+            Some("textDocument/definition") => json!(
+                here.map(|d| json!({"uri": d.uri, "range": d.name_span()}))
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            ),
+            Some("textDocument/prepareCallHierarchy") => {
+                json!(here.map(|d| self.item(&d)).into_iter().collect::<Vec<_>>())
+            }
+            Some("callHierarchy/outgoingCalls" | "textDocument/implementation") => json!([]),
+            _ => Value::Null,
+        }
+    }
+
     fn answer(&self, names: &Names, method: Option<&str>, params: &Value) -> Result<Value, String> {
         let uri = params
             .pointer("/textDocument/uri")
@@ -998,7 +1072,8 @@ impl Project {
     }
 
     /// The declared callees of the caller `item` names, each with every site
-    /// in the caller's own span that calls it.
+    /// in the caller's own span that calls it, outside the functions and
+    /// classes declared inside that span.
     fn outgoing(&self, names: &Names, item: &Value) -> Result<Value, String> {
         let at = |pointer: &str| {
             item.pointer(pointer)
@@ -1014,6 +1089,7 @@ impl Project {
         };
         let (first, last) = (at("/range/start/line"), at("/range/end/line"));
         let text = self.text(&caller.uri);
+        let nested = nested_bodies(text, first, last, (caller.line, caller.start));
         let mut calls = Vec::new();
         for spec in self.entry(&names.calls, &caller) {
             let callee = self.locate(spec, &caller.uri).ok_or_else(|| {
@@ -1023,7 +1099,9 @@ impl Project {
             let sites: Vec<Value> = text
                 .split('\n')
                 .enumerate()
-                .filter(|(line, _)| (first..=last).contains(line))
+                .filter(|(line, _)| {
+                    (first..=last).contains(line) && !nested.iter().any(|body| body.contains(line))
+                })
                 .flat_map(|(line, text)| {
                     call_sites(text, name).map(move |start| span(line, start, start + len))
                 })
@@ -1092,16 +1170,142 @@ fn word_at(line: &str, character: usize) -> Option<(usize, String)> {
     words(line).find(|(start, word)| (*start..=start + word.chars().count()).contains(&character))
 }
 
-/// Whether the word starting at `start` on `line` follows a declaring
-/// keyword.
+/// Whether the word starting at `start` on `line` declares its name: after
+/// a declaring keyword, or as a function, method or class does.
+/// `import type NAME` imports a name, and `const`, `let` and `var` declare
+/// only a name that an `=` or a type follows.
 fn is_declaration(line: &str, start: usize) -> bool {
-    let before: String = line.chars().take(start).collect();
-    let Some(spaced) = before.strip_suffix(' ') else {
+    let Some(site) = Site::at(line, start) else {
         return false;
     };
-    words(spaced).last().is_some_and(|(at, word)| {
-        at + word.chars().count() == spaced.chars().count() && KEYWORDS.contains(&word.as_str())
-    })
+    let prior = site.prior();
+    let declared = match prior.last().map(String::as_str) {
+        Some("type") => prior.len() < 2 || prior[prior.len() - 2] != "import",
+        Some("const" | "let" | "var") => site.after.trim_start().starts_with(['=', ':']),
+        Some(keyword) => KEYWORDS.contains(&keyword),
+        None => false,
+    };
+    declared || site.declares_a_body()
+}
+
+/// The lines of each function, method or class declared inside lines
+/// `first..=last` of `text`, the caller's own declaration at `own` (line and
+/// column) aside: a real server names the calls made there as that
+/// declaration's, not the caller's.
+fn nested_bodies(
+    text: &str,
+    first: usize,
+    last: usize,
+    own: (usize, usize),
+) -> Vec<std::ops::RangeInclusive<usize>> {
+    text.split('\n')
+        .enumerate()
+        .filter(|(line, _)| (first..=last).contains(line))
+        .flat_map(|(line, words_line)| {
+            words(words_line)
+                .filter(move |(start, _)| {
+                    (line, *start) != own
+                        && Site::at(words_line, *start).is_some_and(|site| site.declares_a_body())
+                })
+                .map(move |(start, name)| {
+                    let decl = Decl {
+                        uri: String::new(),
+                        line,
+                        start,
+                        name,
+                    };
+                    line..=extent(text, &decl).0
+                })
+        })
+        .collect()
+}
+
+/// A word on its line, with the text before and after it.
+struct Site {
+    before: String,
+    name: String,
+    after: String,
+}
+
+impl Site {
+    /// The word starting at `start` on `line`.
+    fn at(line: &str, start: usize) -> Option<Self> {
+        let (_, name) = words(line).find(|(at, _)| *at == start)?;
+        Some(Self {
+            before: line.chars().take(start).collect(),
+            after: line.chars().skip(start + name.chars().count()).collect(),
+            name,
+        })
+    }
+
+    /// The words before the name, when the last of them stands one space
+    /// before it; else none.
+    fn prior(&self) -> Vec<String> {
+        let Some(spaced) = self.before.strip_suffix(' ') else {
+            return Vec::new();
+        };
+        if !spaced.ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+            return Vec::new();
+        }
+        words(spaced).map(|(_, word)| word).collect()
+    }
+
+    /// Whether the name is a function's, a method's or a class's: after
+    /// `fn`, `function`, `func` or `class`, after a Go method's receiver
+    /// (`func (r *T) NAME(`), or as a class method.
+    fn declares_a_body(&self) -> bool {
+        self.prior()
+            .last()
+            .is_some_and(|keyword| BODIES.contains(&keyword.as_str()))
+            || self.after_receiver()
+            || self.is_method()
+    }
+
+    /// `func (r *T) NAME`: the receiver's parentheses close one space before
+    /// the name.
+    fn after_receiver(&self) -> bool {
+        self.before
+            .trim_start()
+            .strip_prefix("func (")
+            .and_then(|rest| rest.strip_suffix(") "))
+            .is_some_and(|receiver| !receiver.contains(['(', ')']))
+    }
+
+    /// A class method: first on its line but for modifiers such as `static`,
+    /// its parameters closing on that line and its body, after any return
+    /// type, opening there, as `  area(): number {`. A control word such as
+    /// `if` is none.
+    fn is_method(&self) -> bool {
+        if CONTROL.contains(&self.name.as_str())
+            || !self
+                .before
+                .split_whitespace()
+                .all(|word| MODIFIERS.contains(&word))
+        {
+            return false;
+        }
+        let Some(params) = self.after.strip_prefix('(') else {
+            return false;
+        };
+        let mut depth = 1_u32;
+        let rest = params.char_indices().find_map(|(at, c)| {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(&params[at + 1..]);
+                    }
+                }
+                _ => {}
+            }
+            None
+        });
+        let Some(rest) = rest.map(str::trim) else {
+            return false;
+        };
+        rest.ends_with('{') && (rest == "{" || rest.starts_with(':'))
+    }
 }
 
 /// Where a declaration ends: after the brace that closes its body, or its
@@ -1790,6 +1994,25 @@ mod tests {
             ("    total += area_sum(&[1.0]);", "area_sum", false),
             ("fn  spaced()", "spaced", false),
             ("use shapes::area_sum;", "area_sum", false),
+            ("func (r *Rect) Area() int {", "Area", true),
+            ("func (m *Map[K, V]) Get(key K) V {", "Get", true),
+            ("  area(): number {", "area", true),
+            (
+                "  static async load(path: string): Promise<void> {",
+                "load",
+                true,
+            ),
+            ("  if(ready) {", "if", false),
+            ("    callee();", "callee", false),
+            ("    spawn(move || {", "spawn", false),
+            ("export const wide = (seed: number) => seed;", "wide", true),
+            ("let total: number = 0;", "total", true),
+            ("var f = function () {", "f", true),
+            ("const x = call(1);", "call", false),
+            ("const x = call(1);", "x", true),
+            ("import type Shape from './shape';", "Shape", false),
+            ("import { type Shape } from './shape';", "Shape", false),
+            ("export type Shape = { area: number };", "Shape", true),
         ];
         for (line, name, want) in cases {
             let start = words(line)
@@ -1807,6 +2030,131 @@ mod tests {
             [8, 25]
         );
         assert_eq!(uri_path(&file_uri("/tmp/a b/ü.rs")), "/tmp/a b/ü.rs");
+    }
+
+    /// A writer that counts the writes it is given.
+    #[derive(Default)]
+    struct Counted {
+        writes: usize,
+        bytes: Vec<u8>,
+    }
+
+    impl Write for Counted {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Each log line reaches its file in one write: two servers appending to
+    /// one log file then interleave whole lines, never parts of one.
+    #[test]
+    fn a_log_line_is_one_write() {
+        let line = json!({"method": "textDocument/definition", "id": 2,
+                          "uri": "file:///w/lib.rs", "position": {"line": 1, "character": 6}});
+        let mut log = Counted::default();
+        log_line(&mut log, &line).expect("written");
+        assert_eq!(
+            (log.writes, String::from_utf8(log.bytes).expect("UTF-8")),
+            (1, format!("{line}\n"))
+        );
+    }
+
+    /// A caller's call sites stop at the functions declared inside it, whose
+    /// calls a real server names as theirs; a closure's calls stay the
+    /// caller's.
+    #[test]
+    fn a_nested_declarations_calls_are_its_own() {
+        let uri = "file:///w/lib.rs";
+        let text = "fn caller() {\n    callee();\n    fn inner() {\n        callee();\n    }\n    \
+            let f = || callee();\n}\nfn callee() {}\n";
+        let project = Project {
+            root: None,
+            files: [(uri.to_owned(), text.to_owned())].into(),
+        };
+        let names = Names {
+            calls: [
+                ("caller".to_owned(), vec!["callee".to_owned()]),
+                ("inner".to_owned(), vec!["callee".to_owned()]),
+            ]
+            .into(),
+            ..Names::default()
+        };
+        let callee = project.item(&project.locate("callee", uri).expect("declared"));
+        let cases = [
+            (
+                "the caller",
+                "caller",
+                (0, 3),
+                vec![span(1, 4, 10), span(5, 15, 21)],
+            ),
+            ("the nested function", "inner", (2, 7), vec![span(3, 8, 14)]),
+        ];
+        for (case, name, (line, start), sites) in cases {
+            let decl = Decl {
+                uri: uri.to_owned(),
+                line,
+                start,
+                name: name.to_owned(),
+            };
+            assert_eq!(
+                project.outgoing(&names, &project.item(&decl)),
+                Ok(json!([{"to": callee, "fromRanges": sites}])),
+                "{case}"
+            );
+        }
+    }
+
+    /// Until a declared load ends, declared answers wait as rust-analyzer's
+    /// do: a declaration resolves to itself alone, and no use elsewhere, call
+    /// or implementation is named.
+    #[test]
+    fn declared_answers_wait_for_the_declared_load() {
+        let uri = "file:///w/lib.rs";
+        let text =
+            "pub fn caller() -> i32 {\n    callee()\n}\n\npub fn callee() -> i32 {\n    1\n}\n";
+        let at = |line: u32, character: u32| json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}});
+        let request = |id: u32, method: &str, params: Value| json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        let caller = json!({"name": "caller", "kind": 12, "uri": uri,
+                            "range": {"start": {"line": 0, "character": 7},
+                                      "end": {"line": 2, "character": 1}},
+                            "selectionRange": span(0, 7, 13)});
+        let input = framed(&[
+            request(1, "initialize", json!({"capabilities": {}})),
+            json!({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                   "params": {"textDocument": {"uri": uri, "text": text}}}),
+            request(2, "textDocument/prepareCallHierarchy", at(0, 8)),
+            request(3, "textDocument/definition", at(1, 6)),
+            request(4, "callHierarchy/outgoingCalls", json!({"item": caller})),
+            request(5, "textDocument/implementation", at(0, 8)),
+            json!({"jsonrpc": "2.0", "method": "exit"}),
+        ]);
+        // The load is declared and never starts, so every answer is asked
+        // before it ends.
+        let script = parse(&strings(&[
+            "1000",
+            "--load-on",
+            "never/sent",
+            "--calls",
+            r#"{"caller": ["callee"]}"#,
+            "--implementations",
+            r#"{"caller": ["callee"]}"#,
+        ]))
+        .expect("parses");
+        let result = |id: u32, result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result});
+        assert_eq!(
+            replies(script, &input)[1..],
+            [
+                result(2, json!([caller])),
+                result(3, json!([])),
+                result(4, json!([])),
+                result(5, json!([])),
+            ]
+        );
     }
 
     /// One framed session: every request is answered in order from the

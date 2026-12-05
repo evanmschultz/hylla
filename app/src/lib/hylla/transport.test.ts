@@ -11,6 +11,7 @@ import {
   HTTP_BODY_TIMEOUT_MS,
   HTTP_TIMEOUT_MS,
   HyllaClientError,
+  httpBytes,
   httpRequest,
   isTauriRuntime,
   LINK_DOWN,
@@ -499,12 +500,19 @@ describe("httpRequest transport primitive", () => {
     }
   });
 
-  it("a connect deadline that trips is a network error naming it", async () => {
+  it("a connect deadline that trips is a network error naming it, for JSON and for bytes", async () => {
     vi.useFakeTimers();
     const { base, server } = await serve(() => {
       // Never answers.
     });
     try {
+      const bytes = httpBytes(base, "/attachment", { id: "a" });
+      const bytesAssertion = expect(bytes).rejects.toMatchObject({
+        kind: "network",
+        timeoutMs: HTTP_TIMEOUT_MS,
+      });
+      await vi.advanceTimersByTimeAsync(HTTP_TIMEOUT_MS);
+      await bytesAssertion;
       const p = httpRequest(base, "/graph_head");
       const assertion = expect(p).rejects.toMatchObject({
         kind: "network",

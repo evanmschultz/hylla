@@ -21,10 +21,10 @@ use hylla_fe_api::card_answer::CardAnswerRunner;
 use hylla_fe_api::workflow_start::WorkflowStarter;
 use hylla_fe_api::{
     resolve_content_embedding_runtime, ArtifactSummary, AuditDb, Author, CardAnswerOutcome,
-    CardAnswerRequest, EnrichmentCoverage, FeApi, FeError, FlowView, FlowViewQuery, GraphView,
-    GraphViewQuery, IngestChoices, IngestRequest, IngestSummary, IngestTypeDefaultRequest,
-    LiveFeApi, NodeDetail, NodeSource, NodeSourceQuery, SearchRequest, WorkGraph,
-    WorkflowStartOutcome, WorkflowStartRequest, EMBED_CONTENT_ALGO,
+    CardAnswerRequest, EnrichmentCoverage, FeApi, FeError, FlowView, FlowViewQuery, GraphStep,
+    GraphStepQuery, GraphView, GraphViewQuery, IngestChoices, IngestRequest, IngestSummary,
+    IngestTypeDefaultRequest, LiveFeApi, NodeDetail, NodeSource, NodeSourceQuery, SearchRequest,
+    WorkGraph, WorkflowStartOutcome, WorkflowStartRequest, EMBED_CONTENT_ALGO,
 };
 use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit};
 use hylla_search::analytics::GraphStats;
@@ -274,6 +274,20 @@ pub async fn hylla_flow_view(
     query: FlowViewQuery,
 ) -> Result<FlowView, String> {
     flow_view_impl(&state, query).await
+}
+
+async fn graph_step_impl(state: &HyllaState, query: GraphStepQuery) -> Result<GraphStep, String> {
+    state.api.graph_step(query).await.map_err(to_wire_err)
+}
+
+/// One typed, paged hop up or down from a set of nodes, read by the core, for
+/// the FE's walk of the graph by hand.
+#[tauri::command]
+pub async fn hylla_graph_step(
+    state: State<'_, HyllaState>,
+    query: GraphStepQuery,
+) -> Result<GraphStep, String> {
+    graph_step_impl(&state, query).await
 }
 
 async fn search_impl(state: &HyllaState, query: SearchRequest) -> Result<Page<SearchHit>, String> {
@@ -2234,6 +2248,68 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].artifact, artifact);
         assert_eq!(rows[0].meta.display_name, "fixture");
+    }
+
+    /// The step command reaches the core read: a function's step up by
+    /// containment names the file that holds it, read from the request the app
+    /// sends.
+    #[tokio::test]
+    async fn graph_step_command_walks_up_through_the_core_read() {
+        use hylla_model::{
+            ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
+            SnapshotWindow,
+        };
+
+        let (state, storage, _dir) = state().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/graph-step-fixture", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let node = |segment: &str, kind: &str| Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact).segment(segment).build(),
+                scope: scope.clone(),
+                kind: kind.into(),
+                name: segment.into(),
+                ..Default::default()
+            },
+            version: SnapshotWindow::open(Snapshot::new(1)),
+            enrichment: None,
+        };
+        let file = node("file", "code.File");
+        let alpha = node("alpha", "code.function_item");
+        let contains = Edge {
+            from: file.core.id.clone(),
+            to: alpha.core.id.clone(),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
+            scope: scope.clone(),
+            algo_provenance: "graph-step-fixture@0".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(Snapshot::new(1)),
+        };
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![file.clone(), alpha.clone()],
+                edges: vec![contains],
+            })
+            .await
+            .expect("apply");
+
+        let query: GraphStepQuery = serde_json::from_value(serde_json::json!({
+            "scope": scope,
+            "request": { "starts": [alpha.core.id], "direction": "up", "relation": "contains" },
+        }))
+        .expect("the app's request parses");
+        let step = graph_step_impl(&state, query)
+            .await
+            .expect("graph_step_impl");
+        let reached: Vec<&NodeId> = step.items.iter().map(|item| &item.id).collect();
+        assert_eq!(reached, vec![&file.core.id]);
+        assert!(step.missing_starts.is_empty(), "{step:?}");
     }
 
     /// `graph_head_impl` on an empty store reports the default (zeroed)

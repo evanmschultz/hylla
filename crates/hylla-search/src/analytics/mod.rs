@@ -1,7 +1,8 @@
 //! Graphify-parity analytics: global degree/centrality ranking
 //! ([`god_nodes()`]), [`shortest_path()`] lookup, one-call multi-hop
 //! [`neighbourhood()`] subgraphs, the [`flow_view()`] columns of callers and
-//! callees around one node, [`node_source()`], the file and lines one node
+//! callees around one node, one typed and paged [`graph_step()`] up or down
+//! from a set of nodes, [`node_source()`], the file and lines one node
 //! opens at on this machine, whole-scope [`graph_stats`] and
 //! [`enrichment_coverage`] counts, one scope's drawable [`graph_view()`],
 //! concept groups
@@ -16,7 +17,9 @@
 //! cursor-drained `nodes`/`edges` streams; [`graph_stats`] and
 //! [`enrichment_coverage`] read its row counts
 //! ([`hylla_storage::Storage::node_counts`],
-//! [`hylla_storage::Storage::edge_counts`]) instead. None keeps a separate
+//! [`hylla_storage::Storage::edge_counts`]) instead, and [`graph_step()`]
+//! reads its keyset edge pages ([`hylla_storage::Storage::edges_page`]).
+//! None keeps a separate
 //! analytics index, cache, or graph-database round-trip beyond what `Storage`
 //! already exposes, consistent with this crate's "thin projection" design
 //! documented at the crate root.
@@ -36,6 +39,7 @@ pub mod neighbourhood;
 pub mod node_source;
 pub mod shortest_path;
 pub mod stats;
+pub mod step;
 
 pub use board::{
     BOARD_USE_VERBS, Board, BoardBounds, BoardEdge, BoardItem, BoardReads, ContentsLevel, LeftOut,
@@ -69,4 +73,8 @@ pub use node_source::{ArtifactRoots, NoSourceReason, NodeSource, RootRead, node_
 pub use shortest_path::shortest_path;
 pub use stats::{
     EnrichmentCounts, GraphStats, enrichment_coverage, graph_stats, graph_stats_at_head,
+};
+pub use step::{
+    DEFAULT_STEP_LIMIT, GraphStep, LeftOutVerb, MAX_STEP_LIMIT, MAX_STEP_STARTS, MissingEnd,
+    StepDirection, StepItem, StepRelation, StepRequest, graph_step, graph_step_at_head,
 };

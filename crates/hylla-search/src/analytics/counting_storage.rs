@@ -13,8 +13,8 @@ use hylla_model::{
     NodeQuery, Page, Scope, SearchHit, SearchQuery, SnapshotPredicate,
 };
 use hylla_storage::{
-    ArtifactMeta, CasExpectation, GraphHead, NodeLabelRow, SnapshotVersion, Storage, StorageError,
-    VectorIndex,
+    ArtifactMeta, CasExpectation, EdgeLabelCount, GraphHead, NodeLabelRow, SnapshotVersion,
+    Storage, StorageError, VectorIndex,
 };
 use hylla_storage_sqlite::SqliteStorage;
 
@@ -30,7 +30,7 @@ pub(crate) struct CountingNodeRows {
     inner: SqliteStorage,
     /// Node rows streamed, by a node read or a label read.
     pub(crate) node_rows: AtomicUsize,
-    /// Edge rows streamed.
+    /// Edge rows streamed or returned on a page.
     pub(crate) edge_rows: AtomicUsize,
     /// One-node reads by id ([`Storage::get_node`]).
     pub(crate) point_reads: AtomicUsize,
@@ -191,7 +191,20 @@ impl Storage for CountingNodeRows {
         's: 'f,
         Self: 'f,
     {
-        Storage::edges_page(&self.inner, q, limit, after)
+        Box::pin(async move {
+            let page = Storage::edges_page(&self.inner, q, limit, after).await?;
+            self.edge_rows.fetch_add(page.items.len(), Ordering::SeqCst);
+            Ok(page)
+        })
+    }
+
+    /// Forwards to SQLite's grouped count, which returns counts, not rows.
+    fn edge_counts<'s, 'f>(&'s self, q: EdgeQuery) -> Fut<'f, Vec<EdgeLabelCount>>
+    where
+        's: 'f,
+        Self: 'f,
+    {
+        Storage::edge_counts(&self.inner, q)
     }
 
     fn dep_drift<'s, 'r, 'f>(&'s self, r: &'r ArtifactRef) -> Fut<'f, Vec<DriftFinding>>

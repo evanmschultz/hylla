@@ -29,6 +29,10 @@
  * There it offers Go in for a box the flow can go in to: the flow's own
  * double click, for a finger, which has none, and for anyone else.
  *
+ * Under the node's own detail, the walk (`StepWalk.tsx`) lists what the core
+ * reads one step up (parents, dependents) and one step down (children,
+ * dependencies); a row selects its node.
+ *
  * The list of next steps (several nodes one edge away, see `stage.ts`) opens
  * at the top of the panel. Esc, Enter and the arrows belong to the canvas's
  * one window-level key handler; a row of the list takes only Space, as a click.
@@ -54,6 +58,7 @@ import {
 } from "@/lib/hylla";
 import * as React from "react";
 import { useGraphLayout } from "./graphLayout";
+import { StepWalk } from "./StepWalk";
 import {
   chooseFromList,
   detailPanelShown,
@@ -317,6 +322,11 @@ export function NodeDetailPanel({
   );
 
   const source = useNodeSourceAction(selection, client);
+  // One client for the walk's reads, so a render never starts them again.
+  const walkClient = React.useMemo(
+    () => client ?? createHyllaClient(),
+    [client],
+  );
 
   if (!detailPanelShown(selection)) return null;
   const note = source.note;
@@ -582,6 +592,15 @@ export function NodeDetailPanel({
                     : "not yet enriched"}
               </p>
             </div>
+            {scope !== null && (
+              <StepWalk
+                client={walkClient}
+                scope={scope}
+                id={shown.node.core.id}
+                touch={touch}
+                onSelect={select}
+              />
+            )}
             <div>
               <h3 className="mb-1 text-section text-muted-foreground">
                 Incoming ({shown.incoming.length})

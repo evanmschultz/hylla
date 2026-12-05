@@ -364,6 +364,8 @@ mod tests {
         let locked = |version: &str| LockedDep {
             package: "a".into(),
             version: version.into(),
+            source: crate::source::LockSource::ASSUMED,
+            checksums: Vec::new(),
         };
         let cases = [
             (

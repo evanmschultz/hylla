@@ -70,7 +70,7 @@ pub(crate) enum PassError {
     ReExports(ReExportError),
     Bodies(DeclaredBodyError),
     /// The run's request trace failed before every session had asked the
-    /// first pass it cut short.
+    /// first pass it cut short, and no session failed that pass.
     Trace(TraceError),
 }
 
@@ -541,44 +541,59 @@ impl Folded {
 
 /// One pass's answers from every session, in language order.
 ///
+/// A session with no answer to pass `at` leaves a gap. When some session's
+/// answer to the pass failed, the gaps are skipped and the pass's fold
+/// reports that failure, so a trace that failed and kept another session
+/// from asking never hides it. A session stopped early by a failed pass
+/// never gets here: the fold of that earlier pass reported it.
+///
 /// # Errors
-/// For the first session with no answer to pass `at`: the trace's failure
-/// when it stopped that session, or else `unasked` of the session. A
-/// session stopped early by a failed pass never gets here: the fold of that
-/// earlier pass reported it.
-fn answers<T>(
+/// When no answer failed, for the first session with a gap: the trace's
+/// failure when it stopped that session, or else `unasked` of the session.
+fn answers<T, E>(
     chains: &mut [SessionOutput<Chain>],
     at: usize,
-    pass: impl Fn(&mut Chain) -> Option<T>,
+    pass: impl Fn(&mut Chain) -> Option<Result<T, E>>,
     unasked: impl FnOnce(String, String, String) -> PassError,
-) -> Result<Vec<SessionOutput<T>>, PassError> {
+) -> Result<Vec<SessionOutput<Result<T, E>>>, PassError> {
     let mut answered = Vec::with_capacity(chains.len());
+    let mut gap = None;
     for session in chains.iter_mut() {
         match pass(&mut session.output) {
             Some(answer) => answered.push(session.with(answer)),
-            None => {
-                return Err(match &session.output.trace {
-                    Some(failed) => PassError::Trace(failed.clone()),
-                    None => unasked(
-                        session.language.clone(),
-                        session.command.clone(),
-                        format!(
-                            "the {} pass was not asked of this server, and no failure says why",
-                            PASSES[at]
-                        ),
-                    ),
-                });
+            None if gap.is_none() => {
+                gap = Some((
+                    session.language.clone(),
+                    session.command.clone(),
+                    session.output.trace.clone(),
+                ));
             }
+            None => {}
         }
     }
-    Ok(answered)
+    match gap {
+        Some((language, command, trace)) if !answered.iter().any(|s| s.output.is_err()) => {
+            Err(match trace {
+                Some(failed) => PassError::Trace(failed),
+                None => unasked(
+                    language,
+                    command,
+                    format!(
+                        "the {} pass was not asked of this server, and no failure says why",
+                        PASSES[at]
+                    ),
+                ),
+            })
+        }
+        _ => Ok(answered),
+    }
 }
 
 /// Folds the answers pass by pass in [`PASSES`] order. The first pass with a
 /// failed session fails them all, whichever session failed first in time; a
-/// pass the failed trace kept a session from asking fails them all with the
-/// trace's error. `session_call_timeout` is the session-wide per-request
-/// wait, named in a time-bound refusal.
+/// pass the failed trace kept a session from asking, and that no session
+/// failed, fails them all with the trace's error. `session_call_timeout` is
+/// the session-wide per-request wait, named in a time-bound refusal.
 ///
 /// # Errors
 /// [`PassError`] of the first pass, in [`PASSES`] order, that failed or that
@@ -839,11 +854,13 @@ mod tests {
                 while let Some(missing) = until.iter().find(|event| !events.contains(event)) {
                     let (next, waited) = self.happened.wait_timeout(events, STUCK).unwrap();
                     events = next;
-                    assert!(
-                        !waited.timed_out(),
-                        "{label} {step:?} waited for {missing:?}, which never happened: {:?}",
-                        *events
-                    );
+                    if waited.timed_out() {
+                        let seen = events.clone();
+                        drop(events);
+                        panic!(
+                            "{label} {step:?} waited for {missing:?}, which never happened: {seen:?}"
+                        );
+                    }
                 }
             }
             if self.trace_fails_in.as_ref() == Some(&(label.clone(), step)) {
@@ -1140,15 +1157,16 @@ mod tests {
         assert_eq!(script.passes_of("rust"), [0, 1], "{:?}", script.events());
     }
 
-    /// When the trace and a pass both fail, the earlier wins, as when the
-    /// trace was checked between whole passes: a pass that ran before the
-    /// trace failed reports its own error; a pass the failed trace kept a
-    /// session from asking reports the trace's.
+    /// When the trace and a pass both fail, the earliest pass with a failure
+    /// or a gap fails the run, and in that pass a session's own failure wins
+    /// over the trace's: the failure is what the run reports, and the trace
+    /// only kept other sessions from asking. A pass with gaps and no failure
+    /// reports the trace's error.
     #[tokio::test(flavor = "multi_thread")]
     async fn when_the_trace_and_a_pass_both_fail_the_earlier_wins() {
         let cases = [
             (
-                "trace fails during the failing pass",
+                "trace fails during the failing pass, another session on it",
                 Script::default()
                     .hold("go", Step::Pass(1), [began("rust", Step::Pass(1))])
                     .fails("go", Step::Pass(1))
@@ -1157,11 +1175,29 @@ mod tests {
                 "imports",
             ),
             (
+                "trace fails during the failing pass, a later session never begins it",
+                Script::default()
+                    .hold("go", Step::Pass(1), [began("rust", Step::Pass(0))])
+                    .fails("go", Step::Pass(1))
+                    .trace_fails_in("go", Step::Pass(1))
+                    .hold("rust", Step::Pass(0), [ended("go", Step::Pass(1))]),
+                "imports",
+            ),
+            (
+                "trace fails during the failing pass, an earlier session never begins it",
+                Script::default()
+                    .hold("rust", Step::Pass(1), [began("go", Step::Pass(0))])
+                    .fails("rust", Step::Pass(1))
+                    .trace_fails_in("rust", Step::Pass(1))
+                    .hold("go", Step::Pass(0), [ended("rust", Step::Pass(1))]),
+                "imports",
+            ),
+            (
                 "trace fails a pass before the failing one",
                 Script::default()
-                    .trace_fails_in("go", Step::Pass(0))
-                    .fails("go", Step::Pass(1))
-                    .hold("rust", Step::Pass(0), [ended("go", Step::Pass(0))]),
+                    .fails("rust", Step::Pass(2))
+                    .hold("go", Step::Pass(0), [ended("rust", Step::Pass(2))])
+                    .trace_fails_in("go", Step::Pass(0)),
                 "trace",
             ),
         ];
@@ -1169,6 +1205,7 @@ mod tests {
             let script = Arc::new(script);
             let won = match run(&["go", "rust"], 2, &script).await {
                 Err(PassError::Imports(_)) => "imports",
+                Err(PassError::Implements(_)) => "implements",
                 Err(PassError::Trace(_)) => "trace",
                 other => panic!("{case}: {:?}", other.err()),
             };

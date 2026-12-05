@@ -1,0 +1,40 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      '@corp/tool':
+        specifier: ^2.0.0
+        version: 2.0.0
+      forked:
+        specifier: git+https://github.com/someone/forked.git#0123456789abcdef0123456789abcdef01234567
+        version: git+https://github.com/someone/forked.git#0123456789abcdef0123456789abcdef01234567
+      local:
+        specifier: file:../local
+        version: file:../local
+
+packages:
+
+  '@corp/tool@2.0.0':
+    resolution: {integrity: sha512-corp, tarball: https://npm.corp.example/@corp/tool/-/tool-2.0.0.tgz}
+
+  forked@git+https://github.com/someone/forked.git#0123456789abcdef0123456789abcdef01234567:
+    resolution: {commit: 0123456789abcdef0123456789abcdef01234567, repo: https://github.com/someone/forked.git, type: git}
+    version: 1.0.0
+
+  local@file:../local:
+    resolution: {directory: ../local, type: directory}
+    version: 0.1.0
+
+snapshots:
+
+  '@corp/tool@2.0.0': {}
+
+  forked@git+https://github.com/someone/forked.git#0123456789abcdef0123456789abcdef01234567: {}
+
+  local@file:../local: {}

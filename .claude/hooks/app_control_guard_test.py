@@ -616,8 +616,11 @@ def wired_guards(matcher_has: str) -> list[str] | None:
 
 
 def through_fail_closed(event: dict, guards: list[str]) -> str:
+    # Without these the runner would send a real attention alert to the terminal running the suite.
+    env = {k: v for k, v in os.environ.items() if k not in ("HYLLA_TERMINAL", "TMUX", "TMUX_PANE")}
     run = subprocess.run([sys.executable, "-B", str(FAIL_CLOSED), *guards],
-                         input=json.dumps(event), capture_output=True, text=True, timeout=60)
+                         input=json.dumps(event), capture_output=True, text=True, timeout=60,
+                         env=env)
     if run.returncode == 2 or (run.returncode == 0 and '"deny"' in run.stdout):
         return "deny"
     if run.returncode == 0 and not run.stdout.strip():

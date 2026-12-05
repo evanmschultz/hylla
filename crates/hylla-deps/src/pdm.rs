@@ -18,9 +18,10 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 use crate::manifest::{
-    DeclaredDep, GraphBuilder, LockEdge, LockGraph, LockedDep, ManifestError, ManifestParser,
-    PoetryManifestParser, pep503_normalize,
+    DeclaredDep, GraphBuilder, LockEdge, LockFileHash, LockGraph, LockedDep, ManifestError,
+    ManifestParser, PoetryManifestParser, pep503_normalize,
 };
+use crate::source::LockSource;
 
 /// The lockfile name every error of this reader carries.
 const FORMAT: &str = "pdm.lock";
@@ -49,6 +50,29 @@ struct PdmPackage {
     version: String,
     #[serde(default)]
     dependencies: Vec<String>,
+    git: Option<String>,
+    revision: Option<String>,
+    path: Option<String>,
+    url: Option<String>,
+    #[serde(default)]
+    files: Vec<LockFileHash>,
+}
+
+impl PdmPackage {
+    /// pdm names no index in the lock: a package with no `git`, `path` or
+    /// `url` came from the index the project's settings name.
+    fn lock_source(&self) -> LockSource {
+        match (&self.git, &self.revision, &self.path, &self.url) {
+            (Some(git), Some(commit), _, _) => LockSource::Git {
+                url: git.split(['?', '#']).next().unwrap_or_default().to_owned(),
+                commit: commit.clone(),
+            },
+            (Some(git), None, _, _) => LockSource::Other(git.clone()),
+            (None, _, Some(path), _) => LockSource::Path(Some(path.clone())),
+            (None, _, None, Some(url)) => LockSource::Other(url.clone()),
+            (None, _, None, None) => LockSource::ASSUMED,
+        }
+    }
 }
 
 impl ManifestParser for PdmManifestParser {
@@ -81,7 +105,16 @@ impl ManifestParser for PdmManifestParser {
         let mut graph = GraphBuilder::default();
         for package in &lock.package {
             let name = pep503_normalize(&package.name);
-            graph.pin(&name, &package.version);
+            graph.pin(
+                &name,
+                &package.version,
+                package.lock_source(),
+                package
+                    .files
+                    .iter()
+                    .filter_map(|f| f.hash.clone())
+                    .collect(),
+            );
             for spec in &package.dependencies {
                 let child = pep503_normalize(pep508_name(spec));
                 // An extras entry depends on its own base package.

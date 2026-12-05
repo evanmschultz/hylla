@@ -253,6 +253,90 @@ export interface NodeDetail {
   outgoing: Edge[];
 }
 
+/** Which way a step goes — `hylla_search::analytics::StepDirection` (serde `snake_case`). */
+export type StepDirection = "up" | "down";
+
+/**
+ * Which edges a step follows — `hylla_search::analytics::StepRelation`
+ * (serde `snake_case`): `contains` gives parents up and children down,
+ * `depends` gives dependents up and dependencies down by the dependency verbs
+ * only; the other `depends_on` verbs are counted in `left_out_verbs`.
+ */
+export type StepRelation = "contains" | "depends";
+
+/**
+ * One step's request — `hylla_search::analytics::StepRequest`. The core
+ * refuses an unknown key, so a misspelt one never reads as its default.
+ */
+export interface StepRequest {
+  starts: NodeId[];
+  direction: StepDirection;
+  relation: StepRelation;
+  /** Show package and lock file nodes; left out, they are only counted. */
+  include_packages?: boolean;
+  /**
+   * Edge rows a page holds; left out, the core's default. Zero is refused; a
+   * larger limit than the core's maximum is clamped to it.
+   */
+  limit?: number;
+  /** The `next_cursor` of the previous page of this same request. */
+  after?: Cursor;
+}
+
+/** A `graphStep` request — `hylla_fe_api::GraphStepQuery`. */
+export interface GraphStepQuery {
+  scope: Scope;
+  request: StepRequest;
+}
+
+/** One node a step reached — `hylla_search::analytics::StepItem`. */
+export interface GraphStepItem {
+  /** The start this edge belongs to. */
+  start: NodeId;
+  id: NodeId;
+  kind: string;
+  name: string;
+  family: EdgeFamily;
+  /** The dependency verb; null off `depends_on`. */
+  verb: string | null;
+}
+
+/**
+ * An edge whose far end has no node row — `hylla_search::analytics::MissingEnd`:
+ * a link end ingest wrote no node for.
+ */
+export interface GraphStepMissingEnd {
+  start: NodeId;
+  id: NodeId;
+  family: EdgeFamily;
+  verb: string | null;
+}
+
+/** A verb a `depends` step leaves out — `hylla_search::analytics::LeftOutVerb`. */
+export interface GraphStepLeftOutVerb {
+  verb: string;
+  edges: number;
+}
+
+/** One page of a step — `hylla_search::analytics::GraphStep`. */
+export interface GraphStep {
+  items: GraphStepItem[];
+  missing_ends: GraphStepMissingEnd[];
+  /** Edges on this page to a package or lock file node the request left out. */
+  left_out: number;
+  /**
+   * The `depends_on` edges of the starts a `depends` step does not follow,
+   * by verb; on the first page only.
+   */
+  left_out_verbs: GraphStepLeftOutVerb[];
+  /** Starts with no node row; on the first page only. */
+  missing_starts: NodeId[];
+  limit: number;
+  /** Pass as `after` for the next page; null on the last page. */
+  next_cursor: Cursor | null;
+  truncated: boolean;
+}
+
 /** Why a node has no source on this machine — `hylla_search::analytics::NoSourceReason`. */
 export type NoSourceReason =
   | "no_locator"

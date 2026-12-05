@@ -26,7 +26,7 @@
 //!    never depends on its position.
 //! 2. **Ordinal fallback**, restricted to blocks the content pass did NOT
 //!    match, resolved a WHOLE `(parent, kind)` group at once rather than
-//!    block-by-block — see [`resolve_unmatched_group`]'s doc for why a
+//!    block-by-block — see `resolve_unmatched_group`'s doc for why a
 //!    single running counter is still not enough: a brand-new sibling
 //!    inserted BEFORE a renamed one at the same level would otherwise
 //!    "steal" the renamed decl's ordinal slot (the new decl inherits the
@@ -45,7 +45,7 @@
 //!
 //! Both signals can hand a block a slug its CURRENT name would not mint, so
 //! the siblings under one parent are settled together last
-//! ([`settle_sibling_slugs`]): a held slug outranks a fresh one, and a fresh
+//! (`settle_sibling_slugs`): a held slug outranks a fresh one, and a fresh
 //! block never takes a slug a sibling holds.
 
 use std::collections::{HashMap, HashSet};

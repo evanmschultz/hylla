@@ -719,6 +719,30 @@ impl Dispatcher {
     }
 }
 
+/// Runs `cmd` with `args` through the arm a phone's call reaches, as a call
+/// runs once its frame is read, and returns what the phone is answered. For a
+/// test outside this module that runs a phone's write on a runtime of its own.
+/// The caller holds [`testing::fresh`](super::testing::fresh): the call takes
+/// a connection number from the shared counter.
+#[cfg(all(test, unix))]
+pub(crate) async fn phone_call<R: Runtime>(
+    app: &AppHandle<R>,
+    cmd: &str,
+    args: Map<String, Value>,
+) -> Result<Value, String> {
+    let mut table = Table::default();
+    cmd_hylla::register(&mut table, app);
+    let arm = table
+        .arms
+        .get(cmd)
+        .ok_or_else(|| format!("{cmd:?} has no arm in the hylla group"))?;
+    let (out, _queued) = Outbound::new(1, frames::shipped_max_frame(), tests::parts(), None);
+    match arm(Args::Json(args), out).await? {
+        Reply::Json(value) => Ok(value),
+        Reply::Raw(_) => Err(format!("{cmd:?} answered raw bytes")),
+    }
+}
+
 /// One call, start to answer. A panicking arm still answers, so the phone's
 /// promise for that id never hangs.
 async fn run_call(rpc: Arc<Dispatcher>, call: PhoneFrame, out: Outbound) {

@@ -3160,22 +3160,63 @@ mod tests {
     ///   the session's duty and frees the one waiting on it.
     /// - `edit_links`: a person edits a card's title and text with a link to another card.
     /// - `answer`: a person answers a question on a board card.
-    const STACK_CASES: [&str; 6] = [
+    /// - `approve`: a person approves an agent's settings request. The case waits for the
+    ///   catch-up the decision starts, a task of the app's runtime that writes the decision's
+    ///   answer onto the board, so that task runs on a worker's stack too.
+    /// - `deny`: a person denies one, with words, and the case waits for its catch-up too.
+    /// - `archive`: a person takes a card off the board.
+    /// - `restore`: a person brings an archived card back.
+    /// - `create_link`: a person makes a card whose text links to another card.
+    /// - `comment_link`: a person comments with a link to another card.
+    const STACK_CASES: [&str; 12] = [
         "nested_move",
         "enter_running",
         "finish_done",
         "done_over_ipc",
         "edit_links",
         "answer",
+        "approve",
+        "deny",
+        "archive",
+        "restore",
+        "create_link",
+        "comment_link",
     ];
+
+    /// The writes the phone sends, each by the name of the case above it repeats: the stand-in
+    /// sends the same request through the arm a phone's call reaches on the desktop, on a worker
+    /// of the app's runtime. The phone's link is served on Unix only.
+    #[cfg(unix)]
+    const PHONE_STACK_CASES: [&str; 7] = [
+        "phone_edit_links",
+        "phone_answer",
+        "phone_approve",
+        "phone_archive",
+        "phone_restore",
+        "phone_create_link",
+        "phone_comment_link",
+    ];
+    #[cfg(not(unix))]
+    const PHONE_STACK_CASES: [&str; 0] = [];
 
     /// The case a stand-in runs.
     const STACK_CASE_ENV: &str = "HYLLA_TEST_STACK_CASE";
     /// The folder the parent made for a stand-in's stores, so it goes however the child ends.
     const STACK_ROOT_ENV: &str = "HYLLA_TEST_STACK_ROOT";
+    /// The stack, in bytes, of each thread of the runtime the stand-in's write runs on.
+    const STACK_BYTES_ENV: &str = "HYLLA_TEST_STACK_BYTES";
 
     /// The stack each worker of the app's runtime gets: tokio's default.
     const WORKER_STACK: usize = 2 * 1024 * 1024;
+    /// The stack each case must fit. A write that needs more than half a worker's stack is the
+    /// one whose large future is boxed at its boundary, so a case that grows past it fails here
+    /// while the app still runs.
+    const HALF_STACK: usize = WORKER_STACK / 2;
+    /// The stack a stand-in seeds its stores on, so seeding never decides a case.
+    const SEED_STACK: usize = 8 * 1024 * 1024;
+
+    /// What Rust's stack guard writes to stderr before it aborts on an overflow.
+    const OVERFLOWED: &str = "has overflowed its stack";
 
     /// The line a stand-in prints, with its case, once its write has landed, so a run that
     /// matched no test cannot pass.
@@ -3185,14 +3226,30 @@ mod tests {
     /// deadline, since the app's test profile ends no test on its own.
     const STAND_IN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(90);
 
-    /// Each deep card write a person or a session makes fits the stack of a worker of the
-    /// app's own runtime in this build. Each case runs in a process of its own, since a stack
-    /// overflow aborts the whole process.
+    /// Each deep card write a person, a phone or a session makes fits half the stack of a
+    /// worker of the app's own runtime in this build. Each case runs in a process of its own,
+    /// since a stack overflow aborts the whole process. A case that overflows half the stack
+    /// runs once more on a whole worker's stack, so the failure says whether the app itself
+    /// still fits.
     #[test]
     fn each_deep_card_write_fits_a_worker_stack() {
-        for case in STACK_CASES {
-            let ran = run_stand_in(case);
-            assert!(ran.landed(case), "{case}: the write did not finish: {ran}");
+        for case in STACK_CASES.into_iter().chain(PHONE_STACK_CASES) {
+            let half = run_stand_in(case, HALF_STACK);
+            if half.landed(case) {
+                continue;
+            }
+            assert!(
+                half.stderr.contains(OVERFLOWED),
+                "{case}: the write did not finish: {half}"
+            );
+            let whole = run_stand_in(case, WORKER_STACK);
+            let verdict = if whole.landed(case) {
+                "it needs more than half a worker's stack: find the new large future (an awaited \
+                 future held in a caller's frame) and box it at its boundary"
+            } else {
+                "it overflows a whole worker's stack: the app's own write fails"
+            };
+            panic!("{case}: {verdict}\non half the stack: {half}\non the whole: {whole}");
         }
     }
 
@@ -3232,10 +3289,10 @@ mod tests {
         }
     }
 
-    /// Runs the stand-in for `case` in a process of its own and waits for it until
-    /// [`STAND_IN_DEADLINE`], when it is killed. The child is reaped and its folder removed on
-    /// every path.
-    fn run_stand_in(case: &str) -> StandInRun {
+    /// Runs the stand-in for `case` in a process of its own, every thread of its runtime
+    /// `stack` bytes, and waits for it until [`STAND_IN_DEADLINE`], when it is killed. The
+    /// child is reaped and its folder removed on every path.
+    fn run_stand_in(case: &str, stack: usize) -> StandInRun {
         use std::io::Read as _;
 
         let name = module_path!()
@@ -3248,7 +3305,8 @@ mod tests {
             .args([name.as_str(), "--exact", "--ignored", "--nocapture"])
             .env(STACK_CASE_ENV, case)
             .env(STACK_ROOT_ENV, root.path())
-            // The stack the app's workers get, not one a runner's setting widened.
+            .env(STACK_BYTES_ENV, stack.to_string())
+            // The stack the stand-in's runtime is given, not one a runner's setting widened.
             .env_remove("RUST_MIN_STACK")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -3316,8 +3374,22 @@ mod tests {
         let root = std::path::PathBuf::from(
             std::env::var_os(STACK_ROOT_ENV).expect("the parent names the folder"),
         );
-        run_stack_case(&case, &root);
+        let stack: usize = std::env::var(STACK_BYTES_ENV)
+            .expect("the parent names the stack")
+            .parse()
+            .expect("a byte count");
+        // The app's runtime is tokio's default with its 2 MiB workers; this one differs only in
+        // its stack. Set before anything starts tauri's own.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .thread_stack_size(stack)
+            .enable_all()
+            .build()
+            .expect("the stand-in's runtime");
+        tauri::async_runtime::set(runtime.handle().clone());
+        run_stack_case(&case, &root, stack);
         println!("{LANDED} {case}");
+        // Nothing waits on a catch-up still running.
+        runtime.shutdown_background();
     }
 
     /// The IPC commands the stand-in calls.
@@ -3326,7 +3398,11 @@ mod tests {
             .invoke_handler(tauri::generate_handler![
                 hylla_card_move,
                 hylla_card_edit,
-                crate::hylla::hylla_card_answer
+                hylla_card_archive,
+                hylla_card_restore,
+                crate::hylla::hylla_card_answer,
+                crate::attachments::hylla_card_create,
+                crate::attachments::hylla_card_comment
             ])
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .expect("the mock app builds")
@@ -3474,111 +3550,278 @@ mod tests {
             .expect("started")
     }
 
-    /// Seeds `case` in fresh stores under `root` and runs its write: over IPC on the app's
-    /// runtime, or for `finish_done` on a thread with a worker's stack.
-    fn run_stack_case(case: &str, root: &std::path::Path) {
-        use tauri::Manager as _;
+    /// What a stack case sends, and what it checks once the write has landed.
+    #[derive(Default)]
+    struct StackWrite {
+        /// The command; empty for `finish_done`, which calls the board's move itself.
+        cmd: &'static str,
+        request: serde_json::Value,
+        /// A card and the column it is in after the write.
+        column: Option<(hylla_work::WorkNode, &'static str)>,
+        /// The card whose waiting duty the write frees.
+        freed: Option<hylla_work::WorkNode>,
+        /// A field of the answer and the value it holds.
+        answered: Option<(&'static str, serde_json::Value)>,
+        /// The answer names a node written with one link.
+        linked: bool,
+        /// The settings request the write decides: its card, the setting it asks for, and that
+        /// setting's value once the decision's catch-up has ended, `None` when it was denied.
+        decided: Option<(String, &'static str, Option<serde_json::Value>)>,
+    }
 
-        let app = stack_case_app();
-        let (state, _storage) = tauri::async_runtime::block_on(crate::hylla::test_state(root));
+    /// A link to the card `other`, as the composer sends one.
+    fn link_to(other: &hylla_work::WorkNode) -> serde_json::Value {
+        serde_json::json!([{
+            "key": "other",
+            "target": { "kind": "card", "id": other.id.as_str() },
+        }])
+    }
+
+    /// Seeds the write `write` in `state` and says what to send.
+    async fn seed_stack_write(state: &HyllaState, write: &str) -> StackWrite {
         let developer = crate::hylla::DEVELOPER;
-        // What each case checks after its write: a card's column, and the card whose waiting
-        // duty the write freed.
-        let (cmd, request, check, freed) = tauri::async_runtime::block_on(async {
-            match case {
-                "nested_move" => {
-                    let parent = stack_card(&state, "parent", "orchestrator", "ready", None).await;
-                    let child =
-                        stack_card(&state, "child", "orchestrator", "ready", Some(&parent)).await;
-                    stack_card(
-                        &state,
-                        "grandchild",
-                        "orchestrator",
-                        "blocked",
-                        Some(&child),
-                    )
-                    .await;
-                    let request = serde_json::json!({
+        match write {
+            "nested_move" => {
+                let parent = stack_card(state, "parent", "orchestrator", "ready", None).await;
+                let child =
+                    stack_card(state, "child", "orchestrator", "ready", Some(&parent)).await;
+                stack_card(state, "grandchild", "orchestrator", "blocked", Some(&child)).await;
+                StackWrite {
+                    cmd: "hylla_card_move",
+                    request: serde_json::json!({
                         "card_id": child.id.as_str(),
-                        "card_version": shown_version(&state, &child).await,
+                        "card_version": shown_version(state, &child).await,
                         "column": "waiting_on_human",
-                    });
+                    }),
+                    column: Some((child, "waiting_on_human")),
+                    ..StackWrite::default()
+                }
+            }
+            "enter_running" => {
+                let ticket = stack_card(state, "ticket", "orchestrator", "backlog", None).await;
+                let under =
+                    stack_card(state, "under", "orchestrator", "backlog", Some(&ticket)).await;
+                stack_duty(state, &under, "b-an1", Vec::new(), false).await;
+                StackWrite {
+                    cmd: "hylla_card_move",
+                    request: serde_json::json!({
+                        "card_id": ticket.id.as_str(),
+                        "card_version": shown_version(state, &ticket).await,
+                        "column": "running",
+                    }),
+                    // The free card under the ticket entered with it.
+                    column: Some((under, "running")),
+                    ..StackWrite::default()
+                }
+            }
+            "finish_done" | "done_over_ipc" => {
+                let a = stack_card(state, "a", "orchestrator", "ready", None).await;
+                let b = stack_card(state, "b", "orchestrator", "ready", None).await;
+                let r1 = stack_duty(state, &a, "b-an1", Vec::new(), true).await;
+                let waiting = stack_duty(state, &b, "b-an2", vec![r1.id.clone()], false).await;
+                // Not yet handed over, so the check after the write sees what it freed.
+                assert!(waiting.record.offer.is_none(), "{waiting:?}");
+                let (cmd, request) = if write == "finish_done" {
+                    ("", serde_json::Value::Null)
+                } else {
                     (
                         "hylla_card_move",
-                        request,
-                        Some((child, "waiting_on_human")),
-                        None,
+                        serde_json::json!({
+                            "card_id": a.id.as_str(),
+                            "card_version": shown_version(state, &a).await,
+                            "column": "done",
+                        }),
                     )
+                };
+                StackWrite {
+                    cmd,
+                    request,
+                    column: Some((a, "done")),
+                    freed: Some(b),
+                    ..StackWrite::default()
                 }
-                "enter_running" => {
-                    let ticket =
-                        stack_card(&state, "ticket", "orchestrator", "backlog", None).await;
-                    let under =
-                        stack_card(&state, "under", "orchestrator", "backlog", Some(&ticket)).await;
-                    stack_duty(&state, &under, "b-an1", Vec::new(), false).await;
-                    let request = serde_json::json!({
-                        "card_id": ticket.id.as_str(),
-                        "card_version": shown_version(&state, &ticket).await,
-                        "column": "running",
-                    });
-                    // The free card under the ticket entered with it.
-                    ("hylla_card_move", request, Some((under, "running")), None)
-                }
-                "finish_done" | "done_over_ipc" => {
-                    let a = stack_card(&state, "a", "orchestrator", "ready", None).await;
-                    let b = stack_card(&state, "b", "orchestrator", "ready", None).await;
-                    let r1 = stack_duty(&state, &a, "b-an1", Vec::new(), true).await;
-                    let waiting = stack_duty(&state, &b, "b-an2", vec![r1.id.clone()], false).await;
-                    // Not yet handed over, so the check after the write sees what it freed.
-                    assert!(waiting.record.offer.is_none(), "{waiting:?}");
-                    if case == "finish_done" {
-                        return ("", serde_json::Value::Null, Some((a, "done")), Some(b));
-                    }
-                    let request = serde_json::json!({
-                        "card_id": a.id.as_str(),
-                        "card_version": shown_version(&state, &a).await,
-                        "column": "done",
-                    });
-                    ("hylla_card_move", request, Some((a, "done")), Some(b))
-                }
-                "edit_links" => {
-                    let own = stack_card(&state, "own", developer, "ready", None).await;
-                    let other = stack_card(&state, "other", "orchestrator", "ready", None).await;
-                    let request = serde_json::json!({
+            }
+            "edit_links" => {
+                let own = stack_card(state, "own", developer, "ready", None).await;
+                let other = stack_card(state, "other", "orchestrator", "ready", None).await;
+                StackWrite {
+                    cmd: "hylla_card_edit",
+                    request: serde_json::json!({
                         "card_id": own.id.as_str(),
-                        "card_version": shown_version(&state, &own).await,
+                        "card_version": shown_version(state, &own).await,
                         "title": "Stack own, edited",
                         "body": "Edited, with a link to the other card.",
-                        "links": [{
-                            "key": "other",
-                            "target": { "kind": "card", "id": other.id.as_str() },
-                        }],
-                    });
-                    ("hylla_card_edit", request, None, None)
+                        "links": link_to(&other),
+                    }),
+                    ..StackWrite::default()
                 }
-                "answer" => {
-                    let (card_id, question_id) =
-                        crate::hylla::seed_board_question(state.work(), "stack-answer").await;
-                    let request = serde_json::json!({
+            }
+            "answer" => {
+                let (card_id, question_id) =
+                    crate::hylla::seed_board_question(state.work(), "stack-answer").await;
+                StackWrite {
+                    cmd: "hylla_card_answer",
+                    request: serde_json::json!({
                         "card_id": card_id,
                         "question_id": question_id,
                         "text": "This one.",
-                    });
-                    ("hylla_card_answer", request, None, None)
+                    }),
+                    ..StackWrite::default()
                 }
-                other => panic!("no stack case {other}"),
             }
+            "approve" | "deny" => {
+                const SETTING: &str = "probe.stack";
+                let (card_id, question_id) = crate::hylla::seed_settings_request(
+                    state.work(),
+                    state.settings(),
+                    SETTING,
+                    serde_json::json!(true),
+                )
+                .await;
+                let (text, applied) = if write == "approve" {
+                    ("", Some(serde_json::json!(true)))
+                } else {
+                    ("Not this one.", None)
+                };
+                StackWrite {
+                    cmd: "hylla_card_answer",
+                    request: serde_json::json!({
+                        "card_id": card_id,
+                        "question_id": question_id,
+                        "text": text,
+                        "decision": write,
+                        "to": ["orchestrator"],
+                    }),
+                    decided: Some((card_id, SETTING, applied)),
+                    ..StackWrite::default()
+                }
+            }
+            "archive" | "restore" => {
+                let card = stack_card(state, "kept", developer, "ready", None).await;
+                let archived = write == "archive";
+                let (cmd, version) = if archived {
+                    ("hylla_card_archive", shown_version(state, &card).await)
+                } else {
+                    let off = kanban_card_archive(
+                        state.work(),
+                        state.settings(),
+                        card.id.as_str(),
+                        &shown_version(state, &card).await,
+                        true,
+                        board_person().expect("the person"),
+                    )
+                    .await
+                    .expect("archived before the restore");
+                    ("hylla_card_restore", off.version)
+                };
+                StackWrite {
+                    cmd,
+                    request: serde_json::json!({
+                        "card_id": card.id.as_str(),
+                        "card_version": version,
+                    }),
+                    answered: Some(("archived", serde_json::json!(archived))),
+                    ..StackWrite::default()
+                }
+            }
+            "create_link" => {
+                let other = stack_card(state, "other", "orchestrator", "ready", None).await;
+                StackWrite {
+                    cmd: "hylla_card_create",
+                    request: serde_json::json!({
+                        "key": "stack-made",
+                        "title": "Stack made",
+                        "body": "Beside [the other card](./ref/other).",
+                        "column": "ready",
+                        "links": link_to(&other),
+                    }),
+                    linked: true,
+                    ..StackWrite::default()
+                }
+            }
+            "comment_link" => {
+                let own = stack_card(state, "own", "orchestrator", "ready", None).await;
+                let other = stack_card(state, "other", "orchestrator", "ready", None).await;
+                StackWrite {
+                    cmd: "hylla_card_comment",
+                    request: serde_json::json!({
+                        "card_id": own.id.as_str(),
+                        "key": "stack-comment",
+                        "text": "A note on [the other card](./ref/other).",
+                        "links": link_to(&other),
+                    }),
+                    linked: true,
+                    ..StackWrite::default()
+                }
+            }
+            other => panic!("no stack case {other}"),
+        }
+    }
+
+    /// Sends `request` to `cmd` through the arm a phone's call reaches, on a worker of the
+    /// app's runtime, and says what the phone is answered.
+    #[cfg(unix)]
+    fn phone_send(
+        app: &tauri::App<tauri::test::MockRuntime>,
+        cmd: &'static str,
+        request: serde_json::Value,
+    ) -> serde_json::Value {
+        // The call takes a connection number from the remote module's shared counter.
+        let _fresh = crate::modules::remote::testing::fresh();
+        let handle = app.handle().clone();
+        let answered = tauri::async_runtime::block_on(tauri::async_runtime::spawn(async move {
+            let mut args = serde_json::Map::new();
+            args.insert("request".to_owned(), request);
+            crate::modules::remote::phone_call(&handle, cmd, args).await
+        }))
+        .expect("the phone's call ends");
+        answered.unwrap_or_else(|refused| panic!("{cmd} refused over the phone's link: {refused}"))
+    }
+
+    #[cfg(not(unix))]
+    fn phone_send(
+        _app: &tauri::App<tauri::test::MockRuntime>,
+        cmd: &'static str,
+        _request: serde_json::Value,
+    ) -> serde_json::Value {
+        panic!("{cmd}: the phone's link is served on Unix only")
+    }
+
+    /// Seeds `case` in fresh stores under `root` and runs its write on a runtime whose threads
+    /// have `stack` bytes: over IPC, through the phone's arm for a `phone_` case, or for
+    /// `finish_done` on a thread of that stack. The seed runs on a thread of its own with room to
+    /// spare.
+    fn run_stack_case(case: &str, root: &std::path::Path, stack: usize) {
+        use tauri::Manager as _;
+
+        let (phone, write) = case
+            .strip_prefix("phone_")
+            .map_or((false, case), |write| (true, write));
+        let app = stack_case_app();
+        let (state, _storage, sent) = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(SEED_STACK)
+                .spawn_scoped(scope, || {
+                    tauri::async_runtime::block_on(async {
+                        let (state, storage) = crate::hylla::test_state(root).await;
+                        let sent = seed_stack_write(&state, write).await;
+                        (state, storage, sent)
+                    })
+                })
+                .expect("the seed's thread")
+                .join()
+                .expect("the seed ends")
         });
         app.manage(state);
         app.manage(crate::modules::workspace::WorkspaceRegistry::default());
         let state = app.state::<HyllaState>();
-        if case == "finish_done" {
-            let (card, _) = check.as_ref().expect("the card");
+        let answer = if write == "finish_done" {
+            let (card, _) = sent.column.as_ref().expect("the card");
             let me = Author::new("b-an1").expect("author");
             let board = hylla_work::Board::new(state.work(), state.settings());
             let moved = std::thread::scope(|scope| {
                 std::thread::Builder::new()
-                    .stack_size(WORKER_STACK)
+                    .stack_size(stack)
                     .spawn_scoped(scope, || {
                         tauri::async_runtime::block_on(board.place_outcome_speaking(
                             card,
@@ -3595,24 +3838,52 @@ mod tests {
             .expect("the session's move lands");
             assert_eq!(moved.finished.len(), 1, "its duty finished: {moved:?}");
             assert_eq!(moved.queue_push_failed, None, "{moved:?}");
+            serde_json::Value::Null
+        } else if phone {
+            phone_send(&app, sent.cmd, sent.request)
         } else {
             let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
                 .build()
                 .expect("the main window");
-            invoke(&window, cmd, request);
-        }
-        if let Some((card, column)) = check {
-            let now =
-                tauri::async_runtime::block_on(state.work().node(&card.id)).expect("the card");
+            invoke(&window, sent.cmd, sent.request)
+        };
+        let read = |id: &str| {
+            let id = hylla_fe_api::parse_node_id(id).expect("a node id");
+            tauri::async_runtime::block_on(state.work().node(&id)).expect("the node")
+        };
+        if let Some((card, column)) = sent.column {
+            let now = read(card.id.as_str());
             assert_eq!(now.column.as_deref(), Some(column), "{case}");
         }
-        if let Some(waiting) = freed {
+        if let Some(waiting) = sent.freed {
             // The release runs after the move's own write and its failure is only reported
             // beside it, so the freed duty itself is read.
             let row = tauri::async_runtime::block_on(state.work().assignment(&waiting.id, None))
                 .expect("read")
                 .expect("the waiting duty");
             assert!(row.record.offer.is_some(), "{case}: handed over: {row:?}");
+        }
+        if let Some((field, want)) = sent.answered {
+            assert_eq!(answer[field], want, "{case}: {answer}");
+        }
+        if sent.linked {
+            let node_id = answer["node_id"].as_str().expect("the written node");
+            assert_eq!(read(node_id).links.len(), 1, "{case}: the link kept");
+        }
+        if let Some((card_id, setting, applied)) = sent.decided {
+            // The call returns once settings.db holds the decision; the card's row is the
+            // catch-up's.
+            tauri::async_runtime::block_on(state.card_answer().caught_up());
+            let decided = tauri::async_runtime::block_on(
+                hylla_work::settings_request::decided_column(state.settings()),
+            )
+            .expect("the board declares where decided work goes");
+            let now = read(&card_id);
+            assert_eq!(now.column, Some(decided), "{case}: the catch-up moved it");
+            let value = tauri::async_runtime::block_on(state.settings().setting_get(setting))
+                .expect("read")
+                .map(|row| row.value);
+            assert_eq!(value, applied, "{case}");
         }
     }
 }

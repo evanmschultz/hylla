@@ -268,6 +268,15 @@ pub(crate) fn fold(
         let Some(declared) = by_language.get(&answer.language) else {
             continue;
         };
+        let homes: HashMap<&NodeId, (&Utf8PathBuf, &[symbols::Symbol])> = declared
+            .files
+            .iter()
+            .flat_map(|(path, (_, file_symbols))| {
+                file_symbols
+                    .iter()
+                    .map(move |s| (&s.id, (path, file_symbols.as_slice())))
+            })
+            .collect();
         for implementor in answered.found {
             let Some((path, (document, file_symbols))) = Utf8Path::new(&implementor.path)
                 .strip_prefix(root)
@@ -288,11 +297,13 @@ pub(crate) fn fold(
             let Some(from) = symbols::innermost(file_symbols, byte) else {
                 continue;
             };
-            // A type is among its own implementations wherever the server
-            // reads the impl header as naming it; that is not a dependency.
-            if from.id != implementor.of {
-                pairs.insert((from.id.clone(), implementor.of));
-            }
+            let home = homes.get(&implementor.of).copied();
+            let at = home.filter(|(home, _)| *home == path).map(|_| byte);
+            pairs.extend(
+                implemented(&from.id, implementor.of, home.map(|(_, s)| s), at)
+                    .into_iter()
+                    .map(|to| (from.id.clone(), to)),
+            );
         }
     }
 
@@ -306,6 +317,32 @@ pub(crate) fn fold(
         unsupported_languages,
         unqueried_languages: unqueried_languages.clone(),
     })
+}
+
+/// What an implementor `from` of `of` binds to: every piece of `of` when a
+/// split cut it, less the one holding the implementor's site `at`. `home`
+/// is the file `of` is declared in, and `at` is set only in that file.
+fn implemented(
+    from: &NodeId,
+    of: NodeId,
+    home: Option<&[symbols::Symbol]>,
+    at: Option<u64>,
+) -> Vec<NodeId> {
+    // A type is among its own implementations wherever the server
+    // reads the impl header as naming it; that is not a dependency.
+    if from == &of {
+        return Vec::new();
+    }
+    let Some(home) = home else {
+        return vec![of];
+    };
+    let pieces = symbols::pieces_of(home, &of, symbols::piece_span);
+    // A later piece naming its own unit depends on the piece that was asked,
+    // so that piece is re-summarised when the asked one changes.
+    if pieces.contains(from) {
+        return vec![of];
+    }
+    symbols::outside(pieces, home, at, symbols::piece_span)
 }
 
 /// Served languages this pass asks nothing at all, sorted.
@@ -1775,6 +1812,54 @@ mod tests {
                 gap("zig", ImplementsGapReason::ServerCannotAnswer),
             ]
         );
+    }
+
+    /// An implements edge to a split trait reaches every piece of it. A later
+    /// piece naming its own trait reaches the piece that was asked, its head;
+    /// the trait naming itself is no edge; and a declaration nested in a piece
+    /// reaches every piece but the one holding it.
+    #[test]
+    fn an_implementor_of_a_split_trait_reaches_every_piece_but_its_container() {
+        let artifact = ArtifactRef::new("example/implements", "main").expect("artifact");
+        let id = |name: &str| {
+            hylla_model::NodeIdBuilder::new(&artifact)
+                .segment(name)
+                .build()
+        };
+        let piece = |name: &str, start, end, depth, named: bool| Symbol {
+            id: id(name),
+            name_at: named.then_some(start + 1),
+            ..symbol(name, start, end, depth)
+        };
+        let home = [
+            piece("Shape_0", 0, 100, 1, true),
+            piece("Shape_1", 100, 200, 1, false),
+            piece("Shape_2", 200, 300, 1, false),
+            piece("Square", 220, 260, 2, true),
+        ];
+        let ids = |names: &[&str]| names.iter().copied().map(id).collect::<Vec<_>>();
+        for (case, from, at, expected) in [
+            (
+                "an implementor in another file",
+                "Circle",
+                None,
+                ids(&["Shape_0", "Shape_1", "Shape_2"]),
+            ),
+            ("a later piece", "Shape_1", Some(150), ids(&["Shape_0"])),
+            ("the trait itself", "Shape_0", Some(50), Vec::new()),
+            (
+                "an implementor nested in a later piece",
+                "Square",
+                Some(230),
+                ids(&["Shape_0", "Shape_1"]),
+            ),
+        ] {
+            assert_eq!(
+                implemented(&id(from), id("Shape_0"), Some(&home), at),
+                expected,
+                "{case}"
+            );
+        }
     }
 
     #[test]

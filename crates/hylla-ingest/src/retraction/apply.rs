@@ -143,7 +143,7 @@ pub struct RetractionApplyReport {
     /// Paper roots whose veracity CAS observed a CONCURRENT writer advance HEAD
     /// to/beyond the run's derived band mid-flight: head-aware band
     /// derivation makes a COMMITTED head never block on the common path, so this
-    /// is populated ONLY by a genuine concurrent race in [`write_veracity_cas`] —
+    /// is populated ONLY by a genuine concurrent race in `write_veracity_cas` —
     /// the flip is reported, NEVER a backward clobber. Empty on an uncontended
     /// run.
     pub forward_blocked: Vec<RetractionForwardConflict>,
@@ -160,7 +160,7 @@ pub struct RetractionApplyReport {
     /// entirely, siblings unaffected. Empty unless a node-id segment collision
     /// exists (the escaping class itself stays routed to AF8).
     pub notice_collisions: Vec<RetractionNoticeCollision>,
-    /// Paper roots whose veracity CAS lost [`MAX_CAS_ATTEMPTS`] drift races in a
+    /// Paper roots whose veracity CAS lost `MAX_CAS_ATTEMPTS` drift races in a
     /// row (W1): a persistently-contended root, surfaced typed so the run
     /// continues to every other DOI while the loser is auditable — never a
     /// silent drop and never a whole-run abort.
@@ -180,7 +180,7 @@ pub struct RetractionApplyReport {
     /// Per-DOI DISAGREEMENTS this run resolved (NO SILENT CAPS, orch
     /// ruling 2026-07-14): every matched DOI whose events carried MORE
     /// THAN ONE distinct [`super::RetractionKind`]. The winner was chosen
-    /// deterministically ([`select_winner`]) and EVERY event still recorded as
+    /// deterministically (`select_winner`) and EVERY event still recorded as
     /// evidence, but the disagreement is surfaced here — count = `.len()`, never
     /// a silent last-write-wins. Deterministic order (ascending by DOI); a
     /// single-kind DOI is NOT a conflict and never appears.
@@ -202,7 +202,7 @@ pub struct RetractionConflict {
     /// order.
     pub kinds: Vec<&'static str>,
     /// The winning kind's `fact_token` — the assertion that set the paper's
-    /// veracity ([`select_winner`]: latest date, then source priority RW >
+    /// veracity (`select_winner`: latest date, then source priority RW >
     /// Crossref > OpenAlex).
     pub winner: &'static str,
     /// The winning event's source token ([`super::RetractionSource::token`]) —
@@ -260,7 +260,7 @@ pub struct RetractionNoticeCollision {
     pub found_kind: String,
 }
 
-/// One paper root whose veracity CAS exhausted [`MAX_CAS_ATTEMPTS`] drift
+/// One paper root whose veracity CAS exhausted `MAX_CAS_ATTEMPTS` drift
 /// rebuilds (W1). A persistently-contended root, surfaced typed + non-fatal so
 /// the run finishes every other DOI and the loser is auditable.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,7 +270,7 @@ pub struct RetractionExhaustion {
     /// The contended paper root node (its `NodeId` as text).
     pub node_id: String,
     /// How many drift rebuilds were attempted before giving up (=
-    /// [`MAX_CAS_ATTEMPTS`]).
+    /// `MAX_CAS_ATTEMPTS`).
     pub attempts: u32,
 }
 
@@ -457,7 +457,7 @@ where
 /// re-run). The veracity flip rides [`Storage::apply_cas`] under
 /// [`CasIntent::VeracityWrite`] with a batch carrying ONLY its anchored paper
 /// root (no notice node, no edge, no eviction — enforced by
-/// [`guard_veracity_batch`], typed-error on a construction regression). ONE CAS
+/// `guard_veracity_batch`, typed-error on a construction regression). ONE CAS
 /// per paper root (not a multi-node batch) so a single contended root never
 /// blocks another DOI's write.
 ///
@@ -466,7 +466,7 @@ where
 /// [`NodeCore::content_fingerprint`], and CAS-writes forward. A concurrent
 /// writer that advanced the paper between read and write drifts the CAS
 /// ([`StorageError::CasDrift`]); the fix is a bounded RE-READ + re-anchor +
-/// re-issue ([`MAX_CAS_ATTEMPTS`]), never a clobber — `cas_retries` counts them.
+/// re-issue (`MAX_CAS_ATTEMPTS`), never a clobber — `cas_retries` counts them.
 /// Idempotency: a re-run is a true no-op for a paper root ONLY
 /// when it already carries the winner's target veracity AND the winner's verb
 /// edge — then both legs skip (`skipped_idempotent`, zero CAS). Veracity-equal
@@ -489,7 +489,7 @@ where
 /// paper never race to a silent order-dependent last-write-wins. Per DOI: EVERY
 /// event is recorded in `external_facts` (provenance complete), but exactly ONE
 /// veracity/notice/edge write lands, driven by the deterministic WINNER
-/// ([`select_winner`]). A DOI whose events carry >1 distinct kind is counted +
+/// (`select_winner`). A DOI whose events carry >1 distinct kind is counted +
 /// listed in [`RetractionApplyReport::conflicts`], never silently collapsed.
 ///
 /// # Errors

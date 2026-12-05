@@ -134,7 +134,7 @@ export function wireErrorBody(value: unknown): WireErrorBody | undefined {
 export type Transport = { kind: "tauri" } | { kind: "http"; baseUrl: string };
 
 /**
- * Devserver base URL. Pinned twin of the Rust default bind (DES-154):
+ * Devserver base URL. Pinned twin of the Rust default bind:
  * two independently compiled constants, no shared source, no gate comparing
  * them — change one alone and the FE silently misses a live backend.
  */
@@ -347,13 +347,12 @@ export async function httpBytes(
     res = await fetch(url, { signal: ac.signal });
   } catch (cause) {
     clearTimeout(timer);
-    const reason = ac.signal.aborted
-      ? `timed out after ${HTTP_TIMEOUT_MS}ms`
-      : "failed";
+    const timedOut = ac.signal.aborted;
+    const reason = timedOut ? `timed out after ${HTTP_TIMEOUT_MS}ms` : "failed";
     throw new HyllaClientError(
       "network",
       `request to ${url.pathname} ${reason}`,
-      { cause },
+      { cause, timeoutMs: timedOut ? HTTP_TIMEOUT_MS : undefined },
     );
   }
   clearTimeout(timer);

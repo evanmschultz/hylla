@@ -4714,14 +4714,20 @@ mod tests {
             hylla_deps::LockedDep {
                 package: "root".into(),
                 version: "1.0.0".into(),
+                source: hylla_deps::LockSource::Registry(hylla_deps::RegistryId::Assumed),
+                checksums: Vec::new(),
             },
             hylla_deps::LockedDep {
                 package: "a".into(),
                 version: "1.0.0".into(),
+                source: hylla_deps::LockSource::Registry(hylla_deps::RegistryId::Assumed),
+                checksums: Vec::new(),
             },
             hylla_deps::LockedDep {
                 package: "b".into(),
                 version: "1.0.0".into(),
+                source: hylla_deps::LockSource::Registry(hylla_deps::RegistryId::Assumed),
+                checksums: Vec::new(),
             },
         ];
         let dep_edges = vec![
