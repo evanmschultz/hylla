@@ -1,7 +1,7 @@
 # Nightly: the checks no gate round runs, on GitHub's free standard runners.
 #
-# The local gate (`cargo xtask ci-job changed --base origin/main`) is what a merge waits for. This
-# workflow holds no merge: a red night is a card. Each job but `docs`, `mac-crates` and
+# The merge gate is the hosted check `gate` of `hosted-gate.yml`. This workflow holds no merge: a
+# red night is a card. Each job but `docs`, `mac-crates` and
 # `browser-build` calls the repository's own entry point (`cargo xtask ci-job <job>`), so a hosted
 # night and a local run do the same thing. `mac-crates` runs the steps of hosted-gate.yml's job of
 # that name, which has no entry point of its own. `browser-build` builds the programs the browser
