@@ -16,6 +16,9 @@ struct AgentSpec {
     dir: &'static str,
     file: &'static str,
     events: &'static [(&'static str, &'static str)],
+    /// Events a later build added. An install that holds ours under every
+    /// other event gains them at startup, so an update keeps it whole.
+    added: &'static [&'static str],
     matcher: bool,
     delivery: Delivery,
 }
@@ -25,11 +28,15 @@ const AGENTS: &[AgentSpec] = &[
         agent: "claude",
         dir: ".claude",
         file: "settings.json",
+        // A tool that ran ends a wait: a permission approved without typing
+        // in the pane sends no prompt, and the turn may run long before Stop.
         events: &[
             ("UserPromptSubmit", "working"),
+            ("PostToolUse", "working"),
             ("Notification", "attention"),
             ("Stop", "finished"),
         ],
+        added: &["PostToolUse"],
         matcher: false,
         delivery: Delivery::TerminalSequence,
     },
@@ -42,6 +49,7 @@ const AGENTS: &[AgentSpec] = &[
             ("PermissionRequest", "attention"),
             ("Stop", "finished"),
         ],
+        added: &[],
         matcher: false,
         delivery: Delivery::Osc,
     },
@@ -54,6 +62,7 @@ const AGENTS: &[AgentSpec] = &[
             ("Notification", "attention"),
             ("AfterAgent", "finished"),
         ],
+        added: &[],
         matcher: true,
         delivery: Delivery::Osc,
     },
@@ -81,11 +90,18 @@ pub(crate) const LEGACY_TERMINAL_ENV: &str = "TERAX_TERMINAL";
 /// marker. Carried forward to today's command at startup, so a hook the person
 /// enabled keeps reading enabled after an update. Only an exact match is
 /// rewritten: a copy anyone edited is theirs.
-const PRIOR_COMMANDS: &[(&str, &str, &str)] = &[(
-    "claude",
-    "attention",
-    r#"if [ -n "$HYLLA_TERMINAL" ]; then if [ -n "$TMUX" ] && [ -n "$TMUX_PANE" ]; then printf '\033Ptmux;\033\033]777;notify;Hylla;attention\007\033\\' > "$(tmux display -p -t "$TMUX_PANE" '#{pane_tty}')"; else printf '{"terminalSequence":"\\u001b]777;notify;Hylla;attention\\u0007"}'; fi; fi; true"#,
-)];
+const PRIOR_COMMANDS: &[(&str, &str, &str)] = &[
+    (
+        "claude",
+        "attention",
+        r#"if [ -n "$HYLLA_TERMINAL" ]; then if [ -n "$TMUX" ] && [ -n "$TMUX_PANE" ]; then printf '\033Ptmux;\033\033]777;notify;Hylla;attention\007\033\\' > "$(tmux display -p -t "$TMUX_PANE" '#{pane_tty}')"; else printf '{"terminalSequence":"\\u001b]777;notify;Hylla;attention\\u0007"}'; fi; fi; true"#,
+    ),
+    (
+        "claude",
+        "working",
+        r#"if [ -n "$HYLLA_TERMINAL" ]; then if [ -n "$TMUX" ] && [ -n "$TMUX_PANE" ]; then printf '\033Ptmux;\033\033]777;notify;Hylla;working\007\033\\' > "$(tmux display -p -t "$TMUX_PANE" '#{pane_tty}')"; else printf '{"terminalSequence":"\\u001b]777;notify;Hylla;working\\u0007"}'; fi; fi; true"#,
+    ),
+];
 
 fn is_prior(spec: &AgentSpec, marker: &str, command: &str) -> bool {
     PRIOR_COMMANDS
@@ -130,6 +146,11 @@ pub(crate) const IDLE_EVENT: &str = "idle";
 /// text cannot match.
 const IDLE_PROMPT_INPUT: &str = r#""notification_type"[[:space:]]*:[[:space:]]*"idle_prompt""#;
 
+/// Matches the `agent_id` key Claude Code puts in a hook's input only when
+/// the hook fires inside a subagent. Escaped in a string value, it cannot
+/// match.
+const SUBAGENT_INPUT: &str = r#""agent_id"[[:space:]]*:"#;
+
 fn hook_command(spec: &AgentSpec, event: &str) -> Result<String, String> {
     match spec.delivery {
         // Claude's wait reads its input to say which wait it is. Input from a
@@ -139,6 +160,15 @@ fn hook_command(spec: &AgentSpec, event: &str) -> Result<String, String> {
             let other = claude_marker(event);
             Ok(format!(
                 r#"if [ -n "${TERMINAL_ENV}" ]; then if [ ! -t 0 ] && grep -Eq '{IDLE_PROMPT_INPUT}'; then {idle}; else {other}; fi; fi; true"#
+            ))
+        }
+        // A subagent's tool runs beside a wait of the main agent and ends
+        // none. `grep -c` reads the whole input, so the agent's write of a
+        // long tool result never meets a closed pipe.
+        Delivery::TerminalSequence if event == "working" => {
+            let marker = claude_marker(event);
+            Ok(format!(
+                r#"if [ -n "${TERMINAL_ENV}" ]; then if [ ! -t 0 ] && grep -Ec '{SUBAGENT_INPUT}' > /dev/null; then :; else {marker}; fi; fi; true"#
             ))
         }
         Delivery::TerminalSequence => {
@@ -234,6 +264,29 @@ fn migrate_config(mut root: Value, spec: &AgentSpec) -> Result<Option<Value>, St
         });
         arr.push(hook_group(spec, marker)?);
         rewritten = true;
+    }
+    for (event, marker) in spec.events.iter().filter(|(e, _)| spec.added.contains(e)) {
+        let holds_ours = |event: &str| {
+            hooks
+                .get(event)
+                .and_then(Value::as_array)
+                .is_some_and(|groups| groups.iter().any(|g| group_has(g, owns)))
+        };
+        let earlier_whole = spec
+            .events
+            .iter()
+            .filter(|(e, _)| !spec.added.contains(e))
+            .all(|(e, _)| holds_ours(e));
+        if earlier_whole && !holds_ours(event) {
+            let group = hook_group(spec, marker)?;
+            match hooks.get_mut(*event).and_then(Value::as_array_mut) {
+                Some(arr) => arr.push(group),
+                None => {
+                    hooks.insert((*event).to_owned(), json!([group]));
+                }
+            }
+            rewritten = true;
+        }
     }
     Ok(rewritten.then_some(root))
 }
@@ -500,9 +553,15 @@ mod tests {
         assert_eq!(hook_count(&out, "UserPromptSubmit"), 1);
         assert_eq!(hook_count(&out, "Notification"), 1);
         assert_eq!(hook_count(&out, "Stop"), 1);
+        assert_eq!(hook_count(&out, "PostToolUse"), 1);
         assert!(command(&out, "Notification", 0).contains("notify;Hylla;attention"));
         assert!(command(&out, "Stop", 0).contains("notify;Hylla;finished"));
         assert!(command(&out, "UserPromptSubmit", 0).contains("notify;Hylla;working"));
+        assert_eq!(
+            command(&out, "PostToolUse", 0),
+            command(&out, "UserPromptSubmit", 0)
+        );
+        assert_eq!(out["hooks"]["PostToolUse"][0].get("matcher"), None);
         assert!(command(&out, "Stop", 0).contains(r#"[ -n "$HYLLA_TERMINAL" ]"#));
         assert!(command(&out, "Stop", 0).contains("terminalSequence"));
         assert!(!command(&out, "Stop", 0).contains("/dev/tty"));
@@ -565,6 +624,123 @@ mod tests {
             ("", true),
             "a hook outside a Hylla terminal said something"
         );
+    }
+
+    #[cfg(unix)]
+    fn hook_input(event: &str, extra: Value) -> String {
+        let mut input = json!({
+            "session_id": "s", "transcript_path": "/t.jsonl", "cwd": "/",
+            "hook_event_name": event,
+        });
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        input.to_string()
+    }
+
+    /// A tool that ran, or a prompt sent, ends the wait in the main agent;
+    /// a subagent's tool runs beside a wait of the main agent and ends none.
+    #[cfg(unix)]
+    #[test]
+    fn claudes_working_hook_is_the_main_agents_alone() {
+        let cmd = hook_command(spec("claude"), "working").expect("command");
+        let working = "\u{1b}]777;notify;Hylla;working\u{7}";
+        let tool = json!({"tool_name": "Bash", "tool_input": {"command": "ls"},
+            "tool_response": {"stdout": "a"}, "tool_use_id": "t"});
+        let mut in_subagent = tool.clone();
+        in_subagent["agent_id"] = json!("a1");
+        in_subagent["agent_type"] = json!("Explore");
+        let mut naming_it = tool.clone();
+        naming_it["tool_input"]["command"] = json!(r#"echo '"agent_id": 1'"#);
+        for (name, input, want) in [
+            (
+                "a prompt sent",
+                hook_input("UserPromptSubmit", json!({"prompt": "go"})),
+                Some(working),
+            ),
+            (
+                "a tool the main agent ran",
+                hook_input("PostToolUse", tool),
+                Some(working),
+            ),
+            (
+                "a tool whose input names the field",
+                hook_input("PostToolUse", naming_it),
+                Some(working),
+            ),
+            (
+                "a subagent's tool",
+                hook_input("PostToolUse", in_subagent),
+                None,
+            ),
+        ] {
+            let (out, tty) = run_hook_with(&cmd, true, &[], &input);
+            assert!(tty.is_empty(), "{name}");
+            match want {
+                Some(want) => assert_eq!(sequence(&out), want, "{name}"),
+                None => assert_eq!(out, "", "{name}"),
+            }
+        }
+    }
+
+    /// The working hook exactly as the build before it heard tools wrote it:
+    /// the form an existing install holds, built as that build built it.
+    #[test]
+    fn our_previous_claude_working_hook_is_known_byte_for_byte() {
+        let before = format!(
+            r#"if [ -n "${TERMINAL_ENV}" ]; then {}; fi; true"#,
+            claude_marker("working")
+        );
+        assert_eq!(CLAUDE_WORKING_BEFORE_TOOLS, before);
+        assert!(is_prior(spec("claude"), "working", &before));
+    }
+
+    const CLAUDE_WORKING_BEFORE_TOOLS: &str = r#"if [ -n "$HYLLA_TERMINAL" ]; then if [ -n "$TMUX" ] && [ -n "$TMUX_PANE" ]; then printf '\033Ptmux;\033\033]777;notify;Hylla;working\007\033\\' > "$(tmux display -p -t "$TMUX_PANE" '#{pane_tty}')"; else printf '{"terminalSequence":"\\u001b]777;notify;Hylla;working\\u0007"}'; fi; fi; true"#;
+
+    /// A Claude config the build before tools ended a wait enabled, with a
+    /// command of the person's own beside ours in the wait's group.
+    fn enabled_before_tools() -> Value {
+        let s = spec("claude");
+        json!({ "hooks": {
+            "UserPromptSubmit": [ { "hooks": [
+                { "type": "command", "command": CLAUDE_WORKING_BEFORE_TOOLS }
+            ] } ],
+            "Notification": [ { "hooks": [
+                { "type": "command", "command": "say mine" },
+                { "type": "command", "command": hook_command(s, "attention").unwrap() }
+            ] } ],
+            "Stop": [ { "hooks": [
+                { "type": "command", "command": hook_command(s, "finished").unwrap() }
+            ] } ]
+        } })
+    }
+
+    /// An install that enabled every hook of the build before gains the
+    /// tool hook at startup, its own commands kept; one the person cut down
+    /// gains nothing.
+    #[test]
+    fn an_enabled_install_gains_the_tool_hook_and_keeps_its_own_edits() {
+        let s = spec("claude");
+        let before = enabled_before_tools();
+        assert!(!hooks_current(s, &before.to_string()));
+        let out = migrate_config(before, s)
+            .unwrap()
+            .expect("the install is carried forward");
+        assert!(hooks_current(s, &out.to_string()), "{out}");
+        assert_eq!(
+            commands(&out, "PostToolUse"),
+            vec![hook_command(s, "working").unwrap()]
+        );
+        assert_eq!(commands(&out, "Notification")[0], "say mine", "{out}");
+        assert_eq!(migrate_config(out, s).unwrap(), None, "a second pass");
+
+        let mut cut = enabled_before_tools();
+        cut["hooks"].as_object_mut().unwrap().remove("Notification");
+        let out = migrate_config(cut, s)
+            .unwrap()
+            .expect("working is rewritten");
+        assert_eq!(out["hooks"].get("PostToolUse"), None, "{out}");
     }
 
     #[test]
@@ -1237,11 +1413,14 @@ mod tests {
         let fresh = merge_hooks(json!({}), s).unwrap();
         assert!(!s.events.is_empty());
         for (event, _) in s.events {
-            let stale = legacy["hooks"]
-                .get(*event)
-                .unwrap_or_else(|| panic!("no legacy hook for {event}"));
+            // An event that build never installed is missing, not stale.
             let mut partial = fresh.clone();
-            partial["hooks"][*event] = stale.clone();
+            match legacy["hooks"].get(*event) {
+                Some(stale) => partial["hooks"][*event] = stale.clone(),
+                None => {
+                    partial["hooks"].as_object_mut().unwrap().remove(*event);
+                }
+            }
             assert!(
                 !hooks_current(s, &partial.to_string()),
                 "stale {event} read as a current install"

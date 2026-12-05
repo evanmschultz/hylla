@@ -604,6 +604,10 @@ fn declared_fanout(cascade: &hylla_config::Cascade) -> Result<Option<Arc<Fanout>
 /// `AppHandle` of its own, so it runs unchanged without a Tauri app.
 pub(super) struct SessionHost {
     pub on_agent: Box<dyn Fn(AgentSignal) + Send>,
+    /// Runs once, before any live signal, with where the agent stood when the
+    /// history the terminal was attached with ended; never when no agent
+    /// stood there. A wait that began before this app attached is told so.
+    pub on_standing: Box<dyn FnOnce(AgentNowSignal) + Send>,
     /// Runs once the child has exited and its last output is delivered.
     pub on_reaped: Box<dyn FnOnce() + Send>,
     /// Runs once when the shell exits by itself or is ended, after the page
@@ -789,6 +793,7 @@ fn fanout_cascade<R: Runtime>(app: &AppHandle<R>) -> Result<hylla_config::Cascad
 
 fn app_host<R: Runtime>(app: AppHandle<R>, id: u32) -> SessionHost {
     let app_agent = app.clone();
+    let app_standing = app.clone();
     let app_lost = app.clone();
     let app_exited = app.clone();
     let app_program = app.clone();
@@ -827,6 +832,9 @@ fn app_host<R: Runtime>(app: AppHandle<R>, id: u32) -> SessionHost {
         // Emit fails only once the app is shutting down; nothing listens then.
         on_agent: Box::new(move |signal| {
             let _ = app_agent.emit(AGENT_EVENT, signal);
+        }),
+        on_standing: Box::new(move |standing| {
+            let _ = app_standing.emit(AGENT_EVENT, standing);
         }),
         on_lost: Box::new(move |lost| {
             let shell = LostShell {
@@ -1037,6 +1045,7 @@ fn start_daemon_session(
     if let Some(fanout) = &fanout {
         fanout.seed(&replay, attached.truncated, &sizes);
     }
+    let (agent_detect, standing) = AgentDetector::from_replay(&replay, id);
     let (data, exit) = page.unzip();
     let conn = Arc::new(Mutex::new(writer));
     let input: Arc<Mutex<Box<dyn Write + Send>>> =
@@ -1064,7 +1073,7 @@ fn start_daemon_session(
             dismissed: false,
         })),
         resizing: Mutex::default(),
-        agent: Arc::default(),
+        agent: Arc::new(Mutex::new(standing.clone())),
         printed: printed(),
     });
     start_threads(
@@ -1078,6 +1087,7 @@ fn start_daemon_session(
             name: feed_name,
         },
         Exit::Daemon,
+        (agent_detect, standing),
     );
     Ok(session)
 }
@@ -1242,13 +1252,22 @@ pub(super) fn spawn_command(
         printed: printed(),
     });
     let exit = Exit::Child(child, reaping);
-    start_threads(id, &session, host, Feed::Local(reader), exit);
+    let agent = (AgentDetector::new(), None);
+    start_threads(id, &session, host, Feed::Local(reader), exit, agent);
     Ok((session, size))
 }
 
 /// The reader, flusher and exit waiter every session runs, whoever holds
-/// its terminal.
-fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: Feed, exit: Exit) {
+/// its terminal. `agent` is the detector the live feed goes on with and
+/// where the agent stood when the terminal's history ended, if anywhere.
+fn start_threads(
+    id: u32,
+    session: &Arc<Session>,
+    host: SessionHost,
+    mut feed: Feed,
+    exit: Exit,
+    agent: (AgentDetector, Option<AgentNow>),
+) {
     let sink = session.sink.clone();
     let exited = session.exited.clone();
     let answered = session.answered.clone();
@@ -1267,6 +1286,7 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
     let writer_for_da = writer;
     let SessionHost {
         on_agent: report,
+        on_standing,
         on_reaped,
         on_lost,
         on_exited,
@@ -1274,18 +1294,35 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
         on_input_dropped,
     } = host;
     let agent_now = session.agent.clone();
+    // One line per signal, so a live check shows where a wait stops.
     let on_agent = move |signal: AgentSignal| {
+        log::info!(
+            "pty id={id}: agent {}{} (live)",
+            signal.kind,
+            if signal.idle { ", idle" } else { "" }
+        );
         let mut now = lock(&agent_now);
         *now = AgentNow::after(now.take(), &signal);
         report(signal);
     };
+    let (mut agent_detect, standing) = agent;
     let first_byte_r = first_byte;
     let reader_thread = thread::Builder::new()
         .name("hylla-pty-reader".into())
         .spawn(move || -> Ended {
+            // Told on this thread before the first read, so it comes before
+            // every live signal.
+            if let Some(standing) = standing {
+                let told = AgentNowSignal::replayed(id, &standing);
+                log::info!(
+                    "pty id={id}: agent now {}{} (replayed)",
+                    told.state.unwrap_or("none"),
+                    if told.idle { ", idle" } else { "" }
+                );
+                on_standing(told);
+            }
             let mut filtered: Vec<u8> = Vec::with_capacity(READ_BUF);
             let mut da_filter = DaFilter::new();
-            let mut agent_detect = AgentDetector::new();
             let mut dropped_bytes: u64 = 0;
             let mut take = |bytes: &[u8]| {
                 // Counted as soon as its read returns, before any filtering,
@@ -1835,6 +1872,7 @@ mod tests {
         let on_exit = Channel::<i32>::new(|_| Ok(()));
         let host = SessionHost {
             on_agent: Box::new(|_| {}),
+            on_standing: Box::new(|_| {}),
             on_reaped: Box::new(|| {}),
             on_lost: Box::new(|_| {}),
             on_exited: Box::new(|| {}),
@@ -1932,6 +1970,7 @@ mod tests {
         let into = signals.clone();
         let host = SessionHost {
             on_agent: Box::new(move |s| into.lock().unwrap().push(s.kind)),
+            on_standing: Box::new(|_| {}),
             on_reaped: Box::new(|| {}),
             on_lost: Box::new(|_| {}),
             on_exited: Box::new(|| {}),

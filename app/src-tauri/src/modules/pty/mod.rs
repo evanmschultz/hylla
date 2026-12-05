@@ -2021,6 +2021,7 @@ pub(crate) mod test_support {
         let reaped = map.clone();
         let host = SessionHost {
             on_agent: Box::new(|_| {}),
+            on_standing: Box::new(|_| {}),
             on_reaped: Box::new(move || {
                 reaped.write().unwrap().remove(&id);
             }),
@@ -2600,6 +2601,7 @@ mod tests {
         for bytes in [0, 1, min - 1] {
             let host = session::SessionHost {
                 on_agent: Box::new(|_| {}),
+                on_standing: Box::new(|_| {}),
                 on_reaped: Box::new(|| {}),
                 on_lost: Box::new(|_| {}),
                 on_exited: Box::new(|| {}),
@@ -2643,6 +2645,7 @@ mod tests {
         let (changed, exited) = (changes.clone(), exits.clone());
         let host = session::SessionHost {
             on_agent: Box::new(|_| {}),
+            on_standing: Box::new(|_| {}),
             on_reaped: Box::new(|| {}),
             on_lost: Box::new(|_| {}),
             on_exited: Box::new(move || {
@@ -3074,6 +3077,7 @@ mod tests {
             let reaped = map.clone();
             session::SessionHost {
                 on_agent: Box::new(|_| {}),
+                on_standing: Box::new(|_| {}),
                 on_reaped: Box::new(move || {
                     reaped.write().unwrap().remove(&id);
                 }),
@@ -4166,6 +4170,54 @@ mod tests {
             });
             assert!(live, "the phone never saw live output");
             map.read().unwrap()[&11].kill().expect("end the shell");
+        }
+
+        /// A wait that began before this launch attached is in the history
+        /// the daemon hands back: the adopted terminal tells it once, as
+        /// replayed, before any live signal, and the phone hears it too.
+        #[test]
+        fn an_adopted_terminal_tells_a_wait_that_began_before_it_attached() {
+            let _fresh = crate::modules::remote::testing::fresh();
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            let session = open_in(link, &map, 12, data, exit);
+            type_into(
+                &map,
+                12,
+                "printf '\\033]777;notify;Hylla;attention\\007'; echo as$((1+1))ked\n",
+            );
+            wait_for("the wait's mark", || has(&page, "as2ked"));
+            drop(session);
+            quit(&map);
+
+            let map = Sessions::default();
+            let next = AtomicU32::new(1);
+            let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+            adopt_from(link, &map, &next, |found| {
+                let id = found.id;
+                let into = told.clone();
+                let mut host = host(&map, id);
+                host.on_standing = Box::new(move |now| into.lock().unwrap().push(now));
+                session::adopt_with(link, found, None, host)
+            })
+            .expect("adoption");
+            wait_for("the replayed standing", || !told.lock().unwrap().is_empty());
+            let mut phone = Vec::new();
+            map.read().unwrap()[&12].tell_agent(12, |now| phone.push(now));
+            map.read().unwrap()[&12].kill().expect("end the shell");
+
+            let mut want = AgentNowSignal::of(12, None);
+            (want.agent, want.state) = (Some("claude".into()), Some("attention"));
+            let replayed = AgentNowSignal {
+                replayed: true,
+                ..want.clone()
+            };
+            assert_eq!(
+                (told.lock().unwrap().clone(), phone),
+                (vec![replayed], vec![want])
+            );
         }
 
         /// A relaunch reads which terminals a person closed from the
