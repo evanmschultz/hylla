@@ -47,15 +47,15 @@ use hylla_settings::SettingsDb;
 use hylla_settings::{AgentRecord, ShortId};
 
 /// The failure bound of every wait. A passing test never waits this long.
-const BOUND: Duration = Duration::from_secs(10);
+pub(crate) const BOUND: Duration = Duration::from_secs(10);
 /// The bound of each call to the daemon.
-const CALL: Duration = Duration::from_secs(5);
+pub(crate) const CALL: Duration = Duration::from_secs(5);
 /// How long the client waits to connect for a launch. The launch's own bound follows.
 const CONNECT: Duration = Duration::from_secs(5);
 /// How long a dismissed tab's processes have to end.
-const GRACE: Duration = Duration::from_millis(500);
+pub(crate) const GRACE: Duration = Duration::from_millis(500);
 /// How long a poll waits between two looks.
-const LOOK_GAP: Duration = Duration::from_millis(10);
+pub(crate) const LOOK_GAP: Duration = Duration::from_millis(10);
 /// The host's limits, in the daemon and in the check's own host.
 const LIMITS: HostLimits = HostLimits {
     longest_sleep: Duration::from_secs(60),
@@ -63,9 +63,9 @@ const LIMITS: HostLimits = HostLimits {
     shutdown_limit: Duration::from_secs(2),
 };
 /// The shipped agent type every launch asks for, by its shown name.
-const TYPE_NAME: &str = "builder";
+pub(crate) const TYPE_NAME: &str = "builder";
 /// The name every launch asks for.
-const NAME: &str = "b-ada";
+pub(crate) const NAME: &str = "b-ada";
 /// The words every prompt holds, which must reach no line.
 const SECRET: &str = "SECRET-FIRST-WORDS";
 /// The file the stand-in shell writes its environment to, in the root.
@@ -136,17 +136,17 @@ fn shell_path(root: &Path) -> PathBuf {
 }
 
 /// One check's data root, its daemon and a host of the check's own for its settings calls.
-struct Rig {
+pub(crate) struct Rig {
     dir: tempfile::TempDir,
-    socket: PathBuf,
+    pub(crate) socket: PathBuf,
     host: Option<CoreHost>,
-    settings: Option<SettingsDb>,
+    pub(crate) settings: Option<SettingsDb>,
 }
 
 impl Rig {
     /// A root with the stand-ins, a seeded settings database when `seeded`, and a daemon
     /// serving on its socket with the core's hook.
-    fn new(seeded: bool) -> Self {
+    pub(crate) fn new(seeded: bool) -> Self {
         Self::with_shell(seeded, Shell::StandIn)
     }
 
@@ -269,7 +269,10 @@ impl Rig {
     }
 
     /// Runs `work` on the check's own host and waits for its answer.
-    fn block<T: Send + 'static>(&self, work: impl Future<Output = T> + Send + 'static) -> T {
+    pub(crate) fn block<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> T {
         let (sent, heard) = mpsc::channel();
         let host = self.host.as_ref().expect("the check's host");
         drop(host.handle().spawn(async move {
@@ -281,7 +284,7 @@ impl Rig {
             .unwrap_or_else(|e| panic!("waited {BOUND:?} for a settings call: {e}"))
     }
 
-    fn ask(&self, agent_type: &str, name: &str) -> AgentLaunchAsk {
+    pub(crate) fn ask(&self, agent_type: &str, name: &str) -> AgentLaunchAsk {
         AgentLaunchAsk {
             agent_type: agent_type.to_owned(),
             name: name.to_owned(),
@@ -294,7 +297,7 @@ impl Rig {
 
     /// The answer to `ask` once the daemon's host runs. A daemon whose host has not started
     /// yet refuses before it makes anything, so its refusals are asked again.
-    fn ask_hosted(&self, ask: &AgentLaunchAsk) -> AgentLaunchAnswer {
+    pub(crate) fn ask_hosted(&self, ask: &AgentLaunchAsk) -> AgentLaunchAnswer {
         let deadline = Instant::now() + BOUND;
         loop {
             let answer = agent_launch(&self.socket, ask, CONNECT).expect("an answer");
@@ -355,7 +358,7 @@ impl Rig {
 
     /// The record with `short_id`, if there is one.
     #[cfg(target_os = "macos")]
-    fn record(&self, short_id: &str) -> Option<AgentRecord> {
+    pub(crate) fn record(&self, short_id: &str) -> Option<AgentRecord> {
         let settings = self.settings.clone().expect("a seeded database");
         let short_id = ShortId::parse(short_id).expect("a short id");
         self.block(async move { settings.agent_record_get(&short_id).await })

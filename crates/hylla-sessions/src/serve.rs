@@ -16,7 +16,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 
 use crate::ingest::IngestSlot;
-use crate::proto::{AgentLaunchAnswer, AgentLaunchAsk};
+use crate::proto::{AgentLaunchAnswer, AgentLaunchAsk, Exited};
 
 /// The first argument that turns an app's executable into the daemon; what
 /// follows it is this crate's own command line.
@@ -67,6 +67,7 @@ pub struct HookContext<'a> {
     start: Start,
     launches: LaunchSlot,
     ingests: IngestSlot,
+    exits: ExitSlot,
 }
 
 impl HookContext<'_> {
@@ -103,6 +104,11 @@ impl HookContext<'_> {
     pub fn ingest_slot(&self) -> IngestSlot {
         self.ingests.clone()
     }
+
+    /// This daemon's slot for the exit handler; see [`ExitSlot`].
+    pub fn exit_slot(&self) -> ExitSlot {
+        self.exits.clone()
+    }
 }
 
 /// What answers a [`crate::proto::Tag::AgentLaunch`]. It runs on the asking
@@ -128,6 +134,37 @@ impl LaunchSlot {
     /// The handler, once one is set.
     pub(crate) fn get(&self) -> Option<&LaunchHandler> {
         self.0.get()
+    }
+}
+
+/// What hears of each session's end: the session's name and how its shell ended. It is called
+/// once per session, on that session's own waiter thread, after its clients were told and with
+/// no lock of the daemon held. It must return at once, handing any longer work to a thread of
+/// its own. A panic in it is caught and logged.
+pub type ExitHandler = Box<dyn Fn(&str, Exited) + Send + Sync>;
+
+/// One daemon's exit handler, set at most once. Each daemon has its own slot, so two daemons in
+/// one process never tell each other's handler. A clone shares the slot. While no handler is
+/// set, a session's end tells nobody beyond its clients.
+#[derive(Clone, Default)]
+pub struct ExitSlot(Arc<OnceLock<ExitHandler>>);
+
+impl ExitSlot {
+    /// Sets the handler. A slot already set keeps the handler it has, and `handler` comes back
+    /// as the error.
+    pub fn answer_with(&self, handler: ExitHandler) -> Result<(), ExitHandler> {
+        self.0.set(handler)
+    }
+
+    /// Tells the handler, once one is set, that the session `name` ended as `exited`. A panic
+    /// in it goes to `log`.
+    pub(crate) fn tell(&self, name: &str, exited: Exited, log: fn(&str)) {
+        let Some(handler) = self.0.get() else {
+            return;
+        };
+        if panic::catch_unwind(AssertUnwindSafe(|| handler(name, exited))).is_err() {
+            log("hylla-sessions: the exit handler panicked; the session's end is told no further");
+        }
     }
 }
 
@@ -247,7 +284,7 @@ fn run_hook(
     socket: &Path,
     start: Start,
     wait: HookWait,
-    (launches, ingests): (LaunchSlot, IngestSlot),
+    (launches, ingests, exits): (LaunchSlot, IngestSlot, ExitSlot),
 ) -> Option<Kept> {
     let log = wait.log;
     // No room in the channel: once the wait has given up, the hook's send
@@ -263,6 +300,7 @@ fn run_hook(
                     start,
                     launches,
                     ingests,
+                    exits,
                 },
                 log,
             );
@@ -387,7 +425,11 @@ fn serve_waiting(
             socket,
             start,
             wait,
-            (daemon.launch_slot(), daemon.ingest_slot()),
+            (
+                daemon.launch_slot(),
+                daemon.ingest_slot(),
+                daemon.exit_slot(),
+            ),
         )
     {
         daemon.keep(kept);

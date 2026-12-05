@@ -23,7 +23,9 @@
 //!   another state is refused with the state it found, and changes nothing.
 //!   One write is not refused: a take-over's end of the record that held the
 //!   name. One that finds another state changes nothing, and its save then
-//!   meets the name as a plain save does.
+//!   meets the name as a plain save does. Nor is the end of the holder of a
+//!   terminal that ended: it is found by its terminal, and a terminal no
+//!   starting, living or lost agent holds changes nothing.
 //! - Two processes on one machine that open the same database file are
 //!   covered by the write lock and the unique indexes. Two machines are out
 //!   of scope.
@@ -232,6 +234,52 @@ impl SettingsDb {
             Value::Text(AgentState::Living.as_str().to_owned()),
         ];
         self.agent_record_guarded(short_id, sql, params, "marked ended", row_to_agent_record)
+            .await
+    }
+
+    /// Marks ended at `at` the starting, living or lost agent that holds
+    /// `terminal`, because that terminal has ended, and frees its name and
+    /// terminal. Only the state, `ended_at` and `holds_name` change. `Ok(None)`
+    /// when no such agent holds it: nothing is written then.
+    ///
+    /// A starting agent is ended here, not removed: its line may have been
+    /// typed, so its program may have run. A lost one is ended too, as the end
+    /// of its terminal is proof its agent is gone from there.
+    ///
+    /// # Errors
+    /// [`crate::SettingsError::UnknownAgentState`] when the ended row reads
+    /// back with an unknown state word, which cannot pass the write; timestamp,
+    /// contention or driver failures. An error writes nothing.
+    pub async fn agent_record_end_holding_terminal(
+        &self,
+        terminal: &str,
+        at: OffsetDateTime,
+    ) -> Result<Option<AgentRecord>, SettingsError> {
+        let sql = format!(
+            "UPDATE agent_records SET state = ?2, ended_at = ?3, holds_name = 0 \
+             WHERE terminal = ?1 AND holds_name = 1 AND state IN (?4, ?5, ?6) \
+             RETURNING {COLUMNS}"
+        );
+        let params = vec![
+            Value::Text(terminal.to_owned()),
+            Value::Text(AgentState::Ended.as_str().to_owned()),
+            Value::Text(utc_rfc3339(at)?),
+            Value::Text(AgentState::Starting.as_str().to_owned()),
+            Value::Text(AgentState::Living.as_str().to_owned()),
+            Value::Text(AgentState::Lost.as_str().to_owned()),
+        ];
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                let mut rows = tx.query(&sql, params).seal()?;
+                // The terminal index lets at most one holder have it.
+                let ended = rows
+                    .next()
+                    .map(|row| row_to_agent_record(&row))
+                    .transpose()?;
+                commit_with_lock_retry(tx)?;
+                Ok(ended)
+            })
             .await
     }
 
@@ -1501,6 +1549,78 @@ mod tests {
         );
     }
 
+    /// The end of a terminal ends the starting, living or lost agent that holds it: its state,
+    /// `ended_at` and `holds_name` change, and its name can be saved again. The agent of another
+    /// terminal keeps every column. Fails when one of the three states is left holding its name,
+    /// or when the other agent's row changes.
+    #[tokio::test]
+    async fn agent_record_the_end_of_a_terminal_ends_its_holder_in_each_holding_state() {
+        let ended_at = at(1_800_000_100);
+        for state in [AgentState::Starting, AgentState::Living, AgentState::Lost] {
+            let (db, type_id) = db_with_type().await;
+            let agent = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+            let saved = db.agent_record_save(&agent).await.expect("save");
+            let other = new_agent("bbbbbb", "builder-2", &type_id, "term-2");
+            db.agent_record_save(&other).await.expect("save the other");
+            db.agent_record_mark_living(&other.short_id)
+                .await
+                .expect("the other is living");
+            db.conn()
+                .execute(
+                    "UPDATE agent_records SET state = ?1 WHERE short_id = 'aaaaaa'",
+                    [Value::Text(state.as_str().to_owned())],
+                )
+                .await
+                .expect("the state, as its own write leaves it");
+            let other_row = "SELECT * FROM agent_records WHERE short_id = 'bbbbbb'";
+            let other_before = rows_of(&db, other_row).await;
+
+            let ended = db
+                .agent_record_end_holding_terminal("term-1", ended_at)
+                .await
+                .expect("the end");
+            assert_eq!(
+                ended,
+                Some(AgentRecord {
+                    state: AgentState::Ended,
+                    ended_at: Some(ended_at),
+                    holds_name: false,
+                    ..saved.clone()
+                }),
+                "{state:?}"
+            );
+            assert_eq!(rows_of(&db, other_row).await, other_before, "{state:?}");
+            db.agent_record_save(&new_agent("cccccc", "builder-1", &type_id, "term-1"))
+                .await
+                .unwrap_or_else(|e| panic!("{state:?}: the freed name is not saved again: {e}"));
+        }
+    }
+
+    /// The end of a terminal no starting, living or lost agent holds writes nothing: one whose
+    /// agent already ended keeps that agent's first end time, and one no agent ever held is a
+    /// miss. Fails when either is read as a holder, or writes a row.
+    #[tokio::test]
+    async fn agent_record_the_end_of_a_terminal_no_agent_holds_writes_nothing() {
+        let (db, type_id) = db_with_type().await;
+        let agent = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+        db.agent_record_save(&agent).await.expect("save");
+        db.agent_record_mark_living(&agent.short_id)
+            .await
+            .expect("living");
+        db.agent_record_mark_ended(&agent.short_id, at(1_800_000_100))
+            .await
+            .expect("ended");
+        let before = both_tables(&db).await;
+        for terminal in ["term-1", "term-9"] {
+            let ended = db
+                .agent_record_end_holding_terminal(terminal, at(1_800_000_200))
+                .await
+                .expect("the end");
+            assert_eq!(ended, None, "{terminal}");
+        }
+        assert_eq!(both_tables(&db).await, before, "a miss wrote");
+    }
+
     /// A row whose state is a word this build does not know fails every read
     /// with its own error, which leaves the word out; it is never read as
     /// ended, and no state write passes it.
@@ -1567,6 +1687,11 @@ mod tests {
             .await
             .expect_err("removal must fail");
         assert!(unknown(&err), "{err:?}");
+        let ended = db
+            .agent_record_end_holding_terminal("term-1", at(1_800_000_100))
+            .await
+            .expect("an unknown state is no holder to end");
+        assert_eq!(ended, None);
         assert_eq!(both_tables(&db).await, before, "a failed write wrote");
     }
 

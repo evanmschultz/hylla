@@ -21,6 +21,7 @@ use crate::ingest_ask::{IngestAsks, NotWired};
 use crate::ingest_host::{self, IngestHost};
 use crate::launch_ask::{AccountFn, Asks};
 use crate::settings_starts::RecordJob;
+use crate::terminal_end;
 
 /// The longest the host sleeps when no piece asked for a time. It bounds how late a tick comes
 /// after the machine wakes from sleep.
@@ -137,6 +138,10 @@ pub fn app_entry(argv: &[OsString]) -> Option<ExitCode> {
 /// holds, within the daemon's bound on that drop. While the ingest host runs, the hook sets the
 /// daemon's ingest handler ([`IngestAsks`]), which holds no share of the host's pool.
 ///
+/// The hook also sets the daemon's exit handler: when a terminal ends, the record of the agent
+/// that holds it is ended on the host's runtime, so its name is free again. It holds no share of
+/// the host either; while none runs, the end is one log line and the record stays.
+///
 /// The installed app and its daemon program run this hook through [`main_from`] and
 /// [`app_entry`].
 #[must_use]
@@ -184,6 +189,20 @@ pub fn core_hook_with_account(limits: HostLimits, account: AccountFn) -> ServeHo
             (context.log_sink())(
                 "hylla-core: a launch handler was already set; this one is not used",
             );
+        }
+        match terminal_end::Stored::of(context.socket()) {
+            Ok(records) => {
+                let ends = terminal_end::handler(host.runtimes(), records, context.log_sink());
+                if context.exit_slot().answer_with(ends).is_err() {
+                    (context.log_sink())(
+                        "hylla-core: an exit handler was already set; this one is not used",
+                    );
+                }
+            }
+            Err(why) => (context.log_sink())(&format!(
+                "hylla-core: no data root for the ends of terminals ({why}); an agent record \
+                 stays as it is when its terminal ends"
+            )),
         }
         let ingest = ingest_host::in_daemon(context.socket(), context.log_sink());
         if let Some(host) = &ingest {

@@ -30,7 +30,7 @@ use crate::proto::{
 };
 use crate::pty::{self, InputError, Wake, Woke};
 use crate::ring::Ring;
-use crate::serve::LaunchSlot;
+use crate::serve::{ExitSlot, LaunchSlot};
 use crate::socket_state::{self, SocketState};
 
 /// One line to stderr, never `eprintln!`: that panics when stderr cannot be
@@ -390,6 +390,9 @@ pub(crate) struct Core {
     /// The handler an ingest ask goes to, once this daemon's host sets it. Each daemon makes its
     /// own, so no two daemons share one.
     pub(crate) ingests: IngestSlot,
+    /// The handler each session's end is told to, once this daemon's host sets it. Each daemon
+    /// makes its own, so no two daemons share one.
+    pub(crate) exits: ExitSlot,
 }
 
 /// What a client asking for something a handover would miss is told.
@@ -421,6 +424,7 @@ impl Core {
             watchers: Mutex::default(),
             launches: LaunchSlot::default(),
             ingests: IngestSlot::default(),
+            exits: ExitSlot::default(),
         }
     }
 
@@ -726,6 +730,11 @@ impl Daemon {
     /// This daemon's own slot for the ingest handler, shared with its core.
     pub(crate) fn ingest_slot(&self) -> IngestSlot {
         self.core.ingests.clone()
+    }
+
+    /// This daemon's own slot for the exit handler, shared with its core.
+    pub(crate) fn exit_slot(&self) -> ExitSlot {
+        self.core.exits.clone()
     }
 
     /// Stops the accept loop from another thread, so a test's
@@ -3452,6 +3461,8 @@ fn record_exit(core: &Core, name: &str, session: &Arc<Session>, exited: Exited) 
         session.drop_client_end(id);
         shutdown(&stream);
     }
+    drop(sink);
+    core.exits.tell(name, exited, log_line);
 }
 
 /// Reaps child shell `child` once no close holds its reap, and gives its
