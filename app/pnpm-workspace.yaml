@@ -46,12 +46,13 @@ overrides:
   # @stryker-mutator/core, dev only) pins qs 6.15.1 exactly, so only an
   # override reaches the fix. 6.16.1 is past minimumReleaseAge.
   qs: 6.16.1
-  # WHY: GHSA-g3hv-75wg-m249 is fixed in 11.0.1, GHSA-cf2h-pxjq-68xw in 11.0.7
-  # and GHSA-c859-jr93-m5j4 in 11.0.8; eslint, @eslint/config-array and
-  # @stryker-mutator/core all stop at 10.x, so no in-range release is fixed.
-  # 11.0.9 is the newest 11.x past minimumReleaseAge. It is a major OUTSIDE
-  # every dependent's range and dev-only tooling; nothing the app ships loads it.
-  minimatch: 11.0.9
+  # WHY: GHSA-g3hv-75wg-m249 is fixed in 11.0.1, GHSA-cf2h-pxjq-68xw in 11.0.7,
+  # GHSA-c859-jr93-m5j4 in 11.0.8 and GHSA-3924-r96c-gp9w in 11.0.10; eslint,
+  # @eslint/config-array and @stryker-mutator/core all stop at 10.x, so no
+  # in-range release is fixed. 11.0.10 is the newest 11.x past
+  # minimumReleaseAge. It is a major OUTSIDE every dependent's range and
+  # dev-only tooling; nothing the app ships loads it.
+  minimatch: 11.0.10
   # WHY: GHSA-ghv9-86vm-4v8m (a command injection on Windows) is fixed from
   # 7.1.0; eslint and execa (via @stryker-mutator/core), both dev only,
   # resolved 7.0.6. 7.1.2 and not 7.1.0: 7.1.1 completes the fix and 7.1.2
