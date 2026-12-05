@@ -337,6 +337,7 @@ mod tests {
             command: "tsc".into(),
             path: "web/counter.tsx".into(),
             request: "the readiness probe".into(),
+            asked_at: hylla_ingest::lsp::calls::AskedAt::Unnamed,
             bound: "ready_deadline_ms",
             after: std::time::Duration::from_secs(120),
             per_attempt: None,

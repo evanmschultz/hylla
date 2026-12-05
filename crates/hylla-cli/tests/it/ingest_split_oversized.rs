@@ -18,9 +18,10 @@ const CAP_TOKENS: usize = 200;
 /// Under [`CAP_TOKENS`] in characters, so every piece fits the model.
 const SPLIT_CHARS: usize = 150;
 
-/// `drain`'s STD import is the readiness probe. Without one the probe falls
-/// back to a query's own position, which resolves while the workspace is still
-/// loading; the call hierarchy then answers EMPTY and `narrow` calls nothing.
+/// The readiness gate here is the own-name gate at a unit's name: `drain`'s
+/// `std` import is the runtime's, so it proves nothing about the project and
+/// plans no import gate. The gate waits for the server's own ready signal and
+/// then one answer at that name.
 fn rust_source() -> String {
     let body: String = (0..40)
         .map(|i| format!("    let value_{i} = {i} * 2 + 1;\n"))
@@ -618,11 +619,10 @@ pub fn wide(depth: u32) -> u32 {
 }
 "#;
 
-/// `drain`'s STD import is the readiness probe: `helpers.rs` sorts before
-/// `lib.rs`, so this is the first import use the plan finds. Without one the
-/// probe falls back to a query's own position, which resolves while the
-/// workspace is still loading; the call hierarchy then answers EMPTY and the
-/// cross-file calls below read as "calls nothing".
+/// The readiness gate here is the own-name gate at a unit's name: `drain`'s
+/// `std` import is the runtime's, so it proves nothing about the project and
+/// plans no import gate. The gate waits for the server's own ready signal and
+/// then one answer at that name.
 const RECURSIVE_HELPERS: &str = "use std::mem::take;\n\n\
      pub fn assist(value: u32) -> u32 {\n    value + 1\n}\n\n\
      pub fn drain(values: &mut Vec<u32>) -> Vec<u32> {\n    take(values)\n}\n";
