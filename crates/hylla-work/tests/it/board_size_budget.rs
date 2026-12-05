@@ -1482,6 +1482,6 @@ async fn what_each_part_of_a_search_reads_for_a_long_sentence_on_8000_cards() {
 /// page read, then keyword index hits and the cards matched.
 const LONG_SENTENCE_READS: [(&str, [usize; 6]); 3] = [
     ("keyword", [8_000, 6_522, 0, 60, 14_322, 8_000]),
-    ("mixed", [8_000, 24_140, 24_000, 60, 32_000, 8_000]),
+    ("mixed", [8_000, 6_578, 24_000, 60, 32_000, 8_000]),
     ("vector", [8_000, 0, 24_000, 80, 0, 8_000]),
 ];
