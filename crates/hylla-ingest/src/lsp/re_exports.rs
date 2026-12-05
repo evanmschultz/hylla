@@ -352,12 +352,13 @@ pub(crate) fn fold(
                         .and_then(|d| d.files.get(&path))
                         .map_or(&[][..], |(_, s)| s.as_slice());
                     let to = resolve(artifact, &path, document.text(), file_symbols, start, end);
-                    if to == site.from {
+                    let to = symbols::pieces_of(file_symbols, &to, |s| (&s.id, s.start, s.end));
+                    if to.contains(&site.from) {
                         itself = true;
                         continue;
                     }
                     placed = true;
-                    pairs.insert((site.from.clone(), to));
+                    pairs.extend(to.into_iter().map(|to| (site.from.clone(), to)));
                 }
                 if !placed {
                     let reason = if itself {

@@ -952,6 +952,56 @@ fn unit_ends(symbols: &[Symbol]) -> HashMap<usize, u64> {
         .collect()
 }
 
+/// Every piece of the split unit `bound` is a piece of, in byte order, or
+/// `bound` alone when no split cut it.
+///
+/// A split names its pieces `_0`, `_1`, … ([`NodeId::piece`]) and they tile
+/// the unit's bytes, so the pieces are the `_N` siblings that follow on from
+/// the head without a gap, as [`unit_ends`] walks them. A dependency on a
+/// split unit is a dependency on all of its bytes: each pass that binds an
+/// edge's target to a unit makes one edge to each of these.
+pub(crate) fn pieces_of<U>(
+    units: &[U],
+    bound: &NodeId,
+    span: impl Fn(&U) -> (&NodeId, u64, u64),
+) -> Vec<NodeId> {
+    let whole = || vec![bound.clone()];
+    let Some((unit, ordinal)) = bound.as_str().rsplit_once('_') else {
+        return whole();
+    };
+    if ordinal.is_empty() || !ordinal.bytes().all(|b| b.is_ascii_digit()) {
+        return whole();
+    }
+    let siblings: HashMap<&str, (&NodeId, u64, u64)> = units
+        .iter()
+        .map(span)
+        .filter(|(id, _, _)| {
+            id.as_str()
+                .strip_prefix(unit)
+                .is_some_and(|rest| rest.starts_with('_'))
+        })
+        .map(|piece| (piece.0.as_str(), piece))
+        .collect();
+    let Some(&(head, _, mut end)) = siblings.get(format!("{unit}_0").as_str()) else {
+        return whole();
+    };
+    let mut pieces = vec![head.clone()];
+    for ordinal in 1_u32.. {
+        match siblings.get(format!("{unit}_{ordinal}").as_str()) {
+            Some(&(piece, start, next_end)) if start == end => {
+                pieces.push(piece.clone());
+                end = next_end;
+            }
+            _ => break,
+        }
+    }
+    if pieces.len() > 1 && pieces.contains(bound) {
+        pieces
+    } else {
+        whole()
+    }
+}
+
 /// Whether the declaration starting at `start` is a `const` one, behind
 /// `export` or `declare`: the only list whose later declarators a server
 /// places items at.
@@ -2434,6 +2484,44 @@ class K {
         assert_eq!(reports(3), vec![1, 2, 3]);
         assert!(reports(0).is_empty());
         assert!(!milestone_crossed(4, 3));
+    }
+
+    /// A unit bound to any piece of a split unit names every piece of it, in
+    /// order; a unit no split cut, a lone `_0` and a sibling that does not
+    /// tile on name only themselves.
+    #[test]
+    fn every_piece_of_a_split_unit_is_found_from_any_of_its_pieces() {
+        let unit = |name: &str, start, end| Symbol {
+            id: node_id(name),
+            ..symbol(name, start, end)
+        };
+        let units = [
+            unit("wide_0", 0, 10),
+            unit("wide_1", 10, 20),
+            unit("wide_2", 20, 30),
+            unit("gap_0", 40, 50),
+            unit("gap_1", 60, 70),
+            unit("lone_0", 80, 90),
+            unit("plain", 90, 99),
+        ];
+        let ids = |names: &[&str]| names.iter().copied().map(node_id).collect::<Vec<_>>();
+        for (case, bound, expected) in [
+            ("the head", "wide_0", ids(&["wide_0", "wide_1", "wide_2"])),
+            (
+                "a later piece",
+                "wide_2",
+                ids(&["wide_0", "wide_1", "wide_2"]),
+            ),
+            ("a unit no split cut", "plain", ids(&["plain"])),
+            ("a lone _0", "lone_0", ids(&["lone_0"])),
+            ("a sibling that does not tile on", "gap_1", ids(&["gap_1"])),
+        ] {
+            assert_eq!(
+                pieces_of(&units, &node_id(bound), |s| (&s.id, s.start, s.end)),
+                expected,
+                "{case}"
+            );
+        }
     }
 
     #[test]

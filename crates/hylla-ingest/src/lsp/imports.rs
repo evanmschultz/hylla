@@ -450,8 +450,8 @@ pub(crate) fn fold(
                     .plans
                     .get(&answer.language)
                     .and_then(|language| language.declared.get(path));
-                if let Some(to) = same_file_target(target, declared, &definition) {
-                    same_file.insert((definition.from, to));
+                for to in same_file_target(target, declared, &definition) {
+                    same_file.insert((definition.from.clone(), to));
                 }
                 continue;
             }
@@ -465,11 +465,17 @@ pub(crate) fn fold(
                     character: definition.character,
                     cause: e.to_string(),
                 })? as u64;
-            let to = bound_or_innermost(&target.units, byte)
-                .map_or_else(|| target.file_id.clone(), |u| u.id.clone());
             pairs.insert((definition.from_file.clone(), target.file_id.clone()));
-            if to != target.file_id || definition.from != definition.from_file {
-                pairs.insert((definition.from, to));
+            match bound_or_innermost(&target.units, byte) {
+                Some(to) => pairs.extend(
+                    pieces(&target.units, &to.id)
+                        .into_iter()
+                        .map(|to| (definition.from.clone(), to)),
+                ),
+                None if definition.from != definition.from_file => {
+                    pairs.insert((definition.from, target.file_id.clone()));
+                }
+                None => {}
             }
         }
     }
@@ -491,15 +497,28 @@ pub(crate) fn fold(
     })
 }
 
-/// The unit a definition inside the asking file names, when that is an edge of
-/// its own: the answer stands on one of the file's `declared` names, the use
-/// sits in a unit, and the named unit is neither that unit nor one holding it.
+/// Every piece of the unit a definition inside the asking file names, when
+/// that is an edge of its own: the answer stands on one of the file's
+/// `declared` names, the use sits in a unit, and the named unit is neither
+/// that unit, nor the split unit it is a piece of, nor one holding it.
 ///
 /// A unit holding the use already holds it by containment, and a dependency on
 /// it would make the container wait on its own member's summary. An answer on
 /// no declaration's name is the import itself, and a position outside the
 /// file's bytes names nothing: neither is an edge.
 fn same_file_target(
+    file: &FileIndex,
+    declared: Option<&HashSet<u64>>,
+    definition: &Definition,
+) -> Vec<NodeId> {
+    same_file_unit(file, declared, definition)
+        .map(|to| pieces(&file.units, &to))
+        .filter(|to| !to.contains(&definition.from))
+        .unwrap_or_default()
+}
+
+/// The unit [`same_file_target`] names before it is read as pieces.
+fn same_file_unit(
     file: &FileIndex,
     declared: Option<&HashSet<u64>>,
     definition: &Definition,
@@ -733,6 +752,11 @@ fn bound_or_innermost(units: &[Unit], byte: u64) -> Option<&Unit> {
         .iter()
         .find(|u| u.binding == Some(byte))
         .or_else(|| innermost(units, byte))
+}
+
+/// Every piece of the unit `bound` names ([`symbols::pieces_of`]).
+fn pieces(units: &[Unit], bound: &NodeId) -> Vec<NodeId> {
+    symbols::pieces_of(units, bound, |u| (&u.id, u.start, u.end))
 }
 
 /// The DEEPEST unit whose span holds `byte`, by containment.

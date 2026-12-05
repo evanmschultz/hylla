@@ -275,16 +275,20 @@ pub(crate) fn fold(
             let end = position(at.end_line, at.end_char)? as u64;
             let file_id = crate::builder::code::file_node_id(artifact, path.as_str());
             let to = if names_the_whole_file(document.text(), start, end) {
-                file_id
+                vec![file_id]
             } else {
                 by_language
                     .get(&answer.language)
                     .and_then(|declared| declared.files.get(&path))
-                    .and_then(|(_, file_symbols)| symbols::innermost(file_symbols, start))
-                    .map_or(file_id, |s| s.id.clone())
+                    .and_then(|(_, file_symbols)| {
+                        symbols::innermost(file_symbols, start).map(|s| {
+                            symbols::pieces_of(file_symbols, &s.id, |s| (&s.id, s.start, s.end))
+                        })
+                    })
+                    .unwrap_or_else(|| vec![file_id])
             };
             resolved.insert(of.clone());
-            pairs.insert((of, to));
+            pairs.extend(to.into_iter().map(|to| (of.clone(), to)));
         }
     }
 
