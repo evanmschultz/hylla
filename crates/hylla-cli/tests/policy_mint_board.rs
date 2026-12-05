@@ -1877,8 +1877,9 @@ async fn a_mint_through_a_symlink_records_the_canonical_binary() {
 }
 
 /// It fails when lagom lets a minted session see or call `hylla_agent_launch` while its limit
-/// does not keep it, even under the board name the queue's holds_by names. It is a control on
-/// lagom alone: the refusal comes before the serve, so it does not reach the serve's own check.
+/// does not keep it. A board name grants no tool, so the session speaks as the queue holder only
+/// to show that. It is a control on lagom alone: the refusal comes before the serve, so it does
+/// not reach the serve's own check of the agent record that holds the name.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_minted_limit_without_the_launch_tool_refuses_it_under_the_holders_name() {
     let fixture = Fixture::new().await;

@@ -567,8 +567,8 @@ pub enum CasIntent {
         expected_content_fingerprint: HashHex,
         /// The EXACT enrichment the target's open row must still carry — `None`
         /// for a never-enriched node. Typed (not a hash/pass counter) so a
-        /// competing re-review that landed a different summary at the SAME
-        /// `review_pass` is still drift.
+        /// competing submit that landed first is drift. An accepted
+        /// (`Enriched`) prior is refused outright: a version holds one summary.
         expected_prior_enrichment: Option<Enrichment>,
         /// The exact live `contains` child frontier the caller grounded this
         /// summary in, keyed by child [`NodeId`]. The gate requires the live
@@ -2534,7 +2534,10 @@ pub trait Storage: Send + Sync {
     ///   still a single committed open row matching its own version, content
     ///   hash, and prior enrichment. The caller's enrichment must be
     ///   `Some(Enriched)` with `review_due == false` and `review_pass` exactly
-    ///   one past the prior pass (overflow is a reject). ONLY that enrichment is
+    ///   one past the prior pass (overflow is a reject). A version holds one
+    ///   summary, so a prior that is an accepted summary is a reject whatever
+    ///   the pass. The prior is therefore none or an ineligible record, and a
+    ///   landed pass is 1, or one past that record's pass. ONLY that enrichment is
     ///   authoritative: every other field of the target is grafted from the
     ///   in-transaction open row, so a same-version structural/veracity/embed
     ///   change is never clobbered by the submitter's stale read.
@@ -2574,8 +2577,8 @@ pub trait Storage: Send + Sync {
     ///
     /// Enrichment channel: `hylla_submit_summary` production wiring follows in
     /// Unit B. Its `EnrichmentSubmit` CAS writes enrichment IN PLACE at an
-    /// unchanged `snapshot_start`; it therefore carries exact target/content/prior
-    /// and child-frontier anchors. The submitted enrichment is authoritative;
+    /// unchanged `snapshot_start`, onto a row with no accepted summary yet; it
+    /// therefore carries exact target/content/prior and child-frontier anchors. The submitted enrichment is authoritative;
     /// every other target field is re-read from the currently-open row inside the
     /// SAME transaction, so stale state cannot revert a concurrent write.
     ///
@@ -2730,32 +2733,6 @@ pub trait Storage: Send + Sync {
     /// naming the lowest-landing row (an edge by its source).
     async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
         let _ = cs;
-        Err(StorageError::ForwardWriteUnsupported)
-    }
-
-    /// [`Storage::apply_forward`] for a batch built from rows its caller read,
-    /// where any write landing since that read makes the batch wrong: the
-    /// write transaction also refuses unless the batch scope's
-    /// [`Storage::artifact_mutation_epoch`] is still `expected_mutation_epoch`.
-    ///
-    /// The landing rule alone cannot see such a write. A row rewritten at its
-    /// own snapshot, or added below the mark, leaves the mark where it was,
-    /// and every artifact write moves the epoch. The caller reads the epoch
-    /// FIRST, then the rows, so an unchanged epoch proves the rows current.
-    ///
-    /// DEFAULT REFUSES, for the reason [`Storage::apply_forward`] does.
-    ///
-    /// # Errors
-    /// [`StorageError::ForwardWriteUnsupported`] from the default; from an
-    /// override, every error [`Storage::apply_forward`] raises, plus
-    /// [`StorageError::MutationEpochDrift`] when the epoch moved or the batch
-    /// scope keeps none.
-    async fn apply_forward_at_epoch(
-        &self,
-        cs: ChangeSet,
-        expected_mutation_epoch: u64,
-    ) -> Result<ApplyReport, StorageError> {
-        let _ = (cs, expected_mutation_epoch);
         Err(StorageError::ForwardWriteUnsupported)
     }
 
@@ -4826,10 +4803,6 @@ mod tests {
         ));
         assert!(matches!(
             store.apply_forward(changes.clone()).await,
-            Err(StorageError::ForwardWriteUnsupported)
-        ));
-        assert!(matches!(
-            store.apply_forward_at_epoch(changes.clone(), 0).await,
             Err(StorageError::ForwardWriteUnsupported)
         ));
         assert!(matches!(

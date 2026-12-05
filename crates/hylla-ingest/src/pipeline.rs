@@ -43,7 +43,6 @@ use thiserror::Error;
 use tokio::task::JoinSet;
 
 use crate::Route;
-use crate::builder::registry::NodeLookup;
 use crate::builder::{BuildOutput, LanguageContainers, build_containers};
 use crate::cancel::CancelToken;
 use crate::embedding::{
@@ -384,7 +383,7 @@ where
     },
     /// A walked file failed to build (parse error, builder error).
     #[error(transparent)]
-    Build(#[from] RunFileError<StorageError, LE>),
+    Build(#[from] RunFileError<LE>),
     /// The accumulated batch failed to apply to storage.
     #[error("apply changeset: {0}")]
     Apply(#[source] StorageError),
@@ -717,80 +716,28 @@ struct WalkedSurfaces {
     kinds: Vec<(Utf8PathBuf, &'static str)>,
 }
 
-/// The slot registry's [`NodeLookup`] over an ingest's base: every node of one
-/// scope, read once through the storage PORT, so any backend serves and a node
-/// absent from the base is `Ok(None)`, never an `Err`.
+/// Every node of `scope` at `at` — open now when `None` — read from
+/// `storage` through the storage PORT, so any backend serves: the base an
+/// ingest compares its candidate against.
 ///
-/// It holds the rows, not the store, so it is `Send + Sync + 'static` and one
-/// `Arc` serves every parallel build worker without a read per lookup. It is
-/// therefore a snapshot: after a write, read a new one.
-///
-/// Public so integration tests build with the lookup every ingest builds with.
-pub struct StorageNodeLookup {
-    nodes: HashMap<NodeId, Node>,
-}
-
-impl StorageNodeLookup {
-    /// Every node of `scope` at `at` — open now when `None` — read from
-    /// `storage` the way an ingest reads its base.
-    ///
-    /// # Errors
-    /// The store's own read failure.
-    pub async fn read<S: Storage + ?Sized>(
-        storage: &S,
-        scope: &Scope,
-        at: Option<Snapshot>,
-    ) -> Result<Self, StorageError> {
-        let mut nodes = HashMap::new();
-        let mut rows = storage.nodes(NodeQuery {
-            scope: Some(scope.clone()),
-            snapshot: at.map(SnapshotPredicate::at),
-            ..Default::default()
-        });
-        while let Some(node) = rows.next().await {
-            let node = node?;
-            nodes.insert(node.core.id.clone(), node);
-        }
-        Ok(Self { nodes })
+/// # Errors
+/// The store's own read failure.
+async fn read_base_nodes<S: Storage + ?Sized>(
+    storage: &S,
+    scope: &Scope,
+    at: Option<Snapshot>,
+) -> Result<HashMap<NodeId, Node>, StorageError> {
+    let mut nodes = HashMap::new();
+    let mut rows = storage.nodes(NodeQuery {
+        scope: Some(scope.clone()),
+        snapshot: at.map(SnapshotPredicate::at),
+        ..Default::default()
+    });
+    while let Some(node) = rows.next().await {
+        let node = node?;
+        nodes.insert(node.core.id.clone(), node);
     }
-
-    /// A real in-memory SQLite store holding `rows`, written through the
-    /// store's own apply, read back as an ingest reads its base: the lookup
-    /// every ingest builds with, never a stand-in for it.
-    #[cfg(test)]
-    pub(crate) async fn holding(scope: &Scope, rows: Vec<Node>) -> Self {
-        let store = hylla_storage_sqlite::SqliteStorage::open_in_memory()
-            .await
-            .expect("open an in-memory store");
-        store.ensure_schema().await.expect("ensure_schema");
-        if !rows.is_empty() {
-            Storage::apply(
-                &store,
-                ChangeSet {
-                    scope: scope.clone(),
-                    evict_file_paths: Vec::new(),
-                    nodes: rows,
-                    edges: Vec::new(),
-                },
-            )
-            .await
-            .expect("the store takes the rows");
-        }
-        Self::read(&store, scope, None).await.expect("read back")
-    }
-}
-
-#[async_trait::async_trait]
-impl NodeLookup for StorageNodeLookup {
-    type Error = StorageError;
-
-    async fn lookup(&self, scope: &Scope, id: &NodeId) -> Result<Option<Node>, StorageError> {
-        Ok(self
-            .nodes
-            .get(id)
-            .filter(|node| node.core.scope == *scope)
-            .cloned())
-    }
+    Ok(nodes)
 }
 
 /// Walks a repo, routes+builds every surviving file, and performs the ordered
@@ -2086,14 +2033,13 @@ where
             same_candidate_checkpoint.is_some_and(|checkpoint| checkpoint.base_snapshot.is_none());
         if !checkpoint_started_without_base {
             let phase = PhaseClock::start(timings, &artifact, "read.prior");
-            prior_nodes = StorageNodeLookup::read(
+            prior_nodes = read_base_nodes(
                 self.storage.as_ref(),
                 &Scope::Artifact(artifact.clone()),
                 request_base,
             )
             .await
-            .map_err(IngestError::ReadCheckpointBase)?
-            .nodes;
+            .map_err(IngestError::ReadCheckpointBase)?;
             // Only a graph with nodes has edges to compare against.
             if !prior_nodes.is_empty() {
                 let mut rows = self.storage.edges(EdgeQuery {
@@ -2114,7 +2060,6 @@ where
                 return Err(IngestError::StructuralOnlyOverEmbedded { nodes });
             }
         }
-        let reader = Arc::new(StorageNodeLookup { nodes: prior_nodes });
 
         // One slot per walked file, keyed by walk index so results reassemble
         // in walk order regardless of task completion order — this is what
@@ -2154,7 +2099,6 @@ where
             let mut set: JoinSet<Vec<BageWorkerItem>> = JoinSet::new();
             for _ in 0..workers {
                 let queue = Arc::clone(&queue);
-                let reader = Arc::clone(&reader);
                 let parser = Arc::clone(&self.parser);
                 let units = Arc::clone(&units);
                 let artifact = artifact.clone();
@@ -2187,12 +2131,10 @@ where
                         };
                         let res = match parsed {
                             Ok(parsed) => {
-                                build_bage_file(reader.as_ref(), &artifact, version, &file, &parsed)
-                                    .await
-                                    .map(|built| {
-                                        let kinds = parsed.minted_kinds();
-                                        (built, kinds, parsed.into_facts())
-                                    })
+                                build_bage_file(&artifact, version, &file, &parsed).map(|built| {
+                                    let kinds = parsed.minted_kinds();
+                                    (built, kinds, parsed.into_facts())
+                                })
                             }
                             Err(e) => Err(e),
                         };
@@ -2280,7 +2222,6 @@ where
             })?;
             let outcome = runner::run_file(
                 &self.parser,
-                reader.as_ref(),
                 self.doc_loader.as_deref(),
                 self.blobs.as_ref(),
                 &artifact,
@@ -2492,7 +2433,7 @@ where
         if source.is_committed_tree() {
             evict_file_paths.extend(vanished_paths(
                 &artifact,
-                &reader.nodes,
+                &prior_nodes,
                 &nodes,
                 &evict_file_paths,
             ));
@@ -2503,7 +2444,7 @@ where
                 .collect();
             evict_file_paths.extend(vanished_packages(
                 &artifact,
-                &reader.nodes,
+                &prior_nodes,
                 &nodes,
                 &unread_ecosystems,
             ));
@@ -2848,13 +2789,13 @@ where
         // checkpoint authenticates the summaries it would replay.
         let phase = PhaseClock::start(timings, &artifact, "carryover");
         let owed = crate::carryover::owed(
-            &reader.nodes,
+            &prior_nodes,
             &prior_edges,
             &cs.nodes,
             &cs.edges,
             same_candidate_checkpoint.is_some(),
         );
-        let carried = crate::carryover::carry(&reader.nodes, &mut cs.nodes, &owed.summaries);
+        let carried = crate::carryover::carry(&prior_nodes, &mut cs.nodes, &owed.summaries);
         phase.finish(owed.summaries.len());
         if carried.summaries_carried > 0 || carried.summaries_invalidated > 0 {
             tracing::info!(
@@ -2911,7 +2852,7 @@ where
         // those rows alone, as they stood at the base, so a retry of this
         // candidate decides the same way.
         if keeps && let (Some(index), Some(at)) = (self.storage.vector(), request_base) {
-            let asked = crate::unchanged::never_embedded_with_open_rows(&cs.nodes, &reader.nodes);
+            let asked = crate::unchanged::never_embedded_with_open_rows(&cs.nodes, &prior_nodes);
             if !asked.is_empty() {
                 restated.extend(
                     index
@@ -2924,13 +2865,13 @@ where
         let unchanged = if keeps {
             crate::unchanged::keep_unchanged(
                 &mut cs,
-                &reader.nodes,
+                &prior_nodes,
                 &prior_edges,
                 &restated,
                 version,
             )
         } else {
-            if !reader.nodes.is_empty() {
+            if !prior_nodes.is_empty() {
                 tracing::info!(
                     artifact = %artifact,
                     "re-ingest restates every row: the base's vectors were made under \
@@ -4052,13 +3993,9 @@ impl FileWork {
 type BageBuilt = (FileBuildOutput, MintedKinds, Option<FileFacts>);
 
 /// One bage worker's per-file result: walk index, walked path and the
-/// `Send`-safe outcome (concrete `StorageError`, no `DocLoader` type param),
+/// `Send`-safe outcome (no `DocLoader` type param),
 /// reassembled in walk order on the single-writer edge.
-type BageWorkerItem = (
-    usize,
-    Utf8PathBuf,
-    Result<BageBuilt, BageBuildError<StorageError>>,
-);
+type BageWorkerItem = (usize, Utf8PathBuf, Result<BageBuilt, BageBuildError>);
 
 /// Reads one freshly assembled locator without depending on process CWD.
 ///
@@ -4254,7 +4191,7 @@ where
 
     /// Lifts a worker's [`BageBuildError`] into the pipeline's error type via
     /// the runner's `BageBuildError -> RunFileError` bridge.
-    fn from_bage(err: BageBuildError<StorageError>) -> Self {
+    fn from_bage(err: BageBuildError) -> Self {
         IngestError::Build(RunFileError::from(err))
     }
 }
@@ -13090,8 +13027,7 @@ mod tests {
     }
 
     /// A second ingest of an unchanged tree leaves the open graph exactly as
-    /// the first left it: every node, slot anchors included, and every edge.
-    /// An anchor the second ingest drops is a rename the third cannot see.
+    /// the first left it: every node and every edge.
     #[tokio::test]
     async fn an_unchanged_reingest_leaves_the_open_graph_identical() {
         let repo = foundation_fixture();
@@ -13106,13 +13042,6 @@ mod tests {
             .await
             .expect("first ingest");
         let first = open_graph(&storage, &artifact).await;
-        assert!(
-            first
-                .0
-                .values()
-                .any(|row| row.contains(hylla_model::node::SLOT_ANCHOR_KIND)),
-            "the fixture mints slot anchors, or this proves nothing"
-        );
         pl.ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
             .await
             .expect("second ingest");
@@ -13125,6 +13054,121 @@ mod tests {
         assert!(dropped.is_empty(), "the second ingest closed {dropped:?}");
         assert_eq!(first.0, second.0, "open nodes");
         assert_eq!(first.1, second.1, "open edges");
+    }
+
+    /// One ingest of the foundation fixture writes one row per piece and no
+    /// slot row beside a declaration.
+    #[tokio::test]
+    async fn the_foundation_fixture_writes_no_slot_row() {
+        let repo = foundation_fixture();
+        let root = utf8_root(&repo);
+        let artifact = ArtifactRef::new("github.com/me/row-count", "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let pl = embedding_pipeline(storage.clone(), blobs)
+            .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"));
+        let report = pl
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("ingest");
+        let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
+        for node in node_rows(&storage, &Scope::Artifact(artifact), None).await {
+            *by_kind.entry(node.core.kind.to_string()).or_default() += 1;
+        }
+        let rows: usize = by_kind.values().sum();
+        eprintln!(
+            "foundation rows: {rows}, nodes_written: {}, by kind: {by_kind:?}",
+            report.nodes_written
+        );
+        assert!(
+            !by_kind.contains_key(hylla_model::SLOT_ANCHOR_KIND),
+            "{by_kind:?}"
+        );
+        assert_eq!(rows, FOUNDATION_ROWS, "{by_kind:?}");
+    }
+
+    /// The open rows one ingest of the foundation fixture writes.
+    const FOUNDATION_ROWS: usize = 128;
+
+    /// A function renamed while another calls it: the next ingest closes the
+    /// call edge to the old id and opens one to the new id. Each ingest gets
+    /// a fresh scripted server that answers the call rust-analyzer finds at
+    /// that commit.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_renamed_callee_moves_its_call_edge_to_the_new_id() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        let mut fixture = [
+            (
+                "rust/Cargo.toml",
+                "[package]\nname = \"renamed_callee\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+            ),
+            ("rust/src/lib.rs", "pub mod a;\npub mod b;\n"),
+            (
+                "rust/src/a.rs",
+                "pub fn f() -> i32 {\n    crate::b::g()\n}\n",
+            ),
+            ("rust/src/b.rs", "pub fn g() -> i32 {\n    1\n}\n"),
+        ];
+        let artifact = ArtifactRef::new("github.com/me/renamed-callee", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (_ws, workspace) = workspace_base();
+        let id = |path: &str| format!("github.com/me/renamed-callee@main/rust/src/{path}");
+        async fn open_calls(
+            storage: &SqliteStorage,
+            artifact: &ArtifactRef,
+        ) -> BTreeSet<(String, String)> {
+            let mut calls = BTreeSet::new();
+            let mut rows = storage.edges(hylla_model::EdgeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            });
+            while let Some(edge) = rows.next().await {
+                let edge = edge.expect("edge row");
+                if edge.relation_kind.as_deref() == Some("calls") {
+                    calls.insert((edge.from.to_string(), edge.to.to_string()));
+                }
+            }
+            calls
+        }
+        for (at, callee) in [(1, "g"), (2, "h")] {
+            fixture[2].1 = if callee == "g" {
+                "pub fn f() -> i32 {\n    crate::b::g()\n}\n"
+            } else {
+                "pub fn f() -> i32 {\n    crate::b::h()\n}\n"
+            };
+            fixture[3].1 = if callee == "g" {
+                "pub fn g() -> i32 {\n    1\n}\n"
+            } else {
+                "pub fn h() -> i32 {\n    1\n}\n"
+            };
+            commit_files(&root, &fixture);
+            let (blobs, _bd) = blob_store();
+            IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                .with_embedding_units(crate::testing::shipped_embedding_units())
+                .with_structural_only()
+                .with_language_servers(
+                    scripted_server_as("rust", &[&calls(&[("f", callee)])])
+                        .in_workspace_root(workspace.clone())
+                        .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
+                        .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+                )
+                // `commit_files` writes no index, so git reports the tree dirty.
+                .ingest_allow_dirty(
+                    &root,
+                    artifact.clone(),
+                    Snapshot::committed(at).unwrap(),
+                    true,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("ingest {at}: {e}"));
+            let calls = open_calls(&storage, &artifact).await;
+            assert_eq!(
+                calls,
+                BTreeSet::from([(id("a.rs/f"), id(&format!("b.rs/{callee}")))]),
+                "the open call edges after ingest {at}"
+            );
+        }
     }
 
     /// The shipped unit rules with one graph-only Rust kind declared a
@@ -13279,11 +13323,10 @@ mod tests {
         );
     }
 
-    /// The slot registry survives an unchanged re-ingest: a declaration renamed
-    /// on the third ingest keeps its first id and gains the alias edge, as it
-    /// does when renamed on the second.
+    /// A declaration renamed on the third ingest, after an unchanged second
+    /// one, gets the id of its new path, and no alias edge joins the two.
     #[tokio::test]
-    async fn a_rename_after_an_unchanged_reingest_keeps_its_id() {
+    async fn a_rename_after_an_unchanged_reingest_opens_its_new_path() {
         let artifact = ArtifactRef::new("github.com/me/rename-after-reingest", "main").unwrap();
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
@@ -13317,19 +13360,24 @@ mod tests {
             .expect("ingest bar");
         let (nodes, edges) = open_graph(&storage, &artifact).await;
         assert_eq!(
-            function(&nodes),
             before,
-            "the renamed function keeps its id"
+            ["github.com/me/rename-after-reingest@main/lib.rs/foo"],
+            "before the rename"
         );
         assert_eq!(
-            edges.iter().filter(|e| e.contains("renamed-to")).count(),
-            1,
+            function(&nodes),
+            ["github.com/me/rename-after-reingest@main/lib.rs/bar"],
+            "the renamed function is the node at its new path"
+        );
+        assert!(
+            edges.iter().all(|e| !e.contains("renamed-to")),
             "{edges:#?}"
         );
     }
 
     /// Ingests `lib.rs` once per step, in order, and returns the open function
-    /// slugs and the open `renamed-to` edges as `(from slug, to slug)`.
+    /// slugs and any `renamed-to` edge as `(from slug, to slug)`: an ingest
+    /// writes none.
     async fn rename_history(
         name: &str,
         steps: &[&str],
@@ -13393,12 +13441,8 @@ mod tests {
         names.iter().map(|s| (*s).to_string()).collect()
     }
 
-    fn renamed(from: &str, to: &str) -> BTreeSet<(String, String)> {
-        BTreeSet::from([(from.to_string(), to.to_string())])
-    }
-
-    /// A deleted declaration's slot does not outlive it: a function added two
-    /// ingests later is new, not the deleted one renamed.
+    /// A function added two ingests after a delete is new: the open functions
+    /// are the current names.
     #[tokio::test]
     async fn a_function_added_after_a_delete_is_not_the_deleted_one() {
         let (functions, renames) = rename_history(
@@ -13410,47 +13454,46 @@ mod tests {
         assert!(renames.is_empty(), "{renames:?}");
     }
 
-    /// A rename on one ingest keeps the id of the sibling renamed, not the
-    /// id of an unchanged sibling ahead of it.
+    /// A renamed sibling opens its new path; the unchanged sibling ahead of
+    /// it keeps its own.
     #[tokio::test]
-    async fn a_rename_of_a_later_sibling_keeps_its_id() {
+    async fn a_rename_of_a_later_sibling_opens_its_new_path() {
         let (functions, renames) = rename_history(
             "rename-later-sibling",
             &[&format!("{ALPHA}\n{BETA}"), &format!("{ALPHA}\n{BETA2}")],
         )
         .await;
-        assert_eq!(functions, slugs(&["alpha", "beta"]));
-        assert_eq!(renames, renamed("beta", "beta2"));
+        assert_eq!(functions, slugs(&["alpha", "beta2"]));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
-    /// A rename on the ingest after a sibling's deletion keeps its id.
+    /// A rename on the ingest after a sibling's deletion opens its new path.
     #[tokio::test]
-    async fn a_rename_after_a_sibling_is_deleted_keeps_its_id() {
+    async fn a_rename_after_a_sibling_is_deleted_opens_its_new_path() {
         let (functions, renames) = rename_history(
             "rename-after-delete",
             &[&format!("{ALPHA}\n{BETA}"), BETA, BETA2],
         )
         .await;
-        assert_eq!(functions, slugs(&["beta"]));
-        assert_eq!(renames, renamed("beta", "beta2"));
+        assert_eq!(functions, slugs(&["beta2"]));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
-    /// A rename in the same ingest as a sibling's deletion keeps the renamed
-    /// declaration's id, never the deleted sibling's.
+    /// A rename in the same ingest as a sibling's deletion opens the renamed
+    /// declaration's new path, never the deleted sibling's.
     #[tokio::test]
-    async fn a_rename_beside_a_deletion_keeps_its_own_id() {
+    async fn a_rename_beside_a_deletion_opens_its_new_path() {
         let (functions, renames) = rename_history(
             "rename-beside-delete",
             &[&format!("{ALPHA}\n{BETA}"), BETA2],
         )
         .await;
-        assert_eq!(functions, slugs(&["beta"]));
-        assert_eq!(renames, renamed("beta", "beta2"));
+        assert_eq!(functions, slugs(&["beta2"]));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
-    /// A renamed declaration's slot stays its own after an unchanged
-    /// re-ingest: a function added later is new, not the renamed one renamed
-    /// again.
+    /// A function added after a rename and an unchanged re-ingest is new: the
+    /// open functions are the current names.
     #[tokio::test]
     async fn a_function_added_after_a_rename_is_not_the_renamed_one() {
         let renamed_pair = format!("{ALPHA}\n{BETA2}");
@@ -13464,66 +13507,55 @@ mod tests {
             ],
         )
         .await;
-        assert_eq!(functions, slugs(&["alpha", "beta", "zed"]));
-        assert!(
-            renames.iter().all(|(_, to)| to == "beta2"),
-            "only beta was ever renamed: {renames:?}"
-        );
+        assert_eq!(functions, slugs(&["alpha", "beta2", "zed"]));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
     const ALPHA2: &str = "pub fn alpha2() -> i32 {\n    1\n}\n";
     const ALPHA3: &str = "pub fn alpha3() -> i32 {\n    1\n}\n";
     const ALPHA4: &str = "pub fn alpha4() -> i32 {\n    1\n}\n";
+    const ALPHA9: &str = "pub fn alpha9() -> i32 {\n    7\n}\n";
 
-    /// Alias edges from `from` to each of `to`. A re-ingest keeps an alias
-    /// open, so every name a declaration has carried stays one.
-    fn aliases(from: &str, to: &[&str]) -> BTreeSet<(String, String)> {
-        to.iter()
-            .map(|to| (from.to_string(), (*to).to_string()))
-            .collect()
-    }
-
-    /// A declaration keeps its first id however many times it is renamed, and
-    /// every alias edge runs from that id to a name it carried.
+    /// Three renames in a row leave only the last name open.
     #[tokio::test]
-    async fn three_renames_in_a_row_keep_the_first_id() {
+    async fn three_renames_in_a_row_leave_only_the_last_name_open() {
         let (functions, renames) =
             rename_history("three-renames", &[ALPHA, ALPHA2, ALPHA3, ALPHA4]).await;
-        assert_eq!(functions, slugs(&["alpha"]));
-        assert_eq!(renames, aliases("alpha", &["alpha2", "alpha3", "alpha4"]));
+        assert_eq!(functions, slugs(&["alpha4"]));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
-    /// An unchanged ingest between two renames keeps the first id too: the
-    /// slot it carries forward still names the id it owns.
+    /// An unchanged ingest between two renames changes nothing: the last name
+    /// is the open one.
     #[tokio::test]
-    async fn a_second_rename_after_an_unchanged_reingest_keeps_the_first_id() {
+    async fn a_second_rename_after_an_unchanged_reingest_opens_the_last_name() {
         let (functions, renames) =
             rename_history("rename-pause-rename", &[ALPHA, ALPHA2, ALPHA2, ALPHA3]).await;
-        assert_eq!(functions, slugs(&["alpha"]));
-        assert_eq!(renames, aliases("alpha", &["alpha2", "alpha3"]));
+        assert_eq!(functions, slugs(&["alpha3"]));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
-    /// Renamed back to its original name, a declaration keeps the first id and
-    /// gains no alias to itself.
+    /// Renamed back to its original name, a declaration is again the node at
+    /// its original path.
     #[tokio::test]
-    async fn a_rename_back_to_the_original_name_keeps_the_first_id() {
+    async fn a_rename_back_to_the_original_name_reopens_the_original_path() {
         let (functions, renames) = rename_history("rename-back", &[ALPHA, ALPHA2, ALPHA]).await;
         assert_eq!(functions, slugs(&["alpha"]));
-        assert_eq!(renames, renamed("alpha", "alpha2"));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
-    /// Renamed back and then renamed again, a declaration still keeps the
-    /// first id: the slot it wrote under its original name owns that id.
+    /// Renamed back and then renamed again, a declaration is the node at its
+    /// last name's path.
     #[tokio::test]
-    async fn a_rename_after_a_rename_back_keeps_the_first_id() {
+    async fn a_rename_after_a_rename_back_opens_the_last_name() {
         let (functions, renames) =
             rename_history("rename-back-again", &[ALPHA, ALPHA2, ALPHA, ALPHA3]).await;
-        assert_eq!(functions, slugs(&["alpha"]));
-        assert_eq!(renames, aliases("alpha", &["alpha2", "alpha3"]));
+        assert_eq!(functions, slugs(&["alpha3"]));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
-    /// A renamed declaration that is then deleted takes its slot with it: a
-    /// function added afterwards is new, neither the deleted one nor renamed.
+    /// A renamed declaration that is then deleted is gone: a function added
+    /// afterwards is new, neither the deleted one nor renamed.
     #[tokio::test]
     async fn a_function_added_after_a_renamed_one_is_deleted_is_new() {
         let (functions, renames) = rename_history(
@@ -13540,13 +13572,12 @@ mod tests {
         assert!(renames.is_empty(), "{renames:?}");
     }
 
-    /// A deleted renamed declaration's record of the id it owned goes with it:
-    /// the sibling whose slot moves into its place, renamed later, keeps its
-    /// own id rather than the deleted one's.
+    /// A deleted renamed declaration hands nothing on: the sibling left in its
+    /// place, renamed later, opens its own new path.
     #[tokio::test]
-    async fn a_slot_freed_by_a_deleted_rename_does_not_hand_on_its_id() {
+    async fn a_deleted_rename_hands_its_id_to_no_sibling() {
         let (functions, renames) = rename_history(
-            "freed-renamed-slot",
+            "deleted-rename",
             &[
                 &format!("{ALPHA}\n{BETA}"),
                 &format!("{ALPHA2}\n{BETA}"),
@@ -13555,33 +13586,314 @@ mod tests {
             ],
         )
         .await;
-        assert_eq!(functions, slugs(&["beta"]));
-        assert_eq!(renames, renamed("beta", "beta2"));
+        assert_eq!(functions, slugs(&["beta2"]));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
-    /// A new declaration that takes a renamed one's original name is stepped
-    /// to `alpha-2` by the clash, and its slot must own `alpha-2`, not the
-    /// plain name: renamed later, it keeps `alpha-2`, and the first
-    /// declaration keeps `alpha` through its own next rename.
+    /// Two functions of one name are `alpha` and `alpha-2` by their place;
+    /// once the first is renamed, the second is `alpha` again: a clash
+    /// suffix follows the current names alone.
     #[tokio::test]
-    async fn a_block_stepped_to_a_dash_n_slug_by_a_clash_owns_that_slug() {
+    async fn a_clash_suffix_follows_the_current_names() {
         const NEW_ALPHA: &str = "pub fn alpha() -> i32 {\n    7\n}\n";
-        const ALPHA9: &str = "pub fn alpha9() -> i32 {\n    7\n}\n";
         let (functions, renames) = rename_history(
-            "clash-stepped-slot",
+            "clash-suffix",
             &[
-                ALPHA,
-                ALPHA2,
-                &format!("{ALPHA2}\n{NEW_ALPHA}"),
-                &format!("{ALPHA2}\n{ALPHA9}"),
-                &format!("{ALPHA3}\n{ALPHA9}"),
+                &format!("{ALPHA}\n{NEW_ALPHA}"),
+                &format!("{ALPHA9}\n{NEW_ALPHA}"),
             ],
         )
         .await;
+        assert_eq!(functions, slugs(&["alpha", "alpha9"]));
+        assert!(renames.is_empty(), "{renames:?}");
+        let (functions, _) =
+            rename_history("clash-suffix-before", &[&format!("{ALPHA}\n{NEW_ALPHA}")]).await;
         assert_eq!(functions, slugs(&["alpha", "alpha-2"]));
-        let mut expected = aliases("alpha", &["alpha2", "alpha3"]);
-        expected.extend(aliases("alpha-2", &["alpha9"]));
-        assert_eq!(renames, expected);
+    }
+
+    /// Ingests each step's files into one repository, one committed snapshot
+    /// per step, on the real store.
+    async fn ingest_steps(name: &str, steps: &[&[(&str, &str)]]) -> (SqliteStorage, ArtifactRef) {
+        let artifact = ArtifactRef::new(format!("github.com/me/{name}"), "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let pl = embedding_pipeline(storage.clone(), blobs);
+        let repo = repo_with(steps[0]);
+        let root = utf8_root(&repo);
+        for (n, files) in steps.iter().enumerate() {
+            for (path, text) in *files {
+                std::fs::write(repo.path().join(path), text).expect("write step file");
+            }
+            pl.ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(n as i64 + 1).unwrap(),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{name}: ingest {}: {e}", n + 1));
+        }
+        (storage, artifact)
+    }
+
+    /// The ids of every `kind` node under `file`, cut to what follows the
+    /// file's own segment: open now when `at` is `None`, else at that
+    /// committed snapshot.
+    async fn paths_under(
+        storage: &SqliteStorage,
+        artifact: &ArtifactRef,
+        file: &str,
+        kind: &str,
+        at: Option<i64>,
+    ) -> BTreeSet<String> {
+        let prefix = format!("{}/", crate::builder::code::file_node_id(artifact, file));
+        storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                kinds: vec![kind.into()],
+                snapshot: at.map(|v| SnapshotPredicate::at(Snapshot::committed(v).unwrap())),
+                ..Default::default()
+            })
+            .filter_map(|node| {
+                let prefix = prefix.clone();
+                async move {
+                    let id = node.expect("node row").core.id.to_string();
+                    id.strip_prefix(&prefix).map(str::to_owned)
+                }
+            })
+            .collect()
+            .await
+    }
+
+    /// Every open `contains` edge under `file`, each end cut as
+    /// [`paths_under`] cuts it.
+    async fn open_contains_under(
+        storage: &SqliteStorage,
+        artifact: &ArtifactRef,
+        file: &str,
+    ) -> BTreeSet<(String, String)> {
+        let prefix = format!("{}/", crate::builder::code::file_node_id(artifact, file));
+        let cut = |id: &NodeId| id.as_str().strip_prefix(&prefix).map(str::to_owned);
+        storage
+            .edges(hylla_model::EdgeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(|edge| edge.expect("edge row"))
+            .filter(|edge| edge.edge_family == hylla_model::EdgeFamily::Contains)
+            .filter_map(|edge| Some((cut(&edge.from)?, cut(&edge.to)?)))
+            .collect()
+    }
+
+    fn path_set(paths: &[&str]) -> BTreeSet<String> {
+        paths.iter().map(|p| (*p).to_owned()).collect()
+    }
+
+    const SECTION: &str = crate::builder::MARKDOWN_SECTION_KIND;
+    const FUNCTION: &str = "code.function_item";
+    const GUIDE_SETUP_FIRST: &str =
+        "# Guide\n\n## Setup\n\nInstall it.\n\n# Guide\n\n## Usage\n\nRun it.\n";
+    const GUIDE_USAGE_FIRST: &str =
+        "# Guide\n\n## Usage\n\nRun it.\n\n# Guide\n\n## Setup\n\nInstall it.\n";
+    const README_ALPHA: &str = "# Alpha\n\nText.\n";
+    const README_BETA: &str = "# Beta\n\nText.\n";
+
+    /// Two headings of one name swap places: each id is its path, so the
+    /// child under `guide` is the one that sits there now, and the edge to
+    /// the child that left closes rather than following the old id.
+    #[tokio::test]
+    async fn same_named_headings_that_change_order_keep_no_id_on_a_moved_heading() {
+        let (storage, artifact) = ingest_steps(
+            "heading-order",
+            &[
+                &[("README.md", GUIDE_SETUP_FIRST)],
+                &[("README.md", GUIDE_USAGE_FIRST)],
+            ],
+        )
+        .await;
+        assert_eq!(
+            paths_under(&storage, &artifact, "README.md", SECTION, Some(1)).await,
+            path_set(&["guide", "guide/setup", "guide-2", "guide-2/usage"]),
+            "before"
+        );
+        assert_eq!(
+            paths_under(&storage, &artifact, "README.md", SECTION, None).await,
+            path_set(&["guide", "guide/usage", "guide-2", "guide-2/setup"]),
+            "after"
+        );
+        let contains = open_contains_under(&storage, &artifact, "README.md").await;
+        for (from, to, open) in [
+            ("guide", "guide/usage", true),
+            ("guide-2", "guide-2/setup", true),
+            ("guide", "guide/setup", false),
+            ("guide-2", "guide-2/usage", false),
+        ] {
+            assert_eq!(
+                contains.contains(&(from.to_owned(), to.to_owned())),
+                open,
+                "{from} -> {to}: {contains:?}"
+            );
+        }
+    }
+
+    /// `Foo`, `Foo`, `Foo 2` mint three ids, in either order: a literal
+    /// `foo-2` never shares an id with a stepped one.
+    #[tokio::test]
+    async fn foo_foo_foo_2_never_makes_two_foo_2_ids() {
+        let (storage, artifact) = ingest_steps(
+            "foo-foo-foo-2",
+            &[&[
+                ("a.md", "# Foo\n\none\n\n# Foo\n\ntwo\n\n# Foo 2\n\nthree\n"),
+                ("b.md", "# Foo 2\n\nthree\n\n# Foo\n\none\n\n# Foo\n\ntwo\n"),
+            ]],
+        )
+        .await;
+        for (file, expected) in [
+            ("a.md", ["foo", "foo-2", "foo-2-2"]),
+            ("b.md", ["foo-2", "foo", "foo-3"]),
+        ] {
+            assert_eq!(
+                paths_under(&storage, &artifact, file, SECTION, None).await,
+                path_set(&expected),
+                "{file}"
+            );
+        }
+    }
+
+    /// The code and Markdown fixture every rename test below ingests: one
+    /// function and one heading, both renamed by the second step.
+    async fn renamed_fixture(name: &str) -> (SqliteStorage, ArtifactRef) {
+        ingest_steps(
+            name,
+            &[
+                &[("lib.rs", ALPHA), ("README.md", README_ALPHA)],
+                &[("lib.rs", BETA), ("README.md", README_BETA)],
+            ],
+        )
+        .await
+    }
+
+    /// A plain rename closes the old node and opens a new one at the new
+    /// path, for code and Markdown alike; a head read holds only the new one,
+    /// and no alias edge joins them.
+    #[tokio::test]
+    async fn a_plain_rename_closes_the_old_node_and_opens_the_new_one() {
+        let (storage, artifact) = renamed_fixture("plain-rename").await;
+        for (file, kind, old, new) in [
+            ("lib.rs", FUNCTION, "alpha", "beta"),
+            ("README.md", SECTION, "alpha", "beta"),
+        ] {
+            assert_eq!(
+                paths_under(&storage, &artifact, file, kind, Some(1)).await,
+                path_set(&[old]),
+                "{file} before"
+            );
+            assert_eq!(
+                paths_under(&storage, &artifact, file, kind, None).await,
+                path_set(&[new]),
+                "{file} at head"
+            );
+        }
+        let aliases: Vec<Edge> = storage
+            .edges(hylla_model::EdgeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(|edge| edge.expect("edge row"))
+            .filter(|edge| edge.relation_kind.as_deref() == Some("renamed-to"))
+            .collect();
+        assert!(aliases.is_empty(), "{aliases:?}");
+    }
+
+    /// No slot row is written for code or Markdown, at either snapshot.
+    #[tokio::test]
+    async fn no_slot_row_exists_after_ingest() {
+        let (storage, artifact) = renamed_fixture("no-slot-rows").await;
+        for at in [Some(1), Some(2), None] {
+            let rows: Vec<String> = storage
+                .nodes(NodeQuery {
+                    scope: Some(Scope::Artifact(artifact.clone())),
+                    kinds: vec![hylla_model::node::SLOT_ANCHOR_KIND.into()],
+                    snapshot: at.map(|v| SnapshotPredicate::at(Snapshot::committed(v).unwrap())),
+                    ..Default::default()
+                })
+                .map(|node| node.expect("node row").core.id.to_string())
+                .collect()
+                .await;
+            assert!(rows.is_empty(), "at {at:?}: {rows:?}");
+        }
+    }
+
+    /// An exact read by id finds each node by its path: the new path at the
+    /// new snapshot, the old path only at the old one.
+    #[tokio::test]
+    async fn an_exact_read_finds_a_renamed_node_by_its_path() {
+        let (storage, artifact) = renamed_fixture("exact-read-rename").await;
+        let scope = Scope::Artifact(artifact.clone());
+        let at = |v: i64| Snapshot::committed(v).unwrap();
+        for file in ["lib.rs", "README.md"] {
+            let id = |name: &str| {
+                crate::builder::build_id(&artifact, &[file.to_owned(), name.to_owned()])
+            };
+            for (name, snapshot, found) in [
+                ("alpha", 1, true),
+                ("beta", 1, false),
+                ("alpha", 2, false),
+                ("beta", 2, true),
+            ] {
+                let read = storage.get_node_at(&scope, &id(name), at(snapshot)).await;
+                assert_eq!(
+                    read.as_ref().map(|node| node.core.id.clone()).ok(),
+                    found.then(|| id(name)),
+                    "{file} {name} at {snapshot}: {read:?}"
+                );
+            }
+        }
+    }
+
+    /// After a rename the file still rebuilds byte for byte from the content
+    /// rows open at head.
+    #[tokio::test]
+    async fn a_renamed_file_rebuilds_byte_for_byte_from_the_graph() {
+        let first = format!("{ALPHA}\n{BETA}");
+        let renamed = format!("{ALPHA2}\n{BETA}");
+        let (storage, artifact) = ingest_steps(
+            "rename-rebuild",
+            &[
+                &[("lib.rs", first.as_str())],
+                &[("lib.rs", renamed.as_str())],
+            ],
+        )
+        .await;
+        let mut carriers: Vec<(u64, u64, String)> = storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(|node| node.expect("node row"))
+            .filter_map(|node| {
+                let locator = node.core.locator.as_ref()?;
+                (locator.file_path == "lib.rs").then_some(())?;
+                Some((locator.start_byte, locator.end_byte, node.core.content?))
+            })
+            .collect();
+        carriers.sort();
+        let mut cursor = 0;
+        let mut rebuilt = String::new();
+        for (start, end, content) in carriers {
+            assert!(start >= cursor, "bytes {start}..{end} held twice");
+            rebuilt.push_str(&content);
+            cursor = end;
+        }
+        assert_eq!(rebuilt, renamed);
     }
 
     /// Parses run on the blocking pool, never more at once than the declared
@@ -15583,15 +15895,12 @@ mod tests {
                 .parse_bytes(Utf8Path::new("big.ts"), src.as_bytes())
                 .expect("parse");
             let artifact = ArtifactRef::new("github.com/me/split-names", "main").unwrap();
-            let store =
-                StorageNodeLookup::holding(&Scope::Artifact(artifact.clone()), Vec::new()).await;
-            let mut built = crate::builder::CodeBuilder::new(&store)
+            let mut built = crate::builder::CodeBuilder::new()
                 .build_file(
                     &artifact,
                     Snapshot::committed(1).expect("snapshot"),
                     &parsed,
                 )
-                .await
                 .expect("build");
             let names: HashMap<NodeId, u64> = built.name_starts.iter().cloned().collect();
             let size = crate::split::SplitSize::declared(

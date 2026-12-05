@@ -129,11 +129,11 @@ pub struct ChangeSet {
 ///   there is a drop.
 ///
 /// EXCLUDED (a re-ingest never re-states these ⇒ they MUST survive; true reason each):
-/// - `("depends_on","renamed-to")` — rename alias (builder `code.rs`/`doc.rs`
-///   `rename_edge`), authored FROM the KEPT stable decl id but PERSISTENT-BY-DESIGN
-///   (the "rename alias edges" rule): the slug registry makes the next stable
-///   re-ingest resolve `Stable` and NOT re-state the alias, so restatement-keyed
-///   retirement would erase rename history one ingest after every rename.
+/// - `("depends_on","renamed-to")` — no ingest writes it: an id is its path, so a
+///   rename closes the old node and opens a new one. A stored row of the kind runs
+///   FROM an old id no re-ingest re-states: the re-ingest of its file evicts that
+///   id, and `close_incident_edges` (hylla-storage-sqlite `apply.rs`) closes the
+///   row with every other edge of an evicted node.
 /// - `("depends_on", "retracts"|"corrects"|"concern"|"reinstates")` — retraction verb
 ///   edges (`retraction/apply.rs`), authored FROM an `external.RetractionNotice` node
 ///   in the retraction pipeline's OWN `apply`; a structural code/doc re-ingest never
