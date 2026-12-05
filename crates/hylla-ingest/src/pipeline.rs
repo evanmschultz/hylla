@@ -2982,10 +2982,44 @@ where
                 ),
             ),
             (Some(runtime), Some(prepared)) => {
-                let inputs: Vec<&str> =
-                    prepared.inputs().iter().map(|input| input.text()).collect();
+                // A written node whose input is its base row's copies that
+                // row's content vector instead of asking the provider again.
+                // Only the named ids are read, as they stood at the base, and
+                // only when the base's vectors were made under this very
+                // declaration.
+                let reused = match (keeps, self.storage.vector(), request_base) {
+                    (true, Some(index), Some(at)) => {
+                        let ids = prepared.inputs().iter().map(|i| i.target().node_id());
+                        let asked = crate::content_reuse::candidates(ids, &cs.nodes, &reader.nodes);
+                        if asked.is_empty() {
+                            HashMap::new()
+                        } else {
+                            crate::content_reuse::reusable(
+                                index
+                                    .open_vectors_at(
+                                        prepared.scope(),
+                                        hylla_model::EmbeddingFacet::Content,
+                                        &asked,
+                                        at,
+                                    )
+                                    .await
+                                    .map_err(IngestError::ReadCheckpointBase)?,
+                                &reader.nodes,
+                                usize::try_from(prepared.dimension().get())
+                                    .expect("configured u32 dimension fits usize"),
+                            )
+                        }
+                    }
+                    _ => HashMap::new(),
+                };
+                let inputs: Vec<&str> = prepared
+                    .inputs()
+                    .iter()
+                    .filter(|input| !reused.contains_key(input.target().node_id()))
+                    .map(|input| input.text())
+                    .collect();
                 let phase = PhaseClock::start(timings, &artifact, "embed");
-                let outcomes = hylla_llm::guard_embed(
+                let fresh = hylla_llm::guard_embed(
                     runtime.embedder().as_ref(),
                     &inputs,
                     runtime.guard(),
@@ -2997,6 +3031,15 @@ where
                     source: EmbeddingExecutionError::Provider(Box::new(source)),
                 })?;
                 phase.finish(inputs.len());
+                let outcomes = crate::content_reuse::merge(
+                    prepared.inputs().iter().map(|i| i.target().node_id()),
+                    reused,
+                    fresh,
+                )
+                .map_err(|source| IngestError::EmbeddingAfterReconcile {
+                    reconcile: Box::new(reconcile.clone()),
+                    source: EmbeddingExecutionError::Lower(Box::new(source)),
+                })?;
                 let plan = lower_content_outcomes(
                     prepared,
                     outcomes,
@@ -6301,6 +6344,267 @@ mod tests {
         assert!(
             open.is_empty(),
             "no open vector row on the lock file at HEAD: {open:?}"
+        );
+    }
+
+    /// An edit to one of two functions in a file restates the whole file, but
+    /// the sibling whose text is the same keeps its vector: the provider is
+    /// not asked for it again, and its new row holds the old vector's bytes.
+    /// The edited function is still embedded.
+    #[tokio::test]
+    async fn an_unchanged_sibling_keeps_its_vector_without_a_provider_call() {
+        use hylla_storage::EmbeddingFacet;
+
+        let lib = |edited_body: &str| {
+            format!(
+                "pub fn kept() -> i32 {{\n    1\n}}\n\npub fn edited() -> i32 {{\n    {edited_body}\n}}\n"
+            )
+        };
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), lib("2")).expect("write lib.rs");
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/unchanged-sibling-vector", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = embedding_store().await;
+        let (_, blob_dir) = blob_store();
+        // Each ingest's provider answers under its own salt, so a vector made
+        // again differs from the one the first ingest made.
+        let ingest = |salt: &'static str, at: i64| {
+            let (runtime, inputs) =
+                crate::testing::recording_text_embedding_runtime(crate::testing::MODEL, salt);
+            let pipeline = pipeline(
+                storage.clone(),
+                FsBlobStore::new(
+                    Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf()).expect("utf8"),
+                ),
+            )
+            .with_content_embedding(runtime)
+            .with_embedding_units(crate::testing::shipped_embedding_units());
+            let root = root.clone();
+            let artifact = artifact.clone();
+            async move {
+                pipeline
+                    .ingest(&root, artifact, Snapshot::committed(at).unwrap())
+                    .await
+                    .expect("ingest");
+                inputs.lock().expect("inputs").concat()
+            }
+        };
+        // The open row named `name` that holds a content vector at
+        // snapshot 2, with that vector. A function's name may also name rows
+        // that are never embedded, so the one with the vector is found.
+        let embedded_row = |name: &'static str| {
+            let storage = storage.clone();
+            let scope = scope.clone();
+            async move {
+                let rows: Vec<Node> = node_rows(&storage, &scope, None)
+                    .await
+                    .into_iter()
+                    .filter(|n| n.core.name == name && n.version.is_open())
+                    .collect();
+                let ids: Vec<NodeId> = rows.iter().map(|n| n.core.id.clone()).collect();
+                let index = Storage::vector(&storage).expect("vector capability");
+                let mut read = index
+                    .open_vectors_at(
+                        &scope,
+                        EmbeddingFacet::Content,
+                        &ids,
+                        Snapshot::committed(2).unwrap(),
+                    )
+                    .await
+                    .expect("read vectors");
+                assert_eq!(
+                    read.len(),
+                    1,
+                    "one open content vector on the `{name}` rows {ids:?}: {read:?}"
+                );
+                let vector = read.remove(0);
+                let row = rows
+                    .into_iter()
+                    .find(|n| n.core.id == vector.node_id)
+                    .expect("the vector's row");
+                (row, vector)
+            }
+        };
+
+        let first_inputs = ingest("first:", 1).await;
+        let kept_input = first_inputs
+            .iter()
+            .find(|i| i.contains("fn kept") && !i.contains("fn edited"))
+            .unwrap_or_else(|| panic!("the first ingest embeds `kept`: {first_inputs:?}"))
+            .clone();
+
+        std::fs::write(dir.path().join("lib.rs"), lib("3")).expect("edit lib.rs");
+        let second_inputs = ingest("second:", 2).await;
+
+        assert!(
+            !second_inputs.contains(&kept_input),
+            "the unchanged sibling reached the provider again ({} inputs): {second_inputs:?}",
+            second_inputs.len()
+        );
+        let edited_input = second_inputs
+            .iter()
+            .find(|i| i.contains("fn edited") && i.contains("    3\n") && !i.contains("fn kept"))
+            .unwrap_or_else(|| panic!("the edited function is embedded again: {second_inputs:?}"))
+            .clone();
+
+        let (kept, kept_vector) = embedded_row("kept").await;
+        assert_eq!(
+            kept.version.snapshot_start,
+            Snapshot::committed(2).unwrap(),
+            "the edited file is restated whole, so `kept` gets a new row"
+        );
+        assert_eq!(
+            kept_vector.snapshot_start,
+            Snapshot::committed(2).unwrap(),
+            "the vector belongs to the new row"
+        );
+        assert_eq!(
+            kept_vector.embedding,
+            Some(crate::testing::text_vector(&format!("first:{kept_input}"))),
+            "the sibling's new row holds the vector the first ingest made"
+        );
+        let (_, edited_vector) = embedded_row("edited").await;
+        assert_eq!(
+            edited_vector.embedding,
+            Some(crate::testing::text_vector(&format!(
+                "second:{edited_input}"
+            ))),
+            "the edited function's vector is made from its new text"
+        );
+    }
+
+    /// Whether a re-ingest asks the provider again for a function whose own
+    /// text did not change, as one table. Each step writes `lib.rs` and
+    /// ingests it at the next snapshot under its model, at the same width;
+    /// every step edits `edited`, so the file is restated each time. On the
+    /// last step `kept`'s input reaches the provider exactly when the case
+    /// says.
+    #[tokio::test]
+    async fn a_restated_node_reaches_the_provider_only_when_its_base_vector_cannot_be_reused() {
+        const OTHER_MODEL: &str = "hylla-ingest-test-other-embedding-model";
+        let model = crate::testing::MODEL;
+        let step =
+            |kept: &'static str, edited: &'static str, model: &'static str| (kept, edited, model);
+        let cases = [
+            (
+                "same declaration, text unchanged",
+                vec![step("1", "2", model), step("1", "3", model)],
+                false,
+            ),
+            (
+                "another model at the same width",
+                vec![step("1", "2", model), step("1", "3", OTHER_MODEL)],
+                true,
+            ),
+            (
+                "the vector for this text belongs to an older closed row",
+                vec![
+                    step("1", "2", model),
+                    step("5", "3", model),
+                    step("1", "4", model),
+                ],
+                true,
+            ),
+        ];
+        let kept_alone = |i: &String| i.contains("fn kept") && !i.contains("fn edited");
+        let edited_alone = |i: &String| i.contains("fn edited") && !i.contains("fn kept");
+        for (case, steps, want_sent) in cases {
+            let dir = TempDir::new().expect("tempdir");
+            let root = utf8_root(&dir);
+            let artifact = ArtifactRef::new("github.com/me/content-reuse-cases", "main").unwrap();
+            let storage = embedding_store().await;
+            let (blobs, _blob_dir) = blob_store();
+            let mut last = Vec::new();
+            for (at, (kept, edited, model)) in (1_i64..).zip(steps) {
+                std::fs::write(
+                    dir.path().join("lib.rs"),
+                    format!(
+                        "pub fn kept() -> i32 {{\n    {kept}\n}}\n\npub fn edited() -> i32 {{\n    {edited}\n}}\n"
+                    ),
+                )
+                .expect("write lib.rs");
+                let (runtime, inputs) = crate::testing::recording_text_embedding_runtime(model, "");
+                pipeline(storage.clone(), blobs.clone())
+                    .with_content_embedding(runtime)
+                    .with_embedding_units(crate::testing::shipped_embedding_units())
+                    .ingest(&root, artifact.clone(), Snapshot::committed(at).unwrap())
+                    .await
+                    .unwrap_or_else(|error| panic!("{case}: ingest {at}: {error}"));
+                last = inputs.lock().expect("inputs").concat();
+                if at == 1 {
+                    assert!(
+                        last.iter().any(kept_alone),
+                        "{case}: the first ingest embeds `kept`: {last:?}"
+                    );
+                }
+            }
+            assert!(
+                last.iter().any(edited_alone),
+                "{case}: the edited function is embedded: {last:?}"
+            );
+            assert_eq!(
+                last.iter().any(kept_alone),
+                want_sent,
+                "{case}: whether `kept` reached the provider: {last:?}"
+            );
+        }
+    }
+
+    /// `f` holds a summary and `g`, which it calls, changes. `f` is written
+    /// again with no summary, but its own text is the same: its new row keeps
+    /// its content vector, and the provider is not asked for it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_summarised_caller_whose_own_text_is_unchanged_keeps_its_content_vector() {
+        use hylla_storage::EmbeddingFacet;
+
+        let (runtime, inputs) =
+            crate::testing::recording_text_embedding_runtime(crate::testing::MODEL, "");
+        let (storage, artifact, _) = ingest_a_callee_edit_under(Some(runtime), &["f"], None).await;
+        let scope = Scope::Artifact(artifact.clone());
+        let again = Snapshot::committed(2).unwrap();
+        let f = storage
+            .get_node(&scope, &dependant_unit(&artifact, "f"))
+            .await
+            .expect("f");
+        assert_eq!(f.version.snapshot_start, again, "f's summary is at stake");
+
+        // Each ingest's inputs ride one request; the second ingest's is the
+        // first that holds the new `g`.
+        let calls = inputs.lock().expect("inputs").clone();
+        let new_g = "pub fn g() -> i32 {\n    2\n}";
+        let second = calls
+            .iter()
+            .position(|call| call.iter().any(|i| i.contains(new_g)))
+            .unwrap_or_else(|| panic!("the second ingest embeds the new g: {calls:?}"));
+        let f_text = "pub fn f() -> i32 {\n    crate::b::g()\n}";
+        assert!(
+            calls[..second].iter().flatten().any(|i| i.contains(f_text)),
+            "the first ingest embeds f: {calls:?}"
+        );
+        let asked_again: Vec<&String> = calls[second..]
+            .iter()
+            .flatten()
+            .filter(|i| i.contains(f_text))
+            .collect();
+        assert!(
+            asked_again.is_empty(),
+            "f's own text is unchanged, yet it reached the provider again: {asked_again:?}"
+        );
+        let index = Storage::vector(&storage).expect("vector capability");
+        let read = index
+            .open_vectors_at(
+                &scope,
+                EmbeddingFacet::Content,
+                std::slice::from_ref(&f.core.id),
+                again,
+            )
+            .await
+            .expect("read vectors");
+        assert_eq!(
+            read.iter().map(|v| v.snapshot_start).collect::<Vec<_>>(),
+            vec![again],
+            "f's new row holds a content vector"
         );
     }
 
@@ -9972,6 +10276,17 @@ mod tests {
         summarised: &[&str],
         replay_after_summary_of: Option<&str>,
     ) -> (SqliteStorage, ArtifactRef, IngestReport) {
+        let embedding = (!structural).then(crate::testing::content_embedding_runtime);
+        ingest_a_callee_edit_under(embedding, summarised, replay_after_summary_of).await
+    }
+
+    /// [`ingest_a_callee_edit`] with content vectors from `embedding`, or
+    /// structural when it is `None`.
+    async fn ingest_a_callee_edit_under(
+        embedding: Option<ContentEmbeddingRuntime>,
+        summarised: &[&str],
+        replay_after_summary_of: Option<&str>,
+    ) -> (SqliteStorage, ArtifactRef, IngestReport) {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
         let mut fixture = [
@@ -10014,10 +10329,9 @@ mod tests {
                     .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
             )
             .with_session_pool(pool.clone());
-        let pipeline = if structural {
-            pipeline.with_structural_only()
-        } else {
-            pipeline.with_content_embedding(crate::testing::content_embedding_runtime())
+        let pipeline = match embedding {
+            None => pipeline.with_structural_only(),
+            Some(runtime) => pipeline.with_content_embedding(runtime),
         };
 
         // `commit_files` writes no index, so git reports the tree dirty.
