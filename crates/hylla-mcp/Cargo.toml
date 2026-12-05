@@ -77,6 +77,8 @@ hylla-workflow = { path = "../hylla-workflow" }
 # The launched-server tests read the declaration translation, which production
 # reaches only through hylla-ingest-host.
 hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles", "settings-translation"] }
+# a terminal tool's test holds an agent record whose state this build cannot read.
+hylla-settings = { path = "../hylla-settings", features = ["test-support"] }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
 

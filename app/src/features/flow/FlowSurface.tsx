@@ -137,6 +137,8 @@ export interface FlowNodeContent {
 export interface FlowEdgeContent {
   readonly id: string;
   readonly kind: "level" | "wait";
+  /** How many links the line stands for; above one, the line says so. */
+  readonly count?: number;
 }
 
 export interface FlowSurfaceProps {
@@ -398,6 +400,33 @@ function runPath(
   const path = new SvgPath();
   traceRun(points, from, to, layout.direction, layout.bend, path);
   return path.d;
+}
+
+/** The point halfway along a run of points, by length. */
+function midPoint(
+  points: ArrayLike<number>,
+  from: number,
+  to: number,
+): [number, number] {
+  let total = 0;
+  for (let p = from + 1; p < to; p += 1) {
+    total += Math.hypot(
+      points[2 * p] - points[2 * p - 2],
+      points[2 * p + 1] - points[2 * p - 1],
+    );
+  }
+  let left = total / 2;
+  for (let p = from + 1; p < to; p += 1) {
+    const x0 = points[2 * p - 2];
+    const y0 = points[2 * p - 1];
+    const step = Math.hypot(points[2 * p] - x0, points[2 * p + 1] - y0);
+    if (step >= left && step > 0) {
+      const t = left / step;
+      return [x0 + t * (points[2 * p] - x0), y0 + t * (points[2 * p + 1] - y0)];
+    }
+    left -= step;
+  }
+  return [points[2 * from], points[2 * from + 1]];
 }
 
 /** Where the boxes of the first level lie across the flow; none when it has none. */
@@ -1073,6 +1102,38 @@ export function FlowSurface({
     // Lit lines last, so they sit on top.
     lines.sort((a, b) => Number(a.on) - Number(b.on));
 
+    // A line that stands for several links says how many, halfway along it.
+    const counts: ReactElement[] = [];
+    for (const e of drawn) {
+      const count = edges[e]?.count ?? 1;
+      const run = count > 1 ? edgeRun(layout, e) : null;
+      if (run === null) continue;
+      const ends = straight.get(e);
+      const [x, y] =
+        drawnStraight(layout.route[e]) && ends !== undefined
+          ? midPoint(ends, 0, ends.length / 2)
+          : midPoint(layout.points, run[0], run[1]);
+      const upper = edgeEnds?.upper[e];
+      const lower = edgeEnds?.lower[e];
+      const between =
+        upper === undefined || lower === undefined
+          ? ""
+          : ` between ${nodes[upper]?.title ?? ""} and ${nodes[lower]?.title ?? ""}`;
+      const on = litEdges?.has(edges[e]?.id ?? "") ?? false;
+      counts.push(
+        <span
+          key={`c${e}`}
+          className="flow-edge-count"
+          role="img"
+          aria-label={`${count} links${between}`}
+          data-dim={shown && !on ? "" : undefined}
+          style={{ left: x, top: y }}
+        >
+          {`${count} links`}
+        </span>,
+      );
+    }
+
     const ids =
       visible.nodes.includes(focused ?? -1) ||
       focused === null ||
@@ -1229,6 +1290,7 @@ export function FlowSurface({
             />
           ))}
         </svg>
+        {counts}
         {headers}
         {boxes}
       </>
@@ -1242,6 +1304,7 @@ export function FlowSurface({
     layout,
     nodes,
     edges,
+    edgeEnds,
     edgeIndex,
     loops,
     straight,
@@ -1643,6 +1706,12 @@ export function FlowSurface({
   // The caller's ask to bring a box into view, once the layout has the box
   // and the camera is set: after the home a new layout opens at.
   const revealed = useRef<number | null>(null);
+  // The box the last edge reveal showed, and the camera it left.
+  const edgeLeft = useRef<{
+    box: number;
+    index: FlowIndex;
+    cam: Camera | null;
+  } | null>(null);
   useLayoutEffect(() => {
     if (reveal == null || revealed.current === reveal.seq) return;
     if ((camRef.current ?? viewRef.current) === null) return;
@@ -1650,8 +1719,35 @@ export function FlowSurface({
     if (box === undefined && reveal.edge !== true) return;
     revealed.current = reveal.seq;
     if (box !== undefined) goTo(box, reveal.focus, reveal.edge === true);
+    edgeLeft.current =
+      box !== undefined && reveal.edge === true
+        ? { box, index, cam: camRef.current }
+        : null;
     onRevealed?.(reveal.seq);
   });
+
+  // The narrow band's strip comes with the selection, which may reach the
+  // surface a commit after the room's edge reveal, and takes its height from
+  // the view: the box that reveal showed is checked again, unless the camera
+  // has moved since.
+  const stripShown =
+    folded &&
+    titleText !== null &&
+    selected != null &&
+    (stripTitle !== null || stripAction !== undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only the strip coming in takes height from the view.
+  useLayoutEffect(() => {
+    const left = edgeLeft.current;
+    edgeLeft.current = null;
+    if (!stripShown || left === null) return;
+    if (
+      left.index !== index ||
+      left.cam !== camRef.current ||
+      nodes[left.box]?.id !== selected
+    )
+      return;
+    goTo(left.box, false, true);
+  }, [stripShown]);
 
   // An arrow key's step: one box reached is selected and takes the keys;
   // several open the list.
@@ -1947,9 +2043,18 @@ export function FlowSurface({
         // The canvas's boxes are found as the pointer moves over it.
         else if (e.target !== canvasRef.current) leavePointer();
       }}
-      onPointerLeave={() => {
+      onPointerLeave={(e) => {
         hoverPoint.current = null;
         leavePointer();
+        // A mouse or a pen that leaves under the pan's slop is held by
+        // nothing, so its release lands outside, unheard: its press ends
+        // here. One whose button is still down may come back and pan on.
+        if (
+          hoversWith(e.pointerType) &&
+          e.buttons === 0 &&
+          e.currentTarget.hasPointerCapture?.(e.pointerId) !== true
+        )
+          pointers.current.delete(e.pointerId);
         if (pointers.current.size === 0) releasePress();
       }}
       onPointerMove={(e) => {
@@ -1994,6 +2099,8 @@ export function FlowSurface({
       }}
       onPointerUp={endPointer}
       onPointerCancel={endPointer}
+      // A context menu takes the press's click, which would end its hold.
+      onContextMenu={releasePress}
       onClick={(e) => {
         // After the pick, in the same update: the chain goes from the
         // hover's to the pick's with no dark frame between.
@@ -2156,15 +2263,12 @@ export function FlowSurface({
           )
         )}
       </div>
-      {folded &&
-        titleText !== null &&
-        selected != null &&
-        (stripTitle !== null || stripAction !== undefined) && (
-          <div ref={stripRef} className="flow-strip-row">
-            {stripTitle !== null && <p className="flow-strip">{stripTitle}</p>}
-            {stripAction?.(selected)}
-          </div>
-        )}
+      {stripShown && selected != null && (
+        <div ref={stripRef} className="flow-strip-row">
+          {stripTitle !== null && <p className="flow-strip">{stripTitle}</p>}
+          {stripAction?.(selected)}
+        </div>
+      )}
     </section>
   );
 }

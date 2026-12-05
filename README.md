@@ -367,9 +367,10 @@ language whose server is not installed is refused, and the error names the serve
 - **Files Hylla cannot parse** refuse the whole ingest before anything is written. Each is named.
   Leave them out with **`--ignore PATTERN`** (gitignore syntax, repeatable, not saved).
 - **`--artifact-id`** names the artifact (default: the repository's id from its origin address,
-  or the folder's name outside git). The branch is always the one the checkout has checked out;
-  there is no flag for it. So a worktree is ingested under its repository and its own branch, a
-  folder outside git under `main`, and a detached HEAD is refused. The same source under a
+  else the real path of its main checkout, or the folder's real path outside git; the home folder
+  is written as `~`). The branch is always the one the checkout has checked out; there is no flag
+  for it. So a worktree is ingested under its repository and its own branch, a folder outside git
+  under `main`, and a detached HEAD is refused. The same source under a
   different artifact id gets its own history and its own embedding work.
 - **Git history.** On a clean git checkout, Hylla records the first-parent commit number and the
   commit hash; a shallow clone is refused. `--release-version MAJOR.MINOR.PATCH` records a release
@@ -442,11 +443,13 @@ To read another point in time, pass a pin: `@LATEST`,
 count ingests; release versions and commit numbers identify releases — they are different axes.
 
 **`hylla_search`** runs keyword search by default over names and content. `kind` filters exactly,
-and `imports` switches to a reverse import lookup. Results come in pages of up to 20, ranked within
-each page; pass the returned cursor to continue. The `fields` parameter is accepted but not applied
-yet, and a `language` filter is refused. For vector search, pass `"mode": {"k": 20}` — `k` is your
-choice of neighbour count; there is no default. Vector search reads the current HEAD only and
-refuses `fields`, `imports`, `language`, `kind`, `version_range`, a cursor and historical pins.
+and `imports` switches to a reverse import lookup. A search that names no `kind` leaves out the
+background kinds: lock file and package nodes. They stay in the graph; name their kind to find
+them. Results come in pages of up to 20, ranked within each page; pass the returned cursor to
+continue. The `fields` parameter is accepted but not applied yet, and a `language` filter is
+refused. For vector search, pass `"mode": {"k": 20}` — `k` is your choice of neighbour count;
+there is no default. Vector search reads the current HEAD only and refuses `fields`, `imports`,
+`language`, `kind`, `version_range`, a cursor and historical pins.
 
 By default a search records which nodes it returned, which feeds ranking; set `"reinforce": false`
 to skip that. Ranking settings (the `weights` row or the environment):

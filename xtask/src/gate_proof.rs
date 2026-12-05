@@ -24,7 +24,7 @@
 //!   changed path.
 //!
 //! `--hosted` asks no receipt: it reads, with `gh`, the check runs GitHub holds for the exact commit
-//! and takes only a `gate` check of the hosted gate's own workflow run (`HOSTED_WORKFLOW`) for that
+//! and takes only a `gate` check of the hosted gate's own workflow run (`HOSTED_GATE_WORKFLOW`) for that
 //! commit that completed with success. A green `gate` on the exact head commit is the whole proof:
 //! origin/main may since have moved by any change, code too, and that is no reason to refuse. Main's
 //! own run after the merge sees two changes that break together, and GitHub still refuses a merge
@@ -50,14 +50,13 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+use crate::gate_map::HOSTED_GATE_WORKFLOW;
 use crate::{ci_job, gate_stamp};
 
 const DOCS_ONLY: &str = "--docs-only";
 const HOSTED: &str = "--hosted";
 
-/// The hosted gate's workflow file, whose pull request runs `--hosted` reads.
-const HOSTED_WORKFLOW: &str = ".github/workflows/hosted-gate.yml";
-/// The `name:` of that workflow's fan-in job, which is its check run's name.
+/// The `name:` of the fan-in job of [`HOSTED_GATE_WORKFLOW`], which is its check run's name.
 const HOSTED_CHECK: &str = "gate";
 /// The GitHub App whose check runs a workflow's jobs are.
 const ACTIONS_APP: &str = "github-actions";
@@ -85,22 +84,16 @@ const INSTALL_SCRIPT_PATHS: [&str; 2] = [
 ];
 
 /// The folders `--tooling` takes paths under, beside the docs paths `--docs-only` takes: xtask, the
-/// Claude Code hooks, the two tool crates and the explainer kit under `.hylla/` by name, and
-/// `scripts/` (less [`INSTALL_SCRIPT_PATHS`]). Nothing else under `.hylla/` is tooling: its other
-/// files feed the app build, the gate or the rules. The agent launcher (`.hylla/launcher/`) is
-/// product, not a local tool, so its change takes the gate.
-const TOOLING_PREFIXES: [&str; 6] = [
+/// Claude Code hooks, the explainer kit under `.hylla/` by name, and `scripts/` (less
+/// [`INSTALL_SCRIPT_PATHS`]). Nothing else under `.hylla/` is tooling: its other files feed the app
+/// build, the gate or the rules. The agent launcher (`.hylla/launcher/`) is product, not a local
+/// tool, so its change takes the gate.
+const TOOLING_PREFIXES: [&str; 4] = [
     "xtask/",
     ".claude/hooks/",
-    ".hylla/lane/",
-    ".hylla/build-clean/",
     ".hylla/explain-kit/",
     "scripts/",
 ];
-
-/// The manifest and lock of the workspace the lane and build-clean tools share: tooling files by
-/// exact name, not by `.hylla/` prefix, so a tool's dependency change lands as tooling too.
-const TOOLING_FILES: [&str; 2] = [".hylla/Cargo.toml", ".hylla/Cargo.lock"];
 
 /// Which proof the commit must carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -390,12 +383,10 @@ fn is_install_script_path(path: &str) -> bool {
     INSTALL_SCRIPT_PATHS.contains(&path)
 }
 
-/// A path under a tooling folder that is not the install script, or one of [`TOOLING_FILES`]. A
-/// prose file there, like a tool's README, is tooling too, so a tool and its own docs land
-/// together.
+/// A path under a tooling folder that is not the install script. A prose file there, like a tool's
+/// README, is tooling too, so a tool and its own docs land together.
 fn is_tooling_path(path: &str) -> bool {
-    TOOLING_FILES.contains(&path)
-        || (TOOLING_PREFIXES.iter().any(|p| path.starts_with(p)) && !is_install_script_path(path))
+    TOOLING_PREFIXES.iter().any(|p| path.starts_with(p)) && !is_install_script_path(path)
 }
 
 /// What `--tooling` takes: a tooling path, or a docs or rules path as `--docs-only` takes it.
@@ -454,10 +445,10 @@ fn hosted(root: &Path, repo: &str, head: &str) -> Result<Hosted> {
         host,
         &format!(
             "repos/{path}/actions/workflows/{}/runs?head_sha={head}&event=pull_request&per_page=100",
-            HOSTED_WORKFLOW
+            HOSTED_GATE_WORKFLOW
                 .rsplit('/')
                 .next()
-                .unwrap_or(HOSTED_WORKFLOW)
+                .unwrap_or(HOSTED_GATE_WORKFLOW)
         ),
     )?;
     let checks = gh_pages(
@@ -521,7 +512,7 @@ fn items<'a>(pages: &'a serde_json::Value, key: &str) -> Vec<&'a serde_json::Val
 }
 
 /// The verdict from the hosted gate's workflow runs (`runs`) and the commit's check runs
-/// (`checks`). Only the newest pull request run of `HOSTED_WORKFLOW` for `head` counts, and of
+/// (`checks`). Only the newest pull request run of `HOSTED_GATE_WORKFLOW` for `head` counts, and of
 /// the checks only those GitHub Actions made in that run's check suite for `head`: a check of the
 /// same name from another workflow, app or commit is never read.
 pub(crate) fn read_hosted(
@@ -533,14 +524,14 @@ pub(crate) fn read_hosted(
         .into_iter()
         .filter(|r| {
             let path = r["path"].as_str().unwrap_or_default();
-            (path == HOSTED_WORKFLOW || path.starts_with(&format!("{HOSTED_WORKFLOW}@")))
+            (path == HOSTED_GATE_WORKFLOW || path.starts_with(&format!("{HOSTED_GATE_WORKFLOW}@")))
                 && r["head_sha"] == head
                 && r["event"] == "pull_request"
         })
         .max_by_key(|r| r["id"].as_u64().unwrap_or(0))
     else {
         return Ok(Hosted::Pending(format!(
-            "no {HOSTED_WORKFLOW} pull request run for this commit yet"
+            "no {HOSTED_GATE_WORKFLOW} pull request run for this commit yet"
         )));
     };
     let suite = run["check_suite_id"]
@@ -955,15 +946,12 @@ mod tests {
         git(root, &["switch", "-q", "-c", "tooling"]);
         commit(root, "xtask/src/a.rs", "pub fn a() {}\n");
         commit(root, ".claude/hooks/guard.sh", "#!/bin/sh\n");
-        commit(root, ".hylla/lane/src/main.rs", "fn main() {}\n");
-        commit(root, ".hylla/lane/README.md", "lane\n");
-        commit(root, ".hylla/build-clean/src/main.rs", "fn main() {}\n");
-        commit(root, ".hylla/Cargo.toml", "[workspace]\n");
-        commit(root, ".hylla/Cargo.lock", "version = 4\n");
+        commit(root, ".hylla/explain-kit/build.mjs", "export {};\n");
+        commit(root, ".hylla/explain-kit/README.md", "kit\n");
         let head = commit(root, "scripts/sign-stable.sh", "#!/bin/sh\n");
         let v = judge(root, Mode::Tooling, &head).unwrap();
         assert!(v.landable, "{}", v.line);
-        assert_eq!(v.line, format!("gate-proof: tooling {head} 8 path(s)"));
+        assert_eq!(v.line, format!("gate-proof: tooling {head} 5 path(s)"));
 
         for (file, text) in [
             ("src/lib.rs", "pub fn e() {}\n"),
@@ -973,8 +961,9 @@ mod tests {
             (".hylla/cargo-tauri.toml", "[build]\n"),
             (".hylla/gate-checkout", ""),
             (".hylla/heavy-run.toml", "lock_root = \"/x\"\n"),
-            (".hylla/lanex/src/main.rs", "fn main() {}\n"),
-            (".hylla/Cargo.toml.orig", "[workspace]\n"),
+            (".hylla/explain-kitx/build.mjs", "export {};\n"),
+            (".hylla/lane/src/main.rs", "fn main() {}\n"),
+            (".hylla/Cargo.toml", "[workspace]\n"),
             (".hylla/launcher/src/main.rs", "fn main() {}\n"),
             ("Cargo.lock", "version = 4\n"),
         ] {
@@ -1009,7 +998,7 @@ mod tests {
             (
                 "tooling and the rules file and a skill",
                 &[
-                    ".hylla/lane/src/main.rs",
+                    ".hylla/explain-kit/build.mjs",
                     ".hylla/constitutions.json",
                     ".claude/skills/build/SKILL.md",
                 ],
@@ -1140,7 +1129,11 @@ mod tests {
             ),
             ("xtask alone", &["xtask/src/x.rs"], "tooling"),
             ("the launcher", &[".hylla/launcher/src/main.rs"], "hosted"),
-            ("the tools' manifest", &[".hylla/Cargo.toml"], "tooling"),
+            (
+                "the explainer kit",
+                &[".hylla/explain-kit/build.mjs"],
+                "tooling",
+            ),
             (
                 "the install script alone",
                 &["scripts/stable-install.sh"],
@@ -1224,7 +1217,7 @@ mod tests {
 
     fn wf_run(head: &str, status: &str, conclusion: Option<&str>) -> serde_json::Value {
         serde_json::json!({
-            "id": 7, "name": "hosted gate", "path": HOSTED_WORKFLOW, "head_sha": head,
+            "id": 7, "name": "hosted gate", "path": HOSTED_GATE_WORKFLOW, "head_sha": head,
             "event": "pull_request", "status": status, "conclusion": conclusion,
             "check_suite_id": 70, "html_url": RUN_URL,
         })

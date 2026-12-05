@@ -3,10 +3,7 @@
 //!
 //! `code` is the orchestrator (containment, hierarchical
 //! IDs); `ids` is the pure containment/ID-composition helper it uses;
-//! `registry` is the store-backed stable-slug lookup that keeps a
-//! declaration's primary ID unchanged across any number of renames;
-//! `doc` is
-//! the markdown section slug-chain builder (also registry-backed); `docload`
+//! `doc` is the markdown section slug-chain builder; `docload`
 //! is the `doc.Doc`->`doc.Page` spine builder for non-byte-addressable
 //! formats (PDF/EPUB) sourced from a `hylla_doc::DocLoader`; `chunk` splits
 //! each page at the declared size into the `doc.Chunk` enrichment tree under
@@ -21,7 +18,6 @@ pub mod doc;
 pub mod docload;
 pub mod ids;
 pub mod plain;
-pub mod registry;
 
 pub use chunk::{ChunkBuildOutput, PAGE_CHUNK_KIND, build_page_chunks, chunk_text};
 pub use code::{BuildError, BuildOutput, CodeBuilder, file_node_id};
@@ -38,4 +34,3 @@ pub use plain::{
     JSONL_FILE_KIND, JSONL_RECORD_KIND, PLAIN_TEXT_CHUNK_KIND, PLAIN_TEXT_FILE_KIND,
     PLAIN_TEXT_LABEL, TextRouteError, build_jsonl, build_plain_text,
 };
-pub use registry::NodeLookup;

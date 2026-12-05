@@ -52,9 +52,9 @@ pub struct SearchQuery {
     /// Restrict to one ingested language.
     pub language: Option<SmolStr>,
     /// Strict structural-kind filter (exact match, e.g. `code.struct_item`);
-    /// `None` means every kind is a candidate except lock files and their
-    /// packages ([`crate::LOCK_GRAPH_KIND_PREFIXES`]), which a search finds
-    /// only by naming their kind here.
+    /// `None` means every kind is a candidate except the background kinds,
+    /// lock files and their packages ([`crate::LOCK_GRAPH_KIND_PREFIXES`]),
+    /// which a search finds only by naming their kind here.
     pub kind: Option<SmolStr>,
     /// Restrict to one scope, or `None` for no scope filter.
     pub scope: Option<Scope>,

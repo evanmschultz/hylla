@@ -443,8 +443,15 @@ export function FlowPane({
     const on = drawnRef.current;
     if (id === null || on === null || on.input !== shownRef.current) return;
     if (!on.input.nodes.some((node) => node.id === id)) return;
-    // A pin's or an unpin's own box comes into view on its own.
-    if (revealAfter.current !== null || revealRef.current !== null) return;
+    // A pin's or an unpin's own box comes into view on its own; a reveal
+    // that waits for a box this drawing lacks gives way.
+    const waiting = revealRef.current;
+    if (
+      revealAfter.current !== null ||
+      (waiting !== null &&
+        on.input.nodes.some((node) => node.id === waiting.id))
+    )
+      return;
     askReveal(id, false, true);
   }, [room, askReveal]);
 
