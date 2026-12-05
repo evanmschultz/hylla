@@ -490,8 +490,9 @@ and runs only what it selects.
   module that code names, `main.rs`, `lib.rs` and `Cargo.toml`. Every other xtask file reaches
   xtask alone, as a leaf package's file does, but `check-mine` and `build-empty`, which the local
   plan still judges by every tier: the run service (except `config.rs` and `operator_job.rs`,
-  which define the constants the gate checkout takes from it), `heavy-run`, the programs under `xtask/src/bin/`, the mutant watchdog,
-  `gate-proof` and the other commands no hosted job starts, the coverage floor's judge, the
+  which define the constants the gate checkout takes from it), `heavy-run`, the programs under
+  `xtask/src/bin/`, the mutant watchdog, `gate-proof` and the other commands no hosted job
+  starts, the coverage floor's judge, the
   scratch root's check, the test-program check that only xtask's own tests run, and
   `xtask/tests/`. Each is a rule in `RULES`. `xtask/src/gate_map/hosted_reach.rs` fails when a
   hosted job's code reaches a narrowed file or a workflow starts xtask in a form it cannot trace.
