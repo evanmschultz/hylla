@@ -2660,8 +2660,9 @@ where
             ) {
                 Ok(plans) => Arc::new(plans),
                 Err(error) => {
-                    // Planning asks no server, so none was waited for.
-                    phase.end_after("lsp.warmup", std::time::Duration::ZERO);
+                    // Planning asks no server, so no warm-up is recorded, and
+                    // dropping `phase` ends `lsp.passes` as incomplete.
+                    drop(phase);
                     return Err(error.into());
                 }
             };
@@ -3577,10 +3578,6 @@ impl<'t> PhaseClock<'t> {
         );
     }
 
-    fn end_after(mut self, before: &'static str, head: std::time::Duration) {
-        self.end_head(before, head);
-    }
-
     /// Ends the phase `before`, which held this phase's first `head` of wall
     /// time: recorded as `before` for that span, and this phase keeps the
     /// rest, so the two sum to the wall time and neither is counted twice.
@@ -3599,10 +3596,11 @@ impl<'t> PhaseClock<'t> {
     }
 }
 
-/// Records the language-server passes' time, in the order each part ended:
-/// the warm-up, the head of `passes`; then each pass, as
-/// the passes' `Asked::spans` lists them, with its edge count when the fold
-/// gave one; then `passes` itself, finished only when the fold succeeded.
+/// Records the language-server passes' time: first the warm-up, the head of
+/// `passes`, though a fast session may end a pass before the last server is
+/// ready; then each pass in the order it ended, as the passes' `Asked::spans`
+/// lists them, with its edge count when the fold gave one; then `passes`
+/// itself, finished only when the fold succeeded.
 fn record_passes(
     mut passes: PhaseClock<'_>,
     warm_up: std::time::Duration,
@@ -12500,7 +12498,8 @@ mod tests {
         tracing::subscriber::with_default(events.clone(), || {
             let mut phase = PhaseClock::start(&timings, &artifact, "lsp.passes");
             phase.started -= std::time::Duration::from_millis(300);
-            phase.end_after("lsp.warmup", std::time::Duration::from_millis(200));
+            phase.end_head("lsp.warmup", std::time::Duration::from_millis(200));
+            drop(phase);
             PhaseClock::start(&timings, &artifact, "parse").finish(1);
         });
         let events = events.0.lock().unwrap();
