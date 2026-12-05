@@ -89,6 +89,10 @@ const TOOLING_PREFIXES: [&str; 7] = [
     "scripts/",
 ];
 
+/// The manifest and lock of the workspace the lane and build-clean tools share: tooling files by
+/// exact name, not by `.hylla/` prefix, so a tool's dependency change lands as tooling too.
+const TOOLING_FILES: [&str; 2] = [".hylla/Cargo.toml", ".hylla/Cargo.lock"];
+
 /// Which proof the commit must carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -334,10 +338,12 @@ fn is_install_script_path(path: &str) -> bool {
     INSTALL_SCRIPT_PATHS.contains(&path)
 }
 
-/// A path under a tooling folder that is not the install script. A prose file there, like a tool's
-/// README, is tooling too, so a tool and its own docs land together.
+/// A path under a tooling folder that is not the install script, or one of [`TOOLING_FILES`]. A
+/// prose file there, like a tool's README, is tooling too, so a tool and its own docs land
+/// together.
 fn is_tooling_path(path: &str) -> bool {
-    TOOLING_PREFIXES.iter().any(|p| path.starts_with(p)) && !is_install_script_path(path)
+    TOOLING_FILES.contains(&path)
+        || (TOOLING_PREFIXES.iter().any(|p| path.starts_with(p)) && !is_install_script_path(path))
 }
 
 /// What `--tooling` takes: a tooling path, or a docs or rules path as `--docs-only` takes it.
@@ -901,10 +907,12 @@ mod tests {
         commit(root, ".hylla/lane/README.md", "lane\n");
         commit(root, ".hylla/build-clean/src/main.rs", "fn main() {}\n");
         commit(root, ".hylla/launcher/src/main.rs", "fn main() {}\n");
+        commit(root, ".hylla/Cargo.toml", "[workspace]\n");
+        commit(root, ".hylla/Cargo.lock", "version = 4\n");
         let head = commit(root, "scripts/sign-stable.sh", "#!/bin/sh\n");
         let v = judge(root, Mode::Tooling, &head).unwrap();
         assert!(v.landable, "{}", v.line);
-        assert_eq!(v.line, format!("gate-proof: tooling {head} 7 path(s)"));
+        assert_eq!(v.line, format!("gate-proof: tooling {head} 9 path(s)"));
 
         for (file, text) in [
             ("src/lib.rs", "pub fn e() {}\n"),
@@ -915,6 +923,8 @@ mod tests {
             (".hylla/gate-checkout", ""),
             (".hylla/heavy-run.toml", "lock_root = \"/x\"\n"),
             (".hylla/lanex/src/main.rs", "fn main() {}\n"),
+            (".hylla/Cargo.toml.orig", "[workspace]\n"),
+            ("Cargo.lock", "version = 4\n"),
         ] {
             git(root, &["switch", "-q", "-C", "mixed", &head]);
             let mixed = commit(root, file, text);
