@@ -492,7 +492,7 @@ mod tests {
         );
     }
 
-    /// EXCLUSIVE routing (S4 seal): a root `.github/workflows` YAML is
+    /// EXCLUSIVE routing: a root `.github/workflows` YAML is
     /// surface-owned, so the main structural walk must skip it — no bage node
     /// at the id the surface walker will mint, no silent clobber. A Dockerfile
     /// is bage's to parse, so the main walk routes it.

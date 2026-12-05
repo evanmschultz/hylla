@@ -73,7 +73,7 @@ bench = false
 # crate, so `tests/` reaches `hylla_ingest::testing` with no extra flag while
 # production builds stay unaware of it.
 hylla-ingest = { path = ".", features = ["test-doubles", "settings-translation"] }
-# EMB2-J4: the six fake `Embedder` impls must still reach `ContentEmbeddingRuntime::new`
+# The six fake `Embedder` impls must still reach `ContentEmbeddingRuntime::new`
 # once it requires a `BoundedEmbedder`. Dev-dep-only feature ⇒ the hatch is absent from
 # any shipped binary.
 hylla-llm = { path = "../hylla-llm", features = ["test-doubles"] }
