@@ -117,7 +117,12 @@ fn every_refusal_writes_nothing_and_runs_no_hook() {
     let loose = fx.base.join("loose");
     fs::create_dir_all(&loose).expect("loose");
     let cases: [(&str, &str, &Utf8PathBuf, &str); 4] = [
-        ("a builder", "astra5c", &stable, "Only an orch"),
+        (
+            "a builder",
+            "astra5c",
+            &stable,
+            "Only a session whose declared agent type is orch may run lane",
+        ),
         (
             "the main checkout",
             "orch",

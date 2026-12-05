@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::cmd::cut::{build_folder, check_build_file, target_dir_in};
+use crate::declared::HyllaProgram;
 use crate::free::roots_from;
 use crate::lanes::{Here, Repo, canonical};
 use crate::machine::{BUILD_FILE, BUILD_SIBLINGS, BUILD_VOLUME_VAR, HOOK_FILE, TAURI_FILE};
 use crate::name::SessionName;
-use crate::rules::{Cmd, Refusal, decide};
+use crate::rules::{Cmd, Refusal, authorize};
 use crate::wt::Wt;
 use crate::{Done, Error, Result};
 
@@ -23,7 +24,7 @@ const TAURI_SIBLING: &str = BUILD_SIBLINGS[0];
 
 pub fn run(cwd: &Utf8Path, name: &str, path: &Utf8Path) -> Result<Done> {
     let name = SessionName::parse(name)?;
-    decide(&name, Cmd::Prepare, None)?;
+    authorize(&name, Cmd::Prepare, None, &HyllaProgram)?;
     let here = Here::find(cwd)?;
     let repo = Repo::load(&here)?;
     let lane = repo.lane(path)?;

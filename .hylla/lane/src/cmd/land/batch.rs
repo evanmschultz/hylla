@@ -36,11 +36,12 @@ use super::{
     only_merges_over, prove, push, remote_tip, run_of, tip, tip_under, unfinished_jobs, verify,
 };
 use crate::cmd::refuse_busy;
+use crate::declared::HyllaProgram;
 use crate::git::{Git, failure};
 use crate::lanes::{Here, Repo, main_checkout};
 use crate::machine::GIT;
 use crate::name::SessionName;
-use crate::rules::{Cmd, Refusal, decide};
+use crate::rules::{Cmd, Refusal, authorize};
 use crate::{DEFAULT_BRANCH, Done, Error, REMOTE, Result};
 
 /// The start of every batch branch's name; the tool removes no other branch.
@@ -95,7 +96,7 @@ pub fn run(
             .join(" ")
     );
     let name = SessionName::parse(name)?;
-    decide(&name, Cmd::Land, None)?;
+    authorize(&name, Cmd::Land, None, &HyllaProgram)?;
     if lanes.len() < 2 {
         return Err(Refusal::BatchOfOne.into());
     }

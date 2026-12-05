@@ -4,16 +4,17 @@
 use camino::Utf8Path;
 
 use crate::cmd::{refuse_busy, refuse_open, refuse_unreachable};
+use crate::declared::HyllaProgram;
 use crate::lane_lock::hold_or_fail;
 use crate::lanes::{Here, Repo, clear_owner, owner_of};
 use crate::name::SessionName;
-use crate::rules::{Cmd, Refusal, decide};
+use crate::rules::{Cmd, Refusal, authorize};
 use crate::wt::Wt;
 use crate::{Done, Result};
 
 pub fn run(cwd: &Utf8Path, name: &str, path: &Utf8Path) -> Result<Done> {
     let name = SessionName::parse(name)?;
-    decide(&name, Cmd::Release, None)?;
+    authorize(&name, Cmd::Release, None, &HyllaProgram)?;
     let here = Here::find(cwd)?;
     let repo = Repo::load(&here)?;
     let lane = repo.lane(path)?;

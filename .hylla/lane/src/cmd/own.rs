@@ -2,14 +2,15 @@
 
 use camino::Utf8Path;
 
+use crate::declared::HyllaProgram;
 use crate::lanes::{Here, Repo, set_owner};
 use crate::name::SessionName;
-use crate::rules::{Cmd, Refusal, decide};
+use crate::rules::{Cmd, Refusal, authorize};
 use crate::{Done, Result};
 
 pub fn run(cwd: &Utf8Path, name: &str, builder: &str, path: &Utf8Path) -> Result<Done> {
     let name = SessionName::parse(name)?;
-    decide(&name, Cmd::Own, None)?;
+    authorize(&name, Cmd::Own, None, &HyllaProgram)?;
     let builder = SessionName::parse(builder).map_err(|_| Refusal::BadBuilder)?;
     let here = Here::find(cwd)?;
     let repo = Repo::load(&here)?;

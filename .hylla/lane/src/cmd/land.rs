@@ -41,12 +41,13 @@ use serde::Deserialize;
 
 use crate::cmd::refuse_busy;
 use crate::cmd::sync::{Outcome, done_of, sync_lanes};
+use crate::declared::HyllaProgram;
 use crate::git::{Git, drop_redirects, failure};
 use crate::lanes::{Here, Repo, gate_round_runs, main_checkout};
 use crate::log::secs_of_rfc3339;
 use crate::machine::{CARGO, GH, test_now, test_step};
 use crate::name::SessionName;
-use crate::rules::{Cmd, Refusal, decide};
+use crate::rules::{Cmd, Refusal, authorize};
 use crate::{DEFAULT_BRANCH, Done, Error, REMOTE, Result};
 
 mod batch;
@@ -199,7 +200,7 @@ pub fn run(
     let clock = WaitClock::from_env();
     let push_head = pick == Pick::PushHead;
     let name = SessionName::parse(name)?;
-    decide(&name, Cmd::Land, None)?;
+    authorize(&name, Cmd::Land, None, &HyllaProgram)?;
     let here = Here::find(cwd)?;
     let git = &here.git;
     let branch = git.branch()?.ok_or(Refusal::Detached)?;
@@ -1298,7 +1299,7 @@ fn after_merges(
     let outcomes = match synced {
         Ok(o) => o,
         Err(e) => {
-            println!("sync not run: {e}; run lane sync --as orch --all");
+            println!("sync not run: {e}; run lane sync --as <your name> --all");
             return Done::Partial;
         }
     };

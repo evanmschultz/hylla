@@ -2,7 +2,8 @@
 
 use crate::rules::Refusal;
 
-/// A board session name, such as `orch`, `orch2` or `astra5c`.
+/// A board session name, such as `napier`, `orch2` or `astra5c`: the caller's claim, and the key
+/// the declared agent type is read by. Its spelling grants nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionName(String);
 
@@ -22,23 +23,12 @@ impl SessionName {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    /// An orch is `orch`, or `orch` followed by digits only.
-    pub fn is_orch(&self) -> bool {
-        is_orch(&self.0)
-    }
 }
 
 impl std::fmt::Display for SessionName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
-}
-
-/// True for `orch` or `orch` followed by digits only.
-pub fn is_orch(name: &str) -> bool {
-    name.strip_prefix("orch")
-        .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// A branch name a new lane may take.
@@ -79,16 +69,6 @@ impl std::fmt::Display for BranchName {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn orch_names() {
-        for n in ["orch", "orch2", "orch10"] {
-            assert!(is_orch(n), "{n}");
-        }
-        for n in ["orchx", "xorch", "Orch", "orch-2", "orc", "orch2a", ""] {
-            assert!(!is_orch(n), "{n}");
-        }
-    }
 
     #[test]
     fn session_names() {

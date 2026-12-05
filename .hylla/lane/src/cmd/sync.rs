@@ -21,13 +21,14 @@ use camino::{Utf8Path, Utf8PathBuf};
 use crate::cmd::commit::unmerged;
 use crate::cmd::cut::{build_folder, target_dir_in};
 use crate::cmd::few;
+use crate::declared::HyllaProgram;
 use crate::free::held_cargo_lock;
 use crate::git::Git;
 use crate::lane_lock::hold_lane;
 use crate::lanes::{GateHold, Here, Lane, Repo, hold_gate};
 use crate::machine::{BUILD_SIBLINGS, TAURI_FILE};
 use crate::name::SessionName;
-use crate::rules::{Cmd, decide};
+use crate::rules::{Cmd, authorize};
 use crate::{DEFAULT_BRANCH, Done, REMOTE, Result};
 
 /// Which lanes to merge into.
@@ -121,7 +122,7 @@ const LOCK_PAUSE: Duration = Duration::from_secs(2);
 /// progress for an orch to resolve; the caller passes it only with one named lane.
 pub fn run(cwd: &Utf8Path, name: &str, target: &Target<'_>, keep_conflict: bool) -> Result<Done> {
     let name = SessionName::parse(name)?;
-    decide(&name, Cmd::Sync, None)?;
+    authorize(&name, Cmd::Sync, None, &HyllaProgram)?;
     let here = Here::find(cwd)?;
     let repo = Repo::load(&here)?;
     let lanes: Vec<&Lane> = match target {
@@ -247,7 +248,7 @@ fn describe(lane: &Utf8Path, outcome: &Outcome) -> String {
             paths.join(", ")
         ),
         Outcome::Locked => format!(
-            "skipped: another git process holds its lock; run lane sync --as orch --lane {lane} again"
+            "skipped: another git process holds its lock; run lane sync --as <your name> --lane {lane} again"
         ),
         Outcome::Mismatch(paths) => format!(
             "merged, but its index or files do not match its new head at {}; an orch must look before any commit there; nothing was repaired",
@@ -961,7 +962,7 @@ mod tests {
         let lane = camino::Utf8Path::new("/lanes/wt-a");
         assert_eq!(
             describe(lane, &Outcome::Locked),
-            "skipped: another git process holds its lock; run lane sync --as orch --lane /lanes/wt-a again"
+            "skipped: another git process holds its lock; run lane sync --as <your name> --lane /lanes/wt-a again"
         );
     }
 

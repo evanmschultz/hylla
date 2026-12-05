@@ -288,7 +288,7 @@ fn a_lane_whose_index_lock_another_git_holds_is_skipped_untouched_with_its_lock_
     for (lane, head, lock) in &held {
         assert!(
             text.contains(&format!(
-                "{lane} skipped: another git process holds its lock; run lane sync --as orch --lane {lane} again\n"
+                "{lane} skipped: another git process holds its lock; run lane sync --as <your name> --lane {lane} again\n"
             )),
             "{text}"
         );

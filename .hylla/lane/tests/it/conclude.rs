@@ -60,7 +60,7 @@ fn a_kept_conflict_is_left_in_progress_and_concluded_with_gits_message() {
     assert_eq!(code(&builder), REFUSED, "{}", stderr(&builder));
     assert!(
         stderr(&builder)
-            .contains("Only an orch may run lane commit --conclude-merge; ask your orch"),
+            .contains("Only a session whose declared agent type is orch may run lane commit --conclude-merge; ask your orch"),
         "{}",
         stderr(&builder)
     );
@@ -108,7 +108,7 @@ fn a_plain_commit_during_a_merge_names_conclude_merge() {
         assert_eq!(code(&out), REFUSED, "{who} {}", stderr(&out));
         assert!(
             stderr(&out).contains(
-                "is in the middle of a merge; an orch finishes it with lane commit --conclude-merge"
+                "is in the middle of a merge; a session whose declared agent type is orch finishes it with lane commit --conclude-merge"
             ),
             "{who} {}",
             stderr(&out)
