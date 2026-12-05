@@ -38,6 +38,7 @@ mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
 mod sight;
+mod terminal_authority;
 mod unbounded_text;
 mod user_read;
 pub mod write_counter;
@@ -114,6 +115,7 @@ pub use search::{
 };
 pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
 pub use sight::{Place, Reader, Sight, SightHead, Subject};
+pub use terminal_authority::{TerminalAuthority, terminal_authority};
 pub use user_read::{ReadDevice, UserReadAction, UserReadRecord, UserReadState};
 
 use camino::Utf8Path;

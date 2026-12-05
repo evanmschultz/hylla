@@ -1944,27 +1944,21 @@ mod tests {
     /// shipped unit rules, with the kinds in `containers` declared
     /// `container` instead, from nodes the real builder makes.
     async fn plan_files(files: &[(&str, &str)], language: &str, containers: &[&str]) -> ReadyGates {
-        use hylla_model::{ArtifactRef, Scope, Snapshot, UnitClass, UnitRules};
+        use hylla_model::{ArtifactRef, Snapshot, UnitClass, UnitRules};
         let (_dir, documents, facts) = world(files);
         let artifact = ArtifactRef::new("github.com/me/ready", "main").expect("artifact");
-        let store = crate::pipeline::StorageNodeLookup::holding(
-            &Scope::Artifact(artifact.clone()),
-            Vec::new(),
-        )
-        .await;
         let mut nodes = Vec::new();
         let mut name_starts: HashMap<NodeId, u64> = HashMap::new();
         for (path, src) in files {
             let parsed = FileParser::new()
                 .parse_bytes(Utf8Path::new(path), src.as_bytes())
                 .expect("parse");
-            let built = crate::builder::CodeBuilder::new(&store)
+            let built = crate::builder::CodeBuilder::new()
                 .build_file(
                     &artifact,
                     Snapshot::committed(1).expect("snapshot"),
                     &parsed,
                 )
-                .await
                 .expect("build");
             name_starts.extend(built.name_starts.iter().cloned());
             nodes.extend(built.nodes);

@@ -123,10 +123,10 @@ pub struct ParsedBlock {
 /// selected over the SAME parse tree as [`ParsedBlock`] but from a SEPARATE
 /// surface so the tier-1 declaration outline stays byte-identical.
 ///
-/// Unlike [`ParsedBlock`], a site carries NO slot-registry identity: sites are
-/// DISPOSABLE (re-derived every parse, never anchored across edits), so the
-/// code builder mints a deterministic id from (enclosing decl, family,
-/// intra-parent ordinal) alone — never a content/ordinal anchor. Overlap is
+/// Unlike [`ParsedBlock`], a site's id holds no name of its own: sites are
+/// DISPOSABLE (re-derived every parse), so the code builder mints a
+/// deterministic id from (enclosing decl, family, intra-parent ordinal)
+/// alone. Overlap is
 /// intentional (a Go `defer f.Close()` is BOTH a `Defer` and a
 /// `ResourceRelease` site).
 #[derive(Debug, Clone, PartialEq, Eq)]

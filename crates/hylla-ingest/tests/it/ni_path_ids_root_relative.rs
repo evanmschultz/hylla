@@ -263,39 +263,11 @@ const PAIRS: &[(&str, Option<&str>)] = &[
     // and it carries no locator.
     ("github.com/me/rootrel@main", None),
     (
-        "github.com/me/rootrel@main/#content:src/lib.rs/function_item:458b4b0c87d095a9:0",
-        None,
-    ),
-    (
-        "github.com/me/rootrel@main/#content:src/lib.rs/function_item:548175ebff70f153:0",
-        None,
-    ),
-    (
-        "github.com/me/rootrel@main/#content:src/lib.rs/mod_item:f2ee7d87accad1f0:0",
-        None,
-    ),
-    (
-        "github.com/me/rootrel@main/#content:src/lib.rs/use_declaration:5188c73a07eeff56:0",
-        None,
-    ),
-    (
-        "github.com/me/rootrel@main/#content:src/util.rs/function_item:53cad4d0f090ac9e:0",
-        None,
-    ),
-    (
         "github.com/me/rootrel@main/.github/workflows/ci.yml",
         Some(".github/workflows/ci.yml"),
     ),
     ("github.com/me/rootrel@main/Cargo.lock", Some("Cargo.lock")),
     ("github.com/me/rootrel@main/Dockerfile", Some("Dockerfile")),
-    (
-        "github.com/me/rootrel@main/#content:Dockerfile/from_instruction:a6b392c2a326f364:0",
-        None,
-    ),
-    (
-        "github.com/me/rootrel@main/Dockerfile/#from_instruction-0",
-        None,
-    ),
     (
         "github.com/me/rootrel@main/Dockerfile/#interstitial:0",
         Some("Dockerfile"),
@@ -309,39 +281,20 @@ const PAIRS: &[(&str, Option<&str>)] = &[
         None,
     ),
     ("github.com/me/rootrel@main/docs/guide.md", None),
-    ("github.com/me/rootrel@main/docs/guide.md/#section-0", None),
     (
         "github.com/me/rootrel@main/docs/guide.md/guide",
         Some("docs/guide.md"),
-    ),
-    (
-        "github.com/me/rootrel@main/docs/guide.md/guide/#section-0",
-        None,
     ),
     (
         "github.com/me/rootrel@main/docs/guide.md/guide/setup",
         Some("docs/guide.md"),
     ),
     ("github.com/me/rootrel@main/docs/notes.md", None),
-    ("github.com/me/rootrel@main/docs/notes.md/#section-0", None),
     (
         "github.com/me/rootrel@main/docs/notes.md/notes",
         Some("docs/notes.md"),
     ),
     ("github.com/me/rootrel@main/src/lib.rs", Some("src/lib.rs")),
-    (
-        "github.com/me/rootrel@main/src/lib.rs/#function_item-0",
-        None,
-    ),
-    (
-        "github.com/me/rootrel@main/src/lib.rs/#function_item-1",
-        None,
-    ),
-    ("github.com/me/rootrel@main/src/lib.rs/#mod_item-0", None),
-    (
-        "github.com/me/rootrel@main/src/lib.rs/#use_declaration-0",
-        None,
-    ),
     (
         "github.com/me/rootrel@main/src/lib.rs/#interstitial:0",
         Some("src/lib.rs"),
@@ -381,10 +334,6 @@ const PAIRS: &[(&str, Option<&str>)] = &[
     (
         "github.com/me/rootrel@main/src/util.rs",
         Some("src/util.rs"),
-    ),
-    (
-        "github.com/me/rootrel@main/src/util.rs/#function_item-0",
-        None,
     ),
     (
         "github.com/me/rootrel@main/src/util.rs/helper",

@@ -731,6 +731,20 @@ fn account_home() -> Option<&'static Path> {
 }
 
 /// The home folder of the account this process runs as, from the account
+/// database, never from `HOME`. `None` when it is not known.
+#[must_use]
+pub fn account_database_home() -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        account_home_from_database()
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// The home folder of the account this process runs as, from the account
 /// database. `None` when there is no record, no home or a relative one.
 #[cfg(unix)]
 fn account_home_from_database() -> Option<PathBuf> {
@@ -1431,6 +1445,20 @@ mod tests {
                 reaches_real_root(&ordinary, &roots),
             ),
             (true, true, false)
+        );
+    }
+
+    /// The public account home is the home the account database's record
+    /// holds, so a changed `HOME` (sudo, `env -i`, a caller's own value)
+    /// cannot move it. Reads the database only; no variable is changed.
+    /// Catches: taking the home from `HOME`.
+    #[cfg(unix)]
+    #[test]
+    fn the_account_home_is_the_one_the_account_database_holds() {
+        let record = crate::account_from_passwd().expect("this process's account has a record");
+        assert_eq!(
+            crate::account_database_home(),
+            Some(record.home.into_std_path_buf())
         );
     }
 

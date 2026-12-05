@@ -51,7 +51,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use hylla_sqlite::upgrade::{Probe, UpgradeLeave};
 use hylla_storage::{BoardFormat, WORK_FORMAT_COMPACT, WORK_FORMAT_LEAN};
 
-use crate::window::{window_closed, window_open};
+use crate::window::{Layout, PerLayout, in_layout, per_layout};
 use crate::{SqliteError, SqliteStorage, StoreRole};
 
 /// Column names of `table` in declaration order.
@@ -532,13 +532,13 @@ const WINDOWED_TABLES: [&str; 3] = ["nodes", "edges", "node_embeddings"];
 /// conflict policy is overridden by the outer statement's, so an outer
 /// `INSERT OR REPLACE` would turn an ignore into a replace and re-date the
 /// snapshot. The probe has no conflict to resolve.
-pub(crate) fn snapshot_trigger_sql(table: &str) -> String {
+pub(crate) fn snapshot_trigger_sql(layout: Layout, table: &str) -> String {
     use crate::window::{END, START};
     // Each end names a snapshot only when it holds one: the start always, the
     // end once the window is closed.
     let start_named = format!("NEW.{START} IS NOT NULL");
     let start = (START, start_named.as_str());
-    let end = (END, window_closed!("NEW."));
+    let end = (END, in_layout!(layout, |w| w::closed!("NEW.")));
     let undated = |(column, named): (&str, &str)| {
         format!(
             "({named} AND NOT EXISTS (
@@ -582,7 +582,7 @@ const EDGE_REBUILD_TABLE: &str = "edges_span_rebuild";
 /// The full schema DDL, run as one `execute_batch` call inside the one
 /// operation that owns the store's connection, so no reader of this store sees
 /// it half created.
-const SCHEMA_SQL: &str = concat!(
+pub(crate) const SCHEMA_SQL: PerLayout = per_layout!(|w| concat!(
     r#"
 CREATE TABLE IF NOT EXISTS artifacts "#,
     artifacts_columns!(),
@@ -607,7 +607,7 @@ DROP INDEX IF EXISTS idx_nodes_identity;
 CREATE INDEX IF NOT EXISTS idx_nodes_open_by_file
     ON nodes (scope_kind, artifact_id, branch, file_path)
     WHERE "#,
-    window_open!(),
+    w::open!(),
     r#";
 
 CREATE TABLE IF NOT EXISTS edges "#,
@@ -692,7 +692,7 @@ CREATE TABLE IF NOT EXISTS summary_replacements_due (
     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, snapshot_start, invalidated_at)
 );
 "#
-);
+));
 
 /// The three promoted enrichment columns, `(name, sql_type, json_path)`,
 /// added additively to a pre-existing `nodes` table by
@@ -749,7 +749,7 @@ CREATE INDEX IF NOT EXISTS idx_nodes_review_due
 
 /// The expression matches the high-water aggregates so retained history needs
 /// one endpoint seek per table, not a scan of every window in the scope.
-const HIGH_WATER_INDEX_SQL: &str = concat!(
+pub(crate) const HIGH_WATER_INDEX_SQL: PerLayout = per_layout!(|w| concat!(
     r#"
 CREATE INDEX IF NOT EXISTS idx_nodes_high_water
     ON nodes (scope_kind, artifact_id, branch, COALESCE(snapshot_end, snapshot_start));
@@ -763,14 +763,14 @@ CREATE INDEX IF NOT EXISTS idx_edges_into
     ON edges (scope_kind, artifact_id, branch, to_id, snapshot_start);
 CREATE INDEX IF NOT EXISTS idx_nodes_closed
     ON nodes (scope_kind, artifact_id, branch, snapshot_end) WHERE "#,
-    window_closed!(),
+    w::closed!(),
     r#";
 CREATE INDEX IF NOT EXISTS idx_edges_closed
     ON edges (scope_kind, artifact_id, branch, snapshot_end) WHERE "#,
-    window_closed!(),
+    w::closed!(),
     r#";
 "#
-);
+));
 
 /// The name of [`OPEN_EDGE_INTO_INDEX_SQL`].
 const OPEN_EDGE_INTO_INDEX: &str = "idx_edges_open_by_to";
@@ -783,10 +783,10 @@ const OPEN_EDGE_INTO_INDEX: &str = "idx_edges_open_by_to";
 /// in this entry. The text is what `sqlite_master` stores, so a current file
 /// compares equal and any other definition under the same name is written
 /// again ([`ensure_open_edge_into_index`]).
-const OPEN_EDGE_INTO_INDEX_SQL: &str = concat!(
+pub(crate) const OPEN_EDGE_INTO_INDEX_SQL: PerLayout = per_layout!(|w| concat!(
     "CREATE INDEX idx_edges_open_by_to\n    ON edges (scope_kind, artifact_id, branch, to_id)\n    WHERE ",
-    window_open!()
-);
+    w::open!()
+));
 
 /// One entry per open node window, so a read of an identity's open row seeks
 /// that row alone. The primary key's index holds every version of the
@@ -794,14 +794,14 @@ const OPEN_EDGE_INTO_INDEX_SQL: &str = concat!(
 /// history; a board column that has taken thousands of cards holds thousands.
 /// A read is allowed this index only when its own WHERE holds the term
 /// `snapshot_end IS NULL` as written here.
-const OPEN_NODE_INDEX_SQL: &str = concat!(
+pub(crate) const OPEN_NODE_INDEX_SQL: PerLayout = per_layout!(|w| concat!(
     r#"
 CREATE INDEX IF NOT EXISTS idx_nodes_open
     ON nodes (scope_kind, artifact_id, branch, node_id) WHERE "#,
-    window_open!(),
+    w::open!(),
     r#";
 "#
-);
+));
 
 impl SqliteStorage {
     /// Brings the file to this build's schema: the core tables, the keyword
@@ -859,7 +859,10 @@ impl SqliteStorage {
                 // takes the write lock only when it has a row to retire. A row
                 // it cannot repair, or any error that stops it, does not stop
                 // the open; it is held as a warning.
-                this.record_embedding_sweep_warning(crate::vector::embedding_sweep_at_open(conn)?);
+                this.record_embedding_sweep_warning(crate::vector::embedding_sweep_at_open(
+                    conn,
+                    this.layout(),
+                )?);
                 Ok(())
             })
             .await
@@ -874,13 +877,14 @@ impl SqliteStorage {
         _leave: &UpgradeLeave,
     ) -> Result<BoardFormat, SqliteError> {
         let format = read_board_format(conn, self.role)?;
+        let layout = layout_of(format);
         // A file stamped Lean since the open's first read gets no Legacy
         // object: the steps stop before their first statement.
         refuse_lean(format, "the Legacy schema steps")?;
         // This build's indexes and triggers name the snapshot columns by
         // their current names, so an older file is renamed first.
         ensure_snapshot_column_names(conn)?;
-        conn.execute_batch(SCHEMA_SQL)?;
+        conn.execute_batch(SCHEMA_SQL.get(layout))?;
         ensure_enrichment_columns(conn)?;
         ensure_snapshot_version_scheme_column(conn)?;
         ensure_ingest_checkpoint_publication_columns(conn)?;
@@ -896,19 +900,19 @@ impl SqliteStorage {
         ensure_edge_span_check(conn)?;
         ensure_external_facts_time(conn)?;
         // Rebuilds replace the graph tables, so create their seek indexes after them.
-        conn.execute_batch(HIGH_WATER_INDEX_SQL)?;
-        conn.execute_batch(OPEN_NODE_INDEX_SQL)?;
-        ensure_open_edge_into_index(conn)?;
+        conn.execute_batch(HIGH_WATER_INDEX_SQL.get(layout))?;
+        conn.execute_batch(OPEN_NODE_INDEX_SQL.get(layout))?;
+        ensure_open_edge_into_index(conn, layout)?;
         conn.execute_batch(ENRICHMENT_INDEX_SQL)?;
-        ensure_search_schema_for(conn, format)?;
-        self.ensure_vector_schema_ungated(conn)?;
+        ensure_search_schema_for(conn, layout, format)?;
+        self.ensure_vector_schema_ungated(conn, layout)?;
         for table in ["nodes", "edges"] {
-            conn.execute_batch(&snapshot_trigger_sql(table))?;
+            conn.execute_batch(&snapshot_trigger_sql(layout, table))?;
         }
         // A Compact file keeps its stamp; only a Legacy file is brought up
         // to the corpus version.
         if format == BoardFormat::Legacy {
-            stamp_schema_version(conn, self.role)?;
+            stamp_schema_version(conn, layout, self.role)?;
         }
         Ok(format)
     }
@@ -936,6 +940,7 @@ impl SqliteStorage {
     /// reads exactly what its step reads before it decides to write.
     pub(crate) fn schema_looks(&self, format: BoardFormat) -> Vec<(&'static str, SchemaLook<'_>)> {
         let role = self.role;
+        let layout = layout_of(format);
         vec![
             (
                 "snapshot column names",
@@ -943,7 +948,7 @@ impl SqliteStorage {
             ),
             (
                 "core tables",
-                look(|conn| objects_current(conn, SCHEMA_SQL)),
+                look(move |conn| objects_current(conn, SCHEMA_SQL.get(layout))),
             ),
             (
                 "enrichment columns",
@@ -1012,30 +1017,35 @@ impl SqliteStorage {
             ),
             (
                 "high-water indexes",
-                look(|conn| objects_current(conn, HIGH_WATER_INDEX_SQL)),
+                look(move |conn| objects_current(conn, HIGH_WATER_INDEX_SQL.get(layout))),
             ),
             (
                 "open node index",
-                look(|conn| objects_current(conn, OPEN_NODE_INDEX_SQL)),
+                look(move |conn| objects_current(conn, OPEN_NODE_INDEX_SQL.get(layout))),
             ),
-            ("open edge index", look(open_edge_into_index_current)),
+            (
+                "open edge index",
+                look(move |conn| open_edge_into_index_current(conn, layout)),
+            ),
             (
                 "enrichment indexes",
                 look(|conn| objects_current(conn, ENRICHMENT_INDEX_SQL)),
             ),
             (
                 "keyword index",
-                look(move |conn| keyword_index_current(conn, format)),
+                look(move |conn| keyword_index_current(conn, layout, format)),
             ),
             (
                 "vector index",
-                look(|conn| self.vector_schema_current(conn)),
+                look(move |conn| self.vector_schema_current(conn, layout)),
             ),
             (
                 "snapshot triggers",
-                look(|conn| {
-                    Ok(objects_current(conn, &snapshot_trigger_sql("nodes"))?
-                        && objects_current(conn, &snapshot_trigger_sql("edges"))?)
+                look(move |conn| {
+                    Ok(
+                        objects_current(conn, &snapshot_trigger_sql(layout, "nodes"))?
+                            && objects_current(conn, &snapshot_trigger_sql(layout, "edges"))?,
+                    )
                 }),
             ),
             (
@@ -1093,6 +1103,14 @@ impl SqliteStorage {
             .await?;
         self.record_board_format(format);
         Ok(format)
+    }
+
+    /// The layout of the file's windows, from the stamp
+    /// [`board_format`](Self::board_format) read. [`Layout::NullOpen`] until
+    /// a schema open or a stamp read has run: no stamp this build reads keeps
+    /// an open end any other way.
+    pub(crate) fn layout(&self) -> Layout {
+        self.board_format().map_or(Layout::NullOpen, layout_of)
     }
 
     fn record_board_format(&self, format: BoardFormat) {
@@ -1180,6 +1198,7 @@ impl SqliteStorage {
         } else {
             BoardFormat::Legacy
         };
+        let layout = layout_of(format);
         self.conn
             .with_conn(move |conn| {
                 // The stamp is read once here, before the set-up steps, and a
@@ -1187,11 +1206,11 @@ impl SqliteStorage {
                 // written after this read is not seen by the steps.
                 refuse_lean(read_board_format(conn, role)?, FEATURE)?;
                 #[cfg(test)]
-                let checked = check::before_receipt_steps(conn, format)?;
+                let checked = check::before_receipt_steps(conn, layout, format)?;
                 hylla_sqlite::upgrade::guarded(
                     &mut *conn,
                     |conn| receipt_probe(conn, format),
-                    |conn, _due, leave| receipt_steps(conn, format, leave),
+                    |conn, _due, leave| receipt_steps(conn, layout, format, leave),
                 )?;
                 #[cfg(test)]
                 check::after_receipt_steps(conn, format, checked)?;
@@ -1217,6 +1236,7 @@ impl SqliteStorage {
 /// the same look for each step, and a step added here needs its look there.
 pub(crate) fn receipt_steps(
     conn: &mut Connection,
+    layout: Layout,
     format: BoardFormat,
     _leave: &UpgradeLeave,
 ) -> Result<(), SqliteError> {
@@ -1232,7 +1252,7 @@ pub(crate) fn receipt_steps(
     } else {
         ensure_work_receipt_projection(conn)?;
         crate::work_embedding_jobs::ensure_schema(conn)?;
-        crate::board_embed_queue::ensure_board_embed_queue(conn)?;
+        crate::board_embed_queue::ensure_board_embed_queue(conn, layout)?;
     }
     Ok(())
 }
@@ -1253,6 +1273,7 @@ pub(crate) fn receipt_probe(
 /// Each step of [`receipt_steps`] for `format`, in its order, with the look
 /// that answers `true` when the step would write nothing.
 pub(crate) fn receipt_looks(format: BoardFormat) -> Vec<(&'static str, SchemaLook<'static>)> {
+    let layout = layout_of(format);
     let mut looks = vec![(
         "board read indexes",
         look(|conn| objects_current(conn, &work_board_read_indexes_sql())),
@@ -1272,7 +1293,10 @@ pub(crate) fn receipt_looks(format: BoardFormat) -> Vec<(&'static str, SchemaLoo
             "embedding jobs",
             look(crate::work_embedding_jobs::schema_current),
         ));
-        looks.push(("embedding queue", look(crate::board_embed_queue::current)));
+        looks.push((
+            "embedding queue",
+            look(move |conn| crate::board_embed_queue::current(conn, layout)),
+        ));
     }
     looks
 }
@@ -1834,7 +1858,13 @@ const LEAN_OWN_OBJECTS: [&str; 23] = [
 /// # Errors
 /// As [`ensure_lean_schema`], or the guard's refusal.
 pub(crate) fn lean_door(conn: &mut Connection, guard: &dyn AskLeave) -> Result<(), SqliteError> {
-    door(conn, guard, &lean_probe, &mut ensure_lean_schema)
+    let layout = layout_of(BoardFormat::Lean);
+    door(
+        conn,
+        guard,
+        &|conn| lean_probe(conn, layout),
+        &mut |conn, leave| ensure_lean_schema(conn, layout, leave),
+    )
 }
 
 /// Whether the Lean door owes the file its tables. It only reads, inside one
@@ -1842,9 +1872,12 @@ pub(crate) fn lean_door(conn: &mut Connection, guard: &dyn AskLeave) -> Result<(
 ///
 /// # Errors
 /// [`SqliteError::Backend`] if a read fails.
-pub(crate) fn lean_probe(conn: &Connection) -> Result<Probe<&'static str>, SqliteError> {
+pub(crate) fn lean_probe(
+    conn: &Connection,
+    layout: Layout,
+) -> Result<Probe<&'static str>, SqliteError> {
     probe_in_one_read(conn, |read| {
-        Ok((!keyword_index_current(read, BoardFormat::Lean)?).then_some("lean tables"))
+        Ok((!keyword_index_current(read, layout, BoardFormat::Lean)?).then_some("lean tables"))
     })
 }
 
@@ -1858,6 +1891,7 @@ pub(crate) fn lean_probe(conn: &Connection) -> Result<Probe<&'static str>, Sqlit
 /// and is left as it was.
 pub(crate) fn ensure_lean_schema(
     conn: &mut Connection,
+    layout: Layout,
     _leave: &UpgradeLeave,
 ) -> Result<(), SqliteError> {
     if !lean_objects_present(conn)? {
@@ -1868,7 +1902,7 @@ pub(crate) fn ensure_lean_schema(
         tx.commit()?;
     }
     crate::board_text::ensure_board_text(conn)?;
-    crate::board_embed_queue::ensure_board_embed_queue(conn)
+    crate::board_embed_queue::ensure_board_embed_queue(conn, layout)
 }
 
 fn lean_objects_present(conn: &Connection) -> Result<bool, SqliteError> {
@@ -1888,13 +1922,14 @@ fn lean_objects_present(conn: &Connection) -> Result<bool, SqliteError> {
 /// tables, so this door makes them as its open does.
 pub(crate) fn ensure_search_schema_for(
     conn: &mut Connection,
+    layout: Layout,
     format: BoardFormat,
 ) -> Result<(), SqliteError> {
     match format {
         BoardFormat::Legacy => SqliteStorage::ensure_search_schema_ungated(conn),
         BoardFormat::Compact => {
             crate::board_text::ensure_board_text(conn)?;
-            crate::board_embed_queue::ensure_board_embed_queue(conn)
+            crate::board_embed_queue::ensure_board_embed_queue(conn, layout)
         }
         BoardFormat::Lean => lean_door(conn, &UpgradeGuard),
     }
@@ -1902,15 +1937,20 @@ pub(crate) fn ensure_search_schema_for(
 
 /// Whether [`ensure_search_schema_for`] would write nothing on a file of
 /// `format`.
-fn keyword_index_current(conn: &Connection, format: BoardFormat) -> Result<bool, SqliteError> {
+fn keyword_index_current(
+    conn: &Connection,
+    layout: Layout,
+    format: BoardFormat,
+) -> Result<bool, SqliteError> {
     match format {
         BoardFormat::Legacy => crate::search::search_schema_current(conn),
         BoardFormat::Compact => {
-            Ok(crate::board_text::current(conn)? && crate::board_embed_queue::current(conn)?)
+            Ok(crate::board_text::current(conn)?
+                && crate::board_embed_queue::current(conn, layout)?)
         }
         BoardFormat::Lean => Ok(lean_objects_present(conn)?
             && crate::board_text::current(conn)?
-            && crate::board_embed_queue::current(conn)?),
+            && crate::board_embed_queue::current(conn, layout)?),
     }
 }
 
@@ -1987,6 +2027,14 @@ pub(crate) fn read_board_format(
     format_of_stamp(found, role)
 }
 
+/// The layout of a file's windows in `format`, the format its stamp names.
+/// Every format this build reads keeps an open end as NULL.
+pub(crate) fn layout_of(format: BoardFormat) -> Layout {
+    match format {
+        BoardFormat::Legacy | BoardFormat::Compact | BoardFormat::Lean => Layout::NullOpen,
+    }
+}
+
 fn format_of_stamp(found: i64, role: StoreRole) -> Result<BoardFormat, SqliteError> {
     if found <= CORPUS_SCHEMA_VERSION {
         return Ok(BoardFormat::Legacy);
@@ -2040,7 +2088,11 @@ fn read_schema_version(conn: &Connection, role: StoreRole) -> Result<i64, Sqlite
 /// A file another handle stamped Compact or Lean meanwhile keeps that stamp:
 /// every stamp this build reads above the corpus version is a board format's,
 /// and is never lowered.
-fn stamp_schema_version(conn: &mut Connection, role: StoreRole) -> Result<(), SqliteError> {
+fn stamp_schema_version(
+    conn: &mut Connection,
+    layout: Layout,
+    role: StoreRole,
+) -> Result<(), SqliteError> {
     let found = read_schema_version(conn, role)?;
     if found >= CORPUS_SCHEMA_VERSION {
         return Ok(());
@@ -2051,7 +2103,7 @@ fn stamp_schema_version(conn: &mut Connection, role: StoreRole) -> Result<(), Sq
         return Ok(tx.commit()?);
     }
     if found < 1 {
-        backfill_snapshot_times(&tx, &hylla_sqlite::utc::now()?)?;
+        backfill_snapshot_times(&tx, layout, &hylla_sqlite::utc::now()?)?;
     }
     let left_warning = if found < 3 {
         semver_left_warning(&convert_semver_bitpack(&tx)?)
@@ -2289,7 +2341,11 @@ fn convert_semver_bitpack(tx: &Connection) -> Result<SemverLeft, SqliteError> {
 
 /// Dates every snapshot a window already names, as `backfilled`, at
 /// [`backfilled_time`] of the upgrade running at `upgraded_at`.
-fn backfill_snapshot_times(tx: &Connection, upgraded_at: &str) -> Result<(), SqliteError> {
+fn backfill_snapshot_times(
+    tx: &Connection,
+    layout: Layout,
+    upgraded_at: &str,
+) -> Result<(), SqliteError> {
     let seen = backfilled_time(upgraded_at)?;
     for table in WINDOWED_TABLES {
         let present: bool = tx.query_row(
@@ -2300,14 +2356,14 @@ fn backfill_snapshot_times(tx: &Connection, upgraded_at: &str) -> Result<(), Sql
         if !present {
             continue;
         }
-        tx.execute(&backfill_snapshot_times_sql(table), [seen.as_str()])?;
+        tx.execute(&backfill_snapshot_times_sql(layout, table), [seen.as_str()])?;
     }
     Ok(())
 }
 
 /// Dates, at `?1`, every snapshot a window of `table` names and
 /// `snapshots` lacks: each start, and each end of a closed window.
-fn backfill_snapshot_times_sql(table: &str) -> String {
+pub(crate) fn backfill_snapshot_times_sql(layout: Layout, table: &str) -> String {
     format!(
         concat!(
             "INSERT INTO snapshots
@@ -2318,7 +2374,7 @@ fn backfill_snapshot_times_sql(table: &str) -> String {
                      UNION
                      SELECT scope_kind, artifact_id, branch, snapshot_end
                          FROM {table} WHERE ",
-            window_closed!(),
+            "{closed}",
             "
                  ) AS named
                  WHERE NOT EXISTS (
@@ -2326,7 +2382,8 @@ fn backfill_snapshot_times_sql(table: &str) -> String {
                      WHERE s.scope_kind = named.scope_kind AND s.artifact_id = named.artifact_id
                        AND s.branch = named.branch AND s.snapshot = named.snapshot)"
         ),
-        table = table
+        table = table,
+        closed = in_layout!(layout, |w| w::closed!())
     )
 }
 
@@ -2752,23 +2809,24 @@ fn edges_checked(conn: &Connection) -> Result<bool, SqliteError> {
 ///
 /// # Errors
 /// [`SqliteError::Backend`] on any SQL failure.
-fn ensure_open_edge_into_index(conn: &mut Connection) -> Result<(), SqliteError> {
-    if open_edge_into_index_current(conn)? {
+fn ensure_open_edge_into_index(conn: &mut Connection, layout: Layout) -> Result<(), SqliteError> {
+    if open_edge_into_index_current(conn, layout)? {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if open_edge_into_index_current(&tx)? {
+    if open_edge_into_index_current(&tx, layout)? {
         return Ok(());
     }
     tx.execute_batch(&format!(
-        "DROP INDEX IF EXISTS {OPEN_EDGE_INTO_INDEX};\n{OPEN_EDGE_INTO_INDEX_SQL};"
+        "DROP INDEX IF EXISTS {OPEN_EDGE_INTO_INDEX};\n{};",
+        OPEN_EDGE_INTO_INDEX_SQL.get(layout)
     ))?;
     tx.commit()?;
     Ok(())
 }
 
 /// Whether the stored definition of [`OPEN_EDGE_INTO_INDEX`] is this build's.
-fn open_edge_into_index_current(conn: &Connection) -> Result<bool, SqliteError> {
+fn open_edge_into_index_current(conn: &Connection, layout: Layout) -> Result<bool, SqliteError> {
     let stored: Option<String> = conn
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
@@ -2776,7 +2834,7 @@ fn open_edge_into_index_current(conn: &Connection) -> Result<bool, SqliteError> 
             |row| row.get(0),
         )
         .optional()?;
-    Ok(stored.as_deref() == Some(OPEN_EDGE_INTO_INDEX_SQL))
+    Ok(stored.as_deref() == Some(OPEN_EDGE_INTO_INDEX_SQL.get(layout)))
 }
 
 /// Additively grows a pre-existing `nodes` table with the
@@ -2936,6 +2994,7 @@ mod check {
 
     use super::{receipt_probe, receipt_steps};
     use crate::SqliteError;
+    use crate::window::Layout;
 
     /// What the probe and the steps said of the file before the door ran.
     pub(super) struct Before {
@@ -2948,6 +3007,7 @@ mod check {
     /// check never turns itself off.
     pub(super) fn before_receipt_steps(
         conn: &mut Connection,
+        layout: Layout,
         format: BoardFormat,
     ) -> Result<Before, SqliteError> {
         let due = receipt_probe(conn, format)? != Probe::Current;
@@ -2955,7 +3015,7 @@ mod check {
         let ran = hylla_sqlite::upgrade::guarded(
             &mut *conn,
             |_| Ok(Probe::Due(())),
-            |conn, (), leave| receipt_steps(conn, format, leave),
+            |conn, (), leave| receipt_steps(conn, layout, format, leave),
         );
         conn.pragma_update(None, "query_only", false)?;
         let would_write = match ran {
@@ -3095,14 +3155,15 @@ END;"
     /// trigger.
     #[test]
     fn the_snapshot_dating_text_is_unchanged() {
+        let layout = crate::window::Layout::NullOpen;
         for table in WINDOWED_TABLES {
             assert_eq!(
-                snapshot_trigger_sql(table),
+                snapshot_trigger_sql(layout, table),
                 snapshot_trigger_sql_as_written(table),
                 "{table}"
             );
             assert_eq!(
-                backfill_snapshot_times_sql(table),
+                backfill_snapshot_times_sql(layout, table),
                 format!(
                     "INSERT INTO snapshots
                      (scope_kind, artifact_id, branch, snapshot, created_at, backfilled)
@@ -3289,9 +3350,10 @@ END;"
     /// an identity's open row seeks through it, never the primary key's walk
     /// of every version.
     async fn assert_open_node_index(storage: &SqliteStorage) {
+        let layout = storage.layout();
         storage
             .conn
-            .with_read(|conn| {
+            .with_read(move |conn| {
                 let ddl: String = conn.query_row(
                     "SELECT sql FROM sqlite_master
                      WHERE type = 'index' AND name = 'idx_nodes_open' AND tbl_name = 'nodes'",
@@ -3304,9 +3366,9 @@ END;"
                 );
                 let get_node = crate::reads::get_node_sql();
                 for (name, sql) in [
-                    ("open_cas_row", crate::apply::OPEN_CAS_ROW_SQL),
-                    ("graft_open_carryforward", crate::apply::GRAFT_CARRYFORWARD_SQL),
-                    ("close_open_node_window", crate::apply::OPEN_NODE_WINDOW_SQL),
+                    ("open_cas_row", crate::apply::OPEN_CAS_ROW_SQL.get(layout)),
+                    ("graft_open_carryforward", crate::apply::GRAFT_CARRYFORWARD_SQL.get(layout)),
+                    ("close_open_node_window", crate::apply::OPEN_NODE_WINDOW_SQL.get(layout)),
                     ("get_node", get_node.as_str()),
                 ] {
                     let plan = conn
@@ -3333,6 +3395,7 @@ END;"
     /// The rewrite runs once: a second open changes no schema.
     #[tokio::test]
     async fn ensure_schema_narrows_the_open_edge_index_of_an_existing_database() {
+        let layout = crate::window::Layout::NullOpen;
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("hylla.db");
         let storage = SqliteStorage::open_local(&path).await.expect("open");
@@ -3378,7 +3441,7 @@ END;"
             let (sql, edges, schema_version) = stored(reopened).await;
             assert_eq!(
                 (sql, edges),
-                (OPEN_EDGE_INTO_INDEX_SQL.to_owned(), 1),
+                (OPEN_EDGE_INTO_INDEX_SQL.get(layout).to_owned(), 1),
                 "{open}"
             );
             versions.push(schema_version);
@@ -3393,6 +3456,7 @@ END;"
     /// reads it serves still answer the one open row of a long history.
     #[tokio::test]
     async fn ensure_schema_adds_the_open_node_index_to_an_existing_database() {
+        let layout = crate::window::Layout::NullOpen;
         const CLOSED: i64 = 40;
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("hylla.db");
@@ -3428,8 +3492,8 @@ END;"
         assert_open_node_index(&reopened).await;
         reopened
             .conn
-            .with_read(|conn| {
-                let mut statement = conn.prepare(crate::apply::OPEN_NODE_WINDOW_SQL)?;
+            .with_read(move |conn| {
+                let mut statement = conn.prepare(crate::apply::OPEN_NODE_WINDOW_SQL.get(layout))?;
                 let starts = statement
                     .query_map(("artifact", "history", "main", "n"), |row| {
                         row.get::<_, i64>(0)
@@ -5456,15 +5520,55 @@ END;"
         }
     }
 
+    /// The layout is read from the file's stamp, by the schema open and by a
+    /// second handle's stamp read alike. Every stamp this build reads keeps
+    /// an open end as NULL.
+    #[tokio::test]
+    async fn layout_follows_the_stamp() {
+        use crate::window::Layout;
+        let cases = [
+            ("corpus file", crate::StoreRole::Corpus, BoardFormat::Legacy),
+            ("Legacy board", crate::StoreRole::Work, BoardFormat::Legacy),
+            (
+                "Compact board",
+                crate::StoreRole::Work,
+                BoardFormat::Compact,
+            ),
+            ("Lean board", crate::StoreRole::Work, BoardFormat::Lean),
+        ];
+        for (name, role, format) in cases {
+            let dir = tempfile::tempdir().expect("dir");
+            let path = dir.path().join("store.db");
+            hylla_test_support::board_format::prepare_board_file(&path, format).expect("file");
+            let opened = SqliteStorage::open_local_as(&path, role)
+                .await
+                .expect("open");
+            opened.ensure_schema().await.expect("schema");
+            assert_eq!(opened.board_format(), Some(format), "{name}");
+            assert_eq!(opened.layout(), Layout::NullOpen, "{name}: schema open");
+            drop(opened);
+            let second = SqliteStorage::open_local_as(&path, role)
+                .await
+                .expect("second open");
+            assert_eq!(
+                second.load_board_format().await.expect("stamp"),
+                format,
+                "{name}"
+            );
+            assert_eq!(second.layout(), Layout::NullOpen, "{name}: stamp read");
+        }
+    }
+
     /// The stamp step never lowers a board format's stamp: a Compact or Lean
     /// file keeps its stamp and gets no table.
     #[test]
     fn the_stamp_step_keeps_each_board_format_stamp() {
+        let layout = crate::window::Layout::NullOpen;
         for stamp in [WORK_FORMAT_COMPACT, WORK_FORMAT_LEAN] {
             let mut conn = rusqlite::Connection::open_in_memory().expect("conn");
             conn.pragma_update(None, "user_version", stamp)
                 .expect("stamp");
-            stamp_schema_version(&mut conn, crate::StoreRole::Work).expect("stamp step");
+            stamp_schema_version(&mut conn, layout, crate::StoreRole::Work).expect("stamp step");
             let after: i64 = conn
                 .query_row("PRAGMA user_version", [], |row| row.get(0))
                 .expect("read");

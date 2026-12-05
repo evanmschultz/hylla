@@ -40,7 +40,10 @@ const inspectGraph = process.env.INSPECT === "true";
  */
 const builtPage = process.env.HYLLA_E2E_BUILT_PAGE === "1";
 
-const MOBILE_IPC_SHIM = path.resolve(__dirname, "src/mobile/ipc/core.ts");
+const MOBILE_IPC_SHIM = path.resolve(
+  import.meta.dirname,
+  "src/mobile/ipc/core.ts",
+);
 const TAURI_CORE = /[\\/]@tauri-apps[\\/]api[\\/]core\.js$/;
 const CORE_SPECIFIER = /^@tauri-apps\/api\/core(\.js)?$|(^|\/)core\.js$/;
 
@@ -339,13 +342,13 @@ export default defineConfig(
         }),
     resolve: {
       alias: {
-        "@": path.resolve(__dirname, "./src"),
+        "@": path.resolve(import.meta.dirname, "./src"),
         // gl-bench's `browser` entry is a UMD global without an ESM default
         // export; Cosmos imports its documented `module` entry as default.
         "gl-bench": glBenchEsm,
         // Shim keeps the ~117 kB CJS protocol package out of the bundle.
         "vscode-languageserver-protocol": path.resolve(
-          __dirname,
+          import.meta.dirname,
           "./src/modules/lsp/lib/protocolShim.ts",
         ),
         // The profiling renderer is the production one plus render timings.
@@ -366,16 +369,16 @@ export default defineConfig(
       rolldownOptions: {
         input:
           mode === "mobile"
-            ? { mobile: path.resolve(__dirname, "mobile.html") }
+            ? { mobile: path.resolve(import.meta.dirname, "mobile.html") }
             : {
-                main: path.resolve(__dirname, "index.html"),
-                settings: path.resolve(__dirname, "settings.html"),
+                main: path.resolve(import.meta.dirname, "index.html"),
+                settings: path.resolve(import.meta.dirname, "settings.html"),
                 // No graph.html or kanban.html: the graph and the board are
                 // panes of the one app window, so a shipped build
                 // carries no page that opens either alone. Both pages stay for
                 // `vite dev`, where Playwright drives them without Tauri.
                 ...(builtPage
-                  ? { kanban: path.resolve(__dirname, "kanban.html") }
+                  ? { kanban: path.resolve(import.meta.dirname, "kanban.html") }
                   : {}),
               },
         // Oxc drops `debugger` by default. These calls return undefined, so

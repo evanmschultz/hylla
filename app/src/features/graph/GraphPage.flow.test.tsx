@@ -41,6 +41,8 @@ const desktop = vi.hoisted(() => ({
   layouts: 0,
   /** Whether the flow's reads never end. */
   flowHangs: false,
+  /** Whether the flow's reads fail. */
+  flowFails: false,
 }));
 await vi.hoisted(async () => {
   const { mockIPC } = await import("@tauri-apps/api/mocks");
@@ -73,6 +75,7 @@ await vi.hoisted(async () => {
       if (cmd === "hylla_flow_view") {
         desktop.flows.push(args);
         if (desktop.flowHangs) return new Promise(() => {});
+        if (desktop.flowFails) throw new Error("the read failed");
         // The answer names the focus it was asked for, as the core does.
         const asked = (args as { query: { request: { focus: string } } }).query
           .request.focus;
@@ -206,6 +209,7 @@ beforeEach(() => {
   desktop.readyMounts = 0;
   desktop.layouts = 0;
   desktop.flowHangs = false;
+  desktop.flowFails = false;
 });
 afterEach(async () => {
   cleanup();
@@ -710,6 +714,43 @@ describe("the info box's room and the selected box", () => {
       await act(async () => {});
       expect(desktop.flows).toHaveLength(reads + 1);
       // No jump on the drawing the new focus replaces: only its home.
+      expect(moves()).toHaveLength(1);
+      const shown = screenRect("leaf");
+      expect(shown.x0).toBeGreaterThanOrEqual(0);
+      expect(shown.x1).toBeLessThanOrEqual(880);
+    } finally {
+      undo();
+      vi.stubGlobal("ResizeObserver", FixedObserver);
+    }
+  });
+
+  it("brings a box picked from search under the room into view by one jump on the drawing kept when the new focus's read fails", async () => {
+    const undo = sizeDrawingByRoom(1200, 800);
+    try {
+      render(<GraphPage />);
+      await waitFor(() => expect(boxes()).toEqual(["leaf", "root"]));
+      const frame = screen.getByTestId("graph-flow-frame");
+      act(() => useGraphStore.getState().select(null));
+      expect(frame.getAttribute("data-detail-room")).toBe("none");
+      panUntil(
+        "leaf",
+        "ArrowLeft",
+        (r) => r.x0 >= 0 && r.x1 > 880 && r.x1 <= 1200,
+      );
+      const layouts = desktop.layouts;
+      const reads = desktop.flows.length;
+      desktop.flowFails = true;
+      const moves = watchCamera();
+      act(() => useGraphStore.getState().select("big@main/leaf"));
+      expect(frame.getAttribute("data-detail-room")).toBe("side");
+      await waitFor(() =>
+        expect(screen.getByTestId("flow-read-error")).toBeTruthy(),
+      );
+      await act(async () => {});
+      expect(desktop.flows).toHaveLength(reads + 1);
+      // The last drawing stays: no layout, and one jump shows the box whole.
+      expect(desktop.layouts).toBe(layouts);
+      expect(boxes()).toEqual(["leaf", "root"]);
       expect(moves()).toHaveLength(1);
       const shown = screenRect("leaf");
       expect(shown.x0).toBeGreaterThanOrEqual(0);

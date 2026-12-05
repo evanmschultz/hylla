@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import {
   type FileHandle,
   open,
@@ -22,6 +22,7 @@ import {
   type TestInfo,
   test,
 } from "./protocol-capture";
+import { missingDatabaseSkipReason } from "./retired-fixture";
 
 /**
  * FE3b — exact declaration-view Cosmos scale lock against the LIVE devserver.
@@ -436,7 +437,7 @@ async function sha256Handle(handle: FileHandle): Promise<string> {
   });
 }
 
-/** Resolves the documented dogfood DB relative to the worktree, never `app/`. */
+/** Resolves the fixture DB relative to the worktree, never `app/`. */
 function databasePath(): string {
   const appRoot = process.cwd().endsWith("/app")
     ? process.cwd()
@@ -1678,11 +1679,16 @@ async function measureCamera(
 }
 
 test.describe("graph @ exact 65,275 declarations (live devserver)", () => {
-  // Runs before the fixture-identity evidence below: without the corpus there is
-  // no measurement to attribute, and the serial mode would report the remaining
-  // tests as "did not run" behind a failure that is harness, not product.
+  // Runs before the fixture-identity evidence below: without the corpus or its
+  // database file there is no measurement to attribute, and the serial mode
+  // would report the remaining tests as "did not run" behind a failure that is
+  // harness, not product. The fixture database is deleted, so both skips name
+  // the card that owes a current-schema fixture.
   test.beforeEach(async ({ request }) => {
     await skipUnlessDogfoodCorpus(request);
+    const dbPath = databasePath();
+    const missing = missingDatabaseSkipReason(dbPath, existsSync(dbPath));
+    test.skip(missing !== null, missing ?? "");
   });
 
   test("loads every node + fills its area at each viewport, zero errors", async ({

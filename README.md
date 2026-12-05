@@ -367,9 +367,10 @@ language whose server is not installed is refused, and the error names the serve
 - **Files Hylla cannot parse** refuse the whole ingest before anything is written. Each is named.
   Leave them out with **`--ignore PATTERN`** (gitignore syntax, repeatable, not saved).
 - **`--artifact-id`** names the artifact (default: the repository's id from its origin address,
-  or the folder's name outside git). The branch is always the one the checkout has checked out;
-  there is no flag for it. So a worktree is ingested under its repository and its own branch, a
-  folder outside git under `main`, and a detached HEAD is refused. The same source under a
+  else the real path of its main checkout, or the folder's real path outside git; the home folder
+  is written as `~`). The branch is always the one the checkout has checked out; there is no flag
+  for it. So a worktree is ingested under its repository and its own branch, a folder outside git
+  under `main`, and a detached HEAD is refused. The same source under a
   different artifact id gets its own history and its own embedding work.
 - **Git history.** On a clean git checkout, Hylla records the first-parent commit number and the
   commit hash; a shallow clone is refused. `--release-version MAJOR.MINOR.PATCH` records a release

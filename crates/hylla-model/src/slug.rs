@@ -8,12 +8,14 @@
 //! [`SlugDeduper`] implements the intra-file same-title disambiguation rule:
 //! when multiple sections share a title within the same parent container in
 //! the same file, occurrences after the first get a positional suffix
-//! (`overview`, `overview-2`, `overview-3`, ...). Cross-file collisions are
+//! (`overview`, `overview-2`, `overview-3`, ...), and a suffix never lands
+//! on a slug a sibling already holds (`foo`, `foo`, `foo-2` mint `foo`,
+//! `foo-2`, `foo-2-2`). Cross-file collisions are
 //! already disambiguated by the `<file-path>` node-ID component, so the
 //! deduper is keyed by an explicit scope key (typically `file_path` +
 //! parent-chain), not globally.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Derives a deterministic slug from a heading title.
 ///
@@ -61,7 +63,19 @@ pub fn derive_slug(title: &str) -> String {
 /// representation the builder uses.
 #[derive(Debug, Default)]
 pub struct SlugDeduper {
-    counts: HashMap<(String, String), u32>,
+    /// What each scope key has handed out.
+    scopes: HashMap<String, ScopeSlugs>,
+}
+
+/// The slugs one scope key has handed out.
+#[derive(Debug, Default)]
+struct ScopeSlugs {
+    /// Every slug handed out in the scope.
+    taken: HashSet<String>,
+    /// Per base slug, the lowest suffix not yet tried: every lower one is
+    /// taken, so a search starts here and a run of one name costs one step
+    /// per sibling.
+    next_suffix: HashMap<String, u32>,
 }
 
 impl SlugDeduper {
@@ -70,17 +84,30 @@ impl SlugDeduper {
         Self::default()
     }
 
-    /// Returns the next slug for `base_slug` within `scope_key`: the first
-    /// call returns `base_slug` unchanged, subsequent calls append `-N` for
-    /// the Nth occurrence (`overview`, `overview-2`, `overview-3`, ...).
+    /// Returns the next slug for `base_slug` within `scope_key`:
+    /// `base_slug` itself while no earlier call in that scope took it, else
+    /// `base_slug-N` for the lowest `N >= 2` no earlier call took
+    /// (`overview`, `overview-2`, `overview-3`, ...). No two calls in one
+    /// scope return the same slug.
     pub fn next(&mut self, scope_key: &str, base_slug: &str) -> String {
-        let key = (scope_key.to_owned(), base_slug.to_owned());
-        let count = self.counts.entry(key).or_insert(0);
-        *count += 1;
-        if *count == 1 {
-            base_slug.to_owned()
-        } else {
-            format!("{base_slug}-{count}")
+        let scope = match self.scopes.get_mut(scope_key) {
+            Some(scope) => scope,
+            None => self.scopes.entry(scope_key.to_owned()).or_default(),
+        };
+        if !scope.taken.contains(base_slug) {
+            scope.taken.insert(base_slug.to_owned());
+            return base_slug.to_owned();
+        }
+        let n = match scope.next_suffix.get_mut(base_slug) {
+            Some(n) => n,
+            None => scope.next_suffix.entry(base_slug.to_owned()).or_insert(2),
+        };
+        loop {
+            let slug = format!("{base_slug}-{n}");
+            *n += 1;
+            if scope.taken.insert(slug.clone()) {
+                return slug;
+            }
         }
     }
 }
@@ -139,6 +166,21 @@ mod tests {
         let base = derive_slug("---");
         assert_eq!(dedup.next(scope, &base), "section");
         assert_eq!(dedup.next(scope, &base), "section-2");
+    }
+
+    /// A stepped suffix never lands on a slug a sibling holds literally, in
+    /// either order: `foo, foo, foo-2` and `foo-2, foo, foo` mint three
+    /// distinct slugs.
+    #[test]
+    fn a_stepped_suffix_never_takes_a_literal_sibling_slug() {
+        for (bases, expected) in [
+            (["foo", "foo", "foo-2"], ["foo", "foo-2", "foo-2-2"]),
+            (["foo-2", "foo", "foo"], ["foo-2", "foo", "foo-3"]),
+        ] {
+            let mut dedup = SlugDeduper::new();
+            let got: Vec<String> = bases.iter().map(|b| dedup.next("README.md", b)).collect();
+            assert_eq!(got, expected, "{bases:?}");
+        }
     }
 
     #[test]

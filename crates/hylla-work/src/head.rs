@@ -1723,9 +1723,10 @@ impl WorkGraph {
     }
 
     /// "Your order" as far as `cards` need it, with `ahead` laid over it: the columns
-    /// they sit in, the column a decision ahead sends a card to, and the cards it
-    /// sends; and the saved orders of those columns. No other column is read, so the
-    /// answer names only these columns and says nothing of the rest.
+    /// they show in, the column a decision ahead sends one of them to, and the cards
+    /// it sends; and the saved orders of those columns. No other column is read, so the
+    /// answer names only these columns and says nothing of the rest. When the decided
+    /// column is not among them, its list holds only the cards the decisions name.
     ///
     /// # Errors
     /// Invalid stored facts of a card read, a malformed order row, a card a decision
@@ -1736,15 +1737,14 @@ impl WorkGraph {
         ahead: &crate::settings_request::DecisionsAhead,
         at: Snapshot,
     ) -> Result<(BoardOrder, SavedOrders), WorkError> {
-        let mut columns = columns_of(cards);
-        columns.extend(ahead.column.iter().cloned());
-        self.places_in_columns_at(columns, ahead, at).await
+        self.places_in_columns_at(Self::card_columns(cards, ahead), ahead, at)
+            .await
     }
 
-    /// The columns the one card whose facts are `card` can show in with `ahead`
+    /// The columns the cards whose facts are `card` can show in with `ahead`
     /// laid over the order. A decision takes its card out of the column it sits
     /// in and puts it into [`DecisionsAhead::column`]; it changes no other
-    /// column. So the decided column's order rows can move this card only when
+    /// column. So the decided column's order rows can move a card only when
     /// it shows there: when it sits there, which its own column gives, or when a
     /// decision moves it there (a card that is not archived and holds a column
     /// of its own; a run's card keeps its step's column). An archived card shows

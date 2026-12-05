@@ -60,7 +60,7 @@ async function openAndType(
   const box = detail.getByRole("textbox", {
     name: `Your reply to: ${HEADLINE}`,
   });
-  // The box starts folded (DL-605 item 3); the person opens it and writes.
+  // The box starts folded; the person opens it and writes.
   await openPinnedBox(detail);
   await box.click();
   await expect(box).toBeFocused();
@@ -456,9 +456,9 @@ test.describe("an open card stays open (live devserver)", () => {
       } else {
         await expect(detail.getByTestId("draft-card-gone")).toBeVisible();
         await expect(send).toHaveAttribute("aria-disabled", "true");
-        // The held reason leads; the shortcut hint shares the description.
+        // Read with the gone notice over the box, the one place it is said.
         await expect(send).toHaveAccessibleDescription(
-          /^This card was deleted, so nothing can be sent to it\./,
+          /^This card was deleted, so nothing can be sent to it,/,
         );
         const attempted: string[] = [];
         page.on("request", (request) => {

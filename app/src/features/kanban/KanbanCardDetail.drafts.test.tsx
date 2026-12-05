@@ -33,7 +33,7 @@ await vi.hoisted(async () => {
 
 /**
  * The person's comment and answer drafts on a card are the board's as well
- * as this device's (DL-738): what another device left opens here, what is
+ * as this device's: what another device left opens here, what is
  * typed here reaches the board with no one picked, and a send takes the
  * board's copy away. The desktop and the phone run the same boxes.
  */
@@ -218,9 +218,8 @@ for (const build of ["desktop", "phone"] as const) {
       expect(descriptions.every((id) => document.getElementById(id))).toBe(
         true,
       );
-      expect(
-        descriptions.map((id) => document.getElementById(id)?.textContent),
-      ).toContain("This card was deleted, so nothing can be sent to it.");
+      // Read with the gone notice over the box, the one place it is said.
+      expect(descriptions).toContain(gone.id);
       await act(async () => {
         fireEvent.click(send());
       });
@@ -385,9 +384,7 @@ describe("an answer draft on the board", () => {
       .filter(Boolean);
     expect(descriptions.length).toBeGreaterThan(0);
     expect(descriptions.every((id) => document.getElementById(id))).toBe(true);
-    expect(
-      descriptions.map((id) => document.getElementById(id)?.textContent),
-    ).toContain("This card was deleted, so nothing can be sent to it.");
+    expect(descriptions).toContain(gone.id);
     await act(async () => {
       fireEvent.click(send);
     });
@@ -495,6 +492,65 @@ describe("an answer draft on the board", () => {
       ).toBeUndefined(),
     );
   });
+});
+
+describe("a deleted card's view", () => {
+  const cases = [
+    {
+      name: "the comment box",
+      form: "kanban-comment-form",
+      target: { card_id: CARD },
+      shown: () => card(),
+    },
+    {
+      name: "the reply box",
+      form: "kanban-answer-form",
+      target: { card_id: CARD, question_id: QUESTION },
+      shown: () =>
+        card({
+          author: "planner",
+          writers: ["planner", ME],
+          questions: [
+            {
+              id: QUESTION,
+              author: "planner",
+              title: "Ship it?",
+              body: "Ship it?",
+              caused_by: null,
+              answers: [],
+              to: [ME],
+            },
+          ],
+        }),
+    },
+  ];
+
+  it("says the card was deleted once, and Send is described by that one notice", async () => {
+    for (const c of cases) {
+      const board = new DraftBoard();
+      board.put(c.target, "Begun", ["planner"]);
+      panel(c.shown(), board);
+      await waitFor(() => expect(box(c.form).value).toBe("Begun"));
+      const form = screen.getByTestId(c.form);
+      board.deleteCard();
+      fireEvent.change(box(c.form), { target: { value: "Begun, now gone" } });
+      const gone = await within(form).findByTestId(
+        "draft-card-gone",
+        {},
+        { timeout: 3000 },
+      );
+      const said = [...document.body.querySelectorAll("*")].filter(
+        (el) =>
+          el.children.length === 0 &&
+          (el.textContent ?? "").includes("card was deleted"),
+      );
+      expect(said, c.name).toEqual([gone]);
+      const send = within(form).getByRole("button", { name: /^Send/ });
+      expect(send.getAttribute("aria-describedby"), c.name).toBe(gone.id);
+      expect(gone.textContent, c.name).toContain("nothing can be sent to it");
+      cleanup();
+    }
+  }, 15_000);
 });
 
 describe("a comment sent", () => {

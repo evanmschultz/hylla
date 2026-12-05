@@ -165,11 +165,11 @@ export function StateChip({
   return (
     <span
       data-state-chip=""
-      className="group relative inline-flex min-h-(--touch-target) max-w-full min-w-0 shrink items-center"
+      className="group relative inline-flex min-h-(--touch-target) max-w-full min-w-0 shrink items-center has-[select:disabled]:[&>span]:opacity-60 has-[select:focus-visible]:[&>span]:outline-2 has-[select:focus-visible]:[&>span]:outline-ring"
     >
       <span
         title={words}
-        className="pointer-events-none inline-flex min-h-6 min-w-0 items-center gap-1 rounded-md border bg-card px-2 text-small group-hover:bg-accent group-has-[select:disabled]:opacity-60 group-has-[select:focus-visible]:outline-2 group-has-[select:focus-visible]:outline-ring"
+        className="pointer-events-none inline-flex min-h-6 min-w-0 items-center gap-1 rounded-md border bg-card px-2 text-small group-hover:bg-accent"
       >
         {dot}
         <span aria-hidden className="min-w-0 truncate">

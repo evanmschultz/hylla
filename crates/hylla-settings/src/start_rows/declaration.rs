@@ -6,12 +6,11 @@
 //! `"model": ...`, the profile's default model, when it names one. Both are the shapes the
 //! store and the seed files write.
 
-use serde::Deserialize;
 use serde_json::Value as Json;
 
 use super::{
-    ProfileDeclaration, StartEntry, StartProfile, StartRowsError, StartWord, check_profile_model,
-    stored_entries,
+    ComponentDeclaration, ProfileDeclaration, StartEntry, StartProfile, StartRowsError, StartWord,
+    check_profile_model, stored_entries,
 };
 use crate::key_shape::key_like;
 use crate::{ProfileName, SettingsDb};
@@ -110,14 +109,6 @@ pub struct StartRowSet {
     pub previous: Option<Json>,
 }
 
-/// The one shape a component declaration takes. `deny_unknown_fields`, so a misspelled key is
-/// refused rather than dropped.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Declaration {
-    words: Vec<StartWord>,
-}
-
 /// The row name `raw` gives, for a row of kind `row`. A key-like name is refused and not
 /// shown.
 pub(super) fn row_name(row: Row, raw: &str) -> Result<ProfileName, StartRowsError> {
@@ -194,7 +185,7 @@ impl SettingsDb {
         declaration: &str,
     ) -> Result<StartRowSet, StartRowsError> {
         let name = row_name(Row::Component, name)?;
-        let Declaration { words } = parse(Row::Component, declaration)?;
+        let ComponentDeclaration { words } = parse(Row::Component, declaration)?;
         // A rival can create or delete the component between two calls, so each miss tries
         // the other call once.
         let mut made = false;
@@ -444,7 +435,7 @@ mod tests {
     /// nothing; so is one that would break a profile that names the component, and the
     /// refusal names that profile.
     ///
-    /// Red: in `Declaration`, drop `#[serde(deny_unknown_fields)]`.
+    /// Red: in `ComponentDeclaration`, drop `#[serde(deny_unknown_fields)]`.
     #[tokio::test]
     async fn a_declaration_that_is_no_declaration_or_breaks_a_profile_is_refused() {
         let db = seeded().await;

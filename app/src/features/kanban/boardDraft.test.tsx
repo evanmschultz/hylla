@@ -54,7 +54,7 @@ await vi.hoisted(async () => {
 
 /**
  * A comment or answer draft kept on the board, so every device the person
- * uses opens it (DL-738), with this device's own copy for offline writing.
+ * uses opens it, with this device's own copy for offline writing.
  */
 
 beforeEach(() => stubDraftStorage());
@@ -209,7 +209,7 @@ describe("the notices beside a draft, as a card's box says them", () => {
   });
 });
 
-describe("a comment draft on the board (DL-738)", () => {
+describe("a comment draft on the board", () => {
   it("opens what another device saved, picks and all, in an empty box", async () => {
     const { board, d } = setUp();
     board.put(TARGET, "Started on the phone", ["planner"]);
@@ -759,7 +759,7 @@ describe("a comment draft on the board (DL-738)", () => {
     fireEvent.change(box(), { target: { value: "Words for a card, more" } });
     const notice = await screen.findByTestId("draft-card-gone");
     expect(notice.textContent).toBe(
-      "This card was deleted, so this draft is no longer kept on the board. Your words are still here: copy them before you leave.",
+      "This card was deleted, so nothing can be sent to it, and this draft is no longer kept on the board. Your words are still here: copy them before you leave.",
     );
     expect(notice.getAttribute("role")).toBe("status");
     expect(typed()).toBe("Words for a card, more");

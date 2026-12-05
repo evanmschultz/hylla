@@ -412,6 +412,11 @@ const REMOVED_UNREAD: &str =
 const REMOVED_UNSAVED: &str =
     "The list of removed devices was not saved. A device removed while it was off may not be told so after a restart.";
 
+/// The app log rotates at this size: the plugin's 40 KB default holds only minutes of history.
+const LOG_FILE_BYTES: u128 = 5_000_000;
+/// Rotated log files kept: the plugin removes older ones, so the folder stays near 25 MB.
+const LOG_FILES_KEPT: usize = 5;
+
 /// Every remote-terminal fault the watcher sees, or `null` once it clears.
 const REMOTE_FAULT_EVENT: &str = "hylla:remote-terminal-fault";
 /// The whole live connection list, on every join and every leave.
@@ -2507,6 +2512,8 @@ pub fn run() {
                 // Its Trace records carry every WebSocket payload, including
                 // the remote terminal's AUTH secret.
                 .level_for("tungstenite", tauri_plugin_log::log::LevelFilter::Debug)
+                .max_file_size(LOG_FILE_BYTES)
+                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(LOG_FILES_KEPT))
                 .build(),
         )
         // After the log plugin, so what it moved is logged.

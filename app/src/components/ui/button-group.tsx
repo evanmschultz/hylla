@@ -1,13 +1,12 @@
+import { Separator } from "@/components/ui/separator";
+import { cn } from "@/lib/utils";
 import { cva, type VariantProps } from "class-variance-authority";
 import { Slot } from "radix-ui";
-
-import { cn } from "@/lib/utils";
-import { Separator } from "@/components/ui/separator";
 
 // Rendered as a <fieldset>, whose UA `min-inline-size: min-content` survives
 // Tailwind preflight; `min-w-0` lets the group shrink like the div it replaces.
 const buttonGroupVariants = cva(
-  "group/button-group flex w-fit min-w-0 items-stretch *:focus-visible:relative *:focus-visible:z-10 has-[>[data-slot=button-group]]:gap-2 has-[>[data-variant=outline]]:*:data-[slot=input-group]:border-border has-[>[data-variant=outline]]:*:data-[slot=select-trigger]:border-border has-[>[data-variant=outline]]:[&>[data-slot=input-group]:has(:focus-visible)]:border-ring has-[>[data-variant=outline]]:[&>[data-slot=select-trigger]:focus-visible]:border-ring has-[select[aria-hidden=true]:last-child]:[&>[data-slot=select-trigger]:last-of-type]:rounded-r-md [&>[data-slot=select-trigger]:not([class*='w-'])]:w-fit [&>input]:flex-1 has-[>[data-variant=outline]]:[&>input]:border-border has-[>[data-variant=outline]]:[&>input:focus-visible]:border-ring",
+  "group/button-group flex w-fit min-w-0 items-stretch *:focus-visible:relative *:focus-visible:z-10 has-[>[data-slot=button-group]]:gap-2 [&>[data-variant=outline]~[data-slot=input-group]]:border-border [&>[data-slot=input-group]:has(~[data-variant=outline])]:border-border [&>[data-variant=outline]~[data-slot=select-trigger]]:border-border [&>[data-slot=select-trigger]:has(~[data-variant=outline])]:border-border [&>[data-variant=outline]~[data-slot=input-group]:has(:focus-visible)]:border-ring [&>[data-slot=input-group]:has(:focus-visible):has(~[data-variant=outline])]:border-ring [&>[data-variant=outline]~[data-slot=select-trigger]:focus-visible]:border-ring [&>[data-slot=select-trigger]:focus-visible:has(~[data-variant=outline])]:border-ring [&>[data-slot=select-trigger]:last-of-type:has(~select[aria-hidden=true]:last-child)]:rounded-r-md [&>[data-slot=select-trigger]:not([class*='w-'])]:w-fit [&>input]:flex-1 has-[>[data-variant=outline]]:[&>input]:border-border has-[>[data-variant=outline]]:[&>input:focus-visible]:border-ring",
   {
     variants: {
       orientation: {

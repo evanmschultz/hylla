@@ -20,8 +20,8 @@
 //! snapshot, from its own open row's start, so the store closes that row in
 //! place. This is the store's own rule for a restated node: a dropped edge is
 //! closed only when its kind is in `INGEST_OWNED_OUTBOUND_KINDS`, the kinds
-//! this ingest writes from the node. Every other kind (a rename alias, a
-//! retraction verb, a finding, a concept edge) is written by another surface:
+//! this ingest writes from the node. Every other kind (a retraction verb, a
+//! finding, a concept edge) is written by another surface:
 //! it stays open, and the node and its file stay kept. A drop whose window
 //! cannot close forward restates the node with its file as before.
 //!
@@ -478,13 +478,13 @@ mod tests {
 
     /// A kept node's dropped edge is closed in place when the store's own rule
     /// for a restated node would close it, an ingest-owned kind, and left open
-    /// when that rule keeps it, any other kind such as a rename alias. Either
+    /// when that rule keeps it, any other kind such as a finding. Either
     /// way the node keeps its row and its file stays kept.
     #[test]
     fn a_dropped_edge_closes_in_place_only_when_its_kind_is_ingest_owned() {
-        let renamed = |to: &str, start: i64| {
+        let flags = |to: &str, start: i64| {
             let mut edge = calls("a.rs/f", to, start);
-            edge.relation_kind = Some("renamed-to".into());
+            edge.relation_kind = Some("flags".into());
             edge
         };
         let closed_call = |to: &str| {
@@ -517,17 +517,17 @@ mod tests {
                 written: vec![closed_call("b.rs/g")],
             },
             Case {
-                name: "an alias the candidate does not declare",
-                prior: vec![renamed("b.rs/h", 1)],
+                name: "a finding edge the candidate does not declare",
+                prior: vec![flags("b.rs/h", 1)],
                 drops_call: false,
                 declared: vec![],
                 written: vec![],
             },
             Case {
-                name: "an alias beside another declared alias",
-                prior: vec![renamed("b.rs/h", 1), renamed("b.rs/k", 1)],
+                name: "a finding edge beside another declared one",
+                prior: vec![flags("b.rs/h", 1), flags("b.rs/k", 1)],
                 drops_call: false,
-                declared: vec![renamed("b.rs/k", 2)],
+                declared: vec![flags("b.rs/k", 2)],
                 written: vec![],
             },
         ];

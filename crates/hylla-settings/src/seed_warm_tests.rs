@@ -10,8 +10,8 @@ use serde_json::json;
 use crate::db::Value;
 use crate::retry::contention::{hold_write_lock_forever, open_contending_pair, release_write_lock};
 use crate::{
-    AgentHost, BodySeed, ComponentSeed, Description, NewAgentRecord, ProfileName, ProfileSeed,
-    SettingsDb, SettingsError, ShortId,
+    AgentExit, AgentHost, BodySeed, ComponentSeed, Description, NewAgentRecord, ProfileName,
+    ProfileSeed, SettingsDb, SettingsError, ShortId,
 };
 
 /// Sets every start records keys in, from the shipped files and [`prompts`].
@@ -309,6 +309,83 @@ async fn the_lost_pass_over_a_live_host_takes_no_write_lock() {
         Vec::new()
     };
     assert_eq!(marked.marked_lost, want, "{marked}");
+}
+
+/// The end of a terminal no living or lost agent holds takes no write lock: under the rival's
+/// held lock it reads, finds no holder and returns, for a plain tab no record names and for a
+/// tab a starting record holds. Its control: once that record is living the same end has a
+/// record to write, so under the held lock it fails loud, and once the lock is gone it ends the
+/// record. Fails when the end of every plain tab opens a write transaction.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_a_terminal_no_agent_holds_takes_no_write_lock() {
+    let (_dir, holder, contender) = open_contending_pair().await;
+    no_wait(&contender).await;
+    start(&contender, 1).await.expect("a cold start seeds");
+    let type_id: String = contender
+        .conn()
+        .query("SELECT uuid FROM agent_types ORDER BY name", ())
+        .await
+        .expect("read")
+        .next()
+        .expect("a shipped agent type")
+        .get(0)
+        .expect("uuid");
+    let hosts = tempfile::tempdir().expect("tempdir");
+    let host = AgentHost::claim(hosts.path()).expect("claim");
+    let short_id = ShortId::parse("aaaaaa").expect("a short id");
+    contender
+        .agent_record_save(&NewAgentRecord {
+            short_id: short_id.clone(),
+            name: "builder-1".to_owned(),
+            type_id,
+            terminal: Some("term-1".to_owned()),
+            start_folder: "/agents/aaaaaa".into(),
+            hylla_made_start_folder: true,
+            working_folder: None,
+            started_at: time::OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("a time"),
+            host: host.mark(),
+        })
+        .await
+        .expect("saved");
+    let ended_at = time::OffsetDateTime::from_unix_timestamp(1_800_000_100).expect("a time");
+    let before = dump(&contender, true).await;
+
+    hold_write_lock_forever(&holder).await;
+    for terminal in ["term-9", "term-1"] {
+        let none = tokio::time::timeout(
+            Duration::from_secs(5),
+            contender.agent_record_end_holding_terminal(terminal, ended_at, AgentExit::Unknown),
+        )
+        .await
+        .expect("must not hang")
+        .unwrap_or_else(|e| panic!("{terminal}: an end with no holder takes no write lock: {e}"));
+        assert_eq!(none, None, "{terminal}");
+    }
+    assert_eq!(dump(&contender, true).await, before, "and changes no row");
+
+    release_write_lock(&holder).await;
+    contender
+        .agent_record_mark_living(&short_id)
+        .await
+        .expect("living");
+    hold_write_lock_forever(&holder).await;
+    let refused = tokio::time::timeout(
+        Duration::from_secs(5),
+        contender.agent_record_end_holding_terminal("term-1", ended_at, AgentExit::Unknown),
+    )
+    .await
+    .expect("must not hang");
+    assert!(
+        matches!(refused, Err(SettingsError::LockRetryExhausted { .. })),
+        "an end with a holder must take the lock, got {refused:?}"
+    );
+    release_write_lock(&holder).await;
+    let ended = contender
+        .agent_record_end_holding_terminal("term-1", ended_at, AgentExit::Unknown)
+        .await
+        .expect("the next end writes")
+        .expect("its holder");
+    assert_eq!(ended.agent.short_id, short_id);
 }
 
 /// A fresh file seeds as before, and seeding it again changes nothing at all:

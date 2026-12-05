@@ -408,6 +408,10 @@ export function EmbeddingRoutePanel() {
     }
 
     setBusy(true);
+    // Two rows in two writes: no backend call writes both at once. Once the
+    // provider row has landed, a failed model write leaves half a route, and
+    // the person must hear which half.
+    let providerSaved = "";
     try {
       // The row this save writes is re-read HERE, at the irreversible step. The
       // same settings db is written by another window, the Tauri command and
@@ -492,6 +496,7 @@ export function EmbeddingRoutePanel() {
         updated_at: 0,
       };
       await client.providerSettingsUpsert(provider);
+      providerSaved = providerId;
 
       const setting: AlgoModelSetting = {
         ...(fresh.model?.setting ?? {}),
@@ -511,7 +516,14 @@ export function EmbeddingRoutePanel() {
       setFormError(null);
       await reload();
     } catch (e) {
-      setFormError(e instanceof HyllaClientError ? e.message : String(e));
+      const why = e instanceof HyllaClientError ? e.message : String(e);
+      if (!providerSaved) return setFormError(why);
+      setFormError(
+        `The endpoint for ${providerSaved} was saved. The model was not: ${why}. Save again to finish the route.`,
+      );
+      // Re-read so the snapshot this form saves over holds the endpoint just
+      // written: saving again must not read it as a write from elsewhere.
+      await reload();
     } finally {
       setBusy(false);
     }

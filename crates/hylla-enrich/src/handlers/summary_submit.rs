@@ -191,9 +191,9 @@ where
     // Each request item is a complete pinned read → authorization →
     // context → CAS write cycle. Do not preflight a whole batch and write
     // later: a parent following its child in one request must see the
-    // child's completed write, and a repeated target must advance its
-    // review pass once per position. `outcomes[i]` always belongs to
-    // `items[i]`, including every refusal.
+    // child's completed write, and a repeated target must see its first
+    // position's summary and be refused, since a version holds one summary.
+    // `outcomes[i]` always belongs to `items[i]`, including every refusal.
     let mut outcomes = Vec::with_capacity(items.len());
     for item in items {
         let node_id = item.node_id;

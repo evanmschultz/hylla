@@ -10,6 +10,7 @@
 use hylla_model::{NodeId, Scope, Snapshot};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
+use crate::window::Layout;
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
 /// `next_try_ms` has two meanings. On a waiting row it is when the row is
@@ -157,12 +158,12 @@ pub(crate) fn triggers_current(conn: &Connection) -> Result<bool, SqliteError> {
 
 /// Whether [`ensure_board_embed_queue`] would write nothing: both tables,
 /// both indexes and every trigger as written, and the guard in place.
-pub(crate) fn current(conn: &Connection) -> Result<bool, SqliteError> {
+pub(crate) fn current(conn: &Connection, layout: Layout) -> Result<bool, SqliteError> {
     Ok(objects_present(conn)?
         && crate::board_embed_state::table_present(conn)?
         && indexes_current(conn)?
         && triggers_current(conn)?
-        && crate::board_embed_guard::guard_in_place(conn)?)
+        && crate::board_embed_guard::guard_in_place(conn, layout)?)
 }
 
 /// Makes the queue, the worker's state table and, on a file with vectors,
@@ -170,8 +171,11 @@ pub(crate) fn current(conn: &Connection) -> Result<bool, SqliteError> {
 /// indexes, every trigger as written and the guard in place takes no lock
 /// and no write. Otherwise one immediate transaction creates what is missing
 /// and remakes an index or a trigger whose text differs.
-pub(crate) fn ensure_board_embed_queue(conn: &mut Connection) -> Result<(), SqliteError> {
-    if current(conn)? {
+pub(crate) fn ensure_board_embed_queue(
+    conn: &mut Connection,
+    layout: Layout,
+) -> Result<(), SqliteError> {
+    if current(conn, layout)? {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -187,7 +191,7 @@ pub(crate) fn ensure_board_embed_queue(conn: &mut Connection) -> Result<(), Sqli
             tx.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}; {wanted};"))?;
         }
     }
-    crate::board_embed_guard::ensure_guard(&tx)?;
+    crate::board_embed_guard::ensure_guard(&tx, layout)?;
     tx.commit()?;
     Ok(())
 }
@@ -319,13 +323,14 @@ mod tests {
     /// are not due are never read.
     #[test]
     fn the_page_read_uses_the_due_index_and_no_sort() {
+        let layout = crate::window::Layout::NullOpen;
         let mut conn = Connection::open_in_memory().expect("open");
         conn.execute_batch(
             "CREATE TABLE nodes (scope_kind TEXT, artifact_id TEXT, branch TEXT, node_id TEXT,
                  kind TEXT, name TEXT, snapshot_start INTEGER, snapshot_end INTEGER, content TEXT);",
         )
         .expect("nodes");
-        ensure_board_embed_queue(&mut conn).expect("queue");
+        ensure_board_embed_queue(&mut conn, layout).expect("queue");
         let mut stmt = conn
             .prepare(&format!("EXPLAIN QUERY PLAN {PAGE_SQL}"))
             .expect("plan");
@@ -349,6 +354,7 @@ mod tests {
     /// connection holds the write lock, and changes nothing.
     #[test]
     fn a_current_queue_takes_no_lock_and_writes_nothing() {
+        let layout = crate::window::Layout::NullOpen;
         let dir = tempfile::tempdir().expect("dir");
         let path = dir.path().join("board.db");
         let mut conn = Connection::open(&path).expect("open");
@@ -357,13 +363,13 @@ mod tests {
                  kind TEXT, name TEXT, snapshot_start INTEGER, snapshot_end INTEGER, content TEXT);",
         )
         .expect("nodes");
-        ensure_board_embed_queue(&mut conn).expect("first");
+        ensure_board_embed_queue(&mut conn, layout).expect("first");
         let changes = conn.total_changes();
         let holder = Connection::open(&path).expect("holder");
         holder
             .execute_batch("BEGIN IMMEDIATE")
             .expect("hold the lock");
-        ensure_board_embed_queue(&mut conn).expect("a current file needs no lock");
+        ensure_board_embed_queue(&mut conn, layout).expect("a current file needs no lock");
         assert_eq!(conn.total_changes(), changes);
         holder.execute_batch("ROLLBACK").expect("release");
     }

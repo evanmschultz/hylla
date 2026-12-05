@@ -373,6 +373,7 @@ async fn an_older_board_shape_is_due_at_its_receipt_step_and_current_after_the_d
 /// every write refused and finish: the look and the steps agree.
 #[tokio::test]
 async fn the_receipt_steps_write_nothing_on_a_file_the_probe_calls_current() {
+    let layout = crate::window::Layout::NullOpen;
     for shape in board_shapes() {
         let dir = tempfile::tempdir().expect("dir");
         let path = dir.path().join("store.db");
@@ -392,7 +393,7 @@ async fn the_receipt_steps_write_nothing_on_a_file_the_probe_calls_current() {
                 let ran = hylla_sqlite::upgrade::guarded(
                     &mut *conn,
                     |_| Ok(Probe::Due(())),
-                    |conn, (), leave| crate::schema::receipt_steps(conn, format, leave),
+                    |conn, (), leave| crate::schema::receipt_steps(conn, layout, format, leave),
                 );
                 conn.pragma_update(None, "query_only", false)?;
                 ran
@@ -602,15 +603,19 @@ async fn a_current_file_of_another_width_is_refused() {
 /// Each line of `schema_steps`, and the look the probe holds for it. A step added to `schema_steps` fails this test until
 /// its look is in `schema_looks` and listed here: without the look a file
 /// owing only that step would be called current and never get it.
-const STEP_LOOKS: [(&str, Option<&str>); 29] = [
+const STEP_LOOKS: [(&str, Option<&str>); 30] = [
     ("let format = read_board_format(conn, self.role)?;", None),
+    ("let layout = layout_of(format);", None),
     // Refuses a Lean file and writes nothing, so it holds no look.
     ("refuse_lean(format, \"the Legacy schema steps\")?;", None),
     (
         "ensure_snapshot_column_names(conn)?;",
         Some("snapshot column names"),
     ),
-    ("conn.execute_batch(SCHEMA_SQL)?;", Some("core tables")),
+    (
+        "conn.execute_batch(SCHEMA_SQL.get(layout))?;",
+        Some("core tables"),
+    ),
     (
         "ensure_enrichment_columns(conn)?;",
         Some("enrichment columns"),
@@ -651,15 +656,15 @@ const STEP_LOOKS: [(&str, Option<&str>); 29] = [
         Some("external_facts time"),
     ),
     (
-        "conn.execute_batch(HIGH_WATER_INDEX_SQL)?;",
+        "conn.execute_batch(HIGH_WATER_INDEX_SQL.get(layout))?;",
         Some("high-water indexes"),
     ),
     (
-        "conn.execute_batch(OPEN_NODE_INDEX_SQL)?;",
+        "conn.execute_batch(OPEN_NODE_INDEX_SQL.get(layout))?;",
         Some("open node index"),
     ),
     (
-        "ensure_open_edge_into_index(conn)?;",
+        "ensure_open_edge_into_index(conn, layout)?;",
         Some("open edge index"),
     ),
     (
@@ -667,22 +672,22 @@ const STEP_LOOKS: [(&str, Option<&str>); 29] = [
         Some("enrichment indexes"),
     ),
     (
-        "ensure_search_schema_for(conn, format)?;",
+        "ensure_search_schema_for(conn, layout, format)?;",
         Some("keyword index"),
     ),
     (
-        "self.ensure_vector_schema_ungated(conn)?;",
+        "self.ensure_vector_schema_ungated(conn, layout)?;",
         Some("vector index"),
     ),
     ("for table in [\"nodes\", \"edges\"] {", None),
     (
-        "conn.execute_batch(&snapshot_trigger_sql(table))?;",
+        "conn.execute_batch(&snapshot_trigger_sql(layout, table))?;",
         Some("snapshot triggers"),
     ),
     ("}", None),
     ("if format == BoardFormat::Legacy {", None),
     (
-        "stamp_schema_version(conn, self.role)?;",
+        "stamp_schema_version(conn, layout, self.role)?;",
         Some("schema stamp"),
     ),
     ("}", None),
@@ -765,7 +770,7 @@ const RECEIPT_STEP_LOOKS: [(&str, Option<ReceiptLook>); 10] = [
         Some(("embedding jobs", Some(BoardFormat::Legacy))),
     ),
     (
-        "crate::board_embed_queue::ensure_board_embed_queue(conn)?;",
+        "crate::board_embed_queue::ensure_board_embed_queue(conn, layout)?;",
         Some(("embedding queue", Some(BoardFormat::Legacy))),
     ),
     ("}", None),
@@ -989,11 +994,12 @@ async fn lean_door(path: &Path, guard: &Arc<SpyGuard>) -> Result<(), SqliteError
 }
 
 async fn lean_probe(path: &Path) -> Probe<&'static str> {
+    let layout = crate::window::Layout::NullOpen;
     SqliteStorage::open_local_as(path, StoreRole::Work)
         .await
         .expect("open")
         .conn
-        .with_conn(|conn| crate::schema::lean_probe(conn))
+        .with_conn(move |conn| crate::schema::lean_probe(conn, layout))
         .await
         .expect("lean probe")
 }
@@ -1134,7 +1140,9 @@ async fn vector_door(
     let guard = Arc::clone(guard);
     store
         .conn
-        .with_conn(move |conn| door.vector_schema_door(conn, &*guard))
+        .with_conn(move |conn| {
+            door.vector_schema_door(conn, crate::window::Layout::NullOpen, &*guard)
+        })
         .await
 }
 
@@ -1143,7 +1151,7 @@ async fn vector_probe(path: &Path, case: &VectorCase) -> Probe<&'static str> {
     let probing = store.clone();
     store
         .conn
-        .with_conn(move |conn| probing.vector_schema_probe(conn))
+        .with_conn(move |conn| probing.vector_schema_probe(conn, crate::window::Layout::NullOpen))
         .await
         .expect("vector probe")
 }

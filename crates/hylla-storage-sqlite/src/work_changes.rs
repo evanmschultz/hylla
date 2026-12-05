@@ -18,7 +18,7 @@ use rusqlite::{Connection, Row, Statement};
 use crate::conn::ReadSteps;
 use crate::reads::{count_payload, parse_node_id, row_to_work_receipt, scope_high_water};
 use crate::text::blob_text;
-use crate::window::{not_open_end, window_closed};
+use crate::window::{Layout, PerLayout, in_layout, per_layout};
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
 /// The kinds a board item can be. Only their opened versions carry routing.
@@ -90,22 +90,28 @@ fn nodes_opened_sql(addressed: &str) -> String {
     )
 }
 
-pub(crate) const NODES_CLOSED_SQL: &str = concat!(
+pub(crate) const NODES_CLOSED_SQL: PerLayout = per_layout!(|w| concat!(
     "SELECT node_id, CAST(kind AS BLOB), snapshot_end, 0 \
     FROM nodes INDEXED BY idx_nodes_closed \
     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 \
     AND ",
-    window_closed!(),
+    w::closed!(),
     " AND ",
-    not_open_end!(),
+    w::not_open_end!(),
     " AND snapshot_end > ?4 \
     AND kind != 'work.receipt' \
     ORDER BY snapshot_end, node_id LIMIT ?6"
-);
+));
 
-pub(crate) fn edges_sql(index: &str, column: &str) -> String {
+pub(crate) fn edges_sql(layout: Layout, index: &str, column: &str) -> String {
     let open_guard = if column == "snapshot_end" {
-        concat!("AND ", window_closed!(), " AND ", not_open_end!(), " ")
+        in_layout!(layout, |w| concat!(
+            "AND ",
+            w::closed!(),
+            " AND ",
+            w::not_open_end!(),
+            " "
+        ))
     } else {
         ""
     };
@@ -168,7 +174,7 @@ const COMPACT_RECEIPTS_SQL: &str = "SELECT item, recipient, delivered_at, receiv
     ORDER BY seq, item, recipient LIMIT ?6";
 
 impl Statements {
-    fn new(format: BoardFormat, projections: bool) -> Self {
+    fn new(layout: Layout, format: BoardFormat, projections: bool) -> Self {
         let (addressed, recipient) = if projections {
             (
                 format!(
@@ -184,9 +190,9 @@ impl Statements {
         };
         Self {
             nodes_opened: nodes_opened_sql(&addressed),
-            nodes_closed: NODES_CLOSED_SQL.to_owned(),
-            edges_opened: edges_sql("idx_edges_opened", "snapshot_start"),
-            edges_closed: edges_sql("idx_edges_closed", "snapshot_end"),
+            nodes_closed: NODES_CLOSED_SQL.get(layout).to_owned(),
+            edges_opened: edges_sql(layout, "idx_edges_opened", "snapshot_start"),
+            edges_closed: edges_sql(layout, "idx_edges_closed", "snapshot_end"),
             receipt_nodes: receipt_nodes_sql(&recipient),
             receipt_edges_without_node: RECEIPT_EDGES_WITHOUT_NODE_SQL.to_owned(),
             compact_receipts: (format == BoardFormat::Compact).then_some(COMPACT_RECEIPTS_SQL),
@@ -219,6 +225,7 @@ impl SqliteStorage {
         since: Snapshot,
         limit: NonZeroU32,
     ) -> Result<WorkChanges, SqliteError> {
+        let layout = self.layout();
         let format = self.board_format().ok_or(SqliteError::BoardFormatUnread)?;
         self.refuse_on_lean("the changes since a write")?;
         if format == BoardFormat::Compact && matches!(scope, Scope::Corpus) {
@@ -228,7 +235,7 @@ impl SqliteStorage {
             && self
                 .work_projection_schema
                 .load(std::sync::atomic::Ordering::Acquire);
-        let statements = Arc::new(Statements::new(format, projections));
+        let statements = Arc::new(Statements::new(layout, format, projections));
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
         let limit = usize::try_from(limit.get()).unwrap_or(usize::MAX);
         let bound = Arc::new(Bound {

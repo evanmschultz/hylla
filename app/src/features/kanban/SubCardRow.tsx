@@ -1,12 +1,45 @@
 import {
   fieldDraftKey,
+  installedDeviceDrafts,
   readFieldDraft,
   readFieldDraftsUnder,
 } from "@/lib/fieldDraft";
 import type { KanbanColumn, KanbanFreeCard, KanbanTag } from "@/lib/hylla";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
 import { CardHeader, colourStyle, UnseenBubble } from "./CardHeader";
 import { subCardExpandedKey } from "./subCardExpanded";
+
+const NO_SUBSCRIPTION = () => () => {};
+
+type DraftMark = "none" | "draft" | "unavailable";
+
+/** What the device's store holds unsent for card `cardId`, now. */
+function draftMarkOf(cardId: string): DraftMark {
+  const answers = readFieldDraftsUnder(fieldDraftKey("board-answer", cardId));
+  if (
+    readFieldDraft(fieldDraftKey("board-comment", cardId)).trim() !== "" ||
+    answers?.some((d) => d.text.trim() !== "")
+  ) {
+    return "draft";
+  }
+  return answers === null ? "unavailable" : "none";
+}
+
+/**
+ * The card's draft mark, kept up to date as a box of it is written or cleared
+ * and as the store opens: a row stays mounted while its drafts change.
+ */
+function useDraftMark(cardId: string): DraftMark {
+  const drafts = installedDeviceDrafts();
+  const subscribe = useMemo(
+    () =>
+      drafts === null
+        ? NO_SUBSCRIPTION
+        : (onChange: () => void) => drafts.subscribeAll(onChange),
+    [drafts],
+  );
+  return useSyncExternalStore(subscribe, () => draftMarkOf(cardId));
+}
 
 export function SubCardRow({
   card,
@@ -46,12 +79,10 @@ export function SubCardRow({
     }
   });
   const [failure, setFailure] = useState<string | null>(null);
-  const answers = readFieldDraftsUnder(fieldDraftKey("board-answer", card.id));
-  const draft =
-    readFieldDraft(fieldDraftKey("board-comment", card.id)).trim() !== "" ||
-    answers?.some((d) => d.text.trim() !== "");
+  const mark = useDraftMark(card.id);
+  const draft = mark === "draft";
   const open = card.questions.filter((q) => q.answers.length === 0).length;
-  const unavailable = answers === null;
+  const unavailable = mark === "unavailable";
   // One wording for tooltip and screen reader, so neither names a mark that is not there.
   const said = [
     open > 0 && `${open} open question${open === 1 ? "" : "s"}`,

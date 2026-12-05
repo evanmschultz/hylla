@@ -281,9 +281,10 @@ fn snapshot_time_in(
 /// disk, never over the write paths it expects.
 #[cfg(test)]
 pub(crate) async fn undated_window_ends(storage: &SqliteStorage) -> (Vec<(String, i64)>, i64) {
+    let layout = storage.layout();
     storage
         .conn
-        .with_conn(|conn| {
+        .with_conn(move |conn| {
             let mut undated = Vec::new();
             let mut read = 0_i64;
             for table in ["nodes", "edges", "node_embeddings"] {
@@ -295,7 +296,7 @@ pub(crate) async fn undated_window_ends(storage: &SqliteStorage) -> (Vec<(String
                 if !present {
                     continue;
                 }
-                let ends = window_ends_sql(table);
+                let ends = window_ends_sql(layout, table);
                 read += conn.query_row(&format!("SELECT count(*) FROM ({ends})"), (), |row| {
                     row.get::<_, i64>(0)
                 })?;
@@ -319,16 +320,17 @@ pub(crate) async fn undated_window_ends(storage: &SqliteStorage) -> (Vec<(String
 /// Every endpoint of `table`'s windows: each start, and each end of a closed
 /// window, as column `s` beside the scope.
 #[cfg(test)]
-fn window_ends_sql(table: &str) -> String {
+pub(crate) fn window_ends_sql(layout: crate::window::Layout, table: &str) -> String {
     format!(
         concat!(
             "SELECT scope_kind, artifact_id, branch, snapshot_start AS s FROM {table}
                      UNION ALL
                      SELECT scope_kind, artifact_id, branch, snapshot_end FROM {table}
                      WHERE ",
-            crate::window::window_closed!()
+            "{closed}"
         ),
-        table = table
+        table = table,
+        closed = crate::window::in_layout!(layout, |w| w::closed!())
     )
 }
 
@@ -351,13 +353,15 @@ mod tests {
 
     #[test]
     fn the_window_ends_read_keeps_its_text() {
-        assert_eq!(
-            window_ends_sql("nodes"),
-            "SELECT scope_kind, artifact_id, branch, snapshot_start AS s FROM nodes
+        for layout in crate::window::Layout::ALL {
+            assert_eq!(
+                window_ends_sql(layout, "nodes"),
+                "SELECT scope_kind, artifact_id, branch, snapshot_start AS s FROM nodes
                      UNION ALL
                      SELECT scope_kind, artifact_id, branch, snapshot_end FROM nodes
                      WHERE snapshot_end IS NOT NULL"
-        );
+            );
+        }
     }
 
     fn committed(n: i64) -> i64 {

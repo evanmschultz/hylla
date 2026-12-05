@@ -21,9 +21,14 @@
 //! The larger cache is an eighth of the machine's physical memory, at most
 //! 4 GiB, and never below the cache every connection keeps. The memory is read
 //! once per process, at its first apply: `hw.memsize` on Apple systems,
-//! physical pages times the page size on other Unix systems. On Linux that is
-//! the host's memory; a container's memory limit is not read. Where the system
-//! does not report it, the apply keeps the usual cache and stderr says why.
+//! physical pages times the page size on other Unix systems. On Linux the
+//! smaller of that and the memory limit of the cgroup mounted at
+//! `/sys/fs/cgroup` counts: `memory.max` (cgroup v2), else
+//! `memory/memory.limit_in_bytes` (cgroup v1). A container that has its own
+//! cgroup namespace sees its own limit there. A process in a nested cgroup on a
+//! host without that namespace sees the root's file, so its own limit is not
+//! read; the Linux path is not measured. Where the system does not report the
+//! memory, the apply keeps the usual cache and stderr says why.
 //!
 //! The ceiling holds per store, not per machine: each store handle's writer
 //! may take it during its own apply. Nothing bounds how many stores apply at
@@ -106,9 +111,19 @@ fn read_physical_memory() -> std::io::Result<u64> {
     Ok(bytes)
 }
 
-/// The memory `sysconf` reports: physical pages times the page size.
+/// The memory `sysconf` reports: physical pages times the page size; on
+/// Linux no more than the cgroup's memory limit.
 #[cfg(all(unix, not(target_vendor = "apple")))]
 fn read_physical_memory() -> std::io::Result<u64> {
+    let host = read_host_memory()?;
+    #[cfg(target_os = "linux")]
+    let host = memory_within_limit(host, cgroup_memory_limit());
+    Ok(host)
+}
+
+/// Physical pages times the page size, as `sysconf` reports them.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn read_host_memory() -> std::io::Result<u64> {
     // SAFETY: `sysconf` only reads a system value; it takes no pointer.
     let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
     // SAFETY: as above.
@@ -133,6 +148,47 @@ fn read_physical_memory() -> std::io::Result<u64> {
         std::io::ErrorKind::Unsupported,
         "this system has no memory reader here",
     ))
+}
+
+/// The memory limit of the cgroup mounted at `/sys/fs/cgroup`, in bytes;
+/// `None` when there is no limit or no file says one. Text that is not a
+/// limit is said on stderr and counts as no limit.
+#[cfg(target_os = "linux")]
+fn cgroup_memory_limit() -> Option<u64> {
+    const FILES: [&str; 2] = [
+        "/sys/fs/cgroup/memory.max",
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+    ];
+    let (path, text) = FILES
+        .iter()
+        .find_map(|path| Some((path, std::fs::read_to_string(path).ok()?)))?;
+    cgroup_limit_from(&text)
+        .inspect_err(|error| {
+            say(format_args!(
+                "{path} holds {:?}, not a memory limit, so the host's memory \
+                 counts: {error}",
+                text.trim()
+            ));
+        })
+        .ok()
+        .flatten()
+}
+
+/// The limit a cgroup memory file states: `None` for "max" (cgroup v2's
+/// no limit), else its number of bytes. Cgroup v1 states no limit as a
+/// number near `i64::MAX`, which [`memory_within_limit`] leaves to the host.
+#[cfg(any(test, target_os = "linux"))]
+fn cgroup_limit_from(text: &str) -> Result<Option<u64>, std::num::ParseIntError> {
+    match text.trim() {
+        "max" => Ok(None),
+        number => number.parse().map(Some),
+    }
+}
+
+/// The host's memory, lowered to a cgroup's `limit` when it has one.
+#[cfg(any(test, target_os = "linux"))]
+fn memory_within_limit(host: u64, limit: Option<u64>) -> u64 {
+    limit.map_or(host, |limit| host.min(limit))
 }
 
 /// `pages` of `page_size` bytes, or `None` for an answer that is not a
@@ -342,6 +398,60 @@ mod tests {
         for (name, pages, page_size, want) in cases {
             assert_eq!(memory_from_pages(pages, page_size), want, "{name}");
         }
+    }
+
+    /// A cgroup memory file: "max" is no limit, a number is the limit in
+    /// bytes, and any other text is not a limit.
+    #[test]
+    fn a_cgroup_file_gives_its_limit_and_max_is_none() {
+        let cases = [
+            ("v2 no limit", "max\n", Ok(None)),
+            ("v2 no limit, no newline", "max", Ok(None)),
+            ("2 GiB with a newline", "2147483648\n", Ok(Some(2 * GIB))),
+            ("no memory at all", "0\n", Ok(Some(0))),
+            (
+                "v1 no limit is a huge number",
+                "9223372036854771712\n",
+                Ok(Some(9_223_372_036_854_771_712)),
+            ),
+            ("empty", "", Err(())),
+            ("garbage", "lots\n", Err(())),
+            ("negative", "-1\n", Err(())),
+        ];
+        for (name, text, want) in cases {
+            assert_eq!(cgroup_limit_from(text).map_err(|_| ()), want, "{name}");
+        }
+    }
+
+    /// A container's limit lowers the host's memory and never raises it, so
+    /// a 2 GiB container on a 64 GiB host applies with a 256 MiB cache.
+    #[test]
+    fn a_container_limit_below_the_host_sets_the_memory() {
+        let cases = [
+            ("no limit keeps the host", 64 * GIB, None, 64 * GIB),
+            ("a lower limit wins", 64 * GIB, Some(2 * GIB), 2 * GIB),
+            (
+                "a higher limit keeps the host",
+                16 * GIB,
+                Some(64 * GIB),
+                16 * GIB,
+            ),
+            (
+                "v1's huge no-limit keeps the host",
+                16 * GIB,
+                Some(9_223_372_036_854_771_712),
+                16 * GIB,
+            ),
+            ("a zero limit is zero", 16 * GIB, Some(0), 0),
+        ];
+        for (name, host, limit, want) in cases {
+            assert_eq!(memory_within_limit(host, limit), want, "{name}");
+        }
+        assert_eq!(
+            apply_cache_kib(Some(memory_within_limit(64 * GIB, Some(2 * GIB)))),
+            Some(256 * 1024),
+            "2 GiB container on a 64 GiB host"
+        );
     }
 
     /// The system reports this machine's memory. No exact size: the test runs

@@ -1705,14 +1705,13 @@ mod tests {
             .expect("parse");
         let positions = crate::builder::ids::nest(&parsed.blocks);
         let mut paths: Vec<String> = Vec::with_capacity(parsed.blocks.len());
+        let mut dedup = hylla_model::SlugDeduper::new();
         for (block, pos) in parsed.blocks.iter().zip(&positions) {
             let above = pos
                 .parent
                 .map_or_else(|| name.to_owned(), |p| paths[p].clone());
-            paths.push(format!(
-                "{above}/{}:{}:{}",
-                block.kind, block.name, pos.kind_ordinal
-            ));
+            let slug = dedup.next(&above, &format!("{}:{}", block.kind, block.name));
+            paths.push(format!("{above}/{slug}"));
         }
         let holder = |parent: Option<usize>| parent.map_or(name, |p| paths[p].as_str());
         let mut file = node(name, "");

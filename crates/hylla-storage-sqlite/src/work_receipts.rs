@@ -5,7 +5,7 @@ use hylla_storage::{
 };
 use rusqlite::OptionalExtension;
 
-use crate::window::window_open;
+use crate::window::{Layout, PerLayout, per_layout};
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
 /// Records one stage time, keeping a time already recorded. The stage's time
@@ -27,15 +27,15 @@ const STAMP_WORK_RECEIPT_SQL: &str = "INSERT INTO work_receipts
 /// that have no open node row in the scope (`?2`-`?4`). The table has no
 /// scope column, because a Compact file is one board; the scope bounds only
 /// the node rows that keep an item's rows.
-const REMOVE_ROWS_OF_CLOSED_ITEMS_SQL: &str = concat!(
+pub(crate) const REMOVE_ROWS_OF_CLOSED_ITEMS_SQL: PerLayout = per_layout!(|w| concat!(
     "DELETE FROM work_receipts
      WHERE item IN (SELECT value FROM json_each(?1))
        AND NOT EXISTS (SELECT 1 FROM nodes
             WHERE nodes.scope_kind = ?2 AND nodes.artifact_id = ?3 AND nodes.branch = ?4
               AND nodes.node_id = work_receipts.item AND ",
-    window_open!("nodes."),
+    w::open!("nodes."),
     ")"
-);
+));
 
 /// How many ids one delete binds, as one JSON array, so a batch of any size
 /// stays under SQLite's variable limit.
@@ -54,6 +54,7 @@ const REMOVE_WINDOW: usize = 256;
 /// transaction then rolls back.
 pub(crate) fn remove_rows_of_closed_items<'a>(
     tx: &rusqlite::Connection,
+    layout: Layout,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
@@ -65,7 +66,7 @@ pub(crate) fn remove_rows_of_closed_items<'a>(
     }
     items.sort_unstable();
     items.dedup();
-    let mut delete = tx.prepare_cached(REMOVE_ROWS_OF_CLOSED_ITEMS_SQL)?;
+    let mut delete = tx.prepare_cached(REMOVE_ROWS_OF_CLOSED_ITEMS_SQL.get(layout))?;
     let mut removed = 0;
     for window in items.chunks(REMOVE_WINDOW) {
         let window = serde_json::to_string(window)?;

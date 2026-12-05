@@ -10,25 +10,18 @@
 //! storage-independent computation so [`crate::builder::code`] can build
 //! parent-relative segment chains without any IO.
 
-use std::collections::HashMap;
-
 use hylla_model::{ArtifactRef, NodeId, NodeIdBuilder};
 
 use crate::parser::ParsedBlock;
 
-/// One block's position in the containment tree: its parent (by index into
+/// One block's position in the containment tree: its parent, by index into
 /// the same `blocks` slice `nest` was called with, or `None` for a
-/// top-level block), and its ordinal among same-`kind` siblings sharing that
-/// parent — the position key the store-backed registry uses to recognize
-/// "the same slot" across a re-ingest even when the declaration was renamed.
+/// top-level block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockPos {
     /// Index of the containing block in the original slice, or `None` if
     /// this block is top-level in its file.
     pub parent: Option<usize>,
-    /// 0-based ordinal among siblings of the same `kind` under `parent`, in
-    /// source order.
-    pub kind_ordinal: u32,
 }
 
 /// Computes each block's [`BlockPos`] from byte-range enclosure.
@@ -41,7 +34,6 @@ pub struct BlockPos {
 /// still-open ancestors at once.
 pub fn nest(blocks: &[ParsedBlock]) -> Vec<BlockPos> {
     let mut stack: Vec<usize> = Vec::new();
-    let mut kind_counts: HashMap<(Option<usize>, String), u32> = HashMap::new();
     let mut out = Vec::with_capacity(blocks.len());
 
     for (i, block) in blocks.iter().enumerate() {
@@ -52,13 +44,8 @@ pub fn nest(blocks: &[ParsedBlock]) -> Vec<BlockPos> {
                 break;
             }
         }
-        let parent = stack.last().copied();
-        let counter = kind_counts.entry((parent, block.kind.clone())).or_insert(0);
-        let kind_ordinal = *counter;
-        *counter += 1;
         out.push(BlockPos {
-            parent,
-            kind_ordinal,
+            parent: stack.last().copied(),
         });
         stack.push(i);
     }
@@ -110,26 +97,13 @@ mod tests {
     }
 
     #[test]
-    fn top_level_siblings_have_no_parent_and_increasing_kind_ordinals() {
+    fn top_level_siblings_have_no_parent() {
         let blocks = vec![
             block("function_item", "foo", 0, 10),
             block("function_item", "bar", 20, 30),
         ];
         let pos = nest(&blocks);
-        assert_eq!(
-            pos[0],
-            BlockPos {
-                parent: None,
-                kind_ordinal: 0
-            }
-        );
-        assert_eq!(
-            pos[1],
-            BlockPos {
-                parent: None,
-                kind_ordinal: 1
-            }
-        );
+        assert_eq!(pos, [BlockPos { parent: None }, BlockPos { parent: None }]);
     }
 
     #[test]
@@ -148,27 +122,15 @@ mod tests {
     }
 
     #[test]
-    fn same_kind_siblings_under_the_same_parent_get_increasing_ordinals() {
-        let blocks = vec![
-            block("impl_item", "Foo", 0, 100),
-            block("function_item", "a", 10, 20),
-            block("function_item", "b", 30, 40),
-        ];
-        let pos = nest(&blocks);
-        assert_eq!(pos[1].kind_ordinal, 0);
-        assert_eq!(pos[2].kind_ordinal, 1);
-    }
-
-    #[test]
-    fn distinct_kinds_under_the_same_parent_count_independently() {
+    fn siblings_of_any_kind_under_one_parent_share_it() {
         let blocks = vec![
             block("impl_item", "Foo", 0, 100),
             block("use_declaration", "std::x", 10, 20),
             block("function_item", "a", 30, 40),
+            block("function_item", "b", 50, 60),
         ];
-        let pos = nest(&blocks);
-        assert_eq!(pos[1].kind_ordinal, 0);
-        assert_eq!(pos[2].kind_ordinal, 0);
+        let parents: Vec<Option<usize>> = nest(&blocks).iter().map(|p| p.parent).collect();
+        assert_eq!(parents, [None, Some(0), Some(0), Some(0)]);
     }
 
     #[test]

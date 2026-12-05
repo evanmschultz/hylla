@@ -498,10 +498,6 @@ pub struct HyllaServer {
     /// HOST from its data root, with its declared reply bound. `None` = the
     /// terminal tools refuse by name.
     terminals: Option<tools::terminal::TerminalService>,
-    /// Whether a minted limit stands in front of this serve. Its limit decides
-    /// which tools reach the serve at all, so it alone decides who may call
-    /// `hylla_agent_launch`. False for a serve started by hand.
-    minted_limit: bool,
     /// Which nodes are summary targets, read from the declared unit rules.
     /// `None` = the enrichment and extract-ready tools refuse by name: an
     /// undeclared policy must never become a guessed one.
@@ -829,7 +825,6 @@ impl HyllaServer {
             blob_root: None,
             working_dir: None,
             terminals: None,
-            minted_limit: false,
             eligibility: None,
             pairing_units: None,
             work: None,
@@ -1007,19 +1002,6 @@ impl HyllaServer {
             timeout,
             close_grace,
         });
-        self
-    }
-
-    /// Says a minted limit stands in front of this serve, so the limit, which already decides
-    /// which tools reach it, alone decides who may call `hylla_agent_launch`. A serve started by
-    /// hand never calls this: it may launch only while it holds the queue holder's board name.
-    ///
-    /// No start in production calls this: nothing a serve reads at its own start proves that a
-    /// limit judged its session, so every serve is held to the queue holder's name. Card
-    /// `q-fable2-what-proves-that-a-session-started-from-an-agent-type-may-launch-agents-2026-11-25`.
-    #[must_use]
-    pub fn with_minted_limit(mut self) -> Self {
-        self.minted_limit = true;
         self
     }
 

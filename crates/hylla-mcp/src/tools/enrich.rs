@@ -287,6 +287,10 @@ const TARGET_INELIGIBLE_REFUSAL: &str =
 const SUBMISSION_RETRYABLE_REFUSAL: &str =
     "submission not applied: retry this item with fresh enrichment context";
 
+/// The node's open row already holds its summary. Permanent: a new summary
+/// comes only with a new version, so a retry can never land.
+const VERSION_ALREADY_SUMMARIZED_REFUSAL: &str = "submission refused: this version of the node already has a summary; a node has one summary per version";
+
 /// An item naming a node other than the one the call is bound to. Names
 /// neither node: the caller already knows both.
 const NODE_OUT_OF_SCOPE_REFUSAL: &str =
@@ -588,6 +592,12 @@ fn submit_handler_rejection(
                 "target-ineligible",
                 ineligible_reason_str(reason),
             )
+        }
+        // Untagged, so never `retryable`: a retry can never land. Only the
+        // handler's typed refusal says so; a store malformed-intent refusal has
+        // other causes and keeps its retryable answer below.
+        hylla_enrich::HandlerError::VersionAlreadySummarized { .. } => {
+            SubmitOutcomeDto::rejected(node_id, VERSION_ALREADY_SUMMARIZED_REFUSAL.to_string())
         }
         // A working-band refusal stays refused until the GDD session promotes,
         // so its remedy must cross or a bare "retryable" loops forever. Only the
@@ -3364,6 +3374,70 @@ mod tests {
         );
     }
 
+    /// A version holds one summary, so a second summary can never land however
+    /// often it is retried: the handler's refusal answers a permanent, untagged
+    /// rejection that says so, and no store detail crosses.
+    #[test]
+    fn a_second_summary_on_one_version_is_a_permanent_rejection() {
+        let storage_id = NodeIdBuilder::new(&artifact())
+            .segment("secret-cas-anchor")
+            .build();
+        let outcome = submit_handler_rejection(
+            "caller-supplied-target-id".into(),
+            hylla_enrich::HandlerError::VersionAlreadySummarized {
+                id: storage_id.clone(),
+            },
+        );
+        assert_eq!(outcome.node_id, "caller-supplied-target-id");
+        assert!(!outcome.accepted);
+        assert_eq!(outcome.hylla_error, None, "never retryable");
+        assert_eq!(outcome.reason, None);
+        assert_eq!(
+            outcome.error.as_deref(),
+            Some(VERSION_ALREADY_SUMMARIZED_REFUSAL)
+        );
+        let rendered = serde_json::to_string(&outcome).expect("serialize outcome");
+        for forbidden in [storage_id.to_string(), "secret-cas-anchor".to_string()] {
+            assert!(!rendered.contains(&forbidden), "{rendered}");
+        }
+    }
+
+    /// A store malformed-intent refusal has other causes than a summarized row
+    /// (an embedding target with no accepted summary, a closed window), so it
+    /// never claims the node already has a summary: it keeps the plain
+    /// retryable answer, and its detail never crosses.
+    #[test]
+    fn a_store_malformed_intent_is_not_read_as_a_second_summary() {
+        let storage_id = NodeIdBuilder::new(&artifact())
+            .segment("secret-cas-anchor")
+            .build();
+        let outcome = submit_handler_rejection(
+            "caller-supplied-target-id".into(),
+            hylla_enrich::HandlerError::Store(hylla_storage::StorageError::CasDrift {
+                id: storage_id.clone(),
+                cause: hylla_storage::CasDriftCause::MalformedIntent,
+                detail: "summary embedding target has no accepted summary".into(),
+            }),
+        );
+        assert!(!outcome.accepted);
+        assert_eq!(outcome.hylla_error.as_deref(), Some("retryable"));
+        let error = outcome.error.expect("a refusal carries prose");
+        assert!(error.starts_with(SUBMISSION_RETRYABLE_REFUSAL), "{error}");
+        assert_ne!(error, VERSION_ALREADY_SUMMARIZED_REFUSAL);
+        let rendered = serde_json::to_string(&SubmitOutcomeDto {
+            error: Some(error),
+            ..outcome
+        })
+        .expect("serialize outcome");
+        for forbidden in [
+            storage_id.to_string(),
+            "secret-cas-anchor".to_string(),
+            "no accepted summary".to_string(),
+        ] {
+            assert!(!rendered.contains(&forbidden), "{rendered}");
+        }
+    }
+
     /// The remedy on the wire must come from the ADAPTER'S OWN producer, driven
     /// end to end over real SQLite. Nothing but a duplicated marker literal joins
     /// the two crates, so a fixture-built detail cannot see a producer that stops
@@ -3586,7 +3660,8 @@ mod tests {
     }
 
     /// The batch order contract: `outcomes[i]` is `items[i]`'s outcome across a
-    /// denied kind, a missing id BETWEEN valid siblings, and a repeated id —
+    /// denied kind, a missing id BETWEEN valid siblings, and a repeated id
+    /// (refused in its own slot: a version holds one summary) —
     /// and every valid sibling still runs (a preprocessing refusal is only its
     /// own item's rejection, never an aborted or reordered batch).
     #[tokio::test]
@@ -3595,6 +3670,7 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let allowed = node(&artifact, "allowed", "code.Function");
         let denied = node(&artifact, "denied", "code.Method");
+        let fresh = node(&artifact, "fresh", "code.Function");
         let ghost = NodeIdBuilder::new(&artifact).segment("ghost").build();
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
@@ -3605,7 +3681,7 @@ mod tests {
             .apply(ChangeSet {
                 scope,
                 evict_file_paths: Vec::new(),
-                nodes: vec![allowed.clone(), denied.clone()],
+                nodes: vec![allowed.clone(), denied.clone(), fresh.clone()],
                 edges: Vec::new(),
             })
             .await
@@ -3650,7 +3726,7 @@ mod tests {
                 (denied.core.id.to_string(), false),
                 (allowed.core.id.to_string(), true),
                 (ghost.to_string(), false),
-                (allowed.core.id.to_string(), true),
+                (allowed.core.id.to_string(), false),
             ]
         );
         assert!(
@@ -3670,18 +3746,15 @@ mod tests {
             .await
             .expect("repeated target remains present");
         assert_eq!(
-            repeated
-                .enrichment
-                .expect("both positions wrote")
-                .review_pass,
-            2,
-            "a repeated id must be submitted once per request position"
+            repeated.enrichment.map(|e| e.review_pass),
+            Some(1),
+            "a repeated id writes once; its second position is refused"
         );
 
-        // The mirrored order: allowed → denied.
+        // The mirrored order: valid (not yet summarized) → denied.
         let out = server
             .run_submit_summary(call(vec![
-                item(allowed.core.id.to_string()),
+                item(fresh.core.id.to_string()),
                 item(denied.core.id.to_string()),
             ]))
             .await
@@ -3694,7 +3767,7 @@ mod tests {
         assert_eq!(
             shape,
             vec![
-                (allowed.core.id.to_string(), true),
+                (fresh.core.id.to_string(), true),
                 (denied.core.id.to_string(), false),
             ]
         );
@@ -3702,8 +3775,8 @@ mod tests {
 
     /// Submission is deliberately sequential within a request: the parent
     /// immediately observes its child's CAS write, while a repeated leaf
-    /// receives a second review pass rather than being preflighted from stale
-    /// batch state.
+    /// sees its first position's summary and is refused (a version holds one
+    /// summary) rather than being preflighted from stale batch state.
     #[tokio::test]
     async fn submit_processes_each_item_end_to_end_in_request_order() {
         let artifact = artifact();
@@ -3749,7 +3822,7 @@ mod tests {
                 (child.core.id.to_string(), true),
                 (parent.core.id.to_string(), true),
                 (leaf.core.id.to_string(), true),
-                (leaf.core.id.to_string(), true),
+                (leaf.core.id.to_string(), false),
             ]
         );
         let parent = server
@@ -3764,8 +3837,8 @@ mod tests {
             .await
             .expect("leaf remains present");
         assert_eq!(
-            leaf.enrichment.expect("leaf was written twice").review_pass,
-            2
+            leaf.enrichment.expect("leaf was written once").review_pass,
+            1
         );
     }
 
@@ -4199,7 +4272,7 @@ mod tests {
             .iter()
             .flat_map(|u| u.node_ids.clone())
             .collect();
-        assert_eq!(ids_unpinned, ids_head, "no pin is the latest (DL-257)");
+        assert_eq!(ids_unpinned, ids_head, "no pin is the latest");
     }
 
     /// Context: no pin reads the node as of HEAD; a band-2 node a

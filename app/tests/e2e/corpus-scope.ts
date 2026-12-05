@@ -1,11 +1,12 @@
 import { type APIRequestContext, test } from "@playwright/test";
+import { DOGFOOD_PROVISION_HINT } from "./retired-fixture";
 
 /**
  * Guard for specs that deep-link a corpus scope the harness does not create.
  *
  * `playwright.config.ts` runs the devserver `--seed-fixture` with no `--db`, so
  * the harness corpus is in-memory and holds one small artifact. A spec pinned to
- * the dogfood `hylla@main` corpus has nothing to assert against there, and the FE
+ * the `hylla@main` corpus has nothing to assert against there, and the FE
  * correctly fail-louds on the unknown scope. Skipping with the missing scope
  * NAMED is what keeps that honest: an unexplained red reads as a product defect,
  * and a silent skip reads as a pass.
@@ -56,10 +57,10 @@ export async function skipUnlessScopePresent(
 export const DOGFOOD_SCOPE = { artifact_id: "hylla", branch: "main" } as const;
 
 /**
- * [`skipUnlessScopePresent`] for [`DOGFOOD_SCOPE`]. The hint points at the ruled
- * fixture rather than any corpus named `hylla@main`: these specs assert exact
- * pinned counts, so an inferred corpus would fail loud on the numbers instead of
- * reporting the real gap (G12).
+ * [`skipUnlessScopePresent`] for [`DOGFOOD_SCOPE`]. These specs assert exact
+ * pinned counts of a fixture database that is deleted, so the hint names the
+ * card that owes a current-schema fixture rather than any corpus named
+ * `hylla@main`.
  */
 export async function skipUnlessDogfoodCorpus(
   request: APIRequestContext,
@@ -68,9 +69,6 @@ export async function skipUnlessDogfoodCorpus(
     request,
     DOGFOOD_SCOPE.artifact_id,
     DOGFOOD_SCOPE.branch,
-    "The harness seeds fixtures/e2e-seed only (--seed-fixture, no --db). " +
-      "Run the devserver with --db pointed at the DL-104 fixture named in " +
-      "docs/fixtures/FE3B_E4C0_FIXTURE.json and HYLLA_E2E_REUSE_SERVER=1, then " +
-      "re-run: see app/tests/e2e/README.md.",
+    DOGFOOD_PROVISION_HINT,
   );
 }

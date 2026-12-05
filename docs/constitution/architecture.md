@@ -163,7 +163,8 @@ Decided and load-bearing:
   storage seam, but ingest REJECTS it before mutation.
 - **Versioning = REAL time-travel.** Window-closing in atomic `apply()`, typed temporal predicates
   (snapshot =/≤/≥/</>, version ranges, git-hash-range→ordinal; `as_of` = sugar), forward-only
-  ingest, identity-triple upserts, persistent slug registry + rename alias edges.
+  ingest, identity-triple upserts; a code or section id is its path, so a rename closes the old
+  node and opens a new one, with no alias edge.
   **Three-tier temporal model**: `Snapshot` = ingest-count i64 ≠ `Version` = release identity i64
   (semver decimal number `major*10^15 + minor*10^9 + patch`, limits major 9222, minor 999999, patch 999999999, fail-loud overflow, prerelease = label only;
   git-hash → first-parent ordinal per (artifact,branch), raw hash kept as provenance, fail-loud

@@ -866,6 +866,15 @@ struct StoredEntry {
     optional: bool,
 }
 
+/// The one shape a component's declaration takes: the seed file's, the repository file's, and
+/// what a person sets and reads back. `deny_unknown_fields`, so a misspelled key is refused
+/// rather than dropped.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComponentDeclaration {
+    words: Vec<StartWord>,
+}
+
 /// The one shape a profile's declaration takes: the seed file's, and what a person sets and
 /// reads back. `deny_unknown_fields` here and in each place, so a misspelled key is refused
 /// rather than dropped.

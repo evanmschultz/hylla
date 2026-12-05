@@ -115,6 +115,14 @@ where
         /// Its stable typed reason (see [`IneligibleReason::tag`]).
         reason: IneligibleReason,
     },
+    /// The target's open row already holds an accepted summary, and a version
+    /// holds one summary: the first one stays, and nothing is embedded or
+    /// written. A new summary comes only with a new version.
+    #[error("node `{id}` already holds its summary; a version holds one summary")]
+    VersionAlreadySummarized {
+        /// The target whose open row is already summarized.
+        id: NodeId,
+    },
     /// Completing the next enrichment review pass would overflow this target's
     /// monotonic `u32` counter. Refuse before constructing a write so callers
     /// never observe a wrapped pass number.

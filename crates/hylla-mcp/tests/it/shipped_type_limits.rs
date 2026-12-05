@@ -148,7 +148,7 @@ fn every_shipped_type_limit_keeps_the_board_and_no_corpus_tool() {
 }
 
 /// The researcher's and the orch's limits hold board tools only, until the corpus connection
-/// brings their corpus reads.
+/// brings their corpus reads; the orch's limit also holds [`TERMINAL_TOOLS`].
 ///
 /// Red: in `seed/lagom_policies.json`, add `"hylla_skill_list": { "presence": "keep" }` to the
 /// tools of the `researcher` limit.
@@ -158,10 +158,44 @@ fn the_researcher_and_orch_limits_hold_board_tools_only() {
         let limit = limit_of(name);
         let kept = kept(&limit);
         assert!(!kept.is_empty(), "{name}'s limit {limit} keeps something");
-        for tool in &kept {
+        for tool in kept
+            .iter()
+            .filter(|tool| !TERMINAL_TOOLS.contains(&tool.as_str()))
+        {
             let spec = registry::find(tool)
                 .unwrap_or_else(|| panic!("{limit} keeps {tool}, which is not a registry name"));
             assert_eq!(spec.category, ToolCategory::Work, "{limit} keeps {tool}");
+        }
+    }
+}
+
+/// The tools that launch agents and list or close the desktop's terminals. The agent type's
+/// limit alone decides who calls them.
+const TERMINAL_TOOLS: [&str; 3] = [
+    "hylla_agent_launch",
+    "hylla_terminal_close",
+    "hylla_terminal_list",
+];
+
+/// Only the shipped orchestrator limit, which the shipped orch type names, keeps the tools that
+/// launch agents and list or close terminals; every other shipped limit drops them.
+///
+/// Red: in `seed/lagom_policies.json`, drop `"hylla_terminal_close": { "presence": "keep" }`
+/// from the `orchestrator` limit.
+#[test]
+fn only_the_orch_limit_keeps_launch_and_the_terminals() {
+    assert_eq!(limit_of("orch"), "orchestrator");
+    let ceilings = hylla_settings::shipped_lagom_policies().expect("the shipped ceilings parse");
+    assert!(ceilings.len() > 1, "control: other limits ship");
+    for ceiling in ceilings {
+        let kept = kept(&ceiling.name);
+        for tool in TERMINAL_TOOLS {
+            assert_eq!(
+                kept.contains(tool),
+                ceiling.name == "orchestrator",
+                "the {} limit and {tool}",
+                ceiling.name
+            );
         }
     }
 }

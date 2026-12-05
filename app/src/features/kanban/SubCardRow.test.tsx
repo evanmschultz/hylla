@@ -1,12 +1,25 @@
 // @vitest-environment jsdom
 
-import { fieldDraftKey, writeFieldDraft } from "@/lib/fieldDraft";
+import { DeviceDrafts } from "@/lib/deviceDrafts";
+import {
+  clearFieldDraft,
+  fieldDraftKey,
+  installDeviceDrafts,
+  writeFieldDraft,
+} from "@/lib/fieldDraft";
 import {
   installUnopenedDrafts,
+  MemoryRecoveryStore,
   stubDraftStorage,
 } from "@/lib/fieldDraft.test-support";
 import type { KanbanFreeCard } from "@/lib/hylla";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SubCardRow } from "./SubCardRow";
 
@@ -256,6 +269,52 @@ it("marks unavailable draft storage briefly, and nothing for a quiet card", asyn
     view.container.querySelector("[data-sub-card-attention] [aria-hidden]")
       ?.textContent,
   ).toBe("Draft ?");
+});
+it("follows draft changes while the row stays mounted", () => {
+  const cases = [
+    {
+      name: "an answer draft",
+      key: fieldDraftKey("board-answer", card.id, "q"),
+    },
+    { name: "a comment draft", key: fieldDraftKey("board-comment", card.id) },
+  ];
+  for (const { name, key } of cases) {
+    const view = render(
+      <SubCardRow
+        card={card}
+        columns={columns}
+        title={card.title}
+        onOpen={vi.fn()}
+      />,
+    );
+    const mark = () =>
+      view.container.querySelector("[data-sub-card-attention] [aria-hidden]")
+        ?.textContent ?? null;
+    expect(mark(), `${name}: quiet before`).toBeNull();
+    act(() => writeFieldDraft(key, "typed"));
+    expect(mark(), `${name}: written`).toBe("Draft");
+    act(() => clearFieldDraft(key));
+    expect(mark(), `${name}: cleared`).toBeNull();
+    view.unmount();
+  }
+});
+it("drops the unavailable mark once the store opens under a mounted row", async () => {
+  const drafts = new DeviceDrafts(new MemoryRecoveryStore());
+  installDeviceDrafts(drafts);
+  const view = render(
+    <SubCardRow
+      card={card}
+      columns={columns}
+      title={card.title}
+      onOpen={vi.fn()}
+    />,
+  );
+  const mark = () =>
+    view.container.querySelector("[data-sub-card-attention] [aria-hidden]")
+      ?.textContent ?? null;
+  expect(mark()).toBe("Draft ?");
+  await act(() => drafts.load());
+  expect(mark()).toBeNull();
 });
 it("draws its left bar in its own column's colour, folded until expanded", () => {
   const view = render(

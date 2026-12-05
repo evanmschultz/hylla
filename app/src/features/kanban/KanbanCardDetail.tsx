@@ -980,6 +980,8 @@ function AnswerForm({
     () => ({ card_id: cardId, question_id: question.id }),
     [cardId, question.id],
   );
+  // The gone notice over the box, which Send is read with.
+  const goneId = useId();
   const board = useBoardDraft({
     client,
     // A closed question's reply is kept to copy, never sent: not the board's.
@@ -1286,7 +1288,7 @@ function AnswerForm({
       filesTestId="kanban-answer-files"
       sending={sending}
       sendable={sendable && !closed}
-      heldWhy={board.gone ? CARD_DELETED_HELD : undefined}
+      heldWhy={board.gone ? { saidBy: goneId } : undefined}
       sendLabel={
         state.kind === "checking"
           ? "Checking…"
@@ -1343,7 +1345,7 @@ function AnswerForm({
         (refused || board.clash !== null || notKept(board)) && (
           <>
             <DraftClashNotice draft={board} />
-            <DraftNotKeptNotice draft={board} />
+            <DraftNotKeptNotice draft={board} goneId={goneId} />
             {refused}
           </>
         )
@@ -1977,10 +1979,6 @@ export function commentDraftKey(cardId: string): string {
   return fieldDraftKey(COMMENT_SURFACE, cardId);
 }
 
-/** Why Send is held once the card's draft was refused as deleted. */
-const CARD_DELETED_HELD =
-  "This card was deleted, so nothing can be sent to it.";
-
 /**
  * The pinned box writing a comment on a card, in the one composer,
  * with its "+" for files. The files hang on the comment, so the card
@@ -2050,6 +2048,8 @@ function CommentForm({
   const [links, setLinks] = useKeptLinks(commentDraftKey(cardId));
   // Kept on the board too, so every device the person uses opens it.
   const target = useMemo(() => ({ card_id: cardId }), [cardId]);
+  // The gone notice over the box, which Send is read with.
+  const goneId = useId();
   const board = useBoardDraft({
     client,
     target,
@@ -2295,7 +2295,7 @@ function CommentForm({
       filesTestId="kanban-comment-files"
       sending={sending}
       sendable={sendable}
-      heldWhy={board.gone ? CARD_DELETED_HELD : undefined}
+      heldWhy={board.gone ? { saidBy: goneId } : undefined}
       sendLabel={sending ? "Sending…" : "Send comment"}
       sendLabelShort={sending ? undefined : "Send"}
       onSend={() => void send()}
@@ -2310,7 +2310,7 @@ function CommentForm({
           notKept(board)) && (
           <>
             <DraftClashNotice draft={board} />
-            <DraftNotKeptNotice draft={board} />
+            <DraftNotKeptNotice draft={board} goneId={goneId} />
             {recheckFailure !== null &&
               (failure === null ||
                 !recheckFailure.keys.includes(failedKey ?? "")) && (

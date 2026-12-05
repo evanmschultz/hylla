@@ -1706,6 +1706,12 @@ export function FlowSurface({
   // The caller's ask to bring a box into view, once the layout has the box
   // and the camera is set: after the home a new layout opens at.
   const revealed = useRef<number | null>(null);
+  // The box the last edge reveal showed, and the camera it left.
+  const edgeLeft = useRef<{
+    box: number;
+    index: FlowIndex;
+    cam: Camera | null;
+  } | null>(null);
   useLayoutEffect(() => {
     if (reveal == null || revealed.current === reveal.seq) return;
     if ((camRef.current ?? viewRef.current) === null) return;
@@ -1713,8 +1719,35 @@ export function FlowSurface({
     if (box === undefined && reveal.edge !== true) return;
     revealed.current = reveal.seq;
     if (box !== undefined) goTo(box, reveal.focus, reveal.edge === true);
+    edgeLeft.current =
+      box !== undefined && reveal.edge === true
+        ? { box, index, cam: camRef.current }
+        : null;
     onRevealed?.(reveal.seq);
   });
+
+  // The narrow band's strip comes with the selection, which may reach the
+  // surface a commit after the room's edge reveal, and takes its height from
+  // the view: the box that reveal showed is checked again, unless the camera
+  // has moved since.
+  const stripShown =
+    folded &&
+    titleText !== null &&
+    selected != null &&
+    (stripTitle !== null || stripAction !== undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only the strip coming in takes height from the view.
+  useLayoutEffect(() => {
+    const left = edgeLeft.current;
+    edgeLeft.current = null;
+    if (!stripShown || left === null) return;
+    if (
+      left.index !== index ||
+      left.cam !== camRef.current ||
+      nodes[left.box]?.id !== selected
+    )
+      return;
+    goTo(left.box, false, true);
+  }, [stripShown]);
 
   // An arrow key's step: one box reached is selected and takes the keys;
   // several open the list.
@@ -2230,15 +2263,12 @@ export function FlowSurface({
           )
         )}
       </div>
-      {folded &&
-        titleText !== null &&
-        selected != null &&
-        (stripTitle !== null || stripAction !== undefined) && (
-          <div ref={stripRef} className="flow-strip-row">
-            {stripTitle !== null && <p className="flow-strip">{stripTitle}</p>}
-            {stripAction?.(selected)}
-          </div>
-        )}
+      {stripShown && selected != null && (
+        <div ref={stripRef} className="flow-strip-row">
+          {stripTitle !== null && <p className="flow-strip">{stripTitle}</p>}
+          {stripAction?.(selected)}
+        </div>
+      )}
     </section>
   );
 }

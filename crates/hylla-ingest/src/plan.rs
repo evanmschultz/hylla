@@ -17,7 +17,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use camino::Utf8Path;
-use hylla_storage::StorageError;
 
 use crate::Route;
 use crate::builder::{ARTIFACT_KIND, CONTAINER_KIND_PREFIX, LanguageContainers};
@@ -106,7 +105,7 @@ pub fn plan_kinds(
     read: &dyn Fn(&Utf8Path) -> std::io::Result<Vec<u8>>,
     units: &EmbeddingUnits,
     containers: &LanguageContainers,
-) -> Result<IngestPlan, BageBuildError<StorageError>> {
+) -> Result<IngestPlan, BageBuildError> {
     plan_of(
         walked
             .iter()
@@ -122,12 +121,10 @@ pub fn plan_kinds(
 /// # Errors
 /// The first entry's failure.
 pub(crate) fn plan_of<'w>(
-    minted: impl IntoIterator<
-        Item = Result<(&'w WalkedFile, MintedKinds), BageBuildError<StorageError>>,
-    >,
+    minted: impl IntoIterator<Item = Result<(&'w WalkedFile, MintedKinds), BageBuildError>>,
     units: &EmbeddingUnits,
     containers: &LanguageContainers,
-) -> Result<IngestPlan, BageBuildError<StorageError>> {
+) -> Result<IngestPlan, BageBuildError> {
     let mut plan = IngestPlan::default();
     plan.add(ARTIFACT_KIND, &KindSource::Artifact);
 
@@ -204,7 +201,7 @@ mod tests {
 
     use camino::Utf8PathBuf;
     use hylla_model::{
-        ArtifactRef, ContainerScope, LanguageContainer, Scope, Snapshot, UnitClass, UnitRules,
+        ArtifactRef, ContainerScope, LanguageContainer, Snapshot, UnitClass, UnitRules,
     };
 
     use super::*;
@@ -348,19 +345,12 @@ mod tests {
             .parse_bytes(Utf8Path::new("src/lib.rs"), ACQUIRES.as_bytes())
             .expect("parse");
         let artifact = ArtifactRef::new("github.com/me/acquires", "main").expect("artifact");
-        // A first ingest's base: a real store holding nothing.
-        let store = crate::pipeline::StorageNodeLookup::holding(
-            &Scope::Artifact(artifact.clone()),
-            Vec::new(),
-        )
-        .await;
-        let built = CodeBuilder::new(&store)
+        let built = CodeBuilder::new()
             .build_file(
                 &artifact,
                 Snapshot::committed(1).expect("snapshot"),
                 &parsed,
             )
-            .await
             .expect("build");
         let rules = units.language("rust").expect("rust rules");
         let built_summarized: BTreeSet<&str> = built

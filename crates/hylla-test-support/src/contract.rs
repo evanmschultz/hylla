@@ -156,8 +156,7 @@ where
     enrichment_submit_rejects_child_set_drift_through_the_port(&mk_fresh_store).await;
     enrichment_submit_rejects_absent_target_or_child_through_the_port(&mk_fresh_store).await;
     enrichment_submit_rejects_payload_shape_through_the_port(&mk_fresh_store).await;
-    enrichment_submit_review_pass_must_be_exactly_one_past_prior_through_the_port(&mk_fresh_store)
-        .await;
+    enrichment_submit_lands_one_summary_per_version_through_the_port(&mk_fresh_store).await;
     enrichment_submit_working_stamped_payload_is_a_clobber_casdrift_through_the_port(
         &mk_fresh_store,
     )
@@ -1881,7 +1880,8 @@ fn assert_cas_drift(err: StorageError, want: CasDriftCause, what: &str) {
 
 /// PORT invariant (E4C-1B1E unit A): a well-anchored enrichment submit lands IN
 /// PLACE — the target's `snapshot_start` is unchanged, NO window is closed or
-/// advanced, and only the enrichment changes.
+/// advanced, and only the enrichment changes. It fills a row with no summary
+/// yet; a second summary on that version is refused.
 async fn enrichment_submit_lands_in_place_through_the_port<S, F, Fut>(mk: &F)
 where
     S: Storage,
@@ -1946,20 +1946,28 @@ where
         "the rejected submit wrote nothing"
     );
 
-    // A FRESH-read retry at the next pass lands.
-    let pass_two = contract_enrichment(2, "re-reviewed parent summary");
-    store
+    // A fresh-read second summary is refused too: a version holds one summary.
+    let err = store
         .apply_cas(
-            fixture.submit(pass_two.clone()),
+            fixture.submit(contract_enrichment(2, "re-reviewed parent summary")),
             fixture.expectation(Some(contract_enrichment(1, "grounded parent summary"))),
         )
         .await
-        .expect("fresh-read re-review lands");
+        .expect_err("a second summary on one version must fail loud");
+    assert_cas_drift(
+        err,
+        CasDriftCause::MalformedIntent,
+        "fresh-read second summary",
+    );
     let head = store
         .get_node(&fixture.scope, &fixture.parent.core.id)
         .await
-        .expect("HEAD after re-review");
-    assert_eq!(head.enrichment, Some(pass_two));
+        .expect("HEAD after the refused second summary");
+    assert_eq!(
+        head.enrichment,
+        Some(contract_enrichment(1, "grounded parent summary")),
+        "the first summary survives"
+    );
 }
 
 /// PORT invariant: the target's `content_fingerprint` and EXACT prior enrichment
@@ -2011,11 +2019,18 @@ where
     store.ensure_schema().await.expect("ensure_schema");
     let fixture = EnrichmentFixture::seed(store, &["kid-a"]).await;
 
-    // Prior-enrichment drift: the anchor claims a prior summary that never landed.
+    // Prior-enrichment drift: the anchor claims a prior ineligible record that
+    // never landed. (A claimed prior summary is refused before the anchor is
+    // read: a version holds one summary.)
+    let never_landed = Enrichment {
+        status: EnrichmentStatus::EnrichmentIneligible,
+        review_pass: 0,
+        ..contract_enrichment(0, "")
+    };
     let err = store
         .apply_cas(
-            fixture.submit(contract_enrichment(2, "s")),
-            fixture.expectation(Some(contract_enrichment(1, "never landed"))),
+            fixture.submit(contract_enrichment(1, "s")),
+            fixture.expectation(Some(never_landed)),
         )
         .await
         .expect_err("prior-enrichment drift must fail loud");
@@ -2453,11 +2468,11 @@ where
     assert_eq!(head.enrichment, None, "no rejected submit wrote anything");
 }
 
-/// PORT invariant: `review_pass` must be EXACTLY `prior + 1` — a repeat, a skip,
-/// and an overflow are all rejects.
-async fn enrichment_submit_review_pass_must_be_exactly_one_past_prior_through_the_port<S, F, Fut>(
-    mk: &F,
-) where
+/// PORT invariant: a version holds one summary. Against no prior, only
+/// `review_pass` 1 lands; against a prior accepted summary every submit is
+/// refused, whatever its pass, and the first summary stays.
+async fn enrichment_submit_lands_one_summary_per_version_through_the_port<S, F, Fut>(mk: &F)
+where
     S: Storage,
     F: Fn() -> Fut,
     Fut: Future<Output = S>,
@@ -2474,7 +2489,7 @@ async fn enrichment_submit_review_pass_must_be_exactly_one_past_prior_through_th
                 fixture.expectation(None),
             )
             .await
-            .expect_err("only prior+1 may land");
+            .expect_err("only pass 1 may land on no prior");
         assert_cas_drift(
             err,
             CasDriftCause::MalformedIntent,
@@ -2490,23 +2505,42 @@ async fn enrichment_submit_review_pass_must_be_exactly_one_past_prior_through_th
         .expect("prior None + 1 lands");
 
     let prior = contract_enrichment(1, "first pass");
-    for pass in [1_u32, 3] {
+    for pass in [1_u32, 2, 3, u32::MAX] {
         let err = store
             .apply_cas(
                 fixture.submit(contract_enrichment(pass, "s")),
                 fixture.expectation(Some(prior.clone())),
             )
             .await
-            .expect_err("only prior+1 may land");
+            .expect_err("a second summary on one version must fail loud");
         assert_cas_drift(
             err,
             CasDriftCause::MalformedIntent,
-            &format!("review_pass {pass} against prior 1"),
+            &format!("review_pass {pass} against a prior summary"),
         );
     }
 
-    // Saturated prior: `prior + 1` does not exist, so nothing may land.
-    let saturated = contract_enrichment(u32::MAX, "saturated");
+    // A racer that read no summary before the first one landed is refused by
+    // the prior-enrichment anchor inside the transaction.
+    let err = store
+        .apply_cas(
+            fixture.submit(contract_enrichment(1, "racer")),
+            fixture.expectation(None),
+        )
+        .await
+        .expect_err("a racer from a stale read must fail loud");
+    assert_cas_drift(
+        err,
+        CasDriftCause::AnchorDrift,
+        "racer against a landed summary",
+    );
+
+    // Saturated ineligible prior: one past its pass does not exist, so nothing
+    // may land and the pass never wraps.
+    let saturated = Enrichment {
+        status: EnrichmentStatus::EnrichmentIneligible,
+        ..contract_enrichment(u32::MAX, "")
+    };
     let err = store
         .apply_cas(
             fixture.submit(contract_enrichment(u32::MAX, "s")),
@@ -2523,7 +2557,11 @@ async fn enrichment_submit_review_pass_must_be_exactly_one_past_prior_through_th
     assert_eq!(
         head.enrichment,
         Some(prior),
-        "only the exact prior+1 submit landed"
+        "only the first summary landed"
+    );
+    assert_eq!(
+        head.version.snapshot_start, fixture.parent.version.snapshot_start,
+        "no refusal opened a new version"
     );
 }
 

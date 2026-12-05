@@ -3,8 +3,7 @@
 //!
 //! Unlike [`crate::builder::code`]/[`crate::builder::doc`], these formats
 //! carry no byte-addressable position in the source file — every node here
-//! has `locator: None` (`Position == nil`) — so there is no
-//! stable-slug/rename-registry concern: a PDF's page count and page N's
+//! has `locator: None` (`Position == nil`): a PDF's page count and page N's
 //! identity are the document's own pagination, not a heading title that can
 //! be retitled.
 //!
@@ -335,11 +334,10 @@ mod file_root_kind_lockstep_tests {
     use camino::{Utf8Path, Utf8PathBuf};
     use hylla_config::{Cascade, INGEST_DEFAULTS_TOML, Layer, resolve_file_root_kinds};
     use hylla_doc::PdfiumDocLoader;
-    use hylla_model::{ArtifactRef, Node, Scope, Snapshot};
+    use hylla_model::{ArtifactRef, Node, Snapshot};
 
     use super::{PAGED_DOC_KIND, PAGED_PAGE_KIND};
     use crate::parser::FileParser;
-    use crate::pipeline::StorageNodeLookup;
     use crate::runner::{FileOutcome, run_file};
     use crate::testing::pdfium_loader_or_skip;
     use crate::walker;
@@ -403,15 +401,10 @@ mod file_root_kind_lockstep_tests {
         let routes = if loader.is_some() { 6 } else { 5 };
         assert_eq!(walked.len(), routes, "one file per route: {walked:?}");
 
-        // A first ingest's base: a real store holding nothing, so every slot
-        // resolves `New` and the builders MINT names.
-        let store =
-            StorageNodeLookup::holding(&Scope::Artifact(artifact.clone()), Vec::new()).await;
         let mut minted = Vec::new();
         for file in &walked {
             let outcome = run_file(
                 &parser,
-                &store,
                 loader,
                 &blobs,
                 &artifact,

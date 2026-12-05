@@ -14,7 +14,6 @@ use hylla_enrich::{
     SummarySubmission, submit_summaries,
 };
 use hylla_ingest::builder::code::CodeBuilder;
-use hylla_ingest::builder::registry::NodeLookup;
 use hylla_ingest::parser::FileParser;
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Edge, EdgeQuery, Enrichment, EnrichmentStatus, Node,
@@ -29,21 +28,6 @@ const LIB_RS: &str = "pub fn total_area(sides: &[f64]) -> f64 {\n    \
                       let count = sides.len();\n    \
                       let doubled = count * 2;\n    \
                       doubled as f64\n}\n";
-
-struct Reader<'a>(&'a SqliteStorage);
-
-#[async_trait]
-impl NodeLookup for Reader<'_> {
-    type Error = StorageError;
-
-    async fn lookup(&self, scope: &Scope, id: &NodeId) -> Result<Option<Node>, StorageError> {
-        match Storage::get_node(self.0, scope, id).await {
-            Ok(node) => Ok(Some(node)),
-            Err(StorageError::NodeNotFound { .. }) => Ok(None),
-            Err(other) => Err(other),
-        }
-    }
-}
 
 struct RealStore(SqliteStorage);
 
@@ -129,13 +113,12 @@ async fn ingested() -> (RealStore, Vec<Node>) {
     let parsed = FileParser::new()
         .parse_file(&root.join("lib.rs"))
         .expect("setup: bage parse");
-    let build = CodeBuilder::new(&Reader(&storage))
+    let build = CodeBuilder::new()
         .build_file(
             &artifact(),
             Snapshot::committed(1).expect("setup: committed band"),
             &parsed,
         )
-        .await
         .expect("setup: code builder");
     let nodes = build.nodes.clone();
     Storage::apply(

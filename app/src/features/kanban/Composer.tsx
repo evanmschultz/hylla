@@ -1700,8 +1700,10 @@ export interface ComposerProps {
   /**
    * Why Send cannot send, whatever is typed, such as nowhere to save what
    * goes with it: said under Send and read with it. Send is held meanwhile.
+   * `saidBy` names the element in the form that already says it, over the
+   * box: Send is read with that, and nothing says it a second time.
    */
-  heldWhy?: string;
+  heldWhy?: string | { saidBy: string };
   /**
    * Why the last send did not land, said over the box with its text, where a
    * refused file is said: under Send, a pinned box's area left it below its
@@ -3215,7 +3217,10 @@ export function Composer({
                 aria-disabled={!sendable || undefined}
                 aria-describedby={
                   [
-                    heldWhy !== undefined && `${boxId}-held`,
+                    heldWhy !== undefined &&
+                      (typeof heldWhy === "string"
+                        ? `${boxId}-held`
+                        : heldWhy.saidBy),
                     shortcutHint && `${boxId}-hint`,
                   ]
                     .filter(Boolean)
@@ -3273,7 +3278,7 @@ export function Composer({
             )}
           </div>
         )}
-        {heldWhy !== undefined && !closed && (
+        {typeof heldWhy === "string" && !closed && (
           <p
             id={`${boxId}-held`}
             data-testid="composer-held"

@@ -25,7 +25,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
 import { ClockSetting } from "./ClockSetting";
@@ -52,9 +52,14 @@ const APPEARANCE: {
   { id: "dark", label: "Dark", icon: Moon02Icon },
 ];
 
-/** What the circled "i" beside Fonts says (DL-609 item 4). */
+/** What the circled "i" beside Fonts says. */
 export const FONTS_NOTE =
   "By default every part of the app uses the same font and size. Change a part in its own settings.";
+
+/** The login item changed and the preference that records it did not. */
+function unsavedAutostart(on: boolean): string {
+  return `Launch at login is now ${on ? "on" : "off"}, but Hylla could not save the setting.`;
+}
 
 export function GeneralSection() {
   const { mode, setMode } = useTheme();
@@ -64,6 +69,15 @@ export function GeneralSection() {
   const autostart = usePreferencesStore((s) => s.autostart);
   const restoreWindowState = usePreferencesStore((s) => s.restoreWindowState);
   const agentNotifications = usePreferencesStore((s) => s.agentNotifications);
+  // The login item lives in the OS and the preference in Hylla's store: two
+  // writes. When they end up apart, the switch shows what the OS holds and the
+  // line under it says so.
+  const [autostartError, setAutostartError] = useState<string | null>(null);
+  const [autostartHeld, setAutostartHeld] = useState<boolean | null>(null);
+  const unsaved = (on: boolean) => {
+    setAutostartHeld(on);
+    setAutostartError(unsavedAutostart(on));
+  };
 
   useEffect(() => {
     if (phone) return;
@@ -72,7 +86,12 @@ export function GeneralSection() {
       .then((on) => {
         if (!alive) return;
         if (on !== usePreferencesStore.getState().autostart) {
-          void setAutostart(on);
+          setAutostart(on).catch((e) => {
+            console.error("autostart preference save failed", e);
+            if (!alive) return;
+            setAutostartHeld(on);
+            setAutostartError(unsavedAutostart(on));
+          });
         }
       })
       .catch(() => undefined);
@@ -82,12 +101,30 @@ export function GeneralSection() {
   }, [phone]);
 
   const onToggleAutostart = async (next: boolean) => {
+    setAutostartError(null);
     try {
       if (next) await enable();
       else await disable();
-      await setAutostart(next);
     } catch (e) {
       console.error("autostart toggle failed", e);
+      return setAutostartError(
+        `Could not change Launch at login: ${String(e)}`,
+      );
+    }
+    try {
+      await setAutostart(next);
+      setAutostartHeld(null);
+    } catch (e) {
+      console.error("autostart preference save failed", e);
+      try {
+        if (next) await disable();
+        else await enable();
+      } catch (undo) {
+        console.error("autostart roll back failed", undo);
+        return unsaved(next);
+      }
+      setAutostartHeld(null);
+      setAutostartError("Could not save. Launch at login is unchanged.");
     }
   };
 
@@ -172,10 +209,19 @@ export function GeneralSection() {
             >
               <Switch
                 aria-label="Launch at login"
-                checked={autostart}
+                checked={autostartHeld ?? autostart}
                 onCheckedChange={(v) => void onToggleAutostart(v)}
               />
             </SettingRow>
+            {autostartError ? (
+              <p
+                role="alert"
+                data-testid="autostart-error"
+                className="text-small text-destructive"
+              >
+                {autostartError}
+              </p>
+            ) : null}
             <SettingRow
               title="Restore window position & size"
               description="From the next launch."
@@ -197,7 +243,7 @@ export function GeneralSection() {
 }
 
 /**
- * The global fonts and nothing else (DL-609 item 3): one size, one weight,
+ * The global fonts and nothing else: one size, one weight,
  * one bold step and two faces that every part of the app draws with until
  * that part is given its own, in its own settings.
  */

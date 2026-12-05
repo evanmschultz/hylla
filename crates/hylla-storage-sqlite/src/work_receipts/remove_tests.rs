@@ -88,6 +88,7 @@ async fn items_with_rows(storage: &SqliteStorage) -> Vec<String> {
 
 /// Runs the helper on `closed` for the main scope in one committed write.
 async fn remove(storage: &SqliteStorage, closed: Vec<NodeId>) -> usize {
+    let layout = storage.layout();
     let scope = Scope::Artifact(artifact());
     let (kind, artifact_id, branch) = scope_columns(&scope);
     let (kind, artifact_id, branch) = (kind.to_owned(), artifact_id.to_owned(), branch.to_owned());
@@ -95,8 +96,14 @@ async fn remove(storage: &SqliteStorage, closed: Vec<NodeId>) -> usize {
         .conn
         .with_conn_once(move |conn| {
             let tx = conn.transaction()?;
-            let removed =
-                remove_rows_of_closed_items(&tx, &kind, &artifact_id, &branch, closed.iter())?;
+            let removed = remove_rows_of_closed_items(
+                &tx,
+                layout,
+                &kind,
+                &artifact_id,
+                &branch,
+                closed.iter(),
+            )?;
             tx.commit()?;
             Ok(removed)
         })

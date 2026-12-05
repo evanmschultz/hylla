@@ -61,7 +61,7 @@ use rusqlite::Connection;
 use crate::apply::is_gdd_working_band;
 use crate::edge_rows;
 use crate::node_rows;
-use crate::window::{not_open_end, window_closed, window_open};
+use crate::window::{Layout, PerLayout, per_layout};
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
@@ -236,6 +236,39 @@ fn derive_new_snapshot(
     }
 }
 
+/// The union-MAX over the committed signals [`artifact_head_committed_band`]
+/// reads.
+pub(crate) const HEAD_COMMITTED_BAND_SQL: PerLayout = per_layout!(|w| concat!(
+    "SELECT MAX(band) FROM (
+                 SELECT MAX(snapshot_start / ?1) AS band FROM nodes
+                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                    AND snapshot_start % ?1 = 0
+                 UNION ALL
+                 SELECT MAX(snapshot_start / ?1) FROM edges
+                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                    AND snapshot_start % ?1 = 0
+                 UNION ALL
+                 SELECT MAX(snapshot_end / ?1) FROM nodes
+                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                    AND ",
+    w::closed!(),
+    " AND ",
+    w::not_open_end!(),
+    " AND snapshot_end % ?1 = 0
+                 UNION ALL
+                 SELECT MAX(snapshot_end / ?1) FROM edges
+                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                    AND ",
+    w::closed!(),
+    " AND ",
+    w::not_open_end!(),
+    " AND snapshot_end % ?1 = 0
+                 UNION ALL
+                 SELECT MAX(snapshot / ?1) FROM snapshot_versions
+                  WHERE artifact_id = ?3 AND branch = ?4 AND snapshot % ?1 = 0
+             )"
+));
+
 /// Reads the artifact's committed HEAD band IN-TXN — THE ONE AUTHORITATIVE
 /// head-band source (W11-5 structural close). Returns `0` when
 /// the artifact has no committed content yet.
@@ -268,6 +301,7 @@ fn derive_new_snapshot(
 /// session-band and the promote-forward definition of "head band" never diverge.
 pub(crate) fn artifact_head_committed_band(
     tx: &Connection,
+    layout: Layout,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
@@ -277,36 +311,7 @@ pub(crate) fn artifact_head_committed_band(
     // artifact with no committed content on any arm resolves to SQL NULL ⇒ head
     // band 0. `snapshot_versions` has no `scope_kind` column (it is artifact-
     // keyed), so its arm keys on `(artifact_id, branch)` alone.
-    let mut stmt = tx.prepare(concat!(
-        "SELECT MAX(band) FROM (
-                 SELECT MAX(snapshot_start / ?1) AS band FROM nodes
-                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                    AND snapshot_start % ?1 = 0
-                 UNION ALL
-                 SELECT MAX(snapshot_start / ?1) FROM edges
-                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                    AND snapshot_start % ?1 = 0
-                 UNION ALL
-                 SELECT MAX(snapshot_end / ?1) FROM nodes
-                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                    AND ",
-        window_closed!(),
-        " AND ",
-        not_open_end!(),
-        " AND snapshot_end % ?1 = 0
-                 UNION ALL
-                 SELECT MAX(snapshot_end / ?1) FROM edges
-                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                    AND ",
-        window_closed!(),
-        " AND ",
-        not_open_end!(),
-        " AND snapshot_end % ?1 = 0
-                 UNION ALL
-                 SELECT MAX(snapshot / ?1) FROM snapshot_versions
-                  WHERE artifact_id = ?3 AND branch = ?4 AND snapshot % ?1 = 0
-             )"
-    ))?;
+    let mut stmt = tx.prepare(HEAD_COMMITTED_BAND_SQL.get(layout))?;
     let mut rows = stmt.query((Snapshot::SCALE, scope_kind, artifact_id, branch))?;
     let row = rows
         .next()?
@@ -345,6 +350,20 @@ struct AdvancePlan {
     carried_structural_only: bool,
 }
 
+/// The open row [`validate_and_plan`] reads, every raw-text column cast to
+/// BLOB.
+pub(crate) const PLAN_OPEN_ROW_SQL: PerLayout = per_layout!(|w| concat!(
+    "SELECT snapshot_start, locator_json, enrichment_json, veracity,
+                    CAST(kind AS BLOB) AS kind,
+                    CAST(name AS BLOB) AS name,
+                    CAST(content AS BLOB) AS content,
+                    structural_only
+             FROM nodes
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+               AND ",
+    w::open!()
+));
+
 /// CAS read leg for ONE op (advance OR close): reads its single open row under
 /// `tx`'s write lock and checks BOTH the working snapshot AND the `region_hash`
 /// (plus the exactly-one-open-row identity invariant), returning an
@@ -354,12 +373,16 @@ struct AdvancePlan {
 /// validates its seq, exactly as an advance does. Performs NO writes, so a
 /// failure here (before any `execute_plan`) guarantees zero writes across the
 /// fold.
-fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, SqliteError> {
+fn validate_and_plan(
+    tx: &Connection,
+    layout: Layout,
+    op: &WorkingSetOp,
+) -> Result<AdvancePlan, SqliteError> {
     // OPEN (create / move-dest): no prior-row CAS — assert open-row ABSENCE
     // and plan a fresh INSERT at the caller-derived working snapshot. Handled
     // first so the CAS read below never runs on an op with no row to anchor.
     if let WorkingSetOp::Open(o) = op {
-        return validate_and_plan_open(tx, o);
+        return validate_and_plan_open(tx, layout, o);
     }
 
     // Node-only path: the caller routes edge legs to `validate_and_plan_edge`
@@ -398,7 +421,7 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
     // committed HEAD band read IN-TXN, NOT the edited row's own band. Read only
     // when needed (an in-place advance/close reuses the row's own working band).
     let head_band = if will_first_edit {
-        artifact_head_committed_band(tx, scope_kind, artifact_id, branch)?
+        artifact_head_committed_band(tx, layout, scope_kind, artifact_id, branch)?
     } else {
         0 // unused: the working branch of `derive_new_snapshot` ignores it.
     };
@@ -413,17 +436,7 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
         // casts to BLOB so it sees the bytes that were written: `kind`,
         // `name` (a tier-2 node's is its whole source expression) and
         // `content` may each legally contain U+0000 (`crate::text`).
-        concat!(
-            "SELECT snapshot_start, locator_json, enrichment_json, veracity,
-                    CAST(kind AS BLOB) AS kind,
-                    CAST(name AS BLOB) AS name,
-                    CAST(content AS BLOB) AS content,
-                    structural_only
-             FROM nodes
-             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-               AND ",
-            window_open!()
-        ),
+        PLAN_OPEN_ROW_SQL.get(layout),
     )?;
     let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id))?;
 
@@ -512,6 +525,19 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
     })
 }
 
+/// The open-row count and the last bounds of a node, as
+/// [`validate_and_plan_open`] reads them.
+pub(crate) const NODE_OPEN_GATE_SQL: PerLayout = per_layout!(|w| concat!(
+    "SELECT
+                 COUNT(*) FILTER (WHERE ",
+    w::open!(),
+    "),
+                 MAX(snapshot_start),
+                 MAX(snapshot_end)
+             FROM nodes
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4"
+));
+
 /// CAS-less read leg for ONE [`WorkingSetOp::Open`] (create / move-dest):
 /// asserts the identity has NO open row under `tx`'s write lock — the
 /// anti-clobber gate an open runs INSTEAD of a prior-row compare-and-set (there
@@ -522,7 +548,11 @@ fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, 
 /// node's OWN enrichment blob (a create's is normally `None`). Performs NO
 /// writes, so a reject here (before any `execute_plan`) guarantees zero writes
 /// across the fold.
-fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePlan, SqliteError> {
+fn validate_and_plan_open(
+    tx: &Connection,
+    layout: Layout,
+    o: &WorkingOpen,
+) -> Result<AdvancePlan, SqliteError> {
     let id = &o.node.core.id;
     let open_at = o.node.version.snapshot_start;
 
@@ -561,7 +591,8 @@ fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePla
     // 1) is a LOUD zero-write reject BEFORE the anti-clobber/forward read below, so
     // a mis-predicted band never mints stranded working state. `gdd next_working`
     // predicts the band caller-side; storage ENFORCES it here (strict equality).
-    let session_band = artifact_head_committed_band(tx, scope_kind, artifact_id, branch)?.max(1);
+    let session_band =
+        artifact_head_committed_band(tx, layout, scope_kind, artifact_id, branch)?.max(1);
     if open_at.band() != session_band {
         return Err(advance_conflict(
             id,
@@ -579,16 +610,7 @@ fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePla
     // backward re-open would put TWO rows in scope at one `as_of` (the ruled-out
     // overlap; runtime-proven probe S1). An all-rows aggregate always returns one
     // row (counts 0 / MAX NULL for a fresh identity).
-    let mut stmt = tx.prepare(concat!(
-        "SELECT
-                 COUNT(*) FILTER (WHERE ",
-        window_open!(),
-        "),
-                 MAX(snapshot_start),
-                 MAX(snapshot_end)
-             FROM nodes
-             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4"
-    ))?;
+    let mut stmt = tx.prepare(NODE_OPEN_GATE_SQL.get(layout))?;
     let mut rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
     let row = rows
         .next()?
@@ -881,15 +903,33 @@ enum OpPlan {
 /// lock — the edge counterpart of [`validate_and_plan`]. Performs NO writes, so
 /// a reject here (before any [`execute_edge_plan`]) guarantees zero writes
 /// across the fold.
-fn validate_and_plan_edge(tx: &Connection, op: &WorkingSetOp) -> Result<EdgePlan, SqliteError> {
+fn validate_and_plan_edge(
+    tx: &Connection,
+    layout: Layout,
+    op: &WorkingSetOp,
+) -> Result<EdgePlan, SqliteError> {
     match op {
-        WorkingSetOp::EdgeOpen(o) => validate_and_plan_edge_open(tx, o),
-        WorkingSetOp::EdgeClose(c) => validate_and_plan_edge_close(tx, c),
+        WorkingSetOp::EdgeOpen(o) => validate_and_plan_edge_open(tx, layout, o),
+        WorkingSetOp::EdgeClose(c) => validate_and_plan_edge_close(tx, layout, c),
         _ => unreachable!(
             "validate_and_plan_edge is edge-only; node legs route to validate_and_plan"
         ),
     }
 }
+
+/// The open-row count and the last bounds of an edge, as
+/// [`validate_and_plan_edge_open`] reads them.
+pub(crate) const EDGE_OPEN_GATE_SQL: PerLayout = per_layout!(|w| concat!(
+    "SELECT
+                 COUNT(*) FILTER (WHERE ",
+    w::open!(),
+    "),
+                 MAX(snapshot_start),
+                 MAX(snapshot_end)
+             FROM edges
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7"
+));
 
 /// CAS-less read leg for ONE [`WorkingSetOp::EdgeOpen`] (D3s-1a relationship
 /// create / move-dest re-link): asserts the edge identity has NO open row under
@@ -908,6 +948,7 @@ fn validate_and_plan_edge(tx: &Connection, op: &WorkingSetOp) -> Result<EdgePlan
 /// concurrency-safe; a real fix needs in-txn endpoint existence here.
 fn validate_and_plan_edge_open(
     tx: &Connection,
+    layout: Layout,
     o: &WorkingEdgeOpen,
 ) -> Result<EdgePlan, SqliteError> {
     let edge = &o.edge;
@@ -949,7 +990,8 @@ fn validate_and_plan_edge_open(
     // future/leapfrog band (P7) is a LOUD zero-write reject BEFORE the anti-clobber
     // read below, so a mis-predicted `next_working` band never strands a working
     // edge in a band with no committed lineage.
-    let session_band = artifact_head_committed_band(tx, scope_kind, artifact_id, branch)?.max(1);
+    let session_band =
+        artifact_head_committed_band(tx, layout, scope_kind, artifact_id, branch)?.max(1);
     if open_at.band() != session_band {
         return Err(mk_conflict(WorkingEdgeConflict::SessionBandMismatch {
             expected_band: session_band,
@@ -960,17 +1002,7 @@ fn validate_and_plan_edge_open(
     // Anti-clobber gate (open-row ABSENCE) + FORWARD guard in ONE aggregate read
     // under the write lock: NO open row, and the fresh open lands STRICTLY forward
     // of every prior boundary (ruling 2, kills probe S1's edge overlap).
-    let mut stmt = tx.prepare(concat!(
-        "SELECT
-                 COUNT(*) FILTER (WHERE ",
-        window_open!(),
-        "),
-                 MAX(snapshot_start),
-                 MAX(snapshot_end)
-             FROM edges
-             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-               AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7"
-    ))?;
+    let mut stmt = tx.prepare(EDGE_OPEN_GATE_SQL.get(layout))?;
     let mut rows = stmt.query((
         scope_kind,
         artifact_id,
@@ -1004,6 +1036,15 @@ fn validate_and_plan_edge_open(
     })
 }
 
+/// The open edge row [`validate_and_plan_edge_close`] reads.
+pub(crate) const EDGE_CLOSE_OPEN_ROW_SQL: PerLayout = per_layout!(|w| concat!(
+    "SELECT snapshot_start, algo_provenance, confidence, confidence_tier FROM edges
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
+               AND ",
+    w::open!()
+));
+
 /// CAS read leg for ONE [`WorkingSetOp::EdgeClose`] (D3s-1a relationship
 /// delete): reads the edge identity's single open row under `tx`'s write lock
 /// and checks BOTH the working snapshot (`StaleSeq`) AND the
@@ -1013,18 +1054,13 @@ fn validate_and_plan_edge_open(
 /// from the open row's actual `snapshot_start`.
 fn validate_and_plan_edge_close(
     tx: &Connection,
+    layout: Layout,
     c: &WorkingEdgeClose,
 ) -> Result<EdgePlan, SqliteError> {
     let (scope_kind, artifact_id, branch) = scope_columns(&c.scope);
     let relation_kind = c.relation_kind.as_deref().unwrap_or("");
 
-    let mut stmt = tx.prepare(concat!(
-        "SELECT snapshot_start, algo_provenance, confidence, confidence_tier FROM edges
-             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-               AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
-               AND ",
-        window_open!()
-    ))?;
+    let mut stmt = tx.prepare(EDGE_CLOSE_OPEN_ROW_SQL.get(layout))?;
     let mut rows = stmt.query((
         scope_kind,
         artifact_id,
@@ -1297,6 +1333,7 @@ impl SqliteStorage {
         &self,
         ops: Vec<WorkingSetOp>,
     ) -> Result<Vec<WorkingAdvanceReport>, SqliteError> {
+        let layout = self.layout();
         // An empty fold is a caller bug, not a silent zero-node success.
         if ops.is_empty() {
             return Err(SqliteError::WorkingAdvanceEmptySet);
@@ -1446,9 +1483,9 @@ impl SqliteStorage {
                 for op in &ops {
                     let plan = match op {
                         WorkingSetOp::EdgeOpen(_) | WorkingSetOp::EdgeClose(_) => {
-                            OpPlan::Edge(validate_and_plan_edge(&tx, op)?)
+                            OpPlan::Edge(validate_and_plan_edge(&tx, layout, op)?)
                         }
-                        _ => OpPlan::Node(validate_and_plan(&tx, op)?),
+                        _ => OpPlan::Node(validate_and_plan(&tx, layout, op)?),
                     };
                     plans.push(plan);
                 }

@@ -23,13 +23,12 @@ use hylla_enrich::{
     SummarySubmission, submit_summaries,
 };
 use hylla_ingest::builder::code::CodeBuilder;
-use hylla_ingest::builder::registry::NodeLookup;
 use hylla_ingest::parser::FileParser;
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, Enrichment,
     EnrichmentStatus, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
 };
-use hylla_storage::{Storage, StorageError};
+use hylla_storage::Storage;
 use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
@@ -37,8 +36,7 @@ use tempfile::TempDir;
 /// A thin `Arc<SqliteStorage>` wrapper implementing `hylla_storage::Storage`
 /// by fully-qualified delegation to `SqliteStorage`'s own trait impl.
 ///
-/// This single shared handle plays THREE roles below: the `NodeLookup`
-/// `CodeBuilder` reads its slot registry through, the `Storage` the real
+/// This single shared handle plays TWO roles below: the `Storage` the real
 /// build output is `apply()`-ed to, and (via [`RealStore`]) the
 /// `EnrichmentStore` `hylla-enrich`'s own handlers run against — the same
 /// underlying database throughout, so `containment_children`/
@@ -176,26 +174,6 @@ impl Storage for SharedSqlite {
     }
 }
 
-/// Adapts [`SharedSqlite`] to `hylla_ingest`'s narrow slot-registry read port
-/// — the same "missing node is `None`, not an error" bridge
-/// `hylla_ingest::pipeline`'s private `StorageNodeLookup` provides
-/// production callers; this crate builds its own copy here (that type isn't
-/// exported) purely to drive `CodeBuilder` directly against a real store
-/// without needing `hylla_ingest::IngestPipeline`'s doc-loader generic (which
-/// would require `hylla-doc` as a dev-dependency this crate does not carry).
-#[async_trait]
-impl NodeLookup for SharedSqlite {
-    type Error = StorageError;
-
-    async fn lookup(&self, scope: &Scope, id: &NodeId) -> Result<Option<Node>, StorageError> {
-        match self.get_node(scope, id).await {
-            Ok(node) => Ok(Some(node)),
-            Err(StorageError::NodeNotFound { .. }) => Ok(None),
-            Err(other) => Err(other),
-        }
-    }
-}
-
 /// Adapts [`SharedSqlite`] to `hylla_enrich::EnrichmentStore` — the narrow
 /// port `hylla-enrich`'s handlers depend on, mirroring the identical wrapper
 /// `hylla-mcp::tools::enrich::StorageAdapter` uses over its own
@@ -308,12 +286,6 @@ fn tier2_fixture_repo() -> TempDir {
 /// their parent so a function holding only sites needs zero child summaries.
 #[tokio::test]
 async fn real_ingested_tier2_substrate_nodes_classify_graph_only() {
-    let storage = SqliteStorage::open_in_memory().await.expect("open");
-    Storage::ensure_schema(&storage)
-        .await
-        .expect("ensure_schema");
-    let shared = SharedSqlite(Arc::new(storage));
-
     let repo = tier2_fixture_repo();
     let root = utf8_root(&repo);
     let artifact = ArtifactRef::new("github.com/hylla-io/enrich-tier2-fixture", "main")
@@ -327,9 +299,8 @@ async fn real_ingested_tier2_substrate_nodes_classify_graph_only() {
     let parsed = parser
         .parse_file(&file_path)
         .expect("real bage parse of the tier-2 fixture");
-    let build = CodeBuilder::new(&shared)
+    let build = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &parsed)
-        .await
         .expect("real CodeBuilder::build_file over the parsed fixture");
 
     let policy = shipped_policy().await;
@@ -404,16 +375,16 @@ async fn containment_children_recalls_real_ingested_children_and_gate_rejects_be
     // (`CodeBuilder::build_file`), applied through the real storage
     // `apply()` write primitive — the same `Route::Bage` path
     // `hylla_ingest::runner::run_file` dispatches a `.rs` file through, just
-    // driven directly rather than via `IngestPipeline` (see
-    // [`SharedSqlite`]'s `NodeLookup` impl doc for why).
+    // driven directly rather than via `IngestPipeline`, whose doc-loader
+    // generic would need `hylla-doc` as a dev-dependency this crate does not
+    // carry.
     let parser = FileParser::new();
     let file_path = root.join("lib.rs");
     let parsed = parser
         .parse_file(&file_path)
         .expect("real bage parse of the fixture file");
-    let build = CodeBuilder::new(&shared)
+    let build = CodeBuilder::new()
         .build_file(&artifact, Snapshot::new(1), &parsed)
-        .await
         .expect("real CodeBuilder::build_file over the parsed fixture");
     assert!(
         !build.nodes.is_empty() && !build.edges.is_empty(),

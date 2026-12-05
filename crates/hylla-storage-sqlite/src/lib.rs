@@ -35,6 +35,8 @@ mod entry_search;
 pub mod external_facts;
 pub mod ingest_checkpoint;
 mod journal_mode;
+#[cfg(test)]
+mod layout_statement_tests;
 mod lean_write;
 pub mod mapping;
 mod node_rows;
@@ -497,18 +499,6 @@ pub enum SqliteError {
         expected: u64,
         /// Epoch observed inside the candidate transaction.
         actual: u64,
-    },
-
-    /// Backs [`hylla_storage::StorageError::MutationEpochDrift`].
-    #[error("write pinned to mutation epoch {expected} of {scope:?} found epoch {actual:?}")]
-    MutationEpochDrift {
-        /// The batch scope.
-        scope: Scope,
-        /// The epoch the caller pinned.
-        expected: u64,
-        /// The epoch the write transaction read; `None` where the scope keeps
-        /// none.
-        actual: Option<u64>,
     },
 
     /// Candidate application found committed state newer than its published head.
@@ -1424,15 +1414,6 @@ impl From<SqliteError> for hylla_storage::StorageError {
                 expected,
                 actual,
             },
-            SqliteError::MutationEpochDrift {
-                scope,
-                expected,
-                actual,
-            } => hylla_storage::StorageError::MutationEpochDrift {
-                scope,
-                expected,
-                actual,
-            },
             SqliteError::IngestUnpublishedStateDrift {
                 artifact,
                 expected_head,
@@ -2172,16 +2153,6 @@ impl Storage for SqliteStorage {
 
     async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
         SqliteStorage::apply_forward(self, cs)
-            .await
-            .map_err(StorageError::from)
-    }
-
-    async fn apply_forward_at_epoch(
-        &self,
-        cs: ChangeSet,
-        expected_mutation_epoch: u64,
-    ) -> Result<ApplyReport, StorageError> {
-        SqliteStorage::apply_forward_at_epoch(self, cs, expected_mutation_epoch)
             .await
             .map_err(StorageError::from)
     }

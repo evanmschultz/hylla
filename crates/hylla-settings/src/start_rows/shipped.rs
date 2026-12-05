@@ -23,8 +23,8 @@ use super::project::{
     project_profile_reads_user_component, project_profiles_reading_user_component,
 };
 use super::{
-    ProfileDeclaration, RepoRows, StartEntry, StartPart, StartRowsError, StartScope, StartWord,
-    breaks_profile, check_component, check_naming_profile, check_profile,
+    ComponentDeclaration, ProfileDeclaration, RepoRows, StartEntry, StartPart, StartRowsError,
+    StartScope, StartWord, breaks_profile, check_component, check_naming_profile, check_profile,
     check_project_profiles_reading, component_present, decode_entries, insert_component,
     insert_profile, naming_profile_fault, naming_profile_fault_in, profile_present,
     profiles_naming, remove_component, remove_profile, replace_component, replace_profile,
@@ -62,13 +62,6 @@ pub(crate) const START_PROFILE_SEED_SET: &str = "start_profiles";
 struct SeedComponent {
     name: String,
     declaration: ComponentDeclaration,
-}
-
-/// The body of one component, exactly as its hash covers it.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ComponentDeclaration {
-    words: Vec<StartWord>,
 }
 
 /// One shipped profile as its seed file writes it.
@@ -3749,9 +3742,9 @@ mod tests {
         assert_eq!(snapshot(&fresh).await, before);
     }
 
-    /// A seed text with an unknown field, a repeated name, an unknown slot, a key-like word,
-    /// a key-like name, or a profile naming a component the release does not ship is refused,
-    /// and no valid row beside it is written. Fails when a malformed seed writes a row or
+    /// A seed text with an unknown field, in a row or in a component's declaration, a repeated
+    /// name, an unknown slot, a key-like word, a key-like name, or a profile naming a component
+    /// the release does not ship is refused, and no valid row beside it is written. Fails when a malformed seed writes a row or
     /// record, or a refusal shows the key.
     #[tokio::test]
     async fn a_malformed_seed_text_is_refused_and_writes_nothing() {
@@ -3759,6 +3752,8 @@ mod tests {
         let a = Release::a();
         let mut unknown_field = a.clone();
         unknown_field.components[0]["extra"] = json!(1);
+        let mut unknown_component_field = a.clone();
+        unknown_component_field.components[0]["declaration"]["after_words"] = json!([]);
         let mut unknown_profile_field = a.clone();
         unknown_profile_field.profiles[0]["declaration"]["after_text"] = json!("");
         let mut twice = a.clone();
@@ -3780,8 +3775,11 @@ mod tests {
         let key_before = a.before("fx-line", &format!("FX_TOKEN={key}"));
 
         type Expected = fn(&StartRowsError) -> bool;
-        let cases: [(&str, Release, Expected); 9] = [
+        let cases: [(&str, Release, Expected); 10] = [
             ("unknown field", unknown_field, |e| {
+                matches!(e, StartRowsError::Storage(SettingsError::Json(_)))
+            }),
+            ("unknown component field", unknown_component_field, |e| {
                 matches!(e, StartRowsError::Storage(SettingsError::Json(_)))
             }),
             ("unknown profile field", unknown_profile_field, |e| {

@@ -4,8 +4,8 @@
 //! Refutation FLAGS and
 //! BUBBLES, never force-recomputes. A dependant receives a review flag and a
 //! credibility reduction — never an automatic rewrite. This module raises the
-//! flag; regenerating a summary belongs to the enrichment pass that later reads
-//! it, which is why nothing here touches `summary`.
+//! flag and never touches `summary`. A flagged version keeps its summary: a
+//! version holds one summary, so the enrichment submit refuses a second one.
 //!
 //! # Bounded by dependency, never by proximity
 //! Reach is the reverse closure over [`EdgeFamily::DependsOn`] edges whose
@@ -62,7 +62,7 @@ pub struct RefutationPolicy {
     /// Whether a CONTAINMENT ANCESTOR counts as a dependant: a
     /// parent's bottom-up summary is accumulated from its children, so a
     /// refuted child does make its ancestors stale. Declared, because whether a
-    /// container owes a re-review is the caller's frontier to draw. Travels
+    /// container is flagged is the caller's frontier to draw. Travels
     /// ancestors ONLY — a SIBLING under the same container is topological
     /// proximity, not dependency, and is never reached.
     pub include_containment_ancestors: bool,
@@ -310,8 +310,8 @@ where
 
 /// Whether the bubble crosses this edge: the dependency FAMILY plus a verb the
 /// caller declared. Both halves are load-bearing — the family alone admits
-/// `cites` and `renamed-to`, and a verb alone would admit nothing, since only
-/// `depends_on` rows carry one.
+/// `cites`, and a verb alone would admit nothing, since only `depends_on` rows
+/// carry one.
 fn travels(edge: &Edge, policy: &RefutationPolicy) -> bool {
     match edge.edge_family {
         EdgeFamily::DependsOn => edge

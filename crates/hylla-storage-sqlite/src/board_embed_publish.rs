@@ -20,7 +20,7 @@ use crate::board_embed_state::{
     BoardEmbedClock, BoardEmbedFence, BoardEmbedPhase, BoardEmbedRefused, BoardEmbedResult,
     ScopeKey,
 };
-use crate::window::window_open;
+use crate::window::{Layout, PerLayout, per_layout};
 use crate::{SqliteError, SqliteStorage};
 
 /// One failed try of a piece, as the worker saw it.
@@ -119,24 +119,27 @@ fn wait_until(
 }
 
 /// The open row of one node: its start, locator, kind, name and content.
-const OPEN_NODE_SQL: &str = concat!(
+pub(crate) const OPEN_NODE_SQL: PerLayout = per_layout!(|w| {
+    concat!(
     "SELECT snapshot_start, locator_json, CAST(kind AS BLOB), CAST(name AS BLOB), CAST(content AS BLOB)
          FROM nodes
          WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
            AND ",
-    window_open!()
-);
+    w::open!()
+)
+});
 
 /// Whether the open row of `node` is still at `version` with text of
 /// `fingerprint`, read and compared exactly as the vector write compares it.
 fn still_current(
     tx: &Connection,
+    layout: Layout,
     key: &ScopeKey,
     node: &NodeId,
     version: Snapshot,
     fingerprint: &HashHex,
 ) -> Result<Current, SqliteError> {
-    let mut stmt = tx.prepare_cached(OPEN_NODE_SQL)?;
+    let mut stmt = tx.prepare_cached(OPEN_NODE_SQL.get(layout))?;
     let mut rows = stmt.query((key.kind, &key.artifact, &key.branch, node.as_str()))?;
     let Some(row) = rows.next()? else {
         return Ok(Current::Moved);
@@ -211,6 +214,7 @@ struct Sorted {
 /// and the changed writes, whose stale queue rows it removes.
 fn sort_writes(
     tx: &Connection,
+    layout: Layout,
     key: &ScopeKey,
     writes: &[EmbeddingWrite],
 ) -> Result<Sorted, SqliteError> {
@@ -223,6 +227,7 @@ fn sort_writes(
         }
         let current = still_current(
             tx,
+            layout,
             key,
             &write.node_id,
             write.expected_snapshot_start,
@@ -318,6 +323,7 @@ impl SqliteStorage {
         generation: &str,
         writes: Vec<EmbeddingWrite>,
     ) -> Result<BoardEmbedResult<BoardEmbedPublished>, SqliteError> {
+        let layout = self.layout();
         let this = self.clone();
         let owned_scope = scope.clone();
         let generation = generation.to_owned();
@@ -339,11 +345,11 @@ impl SqliteStorage {
                 kept,
                 changed,
                 not_queued,
-            } = sort_writes(tx, key, &writes)?;
+            } = sort_writes(tx, layout, key, &writes)?;
             let mut report = hylla_storage::EmbeddingApplyReport::default();
             if !kept.is_empty() {
                 this.prevalidate_embedding_outcomes(tx, &kept)?;
-                crate::board_embed_guard::ensure_guard(tx)?;
+                crate::board_embed_guard::ensure_guard(tx, layout)?;
                 report = crate::board_embed_guard::with_pass(tx, key, || {
                     this.write_prevalidated_embedding_outcomes(tx, &owned_scope, &kept)
                 })?;
@@ -386,6 +392,7 @@ impl SqliteStorage {
         generation: &str,
         failure: &BoardEmbedPieceFailure,
     ) -> Result<BoardEmbedResult<bool>, SqliteError> {
+        let layout = self.layout();
         let (failure, generation) = (failure.clone(), generation.to_owned());
         self.board_embed_fenced(scope, fence, clock, move |tx, key, held, now_ms| {
             if let Err(refused) = require_generation(held, &generation) {
@@ -393,6 +400,7 @@ impl SqliteStorage {
             }
             let current = still_current(
                 tx,
+                layout,
                 key,
                 &failure.node_id,
                 failure.snapshot_start,
@@ -561,8 +569,9 @@ mod tests {
     /// the text it had, so the statement cache sees the same text.
     #[test]
     fn the_open_node_read_keeps_its_text() {
+        let layout = crate::window::Layout::NullOpen;
         assert_eq!(
-            OPEN_NODE_SQL,
+            OPEN_NODE_SQL.get(layout),
             "SELECT snapshot_start, locator_json, CAST(kind AS BLOB), CAST(name AS BLOB), CAST(content AS BLOB)
          FROM nodes
          WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
@@ -571,13 +580,14 @@ mod tests {
     }
 
     fn plan(sql: &str) -> Vec<String> {
+        let layout = crate::window::Layout::NullOpen;
         let mut conn = Connection::open_in_memory().expect("open");
         conn.execute_batch(
             "CREATE TABLE nodes (scope_kind TEXT, artifact_id TEXT, branch TEXT, node_id TEXT,
                  kind TEXT, name TEXT, snapshot_start INTEGER, snapshot_end INTEGER, content TEXT);",
         )
         .expect("nodes");
-        crate::board_embed_queue::ensure_board_embed_queue(&mut conn).expect("queue");
+        crate::board_embed_queue::ensure_board_embed_queue(&mut conn, layout).expect("queue");
         let mut stmt = conn
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
             .expect("plan");

@@ -34,6 +34,7 @@ use crate::reads::get_node_sql;
 use crate::vector::{
     OPEN_EMBEDDING_WINDOWS_OF_NODE_SQL, OPEN_EMBEDDINGS_WITHOUT_LIVE_NODE_OF_NODE_SQL,
 };
+use crate::window::PerLayout;
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
 /// Versions the column's node holds when the measured card write starts.
@@ -55,7 +56,7 @@ const COLUMN_CONTENT: &str = r#"{"kind":"column","name":"todo"}"#;
 /// The work-graph statements that read the column's node on one card write,
 /// each with how many times the write runs it: once for the anchor, and once
 /// per batch node (the new card and the column) for the rest.
-const WRITER_WALKS: [(&str, &str, i32); 4] = [
+const WRITER_WALKS: [(&str, PerLayout, i32); 4] = [
     ("open_cas_row", OPEN_CAS_ROW_SQL, 1),
     ("graft_open_carryforward", GRAFT_CARRYFORWARD_SQL, 2),
     ("reject_closed_window_overlap", CLOSED_WINDOW_OVERLAP_SQL, 2),
@@ -336,7 +337,9 @@ async fn column_history_reads_of_a_card_write_are_flat_across_card_history() {
                 "the measured write starts with {history} versions of the column"
             );
             for (name, sql, _) in WRITER_WALKS {
-                let statement = conn.prepare_cached(sql).expect("cached statement");
+                let statement = conn
+                    .prepare_cached(sql.get(storage.layout()))
+                    .expect("cached statement");
                 // A statement prepared just now has never run: it would mean
                 // the cache dropped it, and the reading below would be short.
                 assert!(
@@ -358,8 +361,9 @@ async fn column_history_reads_of_a_card_write_are_flat_across_card_history() {
             overlap_params.push(Value::Integer(board.column_version + 1));
             overlap_params.push(Value::Null);
             for (name, sql, runs) in WRITER_WALKS {
+                let sql = sql.get(storage.layout());
                 let statement = conn.prepare_cached(sql).expect("cached statement");
-                let bound = if sql == CLOSED_WINDOW_OVERLAP_SQL {
+                let bound = if sql == CLOSED_WINDOW_OVERLAP_SQL.get(storage.layout()) {
                     &overlap_params
                 } else {
                     &params
@@ -458,7 +462,7 @@ async fn column_history_reads_of_a_card_write_are_flat_across_card_history() {
 type SweepWork = (&'static str, i32, i32, Vec<String>);
 
 /// The sweep's two reads, as the write runs them through the statement cache.
-const SWEEP_READS: [(&str, &str); 2] = [
+const SWEEP_READS: [(&str, PerLayout); 2] = [
     (
         "open_embedding_windows_with_bounding_node",
         OPEN_EMBEDDING_WINDOWS_OF_NODE_SQL,
@@ -561,6 +565,7 @@ async fn the_embedding_sweep_of_a_card_write_is_flat_across_open_embeddings() {
         {
             let conn = storage.conn.connection().await;
             for (name, sql) in SWEEP_READS {
+                let sql = sql.get(storage.layout());
                 let statement = conn.prepare_cached(sql).expect("cached statement");
                 // A statement prepared just now has never run: the cache
                 // dropped it, and the reading below would be short.
@@ -599,6 +604,7 @@ async fn the_embedding_sweep_of_a_card_write_is_flat_across_open_embeddings() {
         let identity_params = board.column_params();
         let mut works = Vec::new();
         for (name, sql) in SWEEP_READS {
+            let sql = sql.get(storage.layout());
             let statement = conn.prepare_cached(sql).expect("cached statement");
             let work = (
                 name,

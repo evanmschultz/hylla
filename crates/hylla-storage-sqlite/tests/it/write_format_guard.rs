@@ -70,7 +70,6 @@ enum Writer {
     PublishWorkEmbeddingAcceptedAttempt,
     Apply,
     ApplyForward,
-    ApplyForwardAtEpoch,
     ApplyCas,
     ApplyCasForward,
     UpsertArtifact,
@@ -118,7 +117,6 @@ const CASES: &[(Writer, &[BoardFormat])] = &[
     (Writer::PublishWorkEmbeddingAcceptedAttempt, LEGACY),
     (Writer::Apply, &BOARD_FORMATS),
     (Writer::ApplyForward, &BOARD_FORMATS),
-    (Writer::ApplyForwardAtEpoch, &BOARD_FORMATS),
     (Writer::ApplyCas, &BOARD_FORMATS),
     (Writer::ApplyCasForward, &BOARD_FORMATS),
     (Writer::UpsertArtifact, LEGACY),
@@ -643,14 +641,6 @@ async fn run(writer: Writer, store: &SqliteStorage, path: &Path, newer: &dyn Fn(
         Writer::ApplyForward => {
             newer();
             stored(store.apply_forward(one_node("n")).await)
-        }
-        Writer::ApplyForwardAtEpoch => {
-            let epoch = store
-                .artifact_mutation_epoch(&artifact())
-                .await
-                .expect("epoch");
-            newer();
-            stored(store.apply_forward_at_epoch(one_node("n"), epoch).await)
         }
         Writer::ApplyCas => {
             newer();

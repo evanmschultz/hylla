@@ -26,8 +26,10 @@
 //! (a parent's context pull needs its children's summary TEXT, not just a
 //! boolean). Kept on `Enrichment` (not a bare field on `Node`) because a
 //! summary is inherently part of the enrichment record's lifecycle: it does
-//! not exist before enrichment, and is overwritten together with
-//! `review_pass`/`status` on every re-review pass.
+//! not exist before enrichment, and is written together with
+//! `review_pass`/`status`. A version holds one summary: a second submit for
+//! the same version is refused, and a new summary comes only with a new
+//! version.
 
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
@@ -61,13 +63,16 @@ pub struct Enrichment {
     /// `algo_provenance`'s name component so a prompt bump is visible
     /// without changing the algorithm name.
     pub algo_version: SmolStr,
-    /// Hot-path re-review trigger: true when this node's summary is stale
-    /// relative to its content and due for re-review.
+    /// Stale flag: true when a refutation marked this node's summary as no
+    /// longer trusted. The flag does not let a new summary land on the same
+    /// version: a version holds one summary.
     pub review_due: bool,
-    /// When this node's summary was last (re-)reviewed, if ever.
+    /// When this node's summary was reviewed, if ever.
     pub last_reviewed_at: Option<OffsetDateTime>,
-    /// Monotonic counter of how many review passes this node has been
-    /// through — never reset, so it also reports total enrichment churn.
+    /// How many review passes wrote this record. A version holds one summary,
+    /// so a submit writes one past the prior record's pass: 1 when the row had
+    /// no record, more over an ineligible record. A stored row may hold a
+    /// larger value from before that rule, and it is read as it is.
     pub review_pass: u32,
     /// Whether this node is enriched or was classified ineligible.
     pub status: EnrichmentStatus,

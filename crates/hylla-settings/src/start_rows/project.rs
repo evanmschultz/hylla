@@ -24,8 +24,8 @@ use serde::Deserialize;
 use time::OffsetDateTime;
 
 use super::{
-    COMPONENT_COLUMNS, PROFILE_COLUMNS, ProfileDeclaration, StartComponent, StartEntry,
-    StartProfile, StartRowsError, StartWord, check_component, check_naming_profile_in,
+    COMPONENT_COLUMNS, ComponentDeclaration, PROFILE_COLUMNS, ProfileDeclaration, StartComponent,
+    StartEntry, StartProfile, StartRowsError, StartWord, check_component, check_naming_profile_in,
     check_profile_model, component_present, decode_entries, decode_words, entries_json,
     row_to_component, row_to_profile, screen_stored, stored_name, unread, words_json,
 };
@@ -156,13 +156,7 @@ struct FileShape {
 #[serde(deny_unknown_fields)]
 struct NamedComponent {
     name: String,
-    declaration: ComponentWords,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ComponentWords {
-    words: Vec<StartWord>,
+    declaration: ComponentDeclaration,
 }
 
 #[derive(Deserialize)]
@@ -1150,9 +1144,10 @@ mod tests {
         );
     }
 
-    /// A repository file is refused whole, naming the file and the row, for an unknown key, a
-    /// version this build does not read, a name given twice, a before text with a key value,
-    /// a component that breaks the word check, and text that is no JSON. No refusal shows
+    /// A repository file is refused whole, naming the file and the row, for an unknown key (in a
+    /// component's declaration too), a version this build does not read, a name given twice, a
+    /// before text with a key value, a component that breaks the word check, and text that is no
+    /// JSON. No refusal shows
     /// the key value.
     ///
     /// Red: in `RepoRows::parse`, drop the before text's key screen.
@@ -1162,6 +1157,12 @@ mod tests {
         for (text, want) in [
             (
                 r#"{"version": 1, "extra": []}"#.to_owned(),
+                "it does not read",
+            ),
+            (
+                r#"{"version": 1, "start_components": [
+                    {"name": "a", "declaration": {"words": [[{"text": "x"}]], "extra": []}}]}"#
+                    .to_owned(),
                 "it does not read",
             ),
             (r#"{"version": 2}"#.to_owned(), "its version is 2"),
