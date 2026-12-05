@@ -23,8 +23,8 @@
 #   3. Each build folder the build writes to, as cargo resolves it (`cargo metadata` in the
 #      checkout, and in app/src-tauri, whose own config names the Tauri folder), must sit directly
 #      in a build volume, by real path. The volumes are the lane tool's list (BUILD_VOLUMES in
-#      .hylla/lane/src/machine.rs), or the one folder LANE_BUILD_VOLUME names, as the lane tool
-#      reads them. The phone's -mobile folder is not checked: nothing here builds the phone.
+#      tools/lane/src/machine.rs, in the local tools' own repository), or the one folder
+#      LANE_BUILD_VOLUME names, as the lane tool reads them. The phone's -mobile folder is not checked: nothing here builds the phone.
 #   4. The build, with the commands .github/workflows/app-update.yml runs: `pnpm install
 #      --frozen-lockfile` in app/, `cargo build --release --locked -p hylla-cli` in the checkout,
 #      then `node_modules/.bin/tauri build --bundles app -- --locked` in app/ (its
