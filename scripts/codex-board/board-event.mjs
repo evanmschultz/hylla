@@ -140,25 +140,37 @@ export function readAckAdvice(cardId, itemId, canCall = () => true, { ifNotAcked
 // An id a queued line may carry: a card key or an item id, never free text.
 export const safeId = (v) => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(v);
 
+// The first words of every queued line: it says that a program wrote it, not
+// the person.
+export const QUEUE_LINE_START = 'Automated notice from the Hylla board add-on (not typed by the person): a Hylla board item is waiting: ';
+
 // The one line Hylla queues on the Codex thread for a verified item. It holds
-// ids and tool names only, never the item's text, title or author: the model
-// reads the item itself, through the board server, as tool output. It names
-// only tools the session's filters let the model call.
-export function queueLine(cardId, itemId, canCall = () => true, { kind, author } = {}) {
+// ids, names and tool names only, never the item's text, title or author: the
+// model reads the item itself, through the board server, as tool output, and
+// acks it only when that read names this session as a recipient. It names only
+// tools the session's filters let the model call. names: the session's board
+// name and aliases; a name a line may not carry is left out.
+export function queueLine(cardId, itemId, canCall = () => true, { kind, author, names } = {}) {
   if (!safeId(cardId) || !safeId(itemId)) throw new Error('a queued line carries only plain ids');
-  const read = canCall('hylla_card_get') ? 'Read it with hylla_card_get (card_id ' + cardId + ', include_threads true)'
-    : entryRead(kind, canCall) ? 'Read it with hylla_board_entry_get (entry_id ' + itemId + ')'
+  const shown = (Array.isArray(names) ? names : names instanceof Set ? [...names] : [author]).filter(safeId);
+  const to = shown.length ? shown.join(' or ') : 'this session\'s board name';
+  const readTool = canCall('hylla_card_get') ? 'hylla_card_get (card_id ' + cardId + ', include_threads true)'
+    : entryRead(kind, canCall) ? 'hylla_board_entry_get (entry_id ' + itemId + ')' : null;
+  const read = readTool ? 'Read it with ' + readTool
     : 'Ask the person to open card ' + cardId + ' in the Hylla app to read it (this session cannot read it: its tool filters turn hylla_card_get off)';
   const ack = ackWith(cardId, itemId, canCall, safeId(author) ? author : undefined);
+  const shows = readTool ? 'the read shows' : 'the person confirms';
   const then = !ack ? '. It cannot be acknowledged here: this session\'s tool filters turn ' + ACK_TOOLS + ' off.'
-    : ', then acknowledge it with ' + ackText(ack, cardId, itemId) + (ack.only_if ? ' ' + ack.only_if : '') + '.';
-  return 'A Hylla board item is waiting for you: card ' + cardId + ', item ' + itemId + '. ' + read + then;
+    : '; acknowledge it with ' + ackText(ack, cardId, itemId) + ' only if ' + shows + ' it is addressed to ' + to + (ack.only_if ? ', and only ' + ack.only_if : '') + '.';
+  return QUEUE_LINE_START + 'card ' + cardId + ', item ' + itemId + '. ' + read + then;
 }
 
-// The clientUserMessageId of an item's queued line: one per item, the same on
-// every send. The stock queue does not refuse a second id like it; the relay
-// sends each item once.
-export const queueMessageId = (itemId) => 'hylla-board-item-' + itemId;
+// The clientUserMessageId of an item's queued line: the relay's random token
+// for this launch, then the item id. A client that does not hold the token
+// cannot make it from the item id, so a user message that starts with it is
+// the relay's own line. The stock queue does not refuse a second id like it;
+// the relay sends each item once.
+export const queueMessageId = (token, itemId) => 'hylla-board-' + token + '-' + itemId;
 
 // Item ids for the final line, each with its card when `cards` (item id to
 // card id) knows it: the card is what hylla_card_get and the acks need.

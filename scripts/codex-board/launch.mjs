@@ -47,7 +47,7 @@ import { fileURLToPath } from 'node:url';
 import net from 'node:net';
 import { startRelay } from './relay.mjs';
 import { pickCodex, describePick, defaultCodexHome } from './codex-pick.mjs';
-import { ackConfirmationUnknown, ackNotSent, finalAdvice, namedItems, printable, toolFilter } from './board-event.mjs';
+import { ackConfirmationUnknown, ackNotSent, finalAdvice, namedItems, printable, safeId, toolFilter } from './board-event.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 // The TUI does not shorten a socket path; macOS allows 103 bytes.
@@ -116,7 +116,7 @@ function parseArgs(argv) {
       if (i + 1 >= argv.length) throw new UsageError(a + ' needs a value');
       return argv[++i];
     };
-    const name = () => { const v = value(); if (!v) throw new UsageError(a + ' needs a non-empty name'); return v; };
+    const name = () => { const v = value(); if (!v) throw new UsageError(a + ' needs a non-empty name'); plainName(a, v); return v; };
     if (a === '--') { o.rest.push(...argv.slice(i + 1)); break; }
     if (a === '--board-name') o.name = name();
     else if (a === '--alias') o.aliases.push(name());
@@ -152,12 +152,18 @@ function privateDir() {
   throw new Error('no temporary folder with a short enough path for a unix socket');
 }
 
+// A name the queued line names: one a line may carry, so none is left out of it.
+function plainName(option, v) {
+  if (!safeId(v)) throw new UsageError(option + ' ' + JSON.stringify(v).slice(0, 100) + ': a name starts with a letter or digit and holds only letters, digits, ".", "_", ":" and "-"');
+}
+
 // The board name: --board-name, else the --board-channel the serve command
 // names. A serve that claims another name must be given as an alias.
 function resolveName(o, cmd) {
   const served = boardChannel(cmd);
   o.name ??= served;
   if (!o.name) throw new UsageError('--board-name <name> is required: the board server command names no --board-channel');
+  plainName('--board-name', o.name);
   if (served !== undefined && served !== o.name && !o.aliases.includes(served)) {
     throw new UsageError('the serve claims --board-channel ' + served + ' but --board-name is ' + o.name + '; give the same name, or --alias ' + served);
   }
@@ -349,6 +355,9 @@ const cleanup = async (code) => {
     const counted = relay.ackedIds();
     line += ackConfirmationUnknown(counted, acksUnconfirmed, cards);
     line += ackNotSent(counted, acksDropped, cards);
+    if (s.ackOther) line += '; ' + s.ackOther + ' ack for another item or recipient, not counted (' + namedItems(s.ackOtherIds, cards) + ')';
+    if (s.ackUnreadable) line += '; ' + s.ackUnreadable + ' ack receipt(s) unreadable, not counted (' + namedItems(s.ackUnreadableIds, cards) + ')';
+    if (s.rejectedLines) line += '; ' + s.rejectedLines + ' line(s) on the event socket not from the tee\'s connection, rejected';
     for (const pid of noReport) line += '; no report from board server ' + pid + ': losses unknown';
     for (const pid of provisional) line += '; only a provisional report from board server ' + pid + ': later losses unknown';
     const ackable = [...new Set([...s.ackable, ...notAcked])].filter((id) => !counted.has(id));

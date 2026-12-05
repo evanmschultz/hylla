@@ -5,6 +5,16 @@
 // line on that thread with `thread/queue/add`, on a connection of its own to
 // the app-server: Codex runs the line as a turn when the thread is free. The
 // relay writes nothing on the TUI's connection but warnings.
+//
+// It keeps two states apart. A line's submission state (adding, queued,
+// unknown, started, draining, removed, mayRun, lost) comes from the
+// app-server alone: its queue/add reply and the item/started user message on
+// the bound thread, or on the thread it left while the drain runs, whose
+// clientId is the line's own (this launch's random token and the item id).
+// Receipts (the model's acks, seen through the tee) are counted on their own
+// and never move a line.
+// Only a connection on the event socket that began with the tee's hello may
+// hand it items or acks.
 
 import net from 'node:net';
 import { randomBytes } from 'node:crypto';
@@ -22,6 +32,23 @@ const CONNECT_MS = 10000;
 const DRAIN_MS = 8000;
 // Warnings for the TUI that arrive before it is connected.
 const MAX_EARLY_WARNINGS = 20;
+// An ack for an item the relay has not recorded yet waits this long, and at
+// most this many wait at once, for the item: past either it is judged as
+// another item's.
+const ACK_HOLD_MS = 60000;
+const MAX_HELD_ACKS = 1000;
+// Item records a session keeps, in every state. Past it the oldest finished
+// records go. When this many lines are still unsettled (waiting, on their way,
+// queued, unknown or draining), a new item is not queued: it is lost, and named
+// as any lost item is. Each id set, and the map of item ids to cards that acks
+// are judged by, keeps ten times as many ids; past that the oldest id that has
+// no record goes.
+const MAX_RECORDS = 1000;
+// Submission states in which a line may still sit in a thread's queue.
+const IN_QUEUE = new Set(['queued', 'unknown']);
+// Submission states that end a record: nothing more happens to its line.
+// Every other state is unsettled.
+const FINISHED = new Set(['lost', 'unread', 'started', 'removed', 'mayRun']);
 // The start of the relay's own request ids; a random part per launch follows.
 const PRIVATE_ID = 'hylla-relay-';
 // Headers the relay strips from the TUI's upgrade so the server sends plain
@@ -83,19 +110,28 @@ function readHead(sock, onHead) {
 
 // canCall(tool) says whether the session's tool filters let the model call a
 // board tool; the queued line and every advice name only tools it can call.
-export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recipient, recipients, log = () => {}, queueReplyMs = QUEUE_REPLY_MS, connectMs = CONNECT_MS, drainMs = DRAIN_MS, canCall = () => true }) {
+export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recipient, recipients, log = () => {}, queueReplyMs = QUEUE_REPLY_MS, connectMs = CONNECT_MS, drainMs = DRAIN_MS, canCall = () => true, maxRecords = MAX_RECORDS, ackHoldMs = ACK_HOLD_MS }) {
   const names = nameSet(recipients ?? recipient);
   if (!names) throw new Error('relay needs a recipient');
   // queued: lines the server put in the thread's queue. acked: items the model
-  // acked through the board server. A queued line is not a read: only an ack says
-  // the model read an item. removed: queued lines the relay took out of the
-  // queue of a thread the TUI left, before they ran. mayRun: lines of such a
-  // thread the relay could not take out, or whose state it does not know.
-  const stats = { bound: false, threadId: null, refused: null, stopped: null, stoppedAt: null, queueRefused: null, queued: 0, queuedIds: [], acked: 0, ackedIds: [], duplicates: 0, wrongRecipient: 0, notForUs: 0, notForUsItems: [], ackable: [], failed: 0, lost: [], unknown: 0, unknownIds: [], unread: [], unreadCount: 0, removed: [], mayRun: [], rejectedConnections: 0, cards: {} };
+  // acked through the board server, each with a receipt that names an item the
+  // relay handled, its card and one of the session's names. A queued line is
+  // not a read: only an ack says the model read an item. ackOther: acks whose
+  // receipt names another item, card or recipient: not counted as acked.
+  // ackUnreadable: acks whose successful reply the tee could not read a
+  // receipt from: not counted as acked, and dropped once the item is acked.
+  // An ack for an item already acked is ignored.
+  // removed: queued lines the relay took out of the queue of a thread the TUI
+  // left, before they ran. mayRun: lines of such a thread the relay could not
+  // take out, or whose state it does not know. rejectedLines: lines on the
+  // event socket from a connection that is not the tee's.
+  const stats = { bound: false, threadId: null, refused: null, stopped: null, stoppedAt: null, queueRefused: null, queued: 0, queuedIds: [], acked: 0, ackedIds: [], ackOther: 0, ackOtherIds: [], ackUnreadable: 0, ackUnreadableIds: [], duplicates: 0, wrongRecipient: 0, notForUs: 0, notForUsItems: [], ackable: [], failed: 0, lost: [], unknown: 0, unknownIds: [], unread: [], unreadCount: 0, removed: [], mayRun: [], rejectedConnections: 0, rejectedLines: 0, cards: {} };
   // The session's board name: a board batch ack names it as its author.
   const author = [...names][0];
   const noteCard = (itemId, cardId) => { if (Object.keys(stats.cards).length < 500 && typeof cardId === 'string' && cardId) stats.cards[itemId] = cardId; };
   const privateId = PRIVATE_ID + randomBytes(6).toString('hex') + '-';
+  // This launch's part of every line's clientUserMessageId.
+  const token = randomBytes(12).toString('hex');
   // Items that were queued, lost or may have been queued: never sent again. The
   // serve hands an item over once per session, so a lost item is not offered
   // again either: the TUI is told how to reach it.
@@ -104,18 +140,60 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
   const unreadIds = new Set();
   const ackedIds = new Set();
   const notForUsIds = new Set();
-  // Each line the relay sent to a thread's queue, by item: its thread, its
-  // queued submission id when the reply named one, and its state: queued,
-  // unknown (no reply), started (the TUI saw it start, or the model acked it),
-  // draining, removed or mayRun.
-  const sent = new Map();
+  // Unreadable acks by item id: an item acked later is not named as unreadable.
+  const unreadableAcks = new Map();
+  // Acks waiting for their item to be recorded, oldest first.
+  let held = [];
+  // The card of every item the relay was handed, by item id: an ack is judged
+  // by it, so an ack for an item whose record is gone still counts.
+  const cardOf = new Map();
+  // Each set, cardOf and unreadableAcks keep at most maxIds ids. Past that the oldest id
+  // with no record goes: an id is never dropped while its record exists.
+  const maxIds = maxRecords * 10;
+  function capIds(ids) {
+    if (ids.size <= maxIds) return;
+    for (const id of ids.keys()) if (!records.has(id)) { ids.delete(id); return; }
+  }
+  const addId = (set, id) => { set.add(id); capIds(set); };
+  // Each item the relay was handed, by item id: ids and states only, never the
+  // item's text. cardId and kind say how to read and ack it; unverified is
+  // true when the item was not read back, as verified() reads it; state is its
+  // line's submission state; thread, clientId and submissionId (the queued
+  // submission id the relay's own queue/add reply named) say which line in
+  // which queue is the relay's. early: the line's item/started came before the
+  // reply to its queue/add. drained: a drain set out to take the line out.
+  const records = new Map();
+  function record(e, state) {
+    let r = records.get(e.itemId);
+    if (!r) {
+      r = { itemId: e.itemId, cardId: e.cardId, kind: typeof e.kind === 'string' ? e.kind.slice(0, 50) : null, unverified: !verified(e), state, thread: null, clientId: null, submissionId: null, early: false, drained: false, named: false };
+      records.set(e.itemId, r);
+      if (typeof e.cardId === 'string' && e.cardId) { cardOf.delete(e.itemId); cardOf.set(e.itemId, e.cardId); capIds(cardOf); }
+    }
+    r.state = state;
+    trim();
+    releaseHeld(e.itemId);
+    return r;
+  }
+  // The oldest finished records go once there are more than maxRecords. offer()
+  // keeps the unsettled ones at most maxRecords.
+  const unsettled = () => { let n = 0; for (const r of records.values()) if (!FINISHED.has(r.state)) n++; return n; };
+  function trim() {
+    if (records.size <= maxRecords) return;
+    for (const [id, r] of records) {
+      if (records.size <= maxRecords) break;
+      if (FINISHED.has(r.state)) records.delete(id);
+    }
+  }
   // The tee processes that said hello on the event socket, by pid.
   const teePids = new Set();
   // Items waiting for the bound thread or for the relay's connection.
   const waiting = [];
   // The relay's own connection to the app-server, and its one queue/add on its way.
   let ctl = null, sending = null, seq = 0;
-  let pendingStart, thread, refused = false, queueWarned = false, draining = null;
+  // leftThread: the thread the TUI left; its lines' starts are still watched
+  // while the drain runs.
+  let pendingStart, thread, leftThread = null, refused = false, queueWarned = false, draining = null;
   // The ids of the TUI's ephemeral thread/starts that name no source: the reply
   // says whether the thread is ephemeral.
   const sideStarts = new Set();
@@ -126,7 +204,7 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
   const eventConns = new Set();
   const nextId = () => privateId + (++seq);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const lineOf = (e) => queueLine(e.cardId, e.itemId, canCall, { kind: e.kind, author });
+  const lineOf = (e) => queueLine(e.cardId, e.itemId, canCall, { kind: e.kind, author, names: [...names] });
 
   // A warning the TUI draws: the app-server's own warning notification. Control
   // and bidi characters are shown as '?'. It is logged once, when it is given.
@@ -151,7 +229,8 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
   // quiet: the caller names the item in the one warning of its cause.
   function lose(event, why, { quiet = false } = {}) {
     pendingIds.delete(event.itemId);
-    handledIds.add(event.itemId);
+    addId(handledIds, event.itemId);
+    record(event, 'lost');
     stats.failed++;
     if (stats.lost.length < 100) stats.lost.push(event.itemId);
     noteCard(event.itemId, event.cardId);
@@ -167,11 +246,15 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
   // queued on thread t. It is never sent again, and the person is told to check the item.
   function unknown(event, why, t) {
     pendingIds.delete(event.itemId);
-    handledIds.add(event.itemId);
+    addId(handledIds, event.itemId);
     stats.unknown++;
     if (stats.unknownIds.length < 100) stats.unknownIds.push(event.itemId);
     noteCard(event.itemId, event.cardId);
-    if (t) sent.set(event.itemId, { event, thread: t, submissionId: null, state: ackedIds.has(event.itemId) ? 'started' : 'unknown' });
+    // A line seen starting before this outcome started; otherwise it may sit
+    // in thread t's queue, under no submission id the relay knows.
+    const r = records.get(event.itemId) ?? record(event, 'unknown');
+    r.state = r.early ? 'started' : 'unknown';
+    if (t) r.thread = t;
     log('item ' + event.itemId + ' unknown: ' + why + '; its line may or may not be queued, and is not sent again');
     noteAckable(event);
     warnTui('Hylla board item ' + event.itemId + ' on card ' + event.cardId + ' may or may not have reached the model (' + String(why).slice(0, 200)
@@ -184,7 +267,8 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     if (!n || typeof n.cardId !== 'string' || !n.cardId || typeof n.itemId !== 'string' || !n.itemId) { log('an unread notice with no card or item id dropped'); return; }
     const why = typeof n.reason === 'string' && n.reason ? n.reason : 'not read';
     if (handledIds.has(n.itemId) || pendingIds.has(n.itemId) || unreadIds.has(n.itemId)) { log('item ' + n.itemId + ' already here; ignored: ' + why); return; }
-    unreadIds.add(n.itemId);
+    addId(unreadIds, n.itemId);
+    record({ itemId: n.itemId, cardId: n.cardId, kind: n.kind, unverified: why }, 'unread');
     stats.unreadCount++;
     if (stats.unread.length < 100) stats.unread.push(n.itemId);
     noteCard(n.itemId, n.cardId);
@@ -199,7 +283,7 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
   function skipped(n) {
     const itemId = typeof n?.itemId === 'string' && n.itemId ? n.itemId : null;
     if (itemId && notForUsIds.has(itemId)) return;
-    if (itemId) notForUsIds.add(itemId);
+    if (itemId) addId(notForUsIds, itemId);
     const to = Array.isArray(n?.to) ? n.to.filter((x) => typeof x === 'string' && x).map((x) => x.slice(0, 100)).slice(0, 20) : [];
     stats.notForUs++;
     if (stats.notForUsItems.length < 100) stats.notForUsItems.push({ itemId: itemId ?? 'unknown', to });
@@ -209,23 +293,73 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
       + (to.length ? to.join(',') : 'no name') + ', none of ' + [...names].join(',') + '; add --alias if one is ours.');
   }
 
-  // The model acked an item through the board server: its line ran.
+  // The model acked an item through the board server, as the tee saw it. The
+  // serve itself refuses an ack for an item not addressed to the session. Its
+  // receipt's recipient is the acking session: the serve's own channel author.
+  // So an ack counts only when the receipt names an item the relay was handed,
+  // that item's card, and one of the session's names as the session that acked.
+  // A receipt the tee could not read from a successful reply is counted apart,
+  // as unreadable. A receipt is not a submission state: an ack never says that
+  // a queued line started, so a line acked by another route is still taken out
+  // of a thread the TUI left.
+  // An ack for an item already counted as acked is ignored, whatever it says.
+  // An ack that names an item the relay has not recorded yet is held until the
+  // item is recorded, at most ackHoldMs and MAX_HELD_ACKS at once; past that it
+  // is judged as another item's.
   function acked(n) {
-    if (typeof n?.itemId !== 'string' || !n.itemId || ackedIds.has(n.itemId)) return;
-    ackedIds.add(n.itemId);
+    if (typeof n?.itemId !== 'string' || !n.itemId) return;
+    if (ackedIds.has(n.itemId)) { log('an ack for item ' + n.itemId + ', already acked, ignored'); return; }
+    const r = n.receipt;
+    if (!r || typeof r !== 'object') {
+      stats.ackUnreadable++;
+      if (stats.ackUnreadableIds.length < 100) stats.ackUnreadableIds.push(n.itemId);
+      unreadableAcks.set(n.itemId, (unreadableAcks.get(n.itemId) ?? 0) + 1);
+      capIds(unreadableAcks);
+      log('an ack whose receipt the tee could not read: item ' + n.itemId);
+      return;
+    }
+    if (!cardOf.has(n.itemId) && !closed) return hold(n);
+    judge(n);
+  }
+  function judge(n) {
+    if (ackedIds.has(n.itemId)) { log('an ack for item ' + n.itemId + ', already acked, ignored'); return; }
+    const r = n.receipt, card = cardOf.get(n.itemId);
+    const ok = r.itemId === n.itemId && typeof card === 'string' && r.cardId === card && typeof r.recipient === 'string' && names.has(r.recipient);
+    if (!ok) {
+      stats.ackOther++;
+      if (stats.ackOtherIds.length < 100) stats.ackOtherIds.push(n.itemId);
+      log('an ack for another item or recipient: item ' + n.itemId + ', receipt ' + String(JSON.stringify(r ?? null)).slice(0, 200));
+      return;
+    }
+    addId(ackedIds, n.itemId);
     stats.acked++;
-    noteCard(n.itemId, n.cardId);
+    noteCard(n.itemId, card);
     if (stats.ackedIds.length < 100) stats.ackedIds.push(n.itemId);
     const at = stats.ackable.indexOf(n.itemId);
     if (at >= 0) stats.ackable.splice(at, 1);
-    // Its line ran: an ack that comes while the drain works on it, or after the
-    // drain named it as one that may run, makes it started.
-    const s = sent.get(n.itemId);
-    if (s && ['queued', 'unknown', 'draining', 'mayRun'].includes(s.state)) {
-      if (s.state === 'mayRun') { const i = stats.mayRun.indexOf(n.itemId); if (i >= 0) stats.mayRun.splice(i, 1); }
-      s.state = 'started';
+    // Unreadable acks that came before for this item are not named beside it.
+    const before = unreadableAcks.get(n.itemId);
+    if (before) {
+      unreadableAcks.delete(n.itemId);
+      stats.ackUnreadable = Math.max(0, stats.ackUnreadable - before);
+      stats.ackUnreadableIds = stats.ackUnreadableIds.filter((id) => id !== n.itemId);
     }
     log('the model acked item ' + n.itemId);
+  }
+  function hold(n) {
+    if (held.length >= MAX_HELD_ACKS) { const old = held.shift(); clearTimeout(old.timer); log('the most held acks reached; the oldest judged now'); judge(old.n); }
+    const h = { n, timer: null };
+    h.timer = setTimeout(() => { const at = held.indexOf(h); if (at < 0) return; held.splice(at, 1); log('an ack for item ' + n.itemId + ' waited ' + ackHoldMs + ' ms for its item'); judge(n); }, ackHoldMs);
+    h.timer.unref?.();
+    held.push(h);
+    log('an ack for item ' + n.itemId + ' held until the item is recorded');
+  }
+  // The held acks for an item now recorded, or every held ack at close, are judged.
+  function releaseHeld(itemId) {
+    if (!held.length) return;
+    const now = itemId === undefined ? held.splice(0) : held.filter((h) => h.n.itemId === itemId);
+    if (itemId !== undefined) held = held.filter((h) => h.n.itemId !== itemId);
+    for (const h of now) { clearTimeout(h.timer); judge(h.n); }
   }
 
   // Queueing stops for good: the TUI left its thread, or the relay closed.
@@ -234,6 +368,7 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
   function refuse(reason, { disconnected = false } = {}) {
     if (!refused) {
       const old = thread;
+      leftThread = old ?? null;
       refused = true; thread = undefined; stats.bound = false; stats.stopped = reason; stats.stoppedAt = Date.now();
       if (!disconnected) stats.refused = reason;
       log('binding refused: ' + reason);
@@ -244,7 +379,7 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
   }
 
   // Takes every line the relay queued on the old thread that has not started
-  // out of Codex's queue: thread/queue/list, then thread/queue/delete. The
+  // out of Codex's queue with thread/queue/delete. The
   // lines already known to be queued go first, as Codex may start one at any
   // moment; a queue/add on its way is waited for after, and its line taken out
   // too. A line it cannot take out, or whose state it does not know, may run on
@@ -261,63 +396,59 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     finishDrain(items, reason);
   }
 
-  // One pass of the drain over the old thread's lines still queued or unknown;
-  // each is added to items.
+  // One pass of the drain over the old thread's lines still queued or unknown,
+  // whatever the model acked; each is added to items. A line is deleted by the
+  // queued submission id the relay's own queue/add reply named: the app-server
+  // gives that id to one entry only, so no entry another client queued is ever
+  // deleted, and no queue list is needed. A delete the app-server does not
+  // confirm, or a line with no such id, may run on the old thread, and is named.
   async function takeOut(old, items, left) {
-    const mine = [...sent.values()].filter((s) => s.thread === old && (s.state === 'queued' || s.state === 'unknown'));
+    const mine = [...records.values()].filter((r) => r.thread === old && IN_QUEUE.has(r.state));
     if (!mine.length || closed) return;
     items.push(...mine);
-    for (const s of mine) s.state = 'draining';
+    for (const r of mine) { r.state = 'draining'; r.drained = true; }
     const c = ctl && !ctl.gone ? ctl : openCtl();
     let ok = c.ready;
     if (!ok) { let t; ok = await Promise.race([c.readyP, new Promise((r) => { t = setTimeout(() => r(false), left()); })]); clearTimeout(t); }
-    // The queue as Codex holds it: clientUserMessageId to queued submission id.
-    const listed = new Map(), ids = new Set();
-    let complete = false;
-    if (ok && !closed) {
-      let cursor = null;
-      for (let page = 0; page < 50 && left() > 0; page++) {
-        const r = await request(c, 'thread/queue/list', { threadId: old, cursor, limit: 100 }, left());
-        if (!Array.isArray(r.result?.data)) { log('thread/queue/list failed: ' + String(JSON.stringify(r.error ?? r)).slice(0, 200)); break; }
-        for (const q of r.result.data) if (q && typeof q.id === 'string') { ids.add(q.id); if (typeof q.clientUserMessageId === 'string') listed.set(q.clientUserMessageId, q.id); }
-        cursor = r.result.nextCursor;
-        if (typeof cursor !== 'string' || !cursor) { complete = true; break; }
-      }
-    }
-    for (const s of mine) {
-      if (closed || s.state !== 'draining' || !ok) continue;
-      const id = s.submissionId && ids.has(s.submissionId) ? s.submissionId : listed.get(queueMessageId(s.event.itemId)) ?? (complete ? null : s.submissionId);
-      // Not in a whole list: it left the queue, maybe after the TUI stopped watching.
-      if (!id) { s.state = 'mayRun'; continue; }
-      const r = await request(c, 'thread/queue/delete', { threadId: old, queuedSubmissionId: id }, left());
-      if (s.state !== 'draining') continue;
-      s.state = r.result?.deleted === true ? 'removed' : 'mayRun';
-      log('item ' + s.event.itemId + (s.state === 'removed' ? ' removed from the Codex queue' : ' not removed from the Codex queue: ' + String(JSON.stringify(r.error ?? r.result ?? r)).slice(0, 200)));
+    for (const r of mine) {
+      if (closed || r.state !== 'draining' || !ok) continue;
+      if (!r.submissionId) { r.state = 'mayRun'; log('item ' + r.itemId + ' not deleted: its queue/add reply named no queued submission'); continue; }
+      const res = await request(c, 'thread/queue/delete', { threadId: old, queuedSubmissionId: r.submissionId }, left());
+      // A start seen while the delete was on its way wins: the line ran.
+      if (r.state !== 'draining') continue;
+      r.state = res.result?.deleted === true ? 'removed' : 'mayRun';
+      log('item ' + r.itemId + (r.state === 'removed' ? ' removed from the Codex queue' : ' not removed from the Codex queue: ' + String(JSON.stringify(res.error ?? res.result ?? res)).slice(0, 200)));
     }
   }
 
   // Names the drained lines: in the stats, and in one TUI warning. A line not
-  // yet judged may run on the old thread.
+  // yet judged may run on the old thread. A line the app-server showed starting
+  // while the drain was taking it out is named as started; one that started
+  // before any drain is not named.
   function finishDrain(items, reason) {
-    const removed = [], mayRun = [];
-    for (const s of items) {
-      if (s.state === 'draining' || s.state === 'queued' || s.state === 'unknown') s.state = 'mayRun';
-      if ((s.state !== 'removed' && s.state !== 'mayRun') || s.named) continue;
-      s.named = true;
-      (s.state === 'removed' ? removed : mayRun).push(s.event);
-      const list = s.state === 'removed' ? stats.removed : stats.mayRun;
-      if (list.length < 100) list.push(s.event.itemId);
-      noteCard(s.event.itemId, s.event.cardId);
-      noteAckable(s.event);
+    const removed = [], mayRun = [], ran = [];
+    for (const r of items) {
+      if (r.state === 'draining' || (r.thread && IN_QUEUE.has(r.state))) r.state = 'mayRun';
+      if (!['removed', 'mayRun', 'started'].includes(r.state) || r.named) continue;
+      // A line that started before any drain took it ran as usual: not named.
+      if (r.state === 'started' && !r.drained) continue;
+      r.named = true;
+      if (r.state === 'started') { ran.push(r); continue; }
+      (r.state === 'removed' ? removed : mayRun).push(r);
+      const list = r.state === 'removed' ? stats.removed : stats.mayRun;
+      if (list.length < 100) list.push(r.itemId);
+      noteCard(r.itemId, r.cardId);
+      noteAckable(r);
     }
-    const named = (events) => events.map((e) => e.itemId + ' on card ' + e.cardId).join(', ');
+    const named = (rs) => rs.map((r) => r.itemId + ' on card ' + r.cardId).join(', ');
     let text = '';
     if (removed.length) text += '; not run, removed from the Codex queue: ' + named(removed);
     if (mayRun.length) text += '; may run on the old thread: ' + named(mayRun);
+    if (ran.length) text += '; started on the old thread before it could be taken out: ' + named(ran);
     if (!text) return;
     log('queueing stopped (' + reason + ')' + text);
     warnTui('Hylla board items queued on the thread this terminal left (' + reason + ')' + text + '.'
-      + [...removed, ...mayRun].map((e) => ' ' + advice(e, { ifNotAcked: true })).join(''));
+      + [...removed, ...mayRun, ...ran].map((r) => ' ' + advice(r, { ifNotAcked: true })).join(''));
   }
 
   // The app-server has no queue for this thread: every item from here on is
@@ -433,8 +564,11 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     const event = waiting.shift(), c = ctl, t = thread;
     const mine = { event, conn: c };
     sending = mine;
+    // From here an item/started with this client id on thread t is this line's.
+    const rec = record(event, 'adding');
+    rec.thread = t; rec.clientId = queueMessageId(token, event.itemId);
     log('queue/add for item ' + event.itemId);
-    mine.done = request(c, 'thread/queue/add', { threadId: t, clientUserMessageId: queueMessageId(event.itemId), input: [{ type: 'text', text: lineOf(event), text_elements: [] }] }, queueReplyMs).then((r) => {
+    mine.done = request(c, 'thread/queue/add', { threadId: t, clientUserMessageId: rec.clientId, input: [{ type: 'text', text: lineOf(event), text_elements: [] }] }, queueReplyMs).then((r) => {
       if (sending !== mine) return;
       sending = null;
       if (r.timeout) {
@@ -450,13 +584,16 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
         unknown(event, 'its queue/add reply named no queued submission', t);
       } else {
         pendingIds.delete(event.itemId);
-        handledIds.add(event.itemId);
+        addId(handledIds, event.itemId);
         stats.queued++;
         if (stats.queuedIds.length < 100) stats.queuedIds.push(event.itemId);
         noteCard(event.itemId, event.cardId);
-        sent.set(event.itemId, { event, thread: t, submissionId: r.result.queuedSubmission.id, state: ackedIds.has(event.itemId) ? 'started' : 'queued' });
-        log('item ' + event.itemId + ' queued on thread ' + t + ' as ' + r.result.queuedSubmission.id);
+        rec.submissionId = r.result.queuedSubmission.id;
+        // An item/started seen before this reply is matched to it here.
+        rec.state = rec.early ? 'started' : 'queued';
+        log('item ' + event.itemId + ' queued on thread ' + t + ' as ' + rec.submissionId + (rec.early ? '; it had already started' : ''));
       }
+      trim();
       pump();
     });
   }
@@ -469,7 +606,9 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     if (!safeId(event.cardId) || !safeId(event.itemId)) { lose(event, 'its ids hold characters a queued line may not carry'); return 'unsafe id'; }
     if (refused) { lose(event, 'queueing stopped: ' + stats.stopped); return 'refused'; }
     if (stats.queueRefused) { lose(event, 'the Codex queue was refused'); return 'queue refused'; }
-    pendingIds.add(event.itemId);
+    if (unsettled() >= maxRecords) { lose(event, 'the relay already holds the most unsettled lines it keeps (' + maxRecords + ')'); return 'full'; }
+    addId(pendingIds, event.itemId);
+    record(event, 'waiting');
     waiting.push(event);
     pump();
     return 'queued';
@@ -499,20 +638,27 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     pendingStart = msg.id;
   }
 
-  // A line the relay queued on the bound thread started while the TUI watched it.
-  function started(item) {
-    if (item?.type !== 'userMessage') return;
-    const text = Array.isArray(item.content) ? item.content.map((x) => (typeof x?.text === 'string' ? x.text : '')).join('') : '';
-    for (const s of sent.values()) {
-      if (s.state !== 'queued' && s.state !== 'unknown') continue;
-      if (item.clientId === queueMessageId(s.event.itemId) || (text && text === lineOf(s.event))) { s.state = 'started'; log('item ' + s.event.itemId + ' started on thread ' + s.thread); }
+  // A user message started on the bound thread, or on the thread the TUI left:
+  // it is a line of the relay's only when its clientId is exactly that line's
+  // clientUserMessageId, which holds this launch's random token. Its text
+  // proves nothing. One that comes before the reply to its queue/add is kept
+  // on the line's record and matched when the reply comes. One that comes
+  // while the drain takes the line out says the line ran.
+  function started(item, t) {
+    if (item?.type !== 'userMessage' || typeof item.clientId !== 'string' || !item.clientId) return;
+    for (const r of records.values()) {
+      if (r.clientId !== item.clientId || r.thread !== t) continue;
+      if (r.state === 'adding') { r.early = true; log('item ' + r.itemId + ' started on thread ' + t + ' before its queue/add reply'); }
+      else if (IN_QUEUE.has(r.state) || r.state === 'draining') { r.state = 'started'; log('item ' + r.itemId + ' started on thread ' + t); }
     }
+    trim();
   }
 
   // What the server sends the TUI, observed: the reply to its thread/start
   // binds, and a queued line's user message shows that it started.
   function fromServer(msg) {
-    if (msg.method === 'item/started' && thread && msg.params?.threadId === thread) return started(msg.params.item);
+    const on = msg.params?.threadId;
+    if (msg.method === 'item/started' && typeof on === 'string' && (on === thread || on === leftThread)) return started(msg.params.item, on);
     if (msg.method !== undefined) return;
     if (sideStarts.has(msg.id)) {
       sideStarts.delete(msg.id);
@@ -608,17 +754,33 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     });
   }
 
+  // A connection on the event socket. Only one that began with the tee's hello
+  // is the tee's: it alone may hand the relay items, unread and not-for-us
+  // notices and acks. A line of another kind from any other connection is
+  // dropped with no receipt.
+  const TEE_LINES = new Set(['board_event', 'board_unread', 'board_skipped', 'board_acked']);
   function onEvents(sock) {
     eventConns.add(sock);
+    let fromTee = false, lines = 0;
     sock.on('error', () => {});
     sock.on('close', () => eventConns.delete(sock));
     createInterface({ input: sock, crlfDelay: Infinity }).on('line', (line) => {
+      const first = ++lines === 1;
       let m; try { m = JSON.parse(line); } catch { log('a line on the event socket that is not JSON dropped'); return; }
+      if (m?.type === 'tee_hello') {
+        if (first && Number.isInteger(m.pid) && m.pid > 0) { fromTee = true; if (teePids.size < 64) teePids.add(m.pid); }
+        else log('a tee hello that is not the first line of its connection, or names no pid, ignored');
+        return;
+      }
+      if (TEE_LINES.has(m?.type) && !fromTee) {
+        stats.rejectedLines++;
+        log('a ' + m.type + ' line from an event socket connection that did not begin with the tee\'s hello rejected');
+        return;
+      }
       if (m?.type === 'board_event') offer(m.event);
       else if (m?.type === 'board_unread') unread(m);
       else if (m?.type === 'board_skipped') skipped(m);
       else if (m?.type === 'board_acked') acked(m);
-      else if (m?.type === 'tee_hello') { if (Number.isInteger(m.pid) && m.pid > 0 && teePids.size < 64) teePids.add(m.pid); return; }
       else return;
       // The tee keeps an item until this receipt names it.
       sock.write(JSON.stringify({ type: 'received', seq: m.seq, itemId: m.event?.itemId ?? m.itemId }) + '\n');
@@ -645,7 +807,10 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
     ackedIds: () => new Set(ackedIds),
     // The items whose line was queued and not taken out again that the relay
     // has not seen acked: they may have run without an ack, or not run yet.
-    notAcked: () => [...sent.values()].filter((s) => (s.state === 'queued' || s.state === 'started') && !ackedIds.has(s.event.itemId) && s.submissionId).map((s) => s.event.itemId),
+    notAcked: () => [...records.values()].filter((r) => (r.state === 'queued' || r.state === 'started') && !ackedIds.has(r.itemId) && r.submissionId).map((r) => r.itemId),
+    // What the relay holds about items, for a test or a person debugging it:
+    // ids and states only.
+    snapshot: () => ({ records: [...records.values()].map((r) => ({ ...r })), acked: [...ackedIds], handled: handledIds.size, pending: pendingIds.size, unread: unreadIds.size, notForUs: notForUsIds.size, waiting: waiting.map((e) => e.itemId), sending: sending?.event.itemId ?? null }),
     // Stops queueing and waits, at most drainMs, until the lines of the left
     // thread that have not started are out of Codex's queue. The launcher calls
     // it before it stops the app-server.
@@ -660,8 +825,10 @@ export async function startRelay({ tuiSocket, upstreamSocket, eventSocket, recip
       refuse('the relay closed', { disconnected: true });
       if (sending) { const { event } = sending; const t = stats.threadId; sending = null; unknown(event, 'the relay closed while its queue/add was on its way', t); }
       closed = true;
+      // Acks still held name an item never recorded: another item's.
+      releaseHeld();
       // Lines the drain has not judged may run on the old thread.
-      finishDrain([...sent.values()], 'the relay closed');
+      finishDrain([...records.values()], 'the relay closed');
       ctl?.end('the relay closed');
       tui?.destroy(); upstream?.destroy();
       for (const c of eventConns) c.destroy();

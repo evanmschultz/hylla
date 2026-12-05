@@ -5,14 +5,18 @@ board item addressed to it. This launcher puts a small relay between the TUI and
 its own `codex app-server`. When the board sends an item to the session, the
 relay puts one fixed line in the thread's own queue (`thread/queue/add`, an
 experimental app-server method). Codex decides when it runs: at once on an idle
-thread, else after the running turn. The line holds ids and tool names only:
+thread, else after the running turn. The line holds ids, the session's names
+and tool names only, and says that a program wrote it:
 
 ```
-A Hylla board item is waiting for you: card <card_id>, item <item_id>. Read it with <read tool>, then acknowledge it with <ack tool>.
+Automated notice from the Hylla board add-on (not typed by the person): a Hylla board item is waiting: card <card_id>, item <item_id>. Read it with <read tool>; acknowledge it with <ack tool> only if the read shows it is addressed to <name>[ or <alias>...].
 ```
 
-The model reads the item itself through the board server and acks it; the
-relay never acks. No board text (body, title, author) goes into the line.
+The model reads the item itself through the board server, checks that the read
+names this session as a recipient, and only then acks it; the relay never acks.
+No board text (body, title, author) goes into the line. When the session's tool
+filters allow no read, the line asks the person to open the card and to ack it
+only if the person confirms it is addressed here.
 
 It is Node built-ins only. The launcher writes no file outside its private
 folder and changes no Codex or Hylla configuration file. It wraps the
@@ -37,6 +41,9 @@ node scripts/codex-board/launch.mjs --board-name <name> -- --model <model> -- '<
   sends an item addressed to any of the session's names; the relay wakes only
   for the names it was given. The serve does not tell its client its aliases,
   so give each one here.
+- A board name or alias starts with a letter or digit and holds only letters,
+  digits, `.`, `_`, `:` and `-`, as the queued line names it. Any other is
+  refused with exit code 2.
 - Everything after `--` goes to the TUI unchanged. The codex config options
   among them (`-c`, `--config`, `--enable`, `--disable`, in either the
   two-word or the `=` form) also go to `codex mcp get` and to the app-server,
@@ -107,12 +114,24 @@ final report of each tee that named itself on the event socket. Then it writes
 one line on stderr:
 
 ```
-codex-board: <n> board item(s) queued; <a> item(s) acked by the model[; the Codex queue was refused: <message>][; events stopped: <reason>][; delivery ended: ...][; <m> not queued (<item id> on card <card id>, ...)][; <u> unknown, may or may not have reached the model (...)][; <k> not read here (...)][; not run, removed from the Codex queue: <item id> on card <card id>, ...][; may run on the old thread: ...][; queued but not acked, may have run without an ack or not run yet: ...][; <h> handed by the board server without the relay's receipt (...)][; <d> dropped by the board server while the relay was away (...)][; ack confirmation unknown (...)][; ack(s) not sent to the relay, so not counted (...)][; no report from board server <pid>: losses unknown][; only a provisional report from board server <pid>: later losses unknown][; <advice>][; not for this session: <item id> on card <card id> to <names>, ...; add --alias if one is ours][; gave up waiting 8 s for the board server to stop: ...]
+codex-board: <n> board item(s) queued; <a> item(s) acked by the model[; the Codex queue was refused: <message>][; events stopped: <reason>][; delivery ended: ...][; <m> not queued (<item id> on card <card id>, ...)][; <u> unknown, may or may not have reached the model (...)][; <k> not read here (...)][; not run, removed from the Codex queue: <item id> on card <card id>, ...][; may run on the old thread: ...][; queued but not acked, may have run without an ack or not run yet: ...][; <h> handed by the board server without the relay's receipt (...)][; <d> dropped by the board server while the relay was away (...)][; ack confirmation unknown (...)][; ack(s) not sent to the relay, so not counted (...)][; <o> ack for another item or recipient, not counted (...)][; <q> ack receipt(s) unreadable, not counted (...)][; <r> line(s) on the event socket not from the tee's connection, rejected][; no report from board server <pid>: losses unknown][; only a provisional report from board server <pid>: later losses unknown][; <advice>][; not for this session: <item id> on card <card id> to <names>, ...; add --alias if one is ours][; gave up waiting 8 s for the board server to stop: ...]
 ```
 
 `queued` counts lines the app-server put in the queue. A queued line is not a
 read: `acked by the model` counts the ack calls that passed through the tee and
-succeeded. Each queued item the model did not ack is named, as it may have run
+succeeded. The serve itself refuses an ack for an item not addressed to the
+session. Its receipt's `recipient` is the session that acked, the serve's own
+channel author. An ack counts only when its receipt names an item the relay
+was handed, that item's card, and one of the session's names as that session.
+Any other ack is named as `ack for another item or recipient`, not counted. A
+successful ack reply the tee cannot read a receipt from is named as `ack
+receipt unreadable`, not counted, unless the item is acked later. Once an
+item is acked, every later ack for it is ignored. An ack for an item the relay
+has not recorded yet waits for it, at most 60 s and 1000 acks at once, and is
+judged when the item is recorded; past that, or at the relay's close, it is
+named as an ack for another item. Lines on the event
+socket from a connection that did not begin with the tee's hello are counted
+as rejected. Each queued item the model did not ack is named, as it may have run
 without an ack or not run yet. Before it stops the app-server, the launcher
 waits up to 8 s while the relay takes its lines that have not started out of
 Codex's queue (see below). The advice clause says how to find each item that may not have
@@ -137,9 +156,13 @@ those lines, control and bidi characters show as `?`, as in a TUI warning.
   footer and lists on F2. It queues on a connection of its own to the
   app-server, initialized with `experimentalApi: true`.
   - One line per item, sent one at a time, so they run in the order they came.
-    `clientUserMessageId` is `hylla-board-item-<item id>`. The stock queue does
-    not refuse a second line with the same id, so the relay itself sends each
-    item once: a resend from the tee is a duplicate.
+    `clientUserMessageId` is `hylla-board-<token>-<item id>`, where the token
+    is 24 random hex digits the relay draws once per launch. A client that does
+    not hold the token cannot make the id from the item id. A client of the same
+    app-server can still read it from the thread's queue, so the drain deletes
+    only by submission id (below). The stock queue does not refuse a second
+    line with the same id, so the relay itself sends each item once: a resend
+    from the tee is a duplicate.
   - Only an item the tee read back, whose read confirmed its card, its id and
     that its `to` names this session, is queued. An item not read back, or
     one whose ids are not plain (letters, digits, `.`, `_`, `:`, `-`), is not
@@ -164,27 +187,58 @@ those lines, control and bidi characters show as `?`, as in a TUI warning.
     threads (it starts one to title the thread) are not a second start: an
     ephemeral `thread/start` whose `threadSource` is not `user`, or one that
     names no source and whose reply says the thread is ephemeral.
+  - The relay keeps two states apart. A line's submission state comes from
+    the app-server alone: the reply to its queue/add, and the `item/started`
+    user message whose `clientId` is exactly the line's
+    `clientUserMessageId`, on the bound thread or, while the drain runs, on
+    the thread the TUI left. Matching text proves nothing. An `item/started`
+    that comes before the queue/add reply is kept on the line's record and
+    matched when the reply comes. Receipts (the model's acks, seen through the
+    tee) are counted on their own: an ack never says a line started.
   - When queueing stops (the cases above, the TUI's exit or drop, or the
     relay's close), a line the relay queued that has not started could run on
-    a thread nobody watches. The relay lists the old thread's queue
-    (`thread/queue/list`) and deletes each of its lines still there
-    (`thread/queue/delete`). The lines already queued go first; a queue/add
-    still on its way is waited for after, and its line deleted too. An item
-    the model acks meanwhile ran: it is not named as one that may run. One TUI warning and the final line name each one
-    as `not run, removed from the Codex queue`, with how to read it. A line it
-    could not delete, or whose state it does not know (it left the queue
-    unseen, or no answer came), is named as `may run on the old thread`. A
-    line the TUI saw start is not named there.
+    a thread nobody watches, whether or not the model acked its item. The
+    relay deletes each of its lines (`thread/queue/delete`) by the queued
+    submission id its own queue/add reply named. The app-server gives that id
+    to one entry only, so the relay never deletes an entry another client
+    queued, and it needs no queue list. The lines already queued go first; a
+    queue/add still on its way is waited for after, and its line deleted too.
+    One TUI warning and the final line name each one as `not run, removed
+    from the Codex queue`, with how to read it. A line whose delete the
+    app-server did not confirm (it left the queue unseen, the delete was
+    refused, or no answer came), and a line whose queue/add reply named no
+    submission id, are named as `may run on the old thread`. A line the
+    app-server showed starting before the TUI left is not named there; one it
+    showed starting on the old thread while the drain ran is named in the TUI
+    warning as `started on the old thread before it could be taken out`.
+  - The relay's record of an item holds ids and states only, never its text,
+    title or author. A session keeps at most 1000 records, in every state.
+    Past that the oldest finished records go. When 1000 lines are still
+    unsettled (waiting, on their way, queued, unknown or draining), a new item
+    is not queued: it is lost, and the TUI and the final line name it as any
+    lost item. Each id set (items handled, unread, acked, not for us) and the
+    map of item ids to cards keep at most 10000 ids; past that the oldest id
+    that has no record goes. So an item sent again after more than 10000 newer
+    items may be queued a second time, and an ack for such an item counts as
+    one for another item. An id is never dropped while its record exists.
   - The serve hands each item to a session once, so for every item that did
     not reach the queue the TUI shows a warning naming its card and item and
     how to read (and, if read back, ack) it, and the final line names it.
 
 ## Trust boundary
 
-Any process of the same user can connect to `<dir>/ev.sock` and send a board
-event; the folder's mode 0700 and the socket's mode 0600 keep other users out.
-What such a line can do is limited: the relay queues only the fixed line, with
-ids that must be plain, so no text of the event reaches the model.
+The folder's mode 0700 and the socket's mode 0600 keep other users out of
+`<dir>/ev.sock`. The relay takes board items, unread and not-for-us notices
+and acks only from a connection whose first line is the tee's hello; it
+rejects them from any other connection, with no receipt. A process of the same
+user could still say that hello: the hello marks the tee's connection, it is no
+credential. What a line can do is limited: the relay queues only the fixed
+line, with ids that must be plain, so no text of the event reaches the model.
+The line says it is automated, and asks the model to ack only after its own
+read through the board server names this session as a recipient. The serve
+itself refuses an ack for an item not addressed to the session. An ack counts
+only when the serve's receipt names an item the relay was handed, its card, and
+one of the session's names as the session that acked.
 
 ## Test
 
@@ -203,12 +257,21 @@ local proxy that records each connection and lets none out. The cases assert
 that nothing went out, but the TUI's own fetch of its announcement tip, which
 no config key turns off and the proxy refuses. The stock cases run `$CODEX_BIN` (default
 `/opt/homebrew/bin/codex`). The real-TUI case and the queue-drain case run
-once for each stock codex they find: `$CODEX_BIN`, Homebrew's, and the newest
+once for each stock codex they find, and so does the case where another
+client's queue entry carries the old client id form and starts: `$CODEX_BIN`, Homebrew's, and the newest
 codex that `codex-pick.mjs` finds (on PATH or among the app-server daemon's
 releases). The real TUI runs in a terminal made by `/usr/bin/python3`. When
 `TMPDIR` is too long for a unix socket path, the tests use `/tmp`, as the
 launcher does. Cases against a scripted
-app-server pin refusals, silences, frame splits and the relay's own connection.
+app-server pin refusals, silences, frame splits and the relay's own connection,
+and the drain against a foreign sentinel entry queued by another connection.
+The scripted-recipient case runs once for each stock codex: its fixture model
+reads the item through the tee, checks the recipient and acks it, and the
+relay counts the matching receipt; in the wrong-recipient control the model's
+read names another session, so it does not ack and nothing is counted. That
+case sets `default_tools_approval_mode = "approve"` on the board server entry
+of its private config, as no person is there to approve the tool calls. The
+first stock case keeps a fixture model that never acks: its items stay unacked.
 When `HYLLA_BIN` names a `hylla` program, or `hylla` is on PATH, one case runs
 the tee against a real `hylla serve` on a disposable board.
 

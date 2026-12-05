@@ -18,7 +18,7 @@ import net from 'node:net';
 import { startRelay, FrameReader, encodeFrame } from './relay.mjs';
 import * as relayModule from './relay.mjs';
 import { pickCodex, defaultCodexHome } from './codex-pick.mjs';
-import { decodeChannelEvent, toolFilter, readAckAdvice, queueLine, queueMessageId } from './board-event.mjs';
+import { decodeChannelEvent, toolFilter, readAckAdvice, queueLine, queueMessageId, QUEUE_LINE_START } from './board-event.mjs';
 // Read as a namespace so that a name a file lacks fails its own test only.
 import * as boardEvent from './board-event.mjs';
 import { execFileSync } from 'node:child_process';
@@ -83,14 +83,16 @@ const acceptKey = (key) => createHash('sha1').update(key + '258EAFA5-E914-47DA-9
 const RECIPIENT = 'fixture';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // The first words of every line the relay queues.
-const LINE = 'A Hylla board item is waiting for you: ';
+const LINE = QUEUE_LINE_START;
+// The line the relay queues for an item, for a session named RECIPIENT.
+const lineFor = (cardId, itemId, canCall, opts = {}) => queueLine(cardId, itemId, canCall, { names: [RECIPIENT], ...opts });
 
 async function waitFor(fn, ms, what) {
   const end = Date.now() + ms;
   for (;;) {
     const v = await fn();
     if (v) return v;
-    if (Date.now() > end) throw new Error('timed out waiting for ' + what);
+    if (Date.now() > end) throw new Error('timed out waiting for ' + (typeof what === 'function' ? what() : what));
     await sleep(50);
   }
 }
@@ -98,39 +100,108 @@ async function waitFor(fn, ms, what) {
 // The text of a user message the model was given last, or null.
 const userText = (last) => (last?.role === 'user' && Array.isArray(last.content) ? last.content.map((c) => c.text ?? '').join('') : null);
 
+// The tool a request offers the model under a bare MCP tool name: Codex names
+// an MCP tool with its server's prefix, and may group a server's tools under a
+// namespace.
+function offeredTool(parsed, bare) {
+  const matches = (name) => typeof name === 'string' && (name === bare || name.endsWith('__' + bare) || name.endsWith('_' + bare));
+  for (const t of parsed.tools ?? []) {
+    if (matches(t?.name)) return { name: t.name };
+    for (const inner of Array.isArray(t?.tools) ? t.tools : []) if (matches(inner?.name)) return { name: inner.name, namespace: t.name };
+  }
+  return null;
+}
+
+// The node with this node_id anywhere in a tool's output: the output may be
+// text holding JSON text.
+function findNode(value, id, depth = 0) {
+  if (depth > 12 || value == null) return null;
+  // Codex puts a line of timing before the tool's JSON text.
+  if (typeof value === 'string') { const at = value.search(/[[{]/); if (at < 0) return null; try { return findNode(JSON.parse(value.slice(at)), id, depth + 1); } catch { return null; } }
+  if (Array.isArray(value)) { for (const v of value) { const f = findNode(v, id, depth + 1); if (f) return f; } return null; }
+  if (typeof value !== 'object') return null;
+  if (value.node_id === id) return value;
+  for (const v of Object.values(value)) { const f = findNode(v, id, depth + 1); if (f) return f; }
+  return null;
+}
+
+// One step of the scripted recipient: a call to make, or text to say; null
+// for a request it has no step for.
+function recipientStep(parsed, last, said, calls) {
+  if (said.startsWith(LINE)) {
+    const itemId = /item (\S+)\. /.exec(said)?.[1];
+    const read = /Read it with (hylla_\w+) \((\w+) ([^,)]+)(, include_threads true)?\)/.exec(said);
+    const ack = /acknowledge it with hylla_card_ack \(card_key (\S+), item_id ([^)]+)\)/.exec(said);
+    const names = /addressed to (.+?)\.$/.exec(said)?.[1].split(' or ') ?? [];
+    const tool = read && offeredTool(parsed, read[1]);
+    if (!tool) return { text: 'CANNOT READ ' + itemId };
+    const args = { [read[2]]: read[3], ...(read[4] ? { include_threads: true } : {}) };
+    return { call: { ...tool, args, plan: { kind: 'read', itemId, names, ack: ack && { card_key: ack[1], item_id: ack[2] } } } };
+  }
+  if (last?.type !== 'function_call_output') return null;
+  const plan = calls.get(last.call_id)?.plan;
+  if (!plan) return null;
+  if (plan.kind === 'ack') return { text: 'ACKED ' + plan.itemId };
+  const node = findNode(last.output, plan.itemId);
+  const forMe = Array.isArray(node?.to) && node.to.some((n) => plan.names.includes(n));
+  const tool = forMe && plan.ack && offeredTool(parsed, 'hylla_card_ack');
+  if (!tool) return { text: 'NOT FOR ME ' + plan.itemId, read: String(JSON.stringify(last.output)).slice(0, 600) };
+  return { call: { ...tool, args: plan.ack, plan: { kind: 'ack', itemId: plan.itemId } } };
+}
+
 // The fixture model: one reply per request, slow for a line with SLOW in it so
 // that overlapping turns would show. It answers a queued line with QUEUED and
 // the item id the line names. Each request keeps its raw body.
-async function startModel() {
+// With recipient set it is a scripted recipient instead: on a queued line it
+// calls the read tool the line names, through the tee, finds the item in what
+// the read returns and, only when the item's `to` holds the name the line
+// says the session goes by, calls the ack tool the line names. It then says
+// ACKED or NOT FOR ME and the item id. Each step is one request.
+async function startModel({ recipient = false } = {}) {
   const requests = [];
+  // The scripted recipient's calls on their way, by call id.
+  const calls = new Map();
   let inFlight = 0, maxInFlight = 0, n = 0;
   const server = createServer(async (req, res) => {
     inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
     try {
       let body = '';
       for await (const c of req) body += c;
-      const input = JSON.parse(body).input;
+      const parsed = JSON.parse(body);
+      const input = parsed.input;
       const last = input.at(-1);
       const rec = { last, inputs: input, raw: body, started: Date.now() };
       requests.push(rec);
       const said = userText(last) ?? '';
       const item = said.startsWith(LINE) ? /item (\S+)\. /.exec(said)?.[1] : null;
-      const reply = item ? 'QUEUED ' + item : 'OK';
+      const step = recipient ? recipientStep(parsed, last, said, calls) : null;
+      rec.step = step;
+      const reply = step?.text ?? (item ? 'QUEUED ' + item : 'OK');
       await sleep(said.includes('SLOW') ? 3000 : 300);
-      const id = 'resp_' + (++n), msg = { id: 'msg_' + n, type: 'message', status: 'completed', role: 'assistant', content: [{ type: 'output_text', text: reply, annotations: [] }] };
+      const id = 'resp_' + (++n);
+      const out = step?.call
+        ? { id: 'fc_' + n, type: 'function_call', status: 'completed', call_id: 'call_' + n, name: step.call.name, ...(step.call.namespace ? { namespace: step.call.namespace } : {}), arguments: JSON.stringify(step.call.args) }
+        : { id: 'msg_' + n, type: 'message', status: 'completed', role: 'assistant', content: [{ type: 'output_text', text: reply, annotations: [] }] };
+      if (step?.call) calls.set(out.call_id, step.call);
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       const ev = (type, f) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...f }) + '\n\n');
       ev('response.created', { response: { id, status: 'in_progress', output: [] } });
-      ev('response.output_item.added', { output_index: 0, item: { ...msg, status: 'in_progress', content: [] } });
-      ev('response.output_text.delta', { item_id: msg.id, output_index: 0, content_index: 0, delta: reply });
-      ev('response.output_item.done', { output_index: 0, item: msg });
-      ev('response.completed', { response: { id, status: 'completed', output: [msg] } });
+      if (out.type === 'function_call') {
+        ev('response.output_item.added', { output_index: 0, item: { ...out, status: 'in_progress', arguments: '' } });
+        ev('response.function_call_arguments.delta', { item_id: out.id, output_index: 0, delta: out.arguments });
+        ev('response.function_call_arguments.done', { item_id: out.id, output_index: 0, arguments: out.arguments });
+      } else {
+        ev('response.output_item.added', { output_index: 0, item: { ...out, status: 'in_progress', content: [] } });
+        ev('response.output_text.delta', { item_id: out.id, output_index: 0, content_index: 0, delta: reply });
+      }
+      ev('response.output_item.done', { output_index: 0, item: out });
+      ev('response.completed', { response: { id, status: 'completed', output: [out] } });
       res.end();
       rec.ended = Date.now();
     } finally { inFlight--; }
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  return { requests, port: server.address().port, max: () => maxInFlight, close: () => { server.closeAllConnections(); return new Promise((r) => server.close(r)); } };
+  return { requests, calls, port: server.address().port, max: () => maxInFlight, close: () => { server.closeAllConnections(); return new Promise((r) => server.close(r)); } };
 }
 
 // Codex syncs a curated plugin repository from the network at start-up
@@ -146,20 +217,22 @@ const flags = (cfg) => Object.entries(cfg).flatMap(([k, v]) => ['-c', k + '=' + 
 // The lines the model was given as queued user messages, in order.
 const queuedLines = (model) => model.requests.map((r) => userText(r.last)).filter((t) => t?.startsWith(LINE));
 
-async function setup({ codex = CODEX, canCall, cfg: extra = {} } = {}) {
+async function setup({ codex = CODEX, canCall, cfg: extra = {}, recipientModel = false } = {}) {
   const root = tempRoot('cxb-t-');
   const home = join(root, 'home');
   mkdirSync(home);
   const paths = { root, home, as: join(root, 'as.sock'), tui: join(root, 'tui.sock'), ev: join(root, 'ev.sock'), ctl: join(root, 'ctl.sock') };
-  const model = await startModel();
+  const model = await startModel({ recipient: recipientModel });
   const logs = [];
   const relay = await startRelay({ tuiSocket: paths.tui, upstreamSocket: paths.as, eventSocket: paths.ev, recipient: RECIPIENT, log: (s) => logs.push(s), canCall });
   const outbound = await outboundWatch();
   const cfg = {
     ...modelConfig(model.port),
     ...extra,
+    // The scripted recipient calls board tools with no person to approve them.
+    ...(recipientModel ? { 'mcp_servers.hylla_board.default_tools_approval_mode': 'approve' } : {}),
     'mcp_servers.hylla_board.command': process.execPath,
-    'mcp_servers.hylla_board.args': [join(HERE, 'mcp-tee.mjs'), '--relay', paths.ev, '--recipient', RECIPIENT, '--', process.execPath, join(HERE, 'fixtures/fake-hylla-serve.mjs'), '--control', paths.ctl],
+    'mcp_servers.hylla_board.args': [join(HERE, 'mcp-tee.mjs'), '--relay', paths.ev, '--recipient', RECIPIENT, '--', process.execPath, join(HERE, 'fixtures/fake-hylla-serve.mjs'), '--control', paths.ctl, '--recipient', RECIPIENT],
   };
   const env = { HOME: home, CODEX_HOME: home, TMPDIR: root + '/', PATH: '/opt/homebrew/bin:/usr/bin:/bin', ...outbound.env };
   const [cmd, ...args] = offline([codex, 'app-server', '--listen', 'unix://' + paths.as, ...flags(cfg)]);
@@ -181,8 +254,10 @@ async function setup({ codex = CODEX, canCall, cfg: extra = {} } = {}) {
   return { paths, model, relay, logs, env, cfg, outbound: outbound.seen, serverLog: () => serverLog, cleanup };
 }
 
-// A client that speaks to the relay as the Codex TUI does.
-function tuiClient(path) {
+// A client that speaks to the relay as the Codex TUI does. compress false
+// leaves out the compression header, for a client that talks to a stock
+// app-server directly.
+function tuiClient(path, { compress = true } = {}) {
   return new Promise((resolve, reject) => {
     const sock = net.connect(path);
     const seen = [], pending = new Map();
@@ -197,7 +272,7 @@ function tuiClient(path) {
       if (m.method === undefined && pending.has(m.id)) { const cb = pending.get(m.id); pending.delete(m.id); cb(m); }
     });
     sock.on('error', reject);
-    sock.on('connect', () => sock.write('GET /rpc HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ' + randomBytes(16).toString('base64') + '\r\nx-codex-app-server-compression: zstd-stream-v1\r\n\r\n'));
+    sock.on('connect', () => sock.write('GET /rpc HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ' + randomBytes(16).toString('base64') + '\r\n' + (compress ? 'x-codex-app-server-compression: zstd-stream-v1\r\n' : '') + '\r\n'));
     sock.on('data', (c) => {
       if (upgraded) return reader.push(c);
       head = Buffer.concat([head, c]);
@@ -249,6 +324,7 @@ test('addressed board items reach the TUI thread through Codex\'s own queue: one
     const early = { kind: 'comment', cardId: 'card-0', itemId: 'item-0', author: 'Fixture Zero', to: [RECIPIENT], text: 'Sent before binding. ' + INJECT };
     const evSock = net.connect(t.paths.ev);
     await new Promise((r) => evSock.on('connect', r));
+    evSock.write(JSON.stringify({ type: 'tee_hello', pid: process.pid }) + '\n');
     evSock.write(JSON.stringify({ type: 'board_event', event: early }) + '\n');
     await sleep(1500);
     assert.equal(t.model.requests.length, 0, 'no model request before binding');
@@ -259,7 +335,7 @@ test('addressed board items reach the TUI thread through Codex\'s own queue: one
     const thread = started.thread.id;
     assert.equal(t.relay.stats.threadId, thread);
     await waitFor(() => turnsOn(client, 'turn/completed').length >= 1, 30000, 'the early item turn; ' + t.logs.join(' | '));
-    assert.deepEqual(queuedLines(t.model), [queueLine('card-0', 'item-0')]);
+    assert.deepEqual(queuedLines(t.model), [lineFor('card-0', 'item-0')]);
 
     await waitFor(() => listening(t.paths.ctl), 30000, 'the fake serve control socket; ' + t.serverLog());
     const entries = {
@@ -297,9 +373,9 @@ test('addressed board items reach the TUI thread through Codex\'s own queue: one
     assert.match(userText(t.model.requests[1].last), /typed/, 'the typed turn went first');
     for (const m of [...turnsOn(client, 'turn/started'), ...turnsOn(client, 'turn/completed')]) assert.equal(m.params.threadId, thread);
     assert.deepEqual(queuedLines(t.model), [
-      queueLine('card-0', 'item-0'), queueLine('card-A', 'item-A'), queueLine('card-B', 'item-B'), queueLine('card-C', 'item-C'),
+      lineFor('card-0', 'item-0'), lineFor('card-A', 'item-A'), lineFor('card-B', 'item-B'), lineFor('card-C', 'item-C'),
     ], 'one fixed line per item, in the order they came');
-    assert.equal(queuedLines(t.model)[1], 'A Hylla board item is waiting for you: card card-A, item item-A. Read it with hylla_card_get (card_id card-A, include_threads true), then acknowledge it with hylla_card_ack (card_key card-A, item_id item-A).');
+    assert.equal(queuedLines(t.model)[1], 'Automated notice from the Hylla board add-on (not typed by the person): a Hylla board item is waiting: card card-A, item item-A. Read it with hylla_card_get (card_id card-A, include_threads true); acknowledge it with hylla_card_ack (card_key card-A, item_id item-A) only if the read shows it is addressed to fixture.');
     // No board text reaches the model: not a body, a title, an author or the display text.
     for (const r of t.model.requests) for (const bad of [INJECT, 'SECRET-7f3a', 'First line.', 'Which one?', 'Fixture Alpha', 'Fixture Gamma', 'A new card for you.', 'Sent before binding']) {
       assert.ok(!r.raw.includes(bad), 'the model was never given ' + JSON.stringify(bad));
@@ -327,7 +403,9 @@ test('addressed board items reach the TUI thread through Codex\'s own queue: one
     await waitFor(() => t.logs.some((l) => l.startsWith('binding refused')), 5000, 'the stop');
     await sleep(1000);
     assert.deepEqual([st.removed, st.mayRun], [[], []], 'the relay saw each line start; ' + t.logs.join(' | '));
-    assert.deepEqual(t.relay.notAcked(), ['item-0', 'item-A', 'item-B', 'item-C'], 'queued, run, and not acked by the fixture model');
+    // This fixture model never reads or acks: the control for the scripted
+    // recipient below, whose items end acked.
+    assert.deepEqual(t.relay.notAcked(), ['item-0', 'item-A', 'item-B', 'item-C'], 'queued, run, and not acked by a model that never acks');
     evSock.write(JSON.stringify({ type: 'board_event', event: { ...early, itemId: 'item-after' } }) + '\n');
     await waitFor(() => st.lost.includes('item-after'), 5000, 'the item after the resume');
     assert.equal(st.queued, 4, 'nothing queued after the resume');
@@ -382,6 +460,104 @@ for (const codex of STOCK_CODEXES) {
       }
     });
   }
+}
+
+// Another client of the app-server queues an entry whose client id is a
+// guessable one, built from the item id alone: it cannot make the relay's own,
+// which holds a token drawn at launch. That entry starting says nothing about
+// the relay's line, which is still taken out when the TUI leaves its thread.
+for (const codex of STOCK_CODEXES) {
+  const version = versionOf(codex);
+  test('a foreign queue entry with a guessable client id that starts does not mark the relay\'s line started: the line is still taken out and named: ' + version, { timeout: 120000 }, async () => {
+    const t = await setup({ codex });
+    let foreign = null;
+    try {
+      const client = await tuiClient(t.paths.tui);
+      await client.request('initialize', { clientInfo: { name: 'codex-tui', title: null, version: '0.173.0' }, capabilities: { experimentalApi: true } }, 'initialize');
+      client.send({ method: 'initialized' });
+      const params = { cwd: t.paths.root, model: 'fixture', modelProvider: 'fixture', sandbox: 'read-only', approvalPolicy: 'never', ephemeral: false };
+      const thread = (await client.request('thread/start', params, 'startup-thread-start-1')).thread.id;
+      await waitFor(() => listening(t.paths.ctl), 30000, 'the fake serve control socket; ' + t.serverLog());
+      await control(t.paths.ctl, { entries: { 'item-q': { card_id: 'card-q', card_node_id: 'n-q', entry: { node_id: 'item-q', kind: 'comment', author: 'Fixture Q', body: 'queued', to: [RECIPIENT] } } } });
+      const own = client.request('turn/start', { threadId: thread, input: [{ type: 'text', text: 'SLOW: a turn the person typed', text_elements: [] }] });
+      await waitFor(() => t.model.requests.length === 1, 10000, 'the typed turn at the model');
+      foreign = await tuiClient(t.paths.as, { compress: false });
+      await foreign.request('initialize', { clientInfo: { name: 'foreign-client', title: null, version: '0.0.0' }, capabilities: { experimentalApi: true } });
+      foreign.send({ method: 'initialized' });
+      const GUESSABLE = 'hylla-board-item-item-q';
+      await foreign.request('thread/queue/add', { threadId: thread, clientUserMessageId: GUESSABLE, input: [{ type: 'text', text: 'SLOW: FOREIGN-SAMEID', text_elements: [] }] });
+      await control(t.paths.ctl, { emit: note('comment', 'card-q', 'item-q', RECIPIENT) });
+      await waitFor(() => t.relay.stats.queued === 1, 10000, 'the line queued; ' + t.logs.join(' | '));
+      await own;
+      // The typed turn ends and the foreign entry starts.
+      const userStarts = () => client.seen.filter((m) => m.method === 'item/started' && m.params?.item?.type === 'userMessage').map((m) => m.params.item.clientId ?? null);
+      await waitFor(() => userStarts().includes(GUESSABLE), 20000, 'the foreign entry to start; ' + JSON.stringify(userStarts()));
+      await client.request('thread/start', params, 'new-thread-1');
+      await waitFor(() => t.model.requests.length >= 2 && t.model.requests[1].ended, 15000, 'the foreign turn to end');
+      await sleep(3000);
+      assert.deepEqual(queuedLines(t.model), [], 'the model never got the relay\'s line; ' + t.logs.join(' | '));
+      assert.ok(t.model.requests.some((r) => r.raw.includes('FOREIGN-SAMEID')), 'the foreign entry ran');
+      assert.deepEqual(t.relay.stats.removed, ['item-q'], t.logs.join(' | '));
+      assert.deepEqual(t.relay.stats.mayRun, []);
+      const told = client.seen.filter((m) => m.method === 'warning' && m.params.message.includes('not run, removed from the Codex queue: item-q on card card-q'));
+      assert.equal(told.length, 1, 'one warning names it');
+      assert.deepEqual(t.outbound, [], 'no outward connection: ' + JSON.stringify(t.outbound));
+      assert.deepEqual(pluginLeftovers(t.paths.home), [], 'no plugin sync');
+      client.close();
+    } finally {
+      foreign?.close();
+      await t.cleanup();
+    }
+  });
+}
+
+// A scripted recipient on the stock app-server. It reads the item through
+// the tee, checks that the read names the session, and acks it: the receipt
+// matches, and the relay counts it. The wrong-recipient control: the model's
+// read names another session, so it does not ack, and nothing is counted.
+for (const codex of STOCK_CODEXES) {
+  const version = versionOf(codex);
+  test('a scripted recipient reads the item, acks it only when the read names this session, and the relay counts its matching receipt: ' + version, { timeout: 120000 }, async () => {
+    const t = await setup({ codex, recipientModel: true });
+    try {
+      const client = await tuiClient(t.paths.tui);
+      await client.request('initialize', { clientInfo: { name: 'codex-tui', title: null, version: '0.173.0' }, capabilities: { experimentalApi: true } }, 'initialize');
+      client.send({ method: 'initialized' });
+      const params = { cwd: t.paths.root, model: 'fixture', modelProvider: 'fixture', sandbox: 'read-only', approvalPolicy: 'never', ephemeral: false };
+      await client.request('thread/start', params, 'startup-thread-start-1');
+      await waitFor(() => listening(t.paths.ctl), 30000, 'the fake serve control socket; ' + t.serverLog());
+      const entry = (id) => ({ card_id: 'card-' + id, card_node_id: 'n-' + id, entry: { node_id: id, kind: 'comment', author: 'Fixture Recipient', body: 'For you. ' + INJECT, to: [RECIPIENT] } });
+      await control(t.paths.ctl, { entries: { 'item-R': entry('item-R'), 'item-N': entry('item-N') } });
+      // The tee's read-back names this session for both; the model's own read of item-N names another.
+      await control(t.paths.ctl, { modelSees: { 'item-N': { to: ['other'] } } });
+      const said = (text) => t.model.requests.some((r) => r.step?.text === text);
+
+      await control(t.paths.ctl, { emit: note('comment', 'card-item-R', 'item-R', RECIPIENT) });
+      await waitFor(() => said('ACKED item-R'), 30000, () => 'the recipient to ack item-R; relay: ' + t.logs.join(' | ') + '; steps: ' + JSON.stringify(t.model.requests.map((r) => r.step)) + '; log: ' + t.serverLog().slice(-2000));
+      await waitFor(() => t.relay.stats.acked === 1, 5000, () => 'the relay to count the receipt; ' + t.logs.join(' | '));
+      assert.deepEqual([...t.relay.ackedIds()], ['item-R']);
+      assert.equal(t.relay.stats.ackOther, 0);
+      assert.deepEqual(t.relay.notAcked(), [], 'the recipient acked its item');
+
+      await control(t.paths.ctl, { emit: note('comment', 'card-item-N', 'item-N', RECIPIENT) });
+      await waitFor(() => said('NOT FOR ME item-N'), 30000, () => 'the recipient to refuse item-N; relay: ' + t.logs.join(' | ') + '; steps: ' + JSON.stringify(t.model.requests.map((r) => r.step)));
+      await waitFor(() => turnsOn(client, 'turn/completed').length >= 2, 15000, 'both turns to end');
+      await sleep(500);
+      const calls = await control(t.paths.ctl, { calls: true });
+      const byModel = calls.filter((c) => !(typeof c.id === 'string' && c.id.startsWith('hylla-tee-')));
+      assert.deepEqual(byModel.map((c) => [c.name, c.a.card_id ?? c.a.card_key, c.a.item_id ?? null]), [
+        ['hylla_card_get', 'card-item-R', null], ['hylla_card_ack', 'card-item-R', 'item-R'], ['hylla_card_get', 'card-item-N', null],
+      ], 'the model read both, and acked only the item its read named it on');
+      assert.equal(t.relay.stats.acked, 1, 'the wrong-recipient control is not counted');
+      assert.equal(t.relay.stats.ackOther, 0);
+      assert.deepEqual(t.relay.notAcked(), ['item-N'], 'the control stays unacked');
+      for (const r of t.model.requests) assert.ok(!userText(r.last)?.includes('SECRET-7f3a'), 'no board text reached the model as a user message');
+      assert.deepEqual(t.outbound, [], 'no outward connection: ' + JSON.stringify(t.outbound));
+      client.close();
+    } finally {
+      await t.cleanup();
+    }
+  });
 }
 
 // The stock app-server under test talks to the fixture model only. With
@@ -463,7 +639,7 @@ for (const codex of TUI_CODEXES) {
       // Idle: the queued line runs at once, and the TUI shows it and the reply.
       await control(t.paths.ctl, { emit: note('comment', 'card-item-T', 'item-T', RECIPIENT) });
       await waitFor(() => p.flat().includes('QUEUEDitem-T'), 30000, 'the TUI to show the reply; relay: ' + t.logs.join(' | ') + '; screen: ' + p.flat().slice(-2000));
-      assert.ok(p.flat().includes(queueLine('card-item-T', 'item-T').replace(/\s+/g, '').slice(0, 60)), 'the TUI shows the queued line');
+      assert.ok(p.flat().includes(lineFor('card-item-T', 'item-T').replace(/\s+/g, '').slice(0, 60)), 'the TUI shows the queued line');
 
       // A turn the person types runs; two items queued meanwhile run after it, in order.
       p.tui.stdin.write('SLOW typed by hand');
@@ -475,7 +651,7 @@ for (const codex of TUI_CODEXES) {
       await waitFor(() => t.relay.stats.queued === 3, 10000, 'both queued; ' + t.logs.join(' | '));
       await waitFor(() => p.flat().includes('QUEUEDitem-T3'), 30000, 'the TUI to show both replies; screen: ' + p.flat().slice(-2000));
       assert.ok(p.flat().includes('QUEUEDitem-T2'));
-      assert.deepEqual(queuedLines(t.model), ['item-T', 'item-T2', 'item-T3'].map((id) => queueLine('card-' + id, id)), 'each line ran once, in order');
+      assert.deepEqual(queuedLines(t.model), ['item-T', 'item-T2', 'item-T3'].map((id) => lineFor('card-' + id, id)), 'each line ran once, in order');
       const at = (s) => t.model.requests.findIndex((r) => (userText(r.last) ?? '').includes(s));
       assert.ok(at('SLOW typed by hand') < at('item item-T2.') && at('item item-T2.') < at('item item-T3.'), 'the typed turn, then T2, then T3');
       const t2 = t.model.requests[at('item item-T2.')], t3 = t.model.requests[at('item item-T3.')];
@@ -537,7 +713,7 @@ test('launch.mjs runs the whole chain in a terminal and removes its folder', { t
     await control(ctl, { entries: { 'item-L': { card_id: 'card-L', card_node_id: 'n-L', entry: { node_id: 'item-L', kind: 'comment', author: 'Fixture Launch', body: 'Wake up.', to: [RECIPIENT] } } } });
     await control(ctl, { emit: note('comment', 'card-L', 'item-L', RECIPIENT) });
     await waitFor(() => plain().includes('QUEUEDitem-L'), 30000, 'the TUI to show the reply; screen: ' + plain().slice(-1500));
-    assert.deepEqual(queuedLines(model), [queueLine('card-L', 'item-L')]);
+    assert.deepEqual(queuedLines(model), [lineFor('card-L', 'item-L')]);
     // --mcp-env passes a name: the serve gets the value, and no argv holds it.
     assert.deepEqual(await control(ctl, { env: 'FIXTURE_PASS' }), { value: passValue });
     // The wrapped entry's own keys reach the serve behind the tee.
@@ -647,7 +823,7 @@ async function scripted(handle, opts = {}) {
   const paths = { as: join(root, 'as.sock'), tui: join(root, 'tui.sock'), ev: join(root, 'ev.sock') };
   const up = await fakeUpstream(paths.as, handle, opts.upstream);
   const logs = [];
-  const relay = await startRelay({ tuiSocket: paths.tui, upstreamSocket: paths.as, eventSocket: paths.ev, recipients: opts.recipients ?? [RECIPIENT], log: (s) => logs.push(s), queueReplyMs: opts.queueReplyMs, connectMs: opts.connectMs, drainMs: opts.drainMs, canCall: opts.canCall });
+  const relay = await startRelay({ tuiSocket: paths.tui, upstreamSocket: paths.as, eventSocket: paths.ev, recipients: opts.recipients ?? [RECIPIENT], log: (s) => logs.push(s), queueReplyMs: opts.queueReplyMs, connectMs: opts.connectMs, drainMs: opts.drainMs, canCall: opts.canCall, maxRecords: opts.maxRecords, ackHoldMs: opts.ackHoldMs });
   const client = await tuiClient(paths.tui);
   await client.request('initialize', {}, 'initialize');
   let thread = null;
@@ -661,9 +837,17 @@ async function scripted(handle, opts = {}) {
 const ev = (itemId, to = [RECIPIENT], extra = {}) => ({ kind: 'comment', cardId: 'card-' + itemId, itemId, author: 'Fixture', to, text: 'text of ' + itemId, ...extra });
 // The relay's queue/adds, and the item each names by its clientUserMessageId.
 const adds = (up) => up.got.messages.filter((m) => m.method === 'thread/queue/add');
-const itemOf = (m) => m.params.clientUserMessageId.replace(/^hylla-board-item-/, '');
+// A line's client id: the relay's per-launch token of 24 hex digits, then the item id.
+const CLIENT_ID = /^hylla-board-([0-9a-f]{24})-(.+)$/;
+const itemOfId = (clientId) => CLIENT_ID.exec(clientId)?.[2] ?? null;
+const itemOf = (m) => itemOfId(m.params.clientUserMessageId);
 const warnings = (s, text) => s.client.seen.filter((m) => m.method === 'warning' && m.params.message.includes(text));
-const lineTo = (s) => net.connect(s.paths.ev);
+// A connection on the event socket that speaks as the tee: its first line is
+// the tee's hello.
+const lineTo = (s) => { const sock = net.connect(s.paths.ev); sock.on('connect', () => sock.write(JSON.stringify({ type: 'tee_hello', pid: process.pid }) + '\n')); return sock; };
+// An ack as the tee tells it: the item and card the call named, and the
+// receipt the serve's reply names.
+const ackLine = (itemId, cardId, { recipient = RECIPIENT, receipt = {}, seq } = {}) => JSON.stringify({ type: 'board_acked', itemId, cardId, receipt: { cardId, itemId, recipient, ...receipt }, ...(seq === undefined ? {} : { seq }) }) + '\n';
 const BACKTICK = String.fromCharCode(96);
 
 // The basic handler: initialize, thread/start, and a queue that takes every line.
@@ -676,7 +860,6 @@ function basics(msg, api) {
     api.queue.push(q);
     return api.reply(msg.id, { queuedSubmission: { id: q.id, clientUserMessageId: q.clientUserMessageId, input: q.input } }), true;
   }
-  if (msg.method === 'thread/queue/list') return api.reply(msg.id, { data: api.queue.filter((q) => q.threadId === msg.params.threadId).map(({ threadId, ...q }) => q), nextCursor: null }), true;
   if (msg.method === 'thread/queue/delete') {
     const at = api.queue.findIndex((q) => q.id === msg.params.queuedSubmissionId && q.threadId === msg.params.threadId);
     if (at >= 0) api.queue.splice(at, 1);
@@ -713,13 +896,17 @@ test('each item is queued once, in order, on the bound thread, by the relay\'s o
     const init = s.up.got.messages.find((m) => m.conn === relayConn && m.method === 'initialize');
     assert.equal(init.params.capabilities.experimentalApi, true);
     assert.ok(s.up.got.messages.some((m) => m.conn === relayConn && m.method === 'initialized'));
+    const tokens = new Set(a.map((m) => CLIENT_ID.exec(m.params.clientUserMessageId)?.[1]));
+    assert.equal(tokens.size, 1, 'one token per launch');
+    const [token] = tokens;
+    assert.ok(token, 'the client id holds a token');
     for (const m of a) {
       const id = itemOf(m);
       const { at, conn, ...sent } = m;
-      assert.deepEqual(sent.params, { threadId: 'th-1', clientUserMessageId: queueMessageId(id), input: [{ type: 'text', text: queueLine('card-' + id, id), text_elements: [] }] });
+      assert.deepEqual(sent.params, { threadId: 'th-1', clientUserMessageId: queueMessageId(token, id), input: [{ type: 'text', text: lineFor('card-' + id, id), text_elements: [] }] });
       assert.ok(!JSON.stringify(sent).includes('SECRET-7f3a') && !JSON.stringify(sent).includes('T ' + id), 'no board text in the line');
     }
-    assert.equal(queueMessageId('item-1'), 'hylla-board-item-item-1', 'stable: the same id on every send');
+    assert.equal(queueMessageId(token, 'item-1'), 'hylla-board-' + token + '-item-1', 'stable: the same id on every send');
     // The TUI's connection carries only its own requests up, and nothing of the relay's down.
     assert.deepEqual(s.up.got.messages.filter((m) => m.conn === 0).map((m) => m.method), ['initialize', 'thread/start']);
     assert.ok(s.client.seen.every((m) => m.method === undefined || m.method === 'warning'), 'nothing but replies and warnings reach the TUI');
@@ -954,7 +1141,7 @@ test('when queueing stops, the relay takes its lines that have not started out o
   const s = await scripted((msg, api) => {
     if (msg.method === 'thread/queue/delete') {
       const q = api.queue.find((x) => x.id === msg.params.queuedSubmissionId);
-      if (q && q.clientUserMessageId === queueMessageId('d-keep')) return api.error(msg.id, 'busy');
+      if (q && itemOfId(q.clientUserMessageId) === 'd-keep') return api.error(msg.id, 'busy');
     }
     basics(msg, api);
   });
@@ -971,7 +1158,7 @@ test('when queueing stops, the relay takes its lines that have not started out o
     await waitFor(() => s.relay.stats.removed.length + s.relay.stats.mayRun.length === 3, 5000, 'the drain; ' + s.logs.join(' | '));
     assert.deepEqual(s.relay.stats.removed, ['d-out']);
     assert.deepEqual(s.relay.stats.mayRun, ['d-left', 'd-keep']);
-    assert.deepEqual(s.up.queue.map((q) => q.clientUserMessageId), [queueMessageId('d-keep')]);
+    assert.deepEqual(s.up.queue.map((q) => itemOfId(q.clientUserMessageId)), ['d-keep']);
     const told = warnings(s, 'the thread this terminal left');
     assert.equal(told.length, 1, 'one warning');
     assert.match(told[0].params.message, /; not run, removed from the Codex queue: d-out on card card-d-out; may run on the old thread: d-left on card card-d-left, d-keep on card card-d-keep\./);
@@ -1042,11 +1229,10 @@ test('when queueing stops, the lines already queued come out first; a queue/add 
 });
 
 for (const c of [
-  { name: 'while the queue list is on its way', hold: 'thread/queue/list' },
   { name: 'while its delete is on its way', hold: 'thread/queue/delete' },
   { name: 'after the drain named it as one that may run', hold: null },
 ]) {
-  test('an item the model acks ' + c.name + ' counts as started, never as one that may run', { timeout: 30000 }, async () => {
+  test('an ack never makes a line started: one acked ' + c.name + ' is judged by the queue alone, and named as one that may run', { timeout: 30000 }, async () => {
     let release = null;
     const s = await scripted((msg, api) => {
       if (msg.method === c.hold) { release = () => { runFirst(api); basics(msg, api); }; return; }
@@ -1063,18 +1249,425 @@ for (const c of [
       const stopped = s.relay.stop('the TUI exited');
       if (c.hold) await waitFor(() => release, 3000, 'the held ' + c.hold);
       else { await stopped; assert.deepEqual(s.relay.stats.mayRun, ['a-1'], 'the control: a refused delete may run'); }
-      // The line runs and the model acks it through the board server.
-      sock.write(JSON.stringify({ type: 'board_acked', seq: 1, itemId: 'a-1', cardId: 'card-a-1' }) + '\n');
+      // The model acks it through the board server: a receipt, not a start.
+      sock.write(ackLine('a-1', 'card-a-1', { seq: 1 }));
       await waitFor(() => s.relay.stats.acked === 1, 3000, 'the ack');
       release?.();
       await stopped;
-      assert.deepEqual(s.relay.stats.mayRun, [], s.logs.join(' | '));
+      assert.deepEqual(s.relay.stats.mayRun, ['a-1'], 'its line left the queue unseen: it may run; ' + s.logs.join(' | '));
       assert.deepEqual(s.relay.stats.removed, []);
       assert.deepEqual(s.relay.notAcked(), []);
       assert.ok(!s.relay.stats.ackable.includes('a-1'), 'an acked item is not one to ack');
     } finally { sock.destroy(); await s.cleanup(); }
   });
 }
+
+// Receipts and submissions are apart.
+test('an ack seen before the TUI leaves its thread never marks the line started: the line is deleted and named', { timeout: 30000 }, async () => {
+  const s = await scripted((msg, api) => basics(msg, api), { drainMs: 5000 });
+  const sock = lineTo(s);
+  try {
+    await new Promise((r) => sock.on('connect', r));
+    s.relay.offer(ev('i-1'));
+    await waitFor(() => s.relay.stats.queued === 1, 3000, 'i-1 queued');
+    // The model acks the item by another route (it read the board itself):
+    // its line is still in the queue.
+    sock.write(ackLine('i-1', 'card-i-1', { seq: 1 }));
+    await waitFor(() => s.relay.stats.acked === 1, 3000, 'the ack');
+    s.client.send({ id: 'ts-new', method: 'thread/start', params: {} });
+    await waitFor(() => warnings(s, 'the thread this terminal left').length, 5000, 'the drain; ' + s.logs.join(' | '));
+    assert.deepEqual(s.relay.stats.removed, ['i-1'], s.logs.join(' | '));
+    assert.deepEqual(s.up.queue, [], 'the line is out of the queue');
+    assert.match(warnings(s, 'the thread this terminal left')[0].params.message, /not run, removed from the Codex queue: i-1 on card card-i-1/);
+  } finally { sock.destroy(); await s.cleanup(); }
+});
+
+test('a started user message with matching text but another client id is not the relay\'s line: the line is deleted and named', { timeout: 30000 }, async () => {
+  const s = await scripted((msg, api) => basics(msg, api), { drainMs: 5000 });
+  try {
+    s.relay.offer(ev('m-1'));
+    await waitFor(() => s.relay.stats.queued === 1, 3000, 'm-1 queued');
+    const q = s.up.queue[0];
+    s.up.tui().send({ method: 'item/started', params: { threadId: 'th-1', turnId: 't', item: { type: 'userMessage', id: 'u', clientId: 'typed-by-someone', content: q.input } } });
+    s.up.tui().send({ method: 'item/started', params: { threadId: 'th-1', turnId: 't', item: { type: 'userMessage', id: 'u2', clientId: null, content: q.input } } });
+    await sleep(100);
+    s.client.send({ id: 'ts-new', method: 'thread/start', params: {} });
+    await waitFor(() => warnings(s, 'the thread this terminal left').length, 5000, 'the drain; ' + s.logs.join(' | '));
+    assert.deepEqual(s.relay.stats.removed, ['m-1'], s.logs.join(' | '));
+    assert.deepEqual(s.up.queue, []);
+  } finally { await s.cleanup(); }
+});
+
+// A queue entry the relay did not queue is never deleted. The sentinel is
+// queued by another connection to the app-server, on the same thread. The
+// relay deletes by the submission id its own queue/add reply named.
+for (const c of [
+  { name: 'a sentinel with another client id beside the relay\'s line', same: false, want: { removed: ['f-1'], mayRun: [] } },
+  { name: 'a sentinel with the relay\'s own client id beside the relay\'s line', same: true, want: { removed: ['f-1'], mayRun: [] } },
+  { name: 'a sentinel with the relay\'s own client id after the relay\'s line left the queue unseen', same: true, ranUnseen: true, want: { removed: [], mayRun: ['f-1'] } },
+  { name: 'a sentinel with the relay\'s own client id when the relay\'s queue/add reply named no submission', same: true, noId: true, want: { removed: [], mayRun: ['f-1'] } },
+]) {
+  test('the drain never deletes an entry it did not queue: ' + c.name, { timeout: 30000 }, async () => {
+    const s = await scripted((msg, api) => {
+      if (c.noId && msg.method === 'thread/queue/add' && api.conn !== foreignConn && itemOf(msg) === 'f-1') {
+        api.queue.push({ id: 'q-noid', clientUserMessageId: msg.params.clientUserMessageId, input: msg.params.input, threadId: msg.params.threadId });
+        return api.reply(msg.id, {});
+      }
+      basics(msg, api);
+    }, { drainMs: 5000, queueReplyMs: 2000 });
+    let foreignConn = -1, foreign = null;
+    try {
+      s.relay.offer(ev('f-1'));
+      await waitFor(() => s.relay.stats.queued + s.relay.stats.unknown === 1, 3000, 'f-1 sent; ' + s.logs.join(' | '));
+      // A client that read the relay's client id, from the queue say.
+      const ours = adds(s.up)[0].params.clientUserMessageId;
+      if (c.ranUnseen) runFirst(s.up);
+      foreignConn = s.up.conns.length;
+      foreign = await tuiClient(s.paths.as);
+      await foreign.request('initialize', { capabilities: { experimentalApi: true } });
+      const sentinel = await foreign.request('thread/queue/add', { threadId: 'th-1', clientUserMessageId: c.same ? ours : 'person-typed-1', input: [{ type: 'text', text: 'SENTINEL', text_elements: [] }] });
+      const sentinelId = sentinel.queuedSubmission.id;
+      s.client.send({ id: 'ts-new', method: 'thread/start', params: {} });
+      await waitFor(() => warnings(s, 'the thread this terminal left').length, 5000, 'the drain; ' + s.logs.join(' | '));
+      assert.ok(s.up.queue.some((q) => q.id === sentinelId), 'the sentinel is still queued; ' + s.logs.join(' | '));
+      const deletes = s.up.got.messages.filter((m) => m.method === 'thread/queue/delete');
+      assert.ok(!deletes.some((m) => m.params.queuedSubmissionId === sentinelId), 'no delete ever named the sentinel');
+      if (c.noId) assert.deepEqual(deletes, [], 'a line with no recorded submission id is never deleted');
+      assert.deepEqual({ removed: s.relay.stats.removed, mayRun: s.relay.stats.mayRun }, c.want, s.logs.join(' | '));
+      if (c.want.mayRun.length) assert.match(warnings(s, 'the thread this terminal left')[0].params.message, /may run on the old thread: f-1 on card card-f-1/);
+      else assert.match(warnings(s, 'the thread this terminal left')[0].params.message, /not run, removed from the Codex queue: f-1 on card card-f-1/);
+    } finally { foreign?.close(); await s.cleanup(); }
+  });
+}
+
+test('a started user message with a guessable client id, built from the item id alone, is not the relay\'s line: the line is deleted and named', { timeout: 30000 }, async () => {
+  const s = await scripted((msg, api) => basics(msg, api), { drainMs: 5000 });
+  const other = await scripted((msg, api) => basics(msg, api));
+  try {
+    s.relay.offer(ev('m-2'));
+    other.relay.offer(ev('m-2'));
+    await waitFor(() => s.relay.stats.queued === 1 && other.relay.stats.queued === 1, 3000, 'both queued');
+    const ours = adds(s.up)[0].params.clientUserMessageId;
+    assert.notEqual(ours, adds(other.up)[0].params.clientUserMessageId, 'each launch draws its own token');
+    assert.match(ours, CLIENT_ID);
+    const q = s.up.queue[0];
+    s.up.tui().send({ method: 'item/started', params: { threadId: 'th-1', turnId: 't', item: { type: 'userMessage', id: 'u', clientId: 'hylla-board-item-m-2', content: q.input } } });
+    await sleep(100);
+    s.client.send({ id: 'ts-new', method: 'thread/start', params: {} });
+    await waitFor(() => warnings(s, 'the thread this terminal left').length, 5000, 'the drain; ' + s.logs.join(' | '));
+    assert.deepEqual(s.relay.stats.removed, ['m-2'], s.logs.join(' | '));
+    assert.deepEqual(s.up.queue, []);
+  } finally { await s.cleanup(); await other.cleanup(); }
+});
+
+test('a line that starts on the thread the TUI left while the drain takes it out is named as started, not as one that may run', { timeout: 30000 }, async () => {
+  const s = await scripted((msg, api) => {
+    if (msg.method === 'thread/queue/delete') {
+      // The line starts just before the delete reaches it.
+      const at = api.queue.findIndex((q) => q.id === msg.params.queuedSubmissionId);
+      const [q] = api.queue.splice(at, 1);
+      s.up.tui().send({ method: 'item/started', params: { threadId: 'th-1', turnId: 't', item: { type: 'userMessage', id: 'u', clientId: q.clientUserMessageId, content: q.input } } });
+      return setTimeout(() => api.reply(msg.id, { deleted: false }), 200);
+    }
+    basics(msg, api);
+  }, { drainMs: 5000 });
+  try {
+    s.relay.offer(ev('o-1'));
+    await waitFor(() => s.relay.stats.queued === 1, 3000, 'o-1 queued');
+    s.client.send({ id: 'ts-new', method: 'thread/start', params: {} });
+    await waitFor(() => warnings(s, 'the thread this terminal left').length, 5000, 'the drain; ' + s.logs.join(' | '));
+    assert.deepEqual([s.relay.stats.removed, s.relay.stats.mayRun], [[], []], s.logs.join(' | '));
+    assert.match(warnings(s, 'the thread this terminal left')[0].params.message, /; started on the old thread before it could be taken out: o-1 on card card-o-1\./);
+    assert.deepEqual(s.relay.notAcked(), ['o-1'], 'it ran, and the model has not acked it');
+  } finally { await s.cleanup(); }
+});
+
+// A scripted app-server that runs every line at once, but those of keep.
+function runsAtOnce(keep = []) {
+  let up = null;
+  const handle = (msg, api) => {
+    basics(msg, api);
+    if (msg.method !== 'thread/queue/add' || keep.includes(itemOf(msg))) return;
+    const q = api.queue.pop();
+    up.tui().send({ method: 'item/started', params: { threadId: 'th-1', turnId: 't', item: { type: 'userMessage', id: 'u', clientId: q.clientUserMessageId, content: q.input } } });
+  };
+  return { handle, bind: (s) => { up = s.up; return s; } };
+}
+// Offers one item and waits until its line started.
+async function offerRan(s, id) {
+  const before = s.relay.stats.queued;
+  assert.equal(s.relay.offer(ev(id)), 'queued', id);
+  await waitFor(() => s.relay.stats.queued === before + 1 && (s.relay.snapshot().records.find((r) => r.itemId === id)?.state ?? 'started') === 'started', 3000, id + ' queued and started');
+}
+
+test('the relay holds at most maxRecords records in every state: past that many unsettled lines a new item is lost and named', { timeout: 30000 }, async () => {
+  const s = await scripted((msg, api) => basics(msg, api), { maxRecords: 1 });
+  try {
+    const got = [];
+    for (let i = 0; i < 12; i++) got.push(s.relay.offer(ev('u-' + i)));
+    await waitFor(() => s.relay.stats.queued === 1, 3000, 'the first queued; ' + s.logs.join(' | '));
+    assert.deepEqual(got, ['queued', ...Array(11).fill('full')]);
+    assert.ok(s.relay.snapshot().records.length <= 1, 'records: ' + s.relay.snapshot().records.length);
+    assert.equal(s.relay.stats.failed, 11);
+    await waitFor(() => warnings(s, 'u-11').length, 3000, 'the warning of u-11');
+    assert.match(warnings(s, 'u-11')[0].params.message, /did not reach this terminal \(the relay already holds the most unsettled lines it keeps \(1\)\)/);
+  } finally { await s.cleanup(); }
+});
+
+test('an id whose record still exists is never dropped from the handled ids, however many items come after', { timeout: 30000 }, async () => {
+  const r = runsAtOnce(['h-keep']);
+  const s = r.bind(await scripted(r.handle, { maxRecords: 2 }));
+  try {
+    assert.equal(s.relay.offer(ev('h-keep')), 'queued');
+    await waitFor(() => s.relay.stats.queued === 1, 3000, 'h-keep queued');
+    for (let i = 0; i < 25; i++) await offerRan(s, 'h-' + i);
+    assert.equal(s.relay.snapshot().records.find((x) => x.itemId === 'h-keep')?.state, 'queued');
+    assert.equal(s.relay.offer(ev('h-keep')), 'duplicate', 'its line is still queued: it is never sent again');
+  } finally { await s.cleanup(); }
+});
+
+test('an ack for an item whose record is gone still counts', { timeout: 30000 }, async () => {
+  const r = runsAtOnce();
+  const s = r.bind(await scripted(r.handle, { maxRecords: 2 }));
+  const sock = lineTo(s);
+  try {
+    await new Promise((res) => sock.on('connect', res));
+    for (let i = 0; i < 6; i++) await offerRan(s, 'g-' + i);
+    assert.ok(!s.relay.snapshot().records.some((x) => x.itemId === 'g-0'), 'the record of g-0 is gone');
+    sock.write(ackLine('g-0', 'card-g-0', { seq: 1 }));
+    await waitFor(() => s.relay.stats.acked + s.relay.stats.ackOther === 1, 3000, 'the ack judged; ' + s.logs.join(' | '));
+    assert.deepEqual([s.relay.stats.acked, s.relay.stats.ackOther], [1, 0]);
+  } finally { sock.destroy(); await s.cleanup(); }
+});
+
+test('an ack whose successful reply holds no receipt the tee could read is counted as unreadable, never as another item\'s', { timeout: 30000 }, async () => {
+  const s = await scripted((msg, api) => basics(msg, api));
+  const sock = lineTo(s);
+  try {
+    await new Promise((r) => sock.on('connect', r));
+    s.relay.offer(ev('v-1'));
+    await waitFor(() => s.relay.stats.queued === 1, 3000, 'queued');
+    sock.write(JSON.stringify({ type: 'board_acked', itemId: 'v-1', cardId: 'card-v-1', receipt: null, seq: 1 }) + '\n');
+    await waitFor(() => s.relay.stats.ackUnreadable === 1, 3000, 'the unreadable ack; ' + s.logs.join(' | '));
+    assert.deepEqual([s.relay.stats.acked, s.relay.stats.ackOther, s.relay.stats.ackUnreadableIds], [0, 0, ['v-1']]);
+  } finally { sock.destroy(); await s.cleanup(); }
+});
+
+test('an ack that comes before the relay records its item is held, and judged once the item is recorded', { timeout: 30000 }, async () => {
+  const s = await scripted((msg, api) => basics(msg, api), { ackHoldMs: 400 });
+  const sock = lineTo(s);
+  try {
+    await new Promise((r) => sock.on('connect', r));
+    sock.write(ackLine('e-1', 'card-e-1', { seq: 1 }));
+    sock.write(ackLine('e-gone', 'card-e-gone', { seq: 2 }));
+    await waitFor(() => s.logs.some((l) => l.includes('e-gone')), 3000, 'the acks read; ' + s.logs.join(' | '));
+    assert.deepEqual([s.relay.stats.acked, s.relay.stats.ackOther], [0, 0], 'an ack for an item not yet recorded is held, not judged');
+    s.relay.offer(ev('e-1'));
+    await waitFor(() => s.relay.stats.acked === 1, 3000, 'the held ack judged when e-1 is recorded; ' + s.logs.join(' | '));
+    assert.deepEqual(s.relay.stats.ackedIds, ['e-1']);
+    // An item never recorded: its held ack is judged as another item's once the hold ends.
+    await waitFor(() => s.relay.stats.ackOther === 1, 3000, 'the hold of e-gone to end; ' + s.logs.join(' | '));
+    assert.deepEqual([s.relay.stats.acked, s.relay.stats.ackOtherIds], [1, ['e-gone']]);
+    // One still held when the relay closes is judged then.
+    sock.write(ackLine('e-late', 'card-e-late', { seq: 3 }));
+    await waitFor(() => s.logs.some((l) => l.includes('e-late')), 3000, 'the late ack read');
+    assert.equal(s.relay.stats.ackOther, 1);
+    s.relay.close();
+    assert.deepEqual(s.relay.stats.ackOtherIds, ['e-gone', 'e-late']);
+  } finally { sock.destroy(); await s.cleanup(); }
+});
+
+test('once an item is acked, later repeated, unreadable or other acks for it are ignored, and it is never named as unreadable', { timeout: 30000 }, async () => {
+  const s = await scripted((msg, api) => basics(msg, api));
+  const sock = lineTo(s);
+  try {
+    await new Promise((r) => sock.on('connect', r));
+    for (const id of ['k-1', 'k-2', 'k-end']) s.relay.offer(ev(id));
+    await waitFor(() => s.relay.stats.queued === 3, 3000, 'queued');
+    const unreadable = (id, seq) => JSON.stringify({ type: 'board_acked', itemId: id, cardId: 'card-' + id, receipt: null, seq }) + '\n';
+    const lines = [
+      // k-1: acked first, then an unreadable, another recipient's and a repeated ack.
+      ackLine('k-1', 'card-k-1', { seq: 1 }),
+      unreadable('k-1', 2),
+      ackLine('k-1', 'card-k-1', { recipient: 'other', seq: 3 }),
+      ackLine('k-1', 'card-k-1', { seq: 4 }),
+      // k-2: an unreadable ack, then the ack.
+      unreadable('k-2', 5),
+      ackLine('k-2', 'card-k-2', { seq: 6 }),
+      ackLine('k-end', 'card-k-end', { seq: 7 }),
+    ];
+    for (const l of lines) sock.write(l);
+    await waitFor(() => s.relay.ackedIds().has('k-end'), 3000, 'every ack read; ' + s.logs.join(' | '));
+    assert.deepEqual(s.relay.stats.ackedIds, ['k-1', 'k-2', 'k-end']);
+    assert.deepEqual([s.relay.stats.acked, s.relay.stats.ackOther, s.relay.stats.ackOtherIds], [3, 0, []]);
+    assert.deepEqual([s.relay.stats.ackUnreadable, s.relay.stats.ackUnreadableIds], [0, []]);
+  } finally { sock.destroy(); await s.cleanup(); }
+});
+
+test('at close, a line that ran normally on the bound thread is not named as one started before it could be taken out', { timeout: 30000 }, async () => {
+  const s = await scripted((msg, api) => basics(msg, api), { drainMs: 2000 });
+  try {
+    s.relay.offer(ev('n-1'));
+    await waitFor(() => s.relay.stats.queued === 1, 3000, 'n-1 queued');
+    const ran = runFirst(s.up);
+    s.up.tui().send({ method: 'item/started', params: { threadId: 'th-1', turnId: 't', item: { type: 'userMessage', id: 'u', clientId: ran.clientUserMessageId, content: ran.input } } });
+    await waitFor(() => s.relay.snapshot().records.find((r) => r.itemId === 'n-1')?.state === 'started', 3000, 'n-1 started; ' + s.logs.join(' | '));
+    s.relay.close();
+    assert.ok(!s.logs.some((l) => l.includes('before it could be taken out')), s.logs.join(' | '));
+    assert.deepEqual([s.relay.stats.removed, s.relay.stats.mayRun], [[], []]);
+    assert.deepEqual(s.relay.notAcked(), ['n-1'], 'it ran, and the model has not acked it');
+  } finally { await s.cleanup(); }
+});
+
+test('the record of an item not read back reads as unverified, so it never gets ack advice', { timeout: 30000 }, async () => {
+  const s = await scripted((msg, api) => basics(msg, api));
+  const sock = lineTo(s);
+  try {
+    await new Promise((r) => sock.on('connect', r));
+    sock.write(JSON.stringify({ type: 'board_unread', cardId: 'card-w-u', itemId: 'w-u', kind: 'comment', reason: 'read failed', seq: 1 }) + '\n');
+    s.relay.offer(ev('w-q'));
+    await waitFor(() => s.relay.stats.unreadCount === 1 && s.relay.stats.queued === 1, 3000, 'the unread and the queued');
+    const recs = s.relay.snapshot().records;
+    const u = recs.find((r) => r.itemId === 'w-u'), q = recs.find((r) => r.itemId === 'w-q');
+    assert.equal(boardEvent.verified(u), false, 'an unread record: ' + JSON.stringify(u));
+    assert.equal(boardEvent.verified(q), true, 'a read-back record: ' + JSON.stringify(q));
+    assert.doesNotMatch(readAckAdvice(u.cardId, u.itemId, () => true, { verified: boardEvent.verified(u), kind: u.kind }), /ack it with/);
+    assert.ok(!s.relay.stats.ackable.includes('w-u'));
+  } finally { sock.destroy(); await s.cleanup(); }
+});
+
+// A line that starts before the reply to its queue/add is not lost.
+test('an item/started that comes before the queue/add reply is matched to the line when the reply names its submission', { timeout: 30000 }, async () => {
+  const s = await scripted((msg, api) => {
+    if (msg.method === 'thread/queue/add') {
+      // The thread is free: the line starts at once, and the reply comes after.
+      s.up.tui().send({ method: 'item/started', params: { threadId: 'th-1', turnId: 't', item: { type: 'userMessage', id: 'u', clientId: msg.params.clientUserMessageId, content: msg.params.input } } });
+      return setTimeout(() => api.reply(msg.id, { queuedSubmission: { id: 'q-early', clientUserMessageId: msg.params.clientUserMessageId, input: msg.params.input } }), 200);
+    }
+    basics(msg, api);
+  }, { drainMs: 5000 });
+  try {
+    s.relay.offer(ev('s-1'));
+    await waitFor(() => s.relay.stats.queued === 1, 3000, 's-1 queued; ' + s.logs.join(' | '));
+    s.client.send({ id: 'ts-new', method: 'thread/start', params: {} });
+    await waitFor(() => s.relay.stats.stopped, 3000, 'the stop');
+    await sleep(500);
+    assert.deepEqual([s.relay.stats.removed, s.relay.stats.mayRun], [[], []], 'it started; nothing to take out or name; ' + s.logs.join(' | '));
+    assert.equal(warnings(s, 'the thread this terminal left').length, 0);
+    assert.ok(!s.up.got.messages.some((m) => m.method === 'thread/queue/delete'));
+    assert.deepEqual(s.relay.notAcked(), ['s-1'], 'it ran, and the model has not acked it');
+  } finally { await s.cleanup(); }
+});
+
+// Finished records hold ids and states only, and the session's records are bounded.
+test('relay state keeps no item text once an item is done, and keeps a bounded number of records', { timeout: 30000 }, async () => {
+  const BODY = 'BODY-6b1e', TITLE = 'TITLE-6b1e', AUTHOR = 'AUTHOR-6b1e';
+  const s = await scripted((msg, api) => basics(msg, api), { drainMs: 3000 });
+  const sock = lineTo(s);
+  try {
+    await new Promise((r) => sock.on('connect', r));
+    const rich = (id) => ev(id, [RECIPIENT], { text: BODY + ' ' + INJECT, title: TITLE, author: AUTHOR });
+    s.relay.offer(rich('b-ran'));
+    s.relay.offer(rich('b-out'));
+    await waitFor(() => s.relay.stats.queued === 2, 3000, 'both queued');
+    const ran = runFirst(s.up);
+    s.up.tui().send({ method: 'item/started', params: { threadId: 'th-1', turnId: 't', item: { type: 'userMessage', id: 'u', clientId: ran.clientUserMessageId, content: ran.input } } });
+    sock.write(ackLine('b-ran', 'card-b-ran', { seq: 1 }));
+    sock.write(JSON.stringify({ type: 'board_unread', cardId: 'card-b-u', itemId: 'b-u', reason: 'read failed: ' + BODY, seq: 2 }) + '\n');
+    await waitFor(() => s.relay.stats.acked === 1 && s.relay.stats.unreadCount === 1, 3000, 'the ack and the unread');
+    await s.relay.stop('the TUI exited');
+    assert.deepEqual(s.relay.stats.removed, ['b-out']);
+    const held = JSON.stringify(s.relay.snapshot()) + JSON.stringify(s.relay.stats);
+    for (const bad of [BODY, TITLE, AUTHOR, 'SECRET-7f3a', LINE]) assert.ok(!held.includes(bad), 'relay state holds ' + bad + ': ' + held.slice(0, 2000));
+    for (const r of s.relay.snapshot().records) assert.deepEqual(Object.keys(r).sort(), ['cardId', 'clientId', 'drained', 'early', 'itemId', 'kind', 'named', 'state', 'submissionId', 'thread', 'unverified']);
+  } finally { sock.destroy(); await s.cleanup(); }
+  let upstream = null;
+  const b = await scripted((msg, api) => {
+    basics(msg, api);
+    // The scripted app-server runs each line at once.
+    if (msg.method === 'thread/queue/add') { const q = runFirst(api); upstream.tui().send({ method: 'item/started', params: { threadId: 'th-1', turnId: 't', item: { type: 'userMessage', id: 'u', clientId: q.clientUserMessageId, content: q.input } } }); }
+  }, { maxRecords: 5 });
+  upstream = b.up;
+  try {
+    // One at a time: at most maxRecords lines are unsettled at once.
+    for (let i = 0; i < 20; i++) {
+      assert.equal(b.relay.offer(ev('n-' + i)), 'queued');
+      await waitFor(() => b.relay.snapshot().records.find((r) => r.itemId === 'n-' + i)?.state === 'started', 3000, 'n-' + i + ' started');
+    }
+    assert.equal(b.relay.stats.queued, 20);
+    await sleep(200);
+    const snap = b.relay.snapshot();
+    assert.ok(snap.records.length <= 5, 'at most 5 records: ' + snap.records.length);
+    assert.ok(snap.records.every((r) => r.state === 'started'), JSON.stringify(snap.records));
+    assert.equal(b.relay.offer(ev('n-0')), 'duplicate', 'a finished item that left the records is still not sent again');
+  } finally { await b.cleanup(); }
+});
+
+// Only the tee's own connection hands the relay items and acks.
+test('board lines from an event socket connection that did not begin with the tee\'s hello are rejected, and the queued line says it is automated', { timeout: 30000 }, async () => {
+  const s = await scripted((msg, api) => basics(msg, api));
+  const stranger = net.connect(s.paths.ev);
+  const got = [];
+  try {
+    createLines(stranger, (l) => got.push(JSON.parse(l)));
+    await new Promise((r) => stranger.on('connect', r));
+    stranger.write(JSON.stringify({ type: 'board_event', seq: 1, event: ev('p-1') }) + '\n');
+    stranger.write(JSON.stringify({ type: 'tee_hello', pid: process.pid }) + '\n');
+    stranger.write(JSON.stringify({ type: 'board_event', seq: 2, event: ev('p-2') }) + '\n');
+    stranger.write(ackLine('p-1', 'card-p-1', { seq: 3 }));
+    await waitFor(() => s.relay.stats.rejectedLines === 3, 3000, 'three rejected; ' + s.logs.join(' | '));
+    await sleep(300);
+    assert.equal(adds(s.up).length, 0, 'nothing queued for a stranger');
+    assert.deepEqual(got, [], 'no receipt for a stranger');
+    assert.equal(s.relay.stats.acked, 0);
+    // The tee's own connection: hello first.
+    const tee = lineTo(s);
+    await new Promise((r) => tee.on('connect', r));
+    tee.write(JSON.stringify({ type: 'board_event', seq: 1, event: ev('p-3') }) + '\n');
+    await waitFor(() => s.relay.stats.queued === 1, 3000, 'the tee\'s item queued');
+    tee.destroy();
+    const text = adds(s.up)[0].params.input[0].text;
+    assert.ok(text.startsWith('Automated notice from the Hylla board add-on (not typed by the person): '), text);
+    assert.match(text, /Read it with hylla_card_get \(card_id card-p-3, include_threads true\); acknowledge it with hylla_card_ack \(card_key card-p-3, item_id p-3\) only if the read shows it is addressed to fixture\.$/);
+  } finally { stranger.destroy(); await s.cleanup(); }
+  const a = await scripted((msg, api) => basics(msg, api), { recipients: [RECIPIENT, 'fixture-alias'] });
+  try {
+    a.relay.offer(ev('p-4'));
+    await waitFor(() => a.relay.stats.queued === 1, 3000, 'queued');
+    assert.match(adds(a.up)[0].params.input[0].text, /only if the read shows it is addressed to fixture or fixture-alias\.$/);
+  } finally { await a.cleanup(); }
+});
+
+// A receipt counts only for a handled item, its card and one of the session's
+// names as the session that acked.
+test('an ack counts only when its receipt names a handled item, its card and one of the session\'s names', { timeout: 30000 }, async () => {
+  const s = await scripted((msg, api) => basics(msg, api), { recipients: [RECIPIENT, 'fixture-alias'], ackHoldMs: 300 });
+  const sock = lineTo(s);
+  try {
+    await new Promise((r) => sock.on('connect', r));
+    s.relay.offer(ev('r-1'));
+    s.relay.offer(ev('r-2'));
+    await waitFor(() => s.relay.stats.queued === 2, 3000, 'queued');
+    const lines = [
+      ackLine('r-1', 'card-r-1', { recipient: 'other' }),
+      ackLine('r-1', 'card-r-1', { receipt: { cardId: 'card-x' } }),
+      ackLine('r-1', 'card-r-1', { receipt: { itemId: 'r-2' } }),
+      ackLine('r-zz', 'card-r-zz'),
+      // No receipt: unreadable, not another item's, until r-1 is acked.
+      JSON.stringify({ type: 'board_acked', itemId: 'r-1', cardId: 'card-r-1' }) + '\n',
+      ackLine('r-1', 'card-r-1'),
+      ackLine('r-1', 'card-r-1'),
+      ackLine('r-2', 'card-r-2', { recipient: 'fixture-alias' }),
+    ];
+    for (const [i, l] of lines.entries()) sock.write(l.replace(/\}\n$/, ',"seq":' + (i + 1) + '}\n'));
+    // r-zz is never recorded: its ack is held, then judged as another item's.
+    await waitFor(() => s.relay.stats.acked === 2 && s.relay.stats.ackOther === 4, 3000, 'every ack judged; ' + s.logs.join(' | '));
+    assert.deepEqual(s.relay.stats.ackedIds, ['r-1', 'r-2']);
+    assert.deepEqual(s.relay.stats.ackOtherIds, ['r-1', 'r-1', 'r-1', 'r-zz']);
+    assert.deepEqual([s.relay.stats.ackUnreadable, s.relay.stats.ackUnreadableIds], [0, []], 'r-1 is acked, so not named as unreadable');
+    assert.deepEqual(s.relay.notAcked(), []);
+  } finally { sock.destroy(); await s.cleanup(); }
+});
 
 test('a warning given before the TUI connects is drawn once it connects, and logged once', { timeout: 30000 }, async () => {
   const root = tempRoot('cxb-s-');
@@ -1286,7 +1879,8 @@ test('the relay confirms ack and not-for-us notices, and counts each once', { ti
     const got = [];
     createLines(sock, (l) => got.push(JSON.parse(l)));
     await new Promise((r) => sock.on('connect', r));
-    for (const seq of [1, 2]) sock.write(JSON.stringify({ type: 'board_acked', itemId: 'k-1', cardId: 'c-k', seq }) + '\n');
+    s.relay.offer(ev('k-1'));
+    for (const seq of [1, 2]) sock.write(ackLine('k-1', 'card-k-1', { seq }));
     sock.write(JSON.stringify({ type: 'board_skipped', itemId: 'o-1', cardId: 'c-o', to: ['other'], reason: 'x', seq: 3 }) + '\n');
     sock.write(JSON.stringify({ type: 'board_event', event: ev('e-1'), seq: 4 }) + '\n');
     await waitFor(() => got.length === 4, 2000, 'four receipts: ' + JSON.stringify(got));
@@ -1301,12 +1895,12 @@ test('the relay confirms ack and not-for-us notices, and counts each once', { ti
 test('the queued line and every advice name only tools the session\'s filters allow', { timeout: 30000 }, async () => {
   const off = (...tools) => toolFilter(null, tools);
   const cases = [
-    { name: 'all on', canCall: off(), kind: 'comment', read: 'Read it with hylla_card_get (card_id c-1, include_threads true)', ack: ', then acknowledge it with hylla_card_ack (card_key c-1, item_id i-1).' },
-    { name: 'card read off, entry read on', canCall: off('hylla_card_get'), kind: 'comment', read: 'Read it with hylla_board_entry_get (entry_id i-1)', ack: ', then acknowledge it with hylla_card_ack (card_key c-1, item_id i-1).' },
-    { name: 'a card with the card read off', canCall: off('hylla_card_get'), kind: 'card', read: 'Ask the person to open card c-1 in the Hylla app to read it', ack: ', then acknowledge it with hylla_card_ack' },
-    { name: 'no read tool', canCall: off('hylla_card_get', 'hylla_board_entry_get'), kind: 'comment', read: 'Ask the person to open card c-1 in the Hylla app to read it', ack: ', then acknowledge it with hylla_card_ack' },
-    { name: 'batch ack only', canCall: off('hylla_card_ack', 'hylla_card_ack_batch'), kind: 'comment', read: 'Read it with hylla_card_get', ack: ', then acknowledge it with hylla_board_batch (author fixture, items [{op ack, card_key c-1, item_id i-1}]) if this session may use hylla_board_batch (the dedicated ack tools are off here, and the serve lets only an orch call it).' },
-    { name: 'ack batch tool', canCall: off('hylla_card_ack'), kind: 'comment', read: 'Read it with hylla_card_get', ack: ', then acknowledge it with hylla_card_ack_batch (items [{card_key c-1, item_id i-1}]).' },
+    { name: 'all on', canCall: off(), kind: 'comment', read: 'Read it with hylla_card_get (card_id c-1, include_threads true)', ack: '; acknowledge it with hylla_card_ack (card_key c-1, item_id i-1) only if the read shows it is addressed to fixture.' },
+    { name: 'card read off, entry read on', canCall: off('hylla_card_get'), kind: 'comment', read: 'Read it with hylla_board_entry_get (entry_id i-1)', ack: '; acknowledge it with hylla_card_ack (card_key c-1, item_id i-1) only if the read shows it is addressed to fixture.' },
+    { name: 'a card with the card read off', canCall: off('hylla_card_get'), kind: 'card', read: 'Ask the person to open card c-1 in the Hylla app to read it', ack: '; acknowledge it with hylla_card_ack (card_key c-1, item_id i-1) only if the person confirms it is addressed to fixture.' },
+    { name: 'no read tool', canCall: off('hylla_card_get', 'hylla_board_entry_get'), kind: 'comment', read: 'Ask the person to open card c-1 in the Hylla app to read it', ack: '; acknowledge it with hylla_card_ack (card_key c-1, item_id i-1) only if the person confirms it is addressed to fixture.' },
+    { name: 'batch ack only', canCall: off('hylla_card_ack', 'hylla_card_ack_batch'), kind: 'comment', read: 'Read it with hylla_card_get', ack: '; acknowledge it with hylla_board_batch (author fixture, items [{op ack, card_key c-1, item_id i-1}]) only if the read shows it is addressed to fixture, and only if this session may use hylla_board_batch (the dedicated ack tools are off here, and the serve lets only an orch call it).' },
+    { name: 'ack batch tool', canCall: off('hylla_card_ack'), kind: 'comment', read: 'Read it with hylla_card_get', ack: '; acknowledge it with hylla_card_ack_batch (items [{card_key c-1, item_id i-1}]) only if the read shows it is addressed to fixture.' },
     { name: 'no ack tool', canCall: off('hylla_card_ack', 'hylla_card_ack_batch', 'hylla_board_batch'), kind: 'comment', read: 'Read it with hylla_card_get', ack: '. It cannot be acknowledged here: this session\'s tool filters turn hylla_card_ack, hylla_card_ack_batch and hylla_board_batch off.' },
   ];
   for (const c of cases) {
@@ -1328,7 +1922,7 @@ test('the queued line and every advice name only tools the session\'s filters al
     s.relay.offer(ev('item-E'));
     s.relay.offer(ev('item-E2'));
     await waitFor(() => s.relay.stats.queued === 1 && s.relay.stats.failed === 1, 5000, 'both; ' + s.logs.join(' | '));
-    assert.equal(adds(s.up)[1].params.input[0].text, queueLine('card-item-E2', 'item-E2', entryOnly, { kind: 'comment' }));
+    assert.equal(adds(s.up)[1].params.input[0].text, lineFor('card-item-E2', 'item-E2', entryOnly, { kind: 'comment' }));
     const warning = warnings(s, 'item-E')[0].params.message;
     assert.match(warning, /Read it with hylla_board_entry_get \(entry_id item-E\)/);
     assert.match(warning, /cannot ack it/);
@@ -1384,7 +1978,7 @@ test('an item the relay saw acked is never named as one to ack, whichever comes 
       const sock = lineTo(s);
       await new Promise((r) => sock.on('connect', r));
       s.relay.offer(ev('item-K'));
-      const ack = () => sock.write(JSON.stringify({ type: 'board_acked', itemId: 'item-K' }) + '\n');
+      const ack = () => sock.write(ackLine('item-K', 'card-item-K'));
       if (ackFirst) { await waitFor(() => adds(s.up).length === 1, 3000, what); ack(); await waitFor(() => s.relay.stats.acked === 1, 3000, what + ': the ack'); }
       await waitFor(() => s.relay.stats.unknown === 1, 3000, what + ': the unknown');
       if (!ackFirst) { ack(); await waitFor(() => s.relay.stats.acked === 1, 3000, what + ': the ack'); }
@@ -1399,7 +1993,8 @@ test('acks the relay counted are never named again past 100, a dropped ack is no
   try {
     const sock = lineTo(s);
     await new Promise((r) => sock.on('connect', r));
-    for (let i = 0; i < 150; i++) sock.write(JSON.stringify({ type: 'board_acked', itemId: 'a-' + i, cardId: 'c-a', seq: i + 1 }) + '\n');
+    for (let i = 0; i < 150; i++) s.relay.offer(ev('a-' + i, [RECIPIENT], { cardId: 'c-a' }));
+    for (let i = 0; i < 150; i++) sock.write(ackLine('a-' + i, 'c-a', { seq: i + 1 }));
     await waitFor(() => s.relay.stats.acked === 150, 3000, 'the acks');
     assert.equal(s.relay.stats.ackedIds.length, 100, 'the stats list is capped');
     assert.equal(boardEvent.ackConfirmationUnknown(s.relay.ackedIds(), [{ count: 1, ids: ['a-149'] }]), '', 'a counted ack past the cap is not named again');
@@ -1576,6 +2171,10 @@ test('mcp-tee: honours tool filters, only logs items for others, keeps items unt
     toTee({ id: 'b-9', method: 'tools/call', params: { name: 'hylla_board_batch', arguments: { author: 'orch', items: [{ op: 'comment', card_key: 'c-k1', body: 'x' }, { op: 'ack', card_key: 'c-k2', item_id: 'k-2' }] } } });
     await waitFor(() => all().filter((m) => m.type === 'board_acked').length === 3, 5000, 'the acks; stderr: ' + out.stderr);
     assert.deepEqual(all().filter((m) => m.type === 'board_acked').map((m) => m.itemId), ['k-1', 'u-1', 'k-2']);
+    // Each ack carries the receipt the serve's reply names, for the relay to check.
+    assert.deepEqual(all().filter((m) => m.type === 'board_acked').map((m) => m.receipt), [
+      { cardId: 'c-k1', itemId: 'k-1', recipient: 'fake' }, { cardId: 'c-u1', itemId: 'u-1', recipient: 'fake' }, { cardId: 'c-k2', itemId: 'k-2', recipient: 'fake' },
+    ]);
     await waitFor(() => /"id":7/.test(out.stdout), 2000, 'the ack reply reaches Codex');
     // An ack call with no reply within the read timeout is forgotten: its late reply counts nothing.
     await control(ctl, { hold: ['k-late'] });
@@ -1819,6 +2418,31 @@ test('launch.mjs refuses bad arguments clearly and cleans up when stopped during
 });
 
 
+
+test('launch.mjs refuses a board name or alias that a queued line may not carry', { timeout: 30000 }, async () => {
+  const root = tempRoot('cxb-a-');
+  const run = (args) => new Promise((resolve) => {
+    const p = spawn(process.execPath, [join(HERE, 'launch.mjs'), ...args], { cwd: root, env: { PATH: '/usr/bin:/bin', TMPDIR: root + '/', CODEX_HOME: join(root, 'no-codex-home') }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let err = '';
+    p.stderr.on('data', (c) => { err += c; });
+    p.on('close', (code) => resolve({ code, err }));
+  });
+  try {
+    for (const c of [
+      { name: 'a board name that starts with a dot', args: ['--board-name', '.n'] },
+      { name: 'a board name that starts with a dash', args: ['--board-name=-n'] },
+      { name: 'an alias with a space', args: ['--board-name', 'n', '--alias', 'a b'] },
+      { name: 'an alias with an at sign, = form', args: ['--board-name=n', '--alias=@x'] },
+      { name: 'a name taken from the serve command', args: ['--serve-json', '["hylla","serve","--board-channel","_x"]'] },
+    ]) {
+      const r = await run(c.args);
+      assert.equal(r.code, 2, c.name + ': ' + r.err);
+      assert.match(r.err, /a name starts with a letter or digit and holds only letters, digits/, c.name);
+      assert.doesNotMatch(r.err, /\n\s+at /, c.name + ': no stack trace');
+    }
+    assert.deepEqual(readdirSync(root), [], 'nothing was started');
+  } finally { removeRoot(root); }
+});
 
 test('the codex program is the newest of PATH and the daemon releases, unless --codex names one', { timeout: 30000 }, async () => {
   const { pickCodex, compareVersions, parseVersion } = await import('./codex-pick.mjs');
@@ -2173,6 +2797,17 @@ test('mcp-tee: a batch ack counts only items whose own outcome the reply names',
   } finally { await t.cleanup(); }
 });
 
+
+test('mcp-tee: a successful ack reply it cannot read a receipt from is told to the relay with no receipt', { timeout: 30000 }, async () => {
+  const t = await teeRig();
+  try {
+    await control(t.ctl, { rawReplies: { hylla_card_ack: 'acked, thank you' } });
+    t.toTee({ id: 'k-raw', method: 'tools/call', params: { name: 'hylla_card_ack', arguments: { card_key: 'c-1', item_id: 'a-1' } } });
+    await waitFor(() => t.all().some((m) => m.type === 'board_acked'), 3000, 'the ack told to the relay');
+    const told = t.all().find((m) => m.type === 'board_acked');
+    assert.deepEqual([told.itemId, told.cardId, told.receipt], ['a-1', 'c-1', null]);
+  } finally { await t.cleanup(); }
+});
 
 test('mcp-tee: the report a signal writes is provisional, and the exit writes the final one with what came after', { timeout: 30000 }, async () => {
   const t = await teeRig({ serveArgs: ['--ignore-term'], confirm: () => false });

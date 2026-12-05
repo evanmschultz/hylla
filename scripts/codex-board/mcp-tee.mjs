@@ -17,7 +17,9 @@
 // notice, until the relay sends a `received` line for it, sends it again after
 // a reconnect, and names those still without one on its last stderr lines. A `hylla_card_ack` that
 // passes through it and succeeds, or an ack item of a `hylla_card_ack_batch` or
-// `hylla_board_batch` call, is told to the relay as `board_acked`.
+// `hylla_board_batch` call, is told to the relay as `board_acked`, with the
+// receipt the serve's reply names: its card id, item id and recipient, which is
+// the session that acked; null when the tee cannot read a receipt from it.
 //
 // Usage: node mcp-tee.mjs --relay <event socket> --recipient <name> [--recipient <alias>...]
 //          [--read-timeout-ms <ms>] [--enabled-tools <json>] [--disabled-tools <json>]
@@ -171,17 +173,38 @@ function ackItems(name, a) {
   return [];
 }
 
-// The acks a successful reply landed. hylla_card_ack's reply is its receipt.
-// A batch counts an item only when the reply names that item's own outcome: a
-// board batch item whose status is `landed`, or a hylla_card_ack_batch item
-// with its receipt. A reply that names no outcomes confirms nothing.
+// A tool result's structured value: structuredContent, or its text as JSON.
+function structured(result) {
+  if (result?.structuredContent && typeof result.structuredContent === 'object') return result.structuredContent;
+  try { return JSON.parse(result?.content?.find?.((c) => c.type === 'text')?.text); } catch { return undefined; }
+}
+
+// What the serve's receipt says was acked, and who acked it: the recipient is
+// the acking session, the serve's own channel author. The serve itself refuses
+// an ack for an item not addressed to the session. The relay counts an ack only
+// when these match an item it handled and one of the session's names. A reply
+// the tee cannot read a receipt from gives null: the relay counts that ack as
+// one whose receipt is unreadable.
+const receiptOf = (r) => (r && typeof r === 'object' && !Array.isArray(r) ? {
+  cardId: typeof r.card_id === 'string' ? r.card_id : null,
+  itemId: typeof r.item_id === 'string' ? r.item_id : null,
+  recipient: typeof r.recipient === 'string' ? r.recipient : null,
+} : null);
+
+// The acks a successful reply landed, each with the receipt the reply names.
+// hylla_card_ack's reply is its receipt. A batch counts an item only when the
+// reply names that item's own outcome: a board batch item whose status is
+// `landed` (its result is the receipt), or a hylla_card_ack_batch item with
+// its receipt. A reply that names no outcomes confirms nothing.
 function landed(name, acked, result) {
-  if (name === 'hylla_card_ack') return acked;
-  let outcomes = result?.structuredContent?.items;
-  if (!Array.isArray(outcomes)) { try { outcomes = JSON.parse(result?.content?.find?.((c) => c.type === 'text')?.text).items; } catch { outcomes = undefined; } }
+  const value = structured(result);
+  if (name === 'hylla_card_ack') return acked.map((a) => ({ ...a, receipt: receiptOf(value) }));
+  const outcomes = value?.items;
   if (!Array.isArray(outcomes)) return [];
-  if (name === 'hylla_board_batch') return acked.filter((a) => outcomes.some((o) => o?.index === a.index && o?.status === 'landed'));
-  return acked.filter((a) => outcomes.some((o) => o?.item_id === a.itemId && typeof o?.receipt_id === 'string' && o.receipt_id));
+  if (name === 'hylla_board_batch') {
+    return acked.flatMap((a) => { const o = outcomes.find((x) => x?.index === a.index && x?.status === 'landed'); return o ? [{ ...a, receipt: receiptOf(o.result) }] : []; });
+  }
+  return acked.flatMap((a) => { const o = outcomes.find((x) => x?.item_id === a.itemId && typeof x?.receipt_id === 'string' && x.receipt_id); return o ? [{ ...a, receipt: receiptOf(o) }] : []; });
 }
 
 function main() {
@@ -306,7 +329,7 @@ function main() {
       if (call) {
         ackCalls.delete(key);
         clearTimeout(call.timer);
-        if (!msg.error && !msg.result?.isError) for (const a of landed(call.name, call.acked, msg.result)) relay.send({ type: 'board_acked', itemId: a.itemId, cardId: a.cardId }, true);
+        if (!msg.error && !msg.result?.isError) for (const a of landed(call.name, call.acked, msg.result)) relay.send({ type: 'board_acked', itemId: a.itemId, cardId: a.cardId, receipt: a.receipt }, true);
       }
     }
     process.stdout.write(bytes);
