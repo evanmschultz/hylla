@@ -14,17 +14,13 @@
 //! nests headings as `section` nodes whose byte range already IS the
 //! heading's containment span (a `section`'s children include any nested
 //! sub-`section`s), so `collect_sections` recovers the same
-//! parent/ordinal shape [`crate::builder::ids::nest`] recovers for code
-//! blocks, without needing that helper.
+//! parent shape [`crate::builder::ids::nest`] recovers for code blocks,
+//! without needing that helper.
 //!
-//! Rename handling reuses [`crate::builder::registry`] as
-//! [`crate::builder::code::CodeBuilder`] does: a slot is looked up by a
-//! name-independent ordinal key and records the slug its heading's id owns, so
-//! a heading retitled any number of times keeps its primary node id and mints
-//! a `renamed-to` alias edge instead of orphaning any summary already attached
-//! to it.
-
-use std::collections::HashMap;
+//! A heading's id is its path, as a declaration's is in
+//! [`crate::builder::code::CodeBuilder`]: its parent's id plus the slug its
+//! current title mints. A retitled heading therefore gets a new id: the old
+//! one closes and the new one opens, and its children move with it.
 
 use bage::hashing::{XxHasher, norm_hash, raw_hash};
 use bage::parser::{Adapter, Lang, Node as MdNode, ParseError, ParserPort as BageParserPort, Tree};
@@ -37,7 +33,6 @@ use hylla_model::{
 use thiserror::Error;
 
 use crate::builder::ids;
-use crate::builder::registry::{self, NodeLookup, RecordedSlot, SlotIds};
 use crate::plan::MintedKinds;
 
 /// The markdown spine's two kinds, named because the prompt taxonomy keys on
@@ -48,7 +43,7 @@ pub const MARKDOWN_SECTION_KIND: &str = "doc.Section";
 
 /// Errors building a [`DocBuildOutput`] from a Markdown file.
 #[derive(Debug, Error)]
-pub enum DocBuildError<E: std::error::Error + Send + Sync + 'static> {
+pub enum DocBuildError {
     /// The file could not be read off disk.
     #[error("read {path}: {source}")]
     Read {
@@ -71,9 +66,6 @@ pub enum DocBuildError<E: std::error::Error + Send + Sync + 'static> {
         #[source]
         source: LocatorError,
     },
-    /// The registry's store-backed slot lookup failed.
-    #[error("slot registry lookup failed: {0}")]
-    Registry(#[source] E),
     /// bage could not read the links of the parsed Markdown.
     #[error("links of {path}: {source}")]
     Links {
@@ -87,42 +79,38 @@ pub enum DocBuildError<E: std::error::Error + Send + Sync + 'static> {
 /// produces, ready to fold into a `hylla_model::ChangeSet`.
 #[derive(Debug, Default)]
 pub struct DocBuildOutput {
-    /// The file node, one node per heading section, and each section's
-    /// `registry.SlotAnchor` bookkeeping row.
+    /// The file node and one node per heading section.
     pub nodes: Vec<Node>,
-    /// `contains` (structural) and `renamed-to` (alias) edges.
+    /// `contains` (structural) edges.
     pub edges: Vec<Edge>,
     /// Each heading section's node id, in the order of the sections built.
     pub section_ids: Vec<NodeId>,
 }
 
-/// Builds a markdown section chain against a store-backed slot registry —
-/// see the module doc for why `R: NodeLookup` rather than a concrete
-/// storage type.
-pub struct DocBuilder<'r, R: NodeLookup> {
-    reader: &'r R,
-}
+/// Builds a markdown section chain. It reads no prior state: every id is
+/// the heading's path.
+#[derive(Debug, Default)]
+pub struct DocBuilder;
 
-impl<'r, R: NodeLookup> DocBuilder<'r, R> {
-    /// Builds a `DocBuilder` reading prior slot state through `reader`.
-    pub fn new(reader: &'r R) -> Self {
-        Self { reader }
+impl DocBuilder {
+    /// Builds a `DocBuilder`.
+    pub fn new() -> Self {
+        Self
     }
 
     /// Builds the file node, one node per heading section (nested per the
-    /// Markdown containment tree), containment edges, and any rename alias
-    /// edges for the markdown file at `file_path`.
+    /// Markdown containment tree) and containment edges for the markdown
+    /// file at `file_path`.
     ///
     /// # Errors
     /// See [`DocBuildError`]'s variants.
-    pub async fn build_file(
+    pub fn build_file(
         &self,
         artifact: &ArtifactRef,
         version: Snapshot,
         file_path: &Utf8Path,
-    ) -> Result<DocBuildOutput, DocBuildError<R::Error>> {
+    ) -> Result<DocBuildOutput, DocBuildError> {
         self.build_file_in(artifact, version, Utf8Path::new(""), file_path)
-            .await
     }
 
     /// [`Self::build_file`] reading `root/file_path` while keying ids and
@@ -130,19 +118,19 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
     ///
     /// # Errors
     /// See [`DocBuildError`]'s variants.
-    pub async fn build_file_in(
+    pub fn build_file_in(
         &self,
         artifact: &ArtifactRef,
         version: Snapshot,
         root: &Utf8Path,
         file_path: &Utf8Path,
-    ) -> Result<DocBuildOutput, DocBuildError<R::Error>> {
+    ) -> Result<DocBuildOutput, DocBuildError> {
         let read_path = root.join(file_path);
         let src = std::fs::read(&read_path).map_err(|source| DocBuildError::Read {
             path: read_path.clone(),
             source,
         })?;
-        self.build_bytes(artifact, version, file_path, &src).await
+        self.build_bytes(artifact, version, file_path, &src)
     }
 
     /// [`Self::build_file`] over `src`, the bytes of root-relative
@@ -150,16 +138,15 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
     ///
     /// # Errors
     /// See [`DocBuildError`]'s variants.
-    pub async fn build_bytes(
+    pub fn build_bytes(
         &self,
         artifact: &ArtifactRef,
         version: Snapshot,
         file_path: &Utf8Path,
         src: &[u8],
-    ) -> Result<DocBuildOutput, DocBuildError<R::Error>> {
+    ) -> Result<DocBuildOutput, DocBuildError> {
         let sections = sections_of(file_path, src)?;
         self.build_sections(artifact, version, file_path, src, &sections)
-            .await
     }
 
     /// [`Self::build_bytes`] over `sections`, the heading sections already
@@ -168,14 +155,14 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
     ///
     /// # Errors
     /// See [`DocBuildError`]'s variants, minus the read and the parse.
-    pub async fn build_sections(
+    pub fn build_sections(
         &self,
         artifact: &ArtifactRef,
         version: Snapshot,
         file_path: &Utf8Path,
         src: &[u8],
         sections: &[MarkdownSection],
-    ) -> Result<DocBuildOutput, DocBuildError<R::Error>> {
+    ) -> Result<DocBuildOutput, DocBuildError> {
         let hasher = XxHasher;
         // bage's XxHasher always emits a 16-char lowercase-hex xxh64 digest
         // — same internal invariant `crate::parser::FileParser` relies on.
@@ -206,39 +193,11 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
 
             let base_slug = derive_slug(&section.title);
             let dedup_scope = format!("{}#section", parent_segments.join("/"));
-            let candidate_slug = dedup.next(&dedup_scope, &base_slug);
-
-            let slot = SlotIds::new(
-                artifact,
-                &parent_segments,
-                &format!("#section-{}", section.ordinal),
-            );
-            let prior = registry::read(self.reader, &scope, &slot)
-                .await
-                .map_err(DocBuildError::Registry)?;
-            let stable_slug = prior.map_or_else(|| candidate_slug.clone(), |p| p.owns);
-            let renamed_from = (stable_slug != candidate_slug).then(|| stable_slug.clone());
-
-            out.nodes.extend(registry::rows(
-                &slot,
-                &scope,
-                &RecordedSlot {
-                    name: candidate_slug.clone(),
-                    owns: stable_slug.clone(),
-                },
-                version,
-            ));
+            let slug = dedup.next(&dedup_scope, &base_slug);
 
             let mut own_segments = parent_segments.clone();
-            own_segments.push(stable_slug.clone());
+            own_segments.push(slug);
             let id = ids::build_id(artifact, &own_segments);
-
-            if renamed_from.is_some() {
-                let mut naive_segments = parent_segments.clone();
-                naive_segments.push(candidate_slug.clone());
-                let naive_id = ids::build_id(artifact, &naive_segments);
-                out.edges.push(rename_edge(&id, &naive_id, &scope, version));
-            }
 
             let region_hash =
                 HashHex::parse(hash_region(src, section.start_byte, section.end_byte))
@@ -289,13 +248,7 @@ pub(crate) fn minted_kinds(sections: &[MarkdownSection]) -> MintedKinds {
 }
 
 /// Every heading section of `src`, in source order.
-fn sections_of<E>(
-    file_path: &Utf8Path,
-    src: &[u8],
-) -> Result<Vec<MarkdownSection>, DocBuildError<E>>
-where
-    E: std::error::Error + Send + Sync + 'static,
-{
+fn sections_of(file_path: &Utf8Path, src: &[u8]) -> Result<Vec<MarkdownSection>, DocBuildError> {
     markdown_sections(src).map_err(|source| DocBuildError::Parse {
         path: file_path.to_owned(),
         source,
@@ -326,8 +279,7 @@ pub(crate) fn sections_in(
 /// order.
 pub(crate) fn sections_of_tree(tree: &Tree, src: &[u8]) -> Vec<MarkdownSection> {
     let mut sections = Vec::new();
-    let mut counters: HashMap<Option<usize>, u32> = HashMap::new();
-    collect_sections(&tree.root, src, None, &mut counters, &mut sections);
+    collect_sections(&tree.root, src, None, &mut sections);
     sections
 }
 
@@ -821,8 +773,7 @@ fn only_anchor_markup(text: &[u8]) -> bool {
 /// containment parent (index into the same output `Vec`, or `None` for a
 /// top-level section), its title text, its byte/line span (the WHOLE
 /// section including any nested sub-sections, matching how
-/// `crate::builder::ids::nest` treats an enclosing code block), and its
-/// ordinal among sibling sections sharing that parent.
+/// `crate::builder::ids::nest` treats an enclosing code block).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkdownSection {
     /// Index of the enclosing section in the same output, `None` at the top.
@@ -841,8 +792,6 @@ pub struct MarkdownSection {
     pub start_line: usize,
     /// 1-based last line.
     pub end_line: usize,
-    /// Position among the sections sharing `parent`.
-    pub ordinal: u32,
 }
 
 /// Recursively collects every `section` node under `node` into `out`, in
@@ -858,7 +807,6 @@ fn collect_sections(
     node: &MdNode,
     src: &[u8],
     parent: Option<usize>,
-    counters: &mut HashMap<Option<usize>, u32>,
     out: &mut Vec<MarkdownSection>,
 ) {
     for child in &node.children {
@@ -867,16 +815,14 @@ fn collect_sections(
             // "section" node, including any preamble text preceding the
             // first real heading (or the whole file, if headless). Such a
             // section has no `*_heading` child at all. Minting a
-            // `doc.Section` for it would produce a phantom empty-slug node
-            // and shift every real sibling's ordinal by one, so we skip the
+            // `doc.Section` for it would produce a phantom empty-slug node,
+            // so we skip the
             // node itself but still recurse into its children under the
             // SAME parent — any real headings nested inside a headless
             // preamble (not a real grammar shape today, but keeps this
             // correct if it ever occurs) are still discovered.
             match heading_title(child, src) {
                 Some((title, anchor_text)) => {
-                    let ordinal = *counters.entry(parent).or_insert(0);
-                    counters.insert(parent, ordinal + 1);
                     out.push(MarkdownSection {
                         parent,
                         title,
@@ -885,15 +831,14 @@ fn collect_sections(
                         end_byte: child.end_byte,
                         start_line: child.start_point.row + 1,
                         end_line: child.end_point.row + 1,
-                        ordinal,
                     });
                     let this_index = out.len() - 1;
-                    collect_sections(child, src, Some(this_index), counters, out);
+                    collect_sections(child, src, Some(this_index), out);
                 }
-                None => collect_sections(child, src, parent, counters, out),
+                None => collect_sections(child, src, parent, out),
             }
         } else {
-            collect_sections(child, src, parent, counters, out);
+            collect_sections(child, src, parent, out);
         }
     }
 }
@@ -987,23 +932,6 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -
         algo_provenance: "hylla-ingest.doc_builder@0.1.0".into(),
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
-        veracity: None,
-        span: None,
-        version: SnapshotWindow::open(version),
-    }
-}
-
-fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
-    Edge {
-        from: from.clone(),
-        to: to.clone(),
-        // Rename-alias edge — see code builder's rename_edge note.
-        edge_family: EdgeFamily::DependsOn,
-        relation_kind: Some("renamed-to".into()),
-        scope: scope.clone(),
-        algo_provenance: "hylla-ingest.doc_rename_registry@0.1.0".into(),
-        confidence: 0.8,
-        confidence_tier: ConfidenceTier::Inferred,
         veracity: None,
         span: None,
         version: SnapshotWindow::open(version),

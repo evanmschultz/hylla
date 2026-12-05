@@ -86,6 +86,20 @@ fn embedder() -> SummaryEmbeddingRuntime {
     .expect("setup: the shared test declaration is self-consistent")
 }
 
+/// Text-dependent, so a stored summary vector can be matched to the text it
+/// embeds rather than merely counted.
+fn text_embedder() -> SummaryEmbeddingRuntime {
+    let content = hylla_ingest::testing::text_embedding_runtime();
+    SummaryEmbeddingRuntime::new(
+        content.bounded(),
+        *content.guard(),
+        *content.token_counter(),
+        content.model(),
+        content.dimension(),
+    )
+    .expect("setup: the shared test declaration is self-consistent")
+}
+
 /// `function_item` is the fixture's function-level unit; `mod_item` its
 /// container. Both spellings are the declaration's, never a compiled kind.
 fn policy() -> DeclaredEligibilityPolicy {
@@ -203,6 +217,32 @@ impl World {
         rusqlite::Connection::open(self.db.as_std_path()).expect("setup: open corpus file")
     }
 
+    /// Every stored row of `node`, open or closed.
+    fn node_rows(&self, node: &NodeId) -> i64 {
+        self.conn()
+            .query_row(
+                "SELECT count(node_id) FROM nodes WHERE node_id = ?1",
+                [node.as_str()],
+                |row| row.get(0),
+            )
+            .expect("setup: count node rows")
+    }
+
+    /// The open summary vector of `node`, as stored bytes.
+    fn open_summary_blob(&self, node: &NodeId) -> Vec<u8> {
+        self.conn()
+            .query_row(
+                &format!(
+                    "SELECT embedding FROM node_embeddings
+                     WHERE node_id = ?1 AND facet = 'summary' AND {open}",
+                    open = open_sql("")
+                ),
+                [node.as_str()],
+                |row| row.get(0),
+            )
+            .expect("setup: read the one open summary vector")
+    }
+
     /// Open vector facets of `node`, read from the file with a raw connection.
     fn facets(&self, node: &NodeId) -> BTreeSet<String> {
         self.conn()
@@ -263,7 +303,7 @@ async fn submitted_summary_lands_beside_the_content_vector() {
     let outcomes = submit_summaries(
         &store,
         &policy,
-        &embedder(),
+        &text_embedder(),
         &world.scope(),
         vec![submission(
             unit.core.id.clone(),
@@ -282,26 +322,51 @@ async fn submitted_summary_lands_beside_the_content_vector() {
         "`area_sum` must hold its content vector and its summary vector side by side"
     );
 
-    // A re-review REPLACES the summary vector in place. Counting the rows is
-    // the assertion: a second open row per facet is corrupt history, and the
-    // facet set alone cannot see it.
+    // A version holds one summary: a second submit is refused, and the first
+    // summary, its vector and the node's one row stay exactly as they were.
+    let first_vector = world.open_summary_blob(&unit.core.id);
+    let rows_before = world.node_rows(&unit.core.id);
     let outcomes = submit_summaries(
         &store,
         &policy,
-        &embedder(),
+        &text_embedder(),
         &world.scope(),
         vec![submission(unit.core.id.clone(), "a second, better summary")],
     )
     .await;
     assert!(
-        matches!(outcomes.as_slice(), [SubmitOutcome::Accepted { .. }]),
-        "the re-review must be accepted: {outcomes:?}"
+        matches!(
+            outcomes.as_slice(),
+            [SubmitOutcome::Rejected {
+                error: hylla_enrich::HandlerError::VersionAlreadySummarized { .. },
+                ..
+            }]
+        ),
+        "a second summary must be refused: {outcomes:?}"
     );
     assert_eq!(world.facets(&unit.core.id), both());
     assert_eq!(
         world.open_vector_rows(&unit.core.id),
         2,
-        "one open row per facet after a re-review, never a second summary row"
+        "one open row per facet after a refused second summary"
+    );
+    assert_eq!(
+        world.open_summary_blob(&unit.core.id),
+        first_vector,
+        "the refused submit left the first summary's vector"
+    );
+    assert_eq!(
+        world.node_rows(&unit.core.id),
+        rows_before,
+        "the refused submit opened no row"
+    );
+    let held = Storage::get_node(&world.storage, &world.scope(), &unit.core.id)
+        .await
+        .expect("the unit");
+    assert_eq!(
+        held.enrichment.map(|e| (e.summary, e.review_pass)),
+        Some(("adds the squares of every side".to_owned(), 1)),
+        "the first summary survives"
     );
 
     let outcomes = submit_summaries(

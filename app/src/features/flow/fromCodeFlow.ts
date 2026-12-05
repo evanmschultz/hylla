@@ -30,6 +30,7 @@ export const CODE_NOUNS: FlowNouns = {
   nodes: "nodes",
   edge: "edge",
   edges: "edges",
+  notDrawnWhy: "an end is not a node here, or it repeats an edge.",
 };
 
 /** A kind's chip and colour, found by a whole word of its name. */

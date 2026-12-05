@@ -9,7 +9,7 @@
 use hylla_model::{ArtifactRef, ChangeSetError, NodeError, Snapshot};
 use rusqlite::Connection;
 
-use crate::window::{not_open_end, window_closed};
+use crate::window::{Layout, PerLayout, per_layout};
 use crate::{SqliteError, SqliteStorage};
 
 impl SqliteStorage {
@@ -155,21 +155,10 @@ pub(crate) fn bump_mutation_epoch(
     Ok(next)
 }
 
-/// Rejects committed graph/vector/mapping state above the published artifact
-/// head, or any committed state when the head is absent.
-pub(crate) fn reject_unpublished_committed_state(
-    tx: &Connection,
-    artifact: &ArtifactRef,
-    expected_head: Option<i64>,
-) -> Result<(), SqliteError> {
-    // A legacy permissive mapping write can leave a noncommitted snapshot in
-    // durable state. Reject it before the aggregate below can misclassify the
-    // row as ordinary unpublished-head drift. Nonnegative raw band-0 values
-    // remain compatible mappings by contract.
-    reject_noncommitted_mapping(tx, artifact)?;
-
-    let mut stmt = tx.prepare(concat!(
-        "SELECT MAX(snapshot) FROM (
+/// The newest committed snapshot of an artifact's rows, as
+/// [`reject_unpublished_committed_state`] reads it.
+pub(crate) const UNPUBLISHED_HEAD_SQL: PerLayout = per_layout!(|w| concat!(
+    "SELECT MAX(snapshot) FROM (
                  SELECT MAX(snapshot_start) AS snapshot FROM nodes
                   WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                     AND (snapshot_start < ?3 OR snapshot_start % ?3 = 0)
@@ -177,10 +166,10 @@ pub(crate) fn reject_unpublished_committed_state(
                  SELECT MAX(snapshot_end) FROM nodes
                   WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                     AND ",
-        window_closed!(),
-        " AND ",
-        not_open_end!(),
-        "
+    w::closed!(),
+    " AND ",
+    w::not_open_end!(),
+    "
                     AND (snapshot_end < ?3 OR snapshot_end % ?3 = 0)
                  UNION ALL
                  SELECT MAX(snapshot_start) FROM edges
@@ -190,17 +179,52 @@ pub(crate) fn reject_unpublished_committed_state(
                  SELECT MAX(snapshot_end) FROM edges
                   WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                     AND ",
-        window_closed!(),
-        " AND ",
-        not_open_end!(),
-        "
+    w::closed!(),
+    " AND ",
+    w::not_open_end!(),
+    "
                     AND (snapshot_end < ?3 OR snapshot_end % ?3 = 0)
                  UNION ALL
                  SELECT MAX(snapshot) FROM snapshot_versions
                   WHERE artifact_id = ?1 AND branch = ?2
                     AND (snapshot < ?3 OR snapshot % ?3 = 0)
              )"
-    ))?;
+));
+
+/// The newest committed snapshot of an artifact's vector rows, as
+/// [`reject_unpublished_committed_state`] reads it.
+pub(crate) const UNPUBLISHED_VECTOR_HEAD_SQL: PerLayout = per_layout!(|w| concat!(
+    "SELECT MAX(snapshot) FROM (
+                     SELECT MAX(snapshot_start) AS snapshot FROM node_embeddings
+                      WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+                        AND (snapshot_start < ?3 OR snapshot_start % ?3 = 0)
+                     UNION ALL
+                     SELECT MAX(snapshot_end) FROM node_embeddings
+                      WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+                        AND ",
+    w::closed!(),
+    " AND ",
+    w::not_open_end!(),
+    "
+                        AND (snapshot_end < ?3 OR snapshot_end % ?3 = 0)
+                 )"
+));
+
+/// Rejects committed graph/vector/mapping state above the published artifact
+/// head, or any committed state when the head is absent.
+pub(crate) fn reject_unpublished_committed_state(
+    tx: &Connection,
+    layout: Layout,
+    artifact: &ArtifactRef,
+    expected_head: Option<i64>,
+) -> Result<(), SqliteError> {
+    // A legacy permissive mapping write can leave a noncommitted snapshot in
+    // durable state. Reject it before the aggregate below can misclassify the
+    // row as ordinary unpublished-head drift. Nonnegative raw band-0 values
+    // remain compatible mappings by contract.
+    reject_noncommitted_mapping(tx, artifact)?;
+
+    let mut stmt = tx.prepare(UNPUBLISHED_HEAD_SQL.get(layout))?;
     let mut rows = stmt.query((
         artifact.artifact_id.as_str(),
         artifact.branch.as_str(),
@@ -216,22 +240,7 @@ pub(crate) fn reject_unpublished_committed_state(
         .get(0)?;
 
     if vector_table_present(tx)? {
-        let mut vector_stmt = tx.prepare(concat!(
-            "SELECT MAX(snapshot) FROM (
-                     SELECT MAX(snapshot_start) AS snapshot FROM node_embeddings
-                      WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                        AND (snapshot_start < ?3 OR snapshot_start % ?3 = 0)
-                     UNION ALL
-                     SELECT MAX(snapshot_end) FROM node_embeddings
-                      WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                        AND ",
-            window_closed!(),
-            " AND ",
-            not_open_end!(),
-            "
-                        AND (snapshot_end < ?3 OR snapshot_end % ?3 = 0)
-                 )"
-        ))?;
+        let mut vector_stmt = tx.prepare(UNPUBLISHED_VECTOR_HEAD_SQL.get(layout))?;
         let mut vector_rows = vector_stmt.query((
             artifact.artifact_id.as_str(),
             artifact.branch.as_str(),

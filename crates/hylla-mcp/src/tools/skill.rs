@@ -2236,10 +2236,6 @@ mod tests {
             "apply_forward",
             Inherited::Refuses("forward-write-unsupported"),
         ),
-        (
-            "apply_forward_at_epoch",
-            Inherited::Refuses("forward-write-unsupported"),
-        ),
         // Durable jobs mutate live Work state; recovery payloads carry no corpus pin.
         (
             "admit_work_embedding_job",
@@ -3106,22 +3102,6 @@ mod tests {
                         nodes: vec![probe.clone()],
                         edges: Vec::new(),
                     })
-                    .await,
-                ),
-                "forward-write-unsupported",
-            ),
-            (
-                door(
-                    "apply_forward_at_epoch",
-                    view.apply_forward_at_epoch(
-                        hylla_model::ChangeSet {
-                            scope: scope.clone(),
-                            evict_file_paths: Vec::new(),
-                            nodes: vec![probe.clone()],
-                            edges: Vec::new(),
-                        },
-                        0,
-                    )
                     .await,
                 ),
                 "forward-write-unsupported",

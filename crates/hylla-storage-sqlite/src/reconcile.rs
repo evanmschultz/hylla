@@ -57,7 +57,7 @@ use hylla_storage::{AbandonReport, ReconcileReport};
 
 use crate::edge_rows::{DELETE_WORKING_EDGES_SQL, REOPEN_EDGE_GUARDED_SQL};
 use crate::node_rows::{DELETE_WORKING_NODES_SQL, REOPEN_GUARDED_SQL};
-use crate::window::{not_open_end, window_closed, window_open};
+use crate::window::{PerLayout, per_layout};
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
@@ -101,14 +101,15 @@ use crate::{
 /// Selects the DISTINCT `node_id`s of reopen candidates with conflicting later
 /// committed truth — the fail-loud anomaly set reconcile/abandon report instead
 /// of resurrecting. Ordered for a deterministic report.
-pub(crate) const REOPEN_ANOMALY_SQL: &str = concat!(
+pub(crate) const REOPEN_ANOMALY_SQL: PerLayout = per_layout!(|w| {
+    concat!(
     "SELECT DISTINCT c.node_id FROM nodes AS c
      WHERE c.scope_kind = ?1 AND c.artifact_id = ?2 AND c.branch = ?3
        AND (c.snapshot_start % ?4 = 0 OR c.snapshot_start < ?4)
        AND ",
-    window_closed!("c."),
+    w::closed!("c."),
     " AND ",
-    not_open_end!("c."),
+    w::not_open_end!("c."),
     " AND c.snapshot_end >= ?4 AND c.snapshot_end % ?4 != 0
        AND EXISTS (
            SELECT 1 FROM nodes AS later
@@ -116,16 +117,17 @@ pub(crate) const REOPEN_ANOMALY_SQL: &str = concat!(
               AND later.node_id = c.node_id
               AND (
                   (",
-    window_open!("later."),
+    w::open!("later."),
     " AND (later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4))
                   OR ((later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4) AND later.snapshot_start > c.snapshot_start)
                   OR (",
-    window_closed!("later."),
+    w::closed!("later."),
     " AND (later.snapshot_end % ?4 = 0 OR later.snapshot_end < ?4) AND later.snapshot_end > c.snapshot_start)
               )
        )
      ORDER BY c.node_id"
-);
+)
+});
 
 /// EDGE counterpart of [`REOPEN_ANOMALY_SQL`]: the DISTINCT edge
 /// identities whose committed original was closed INTO a working band yet hold
@@ -135,14 +137,15 @@ pub(crate) const REOPEN_ANOMALY_SQL: &str = concat!(
 /// `from_id` (the edge leg's stand-in identity in the node-keyed
 /// [`ReconcileReport::reopen_anomalies`] vec — see the fold note at the call
 /// site). Params `(scope_kind, artifact_id, branch, SCALE)`.
-pub(crate) const REOPEN_EDGE_ANOMALY_SQL: &str = concat!(
+pub(crate) const REOPEN_EDGE_ANOMALY_SQL: PerLayout = per_layout!(|w| {
+    concat!(
     "SELECT DISTINCT c.from_id FROM edges AS c
      WHERE c.scope_kind = ?1 AND c.artifact_id = ?2 AND c.branch = ?3
        AND (c.snapshot_start % ?4 = 0 OR c.snapshot_start < ?4)
        AND ",
-    window_closed!("c."),
+    w::closed!("c."),
     " AND ",
-    not_open_end!("c."),
+    w::not_open_end!("c."),
     " AND c.snapshot_end >= ?4 AND c.snapshot_end % ?4 != 0
        AND EXISTS (
            SELECT 1 FROM edges AS later
@@ -151,16 +154,54 @@ pub(crate) const REOPEN_EDGE_ANOMALY_SQL: &str = concat!(
               AND later.edge_family = c.edge_family AND later.relation_kind = c.relation_kind
               AND (
                   (",
-    window_open!("later."),
+    w::open!("later."),
     " AND (later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4))
                   OR ((later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4) AND later.snapshot_start > c.snapshot_start)
                   OR (",
-    window_closed!("later."),
+    w::closed!("later."),
     " AND (later.snapshot_end % ?4 = 0 OR later.snapshot_end < ?4) AND later.snapshot_end > c.snapshot_start)
               )
        )
      ORDER BY c.from_id"
-);
+)
+});
+
+/// The working bands above a committed band that hold rows, as
+/// [`SqliteStorage::reconcile_working_band`] reads them.
+pub(crate) const WORKING_BANDS_SQL: PerLayout = per_layout!(|w| concat!(
+    "SELECT DISTINCT band FROM (
+                         SELECT snapshot_start / ?1 AS band FROM nodes
+                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                            AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
+                            AND snapshot_start / ?1 > ?5
+                         UNION
+                         SELECT snapshot_start / ?1 AS band FROM edges
+                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                            AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
+                            AND snapshot_start / ?1 > ?5
+                         UNION
+                         SELECT snapshot_end / ?1 AS band FROM nodes
+                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                            AND ",
+    w::closed!(),
+    " AND ",
+    w::not_open_end!(),
+    "
+                            AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
+                            AND snapshot_end / ?1 > ?5
+                         UNION
+                         SELECT snapshot_end / ?1 AS band FROM edges
+                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                            AND ",
+    w::closed!(),
+    " AND ",
+    w::not_open_end!(),
+    "
+                            AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
+                            AND snapshot_end / ?1 > ?5
+                     )
+                     ORDER BY band"
+));
 
 impl SqliteStorage {
     /// Sweeps stranded working-band rows for `r`, restoring committed HEAD and
@@ -200,6 +241,7 @@ impl SqliteStorage {
         r: &ArtifactRef,
         head_band: i64,
     ) -> Result<ReconcileReport, SqliteError> {
+        let layout = self.layout();
         r.validate().map_err(|e| {
             SqliteError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
         })?;
@@ -228,6 +270,7 @@ impl SqliteStorage {
                 // false-flag every band-0-corpus GDD session.
                 let head_committed = crate::advance::artifact_head_committed_band(
                     &tx,
+                    layout,
                     scope_kind,
                     artifact_id,
                     branch,
@@ -250,40 +293,7 @@ impl SqliteStorage {
                 // `SELECT DISTINCT` over the union dedups a band seen more than once.
                 let mut bands_ahead = Vec::new();
                 {
-                    let mut stmt = tx.prepare(concat!(
-                        "SELECT DISTINCT band FROM (
-                         SELECT snapshot_start / ?1 AS band FROM nodes
-                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
-                            AND snapshot_start / ?1 > ?5
-                         UNION
-                         SELECT snapshot_start / ?1 AS band FROM edges
-                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
-                            AND snapshot_start / ?1 > ?5
-                         UNION
-                         SELECT snapshot_end / ?1 AS band FROM nodes
-                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND ",
-                        window_closed!(),
-                        " AND ",
-                        not_open_end!(),
-                        "
-                            AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
-                            AND snapshot_end / ?1 > ?5
-                         UNION
-                         SELECT snapshot_end / ?1 AS band FROM edges
-                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND ",
-                        window_closed!(),
-                        " AND ",
-                        not_open_end!(),
-                        "
-                            AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
-                            AND snapshot_end / ?1 > ?5
-                     )
-                     ORDER BY band"
-                    ))?;
+                    let mut stmt = tx.prepare(WORKING_BANDS_SQL.get(layout))?;
                     let mut rows =
                         stmt.query((scale, scope_kind, artifact_id, branch, baseline))?;
                     while let Some(row) = rows.next()? {
@@ -302,7 +312,7 @@ impl SqliteStorage {
                 // the identical `NOT EXISTS` guard), NEVER silently repairing them.
                 let mut reopen_anomalies = Vec::new();
                 {
-                    let mut stmt = tx.prepare(REOPEN_ANOMALY_SQL)?;
+                    let mut stmt = tx.prepare(REOPEN_ANOMALY_SQL.get(layout))?;
                     let mut rows = stmt.query((scope_kind, artifact_id, branch, scale))?;
                     while let Some(row) = rows.next()? {
                         reopen_anomalies.push(row.get::<_, String>(0)?);
@@ -312,7 +322,7 @@ impl SqliteStorage {
                 // working band whose identity holds conflicting later committed truth —
                 // reported (by `from_id`) in the SAME node-keyed vec, never resurrected.
                 {
-                    let mut stmt = tx.prepare(REOPEN_EDGE_ANOMALY_SQL)?;
+                    let mut stmt = tx.prepare(REOPEN_EDGE_ANOMALY_SQL.get(layout))?;
                     let mut rows = stmt.query((scope_kind, artifact_id, branch, scale))?;
                     while let Some(row) = rows.next()? {
                         reopen_anomalies.push(row.get::<_, String>(0)?);
@@ -440,6 +450,7 @@ impl SqliteStorage {
         &self,
         r: &ArtifactRef,
     ) -> Result<AbandonReport, SqliteError> {
+        let layout = self.layout();
         r.validate().map_err(|e| {
             SqliteError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
         })?;
@@ -465,7 +476,7 @@ impl SqliteStorage {
                 // BEFORE the mutation.
                 let mut reopen_anomalies = Vec::new();
                 {
-                    let mut stmt = tx.prepare(REOPEN_ANOMALY_SQL)?;
+                    let mut stmt = tx.prepare(REOPEN_ANOMALY_SQL.get(layout))?;
                     let mut rows = stmt.query((scope_kind, artifact_id, branch, scale))?;
                     while let Some(row) = rows.next()? {
                         reopen_anomalies.push(row.get::<_, String>(0)?);
@@ -475,7 +486,7 @@ impl SqliteStorage {
                 // working band with conflicting later truth — reported by `from_id` in the
                 // shared vec, never resurrected.
                 {
-                    let mut stmt = tx.prepare(REOPEN_EDGE_ANOMALY_SQL)?;
+                    let mut stmt = tx.prepare(REOPEN_EDGE_ANOMALY_SQL.get(layout))?;
                     let mut rows = stmt.query((scope_kind, artifact_id, branch, scale))?;
                     while let Some(row) = rows.next()? {
                         reopen_anomalies.push(row.get::<_, String>(0)?);

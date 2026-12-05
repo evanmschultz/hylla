@@ -17,7 +17,7 @@ use rusqlite::{Connection, Row};
 
 use crate::apply::{HeldScopeWrite, prevalidate_apply_batch_at, write_prevalidated_batch};
 use crate::conn::returned_rows;
-use crate::window::window_open;
+use crate::window::{Layout, PerLayout, per_layout};
 use crate::writer_cache::with_writer_cache;
 use crate::{
     SqliteError, SqliteStorage,
@@ -124,6 +124,7 @@ impl SqliteStorage {
         &self,
         request: IngestCandidateApply,
     ) -> Result<IngestCandidateOutcome, SqliteError> {
+        let layout = self.layout();
         request.artifact.validate().map_err(|error| {
             SqliteError::CorruptRow(format!(
                 "ingest candidate carries invalid artifact key: {error}"
@@ -207,7 +208,12 @@ impl SqliteStorage {
                             actual: actual_head,
                         });
                     }
-                    reject_unpublished_committed_state(&tx, &request.artifact, expected_head)?;
+                    reject_unpublished_committed_state(
+                        &tx,
+                        layout,
+                        &request.artifact,
+                        expected_head,
+                    )?;
 
                     // Finalize would refuse this hash after the candidate rows had landed;
                     // refusing here rolls the whole candidate back instead.
@@ -229,9 +235,10 @@ impl SqliteStorage {
 
                     let batch_version = structural_validation?;
                     vector_validation?;
-                    require_closed_edges_open_at_base(&tx, &request)?;
+                    require_closed_edges_open_at_base(&tx, layout, &request)?;
                     let apply_report = write_prevalidated_batch(
                         &tx,
+                        layout,
                         &request.changes,
                         batch_version,
                         HeldScopeWrite::Batched,
@@ -772,25 +779,30 @@ fn prevalidate_candidate_request(
     prevalidate_apply_batch_at(&request.changes, Some(request.candidate))
 }
 
+/// Whether a closed edge was open at the base, as
+/// [`require_closed_edges_open_at_base`] reads it.
+pub(crate) const CLOSED_EDGE_OPEN_AT_BASE_SQL: PerLayout = per_layout!(|w| concat!(
+    "SELECT 1 FROM edges
+         WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+           AND from_id = ?3 AND to_id = ?4 AND edge_family = ?5 AND relation_kind = ?6
+           AND snapshot_start = ?7 AND snapshot_start <= ?8 AND ",
+    w::open!()
+));
+
 /// Refuses an edge row that closes at the candidate unless the base holds
 /// that edge open from the same start. Abandon reopens every row that ends at
 /// the candidate, so a close with no open row behind it would come back as an
 /// edge that never existed.
 fn require_closed_edges_open_at_base(
     tx: &Connection,
+    layout: Layout,
     request: &IngestCandidateApply,
 ) -> Result<(), SqliteError> {
     let closes = request.changes.edges.iter().filter(|edge| {
         edge.version.snapshot_end == Some(request.candidate)
             && edge.version.snapshot_start != request.candidate
     });
-    let mut stmt = tx.prepare_cached(concat!(
-        "SELECT 1 FROM edges
-         WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-           AND from_id = ?3 AND to_id = ?4 AND edge_family = ?5 AND relation_kind = ?6
-           AND snapshot_start = ?7 AND snapshot_start <= ?8 AND ",
-        window_open!()
-    ))?;
+    let mut stmt = tx.prepare_cached(CLOSED_EDGE_OPEN_AT_BASE_SQL.get(layout))?;
     for edge in closes {
         let held = match request.expected_base {
             Some(base) => stmt.exists((

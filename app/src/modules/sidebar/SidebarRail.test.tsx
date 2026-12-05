@@ -78,6 +78,42 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/**
+ * jsdom runs no CSS. A tooltip's animation is read off its classes, matched to
+ * its state as a browser would, and no animation ever ends.
+ */
+function showAnimationsThatNeverEnd() {
+  const animationOf = (el: Element) => {
+    const state = el.getAttribute("data-state");
+    for (const token of el.className.split(/\s+/)) {
+      const [variant, utility, ...rest] = token.split(":");
+      if (rest.length > 0 || !utility?.startsWith("animate-")) continue;
+      const wanted =
+        variant === "data-open"
+          ? "open"
+          : variant === "data-closed"
+            ? "closed"
+            : /^data-\[state=(.+)\]$/.exec(variant ?? "")?.[1];
+      if (wanted !== state) continue;
+      if (utility === "animate-in") return "enter";
+      if (utility === "animate-out") return "exit";
+    }
+    return "none";
+  };
+  const real = globalThis.getComputedStyle.bind(globalThis);
+  vi.stubGlobal("getComputedStyle", (el: Element, pseudo?: string | null) => {
+    const styles = real(el, pseudo);
+    if (el.getAttribute("data-slot") !== "tooltip-content") return styles;
+    return new Proxy(styles, {
+      get: (target, key) => {
+        if (key === "animationName") return animationOf(el);
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  });
+}
+
 const PANELS = [
   { id: "explorer", label: "Files", icon: FolderTreeIcon },
   { id: "source-control", label: "Source Control", icon: FolderGitTwoIcon },
@@ -165,6 +201,41 @@ describe("the sidebar's panel rail", () => {
     const files = screen.getByRole("button", { name: "Files" });
     fireEvent.focus(files);
     expect((await screen.findByRole("tooltip")).textContent).toBe("Files");
+  });
+
+  // Tab across the icons and on past the rail: each name goes as its icon
+  // loses focus, so the tooltips never stack over the sidebar's foot. A
+  // closing tooltip that waits for its fade to end stays drawn while the page
+  // paints no frames, as WebKit's screenshots of a page in the background show.
+  it("takes an icon's tooltip away once focus moves on, by Tab or out of the rail", async () => {
+    showAnimationsThatNeverEnd();
+    render(
+      <>
+        <SidebarRail
+          label="Left panels"
+          panels={[
+            ...PANELS,
+            { id: "terminals", label: "Terminals", icon: FolderTreeIcon },
+          ]}
+          activeView="explorer"
+          onSelectView={() => {}}
+        />
+        <button type="button">After the rail</button>
+      </>,
+    );
+    room = 200;
+    act(() => resize());
+    for (const name of ["Files", "Source Control", "Terminals"]) {
+      act(() => screen.getByRole("button", { name }).focus());
+      await waitFor(() =>
+        expect(
+          screen.getAllByRole("tooltip").map((t) => t.textContent),
+          name,
+        ).toEqual([name]),
+      );
+    }
+    act(() => screen.getByRole("button", { name: "After the rail" }).focus());
+    await waitFor(() => expect(screen.queryAllByRole("tooltip")).toEqual([]));
   });
 
   it("in a touch drawer, wraps to a second row and keeps its words", () => {

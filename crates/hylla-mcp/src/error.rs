@@ -133,16 +133,6 @@ pub enum McpError {
         session_band: i64,
     },
 
-    /// A shadow/session-scoped tool was called with an identity other than the
-    /// one the spawn is pinned to — the id cannot be forged.
-    #[error("shadow-session-mismatch: identity `{requested}` != pinned identity `{pinned}`")]
-    ShadowSessionMismatch {
-        /// The shadow/session id the caller supplied.
-        requested: String,
-        /// The identity the authority binding pins.
-        pinned: String,
-    },
-
     /// A bound `WgS`-class write (`hylla_graph_edit*`) reached the authority-write
     /// gate ([`crate::authority_gate::enforce_write_authority`], D4a) with NO fixed
     /// session/shadow identity — a working-band write MUST land in a pinned band,
@@ -245,7 +235,6 @@ impl From<McpError> for rmcp::ErrorData {
             | McpError::SnapshotBoundExceeded { .. }
             | McpError::RangeInvalidForWrite { .. }
             | McpError::WorkingBandMismatch { .. }
-            | McpError::ShadowSessionMismatch { .. }
             | McpError::WriteIdentityRequired
             // L2: a missing-LSP refusal is a caller-fault environment violation
             // (no server registered for a code write's language) → `invalid_params`.
@@ -270,7 +259,6 @@ fn variant_tag(err: &McpError) -> &'static str {
         McpError::SnapshotBoundExceeded { .. } => "snapshot-bound-exceeded",
         McpError::RangeInvalidForWrite { .. } => "range-invalid-for-write",
         McpError::WorkingBandMismatch { .. } => "working-band-mismatch",
-        McpError::ShadowSessionMismatch { .. } => "shadow-session-mismatch",
         McpError::WriteIdentityRequired => "write-identity-required",
         McpError::LspUnavailable { .. } => "lsp-unavailable",
     }
@@ -341,7 +329,7 @@ mod tests {
     /// Locks the wire contract G14-B/C enforcing handlers + bound clients key on.
     #[test]
     fn authority_variants_carry_their_stable_tags_and_invalid_params() {
-        let cases: [(McpError, &str); 8] = [
+        let cases: [(McpError, &str); 7] = [
             (
                 McpError::AuthorityMissing { detail: "x".into() },
                 "authority-missing",
@@ -378,13 +366,6 @@ mod tests {
                     session_band: 1,
                 },
                 "working-band-mismatch",
-            ),
-            (
-                McpError::ShadowSessionMismatch {
-                    requested: "s2".into(),
-                    pinned: "s1".into(),
-                },
-                "shadow-session-mismatch",
             ),
             (McpError::WriteIdentityRequired, "write-identity-required"),
         ];
