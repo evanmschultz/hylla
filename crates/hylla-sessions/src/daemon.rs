@@ -30,7 +30,7 @@ use crate::proto::{
 };
 use crate::pty::{self, InputError, Wake, Woke};
 use crate::ring::Ring;
-use crate::serve::LaunchSlot;
+use crate::serve::{ExitSlot, LaunchSlot};
 use crate::socket_state::{self, SocketState};
 
 /// One line to stderr, never `eprintln!`: that panics when stderr cannot be
@@ -390,6 +390,9 @@ pub(crate) struct Core {
     /// The handler an ingest ask goes to, once this daemon's host sets it. Each daemon makes its
     /// own, so no two daemons share one.
     pub(crate) ingests: IngestSlot,
+    /// The handler each session's seen end is told to, once this daemon's host sets it. Each
+    /// daemon makes its own, so no two daemons share one.
+    pub(crate) exits: ExitSlot,
 }
 
 /// What a client asking for something a handover would miss is told.
@@ -421,6 +424,7 @@ impl Core {
             watchers: Mutex::default(),
             launches: LaunchSlot::default(),
             ingests: IngestSlot::default(),
+            exits: ExitSlot::default(),
         }
     }
 
@@ -726,6 +730,11 @@ impl Daemon {
     /// This daemon's own slot for the ingest handler, shared with its core.
     pub(crate) fn ingest_slot(&self) -> IngestSlot {
         self.core.ingests.clone()
+    }
+
+    /// This daemon's own slot for the exit handler, shared with its core.
+    pub(crate) fn exit_slot(&self) -> ExitSlot {
+        self.core.exits.clone()
     }
 
     /// Stops the accept loop from another thread, so a test's
@@ -3387,15 +3396,7 @@ pub(crate) fn start_waiter(
                         log!("hylla-sessions: reader for pid {pid} panicked");
                     }
                     log!("hylla-sessions: pid {pid} ended; its exit code cannot be known here");
-                    record_exit(
-                        &core,
-                        &name,
-                        &for_waiter,
-                        Exited {
-                            code: None,
-                            signal: None,
-                        },
-                    );
+                    record_exit(&core, &name, &for_waiter, ShellEnd::guessed());
                     return;
                 }
             };
@@ -3404,7 +3405,7 @@ pub(crate) fn start_waiter(
             if reader.join().is_err() {
                 log!("hylla-sessions: reader for pid {pid} panicked");
             }
-            record_exit(&core, &name, &for_waiter, exited);
+            record_exit(&core, &name, &for_waiter, ShellEnd::observed(exited));
             if let (Some(mut child), ExitSource::Child(state)) = (unreaped, &for_waiter.exit) {
                 let reaped = reap_child(&state.reaping, &mut child);
                 if reaped != exited {
@@ -3421,7 +3422,42 @@ pub(crate) fn start_waiter(
     }
 }
 
-fn record_exit(core: &Core, name: &str, session: &Arc<Session>, exited: Exited) {
+/// A shell's end as its waiter learned it.
+#[derive(Clone, Copy, Debug)]
+struct ShellEnd {
+    exited: Exited,
+    /// Whether the end was seen: the shell's reap, or the board that watches it. An adopted
+    /// shell that nothing watches is guessed ended when its output ends, and its output also
+    /// ends on a read error while the shell lives on.
+    observed: bool,
+}
+
+impl ShellEnd {
+    /// An end that was seen, as `exited`.
+    fn observed(exited: Exited) -> Self {
+        Self {
+            exited,
+            observed: true,
+        }
+    }
+
+    /// An end guessed from the end of the shell's output, with no exit known.
+    fn guessed() -> Self {
+        Self {
+            exited: Exited {
+                code: None,
+                signal: None,
+            },
+            observed: false,
+        }
+    }
+}
+
+/// Records the end of session `name`: the listing marks it, its client hears it, and, only
+/// when the end was seen, the exit handler is told, as it ends the record of the agent that
+/// held the terminal.
+fn record_exit(core: &Core, name: &str, session: &Arc<Session>, end: ShellEnd) {
+    let exited = end.exited;
     // The exit's mark and the read of a dismissal's mark share one hold of
     // the registry, as a dismissal's do, so exactly one of the two sees the
     // other's mark. A listing reads the mark under the registry too. The
@@ -3451,6 +3487,10 @@ fn record_exit(core: &Core, name: &str, session: &Arc<Session>, exited: Exited) 
     if let Some((id, stream)) = sink.client.take() {
         session.drop_client_end(id);
         shutdown(&stream);
+    }
+    drop(sink);
+    if end.observed {
+        core.exits.tell(name, exited, log_line);
     }
 }
 
@@ -4771,7 +4811,7 @@ mod tests {
             code: Some(3),
             signal: None,
         };
-        record_exit(&core, "s", &session, exited);
+        record_exit(&core, "s", &session, ShellEnd::observed(exited));
         let held = lock(&session.sink);
         let (tx, rx) = std::sync::mpsc::channel();
         {
@@ -4922,7 +4962,7 @@ mod tests {
         };
         let recorder = {
             let (core, session) = (core.clone(), session.clone());
-            thread::spawn(move || record_exit(&core, "s", &session, exited))
+            thread::spawn(move || record_exit(&core, "s", &session, ShellEnd::observed(exited)))
         };
         // Into the write, which blocks for the whole bound.
         thread::sleep(Duration::from_millis(200));
@@ -4960,10 +5000,10 @@ mod tests {
         type LetsGo = fn(&Arc<Core>, &Arc<Session>);
         let cases: [(&str, bool, LetsGo); 4] = [
             ("the exit's write fails", true, |core, session| {
-                record_exit(core, "s", session, EXITED);
+                record_exit(core, "s", session, ShellEnd::observed(EXITED));
             }),
             ("the exit ends the client", false, |core, session| {
-                record_exit(core, "s", session, EXITED);
+                record_exit(core, "s", session, ShellEnd::observed(EXITED));
             }),
             ("its input stalled", false, |_, session| {
                 assert!(end_stalled(7, session, 0, Duration::ZERO));
@@ -4981,6 +5021,103 @@ mod tests {
             lets_go(&core, &session);
             assert!(lock(&session.sink).client.is_none(), "{case}");
             assert!(session.client_end().is_none(), "{case}");
+        }
+    }
+
+    /// What the exit handler of
+    /// [`a_sessions_end_is_told_once_after_its_client_heard_it_with_no_lock_held`] saw at a
+    /// call: the session, its exit, whether the registry and the sink were free, whether the
+    /// sink had the exit and had let its client go, and the frame the client had by then.
+    type ToldAt = (String, Exited, bool, bool, Option<Tag>);
+
+    /// A session's end is told to the exit handler once, after its client was sent the exit
+    /// and let go, and with neither the registry nor the sink held. Fails when the handler is
+    /// told twice or not at all, before the client heard the exit, or under a lock a handler
+    /// that takes its time would hold up.
+    #[test]
+    fn a_sessions_end_is_told_once_after_its_client_heard_it_with_no_lock_held() {
+        let (core, session) = null_session();
+        let (daemon_end, peer) = UnixStream::pair().unwrap();
+        // Only a frame not sent yet waits this long.
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        session.keep_client_end(7, &daemon_end);
+        lock(&session.sink).client = Some((7, daemon_end));
+        let told: Arc<Mutex<Vec<ToldAt>>> = Arc::default();
+        {
+            // Weak: the core keeps the handler, so a strong core here would never be freed.
+            let (core, session, told) = (
+                Arc::downgrade(&core),
+                Arc::downgrade(&session),
+                told.clone(),
+            );
+            let peer = Mutex::new(peer);
+            let set = core
+                .upgrade()
+                .expect("the core")
+                .exits
+                .answer_with(Box::new(move |name: &str, exited: Exited| {
+                    let (core, session) = (
+                        core.upgrade().expect("the core"),
+                        session.upgrade().expect("the session"),
+                    );
+                    let registry_free = core.sessions.try_lock().is_ok();
+                    let (sink_free, sink_done) = match session.sink.try_lock() {
+                        Ok(sink) => (true, sink.exited == Some(exited) && sink.client.is_none()),
+                        Err(_) => (false, false),
+                    };
+                    let heard = proto::read_frame(&mut *lock(&peer))
+                        .ok()
+                        .flatten()
+                        .map(|(tag, _)| tag);
+                    lock(&told).push((
+                        name.to_owned(),
+                        exited,
+                        registry_free && sink_free,
+                        sink_done,
+                        heard,
+                    ));
+                }));
+            assert!(set.is_ok(), "an empty slot takes a handler");
+        }
+        let exited = Exited {
+            code: None,
+            signal: Some(1),
+        };
+        record_exit(&core, "s", &session, ShellEnd::observed(exited));
+        assert_eq!(
+            *lock(&told),
+            [("s".to_owned(), exited, true, true, Some(Tag::Exit))]
+        );
+    }
+
+    /// Only a seen end reaches the exit handler; a guessed one (an adopted shell nothing
+    /// watches, whose output ended) still marks the listing. Fails when a guessed end tells
+    /// the core, which would end the record of an agent whose shell lives on, or when a seen
+    /// end is not told once, or when either end leaves the listing unmarked.
+    #[test]
+    fn only_a_seen_end_is_told_and_every_end_is_listed() {
+        let seen = Exited {
+            code: Some(0),
+            signal: None,
+        };
+        for (case, end, told_times) in [
+            ("a guessed end", ShellEnd::guessed(), 0),
+            ("a seen end", ShellEnd::observed(seen), 1),
+        ] {
+            let (core, session) = null_session();
+            let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counter = told.clone();
+            let set = core.exits.answer_with(Box::new(move |_: &str, _: Exited| {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }));
+            assert!(set.is_ok(), "{case}: an empty slot takes a handler");
+            record_exit(&core, "s", &session, end);
+            assert_eq!(
+                session.exit_listed.get(),
+                Some(&end.exited),
+                "{case}: the listing"
+            );
+            assert_eq!(told.load(Ordering::SeqCst), told_times, "{case}: told");
         }
     }
 

@@ -18,3 +18,6 @@ mod launch_ask;
 mod launch_line_shells;
 #[cfg(unix)]
 mod release_daemon;
+// The name-lock read a launch's save needs exists only on macOS.
+#[cfg(target_os = "macos")]
+mod terminal_end;

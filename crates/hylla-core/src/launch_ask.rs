@@ -391,7 +391,7 @@ async fn stored_profile(
 
 /// The open's budget against another process that holds the file: well inside
 /// [`SETTINGS_WAIT`].
-fn open_budget() -> OpenLockBudget {
+pub(crate) fn open_budget() -> OpenLockBudget {
     OpenLockBudget::new(
         OPEN_ATTEMPTS,
         Duration::from_millis(100),
