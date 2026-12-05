@@ -7,7 +7,7 @@ import { cliEnv, serveFolder, workWrite } from "../e2e/work-writes";
 import { WebDriver } from "./webdriver";
 
 /**
- * A DRAFT WITH NO RECIPIENT, ON THE REAL DESKTOP APP (DL-738 item 4, DL-720).
+ * A DRAFT WITH NO RECIPIENT, ON THE REAL DESKTOP APP.
  * The person saves a new card with no one picked; it lands in Drafts, where
  * no agent sees it. They go on writing it, which only its maker may. Leaving
  * Drafts while it names no one is refused, naming why; once someone is
@@ -585,7 +585,7 @@ describe.skipIf(!declared)("drafts on the real desktop app", () => {
     });
   }
 
-  it("keeps a comment for no one on the board, opens it as the other device left it, and sends it (DL-738)", async () => {
+  it("keeps a comment for no one on the board, opens it as the other device left it, and sends it", async () => {
     const key = `realapp-drafts-comment-${stamp}`;
     const made = workWrite("hylla_card_create", {
       card_id: key,
@@ -905,7 +905,7 @@ describe.skipIf(!declared)("drafts on the real desktop app", () => {
       text('[data-testid="draft-card-gone"]'),
     );
     expect(gone).toBe(
-      "This card was deleted, so this draft is no longer kept on the board. Your words are still here: copy them before you leave.",
+      "This card was deleted, so nothing can be sent to it, and this draft is no longer kept on the board. Your words are still here: copy them before you leave.",
     );
     expect(await commentBox()).toBe(`${MINE} And a little more.`);
     expect(await wd.find('[data-testid="draft-unsaved"]')).toBe(null);

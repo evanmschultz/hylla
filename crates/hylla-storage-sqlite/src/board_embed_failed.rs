@@ -237,13 +237,14 @@ mod tests {
     use rusqlite::Connection;
 
     fn plan(sql: &str, params: impl rusqlite::Params) -> Vec<String> {
+        let layout = crate::window::Layout::NullOpen;
         let mut conn = Connection::open_in_memory().expect("open");
         conn.execute_batch(
             "CREATE TABLE nodes (scope_kind TEXT, artifact_id TEXT, branch TEXT, node_id TEXT,
                  kind TEXT, name TEXT, snapshot_start INTEGER, snapshot_end INTEGER, content TEXT);",
         )
         .expect("nodes");
-        crate::board_embed_queue::ensure_board_embed_queue(&mut conn).expect("queue");
+        crate::board_embed_queue::ensure_board_embed_queue(&mut conn, layout).expect("queue");
         let mut stmt = conn
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
             .expect("plan");

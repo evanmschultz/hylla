@@ -21,22 +21,40 @@ export interface SplitHitId {
 }
 
 /**
- * Splits `id` at the first `/` following the first `@`.
+ * Splits `id` at the `<artifact_id>@<branch>/` boundary.
  *
- * An `artifact_id` may itself contain `/` (`github.com/me/foo@main/…`), so the
- * `@` is the only anchor the boundary can be found from; a leading-segment
- * split would cut inside the artifact.
+ * The rule's home is the Rust parser of a stored node id,
+ * `parse_node_id` in `crates/hylla-storage-sqlite/src/reads.rs`; this mirrors
+ * it. An `artifact_id` may hold `/` (`github.com/me/foo@main/…`) and `@` (a
+ * local path such as `~/Drive-me@mail.com/repo`), so the text alone does not
+ * say which `@` is the boundary: the first `@` with a valid artifact id before
+ * it and a valid branch (up to the next `/`) after it is taken. An id with no
+ * such `@` carries no artifact.
  */
 export function splitHitId(id: string): SplitHitId {
-  const at = id.indexOf("@");
-  const slash = at === -1 ? -1 : id.indexOf("/", at + 1);
-  if (slash === -1) {
-    return { artifact: at === -1 ? "" : id, path: "" };
+  for (let at = id.indexOf("@"); at !== -1; at = id.indexOf("@", at + 1)) {
+    const slash = id.indexOf("/", at + 1);
+    const branch = slash === -1 ? id.slice(at + 1) : id.slice(at + 1, slash);
+    if (!validArtifactField(id.slice(0, at)) || !validArtifactField(branch)) {
+      continue;
+    }
+    if (slash === -1) return { artifact: id, path: "" };
+    return {
+      artifact: id.slice(0, slash),
+      path: stripDotSlash(id.slice(slash + 1)),
+    };
   }
-  return {
-    artifact: id.slice(0, slash),
-    path: stripDotSlash(id.slice(slash + 1)),
-  };
+  return { artifact: "", path: "" };
+}
+
+/** What `ArtifactRef::new` accepts for an artifact id or a branch. */
+function validArtifactField(field: string): boolean {
+  if (field === "") return false;
+  for (let i = 0; i < field.length; i += 1) {
+    const code = field.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  return true;
 }
 
 /** Ingest writes repo-relative paths as `./x`; the `./` carries no information. */

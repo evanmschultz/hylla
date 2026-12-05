@@ -91,8 +91,8 @@ pub use components::{
 pub use data_dir::{
     DATA_DIR_VAR, DataDirs, DataFlavor, GDD_WAL_DIR_KEY, GivenRootError, HYLLA_APP_ID,
     PDFIUM_LIB_PATH_KEY, PathProvenance, RealDataDirRule, ResolvedPath, TERMINAL_SESSIONS_SOCKET,
-    TEST_NO_REAL_DATA_DIR_VAR, resolve_data_dirs, resolve_gdd_wal_root, resolve_pdfium_lib_path,
-    user_ssh_dir,
+    TEST_NO_REAL_DATA_DIR_VAR, account_database_home, resolve_data_dirs, resolve_gdd_wal_root,
+    resolve_pdfium_lib_path, user_ssh_dir,
 };
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
 pub use ingest::{INGEST_DEFAULTS_TOML, resolve_file_root_kinds};
