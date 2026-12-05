@@ -3108,6 +3108,8 @@ async fn own_child<W: SignalWatch>(
     if let Err(err) = settings.agent_record_mark_living(&short_id).await {
         return Err(bind_failed(&settings, &short_id, folder.as_deref(), &mut child, err).await);
     }
+    // A `hylla launch` killed outright, or a failed wait, leaves the record living until its tab
+    // ends; card 914d146a-fc47-4ee8-b077-538eb465c338.
     let status = match signals.wait_child(&mut child).await {
         Ok(status) => status,
         Err(err) => return Err(wait_failed(&short_id, err)),

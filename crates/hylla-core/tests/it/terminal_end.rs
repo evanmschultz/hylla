@@ -61,7 +61,7 @@ fn ended_within_bound(rig: &Rig, short_id: &str) -> AgentRecord {
 fn the_end_of_an_agents_terminal_ends_its_record_and_frees_its_name() {
     let rig = Rig::new(true);
     let (first, first_session) = launched(&rig, NAME);
-    let (second, _) = launched(&rig, OTHER);
+    let (second, second_session) = launched(&rig, OTHER);
     mark_living(&rig, &first);
     mark_living(&rig, &second);
 
@@ -86,6 +86,14 @@ fn the_end_of_an_agents_terminal_ends_its_record_and_frees_its_name() {
     assert!(other.holds_name, "{other:?}");
     assert_eq!(other.exit, AgentExit::Unknown, "{other:?}");
 
-    let (again, _) = launched(&rig, NAME);
+    let (again, again_session) = launched(&rig, NAME);
     assert_ne!(again, first, "the new launch is a new record");
+
+    // No terminal of the rig stays live when its folder is removed: close the two still open
+    // and wait for their records to end.
+    mark_living(&rig, &again);
+    dismiss(&rig.socket, &second_session, GRACE, CALL).expect("close the second agent's tab");
+    dismiss(&rig.socket, &again_session, GRACE, CALL).expect("close the new agent's tab");
+    ended_within_bound(&rig, &second);
+    ended_within_bound(&rig, &again);
 }
