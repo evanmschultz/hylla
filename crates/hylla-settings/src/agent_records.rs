@@ -25,7 +25,9 @@
 //!   name. One that finds another state changes nothing, and its save then
 //!   meets the name as a plain save does. Nor is the end of the holder of a
 //!   terminal that ended: it is found by its terminal, and a terminal no
-//!   starting, living or lost agent holds changes nothing.
+//!   starting, living or lost agent holds changes nothing. Nor is a launch's
+//!   end of its own record that its terminal's end ended first: it writes only
+//!   how the program ended.
 //! - Two processes on one machine that open the same database file are
 //!   covered by the write lock and the unique indexes. Two machines are out
 //!   of scope.
@@ -177,7 +179,9 @@ pub struct AgentRecord {
     /// How the agent's program ended, as the end that marked the record saw it. `hylla launch`
     /// waits on the program and keeps its own code or signal. The end of the agent's terminal
     /// sees only the shell: it keeps the signal that ended the shell, which took the program
-    /// with it, or [`AgentExit::Unknown`] when the shell exited by itself; never a code.
+    /// with it, or [`AgentExit::Unknown`] when the shell exited by itself; never a code. When
+    /// both end it, the launch's exit wins over the terminal's. An end a take-over finds has no
+    /// waiter on the program and leaves it [`AgentExit::Unknown`].
     pub exit: AgentExit,
 }
 
@@ -254,22 +258,8 @@ impl SettingsDb {
             .await
     }
 
-    /// Marks a living agent ended at `at`, its end unknown, and frees its name and terminal,
-    /// as [`Self::agent_record_mark_ended_as`] does.
-    ///
-    /// # Errors
-    /// As [`Self::agent_record_mark_ended_as`].
-    pub async fn agent_record_mark_ended(
-        &self,
-        short_id: &ShortId,
-        at: OffsetDateTime,
-    ) -> Result<AgentRecord, SettingsError> {
-        self.agent_record_mark_ended_as(short_id, at, AgentExit::Unknown)
-            .await
-    }
-
-    /// Marks a living agent ended at `at`, its program having ended as `exit`, and frees its
-    /// name and terminal. Only the state, `ended_at`, `holds_name` and the exit change.
+    /// Marks a living agent ended at `at`, its end unknown, and frees its name and terminal.
+    /// Only the state, `ended_at`, `holds_name` and the exit change.
     ///
     /// # Errors
     /// [`crate::SettingsError::AgentRecordNotFound`] when no agent has `short_id`;
@@ -278,16 +268,52 @@ impl SettingsDb {
     /// as it is);
     /// [`crate::SettingsError::UnknownAgentState`] when the stored state is an
     /// unknown word; timestamp, contention or driver failures.
+    pub async fn agent_record_mark_ended(
+        &self,
+        short_id: &ShortId,
+        at: OffsetDateTime,
+    ) -> Result<AgentRecord, SettingsError> {
+        self.mark_ended(short_id, at, AgentExit::Unknown, false)
+            .await
+    }
+
+    /// Marks a living agent ended at `at`, its program having ended as `exit`, and frees its
+    /// name and terminal, as [`Self::agent_record_mark_ended`] does.
+    ///
+    /// The waiter on the program sees its real end, so that end wins over the end of its
+    /// terminal, which sees only the shell: an agent already ended that holds no name takes
+    /// `exit` and keeps its first end time, and the write passes. An unknown `exit` adds
+    /// nothing and leaves that record's exit as it is. A record is never brought back, and a
+    /// record that holds a name is never ended here unless it is living.
+    ///
+    /// # Errors
+    /// As [`Self::agent_record_mark_ended`], with an ended agent not refused.
     pub async fn agent_record_mark_ended_as(
         &self,
         short_id: &ShortId,
         at: OffsetDateTime,
         exit: AgentExit,
     ) -> Result<AgentRecord, SettingsError> {
+        self.mark_ended(short_id, at, exit, true).await
+    }
+
+    /// The one write of both ends. `found_ended` lets an ended record that holds no name take a
+    /// known `exit`; the state, `ended_at` and `holds_name` of such a record stay as they are.
+    async fn mark_ended(
+        &self,
+        short_id: &ShortId,
+        at: OffsetDateTime,
+        exit: AgentExit,
+        found_ended: bool,
+    ) -> Result<AgentRecord, SettingsError> {
+        // SQLite reads every `state` in `SET` as the row stood before the write.
         let sql = format!(
-            "UPDATE agent_records SET state = ?2, ended_at = ?3, holds_name = 0, \
-             exit_code = ?5, exit_signal = ?6 \
-             WHERE short_id = ?1 AND state = ?4 RETURNING {COLUMNS}"
+            "UPDATE agent_records SET state = ?2, \
+             ended_at = CASE WHEN state = ?4 THEN ?3 ELSE ended_at END, holds_name = 0, \
+             exit_code = CASE WHEN state = ?4 OR ?7 THEN ?5 ELSE exit_code END, \
+             exit_signal = CASE WHEN state = ?4 OR ?7 THEN ?6 ELSE exit_signal END \
+             WHERE short_id = ?1 AND (state = ?4 OR (?8 AND state = ?2 AND holds_name = 0)) \
+             RETURNING {COLUMNS}"
         );
         let (exit_code, exit_signal) = exit.cells();
         let params = vec![
@@ -297,6 +323,8 @@ impl SettingsDb {
             Value::Text(AgentState::Living.as_str().to_owned()),
             exit_code,
             exit_signal,
+            Value::Integer(i64::from(exit != AgentExit::Unknown)),
+            Value::Integer(i64::from(found_ended)),
         ];
         self.agent_record_guarded(short_id, sql, params, "marked ended", row_to_agent_record)
             .await
@@ -1699,14 +1727,17 @@ mod tests {
 
     /// The end of a terminal ends the starting, living or lost agent that holds it: its state,
     /// `ended_at`, `holds_name` and exit change, and its name can be saved again. The agent of
-    /// another terminal keeps every column. Fails when one of the three states is left holding
-    /// its name, when the exit the terminal ended with is not kept, or when the other agent's
-    /// row changes.
+    /// another terminal keeps every column. Each state meets every exit. Fails when one of the
+    /// three states is left holding its name, when the exit the terminal ended with is not
+    /// kept, or when the other agent's row changes.
     #[tokio::test]
     async fn agent_record_the_end_of_a_terminal_ends_its_holder_in_each_holding_state() {
         let ended_at = at(1_800_000_100);
         let states = [AgentState::Starting, AgentState::Living, AgentState::Lost];
-        for (state, (case, exit)) in states.into_iter().zip(EXITS.into_iter().cycle().skip(1)) {
+        let cases = states
+            .into_iter()
+            .flat_map(|state| EXITS.into_iter().map(move |exit| (state, exit)));
+        for (state, (case, exit)) in cases {
             let (db, type_id) = db_with_type().await;
             let agent = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
             let saved = db.agent_record_save(&agent).await.expect("save");
@@ -1742,10 +1773,60 @@ mod tests {
                 Some(want),
                 "{state:?}, {case}: read back"
             );
-            assert_eq!(rows_of(&db, other_row).await, other_before, "{state:?}");
+            assert_eq!(rows_of(&db, other_row).await, other_before, "{state:?}, {case}");
             db.agent_record_save(&new_agent("cccccc", "builder-1", &type_id, "term-1"))
                 .await
-                .unwrap_or_else(|e| panic!("{state:?}: the freed name is not saved again: {e}"));
+                .unwrap_or_else(|e| {
+                    panic!("{state:?}, {case}: the freed name is not saved again: {e}")
+                });
+        }
+    }
+
+    /// A launch whose terminal ended first still writes how its program ended: its record,
+    /// ended by the terminal with the shell's signal, takes the program's own exit and keeps
+    /// its first end time and its free name. An unknown end keeps the exit the terminal gave.
+    /// The new agent that now holds the name and terminal keeps every column. Fails when the
+    /// launch's write is refused, when it moves the end time or takes the name back, or when an
+    /// unknown end erases the terminal's exit.
+    #[tokio::test]
+    async fn agent_record_the_launchs_end_after_its_terminals_end_keeps_the_programs_exit() {
+        let terminal_end = AgentExit::Signalled(1);
+        for (case, launch_end, kept) in [
+            ("exit 3", AgentExit::Exited(3), AgentExit::Exited(3)),
+            ("signal 9", AgentExit::Signalled(9), AgentExit::Signalled(9)),
+            ("unknown", AgentExit::Unknown, terminal_end),
+        ] {
+            let (db, type_id) = db_with_type().await;
+            let agent = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+            db.agent_record_save(&agent).await.expect("save");
+            db.agent_record_mark_living(&agent.short_id)
+                .await
+                .expect("living");
+            let by_terminal = db
+                .agent_record_end_holding_terminal("term-1", at(1_800_000_100), terminal_end)
+                .await
+                .expect("the terminal's end")
+                .expect("its holder");
+            let next = new_agent("bbbbbb", "builder-1", &type_id, "term-1");
+            db.agent_record_save(&next).await.expect("the name is free");
+            let next_row = "SELECT * FROM agent_records WHERE short_id = 'bbbbbb'";
+            let next_before = rows_of(&db, next_row).await;
+
+            let ended = db
+                .agent_record_mark_ended_as(&agent.short_id, at(1_800_000_200), launch_end)
+                .await
+                .unwrap_or_else(|e| panic!("{case}: the launch's end is refused: {e}"));
+            let want = AgentRecord {
+                exit: kept,
+                ..by_terminal
+            };
+            assert_eq!(ended, want, "{case}");
+            assert_eq!(
+                db.agent_record_get(&agent.short_id).await.expect("get"),
+                Some(want),
+                "{case}: read back"
+            );
+            assert_eq!(rows_of(&db, next_row).await, next_before, "{case}");
         }
     }
 
