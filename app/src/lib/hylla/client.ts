@@ -65,6 +65,8 @@ import type {
   FileTrustRow,
   GraphHead,
   GraphStats,
+  GraphStep,
+  GraphStepQuery,
   GraphView,
   GraphViewEdge,
   GraphViewQuery,
@@ -767,6 +769,8 @@ export interface HyllaClient {
   graphViewWatched(query: GraphViewQuery): WatchedGraphView;
   /** What calls one node and what it calls, in the columns the core gives. */
   flowView(query: CodeFlowQuery): Promise<CodeFlow>;
+  /** One typed, paged hop up or down from a set of nodes, read by the core. */
+  graphStep(query: GraphStepQuery): Promise<GraphStep>;
   /** Search-first query (imports facet + qualified-id ranking). */
   search(query: SearchQuery): Promise<Page<SearchHit>>;
   /** One node's full detail (itself + every incoming/outgoing edge). */
@@ -1502,6 +1506,13 @@ class HyllaTransportClient implements HyllaClient {
     return t.kind === "tauri"
       ? tauriInvoke("hylla_flow_view", { query })
       : httpRequest(t.baseUrl, "/flow_view", { body: query });
+  }
+
+  async graphStep(query: GraphStepQuery): Promise<GraphStep> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_graph_step", { query })
+      : httpRequest(t.baseUrl, "/graph_step", { body: query });
   }
 
   async search(query: SearchQuery): Promise<Page<SearchHit>> {

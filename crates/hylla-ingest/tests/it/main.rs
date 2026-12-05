@@ -21,5 +21,6 @@ mod reingest_parity;
 mod self_ingest_declaration;
 #[cfg(feature = "settings-translation")]
 mod settings_translation;
+mod split_callers;
 mod split_ingest;
 mod unit_rules_cover_every_parser_kind;

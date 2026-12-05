@@ -586,7 +586,7 @@ pub async fn kanban_card_now(
     settings: &SettingsDb,
     card_id: &str,
 ) -> Result<KanbanCardRead, KanbanBoardError> {
-    let (mut read, at) = one_card(work, Some(settings), card_id, CardPlace::Counted).await?;
+    let (mut read, at) = one_card(work, card_id, CardPlace::Counted(Some(settings))).await?;
     let names = settings.board_names().await?;
     if let Some(card) = read.card.as_mut() {
         settings_requests_now(work, settings, &mut card.questions).await?;
@@ -2272,7 +2272,7 @@ pub async fn kanban_card(
     work: &WorkGraph,
     card_id: &str,
 ) -> Result<KanbanCardRead, KanbanBoardError> {
-    Ok(one_card(work, None, card_id, CardPlace::Counted).await?.0)
+    Ok(one_card(work, card_id, CardPlace::Counted(None)).await?.0)
 }
 
 /// [`kanban_card`] for a reader that shows no place: a card read by its id
@@ -2285,22 +2285,21 @@ pub(crate) async fn kanban_card_unplaced(
     work: &WorkGraph,
     card_id: &str,
 ) -> Result<KanbanCardRead, KanbanBoardError> {
-    Ok(one_card(work, None, card_id, CardPlace::NotShown).await?.0)
+    Ok(one_card(work, card_id, CardPlace::NotShown).await?.0)
 }
 
 /// Card `card_id` at the latest write, with the write it was read at, as the
-/// core reads it ([`WorkGraph::card_board`]): never the whole board. With
-/// `settings`, each decision it holds is laid over the card.
+/// core reads it ([`WorkGraph::card_board`]): never the whole board. A place
+/// counted with settings has each decision they hold laid over the card.
 async fn one_card(
     work: &WorkGraph,
-    settings: Option<&SettingsDb>,
     card_id: &str,
-    place: CardPlace,
+    place: CardPlace<'_>,
 ) -> Result<(KanbanCardRead, Option<Snapshot>), KanbanBoardError> {
     let id = crate::parse_node_id(card_id).map_err(|_| KanbanBoardError::NotACard {
         id: card_id.to_owned(),
     })?;
-    match work.card_board(&id, settings, place).await? {
+    match work.card_board(&id, place).await? {
         hylla_work::CardBoardRead::Card(card) => {
             let view = BoardView::of_card(*card)?;
             Ok((card_in(&view, card_id).await?, Some(view.head.at())))

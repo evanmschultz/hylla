@@ -4146,6 +4146,50 @@ mod tests {
         }
     }
 
+    /// An identity's outgoing edges stream by target, whatever order they were
+    /// written in, and a kind filter keeps that order: the first edge of a kind
+    /// in a read of every kind is the first a read of that kind alone streams.
+    #[tokio::test]
+    async fn bulk_outgoing_edges_stream_by_target_with_or_without_a_kind_filter() {
+        use futures::TryStreamExt;
+
+        let at = Snapshot::committed(1).expect("pin");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = work_store().await;
+        let id = |key: &str| NodeIdBuilder::new(&artifact).segment(key).build();
+        let mut nodes = vec![make_node(&artifact, "request", at.value())];
+        let mut edges = Vec::new();
+        for (target, kind) in [
+            ("t-c", "on"),
+            ("t-a", "receipt_of"),
+            ("t-d", "on"),
+            ("t-b", "on"),
+        ] {
+            nodes.push(make_node(&artifact, target, at.value()));
+            let mut edge = edge_between(&artifact, "request", target, at.value());
+            edge.relation_kind = Some(kind.into());
+            edges.push(edge);
+        }
+        let mut changes = make_changeset(scope.clone(), nodes);
+        changes.edges = edges;
+        apply(&storage, changes).await;
+        let request = id("request");
+        for (label, kinds, expected) in [
+            ("every kind", Vec::new(), vec!["t-a", "t-b", "t-c", "t-d"]),
+            ("one kind", vec!["on".to_owned()], vec!["t-b", "t-c", "t-d"]),
+        ] {
+            let found: Vec<_> = storage
+                .edges_by_ids_at(&scope, std::slice::from_ref(&request), false, &kinds, at)
+                .try_collect()
+                .await
+                .expect(label);
+            let actual: Vec<_> = found.into_iter().map(|edge| edge.to).collect();
+            let expected: Vec<_> = expected.into_iter().map(id).collect();
+            assert_eq!(actual, expected, "{label}");
+        }
+    }
+
     /// Windows cut by position would repeat an identity that appears twice and
     /// return rows out of order for a list the caller did not sort.
     #[tokio::test]

@@ -130,4 +130,10 @@ pub enum SearchError {
     /// ([`analytics::node_source()`]).
     #[error("read the checkout this artifact's paths are relative to: {0}")]
     ArtifactRoot(#[source] Box<dyn std::error::Error + Send + Sync>),
+
+    /// A [`analytics::graph_step()`] request it cannot honour: more starts than
+    /// it takes, or a cursor it did not make. Refused, so a bad cursor never
+    /// reads as a first page.
+    #[error("graph step: {0}")]
+    InvalidStep(String),
 }
