@@ -441,6 +441,41 @@ struct Session {
     mark: Option<String>,
 }
 
+/// The longest declared wait any session's server has to load its project,
+/// and the language whose own declaration sets it; `None` when the
+/// session-wide bound is that longest wait.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReadyWait {
+    pub(crate) deadline: Duration,
+    pub(crate) declared_by: Option<String>,
+}
+
+impl ReadyWait {
+    /// The longest of `session_wide` and each server's effective ready wait,
+    /// given by its language; a tie keeps the session-wide bound.
+    fn longest<'a>(
+        session_wide: Duration,
+        servers: impl IntoIterator<Item = (&'a str, Duration)>,
+    ) -> Self {
+        servers.into_iter().fold(
+            Self {
+                deadline: session_wide,
+                declared_by: None,
+            },
+            |wait, (language, deadline)| {
+                if deadline > wait.deadline {
+                    Self {
+                        deadline,
+                        declared_by: Some(language.to_owned()),
+                    }
+                } else {
+                    wait
+                }
+            },
+        )
+    }
+}
+
 /// The open sessions of one ingest — one per detected language, or one per
 /// project for a server told its projects — all rooted at the same workspace
 /// copy, which outlives them.
@@ -449,8 +484,8 @@ pub struct LspSessions {
     sessions: Vec<Session>,
     /// The declared per-request wait every session was configured with.
     call_timeout: Duration,
-    /// The declared wait for a server to load its project.
-    ready_deadline: Duration,
+    /// The longest declared wait for a server to load its project.
+    ready_wait: ReadyWait,
     /// Dropped after [`Self::close`] has awaited every shutdown, so no server
     /// is still writing when its tree is removed.
     _workspace: LspWorkspace,
@@ -630,7 +665,12 @@ impl LspSessions {
             root: absolute,
             sessions: Vec::with_capacity(planned.len()),
             call_timeout: bounds.call_timeout,
-            ready_deadline: bounds.ready_deadline,
+            ready_wait: ReadyWait::longest(
+                bounds.ready_deadline,
+                planned.iter().map(|(detected, _, handshake)| {
+                    (detected.language.as_str(), handshake.ready_deadline)
+                }),
+            ),
             _workspace: workspace,
         };
         for (DetectedServer { language, server }, scope, handshake) in planned {
@@ -718,9 +758,10 @@ impl LspSessions {
         self.call_timeout
     }
 
-    /// The declared wait for a server to load its project.
-    pub(crate) fn ready_deadline(&self) -> Duration {
-        self.ready_deadline
+    /// The longest declared wait for a server to load its project, and where
+    /// it is declared.
+    pub(crate) fn ready_wait(&self) -> &ReadyWait {
+        &self.ready_wait
     }
 
     /// The parser language of every session, in language order; a language
@@ -1561,6 +1602,28 @@ mod tests {
         DetectedServer {
             language: language.to_owned(),
             server: ServerCandidate::new(command, args.iter().map(|a| (*a).to_owned()).collect()),
+        }
+    }
+
+    /// The warm-up reports against the longest ready wait any server has,
+    /// named where it is declared: a server's own longer bound wins over the
+    /// session-wide one, and a shorter or equal one leaves the session-wide
+    /// one named.
+    #[test]
+    fn the_longest_ready_wait_is_named_where_it_is_declared() {
+        let s = Duration::from_secs;
+        for (case, servers, want) in [
+            ("no server", vec![], (s(120), None)),
+            (
+                "rust declares a longer one",
+                vec![("python", s(120)), ("rust", s(600))],
+                (s(600), Some("rust")),
+            ),
+            ("a shorter own one", vec![("rust", s(60))], (s(120), None)),
+            ("an equal own one", vec![("rust", s(120))], (s(120), None)),
+        ] {
+            let got = ReadyWait::longest(s(120), servers);
+            assert_eq!((got.deadline, got.declared_by.as_deref()), want, "{case}");
         }
     }
 

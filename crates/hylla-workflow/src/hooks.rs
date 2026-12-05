@@ -16,7 +16,8 @@
 //! 2. `set_max_stack_size`   — JS stack cap → [`HookError::StackExceeded`]
 //!    (quickjs raises a catchable `RangeError` BEFORE the host stack overflows).
 //! 3. `set_interrupt_handler`— dual budget: op-tick count → [`HookError::Interrupted`],
-//!    wall-clock deadline → [`HookError::DeadlineExceeded`] (kills `while(true){}`).
+//!    wall-clock deadline → [`HookError::DeadlineExceeded`] (kills `while(true){}`);
+//!    it also halts on the caller's cancel flag → [`HookError::Cancelled`].
 //! 4. `set_gc_threshold`     — bounds retained garbage between collections.
 //!
 //! Authority model = isolation-by-construction: hooks see ONLY the injected
@@ -62,6 +63,8 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rquickjs::allocator::{Allocator, RustAllocator};
@@ -411,6 +414,9 @@ pub enum HookError {
         /// Interrupt ticks counted when the budget tripped.
         ops: u64,
     },
+    /// The caller's cancel flag was raised while the hook ran.
+    #[error("hook cancelled by its caller")]
+    Cancelled,
     /// Wall-clock deadline exceeded (sleep-free busy loop killed at timeout).
     #[error("hook exceeded wall-clock deadline ({timeout_ms} ms)")]
     DeadlineExceeded {
@@ -457,15 +463,20 @@ enum Halt {
     Ops(u64),
     /// Wall-clock deadline exceeded.
     Deadline,
+    /// The caller's cancel flag was raised.
+    Cancelled,
 }
 
 /// The reusable sandbox factory. Holds ONLY `Copy`/owned config
-/// ([`HookLimits`], op-table names, replay seed) → auto `Send + Sync`; each
-/// [`Self::invoke`] spins a fresh quickjs [`Runtime`] on the calling thread.
+/// ([`HookLimits`], op-table names, replay seed, the caller's cancel flag) →
+/// auto `Send + Sync`; each [`Self::invoke`] spins a fresh quickjs [`Runtime`]
+/// on the calling thread.
 #[derive(Debug, Clone)]
 pub struct HookRuntime {
     limits: HookLimits,
     seed: u64,
+    /// Raised by the caller to halt a running hook at its next interrupt tick.
+    cancel: Option<Arc<AtomicBool>>,
     /// Sorted names exposed on the injected `hylla` ops table (golden surface).
     ops: Vec<String>,
     /// The hook kinds this runtime will run — the declaration, seeded defaults
@@ -490,9 +501,18 @@ impl HookRuntime {
         Self {
             limits,
             seed,
+            cancel: None,
             ops: vec!["input".to_string(), "log".to_string()],
             kinds,
         }
+    }
+
+    /// Halt every hook this runtime runs once `flag` is raised; the hook then
+    /// fails with [`HookError::Cancelled`] at its next interrupt tick.
+    #[must_use]
+    pub fn with_cancel(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.cancel = Some(flag);
+        self
     }
 
     /// The hook kinds this runtime resolves a site's name against.
@@ -537,7 +557,7 @@ impl HookRuntime {
         input: &JsonValue,
     ) -> Result<JsonValue, HookError> {
         let kind = self.kinds.resolve(kind)?;
-        let (rt, halt, oom) = configured_runtime(&self.limits)?;
+        let (rt, halt, oom) = configured_runtime(&self.limits, self.cancel.clone())?;
         let ctx =
             Context::full(&rt).map_err(|e| HookError::Construction(format!("context: {e}")))?;
 
@@ -546,8 +566,11 @@ impl HookRuntime {
         let seed = self.seed;
 
         let outcome: Result<String, HookError> = ctx.with(|ctx| {
-            inject_ops(&ctx, &input_json, seed)
-                .map_err(|e| HookError::Construction(format!("inject: {e}")))?;
+            inject_ops(&ctx, &input_json, seed).map_err(|e| match halt.get() {
+                // A cancel raised before or during the bootstrap halts it too.
+                Halt::Cancelled => HookError::Cancelled,
+                _ => HookError::Construction(format!("inject: {e}")),
+            })?;
             // Wrap the author expression so the result is ALWAYS a JSON string
             // (undefined → null), keeping the Rust FromJs boundary total.
             let wrapper = format!(
@@ -570,7 +593,7 @@ impl HookRuntime {
     /// signals — never author-controllable JS exception text (branch typed
     /// variants, never string-match; audit honesty):
     ///
-    /// * ops/deadline → the host-owned [`Halt`] flag (interrupt handler).
+    /// * ops/deadline/cancel → the host-owned [`Halt`] flag (interrupt handler).
     /// * memory → `oom_hit` (set by [`CapAllocator`] the instant a request
     ///   exceeds `memory_bytes`) COMBINED WITH the shape of the terminal throw,
     ///   decided by [`is_recovered_author_throw`] on the ENGINE's void set
@@ -612,6 +635,7 @@ impl HookRuntime {
     fn classify(&self, ctx: &Ctx<'_>, halt: Halt, err: QjsError, oom_hit: bool) -> HookError {
         match halt {
             Halt::Ops(ops) => return HookError::Interrupted { ops },
+            Halt::Cancelled => return HookError::Cancelled,
             Halt::Deadline => {
                 return HookError::DeadlineExceeded {
                     timeout_ms: self.limits.deadline.as_millis() as u64,
@@ -897,9 +921,12 @@ type ConfiguredRuntime = (Runtime, Rc<Cell<Halt>>, Rc<Cell<bool>>);
 /// is rejected before any allocator/runtime state exists. Every other accepted
 /// memory cap is enforced by [`CapAllocator`] at the allocation boundary (NOT
 /// native `set_memory_limit`, which would preempt the allocator and suppress
-/// `oom_hit` — see module docs); the interrupt handler bakes in BOTH the op-tick
-/// budget and the wall-clock deadline.
-fn configured_runtime(limits: &HookLimits) -> Result<ConfiguredRuntime, HookError> {
+/// `oom_hit` — see module docs); the interrupt handler bakes in the caller's
+/// cancel flag, the op-tick budget and the wall-clock deadline.
+fn configured_runtime(
+    limits: &HookLimits,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<ConfiguredRuntime, HookError> {
     // Fail loud on a sub-floor cap BEFORE any allocation: a too-small
     // `memory_bytes` starves quickjs mid-bootstrap and SIGSEGVs the host (the
     // engine does not fail loud on bootstrap OOM) — see [`MIN_MEMORY_BYTES`].
@@ -941,7 +968,11 @@ fn configured_runtime(limits: &HookLimits) -> Result<ConfiguredRuntime, HookErro
     rt.set_interrupt_handler(Some(Box::new(move || {
         let n = ticks_c.get().wrapping_add(1);
         ticks_c.set(n);
-        // Deadline is checked FIRST so a small timeout with a large op budget
+        if cancel.as_ref().is_some_and(|c| c.load(Ordering::Acquire)) {
+            halt_c.set(Halt::Cancelled);
+            return true;
+        }
+        // Deadline is checked before the op budget so a small timeout with a large op budget
         // (test 5) is attributed to the wall clock, not the op counter.
         if start.elapsed() >= deadline {
             halt_c.set(Halt::Deadline);
@@ -1435,6 +1466,41 @@ mod tests {
         match err {
             HookError::Interrupted { ops } => assert!(ops > 10_000, "ops={ops}"),
             other => panic!("expected Interrupted, got {other:?}"),
+        }
+    }
+
+    /// A raised cancel flag halts a running hook at its next interrupt tick, long
+    /// before its deadline or op budget; a flag never raised changes nothing.
+    #[test]
+    fn cancel_flag_halts_a_running_hook() {
+        const SPIN: &str = "(() => { while (true) {} })()";
+        // (case, flag raised before invoke, flag raised by another thread, script)
+        let cases: [(&str, bool, bool, &str); 3] = [
+            ("raised before invoke", true, false, SPIN),
+            ("raised by another thread", false, true, SPIN),
+            ("never raised", false, false, "1 + 1"),
+        ];
+        for (case, before, other_thread, script) in cases {
+            let l = HookLimits {
+                ops_budget: u64::MAX,
+                deadline: Duration::from_secs(10),
+                ..HookLimits::default()
+            };
+            let flag = Arc::new(AtomicBool::new(before));
+            let hr = HookRuntime::new(l, 1).with_cancel(Arc::clone(&flag));
+            let raiser = other_thread.then(|| {
+                let flag = Arc::clone(&flag);
+                std::thread::spawn(move || flag.store(true, Ordering::Release))
+            });
+            let got = hr.invoke("reduce", script, &json!({}));
+            if let Some(raiser) = raiser {
+                raiser.join().expect("raiser thread");
+            }
+            match (before || other_thread, got) {
+                (true, Err(HookError::Cancelled)) => {}
+                (false, Ok(v)) => assert_eq!(v, json!(2), "{case}"),
+                (_, other) => panic!("{case}: got {other:?}"),
+            }
         }
     }
 

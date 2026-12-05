@@ -598,6 +598,30 @@ pub(crate) fn short_batch(
     ))
 }
 
+/// Opens at `root` each distinct document of `documents` (root-relative
+/// path and text) the server does not already hold with that text, before a
+/// pass's first ask goes out.
+///
+/// rust-analyzer answers an ask inside a big macro call only once it has
+/// expanded the call, and each document message it reads meanwhile makes it
+/// start the expansion over: opened one ask at a time, the pass's own opens
+/// could keep such an ask from ever ending. Opened first, no ask of the pass
+/// sends one, since bage opens an ask's document only when the server does
+/// not hold that text already.
+pub(crate) fn open_first<'d>(
+    client: &mut Client,
+    root: &Utf8Path,
+    documents: impl IntoIterator<Item = (&'d Utf8Path, &'d str)>,
+) -> Result<(), LspError> {
+    let mut opened: HashSet<&Utf8Path> = HashSet::new();
+    for (path, text) in documents {
+        if opened.insert(path) {
+            client.ensure_open(root.join(path).as_str(), text)?;
+        }
+    }
+    Ok(())
+}
+
 /// One chunk of go-to-definition asks, each file opened at `root`, up to
 /// `in_flight` outstanding at once: the `send` of [`ask_in_chunks`] for a
 /// definition pass.

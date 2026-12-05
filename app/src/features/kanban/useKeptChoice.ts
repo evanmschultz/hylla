@@ -31,6 +31,13 @@ function message(e: unknown): string {
 
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
+/**
+ * How long a saved choice's read may take. A local store answers in far less;
+ * past this the read is taken as failed, so a caller that waits for the choice
+ * never waits for ever.
+ */
+export const KEPT_CHOICE_READ_MS = 5_000;
+
 function defaultStore(): AppStore | null {
   return isTauriRuntime() ? appStore("settings") : null;
 }
@@ -49,9 +56,11 @@ export function useKeptChoice<T extends string>(
 
 /**
  * As {@link useKeptChoice}, and whether the choice is known: true once the
- * saved one is read or its read failed, once a choice is made, and at once
- * where nothing is kept. A caller whose work depends on the choice waits for
- * it, so it does no work for the fallback first.
+ * saved one is read, its read failed or passed {@link KEPT_CHOICE_READ_MS},
+ * once a choice is made, and at once where nothing is kept. An answer after
+ * the deadline is ignored: the fallback was shown and said. A caller whose
+ * work depends on the choice waits for it, so it does no work for the fallback
+ * first.
  */
 export function useKnownKeptChoice<T extends string>(
   choice: KeptChoice<T>,
@@ -67,9 +76,20 @@ export function useKnownKeptChoice<T extends string>(
   useEffect(() => {
     if (held === null) return;
     let live = true;
+    const deadline = setTimeout(() => {
+      if (!live) return;
+      live = false;
+      setKnown(true);
+      if (chosen.current) return;
+      toast.error(`${capital(what)} not loaded`, {
+        description: `Showing ${label[fallback]}. The saved ${what} did not answer in ${KEPT_CHOICE_READ_MS / 1000} s.`,
+      });
+    }, KEPT_CHOICE_READ_MS);
     held.get<unknown>(key).then(
       (saved) => {
         if (!live) return;
+        live = false;
+        clearTimeout(deadline);
         setKnown(true);
         if (chosen.current || saved === undefined) return;
         if (isChoice(saved)) {
@@ -82,6 +102,8 @@ export function useKnownKeptChoice<T extends string>(
       },
       (e: unknown) => {
         if (!live) return;
+        live = false;
+        clearTimeout(deadline);
         setKnown(true);
         toast.error(`${capital(what)} not loaded`, {
           description: `Showing ${label[fallback]}. ${message(e)}`,
@@ -90,6 +112,7 @@ export function useKnownKeptChoice<T extends string>(
     );
     return () => {
       live = false;
+      clearTimeout(deadline);
     };
   }, [held, key, fallback, isChoice, label, what]);
 

@@ -6982,6 +6982,13 @@ mod tests {
     /// it is still loading and then answers every call hierarchy empty, so a
     /// test's edges would depend on how busy the machine is.
     fn rust_analyzer() -> LanguageServers {
+        rust_analyzer_declared(|candidate| candidate)
+    }
+
+    /// [`rust_analyzer`] with `declare` applied to each shipped candidate.
+    fn rust_analyzer_declared(
+        declare: impl Fn(crate::lsp::detect::ServerCandidate) -> crate::lsp::detect::ServerCandidate,
+    ) -> LanguageServers {
         let shipped = hylla_settings::shipped_lsp_declarations().expect("shipped seed parses");
         let rust = shipped
             .iter()
@@ -6989,7 +6996,11 @@ mod tests {
             .expect("rust ships a server");
         LanguageServers::new([(
             "rust".to_owned(),
-            rust.candidates().iter().map(as_declared).collect(),
+            rust.candidates()
+                .iter()
+                .map(as_declared)
+                .map(declare)
+                .collect(),
         )])
         .with_root_markers([(
             "rust".to_owned(),
@@ -7088,6 +7099,7 @@ mod tests {
                 .map(|b| crate::lsp::detect::QueryBounds {
                     call_timeout: std::time::Duration::from_millis(b.call_timeout_ms),
                     query_deadline: std::time::Duration::from_millis(b.query_deadline_ms),
+                    ready_deadline: b.ready_deadline_ms.map(std::time::Duration::from_millis),
                 }),
         }
     }
@@ -8286,7 +8298,9 @@ mod tests {
     }
 
     /// Ingests `root` with the real rust-analyzer under a declared ready
-    /// deadline, returning the store so a caller can read what was published.
+    /// deadline, declared session-wide and as the shipped server's own, which
+    /// is the one its session runs under; returns the store so a caller can
+    /// read what was published.
     async fn ingest_on_rust_analyzer(
         root: &Utf8Path,
         artifact: &ArtifactRef,
@@ -8305,10 +8319,18 @@ mod tests {
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
-                rust_analyzer()
-                    .in_workspace_root(workspace)
-                    .with_session_bounds(bounds)
-                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+                rust_analyzer_declared(|candidate| crate::lsp::detect::ServerCandidate {
+                    query_bounds: candidate.query_bounds.map(|own| {
+                        crate::lsp::detect::QueryBounds {
+                            ready_deadline: Some(ready_deadline),
+                            ..own
+                        }
+                    }),
+                    ..candidate
+                })
+                .in_workspace_root(workspace)
+                .with_session_bounds(bounds)
+                .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
             .ingest(root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await;
@@ -9010,6 +9032,67 @@ mod tests {
             ),
             "a refused ingest published the artifact"
         );
+    }
+
+    /// A server's own declared ready bound, not the session-wide one, is the
+    /// wait for its load: a server slower than the session-wide bound but
+    /// within its own passes, and one that outlasts its own shorter bound is
+    /// refused naming that bound where its declaration holds it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_servers_own_ready_bound_is_the_wait_for_its_load() {
+        let ms = std::time::Duration::from_millis;
+        for (case, session_wide, own, load, passes) in [
+            (
+                "slower than the session-wide bound, within its own",
+                ms(300),
+                ms(60_000),
+                ms(1_500),
+                true,
+            ),
+            (
+                "slower than its own bound, within the session-wide one",
+                ms(60_000),
+                ms(300),
+                ms(3_600_000),
+                false,
+            ),
+        ] {
+            let artifact = ArtifactRef::new("github.com/me/own-ready", "main").unwrap();
+            let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+            bounds.ready_deadline = session_wide;
+            let (call_timeout, query_deadline) = (bounds.call_timeout, bounds.query_deadline);
+            let servers = loading_server_declared(load, "", move |candidate| {
+                crate::lsp::detect::ServerCandidate {
+                    query_bounds: Some(crate::lsp::detect::QueryBounds {
+                        call_timeout,
+                        query_deadline,
+                        ready_deadline: Some(own),
+                    }),
+                    ..quiescent_signal(candidate)
+                }
+            });
+            let (_storage, outcome) = ingest_with_loading_server(servers, bounds, &artifact).await;
+            if passes {
+                outcome.unwrap_or_else(|e| panic!("{case}: {e}"));
+                continue;
+            }
+            let error = outcome.expect_err(case);
+            let IngestError::CallEdges(CallEdgeError::TimedOut(timed)) = &error else {
+                panic!("{case}: expected a call-edge time-bound refusal, got {error:?}");
+            };
+            assert_eq!(
+                (timed.bound, timed.after, timed.own_bound),
+                ("ready_deadline_ms", own, true),
+                "{case}"
+            );
+            let text = error.to_string();
+            assert!(
+                text.contains(
+                    "`rust` server declaration's query_bounds.ready_deadline_ms = 300 ms"
+                ),
+                "{case}: {text}"
+            );
+        }
     }
 
     /// A server with NO declared ready signal is gated by the probe alone, and

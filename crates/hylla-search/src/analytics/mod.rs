@@ -26,7 +26,7 @@ pub mod communities;
 pub mod community_projection;
 pub mod concept_group;
 #[cfg(test)]
-mod counting_storage;
+pub(crate) mod counting_storage;
 pub(crate) mod endpoint;
 pub mod flow_view;
 pub mod folders;

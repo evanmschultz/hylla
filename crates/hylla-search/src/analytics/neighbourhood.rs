@@ -63,11 +63,14 @@ pub struct TraversalBounds {
     pub max_hops: NonZeroU32,
     /// Distinct nodes returned, starts included.
     pub max_nodes: NonZeroU32,
-    /// Edge rows a hop takes from one node, per side it follows. The walk takes at
-    /// most `max_edges_per_node + 1` rows a side from a hub's edge stream, the last
-    /// only to learn that more exist; the store behind the stream fetches its rows
-    /// a chunk at a time, so it may fetch more than the walk takes. Each capped side
-    /// is reported in [`Truncation::capped_hubs`].
+    /// Followable edges a hop takes from one node, per side it follows: edges
+    /// whose far end is present at the pin and kept by the walk's kind filter.
+    /// A side of at most `max_edges_per_node + 1` rows is taken whole; past that
+    /// the walk reads on in batches, judging each far end, until it meets the
+    /// first followable edge past the cap, only to learn that more exist. Rows
+    /// to refused or absent nodes count against no cap. The store behind the
+    /// stream fetches its rows a chunk at a time, so it may fetch more than the
+    /// walk takes. Each capped side is reported in [`Truncation::capped_hubs`].
     pub max_edges_per_node: NonZeroU32,
 }
 
@@ -80,10 +83,12 @@ pub struct CappedHub {
     /// The side whose read was capped: [`Direction::Out`] or [`Direction::In`], never
     /// [`Direction::Both`].
     pub side: Direction,
-    /// Edge rows the walk took and judged on that side.
+    /// Followable edges the walk kept on that side: edges to nodes present at
+    /// the pin and accepted by the kind filter.
     pub shown: usize,
-    /// A LOWER BOUND on the edge rows left unread on that side. The read stops at the
-    /// first row past the cap, so this is `Some(1)`: "more", never an exact count.
+    /// A LOWER BOUND on the followable edges left unread on that side. The read
+    /// stops at the first followable edge past the cap, so this is `Some(1)`:
+    /// "more", never an exact count.
     pub more: Option<usize>,
 }
 
@@ -125,10 +130,16 @@ pub struct Truncation {
     /// Followable edges from an admitted node to a cut node. A lower bound, for
     /// the same reason.
     pub edges_cut: usize,
-    /// Each node and side whose edges `max_edges_per_node` stopped reading, in the
-    /// order the walk met them. The unread edges count in neither `nodes_cut` nor
-    /// `edges_cut`.
+    /// Each node and side whose followable edges `max_edges_per_node` stopped
+    /// reading, in the order the walk met them. The unread edges count in neither
+    /// `nodes_cut` nor `edges_cut`.
     pub capped_hubs: Vec<CappedHub>,
+    /// Distinct nodes, starts included, that the caller's kind filter refused
+    /// ([`neighbourhood_kept`]) where the walk met them within its hop limit.
+    /// They are never admitted, expanded or cut. A LOWER BOUND: a capped side
+    /// stops reading at the first followable edge past its cap. Always zero for
+    /// [`neighbourhood`].
+    pub left_out: usize,
 }
 
 /// The walked neighbourhood.
@@ -165,8 +176,9 @@ pub async fn neighbourhood(
 
 /// [`neighbourhood`] over only the nodes whose kind `keep` accepts, starts
 /// included. A node it refuses is never admitted, expanded or cut, so it spends
-/// none of `max_nodes`, no path runs through it, and no edge to it is returned
-/// or counted in [`Truncation`].
+/// none of `max_nodes` or of an edge cap, no path runs through it, and no edge
+/// to it is returned. Each one the walk meets within its hop limit is counted
+/// in [`Truncation::left_out`].
 ///
 /// # Errors
 /// As [`neighbourhood`].
@@ -192,6 +204,7 @@ pub async fn neighbourhood_kept(
             continue;
         };
         if !keep(&label.kind) {
+            walk.left_out.insert(start.clone());
             continue;
         }
         if walk.admitted.contains_key(start) {
@@ -217,6 +230,8 @@ pub async fn neighbourhood_kept(
                     at,
                     node,
                     bounds,
+                    keep,
+                    &mut presence,
                     &mut walk.truncation.capped_hubs,
                 )
                 .await?,
@@ -236,6 +251,9 @@ pub async fn neighbourhood_kept(
                     continue;
                 };
                 if !keep(&label.kind) {
+                    if expanding {
+                        walk.left_out.insert(neighbour);
+                    }
                     continue;
                 }
                 if walk.admitted.contains_key(&neighbour) {
@@ -264,6 +282,7 @@ pub async fn neighbourhood_kept(
     }
 
     walk.truncation.nodes_cut = walk.cut.len();
+    walk.truncation.left_out = walk.left_out.len();
     Ok(Subgraph {
         nodes: walk.nodes,
         edges: walk.edges,
@@ -316,13 +335,18 @@ impl Presence {
 }
 
 /// The edges a hop from `node` may follow, paired with the endpoint each reaches,
-/// at most `max_edges_per_node` a side. A side with more is pushed onto `capped`.
+/// at most `max_edges_per_node` followable ones a side. A side with more is
+/// pushed onto `capped`. Edges to refused or absent nodes may ride along; the
+/// walk drops them as it meets them.
+#[allow(clippy::too_many_arguments)]
 async fn followable(
     storage: &dyn Storage,
     scope: &Scope,
     at: SnapshotPredicate,
     node: &NodeId,
     bounds: &TraversalBounds,
+    keep: &(dyn Fn(&str) -> bool + Send + Sync),
+    presence: &mut Presence,
     capped: &mut Vec<CappedHub>,
 ) -> Result<Vec<(Edge, NodeId)>, SearchError> {
     let cap = bounds.max_edges_per_node.get() as usize;
@@ -334,21 +358,23 @@ async fn followable(
         if !follows {
             continue;
         }
-        let (edges, more) = read_side(
+        let (edges, shown) = read_followable_side(
             storage,
             scope,
-            Some(at),
+            at,
             node,
             &bounds.edge_kinds,
             outgoing,
             cap,
+            keep,
+            presence,
         )
         .await?;
-        if more {
+        if let Some(shown) = shown {
             capped.push(CappedHub {
                 id: node.clone(),
                 side,
-                shown: edges.len(),
+                shown,
                 more: Some(1),
             });
         }
@@ -362,6 +388,102 @@ async fn followable(
         }));
     }
     Ok(out)
+}
+
+/// The fewest rows a judged side reads after its first batch, so a long run of
+/// rows to refused or absent nodes costs one label read per batch, not per row.
+const LABEL_BATCH: usize = 256;
+
+/// The rows a judged side reads at most, per followable edge it may show:
+/// a side judged this far is reported as capped.
+const JUDGED_ROWS_PER_SLOT: usize = 4;
+
+/// The edges of `node` in one direction whose label is one of `edge_kinds`
+/// (every edge when empty), at `at`, holding at most `cap` followable ones:
+/// edges whose far end is present and kept by `keep`. The count is `Some`
+/// when at least one more followable edge exists past them.
+///
+/// A side of at most `cap` rows is taken whole, unjudged, with no label read:
+/// the walk judges each far end as it meets it. A side of `cap + 1` rows or
+/// more is judged here in batches, through `presence`, so rows to refused or
+/// absent nodes fill no cap. After the first batch of `cap + 1` rows, each
+/// batch holds at least [`LABEL_BATCH`] rows, so the label reads stay few. The
+/// judging ends at the first followable edge past the cap, or once
+/// `JUDGED_ROWS_PER_SLOT * (cap + 1)` rows are judged: a side the ceiling
+/// ends is reported as capped too, with the followable edges found so far,
+/// though the rows past the ceiling may hold no followable edge.
+#[allow(clippy::too_many_arguments)]
+async fn read_followable_side(
+    storage: &dyn Storage,
+    scope: &Scope,
+    at: SnapshotPredicate,
+    node: &NodeId,
+    edge_kinds: &[String],
+    outgoing: bool,
+    cap: usize,
+    keep: &(dyn Fn(&str) -> bool + Send + Sync),
+    presence: &mut Presence,
+) -> Result<(Vec<Edge>, Option<usize>), SearchError> {
+    let far = |edge: &Edge| {
+        if outgoing {
+            edge.to.clone()
+        } else {
+            edge.from.clone()
+        }
+    };
+    let mut rows = storage.edges(EdgeQuery {
+        scope: Some(scope.clone()),
+        kinds: edge_kinds.iter().map(|k| k.as_str().into()).collect(),
+        from: outgoing.then(|| node.clone()),
+        to: (!outgoing).then(|| node.clone()),
+        snapshot: Some(at),
+        version: None,
+        git: None,
+    });
+    let ceiling = (cap + 1).saturating_mul(JUDGED_ROWS_PER_SLOT);
+    let mut taken = Vec::new();
+    let mut followed = 0usize;
+    let mut judged = 0usize;
+    loop {
+        let want = if judged == 0 {
+            cap + 1
+        } else {
+            (cap + 1 - followed).max(LABEL_BATCH).min(ceiling - judged)
+        };
+        let mut batch = Vec::with_capacity(want);
+        while batch.len() < want {
+            match rows.next().await {
+                Some(edge) => batch.push(edge?),
+                None => break,
+            }
+        }
+        let ended = batch.len() < want;
+        judged += batch.len();
+        if ended && taken.is_empty() {
+            return Ok((batch, None));
+        }
+        let ids: Vec<NodeId> = batch.iter().map(far).collect();
+        presence.learn(storage, scope, Some(at), &ids).await?;
+        for edge in batch {
+            let follows = presence
+                .present
+                .get(&far(&edge))
+                .is_some_and(|label| keep(&label.kind));
+            if follows {
+                if followed == cap {
+                    return Ok((taken, Some(followed)));
+                }
+                followed += 1;
+            }
+            taken.push(edge);
+        }
+        if ended {
+            return Ok((taken, None));
+        }
+        if judged >= ceiling {
+            return Ok((taken, Some(followed)));
+        }
+    }
 }
 
 /// The edges of `node` in one direction whose label is one of `edge_kinds`
@@ -419,6 +541,7 @@ struct Walk {
     edge_keys: HashSet<EdgeKey>,
     cut: HashSet<NodeId>,
     missing: Vec<NodeId>,
+    left_out: HashSet<NodeId>,
     truncation: Truncation,
 }
 
@@ -898,5 +1021,154 @@ mod tests {
                 .collect();
             assert_eq!(got, expected, "{case}");
         }
+    }
+
+    fn package(artifact: &ArtifactRef, segment: &str) -> Node {
+        let mut package = node(artifact, segment);
+        package.core.kind = "deps.Package.cargo".into();
+        package
+    }
+
+    fn no_packages(kind: &str) -> bool {
+        !hylla_model::is_lock_graph_kind(kind)
+    }
+
+    /// The edge cap counts only the edges the walk may follow: edges to nodes
+    /// the kind filter refuses neither fill the cap nor count in `shown`, so a
+    /// hub whose extra edges are all to packages is not reported as capped.
+    #[tokio::test]
+    async fn the_edge_cap_counts_only_edges_to_kept_nodes() {
+        /// (case, packages, code callees, cap, capped shown, left out at least)
+        type Case = (&'static str, usize, usize, u32, Option<usize>, usize);
+        let cases: [Case; 4] = [
+            ("packages past the cap, code within it", 5, 2, 3, None, 5),
+            ("packages past the cap, code at it", 5, 3, 3, None, 5),
+            ("code past the cap among packages", 5, 4, 3, Some(3), 0),
+            ("no packages, code past the cap", 0, 4, 3, Some(3), 0),
+        ];
+        for (case, packages, code, cap, capped, left_out) in cases {
+            let a = artifact();
+            let hub = node(&a, "hub");
+            let mut callees: Vec<Node> = (0..packages)
+                .map(|i| package(&a, &format!("package-{i}")))
+                .collect();
+            callees.extend((0..code).map(|i| node(&a, &format!("callee-{i}"))));
+            let edges = callees.iter().map(|c| edge(&hub, c, "calls")).collect();
+            let mut nodes = vec![hub.clone()];
+            nodes.extend(callees);
+            let storage = store(nodes, edges).await;
+            let mut b = bounds(Direction::Out, 1, 50);
+            b.max_edges_per_node = NonZeroU32::new(cap).unwrap();
+
+            let sub = neighbourhood_kept(
+                &storage,
+                &Scope::Artifact(a),
+                at1(),
+                std::slice::from_ref(&hub.core.id),
+                &b,
+                &no_packages,
+            )
+            .await
+            .expect(case);
+
+            let shown = capped.unwrap_or(code);
+            assert_eq!(sub.nodes.len(), 1 + shown, "{case}");
+            assert_eq!(sub.edges.len(), shown, "{case}");
+            assert!(
+                sub.nodes.iter().all(|n| no_packages(&n.kind)),
+                "{case}: a package was admitted"
+            );
+            let got: Vec<_> = sub
+                .truncation
+                .capped_hubs
+                .iter()
+                .map(|h| (h.side, h.shown, h.more))
+                .collect();
+            let want: Vec<_> = capped
+                .map(|shown| (Direction::Out, shown, Some(1)))
+                .into_iter()
+                .collect();
+            assert_eq!(got, want, "{case}");
+            assert!(
+                sub.truncation.left_out >= left_out && sub.truncation.left_out <= packages,
+                "{case}: left out {}",
+                sub.truncation.left_out
+            );
+        }
+    }
+
+    /// A side whose cap fills early and whose other rows lead to refused nodes
+    /// costs a few label reads, not one per row, and the ceiling on rows
+    /// judged ends it as capped.
+    #[tokio::test]
+    async fn refused_rows_past_a_filled_cap_cost_few_label_reads() {
+        let a = artifact();
+        let hub = node(&a, "hub");
+        let mut callees: Vec<Node> = (0..3).map(|i| node(&a, &format!("callee-{i}"))).collect();
+        callees.extend((0..200).map(|i| package(&a, &format!("package-{i}"))));
+        // Edge rows come in the order of the far ends' ids, so this one is last.
+        callees.push(node(&a, "zz-callee"));
+        let edges = callees.iter().map(|c| edge(&hub, c, "calls")).collect();
+        let mut nodes = vec![hub.clone()];
+        nodes.extend(callees);
+        let storage = CountingNodeRows::new(store(nodes, edges).await);
+        let mut b = bounds(Direction::Out, 1, 1_000);
+        b.max_edges_per_node = NonZeroU32::new(3).unwrap();
+
+        let sub = neighbourhood_kept(
+            &storage,
+            &Scope::Artifact(a),
+            at1(),
+            std::slice::from_ref(&hub.core.id),
+            &b,
+            &no_packages,
+        )
+        .await
+        .expect("walk");
+
+        let reads = storage.label_reads.load(Ordering::SeqCst);
+        assert!(reads <= 4, "label reads: {reads}");
+        let got: Vec<_> = sub
+            .truncation
+            .capped_hubs
+            .iter()
+            .map(|h| (h.side, h.more))
+            .collect();
+        assert_eq!(got, vec![(Direction::Out, Some(1))]);
+        assert!(sub.edges.len() <= 3, "edges: {}", sub.edges.len());
+    }
+
+    /// A start the kind filter refuses is counted, not dropped without a trace,
+    /// and so is each refused node a hop meets.
+    #[tokio::test]
+    async fn refused_starts_and_neighbours_are_counted_as_left_out() {
+        let a = artifact();
+        let serde = package(&a, "serde");
+        let tokio = package(&a, "tokio");
+        let code = node(&a, "code");
+        let storage = store(
+            vec![serde.clone(), tokio.clone(), code.clone()],
+            vec![edge(&code, &tokio, "calls")],
+        )
+        .await;
+
+        let sub = neighbourhood_kept(
+            &storage,
+            &Scope::Artifact(a),
+            at1(),
+            &[serde.core.id.clone(), code.core.id.clone()],
+            &bounds(Direction::Out, 1, 50),
+            &no_packages,
+        )
+        .await
+        .expect("walk");
+
+        assert_eq!(names(&sub), vec![("code".into(), 0)]);
+        assert!(sub.edges.is_empty());
+        assert!(sub.missing_starts.is_empty(), "a refused start is present");
+        assert_eq!(
+            sub.truncation.left_out, 2,
+            "serde as a start, tokio as a hop"
+        );
     }
 }

@@ -13,7 +13,7 @@ use hylla_storage::StorageError;
 
 use super::declaration::Declaration;
 use crate::search::{MatchField, joined, text_piece};
-use crate::settings_request::DecisionsAhead;
+use crate::settings_request::{DecisionsAhead, OpenRequests};
 use crate::{BoardColumns, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
 fn work(error: WorkError) -> PortError {
@@ -60,9 +60,9 @@ impl CardRule<'_> {
     /// The column a decision `settings.db` holds and the board does not yet
     /// will move `card` to, read as search reads it. `None` when no such
     /// decision is on `card`. With no open settings request on the board
-    /// this is two indexed reads; otherwise the requests' rows, their ids
-    /// again inside [`DecisionsAhead::read_on_cards`], one read of the edges
-    /// that name their cards, and the decision rows of those on `card`.
+    /// this is two indexed reads; otherwise the requests' rows, one read of
+    /// the edges that name their cards, and the decision rows of those on
+    /// `card`: the requests' ids are read once, for both.
     async fn decided_column(
         &self,
         card: &NodeId,
@@ -78,9 +78,15 @@ impl CardRule<'_> {
         if pending.is_empty() {
             return Ok(None);
         }
-        let head = self.graph.narrow_head(Vec::new(), pending, at).await?;
+        let head = self
+            .graph
+            .narrow_head(Vec::new(), pending.clone(), at)
+            .await?;
+        let open = OpenRequests::read_of(self.graph, pending, at).await?;
         let cards = BTreeSet::from([card.clone()]);
-        let ahead = DecisionsAhead::read_on_cards(self.graph, &head, self.settings, &cards).await?;
+        let ahead =
+            DecisionsAhead::read_on_cards_in(self.graph, &head, self.settings, open, &cards)
+                .await?;
         Ok(ahead
             .column_of(card, Some(stored))
             .filter(|decided| *decided != stored)
@@ -388,5 +394,164 @@ impl Pieces for BoardPieces {
     /// read fresh.
     async fn parked_lifted(&self) -> Result<bool, PortError> {
         self.declaration.embed_comments().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use camino::Utf8PathBuf;
+    use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
+    use hylla_settings::{SettingsDb, SettingsDecision};
+
+    use super::CardRule;
+    use crate::{
+        AskedChange, Author, DeclaredColumns, NewCard, NewQuestion, SettingsApproval, WorkGraph,
+        WorkLimits, WorkNode,
+    };
+
+    struct World {
+        _dir: tempfile::TempDir,
+        work: WorkGraph,
+        settings: SettingsDb,
+        limits: WorkLimits,
+    }
+
+    async fn world() -> World {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
+        cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits definition"));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+        let work = WorkGraph::open_at(&path, &cascade)
+            .await
+            .expect("open work graph");
+        let settings = SettingsDb::open(
+            Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path"),
+        )
+        .await
+        .expect("open settings");
+        let limits = WorkLimits::resolve(&cascade).expect("limits");
+        World {
+            _dir: dir,
+            work,
+            settings,
+            limits,
+        }
+    }
+
+    fn who() -> Author {
+        Author::new("orch").expect("author")
+    }
+
+    async fn card(w: &World, key: &str) -> WorkNode {
+        w.work
+            .create_card(
+                NewCard {
+                    key: format!("card-{key}"),
+                    author: who(),
+                    title: key.to_owned(),
+                    column: "waiting".to_owned(),
+                    body: "a card".to_owned(),
+                    to: Vec::new(),
+                },
+                &DeclaredColumns::new(["waiting"]).expect("columns"),
+            )
+            .await
+            .expect("card")
+    }
+
+    /// A settings request on `card`, asking to set `probe.<key>`.
+    async fn ask(w: &World, card: &WorkNode, key: &str) -> WorkNode {
+        let copy = w.settings.scratch_copy().await.expect("copy");
+        copy.db()
+            .setting_set(&format!("probe.{key}"), &serde_json::json!(true))
+            .await
+            .expect("write the copy");
+        let changes = copy.changes().await.expect("compare");
+        w.work
+            .ask_settings(
+                &card.id,
+                NewQuestion {
+                    key: key.to_owned(),
+                    author: who(),
+                    title: "Approve changing Probe?".to_owned(),
+                    body: "One setting.".to_owned(),
+                    refs: Vec::new(),
+                    to: Vec::new(),
+                    terminal: None,
+                },
+                AskedChange {
+                    reason: None,
+                    calls: Vec::new(),
+                    changes,
+                },
+                &w.limits,
+            )
+            .await
+            .expect("ask")
+    }
+
+    /// Records `settings.db`'s Approve of `question` and nothing on the board.
+    async fn approve(w: &World, question: &WorkNode) {
+        let Some(SettingsApproval::Request { changes, .. }) = &question.settings_approval else {
+            panic!("not a request");
+        };
+        w.settings
+            .settings_request_decide(question.id.as_str(), SettingsDecision::Approve, changes)
+            .await
+            .expect("record only");
+    }
+
+    /// What [`CardRule::decided_column`] finds for `card`, stored in
+    /// `waiting`, and the `work.db` reads it makes.
+    async fn decided_reads(w: &World, card: &WorkNode) -> (Option<String>, usize) {
+        let columns = crate::board_columns(&w.settings).await.expect("columns");
+        let rule = CardRule {
+            graph: &w.work,
+            settings: &w.settings,
+            columns: &columns,
+        };
+        w.work.observe_reads(true).expect("reader observer");
+        let found = rule
+            .decided_column(&card.id, "waiting")
+            .await
+            .expect("decided column");
+        let reads = w.work.observe_reads(false).expect("reader observer").len();
+        (found, reads)
+    }
+
+    /// The column a decision sends a card to reads the open requests' ids
+    /// once, however the request on the card stands: none open on the board,
+    /// one open on another card, one open on this card with no decision, and
+    /// that one decided.
+    #[tokio::test]
+    async fn the_decided_column_reads_the_open_request_ids_once() {
+        let w = world().await;
+        let asked = card(&w, "asked").await;
+        let none_open = decided_reads(&w, &asked).await;
+        let other = card(&w, "other").await;
+        ask(&w, &other, "elsewhere").await;
+        let open_elsewhere = decided_reads(&w, &asked).await;
+        let question = ask(&w, &asked, "here").await;
+        let open_here = decided_reads(&w, &asked).await;
+        approve(&w, &question).await;
+        let decided = decided_reads(&w, &asked).await;
+        let done = crate::settings_request::decided_column(&w.settings)
+            .await
+            .expect("declared");
+        let seen = [none_open, open_elsewhere, open_here, decided];
+        eprintln!("DECIDED_COLUMN_READS {seen:?}");
+        assert_eq!(
+            seen.iter()
+                .map(|(found, _)| found.clone())
+                .collect::<Vec<_>>(),
+            vec![None, None, None, Some(done)],
+            "only the decision on the card moves it"
+        );
+        assert_eq!(
+            seen.iter().map(|(_, reads)| *reads).collect::<Vec<_>>(),
+            vec![2, 8, 8, 11],
+            "what each read costs: {seen:?}"
+        );
     }
 }

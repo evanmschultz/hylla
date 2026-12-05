@@ -13,6 +13,7 @@ mod evict_inventory_doc_route;
 mod lane_worktree;
 mod lockfile_reingest;
 mod ni_path_ids_root_relative;
+mod no_document_message_while_a_macro_expands;
 mod pipeline;
 mod prompt_taxonomy_covers_minted_kinds;
 mod refutation_bubble_sqlite;

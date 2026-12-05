@@ -193,8 +193,9 @@ pub const REGISTRY: &[ToolSpec] = &[
                   artifact ingested structural-only (no embeddings, no summaries). Vector search \
                   is exact unless the operator declared the approximate index. Every cut is \
                   counted in `cuts` and in each part's `truncated`. The graph part seeds from the \
-                  top text hits unless `seeds` is given; direction defaults to out. Records no \
-                  activation.",
+                  top text hits unless `seeds` is given; direction defaults to out. The graph \
+                  part leaves package and lock file nodes out unless graph.include_packages is \
+                  true, and counts them in cuts.packages_left_out. Records no activation.",
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::R,

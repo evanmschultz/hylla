@@ -372,7 +372,8 @@ type Sent = Vec<Result<Vec<SymbolLocation>, LspError>>;
 
 /// Asks what implements every query, a chunk at a time through `send`; follows
 /// each implementor site a chunk's answers name to its declaration, in one
-/// request per position not yet asked in the session, sent together; and pairs
+/// request per position the session has no non-empty answer for, sent
+/// together; and pairs
 /// every declaration found with the query whose site led to it.
 ///
 /// Each query is asked at a declaration's own name in the project, so a ready
@@ -500,7 +501,16 @@ fn follow<'d>(
     // silent server's deadline is still one deadline spent.
     let mut failed = false;
     let fails_the_chunk = |e: &LspError| !matches!(e, LspError::Refused { .. });
-    for (query, answer) in queries.iter().zip(send(Hop::Implementation, &asked)) {
+    let answers = send(Hop::Implementation, &asked);
+    if answers.len() != asked.len() {
+        let wrong = wrong_length(Hop::Implementation, asked.len(), answers.len());
+        return Followed {
+            per_query: queries.iter().map(|_| Err(copied(&wrong))).collect(),
+            unsupported: false,
+            site_refusal: None,
+        };
+    }
+    for (query, answer) in queries.iter().zip(answers) {
         if stopped {
             failed |= answer.as_ref().is_err_and(fails_the_chunk);
             steps.push(Ok(Vec::new()));
@@ -594,15 +604,7 @@ fn follow<'d>(
         if answers.len() == followed.len() {
             fresh.extend(positions.zip(answers));
         } else {
-            let short = LspError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "the {PASS} pass sent a batch of {asked} definition asks and was \
-                     answered {answered} of {asked}",
-                    asked = followed.len(),
-                    answered = answers.len(),
-                ),
-            ));
+            let short = wrong_length(Hop::Definition, followed.len(), answers.len());
             fresh.extend(positions.map(|position| (position, Err(copied(&short)))));
         }
     }
@@ -692,6 +694,23 @@ fn follow<'d>(
     }
 }
 
+/// The failure of a batch of `asked` asks of `hop` that the server answered
+/// with `answered` answers: pairing them up would hand a position another
+/// position's answer.
+fn wrong_length(hop: Hop, asked: usize, answered: usize) -> LspError {
+    let hop = match hop {
+        Hop::Implementation => "implementation",
+        Hop::Definition => "definition",
+    };
+    LspError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!(
+            "the {PASS} pass sent a batch of {asked} {hop} asks and was answered \
+             {answered} of {asked}"
+        ),
+    ))
+}
+
 /// Each query's answer when its chunk's sites are not followed: its failure,
 /// or its unplaceable site's, else nothing found.
 fn unfollowed(steps: Vec<Result<Vec<Step>, LspError>>) -> Vec<Result<Vec<Implementor>, LspError>> {
@@ -725,8 +744,9 @@ fn share(
 
 /// The same failure again, variant and fields, a `BatchStopped`'s copy of
 /// the deadline that stopped its batch too. `LspError` is not `Clone`
-/// because `std::io::Error` is not, so an I/O source is rebuilt with its own
-/// kind and message.
+/// because `std::io::Error` is not, so an I/O source is rebuilt from its kind
+/// and message only: the copy loses the raw OS error code and the source
+/// chain.
 fn copied(error: &LspError) -> LspError {
     use LspError as E;
     let io = |source: &std::io::Error| std::io::Error::new(source.kind(), source.to_string());
@@ -1535,6 +1555,53 @@ mod tests {
             "{failure:?}"
         );
         assert_eq!(definition_batches, 1, "no later chunk is sent");
+    }
+
+    /// An implementation batch answered with fewer or more answers than
+    /// positions fails the pass with a named error, follows no site, and no
+    /// later chunk is sent: pairing them up would hand a query another
+    /// query's implementors.
+    #[test]
+    fn an_implementation_batch_of_the_wrong_length_fails_the_pass_named() {
+        for (name, answers) in [("short", 3), ("long", 5)] {
+            let world = World::new();
+            let mut implementation_batches = 0;
+            let mut definition_batches = 0;
+            let failure = world
+                .answered(|hop, asked| match hop {
+                    Hop::Implementation => {
+                        implementation_batches += 1;
+                        asked
+                            .iter()
+                            .cycle()
+                            .take(answers)
+                            .map(|q| Ok(vec![below(q, 10)]))
+                            .collect()
+                    }
+                    Hop::Definition => {
+                        definition_batches += 1;
+                        asked.iter().map(|q| five_below(q, 0)).collect()
+                    }
+                })
+                .err()
+                .unwrap_or_else(|| panic!("{name}: a batch of the wrong length fails the pass"));
+            assert!(
+                matches!(
+                    &failure,
+                    PassFailure::Server(LspError::Io(e))
+                        if e.kind() == std::io::ErrorKind::InvalidData
+                            && e.to_string().contains(&format!(
+                                "4 implementation asks and was answered {answers} of 4"
+                            ))
+                ),
+                "{name}: {failure:?}"
+            );
+            assert_eq!(implementation_batches, 1, "{name}: no later chunk is sent");
+            assert_eq!(
+                definition_batches, 0,
+                "{name}: no site of the batch is followed"
+            );
+        }
     }
 
     /// Every query that reads a failed site gets the server's failure: the

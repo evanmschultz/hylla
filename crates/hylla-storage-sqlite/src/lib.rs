@@ -1068,6 +1068,13 @@ pub enum SqliteError {
     )]
     TransactionLeftOpen,
 
+    /// A file opener was given SQLite's `:memory:` name. Each connection
+    /// would get its own empty database, so reads would miss what writes
+    /// stored; [`SqliteStorage::open_in_memory`] opens one shared in-memory
+    /// store.
+    #[error("`:memory:` names no file; open an in-memory store with open_in_memory")]
+    MemoryNameIsNoFile,
+
     /// The runtime shut down before the operation's turn on the connection
     /// came, so none of it ran.
     #[error("the runtime shut down before the storage operation ran; nothing was read or written")]
@@ -1669,8 +1676,9 @@ impl SqliteStorage {
     /// [`SqliteError::WriteContentionUndeclared`].
     ///
     /// # Errors
-    /// Returns [`SqliteError::Backend`] if SQLite fails to open the database
-    /// file.
+    /// Returns [`SqliteError::MemoryNameIsNoFile`] for `:memory:`: use
+    /// [`open_in_memory`](Self::open_in_memory). Returns
+    /// [`SqliteError::Backend`] if SQLite fails to open the database file.
     pub async fn open_local(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
         Self::open_local_as(path, StoreRole::Corpus).await
     }
@@ -2938,6 +2946,35 @@ mod tests {
             let store = SqliteStorage::open_in_memory_as(role).await.expect(case);
             assert_eq!(store.role(), role, "{case}");
             assert_eq!(store.conn.database(), ":memory:", "{case}");
+        }
+    }
+
+    /// Each file opener refuses SQLite's `:memory:` name and names the
+    /// in-memory opener: its two connections would each get an empty database.
+    #[tokio::test]
+    async fn file_openers_refuse_the_memory_name() {
+        let policy = WriteContention::from_millis(5_000, 8, 5, 200).expect("policy");
+        let cases: [(&str, Result<SqliteStorage, SqliteError>); 3] = [
+            ("open_local", SqliteStorage::open_local(":memory:").await),
+            (
+                "open_local_as",
+                SqliteStorage::open_local_as(":memory:", StoreRole::Work).await,
+            ),
+            (
+                "open_corpus_file",
+                SqliteStorage::open_corpus_file(":memory:", policy)
+                    .await
+                    .map(|(storage, _)| storage),
+            ),
+        ];
+        for (case, opened) in cases {
+            match opened {
+                Err(err @ SqliteError::MemoryNameIsNoFile) => {
+                    assert!(err.to_string().contains("open_in_memory"), "{case}: {err}");
+                }
+                Err(other) => panic!("{case}: wrong error {other}"),
+                Ok(_) => panic!("{case}: opened `:memory:` as a file"),
+            }
         }
     }
 

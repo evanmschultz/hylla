@@ -164,8 +164,13 @@ impl Conn {
     /// read or locked until the first operation.
     ///
     /// # Errors
+    /// [`SqliteError::MemoryNameIsNoFile`] for `:memory:`, whose write and
+    /// read connections would each get their own empty database;
     /// [`SqliteError::Backend`] if SQLite refuses the open.
     pub(crate) async fn open_local(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
+        if path.as_ref() == Path::new(IN_MEMORY) {
+            return Err(SqliteError::MemoryNameIsNoFile);
+        }
         let path = path.as_ref().to_path_buf();
         let database = path.display().to_string().into();
         let write_path = path.clone();

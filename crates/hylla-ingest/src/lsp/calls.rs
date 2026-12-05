@@ -60,7 +60,7 @@ pub struct ServerTimedOut {
     pub path: Utf8PathBuf,
     /// What was asked: the readiness probe or the request method.
     pub request: String,
-    /// The declared session bound that expired, by its settings name.
+    /// The declared bound that expired, by its settings name.
     pub bound: &'static str,
     /// The declared value of `bound`.
     #[serde(rename = "after_ms", serialize_with = "millis")]
@@ -76,7 +76,8 @@ pub struct ServerTimedOut {
     pub still_loading: bool,
     /// Whether `bound` is declared by the server's own declaration
     /// (`query_bounds`) rather than the session-wide `lsp.session_bounds`, so
-    /// the message points at the setting that really holds it.
+    /// the message points at the setting that really holds it; the ready bound
+    /// is the server's own only when its declaration names one.
     #[serde(rename = "declared_by_server")]
     pub own_bound: bool,
     /// bage's refusal, verbatim.
@@ -104,11 +105,16 @@ impl std::fmt::Display for Fix<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self(bound, language, own) = self;
         if *own {
+            let ready = if *bound == "ready_deadline_ms" {
+                ", \"ready_deadline_ms\": <ms>"
+            } else {
+                ""
+            };
             write!(
                 f,
                 "`hylla lsp add {language} … --query-bounds '{{\"call_timeout_ms\": <ms>, \
-                 \"query_deadline_ms\": <ms>}}'`, with the rest of its declaration as `hylla lsp \
-                 list` shows it"
+                 \"query_deadline_ms\": <ms>{ready}}}'`, with the rest of its declaration as \
+                 `hylla lsp list` shows it"
             )
         } else {
             write!(
@@ -211,7 +217,7 @@ pub struct ServerNotReady {
     /// How many times the server withdrew its ready signal while the batch
     /// this request belongs to ran.
     pub withdrawals: u64,
-    /// The declared session bound that ran out, by its settings name.
+    /// The declared bound that ran out, by its settings name.
     pub bound: &'static str,
     /// The declared value of `bound`.
     #[serde(rename = "after_ms", serialize_with = "millis")]
@@ -501,7 +507,7 @@ impl WarmUp {
         let loading: Arc<std::sync::Mutex<BTreeSet<String>>> = Arc::new(std::sync::Mutex::new(
             sessions.scopes().map(|s| s.label().to_owned()).collect(),
         ));
-        let reporter = still_loading(Arc::clone(&loading), sessions.ready_deadline(), started);
+        let reporter = still_loading(Arc::clone(&loading), sessions.ready_wait().clone(), started);
         Self {
             gate: Arc::new(Gate {
                 ready: Arc::clone(ready),
@@ -734,14 +740,20 @@ fn answer_at<T>(
     }
 }
 
-/// Says, at each twentieth of the declared ready deadline, which servers are
-/// still loading their projects and how much of the deadline has gone, until
-/// none is: a warm-up that runs for minutes otherwise reads as a hang.
+/// Says, at each twentieth of the longest declared ready deadline, which
+/// servers are still loading their projects and how much of that deadline
+/// has gone, naming where it is declared, until none is: a warm-up that runs
+/// for minutes otherwise reads as a hang.
 fn still_loading(
     loading: Arc<std::sync::Mutex<BTreeSet<String>>>,
-    deadline: Duration,
+    wait: crate::lsp::session::ReadyWait,
     started: std::time::Instant,
 ) -> tokio::task::JoinHandle<()> {
+    let deadline = wait.deadline;
+    let declared = match &wait.declared_by {
+        Some(language) => Declared("ready_deadline_ms", language, true).to_string(),
+        None => Declared("ready_deadline_ms", "", false).to_string(),
+    };
     let every = (deadline / 20).max(Duration::from_millis(1));
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(every);
@@ -762,7 +774,7 @@ fn still_loading(
                 elapsed_s = started.elapsed().as_secs(),
                 ready_deadline_s = deadline.as_secs(),
                 "language servers still loading their projects ({} of {} s of the declared \
-                 lsp.session_bounds.ready_deadline_ms): {}",
+                 {declared}): {}",
                 started.elapsed().as_secs(),
                 deadline.as_secs(),
                 waiting.join(", ")
@@ -885,8 +897,11 @@ fn refusal_with_hint(
                 after,
                 per_attempt,
                 still_loading,
-                // The readiness bound is always session-wide.
-                own_bound: own.is_some() && bound != "ready_deadline_ms",
+                own_bound: if bound == "ready_deadline_ms" {
+                    own.is_some_and(|b| b.ready_deadline.is_some())
+                } else {
+                    own.is_some()
+                },
                 cause,
             }))
         }
@@ -1800,12 +1815,15 @@ class K {
 
     /// A server whose declaration carries its own query limits is refused
     /// naming THOSE limits and that declaration, never the session-wide row
-    /// it did not run under; the readiness bound stays session-wide.
+    /// it did not run under; its readiness bound is named where it is
+    /// declared too: in the server's declaration when it declares one, else
+    /// session-wide.
     #[test]
     fn a_servers_own_query_limit_is_named_where_it_is_declared() {
         let own = Some(crate::lsp::detect::QueryBounds {
             call_timeout: Duration::from_secs(300),
             query_deadline: Duration::from_secs(300),
+            ready_deadline: None,
         });
         let expired = NotReady {
             path: Utf8PathBuf::from("src/lib.rs"),
@@ -1857,7 +1875,7 @@ class K {
             "{not_ready}"
         );
 
-        let probe = NotReady {
+        let probe = |after| NotReady {
             path: Utf8PathBuf::from("src/lib.rs"),
             source: Box::new(LspError::ReadySignalDeadline {
                 signal: Box::new(bage::lsp::ReadySignal {
@@ -1866,26 +1884,52 @@ class K {
                     mode: bage::lsp::ReadyMode::Latest,
                 }),
                 latest: None,
-                after: Duration::from_secs(120),
+                after,
                 stderr: bage::lsp::StderrTail::default(),
             }),
             asked: GateAsked::Nowhere,
         };
-        let loading = refusal_with_hint(
-            "rust",
-            "rust-analyzer",
-            None,
-            probe,
-            Duration::from_secs(120),
-            own,
-            Utf8Path::new("/root"),
-        );
-        assert!(
-            loading
-                .to_string()
-                .contains("lsp.session_bounds.ready_deadline_ms = 120000 ms"),
-            "{loading}"
-        );
+        let own_ready = own.map(|b| crate::lsp::detect::QueryBounds {
+            ready_deadline: Some(Duration::from_secs(600)),
+            ..b
+        });
+        for (case, bounds, after, named, fix) in [
+            (
+                "own query bounds, session-wide ready bound",
+                own,
+                120,
+                "lsp.session_bounds.ready_deadline_ms = 120000 ms",
+                "hylla settings set lsp.session_bounds '{\"ready_deadline_ms\": <ms>}'",
+            ),
+            (
+                "own ready bound",
+                own_ready,
+                600,
+                "`rust` server declaration's query_bounds.ready_deadline_ms = 600000 ms",
+                "--query-bounds '{\"call_timeout_ms\": <ms>, \"query_deadline_ms\": <ms>, \"ready_deadline_ms\": <ms>}'",
+            ),
+        ] {
+            let loading = refusal_with_hint(
+                "rust",
+                "rust-analyzer",
+                None,
+                probe(Duration::from_secs(after)),
+                Duration::from_secs(120),
+                bounds,
+                Utf8Path::new("/root"),
+            );
+            let CallEdgeError::TimedOut(timed) = &loading else {
+                panic!("{case}: expected the time-bound refusal, got {loading:?}");
+            };
+            assert_eq!(timed.own_bound, bounds == own_ready, "{case}");
+            let told = loading.to_string();
+            for needle in [named, fix] {
+                assert!(
+                    told.contains(needle),
+                    "{case}: missing {needle:?} in {told}"
+                );
+            }
+        }
     }
 
     /// A call question a silent server's batch gave up is refused as the
@@ -1910,6 +1954,7 @@ class K {
         let own = Some(crate::lsp::detect::QueryBounds {
             call_timeout: Duration::from_secs(300),
             query_deadline: Duration::from_secs(600),
+            ready_deadline: None,
         });
         for (name, bounds) in [("session bounds", None), ("own bounds", own)] {
             let refused = |path: &str, source: LspError| {

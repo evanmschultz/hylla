@@ -76,6 +76,12 @@ pub struct GraphPart {
     /// Most nodes walked. Omit for the declared `query.graph.max_nodes`.
     #[serde(default)]
     pub max_nodes: Option<u32>,
+    /// Walk package and lock file nodes too. Off by default: the walk leaves
+    /// them out, spends no limit on them, runs no path through them, and counts
+    /// them in `cuts.packages_left_out`. A keyword `kind` that names their kind,
+    /// or a seed that is one, keeps them for the whole walk, from every seed.
+    #[serde(default)]
+    pub include_packages: bool,
 }
 
 /// Per-query weights, each from 0 to 1. Omitted = the declared value.
@@ -191,6 +197,11 @@ pub struct QueryCutsDto {
     pub below_min_score: usize,
     /// Candidates past `k`.
     pub past_k: usize,
+    /// Package and lock file nodes the graph part's walk met and left out,
+    /// because nothing asked for them (`graph.include_packages`, a keyword
+    /// `kind` that names their kind, or a seed that is one). At least this
+    /// many: a capped hub's unread edges are not counted.
+    pub packages_left_out: usize,
 }
 
 /// `hylla_query` output.
@@ -277,7 +288,9 @@ impl HyllaServer {
                        embeddings, no summaries). Vector search is exact unless the operator \
                        declared the approximate index. Every cut is counted in `cuts` and in each part's \
                        `truncated`. The graph part seeds from the top text hits unless `seeds` \
-                       is given; direction defaults to out. Records no activation."
+                       is given; direction defaults to out. The graph part leaves package and \
+                       lock file nodes out unless graph.include_packages is true, and counts \
+                       them in cuts.packages_left_out. Records no activation."
     )]
     async fn hylla_query_tool(
         &self,
@@ -441,7 +454,7 @@ impl HyllaServer {
                         max_nodes: declared.count("query.graph.max_nodes"),
                         max_edges_per_node: hylla_search::analytics::WIDE_EDGE_CAP,
                     },
-                    include_packages: false,
+                    include_packages: part.include_packages,
                 })
             }
             None => None,
@@ -526,6 +539,10 @@ impl HyllaServer {
                 hidden_by_scope: result.filtered,
                 below_min_score: result.below_min_score,
                 past_k: result.elided,
+                packages_left_out: result
+                    .graph
+                    .as_ref()
+                    .map_or(0, |walk| walk.truncation.left_out),
             },
             approximate: result.approximate,
             read_at: read_at(bounded.at),
@@ -1084,5 +1101,45 @@ mod tests {
             db.setting_list(None).await.expect("list").items.is_empty(),
             "a refusal writes nothing"
         );
+    }
+
+    /// The graph part leaves packages out of its walk and counts them in
+    /// `cuts`; `graph.include_packages` brings them back.
+    #[tokio::test]
+    async fn the_graph_part_counts_left_out_packages_and_includes_them_when_asked() {
+        let f = fixture().await;
+        let serde = node("deps/serde", "deps.Package.cargo", "serde", 1);
+        f.storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact()),
+                evict_file_paths: Vec::new(),
+                edges: vec![calls(&f.parser, &serde)],
+                nodes: vec![serde.clone()],
+            })
+            .await
+            .expect("apply the package");
+        let server = server(&f, ScopeBinding::unrestricted());
+        let seeds = [f.parser.core.id.to_string()];
+
+        for (case, include_packages, walked, left_out) in
+            [("default", false, false, 1), ("asked for", true, true, 0)]
+        {
+            let out = server
+                .run_query(params(json!({
+                    "graph": {"seeds": seeds, "include_packages": include_packages},
+                })))
+                .await
+                .expect(case);
+            let graph = out.graph.as_ref().expect("graph part returned");
+            assert_eq!(
+                graph
+                    .nodes
+                    .iter()
+                    .any(|n| n.id == serde.core.id.to_string()),
+                walked,
+                "{case}"
+            );
+            assert_eq!(out.cuts.packages_left_out, left_out, "{case}");
+        }
     }
 }

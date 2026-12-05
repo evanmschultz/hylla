@@ -163,7 +163,8 @@
         "query_bounds": {
           "call_timeout_ms": 600000,
           "query_deadline_ms": 600000,
-          "why": "rust-analyzer expands a large proc macro the first time a position inside it is asked about, and answers only then: definition queries on the imports of a Tauri crate whose generate_handler![...] lists 217 commands took 84 to 241 s on a 12-core machine whose load reached about 130. 600 s is about 2.5 times the slowest answer measured, so a loaded machine still gets it, and a server that truly hangs still fails loudly within 10 minutes. Both limits move together because an attempt cut off sooner is asked again from the start."
+          "ready_deadline_ms": 600000,
+          "why": "rust-analyzer expands a large proc macro the first time a position inside it is asked about, and answers only then: definition queries on the imports of a Tauri crate whose generate_handler![...] lists 217 commands took 84 to 241 s on a 12-core machine whose load reached about 130. 600 s is about 2.5 times the slowest answer measured, so a loaded machine still gets it, and a server that truly hangs still fails loudly within 10 minutes. The call and query limits move together because an attempt cut off sooner is asked again from the start. The ready limit is 600 s too, in place of the session-wide 120 s: a first ingest of a large workspace builds every build script and proc macro before the server says it is ready, and two such ingests of that workspace ran out of 120 s."
         }
       }
     ],

@@ -41,6 +41,15 @@
 //! pair them wrongly. The log gains one `{"released": [ID, ...]}` line per
 //! group, its ids in the order written.
 //!
+//! `--expand EXPAND` holds back the reply to the first request of one method
+//! asked on a line holding a text, as rust-analyzer holds an ask into a big
+//! macro call while it expands the call. The reply is written once the server
+//! has read a declared count of further requests with no document message
+//! (`didOpen`, `didChange`, `didClose`) among them: each document message
+//! starts the count over, as each change makes rust-analyzer start the
+//! expansion over. The log gains one `{"restarted": ID}` line per start over
+//! and one `{"released": [ID]}` line when the reply is written.
+//!
 //! `relay` runs PROGRAM, passes both streams through, and sends NOTES after
 //! each message of PROGRAM's that holds TEXT, as gopls says more after its load.
 
@@ -90,6 +99,21 @@ struct Script {
     log: String,
     /// The replies written a declared group at a time; `None` holds none.
     hold: Option<Hold>,
+    /// The one reply held while a macro call expands; `None` holds none.
+    expand: Option<Expand>,
+}
+
+/// Which reply stands for an ask into a big macro call, and how many
+/// further requests, read with no document message among them, end its
+/// expansion.
+#[derive(Debug, Clone, PartialEq)]
+struct Expand {
+    /// The method of the request whose reply is held.
+    method: String,
+    /// Text the asked line must hold; empty: any line.
+    at: String,
+    /// How many further requests end the expansion; above zero.
+    after: usize,
 }
 
 /// Which replies are held back, and how many are written together.
@@ -132,6 +156,7 @@ impl Default for Script {
             names: None,
             log: String::new(),
             hold: None,
+            expand: None,
         }
     }
 }
@@ -191,6 +216,7 @@ const OPTIONS: &[(&str, Setter)] = &[
         Ok(())
     }),
     ("--hold", |s, v| hold(&v).map(|h| s.hold = Some(h))),
+    ("--expand", |s, v| expand(&v).map(|e| s.expand = Some(e))),
 ];
 
 /// A JSON object `{"method", "at", "groups"}`: `at` may be left out, and
@@ -230,6 +256,41 @@ fn hold(value: &str) -> Result<Hold, String> {
         method: method.to_owned(),
         at: at.to_owned(),
         groups,
+    })
+}
+
+/// A JSON object `{"method", "at", "after"}`: `at` may be left out, and
+/// `after` is a count above zero.
+fn expand(value: &str) -> Result<Expand, String> {
+    let expand: Value =
+        serde_json::from_str(value).map_err(|e| format!("{value:?} is no JSON object: {e}"))?;
+    if let Some(key) = expand.as_object().and_then(|keys| {
+        keys.keys()
+            .find(|key| !["method", "at", "after"].contains(&key.as_str()))
+    }) {
+        return Err(format!("the expansion {value} has an unknown key {key:?}"));
+    }
+    let method = expand["method"]
+        .as_str()
+        .ok_or_else(|| format!("the expansion {value} names no method"))?;
+    let at = match &expand["at"] {
+        Value::Null => "",
+        Value::String(at) => at,
+        _ => {
+            return Err(format!(
+                "the expansion {value} has an `at` that is no string"
+            ));
+        }
+    };
+    let after = expand["after"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n > 0)
+        .ok_or_else(|| format!("the expansion {value} declares no count above zero"))?;
+    Ok(Expand {
+        method: method.to_owned(),
+        at: at.to_owned(),
+        after,
     })
 }
 
@@ -302,6 +363,11 @@ struct State {
     held: Vec<Value>,
     /// How many of the hold's groups have been written.
     released: usize,
+    /// The expanding reply, and how many requests the server has read since
+    /// it was held or last started over.
+    expanding: Option<(Value, usize)>,
+    /// Whether the declared expansion's request has been read.
+    expanded: bool,
 }
 
 struct Server {
@@ -352,6 +418,9 @@ impl Server {
             method,
             Some("textDocument/didClose" | "textDocument/didChange")
         );
+        if closed || method == Some("textDocument/didOpen") {
+            self.start_expansion_over()?;
+        }
         if closed && self.script.names.is_some() {
             // Read from the workspace again until it is opened anew: a test
             // writes each change to disk, and this server applies no edit.
@@ -398,10 +467,80 @@ impl Server {
         Ok(true)
     }
 
-    /// Writes `reply` to a `method` request, unless the declared hold takes
-    /// it: then it waits until its group is full, and the whole group is
-    /// written last-read first, after one `released` line in the log.
+    /// Writes `reply` to a `method` request, unless the declared expansion
+    /// or the declared hold takes it: under the hold it waits until its group
+    /// is full, and the whole group is written last-read first, after one
+    /// `released` line in the log.
     fn reply(&self, method: Option<&str>, params: &Value, reply: Value) -> io::Result<()> {
+        let Some(reply) = self.expanding(method, params, reply) else {
+            return Ok(());
+        };
+        self.held_or_written(method, params, reply)?;
+        self.count_toward_expansion()
+    }
+
+    /// `reply`, unless it is the declared expansion's: then it is held, and
+    /// `None`.
+    fn expanding(&self, method: Option<&str>, params: &Value, reply: Value) -> Option<Value> {
+        let Some(expand) = &self.script.expand else {
+            return Some(reply);
+        };
+        let mut state = lock(&self.state);
+        if state.expanded || !asks_at(method, params, &expand.method, &expand.at, &state.docs) {
+            return Some(reply);
+        }
+        state.expanded = true;
+        state.expanding = Some((reply, 0));
+        None
+    }
+
+    /// A document message arrived: the expansion under way starts over.
+    fn start_expansion_over(&self) -> io::Result<()> {
+        let restarted = {
+            let mut state = lock(&self.state);
+            let Some((reply, read)) = state.expanding.as_mut() else {
+                return Ok(());
+            };
+            *read = 0;
+            reply["id"].clone()
+        };
+        if let Some(log) = &self.log {
+            writeln!(lock(log), "{}", json!({"restarted": restarted}))?;
+        }
+        Ok(())
+    }
+
+    /// One more request was read while the expansion runs: once it has read
+    /// its declared count, the held reply is written.
+    fn count_toward_expansion(&self) -> io::Result<()> {
+        let done = {
+            let mut state = lock(&self.state);
+            let after = self.script.expand.as_ref().map_or(0, |expand| expand.after);
+            let Some((_, read)) = state.expanding.as_mut() else {
+                return Ok(());
+            };
+            *read += 1;
+            if *read < after {
+                return Ok(());
+            }
+            state.expanding.take()
+        };
+        let Some((reply, _)) = done else {
+            return Ok(());
+        };
+        if let Some(log) = &self.log {
+            writeln!(lock(log), "{}", json!({"released": [&reply["id"]]}))?;
+        }
+        self.write(&reply)
+    }
+
+    /// Writes `reply`, or holds it as the declared hold says.
+    fn held_or_written(
+        &self,
+        method: Option<&str>,
+        params: &Value,
+        reply: Value,
+    ) -> io::Result<()> {
         let group = {
             let mut state = lock(&self.state);
             let size = self.script.hold.as_ref().and_then(|hold| {
@@ -1306,6 +1445,21 @@ mod tests {
                     });
                 },
             ),
+            (
+                "expansion at a line",
+                &[
+                    "0",
+                    "--expand",
+                    r#"{"method": "textDocument/definition", "at": "handler![", "after": 3}"#,
+                ],
+                |s| {
+                    s.expand = Some(Expand {
+                        method: "textDocument/definition".to_owned(),
+                        at: "handler![".to_owned(),
+                        after: 3,
+                    });
+                },
+            ),
         ];
         for (name, args, expect) in cases {
             let mut want = Script::default();
@@ -1360,6 +1514,19 @@ mod tests {
             (
                 &["0", "m", "--hold", r#"{"method": "m", "groups": [2]}"#],
                 "is muted",
+            ),
+            (&["0", "--expand", "[]"], "names no method"),
+            (
+                &["0", "--expand", r#"{"method": "m", "at": 1, "after": 1}"#],
+                "no string",
+            ),
+            (
+                &["0", "--expand", r#"{"method": "m", "after": 0}"#],
+                "no count above zero",
+            ),
+            (
+                &["0", "--expand", r#"{"method": "m", "count": 1}"#],
+                "unknown key \"count\"",
             ),
         ];
         for (args, needle) in cases {
@@ -1774,6 +1941,80 @@ mod tests {
                 Value::Null,
             ]
         );
+    }
+
+    /// Under a declared expansion, the first reply it takes waits until the
+    /// server has read its count of further requests with no document
+    /// message among them, and a document message starts the count over.
+    /// Every other reply, a later ask at the same line too, is written at once.
+    #[test]
+    fn an_expanding_reply_waits_out_its_count_and_starts_over_on_a_document_message() {
+        let uri = "file:///w/lib.rs";
+        let text =
+            "pub fn caller() -> i32 {\n    callee()\n}\n\npub fn callee() -> i32 {\n    1\n}\n";
+        let open = |uri: &str| {
+            json!({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                   "params": {"textDocument": {"uri": uri, "text": text}}})
+        };
+        let definition = |id: u32, line: u32| {
+            json!({"jsonrpc": "2.0", "id": id, "method": "textDocument/definition",
+                   "params": {"textDocument": {"uri": uri},
+                              "position": {"line": line, "character": 6}}})
+        };
+        // The messages after the expanding ask (id 2, at `callee()`), the ids
+        // of the replies written after `initialize`'s, and the log's lines
+        // on the expansion.
+        let cases = [
+            (
+                "nothing between",
+                vec![definition(3, 4), definition(4, 4)],
+                vec![3, 4, 2],
+                vec![json!({"released": [2]})],
+            ),
+            (
+                "an open between",
+                vec![
+                    definition(3, 4),
+                    open("file:///w/other.rs"),
+                    definition(4, 4),
+                    definition(5, 1),
+                ],
+                vec![3, 4, 5, 2],
+                vec![json!({"restarted": 2}), json!({"released": [2]})],
+            ),
+        ];
+        for (name, between, written, expansion) in cases {
+            let dir = tempfile::TempDir::new().expect("tempdir");
+            let log = dir.path().join("requests.jsonl");
+            let mut messages = vec![
+                json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+                open(uri),
+                definition(2, 1),
+            ];
+            messages.extend(between);
+            messages.push(json!({"jsonrpc": "2.0", "method": "exit"}));
+            let script = parse(&strings(&[
+                "0",
+                "--expand",
+                r#"{"method": "textDocument/definition", "at": "callee()", "after": 2}"#,
+                "--log",
+                log.to_str().expect("UTF-8"),
+            ]))
+            .expect("parses");
+            let ids: Vec<Value> = replies(script, &framed(&messages))
+                .iter()
+                .map(|reply| reply["id"].clone())
+                .collect();
+            let want: Vec<Value> = std::iter::once(1).chain(written).map(Value::from).collect();
+            assert_eq!(ids, want, "{name}: the replies, in the order written");
+            let logged: Vec<Value> = std::fs::read_to_string(&log)
+                .expect("the log")
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).expect("one JSON line"))
+                .filter(|entry| entry.get("restarted").is_some() || entry.get("released").is_some())
+                .collect();
+            assert_eq!(logged, expansion, "{name}: the expansion's log lines");
+        }
     }
 
     /// Where each declaration ends, each case named: the brace closing its

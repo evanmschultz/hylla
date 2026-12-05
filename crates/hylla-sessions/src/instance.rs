@@ -178,7 +178,8 @@ fn environment_in(buf: &[u8]) -> Option<Vec<Vec<u8>>> {
 /// When this boot began, in microseconds since the Unix epoch, as the kernel's
 /// `kern.boottime` says; `None` when it will not say. A pid and an instance
 /// version start again at each boot, so a process named before a reboot is
-/// matched only within the same boot.
+/// matched only when its recorded boot time is within a minute of this one;
+/// see `server_record` in `hylla-core`.
 #[must_use]
 pub fn boot_time() -> Option<u64> {
     let mut mib = [libc::CTL_KERN, libc::KERN_BOOTTIME];
