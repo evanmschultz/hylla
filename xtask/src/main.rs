@@ -114,12 +114,13 @@
 //!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
 //!              skills from .hylla/constitutions.json; `install` writes only on a typed `yes`, and
 //!              `hook` loads the role HYLLA_AGENT_TYPE names (XTASK_ROLE only when absent)
-//!   gate-proof [--docs-only | --install-script | --tooling] <commit> | --hosted <host/owner/name>
+//!   gate-proof [--docs-only | --install-script | --tooling | --classify] <commit> | --hosted <host/owner/name>
 //!              <commit>: one line on whether the commit may land: a changed-job receipt for its
 //!              exact tree on a base it holds, only the paths of the named set changed, or with
 //!              `--hosted` a passing `gate` check of the hosted gate's pull request run on the
-//!              exact commit; exit 0 lands, 1 does not, 3 the hosted gate has no verdict yet
-//!              (gate_proof.rs)
+//!              exact commit; exit 0 lands, 1 does not, 3 the hosted gate has no verdict yet;
+//!              `--classify` names the class (docs, install-script, tooling or hosted) of the
+//!              commit's changed paths instead (gate_proof.rs)
 //!   gate-overlap --main <path>... --branch <path>...: one line on whether what main changed since
 //!              a pull request's head meets the pull request's own change where the hosted gate
 //!              judges them: `none`, or `overlap` and the crates or parts both reach; `lane land
@@ -348,7 +349,7 @@ fn main() -> Result<()> {
                  [--after <digest>] [--heavy <tiers|all>] [--base <rev>] | fix-plan --after <digest> \
                  [--heavy <tiers|all>] [--base <rev>] | accept --run <digest> [--base <rev>] \
                  [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]\
-                 |gate-proof [--docs-only|--install-script|--tooling] <commit> | gate-proof --hosted <host/owner/name> <commit>\
+                 |gate-proof [--docs-only|--install-script|--tooling|--classify] <commit> | gate-proof --hosted <host/owner/name> <commit>\
                  |gate-overlap --main <path>... --branch <path>...\
                  |explain-serve [--port 8765] [--lan] [--root <folder>]\
                  |heavy-run --holder <name> [--wait] -- <program> [args...] | heavy-run --status\

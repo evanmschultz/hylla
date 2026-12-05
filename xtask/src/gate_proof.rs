@@ -1,5 +1,6 @@
-//! `cargo xtask gate-proof [--docs-only | --install-script | --tooling] <commit>` and
-//! `cargo xtask gate-proof --hosted <host/owner/name> <commit>`: whether one commit may land on main.
+//! `cargo xtask gate-proof [--docs-only | --install-script | --tooling] <commit>`,
+//! `cargo xtask gate-proof --hosted <host/owner/name> <commit>`: whether one commit may land on main,
+//! and `cargo xtask gate-proof --classify <commit>`: which of those proofs it needs.
 //!
 //! The lane tool's `lane land` runs this from the main checkout, so a branch never judges its
 //! own proof with its own xtask. The stamps folder and `origin/main` live in git's common folder,
@@ -17,7 +18,10 @@
 //! - with `--hosted`: `gate-proof: hosted <H> run <url>`, exit 0,
 //!   `gate-proof: not-hosted <H>: <reason>`, exit 1, or, while the hosted gate has no verdict yet
 //!   (no run, its fan-in check queued or running, or its run not yet completed), `gate-proof: hosted-pending <H>: <state>`,
-//!   exit 3.
+//!   exit 3;
+//! - with `--classify`: `gate-proof: class <docs|install-script|tooling|hosted> for <H>`, exit 0,
+//!   or `gate-proof: no-class <H>: <reason>`, exit 1, as the path modes refuse a commit with no
+//!   changed path.
 //!
 //! `--hosted` asks no receipt: it reads, with `gh`, the check runs GitHub holds for the exact commit
 //! and takes only a `gate` check of the hosted gate's own workflow run (`HOSTED_WORKFLOW`) for that
@@ -30,6 +34,8 @@
 //! The three path modes ask no receipt: each takes a commit whose every path that differs from
 //! origin/main is in its own set, which AGENTS.md lands with no gate round. `--tooling`'s set
 //! holds the docs and rules paths of `--docs-only` too, since each lands with no gate round.
+//! `--classify` names the narrowest of those three sets that holds every changed path, and
+//! `hosted` when none does or any path is under `.github/`.
 //!
 //! A landing during a gate round moves main, and the round's own receipt then fails the base
 //! check here unless that landing changed docs or rules alone and, for rules, the batch changed no
@@ -68,6 +74,9 @@ const FAILED: [&str; 6] = [
 ];
 const INSTALL_SCRIPT: &str = "--install-script";
 const TOOLING: &str = "--tooling";
+const CLASSIFY: &str = "--classify";
+/// Where the hosted gate's workflows live: a change there always takes the hosted gate.
+const GITHUB_PREFIX: &str = ".github/";
 
 /// The install script and its own test file: the only paths `--install-script` takes.
 const INSTALL_SCRIPT_PATHS: [&str; 2] = [
@@ -108,6 +117,8 @@ pub enum Mode {
     /// lands each of those with no gate round, a tooling change once lint and the tool's own tests
     /// pass on the exact commit.
     Tooling,
+    /// No proof: name the class of the commit's changed paths ([`class_of`]).
+    Classify,
 }
 
 /// The one line printed, and whether it lets the commit land.
@@ -132,11 +143,12 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
 }
 
 fn parse_args(args: &[String]) -> Result<(Mode, String)> {
-    let usage = "usage: cargo xtask gate-proof [--docs-only | --install-script | --tooling] <full commit id>";
+    let usage = "usage: cargo xtask gate-proof [--docs-only | --install-script | --tooling | --classify] <full commit id>";
     let (mode, head) = match args {
         [flag, head] if flag == DOCS_ONLY => (Mode::DocsOnly, head),
         [flag, head] if flag == INSTALL_SCRIPT => (Mode::InstallScript, head),
         [flag, head] if flag == TOOLING => (Mode::Tooling, head),
+        [flag, head] if flag == CLASSIFY => (Mode::Classify, head),
         [head] => (Mode::Gate, head),
         _ => bail!("gate-proof takes {args:?}\n{usage}"),
     };
@@ -183,6 +195,7 @@ pub(crate) fn judge(root: &Path, mode: Mode, head: &str) -> Result<Verdict> {
         Mode::DocsOnly => ("docs-only", "not-docs-only"),
         Mode::InstallScript => ("install-script", "not-install-script"),
         Mode::Tooling => ("tooling", "not-tooling"),
+        Mode::Classify => ("class", "no-class"),
     };
     let refuse = |why: String| Verdict {
         landable: false,
@@ -228,6 +241,16 @@ pub(crate) fn judge(root: &Path, mode: Mode, head: &str) -> Result<Verdict> {
             is_tooling_or_docs_path,
             "a tooling or docs path",
         )?,
+        Mode::Classify => {
+            let paths = changed_paths(root, head, &origin)?;
+            if paths.is_empty() {
+                return Ok(refuse(NO_PATH.into()));
+            }
+            return Ok(Verdict {
+                landable: true,
+                line: format!("gate-proof: {yes} {} for {head}", class_of(&paths)),
+            });
+        }
     };
     Ok(match outcome {
         Ok(rest) => Verdict {
@@ -311,6 +334,21 @@ fn only(
     takes: fn(&str) -> bool,
     what: &str,
 ) -> Result<Outcome> {
+    let paths = changed_paths(root, head, origin)?;
+    if paths.is_empty() {
+        return Ok(Err(NO_PATH.into()));
+    }
+    if let Some(bad) = paths.iter().find(|p| !takes(p)) {
+        return Ok(Err(format!("{bad}: not {what}")));
+    }
+    Ok(Ok(format!("{} path(s)", paths.len())))
+}
+
+/// The refusal of a commit no path of which differs from origin/main.
+const NO_PATH: &str = "no path differs from origin/main";
+
+/// Every path that differs between `origin` and `head`, from their merge base.
+fn changed_paths(root: &Path, head: &str, origin: &str) -> Result<Vec<String>> {
     let range = format!("{origin}...{head}");
     let out = Command::new("git")
         .args(["diff", "--name-only", "-z", "--no-renames", &range, "--"])
@@ -324,14 +362,28 @@ fn only(
         );
     }
     let text = String::from_utf8(out.stdout).context("gate-proof: a changed path is not UTF-8")?;
-    let paths: Vec<&str> = text.split('\0').filter(|p| !p.is_empty()).collect();
-    if paths.is_empty() {
-        return Ok(Err("no path differs from origin/main".into()));
+    Ok(text
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The class of a non-empty set of changed paths: the narrowest path mode that takes each of
+/// them, and `hosted` when none does or any path is under [`GITHUB_PREFIX`].
+fn class_of(paths: &[String]) -> &'static str {
+    let all = |takes: fn(&str) -> bool| paths.iter().all(|p| takes(p));
+    if paths.iter().any(|p| p.starts_with(GITHUB_PREFIX)) {
+        "hosted"
+    } else if all(gate_stamp::receipt_docs_path) {
+        "docs"
+    } else if all(is_install_script_path) {
+        "install-script"
+    } else if all(is_tooling_or_docs_path) {
+        "tooling"
+    } else {
+        "hosted"
     }
-    if let Some(bad) = paths.iter().find(|p| !takes(p)) {
-        return Ok(Err(format!("{bad}: not {what}")));
-    }
-    Ok(Ok(format!("{} path(s)", paths.len())))
 }
 
 fn is_install_script_path(path: &str) -> bool {
@@ -1070,6 +1122,102 @@ mod tests {
         let v = gate(d.path(), &h);
         assert!(!v.landable);
         assert!(v.line.contains("no such commit"), "{}", v.line);
+    }
+
+    #[test]
+    fn classify_names_the_narrowest_path_mode_that_takes_every_path() {
+        let cases: [(&str, &[&str], &str); 16] = [
+            ("AGENTS.md alone", &["AGENTS.md"], "docs"),
+            (
+                "rules and a skill",
+                &[".hylla/constitutions.json", ".claude/skills/build/SKILL.md"],
+                "docs",
+            ),
+            (
+                "AGENTS.md and xtask",
+                &["AGENTS.md", "xtask/src/x.rs"],
+                "tooling",
+            ),
+            ("xtask alone", &["xtask/src/x.rs"], "tooling"),
+            ("the launcher", &[".hylla/launcher/src/main.rs"], "tooling"),
+            ("the tools' manifest", &[".hylla/Cargo.toml"], "tooling"),
+            (
+                "the install script alone",
+                &["scripts/stable-install.sh"],
+                "install-script",
+            ),
+            (
+                "the install script and its test file",
+                &[
+                    "scripts/stable-install.sh",
+                    "scripts/stable-install.test.sh",
+                ],
+                "install-script",
+            ),
+            (
+                "the install script and a doc",
+                &["scripts/stable-install.sh", "AGENTS.md"],
+                "hosted",
+            ),
+            (
+                "the install script and a tool",
+                &["scripts/stable-install.sh", "xtask/src/x.rs"],
+                "hosted",
+            ),
+            ("a workflow", &[".github/workflows/x.yml"], "hosted"),
+            ("prose under .github", &[".github/README.md"], "hosted"),
+            (
+                "a workflow and xtask",
+                &[".github/workflows/x.yml", "xtask/src/x.rs"],
+                "hosted",
+            ),
+            ("the root lock", &["Cargo.lock"], "hosted"),
+            ("core code", &["crates/hylla-core/src/lib.rs"], "hosted"),
+            (
+                "core code and docs",
+                &["crates/hylla-core/src/lib.rs", "AGENTS.md"],
+                "hosted",
+            ),
+        ];
+        for (name, paths, class) in cases {
+            let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
+            assert_eq!(class_of(&paths), class, "{name}");
+        }
+    }
+
+    #[test]
+    fn classify_prints_one_class_line_and_refuses_a_commit_with_no_changed_path() {
+        let (d, base) = repo();
+        let root = d.path();
+        git(root, &["switch", "-q", "-c", "mix"]);
+        commit(root, "AGENTS.md", "rules\n");
+        let head = commit(root, "xtask/src/x.rs", "pub fn x() {}\n");
+        let v = judge(root, Mode::Classify, &head).unwrap();
+        assert!(v.landable, "{}", v.line);
+        assert_eq!(v.line, format!("gate-proof: class tooling for {head}"));
+
+        let v = judge(root, Mode::Classify, &base).unwrap();
+        assert!(!v.landable, "{}", v.line);
+        assert_eq!(
+            v.line,
+            format!("gate-proof: no-class {base}: no path differs from origin/main")
+        );
+    }
+
+    #[test]
+    fn classify_takes_one_full_commit_id() {
+        let h = "a".repeat(40);
+        assert_eq!(
+            parse_args(&["--classify".into(), h.clone()]).unwrap(),
+            (Mode::Classify, h.clone())
+        );
+        for bad in [
+            vec!["--classify".to_owned()],
+            vec!["--classify".to_owned(), "HEAD".to_owned()],
+            vec!["--classify".to_owned(), "--tooling".to_owned(), h.clone()],
+        ] {
+            assert!(parse_args(&bad).is_err(), "{bad:?}");
+        }
     }
 
     const RUN_URL: &str = "https://github.com/o/r/actions/runs/7";
