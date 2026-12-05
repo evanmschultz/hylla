@@ -501,6 +501,31 @@ fn run(command: Command, cwd: &Utf8Path) -> (Result<Done, Error>, Made) {
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("check-cleanup-request-scope"))
+    {
+        let args: Vec<_> = std::env::args_os()
+            .skip(2)
+            .map(std::path::PathBuf::from)
+            .collect();
+        if let [main, lane, base, operation, targets @ ..] = args.as_slice()
+            && let Some(operation) = operation.to_str()
+            && !targets.is_empty()
+        {
+            return match hylla_lane::free::verify_worker(main, lane, base, operation, targets) {
+                Ok(lock) => {
+                    println!("{}", lock.display());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{TOOL}: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        return ExitCode::FAILURE;
+    }
     // A usage error exits inside parse, so it writes no log line.
     let cli = Cli::parse();
     let at = SystemTime::now();

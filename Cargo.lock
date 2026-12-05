@@ -2637,6 +2637,7 @@ dependencies = [
  "anyhow",
  "camino",
  "clap",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
@@ -3024,10 +3025,12 @@ version = "0.0.18"
 dependencies = [
  "camino",
  "clap",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
+ "toml",
 ]
 
 [[package]]

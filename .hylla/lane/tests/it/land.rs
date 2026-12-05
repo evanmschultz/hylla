@@ -141,6 +141,7 @@ esac
 /// call kills itself, as a cargo whose xtask was replaced under it can end. With `origin-moves.<n>`, the
 /// n-th call puts a new commit on origin's main through the seed clone and fetches it into the
 /// main checkout, as another session's landing and fetch would while the proof runs.
+/// Cleanup calls never start a worker. They exit zero unless `cleanup-error` names a failure.
 const CARGO: &str = r#"#!/bin/sh
 n=$(( $(cat "$STUB_DIR/cargo.count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$STUB_DIR/cargo.count"
@@ -152,6 +153,12 @@ case "$*" in *"constitution install"*)
   read -r answer; printf '%s\n' "$answer" >> "$STUB_DIR/install.stdin"
   [ "$answer" = yes ] || { echo "constitution install not accepted; nothing written" >&2; exit 1; }
   echo "constitution install: wrote 0 files"; exit 0;;
+*" -- lane-cleanup "*)
+  if [ -f "$STUB_DIR/cleanup-error" ]; then
+    cat "$STUB_DIR/cleanup-error" >&2
+    exit 1
+  fi
+  exit 0;;
 esac
 if [ -f "$STUB_DIR/origin-moves.$n" ]; then
   G=/opt/homebrew/bin/git
@@ -192,6 +199,17 @@ impl Land {
                 .replace("__SEED__", fx.seed.as_str()),
         );
         install(&fx, "cargo", &CARGO.replace("__SEED__", fx.seed.as_str()));
+        install(
+            &fx,
+            "hylla-build",
+            r#"#!/bin/sh
+[ "$1" = --root ] && [ "$3" = inspect-owner ] || exit 1
+if [ -f "$4/.hylla-build-owner" ]; then
+    exec /bin/cat "$4/.hylla-build-owner"
+fi
+printf 'null\n'
+"#,
+        );
         let found = stdout(&run_ok(
             fx.cmd("/bin/sh", &fx.base)
                 .args(["-c", "command -v gh; command -v cargo"]),
@@ -518,9 +536,20 @@ fn the_proven_commit_is_pushed_opened_merged_and_checked() {
     assert_eq!(last["pr"], 1);
 }
 
-/// A lane build folder as cargo leaves one: its mark and a profile folder.
-fn build_folder(folder: &Utf8PathBuf) {
+/// A registered lane build folder, with its owner marker and a cargo build.
+fn build_folder(l: &Land, folder: &Utf8PathBuf) {
+    fs::create_dir_all(l.lane.join(".hylla")).expect("settings folder");
+    fs::write(
+        l.lane.join(".hylla/cargo-build.toml"),
+        format!("[build]\ntarget-dir = \"{folder}\"\n"),
+    )
+    .expect("register");
     fs::create_dir_all(folder.join("debug/deps")).expect("folder");
+    fs::write(
+        folder.join(".hylla-build-owner"),
+        serde_json::json!({"worktree": l.lane}).to_string(),
+    )
+    .expect("owner");
     fs::write(folder.join(".rustc_info.json"), "{}").expect("mark");
 }
 
@@ -528,17 +557,17 @@ fn build_folder(folder: &Utf8PathBuf) {
 fn want_trims(l: &Land, folder: &Utf8PathBuf) -> Vec<String> {
     match POLICY {
         Policy::KeepNewest => vec![format!(
-            "{}|run --locked --quiet --package xtask -- build-trim {folder} --delete",
-            l.fx.main
+            "{}|run --locked --quiet --package xtask -- lane-cleanup {} {folder} build-trim {folder} --delete",
+            l.fx.main, l.lane
         )],
         Policy::Empty => vec![format!(
-            "{}|run --locked --quiet --package xtask -- build-empty {folder} --delete --skip-busy",
-            l.fx.main
+            "{}|run --locked --quiet --package xtask -- lane-cleanup {} {folder} build-empty {folder} --delete --skip-busy",
+            l.fx.main, l.lane
         )],
     }
 }
 
-/// The cargo calls that ran xtask's build-trim or build-empty.
+/// The cargo calls that asked for scoped build-trim or build-empty.
 fn trims(l: &Land) -> Vec<String> {
     l.cargo_calls()
         .into_iter()
@@ -547,18 +576,29 @@ fn trims(l: &Land) -> Vec<String> {
 }
 
 #[test]
-fn a_landing_frees_the_lanes_build_folder_and_keep_build_leaves_it() {
-    for keep in [false, true] {
+fn landing_preserves_its_result_when_cleanup_does_not_run() {
+    for (keep, child_error) in [
+        (false, None),
+        (
+            false,
+            Some("cleanup scope refused: the registration changed"),
+        ),
+        (true, None),
+    ] {
         let l = Land::new();
         let folder = l.fx.builds.join("hylla-build-wt-feat-l");
-        build_folder(&folder);
-        fs::create_dir_all(l.fx.builds.join("hylla-build-wt-other")).expect("other");
+        build_folder(&l, &folder);
+        if let Some(error) = child_error {
+            l.knob("cleanup-error", error);
+        }
         let mut args = vec!["--as", "orch"];
         if keep {
             args.push("--keep-build");
         }
         let out = l.land(&args);
         assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+        assert!(l.in_origin_main(&l.head));
+        assert!(folder.join(".rustc_info.json").is_file());
         let text = stdout(&out);
         if keep {
             assert!(trims(&l).is_empty(), "{:?}", trims(&l));
@@ -568,27 +608,85 @@ fn a_landing_frees_the_lanes_build_folder_and_keep_build_leaves_it() {
             );
         } else {
             assert_eq!(trims(&l), want_trims(&l, &folder));
+            let line = text
+                .lines()
+                .find(|t| t.starts_with(&format!("build output: {folder} left: ")))
+                .unwrap_or_else(|| panic!("cleanup failure not reported: {text}"));
+            let why = child_error.unwrap_or("cleanup worker did not consume its request");
+            assert!(line.contains(why), "{line}");
             assert!(
-                text.contains("freeing build output of wt-feat-l: ")
-                    && text.contains(" 1 folder(s)…"),
-                "{text}"
-            );
-            // The stub cargo reports no size, so the line names the size left.
-            assert!(
-                text.lines()
-                    .any(|t| t.starts_with(&format!("build output: {folder} "))
-                        && t.ends_with("; 0 MiB left")),
+                !text.contains("kept the newest build of each artifact"),
                 "{text}"
             );
         }
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn cleanup_verifier_requires_the_installed_operation_and_a_clean_landed_lane() {
+    use std::time::{Duration, Instant};
+
+    let l = Land::new();
+    let folder = l.fx.builds.join("hylla-build-wt-feat-l");
+    build_folder(&l, &folder);
+    let verify = |op: &str, expected: Option<&str>| {
+        let errors = l.fx.stub.join("verdict");
+        let mut child =
+            l.fx.cmd(common::BIN, &l.fx.main)
+                .args([
+                    "check-cleanup-request-scope",
+                    l.fx.main.as_str(),
+                    l.lane.as_str(),
+                    folder.as_str(),
+                    op,
+                    folder.as_str(),
+                ])
+                .stdin(std::process::Stdio::null())
+                .stderr(fs::File::create(&errors).unwrap())
+                .spawn()
+                .unwrap();
+        let start = Instant::now();
+        assert!(
+            hylla_lane::free::wait_bounded(
+                &mut child,
+                Duration::from_secs(10),
+                &mut || std::thread::sleep(Duration::from_millis(10)),
+                &mut || start.elapsed(),
+            )
+            .unwrap()
+        );
+        let status = child.wait().unwrap();
+        let why = fs::read_to_string(errors).unwrap();
+        assert_eq!(status.success(), expected.is_none(), "{status}: {why}");
+        if let Some(expected) = expected {
+            assert!(why.contains(expected), "{why}");
+        }
+    };
+    let (allowed, refused) = match POLICY {
+        Policy::KeepNewest => ("build-trim", "build-empty"),
+        Policy::Empty => ("build-empty", "build-trim"),
+    };
+    verify(allowed, Some("did not land"));
+    l.fx.git(&l.lane, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    verify(allowed, None);
+    verify(refused, Some("installed cleanup policy"));
+    let dirty = l.lane.join("untracked");
+    fs::write(&dirty, "pending").unwrap();
+    verify(allowed, Some("uncommitted files"));
+    fs::remove_file(dirty).unwrap();
+    l.fx.git(&l.fx.main, &["merge", "--ff-only", "feat-l"]);
+    let newer = l.fx.commit_in(&l.fx.main, "next", "next");
+    l.fx.git(&l.lane, &["update-ref", "refs/remotes/origin/main", &newer]);
+    l.fx.git(&l.lane, &["merge", "--no-ff", "-m", "sync", "origin/main"]);
+    verify(allowed, None);
+}
+
 #[test]
 fn lane_free_frees_only_a_landed_lane_and_only_for_an_orch() {
     let l = Land::new();
     let folder = l.fx.builds.join("hylla-build-wt-feat-l");
-    build_folder(&folder);
+    build_folder(&l, &folder);
     let lane = l.lane.as_str();
     let main = l.fx.main.clone();
 
@@ -648,7 +746,13 @@ fn lane_free_frees_only_a_landed_lane_and_only_for_an_orch() {
     assert!(trims(&l).is_empty(), "{:?}", trims(&l));
     refusals(true);
     let out = l.fx.lane(&main, &["free", "--as", "orch", lane]);
-    assert_eq!(code(&out), 0, "{}\n{}", stdout(&out), stderr(&out));
+    assert_eq!(
+        code(&out),
+        i32::from(hylla_lane::EXIT_PARTIAL),
+        "{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
     let text = stdout(&out);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 2, "{text}");
@@ -657,12 +761,17 @@ fn lane_free_frees_only_a_landed_lane_and_only_for_an_orch() {
             && lines[0].ends_with(" 1 folder(s)…"),
         "{text}"
     );
-    assert!(
-        lines[1].starts_with(&format!("build output: {folder} "))
-            && lines[1].ends_with("; 0 MiB left"),
-        "{text}"
+    assert_eq!(
+        lines[1],
+        format!("build output: {folder} left: cleanup worker did not consume its request")
     );
     assert_eq!(trims(&l), want_trims(&l, &folder));
+    let git_dir = l.fx.git_text(&l.lane, &["rev-parse", "--absolute-git-dir"]);
+    let lock = Utf8PathBuf::from(git_dir.trim()).join(hylla_lane::lane_lock::LOCK_FILE);
+    let state = fs::read_to_string(lock).expect("lane lock");
+    let holder = hylla_lane::lane_lock::Holder::parse(&state).expect("free holder");
+    assert_eq!(holder.command, "free");
+    assert_eq!(state, holder.line(), "the unused request must be revoked");
     let last = l.last_log();
     assert_eq!(last["command"], "free");
     assert_eq!(last["target"], lane);
@@ -2749,7 +2858,7 @@ fn a_lane_ahead_of_its_pushed_head_pushes_only_over_a_refused_run_or_when_a_flag
         // Only where the lane keeps unlanded commits, since a freeing adds a cargo call.
         let folder = l.fx.builds.join("hylla-build-wt-feat-l");
         if lands == Lands::PushedHead {
-            build_folder(&folder);
+            build_folder(&l, &folder);
         }
         let r_line = match gate {
             Gate::Green => (format!("gate-proof: hosted {r} run {RUN}"), 0),

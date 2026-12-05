@@ -27,7 +27,7 @@ const HOSTED_COMMANDS: [(&str, &str); 4] = [
 /// The top-level xtask modules that are local tools: no hosted command reaches them, and each of
 /// their files is a local tool in [`RULES`], but the run service's files the gate takes items
 /// from ([`RUN_SERVICE_ITEMS`], and the start-time read their process table calls). `bin` is the folder of xtask's other programs.
-const LOCAL_TOOL_MODULES: [&str; 16] = [
+const LOCAL_TOOL_MODULES: [&str; 17] = [
     "bin",
     "board_db_report",
     "build_empty",
@@ -40,6 +40,7 @@ const LOCAL_TOOL_MODULES: [&str; 16] = [
     "gate_proof",
     "heavy_queue",
     "heavy_run",
+    "lane_cleanup",
     "mutant_watch",
     "reclaim",
     "scratch",
@@ -702,6 +703,7 @@ fn a_narrowed_xtask_file_runs_xtask_alone() {
         ("xtask/src/heavy_run.rs", false),
         ("xtask/src/bin/heavy.rs", false),
         ("xtask/src/gate_proof.rs", false),
+        ("xtask/src/lane_cleanup.rs", false),
         ("xtask/tests/constitution.rs", false),
         ("xtask/src/heavy_queue/config.rs", true),
         ("xtask/src/heavy_queue/service.rs", true),
