@@ -6,11 +6,12 @@ use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::cmd::land::only_clean_merges;
 use crate::cmd::{refuse_busy, refuse_open, refuse_unreachable};
+use crate::declared::HyllaProgram;
 use crate::lane_lock::hold_or_fail;
 use crate::lanes::{Here, Lane, Repo, canonical, owner_of, set_owner};
 use crate::machine::{BUILD_FILE, BUILD_PREFIX};
 use crate::name::{BranchName, SessionName};
-use crate::rules::{Cmd, Refusal, decide};
+use crate::rules::{Cmd, Refusal, authorize};
 use crate::wt::Wt;
 use crate::{DEFAULT_BRANCH, Done, Error, REMOTE, Result};
 
@@ -23,7 +24,7 @@ pub struct Args<'a> {
 
 pub fn run(cwd: &Utf8Path, args: &Args<'_>) -> Result<Done> {
     let name = SessionName::parse(args.name)?;
-    decide(&name, Cmd::Cut, None)?;
+    authorize(&name, Cmd::Cut, None, &HyllaProgram)?;
     let builder = SessionName::parse(args.builder).map_err(|_| Refusal::BadBuilder)?;
     let branch = BranchName::parse(args.branch)?;
     let here = Here::find(cwd)?;
