@@ -123,6 +123,7 @@ fn chunk_node(id: &NodeId, scope: &Scope, name: &str, content: String, version: 
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
+        position: None,
     }
 }
 

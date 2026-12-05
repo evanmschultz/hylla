@@ -2235,6 +2235,7 @@ mod tests {
                 status: EnrichmentStatus::Enriched,
                 summary: "a grounded summary".to_string(),
             }),
+            position: None,
         }
     }
 
@@ -3459,6 +3460,7 @@ mod tests {
                     },
                     version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
                     enrichment: None,
+                    position: None,
                 }],
                 edges: vec![Edge {
                     from: alias_id.as_node_id().clone(),

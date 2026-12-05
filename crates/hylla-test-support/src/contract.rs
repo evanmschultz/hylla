@@ -2763,6 +2763,7 @@ fn contract_concept_node(segment: &str, version: Snapshot) -> Node {
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
+        position: None,
     }
 }
 
@@ -6004,6 +6005,7 @@ where
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
         enrichment: None,
+        position: None,
     };
     // Batch scope = Corpus (single-scope batch parity); the node id is the fault.
     let err = store
@@ -6050,6 +6052,7 @@ where
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
         enrichment: None,
+        position: None,
     };
     store
         .apply(make_changeset(Scope::Corpus, vec![coherent]))
@@ -6103,6 +6106,7 @@ where
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
         enrichment: None,
+        position: None,
     };
     let err = store
         .apply(make_changeset(bad_scope.clone(), vec![node]))

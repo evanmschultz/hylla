@@ -184,6 +184,7 @@ mod tests {
             },
             version: SnapshotWindow::open(committed(1)),
             enrichment: None,
+            position: None,
         }
     }
 

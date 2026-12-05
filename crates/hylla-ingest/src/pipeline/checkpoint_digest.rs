@@ -362,10 +362,13 @@ fn encode_prepared_batch(
 }
 
 fn encode_node(encoder: &mut CanonicalEncoder, node: &Node) -> Result<(), CanonicalDigestError> {
+    // The place is the span ordinal of the `contains` edge into the node,
+    // which the edge's encoding already binds, and nothing stores it.
     let Node {
         core,
         version,
         enrichment,
+        position: _,
     } = node;
     encode_node_core(encoder, core)?;
     encode_window(encoder, version);
@@ -809,6 +812,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         }
     }
 

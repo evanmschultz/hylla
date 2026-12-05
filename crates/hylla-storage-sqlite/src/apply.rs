@@ -6459,6 +6459,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot_start)),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -8173,6 +8174,7 @@ mod tests {
                 status,
                 summary: format!("grounded summary for {segment}"),
             }),
+            position: None,
         }
     }
 
@@ -8308,6 +8310,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot_start)),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -8349,6 +8352,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -8571,6 +8575,7 @@ mod tests {
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -8613,6 +8618,7 @@ mod tests {
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -8635,6 +8641,7 @@ mod tests {
             },
             version,
             enrichment: None,
+            position: None,
         }
     }
 
@@ -10647,6 +10654,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot_start)),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -11517,6 +11525,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -11687,6 +11696,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(version)),
             enrichment: None,
+            position: None,
         }
     }
 

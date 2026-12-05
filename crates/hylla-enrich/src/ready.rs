@@ -290,6 +290,7 @@ mod durable_completion_survives_restart {
             },
             version: SnapshotWindow::open(Snapshot::committed(PIN).unwrap()),
             enrichment: None,
+            position: None,
         }
     }
 

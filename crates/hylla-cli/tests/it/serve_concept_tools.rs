@@ -59,6 +59,7 @@ fn member_node(segment: &str, window: SnapshotWindow) -> Node {
         },
         version: window,
         enrichment: None,
+        position: None,
     }
 }
 
@@ -84,6 +85,7 @@ fn concept_node(slug: &str) -> Node {
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("band 1")),
         enrichment: None,
+        position: None,
     }
 }
 

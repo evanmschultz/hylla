@@ -52,6 +52,7 @@ fn concept(segment: &str, content: &str) -> Node {
         },
         version: SnapshotWindow::open(Snapshot::committed(1).expect("c1")),
         enrichment: None,
+        position: None,
     }
 }
 

@@ -68,6 +68,7 @@ fn node(segment: &str) -> Node {
             status: EnrichmentStatus::Enriched,
             summary: format!("summary of {segment}"),
         }),
+        position: None,
     }
 }
 

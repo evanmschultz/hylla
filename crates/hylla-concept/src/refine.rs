@@ -635,6 +635,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(Snapshot::SCALE)),
             enrichment: None,
+            position: None,
         })
         .unwrap()
     }
@@ -660,6 +661,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(Snapshot::SCALE)),
             enrichment: None,
+            position: None,
         };
         let edge = Edge {
             from: sense_id.as_node_id().clone(),

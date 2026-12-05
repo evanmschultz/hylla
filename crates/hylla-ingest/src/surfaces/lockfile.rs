@@ -372,6 +372,7 @@ impl LockfileWalker {
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
+            position: None,
         })
     }
 
@@ -1750,6 +1751,7 @@ version = "2.0.1"
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         }
     }
 

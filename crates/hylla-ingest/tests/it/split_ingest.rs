@@ -295,6 +295,7 @@ fn re_splitting_already_split_pieces_changes_nothing() {
         },
         version,
         enrichment: None,
+        position: None,
     }];
     let mut edges: Vec<Edge> = Vec::new();
     let size = SplitSize::checked_against_cap(NonZeroUsize::new(20).expect("positive"), u64::MAX)

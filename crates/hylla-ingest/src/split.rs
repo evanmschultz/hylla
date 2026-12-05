@@ -347,7 +347,8 @@ pub fn split_oversized_units(
             })
         })
         .collect();
-    repoint_edges(edges, &pieces_of, &piece_bytes, &node_starts);
+    let renumbered = repoint_edges(edges, &pieces_of, &piece_bytes, &node_starts);
+    place_renumbered_nodes(nodes, edges, &renumbered, &pieces_of);
     Ok(SplitReport {
         units: units.into_values().collect(),
     })
@@ -530,12 +531,14 @@ fn cut_point(rest: &str, limit: usize, at_line_start: bool, cuts: Splitter) -> O
 /// original span once per piece; and a span is never re-cut at a piece
 /// boundary, so a child straddling a cut names bytes past its new parent's end
 /// while the piece after the cut holds no span for them.
+///
+/// Returns the containers whose span ordinals it renumbered.
 fn repoint_edges(
     edges: &mut Vec<Edge>,
     pieces_of: &HashMap<NodeId, Vec<NodeId>>,
     piece_bytes: &HashMap<NodeId, Extent>,
     node_starts: &HashMap<NodeId, (Utf8PathBuf, u64)>,
-) {
+) -> HashSet<NodeId> {
     let mut rebuilt: Vec<Edge> = Vec::with_capacity(edges.len());
     let mut renumber: HashSet<NodeId> = HashSet::new();
     // A split original is gone from `node_starts`; its first piece opens at the
@@ -627,6 +630,32 @@ fn repoint_edges(
 
     renumber_container_spans(&mut rebuilt, &renumber);
     *edges = rebuilt;
+    renumber
+}
+
+/// Gives each node under a renumbered container the span ordinal of the
+/// `contains` edge into it as its position, so a node's place never disagrees
+/// with its edge. A piece that no spanned edge reaches holds no place: the
+/// place it copied from its original is no longer its own.
+fn place_renumbered_nodes(
+    nodes: &mut [Node],
+    edges: &[Edge],
+    containers: &HashSet<NodeId>,
+    pieces_of: &HashMap<NodeId, Vec<NodeId>>,
+) {
+    let pieces: HashSet<&NodeId> = pieces_of.values().flatten().collect();
+    let places: HashMap<&NodeId, u32> = edges
+        .iter()
+        .filter(|edge| edge.edge_family == EdgeFamily::Contains && containers.contains(&edge.from))
+        .filter_map(|edge| edge.span.as_ref().map(|span| (&edge.to, span.ordinal)))
+        .collect();
+    for node in nodes {
+        match places.get(&node.core.id) {
+            Some(ordinal) => node.position = Some(*ordinal),
+            None if pieces.contains(&node.core.id) => node.position = None,
+            None => {}
+        }
+    }
 }
 
 /// The piece whose bytes hold `target`, or the head piece when nothing places
@@ -752,6 +781,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -833,6 +863,68 @@ mod tests {
                 .as_ref()
                 .is_some_and(|c| c.chars().count() <= 20)),
             "every piece is within the declared size"
+        );
+    }
+
+    /// A split moves every later sibling's place: each node's position follows
+    /// the renumbered span ordinal of the `contains` edge into it, the pieces'
+    /// and the siblings' alike.
+    #[test]
+    fn a_split_renumbers_node_positions_with_their_contains_ordinals() {
+        let big = "alpha beta gamma delta epsilon zeta eta theta iota kappa";
+        let file = id(&["lib.rs"]);
+        let original = id(&["lib.rs", "big"]);
+        let sibling = id(&["lib.rs", "after"]);
+        let placed = |mut node: Node, position: u32| {
+            node.position = Some(position);
+            node
+        };
+        let mut nodes = vec![
+            node(file.clone(), None, 0),
+            placed(node(original.clone(), Some(big), 0), 0),
+            placed(node(sibling.clone(), Some("c"), 200), 1),
+        ];
+        let span = |ordinal, start, end| {
+            Some(ContainsSpan {
+                ordinal,
+                start,
+                end,
+            })
+        };
+        let mut edges = vec![
+            contains(file.clone(), original.clone(), span(0, 0, big.len() as u64)),
+            contains(file.clone(), sibling.clone(), span(1, 200, 201)),
+        ];
+
+        split_oversized_content(&mut nodes, &mut edges, size(18), &unit_rule())
+            .expect("no piece id collision");
+
+        let ordinal_into: HashMap<&NodeId, u32> = edges
+            .iter()
+            .filter(|e| e.edge_family == EdgeFamily::Contains)
+            .filter_map(|e| e.span.as_ref().map(|s| (&e.to, s.ordinal)))
+            .collect();
+        let pieces = nodes
+            .iter()
+            .filter(|n| n.core.id.as_str().starts_with(&format!("{original}_")))
+            .count();
+        assert!(pieces > 1, "the unit splits: {nodes:?}");
+        for node in &nodes {
+            assert_eq!(
+                node.position,
+                ordinal_into.get(&node.core.id).copied(),
+                "{}",
+                node.core.id
+            );
+        }
+        let after = nodes
+            .iter()
+            .find(|n| n.core.id == sibling)
+            .expect("sibling");
+        assert_eq!(
+            after.position,
+            Some(u32::try_from(pieces).unwrap()),
+            "the sibling moves past every piece"
         );
     }
 

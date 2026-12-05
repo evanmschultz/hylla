@@ -49,6 +49,7 @@ async fn default_search_drains_every_identity_and_explicit_limit_reports_the_cut
                 },
                 version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
                 enrichment: None,
+                position: None,
             }
         })
         .collect();

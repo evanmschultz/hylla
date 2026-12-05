@@ -1446,6 +1446,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
             enrichment: None,
+            position: None,
         }
     }
 

@@ -736,6 +736,13 @@ pub struct Node {
     /// this node; `None` before enrichment (or forever, for a node that is
     /// itself content only, never a summary target).
     pub enrichment: Option<Enrichment>,
+    /// The node's place among its container's pieces: the same number as the
+    /// span ordinal of the `contains` edge into it. `None` for a node no
+    /// spanned `contains` edge reaches (a file, a tier-2 site, a node built
+    /// with no locator). Kept out of [`NodeCore::content_fingerprint`]: a
+    /// place is not content. Nothing stores it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
 }
 
 impl Validate for Node {
@@ -1108,6 +1115,7 @@ mod tests {
             core: node_core(),
             version: SnapshotWindow::open(crate::snapshot::Snapshot::new(1)),
             enrichment: None,
+            position: None,
         };
         assert!(node.validate().is_ok());
 
@@ -1118,6 +1126,7 @@ mod tests {
             core: invalid_core,
             version: SnapshotWindow::open(crate::snapshot::Snapshot::new(1)),
             enrichment: None,
+            position: None,
         };
         assert_eq!(node.validate().unwrap_err(), NodeError::EmptyKind { id });
     }
@@ -1602,6 +1611,7 @@ mod tests {
                 snapshot_end: Some(crate::snapshot::Snapshot::new(3)),
             },
             enrichment: None,
+            position: None,
         };
         assert_eq!(
             node.validate().unwrap_err(),
@@ -1618,10 +1628,85 @@ mod tests {
                 snapshot_end: None,
             },
             enrichment: None,
+            position: None,
         };
         assert_eq!(
             node.validate().unwrap_err(),
             NodeError::InvalidWindow(crate::ModelError::NegativeSnapshot { value: -1 })
         );
+    }
+    /// A node with no place serializes exactly as a node did before the field
+    /// existed, so every stored or sent node keeps its bytes; a place
+    /// round-trips.
+    #[test]
+    fn position_is_absent_when_none_and_round_trips_when_present() {
+        #[derive(Serialize)]
+        struct BeforePosition<'a> {
+            core: &'a NodeCore,
+            version: &'a SnapshotWindow,
+            enrichment: &'a Option<Enrichment>,
+        }
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let mut locatorless = node_core();
+        locatorless.locator = None;
+        locatorless.content = Some("fn do_thing() {}".to_owned());
+        let source_file = NodeCore {
+            id: NodeIdBuilder::new(&artifact).segment("lib.rs").build(),
+            scope: Scope::Artifact(artifact),
+            kind: SmolStr::from(SOURCE_FILE_KIND),
+            name: SmolStr::from("lib.rs"),
+            content: Some("fn do_thing() {}".to_owned()),
+            ..Default::default()
+        };
+        let cases = [
+            ("located", node_core()),
+            ("locator-less", locatorless),
+            ("file.Source", source_file),
+        ];
+        for (name, core) in cases {
+            let mut node = Node {
+                core,
+                version: SnapshotWindow::open(crate::snapshot::Snapshot::new(1)),
+                enrichment: None,
+                position: None,
+            };
+            let before = serde_json::to_string(&BeforePosition {
+                core: &node.core,
+                version: &node.version,
+                enrichment: &node.enrichment,
+            })
+            .expect("serialize");
+            assert_eq!(
+                serde_json::to_string(&node).expect("serialize"),
+                before,
+                "{name}: no place, no new bytes"
+            );
+            let back: Node = serde_json::from_str(&before).expect("JSON from before the field");
+            assert_eq!(
+                back, node,
+                "{name}: JSON from before the field reads as no place"
+            );
+
+            node.position = Some(3);
+            let json = serde_json::to_value(&node).expect("serialize");
+            assert_eq!(json.get("position"), Some(&serde_json::json!(3)), "{name}");
+            let back: Node = serde_json::from_value(json).expect("parse");
+            assert_eq!(back, node, "{name}: a place round-trips");
+        }
+    }
+
+    /// A place is not content: moving a piece among its siblings leaves its
+    /// fingerprint as it was.
+    #[test]
+    fn position_stays_out_of_the_content_fingerprint() {
+        let core = node_core();
+        let before = core.content_fingerprint();
+        let node = Node {
+            core,
+            version: SnapshotWindow::open(crate::snapshot::Snapshot::new(1)),
+            enrichment: None,
+            position: Some(7),
+        };
+        assert_eq!(node.core.content_fingerprint(), before);
     }
 }

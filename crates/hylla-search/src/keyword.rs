@@ -181,6 +181,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -515,6 +516,7 @@ mod tests {
             },
             version: SnapshotWindow::open(snap),
             enrichment: None,
+            position: None,
         };
 
         let c1 = Snapshot::committed(1).unwrap();

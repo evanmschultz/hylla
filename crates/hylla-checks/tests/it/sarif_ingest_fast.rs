@@ -70,6 +70,7 @@ fn code_node(name: &str, locator: Locator) -> Node {
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
+        position: None,
     }
 }
 

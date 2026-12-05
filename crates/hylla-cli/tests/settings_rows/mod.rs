@@ -165,6 +165,7 @@ pub async fn seed_corpus_node(db: &Path, artifact: &str, branch: &str) {
                 },
                 version: SnapshotWindow::open(Snapshot::committed(1).expect("band 1")),
                 enrichment: None,
+                position: None,
             }],
             edges: Vec::new(),
         })

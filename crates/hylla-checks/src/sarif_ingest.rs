@@ -1,6 +1,6 @@
 //! SARIF ingest — the primary path external scanner findings take onto the
-//! graph (SPEC §6.12: "Hylla never reimplements a scanner; it ingests
-//! existing tools' SARIF findings onto graph nodes").
+//! graph: Hylla never reimplements a scanner; it ingests existing tools'
+//! SARIF findings onto graph nodes.
 //!
 //! Parsing SARIF itself is `hylla-findings`' job ([`hylla_findings::from_sarif`]);
 //! this module's job starts one step later, with already-typed
@@ -20,7 +20,7 @@ use hylla_storage::{Storage, StorageError};
 use thiserror::Error;
 
 /// The `algo_provenance` tag stamped on every `flags` edge this module
-/// writes — `<algo-name>@<semver>` per SPEC §4.1, using this crate's own
+/// writes — `<algo-name>@<semver>`, using this crate's own
 /// version so a later change to the resolution heuristic is distinguishable
 /// in provenance from an older ingest's edges.
 const SARIF_INGEST_PROVENANCE: &str = concat!("sarif-ingest@", env!("CARGO_PKG_VERSION"));
@@ -46,9 +46,8 @@ pub enum IngestError {
 }
 
 /// What [`land_findings`] actually did — every count is real, never a
-/// placeholder (SPEC §1.1.22 NO SILENT CAPS: a caller must be able to tell
-/// "some findings could not be anchored to a node" from the report, not
-/// discover it by noticing missing edges later).
+/// placeholder, so a caller can tell "some findings could not be anchored to
+/// a node" from the report, not discover it by noticing missing edges later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LandReport {
     /// Number of finding nodes written.
@@ -165,6 +164,7 @@ pub async fn land_findings(
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
+            position: None,
         });
 
         if let Some(target) = resolve_node(&candidates, location) {
@@ -280,6 +280,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         }
     }
 

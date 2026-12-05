@@ -43,6 +43,7 @@ fn node(artifact: &ArtifactRef, segment: &str, name: &str, content: &str) -> Nod
         },
         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         enrichment: None,
+        position: None,
     }
 }
 

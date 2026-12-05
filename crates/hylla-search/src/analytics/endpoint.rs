@@ -256,6 +256,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(7)),
             enrichment: None,
+            position: None,
         };
         let wip = Node {
             core: NodeCore {
@@ -273,6 +274,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::working(1, 1).unwrap()),
             enrichment: None,
+            position: None,
         };
 
         storage

@@ -516,6 +516,7 @@ mod tests {
             },
             version: SnapshotWindow::open(committed(band)),
             enrichment: None,
+            position: None,
         }
     }
 
