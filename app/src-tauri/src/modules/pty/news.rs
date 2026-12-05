@@ -469,7 +469,10 @@ mod tests {
             ),
             (
                 "a name this app does not give",
-                vec![Conn::Stands(vec![News(named("lsp-1")), News(named("other"))])],
+                vec![Conn::Stands(vec![
+                    News(named("lsp-1")),
+                    News(named("other")),
+                ])],
                 vec![],
                 vec![],
             ),

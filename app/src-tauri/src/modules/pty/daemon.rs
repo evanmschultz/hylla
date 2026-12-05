@@ -2093,7 +2093,10 @@ mod tests {
         ];
         for (call, got) in tried {
             let err = got.expect_err("nothing serves");
-            assert!(!err.contains("is missing from this install"), "{call}: {err}");
+            assert!(
+                !err.contains("is missing from this install"),
+                "{call}: {err}"
+            );
         }
         assert!(
             hylla_sessions::list(link.socket(), Duration::from_millis(200)).is_err(),
