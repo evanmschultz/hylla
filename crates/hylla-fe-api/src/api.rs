@@ -3698,6 +3698,10 @@ mod tests {
             Utf8PathBuf::from_path_buf(dir.path().join("plain-folder")).expect("utf8 folder");
         std::fs::create_dir_all(&plain).expect("the plain folder");
         std::fs::write(plain.join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n").expect("a file");
+        // A folder outside git is stored under its real path, the home
+        // folder written as `~`.
+        let plain_id = hylla_ingest::CheckoutReader::local_path(&hylla_ingest::GitCheckout, &plain)
+            .expect("the plain folder's id");
         // (name, folder, the id it stores under, the branch sent, whether it is stored)
         let cases = [
             (
@@ -3708,11 +3712,17 @@ mod tests {
                 true,
             ),
             ("another branch", &checkout, "github.com/a/b", "main", false),
-            ("a plain folder, main", &plain, "plain-folder", "main", true),
+            (
+                "a plain folder, main",
+                &plain,
+                plain_id.as_str(),
+                "main",
+                true,
+            ),
             (
                 "a plain folder, another",
                 &plain,
-                "plain-folder",
+                plain_id.as_str(),
                 "dev",
                 false,
             ),

@@ -69,9 +69,7 @@
 //! phrase-match weight bm25 gives it, so an exact/near-exact match still
 //! ranks highest.
 
-use hylla_model::{
-    NodeId, NodeIdBuilder, Page, SearchHit, SearchQuery, Snapshot, SnapshotPredicate,
-};
+use hylla_model::{NodeId, Page, SearchHit, SearchQuery, Snapshot, SnapshotPredicate};
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row, TransactionBehavior};
 
@@ -845,34 +843,8 @@ pub(crate) fn hit_veracity(
         .transpose()
 }
 
-/// Reconstructs the [`NodeId`] a stored `node_id` column value represents.
-///
-/// Duplicated from `crate::reads`'s private `parse_node_id` rather than
-/// reused: that function is not `pub(crate)` and `reads.rs` is out of this
-/// unit's file scope, so this module (and `crate::vector`, which re-exports
-/// this one) carries its own copy of the same reconstruction logic. See
-/// `reads.rs`'s `parse_node_id` doc comment for why the split is safe: every
-/// stored `node_id` is always exactly what `NodeIdBuilder` itself produces.
-pub(crate) fn parse_node_id(raw: &str) -> Result<NodeId, SqliteError> {
-    let at = raw
-        .find('@')
-        .ok_or_else(|| SqliteError::CorruptRow(format!("stored node id missing '@': {raw:?}")))?;
-    let artifact_id = &raw[..at];
-    let after_at = &raw[at + 1..];
-
-    let (branch, rest) = match after_at.find('/') {
-        Some(slash) => (&after_at[..slash], Some(&after_at[slash + 1..])),
-        None => (after_at, None),
-    };
-
-    let artifact = hylla_model::ArtifactRef::new(artifact_id, branch)
-        .map_err(|e| SqliteError::CorruptRow(e.to_string()))?;
-    let builder = NodeIdBuilder::new(&artifact);
-    Ok(match rest {
-        Some(segment) => builder.segment(segment).build(),
-        None => builder.build(),
-    })
-}
+/// One parse of a stored node id for every read: [`crate::reads::parse_node_id`].
+pub(crate) use crate::reads::parse_node_id;
 
 /// Reconstructs one [`SearchHit`] from a `search()` result row.
 fn row_to_hit(row: &Row<'_>) -> Result<SearchHit, SqliteError> {

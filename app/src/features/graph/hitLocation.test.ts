@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-
 import {
   decodeIdSegment,
   hitLocation,
@@ -34,6 +33,50 @@ describe("splitHitId", () => {
       artifact: "github.com/me/foo@main",
       path: "README.md/install",
     });
+  });
+
+  it("splits where the stored-id parser splits, an @ in the artifact or below it", () => {
+    // (name, id, artifact, path)
+    const cases: ReadonlyArray<[string, string, string, string]> = [
+      [
+        "a remote id",
+        "github.com/owner/repo@main/src/f.rs",
+        "github.com/owner/repo@main",
+        "src/f.rs",
+      ],
+      [
+        "a path under home",
+        "~/work/repo@main/src/f.rs",
+        "~/work/repo@main",
+        "src/f.rs",
+      ],
+      // The text alone does not say which @ ends the artifact: the first
+      // that leaves a valid artifact and branch is taken, as in Rust.
+      [
+        "a path under home with an @",
+        "~/a@b/repo@main/src/f.rs",
+        "~/a@b",
+        "repo@main/src/f.rs",
+      ],
+      [
+        "an @ ending a folder name",
+        "/Users/me/old@/repo@main/src/f.rs",
+        "/Users/me/old@/repo@main",
+        "src/f.rs",
+      ],
+      [
+        "a scoped segment after the branch",
+        "github.com/owner/repo@main/node_modules/@types/x.d.ts",
+        "github.com/owner/repo@main",
+        "node_modules/@types/x.d.ts",
+      ],
+      ["no @", "no-at/x", "", ""],
+      ["no artifact before the @", "@main/x", "", ""],
+      ["no branch after the @", "x@/y", "", ""],
+    ];
+    for (const [name, id, artifact, path] of cases) {
+      expect(splitHitId(id), name).toEqual({ artifact, path });
+    }
   });
 
   it("reports an artifact-root id as having no path", () => {
