@@ -1407,10 +1407,11 @@ fn the_old_daemon_exits_even_when_the_asker_left_before_the_answer() {
     let socket = dir.path().join("s.sock");
     let mut old = Daemon::start(&socket, None);
     let (mut closing, pid) = prompt(&socket, "closing");
-    match hylla_sessions::handover(&socket, &request(10_000), Duration::from_millis(1)) {
-        Err(ClientError::NoReply { .. }) => {}
-        other => panic!("the asker was meant to give up first: {other:?}"),
-    }
+    // The asker asks and closes its end without reading: it has left before
+    // any answer, whatever the daemon's speed.
+    let mut asker = UnixStream::connect(&socket).expect("connect");
+    proto::write_json(&mut asker, Tag::Handover, &request(10_000)).expect("ask");
+    drop(asker);
     let new_pid = served_by_other_than(&socket, old.pid());
     let _new = Adopted::new(new_pid);
     // Outliving a handover nobody heard the end of fails here.

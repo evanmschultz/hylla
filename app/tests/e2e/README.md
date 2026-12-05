@@ -280,22 +280,16 @@ synthesised tmp tree needs a standalone manifest written into it.
 
 It is deliberately NOT `fixtures/foundation`. That tree is ruled a moving target, so a browser tier pinned to it would go red on work meant to move it.
 
-`search.spec.ts` and `graph-scale.spec.ts` pin `hylla@main` — the fixture
-(`docs/fixtures/FE3B_E4C0_FIXTURE.json`), 283 MB, gitignored, not reproducible by the harness.
-`corpus-scope.ts` asks `GET /artifacts` and SKIPS those specs naming the absent scope, so the
-tier stays runnable on a clean machine and a default green run is not read as evidence for
+`search.spec.ts` and `graph-scale.spec.ts` pin `hylla@main` from a fixture database that is
+deleted, by the developer's ruling: it was built under the old version system. Its identity record
+stays in `docs/fixtures/FE3B_E4C0_FIXTURE.json`, marked retired. The harness cannot reproduce it.
+`corpus-scope.ts` asks `GET /artifacts` and SKIPS both specs naming the absent scope, and
+`graph-scale.spec.ts` also skips when its database file is absent. Each skip names card
+`graph-scale-test-without-fe3b-db-2026-11-08`, which holds the later graph-scale fixture on the current schema. So the
+tier stays runnable on a clean machine, and a default green run is not read as evidence for
 them. An unreachable backend throws instead of skipping.
 
-To actually run them, serve the fixture and reuse it — never with `--seed-fixture`, which would
-ingest into the SHA-pinned fixture and destroy the identity `graph-scale.spec.ts` asserts:
-
-```sh
-cargo run -p hylla-fe-api --features devserver --bin devserver -- \
-  --db .hylla/dogfood-fe3b-e4c0.db --settings-db <isolated-settings.db>
-HYLLA_E2E_REUSE_SERVER=1 pnpm test:e2e
-```
-
-`127.0.0.1:4952` is a pinned cross-language contract (DES-154) because the Rust
+`127.0.0.1:4952` is a pinned cross-language contract because the Rust
 bind default and the TypeScript client default are independently compiled constants with
 no shared source. Both that default and its override variable `HYLLA_FE_API_ADDR` are
 declared in `crates/hylla-fe-api/src/bin/devserver.rs`; the harness overrides neither.

@@ -6,7 +6,7 @@ use hylla_storage::{
 };
 use rusqlite::{OptionalExtension, TransactionBehavior};
 
-use crate::window::window_open;
+use crate::window::{PerLayout, per_layout};
 use crate::{SqliteError, SqliteStorage};
 
 /// The columns added to the jobs table after its first shape.
@@ -249,6 +249,18 @@ impl BoardEmbeddingPublication {
         })
     }
 }
+
+/// The open node row of a job, as [`SqliteStorage::work_embedding_coverage`]
+/// reads it.
+pub(crate) const JOB_OPEN_NODE_SQL: PerLayout = per_layout!(|w| concat!(
+    "SELECT n.snapshot_start, n.locator_json, CAST(n.kind AS BLOB),
+                        CAST(n.name AS BLOB), CAST(n.content AS BLOB)
+                     FROM nodes n JOIN work_embedding_jobs j
+                        ON n.artifact_id=j.artifact_id AND n.branch=j.branch
+                     WHERE j.uuid=?1 AND n.scope_kind='artifact' AND n.node_id=?2
+                        AND ",
+    w::open!("n.")
+));
 
 impl SqliteStorage {
     /// Publishes only the durable attempt under its current lease and captured admission.
@@ -551,6 +563,7 @@ impl SqliteStorage {
         key: &hylla_storage::WorkEmbeddingCoverageKey,
         now_ms: i64,
     ) -> Result<bool, SqliteError> {
+        let layout = self.layout();
         self.require_work_embedding_schema()?;
         let fence = fence.clone();
         let key = key.clone();
@@ -576,15 +589,7 @@ impl SqliteStorage {
                     |row| row.get(0),
                 )?;
                 let current = if covered {
-                    let mut statement = tx.prepare(concat!(
-                        "SELECT n.snapshot_start, n.locator_json, CAST(n.kind AS BLOB),
-                        CAST(n.name AS BLOB), CAST(n.content AS BLOB)
-                     FROM nodes n JOIN work_embedding_jobs j
-                        ON n.artifact_id=j.artifact_id AND n.branch=j.branch
-                     WHERE j.uuid=?1 AND n.scope_kind='artifact' AND n.node_id=?2
-                        AND ",
-                        window_open!("n.")
-                    ))?;
+                    let mut statement = tx.prepare(JOB_OPEN_NODE_SQL.get(layout))?;
                     let mut rows =
                         statement.query(rusqlite::params![fence.job_uuid, key.node_id.as_str()])?;
                     let matches = if let Some(row) = rows.next()? {

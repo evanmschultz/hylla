@@ -230,7 +230,9 @@ pub struct LaunchRequest {
     pub socket: PathBuf,
     /// The terminal session's name. The caller chooses it; the launch never changes it.
     pub session: String,
-    /// The space the terminal belongs to.
+    /// The space the terminal belongs to. A launch always names one: the daemon keeps a session
+    /// opened in a space from every other client until its opener lets go, so no client takes
+    /// the tab over before the line is typed.
     pub space: String,
     /// The id of the agent's type.
     pub agent_type: String,
