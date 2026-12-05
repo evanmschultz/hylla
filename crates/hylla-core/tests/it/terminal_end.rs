@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Instant;
 
 use hylla_sessions::{AgentLaunchAnswer, dismiss};
-use hylla_settings::{AgentRecord, AgentState, ShortId};
+use hylla_settings::{AgentExit, AgentRecord, AgentState, ShortId};
 
 use crate::launch_ask::{BOUND, CALL, GRACE, LOOK_GAP, NAME, Rig, TYPE_NAME};
 
@@ -54,8 +54,9 @@ fn ended_within_bound(rig: &Rig, short_id: &str) -> AgentRecord {
 }
 
 /// It fails when the end of an agent's terminal leaves its record living, or holding its name,
-/// so the name cannot be drawn again; or when it ends the record of another agent whose terminal
-/// still runs.
+/// so the name cannot be drawn again; when the record does not keep the signal the daemon saw
+/// end the closed tab's shell; or when it ends the record of another agent whose terminal still
+/// runs.
 #[test]
 fn the_end_of_an_agents_terminal_ends_its_record_and_frees_its_name() {
     let rig = Rig::new(true);
@@ -72,10 +73,18 @@ fn the_end_of_an_agents_terminal_ends_its_record_and_frees_its_name() {
         "the ended record holds its name: {ended:?}"
     );
     assert!(ended.ended_at.is_some(), "no end time: {ended:?}");
+    // A closed tab hangs its shell up; past the grace the daemon kills it. Either signal is
+    // what the daemon saw, and neither is an exit code.
+    assert!(
+        matches!(ended.exit, AgentExit::Signalled(signal)
+            if signal == libc::SIGHUP || signal == libc::SIGKILL),
+        "the record does not keep the hard close's signal: {ended:?}"
+    );
 
     let other = rig.record(&second).expect("the second record");
     assert_eq!(other.state, AgentState::Living, "{other:?}");
     assert!(other.holds_name, "{other:?}");
+    assert_eq!(other.exit, AgentExit::Unknown, "{other:?}");
 
     let (again, _) = launched(&rig, NAME);
     assert_ne!(again, first, "the new launch is a new record");

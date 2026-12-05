@@ -3146,6 +3146,7 @@ mod tests {
             state: AgentState::Ended,
             ended_at: Some(OffsetDateTime::UNIX_EPOCH),
             holds_name: false,
+            exit: hylla_settings::AgentExit::Unknown,
         }
     }
 

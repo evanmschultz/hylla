@@ -16,19 +16,30 @@ use hylla_config::{DataDirs, ResolvedPath};
 use hylla_runtime::agent_end::terminal_has_ended;
 use hylla_sessions::proto::Exited;
 use hylla_sessions::serve::ExitHandler;
-use hylla_settings::SettingsDb;
+use hylla_settings::{AgentExit, SettingsDb};
 
 use crate::entry::{Runner, Runtimes};
 use crate::launch_ask::open_budget;
 
 /// Ends the record that holds a terminal: the settings database in the daemon, a fake in a test.
 pub(crate) trait Records: Send + Sync + 'static {
-    /// Ends the record of the starting, living or lost agent that holds `terminal`, and gives
-    /// its short id; `None` when no agent holds it.
+    /// Ends the record of the starting, living or lost agent that holds `terminal`, keeping
+    /// `exit`, how the terminal ended, and gives its short id; `None` when no agent holds it.
     fn end_holder(
         &self,
         terminal: String,
+        exit: AgentExit,
     ) -> impl Future<Output = Result<Option<String>, String>> + Send;
+}
+
+/// The end a record keeps of a terminal that ended as `exited`: its code when it has one, else
+/// its signal, else unknown, never exit 0.
+fn exit_of(exited: Exited) -> AgentExit {
+    match (exited.code, exited.signal) {
+        (Some(code), _) => AgentExit::Exited(code),
+        (None, Some(signal)) => AgentExit::Signalled(signal),
+        (None, None) => AgentExit::Unknown,
+    }
 }
 
 /// The settings database of the daemon's data root.
@@ -47,7 +58,11 @@ impl Stored {
 }
 
 impl Records for Stored {
-    async fn end_holder(&self, terminal: String) -> Result<Option<String>, String> {
+    async fn end_holder(
+        &self,
+        terminal: String,
+        exit: AgentExit,
+    ) -> Result<Option<String>, String> {
         let path = &self.settings_db.path;
         // A missing file holds no record, and the open below never makes one.
         if !matches!(path.as_std_path().try_exists(), Ok(true)) {
@@ -56,24 +71,31 @@ impl Records for Stored {
         let settings = SettingsDb::open_existing_with_lock_budget(path, open_budget())
             .await
             .map_err(|e| e.to_string())?;
-        terminal_has_ended(&settings, &terminal, SystemTime::now())
+        terminal_has_ended(&settings, &terminal, SystemTime::now(), exit)
             .await
             .map(|ended| ended.map(|record| record.agent.short_id.as_str().to_owned()))
             .map_err(|e| e.to_string())
     }
 }
 
-/// The daemon's exit handler: each session's end goes to `records` on the host's runtime, found
-/// through `runtimes` at each end, and what came of it is one line to `sink`.
+/// The daemon's exit handler: each session's end, and how it ended, goes to `records` on the
+/// host's runtime, found through `runtimes` at each end, and what came of it is one line to
+/// `sink`.
 pub(crate) fn handler<R: Records>(runtimes: Runtimes, records: R, sink: fn(&str)) -> ExitHandler {
     let records = Arc::new(records);
-    Box::new(move |session: &str, _exited: Exited| {
-        tell(runtimes.runner(), &records, session, sink);
+    Box::new(move |session: &str, exited: Exited| {
+        tell(runtimes.runner(), &records, session, exit_of(exited), sink);
     })
 }
 
-/// Hands the end of `session` to `run`, or writes one line when no host runs.
-fn tell<R: Records>(run: Option<Runner>, records: &Arc<R>, session: &str, sink: fn(&str)) {
+/// Hands the end of `session`, as `exit`, to `run`, or writes one line when no host runs.
+fn tell<R: Records>(
+    run: Option<Runner>,
+    records: &Arc<R>,
+    session: &str,
+    exit: AgentExit,
+    sink: fn(&str),
+) {
     let Some(run) = run else {
         sink(&format!(
             "hylla-core: terminal {session} ended while no core host runs; an agent record that \
@@ -84,7 +106,7 @@ fn tell<R: Records>(run: Option<Runner>, records: &Arc<R>, session: &str, sink: 
     let records = Arc::clone(records);
     let session = session.to_owned();
     run(Box::pin(async move {
-        let outcome = records.end_holder(session.clone()).await;
+        let outcome = records.end_holder(session.clone(), exit).await;
         if let Some(line) = line_of(&session, outcome) {
             sink(&line);
         }
@@ -123,19 +145,39 @@ mod tests {
         LINES.with(|lines| lines.borrow_mut().push(line.to_owned()));
     }
 
-    /// The records of a test: they keep each terminal asked about and give one answer.
+    /// The records of a test: they keep each terminal asked about, with its exit, and give one
+    /// answer.
     struct Fake {
-        asked: Mutex<Vec<String>>,
+        asked: Mutex<Vec<(String, AgentExit)>>,
         answer: Result<Option<String>, String>,
     }
 
     impl Records for Fake {
-        async fn end_holder(&self, terminal: String) -> Result<Option<String>, String> {
+        async fn end_holder(
+            &self,
+            terminal: String,
+            exit: AgentExit,
+        ) -> Result<Option<String>, String> {
             self.asked
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(terminal);
+                .push((terminal, exit));
             self.answer.clone()
+        }
+    }
+
+    /// A terminal's end becomes the exit its record keeps: the code when the daemon read one,
+    /// else the signal (a hard close), else unknown. Fails when a signal is lost behind a
+    /// missing code, or when an end with neither reads as exit 0.
+    #[test]
+    fn a_terminal_end_becomes_the_exit_its_record_keeps() {
+        for (case, code, signal, kept) in [
+            ("exit 0", Some(0), None, AgentExit::Exited(0)),
+            ("exit 1", Some(1), None, AgentExit::Exited(1)),
+            ("a hard close", None, Some(9), AgentExit::Signalled(9)),
+            ("neither read", None, None, AgentExit::Unknown),
+        ] {
+            assert_eq!(exit_of(Exited { code, signal }), kept, "{case}");
         }
     }
 
@@ -159,7 +201,7 @@ mod tests {
     /// Each end of a terminal asks the records about that terminal alone when a host runs, and
     /// never when none runs; a record ended or not ended is one line naming the terminal, and a
     /// terminal no record holds writes none. Fails when an end with no host is lost without a
-    /// line, when a miss is logged, or when the wrong terminal is asked about.
+    /// line, when a miss is logged, or when the wrong terminal or another exit is asked about.
     #[test]
     fn an_end_asks_about_its_own_terminal_and_logs_what_came_of_it() {
         let cases: [Case; 4] = [
@@ -184,14 +226,15 @@ mod tests {
                 asked: Mutex::new(Vec::new()),
                 answer,
             });
-            tell(hosted.then(here), &records, "desktop-7", to_lines);
+            let exit = AgentExit::Signalled(1);
+            tell(hosted.then(here), &records, "desktop-7", exit, to_lines);
             let asked = records
                 .asked
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
-            let expected_asked: Vec<String> = if hosted {
-                vec!["desktop-7".to_owned()]
+            let expected_asked: Vec<(String, AgentExit)> = if hosted {
+                vec![("desktop-7".to_owned(), exit)]
             } else {
                 Vec::new()
             };

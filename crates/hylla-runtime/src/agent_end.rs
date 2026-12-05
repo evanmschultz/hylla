@@ -10,7 +10,7 @@
 
 use std::time::SystemTime;
 
-use hylla_settings::{AgentRecord, AgentState, SettingsDb, SettingsError, ShortId};
+use hylla_settings::{AgentExit, AgentRecord, AgentState, SettingsDb, SettingsError, ShortId};
 use hylla_work::queue_holder::HolderObservation;
 use hylla_work::{Author, EndedHolder, EndedMarks, Reader, Sight, WorkError, WorkGraph};
 
@@ -166,8 +166,9 @@ where
     .map_err(BoardStepError::Marks)
 }
 
-/// Records that the terminal `terminal` has ended: the starting, living or lost agent whose
-/// record holds it is marked ended at `at`, and its name is free to be drawn again. `Ok(None)`
+/// Records that the terminal `terminal` has ended as `exit`: the starting, living or lost agent
+/// whose record holds it is marked ended at `at` with that exit, and its name is free to be
+/// drawn again. `Ok(None)`
 /// when no such agent holds it, and nothing is written. It reads and writes nothing on the
 /// board, as the end that `hylla launch` writes for its own child does not.
 ///
@@ -179,9 +180,10 @@ pub async fn terminal_has_ended(
     settings: &SettingsDb,
     terminal: &str,
     at: SystemTime,
+    exit: AgentExit,
 ) -> Result<Option<AgentRecord>, SettingsError> {
     settings
-        .agent_record_end_holding_terminal(terminal, at.into())
+        .agent_record_end_holding_terminal(terminal, at.into(), exit)
         .await
 }
 
