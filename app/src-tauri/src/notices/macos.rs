@@ -24,7 +24,8 @@ use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::ffi::{c_char, c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{mpsc, Mutex, OnceLock, PoisonError};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -38,8 +39,8 @@ use objc2_foundation::{
 use tauri::{Emitter, Manager};
 
 use super::{
-    launch, notice_id, post_verdict, why_no_target, Authorization, LostReason, NoticeTarget,
-    Targets, NOTICE_LOST_EVENT, NOTICE_OPEN_EVENT,
+    launch, notice_id, post_verdict, why_no_target, Authorization, Handover, LostReason,
+    NoticeTarget, PostError, Targets, NOTICE_LOST_EVENT, NOTICE_OPEN_EVENT,
 };
 
 /// The app a click reaches, set at launch.
@@ -212,9 +213,6 @@ const MAIN_WAIT: Duration = Duration::from_secs(5);
 /// `UNAuthorizationOptionSound | UNAuthorizationOptionAlert`.
 const ALERT_AND_SOUND: usize = (1 << 1) | (1 << 2);
 
-const NO_CENTER: &str =
-    "macOS gives this process no notification center (it is not an app bundle); nothing was shown";
-
 // The class that reads and asks for the person's notice setting.
 #[link(name = "UserNotifications", kind = "framework")]
 extern "C" {}
@@ -226,18 +224,18 @@ extern "C" {}
 /// # Errors
 /// Called on the main thread; macOS does not let Hylla show notices, or could
 /// not be asked; the process has no notification center; the main thread did
-/// not take the notice in time.
+/// not take the notice in time, and it was cancelled.
 pub fn post(
     app: &tauri::AppHandle,
     title: &str,
     body: &str,
     target: Option<NoticeTarget>,
-) -> Result<(), String> {
+) -> Result<(), PostError> {
     if MainThreadMarker::new().is_some() {
-        return Err(
+        return Err(PostError::Failed(
             "a system notice waits for macOS's answer, so it is never posted from the main thread"
                 .to_owned(),
-        );
+        ));
     }
     let _ = APP.set(app.clone()); // WHY: the handle is the same for every post and for install; the first one set wins.
     let center = authorization_center()?;
@@ -245,14 +243,27 @@ pub fn post(
     let id = notice_id(launch());
     let (title, body) = (title.to_owned(), body.to_owned());
     let (done, handed) = mpsc::channel();
+    let handover = Handover::default();
+    let main = handover.clone();
     app.run_on_main_thread(move || {
-        // WHY ignored: past MAIN_WAIT the caller stopped waiting and said so.
+        if !main.take() {
+            log::info!("notices: a notice its poster stopped waiting for was not shown");
+            return;
+        }
+        // WHY ignored: the poster waits for every notice the main thread took.
         let _ = done.send(hand_to_macos(&id, &title, &body, target));
     })
-    .map_err(|e| format!("the notice could not reach the main thread: {e}"))?;
-    handed
-        .recv_timeout(MAIN_WAIT)
-        .map_err(|_| "the main thread did not hand the notice to macOS in time".to_owned())?
+    .map_err(|e| PostError::Failed(format!("the notice could not reach the main thread: {e}")))?;
+    let dropped = || {
+        PostError::Failed("the main thread dropped the notice before macOS had it".to_owned())
+    };
+    match handed.recv_timeout(MAIN_WAIT) {
+        Ok(shown) => shown,
+        Err(RecvTimeoutError::Timeout) if handover.cancel() => Err(PostError::TimedOut),
+        // The main thread took it as the wait ran out; its answer is moments away.
+        Err(RecvTimeoutError::Timeout) => handed.recv().unwrap_or_else(|_| Err(dropped())),
+        Err(RecvTimeoutError::Disconnected) => Err(dropped()),
+    }
 }
 
 /// Hands one notice to the old center. Main thread only.
@@ -261,12 +272,14 @@ fn hand_to_macos(
     title: &str,
     body: &str,
     target: Option<NoticeTarget>,
-) -> Result<(), String> {
+) -> Result<(), PostError> {
     let Some(mtm) = MainThreadMarker::new() else {
-        return Err("posting ran off the main thread; nothing was shown".to_owned());
+        return Err(PostError::Failed(
+            "posting ran off the main thread; nothing was shown".to_owned(),
+        ));
     };
     let Some(center) = default_center() else {
-        return Err(NO_CENTER.to_owned());
+        return Err(PostError::NoCentre);
     };
     // Pruned and inserted here, on the main thread, so no post can forget
     // another's target before macOS has delivered it.
@@ -306,30 +319,30 @@ fn hand_to_macos(
 /// The `UNUserNotificationCenter` that holds the person's notice setting for
 /// Hylla. Outside an app bundle macOS raises an Objective-C exception there,
 /// which would abort the app, so the bundle is checked first.
-fn authorization_center() -> Result<Retained<AnyObject>, String> {
+fn authorization_center() -> Result<Retained<AnyObject>, PostError> {
     if !NSBundle::mainBundle()
         .bundlePath()
         .to_string()
         .ends_with(".app")
     {
-        return Err(NO_CENTER.to_owned());
+        return Err(PostError::NoCentre);
     }
     let Some(class) = AnyClass::get(c"UNUserNotificationCenter") else {
-        return Err(
+        return Err(PostError::Failed(
             "macOS's UserNotifications is not loaded, so Hylla cannot tell whether its notices may show"
                 .to_owned(),
-        );
+        ));
     };
     // SAFETY: a class method that takes no arguments and returns an object or
     // nil, called inside an app bundle; the `Option` takes the nil.
     let center: Option<Retained<AnyObject>> =
         unsafe { msg_send![class, currentNotificationCenter] };
-    center.ok_or_else(|| NO_CENTER.to_owned())
+    center.ok_or(PostError::NoCentre)
 }
 
 /// What the person's notice setting for Hylla says, read off this thread's
 /// wait on macOS's answer.
-fn read_authorization(center: &AnyObject) -> Result<Authorization, String> {
+fn read_authorization(center: &AnyObject) -> Result<Authorization, PostError> {
     let (tx, rx) = mpsc::channel();
     let answer = RcBlock::new(move |settings: *mut AnyObject| {
         let status = catch_unwind(AssertUnwindSafe(|| {
@@ -350,14 +363,18 @@ fn read_authorization(center: &AnyObject) -> Result<Authorization, String> {
     }
     match rx.recv_timeout(SETTINGS_WAIT) {
         Ok(Some(raw)) => Ok(Authorization::from_raw(raw)),
-        Ok(None) => Err("macOS gave no notice settings for Hylla".to_owned()),
-        Err(_) => Err("macOS did not say in time whether Hylla may show notices".to_owned()),
+        Ok(None) => Err(PostError::Failed(
+            "macOS gave no notice settings for Hylla".to_owned(),
+        )),
+        Err(_) => Err(PostError::Failed(
+            "macOS did not say in time whether Hylla may show notices".to_owned(),
+        )),
     }
 }
 
 /// Asks the person whether Hylla may show notices, with alerts and sound, and
 /// waits for their answer.
-fn ask_authorization(center: &AnyObject) -> Result<bool, String> {
+fn ask_authorization(center: &AnyObject) -> Result<bool, PostError> {
     let (tx, rx) = mpsc::channel();
     let answer = RcBlock::new(move |granted: Bool, error: *mut AnyObject| {
         let said = catch_unwind(AssertUnwindSafe(|| {
@@ -370,13 +387,15 @@ fn ask_authorization(center: &AnyObject) -> Result<bool, String> {
             // SAFETY: `error` is a live NSError; `localizedDescription`
             // returns an NSString or nil.
             let why: Option<Retained<NSString>> = unsafe { msg_send![error, localizedDescription] };
-            Err(format!(
+            Err(PostError::Failed(format!(
                 "macOS could not ask whether Hylla may show notices: {}",
                 why.map_or_else(|| "no reason given".to_owned(), |w| w.to_string())
-            ))
+            )))
         }))
         .unwrap_or_else(|_| {
-            Err("Hylla failed while reading macOS's answer about notices".to_owned())
+            Err(PostError::Failed(
+                "Hylla failed while reading macOS's answer about notices".to_owned(),
+            ))
         });
         // WHY ignored: past ASK_WAIT the caller stopped waiting and said so.
         let _ = tx.send(said);
@@ -392,8 +411,10 @@ fn ask_authorization(center: &AnyObject) -> Result<bool, String> {
         ];
     }
     rx.recv_timeout(ASK_WAIT).map_err(|_| {
-        "macOS is asking whether Hylla may show notices; answer it, and the next notice shows"
-            .to_owned()
+        PostError::Failed(
+            "macOS is asking whether Hylla may show notices; answer it, and the next notice shows"
+                .to_owned(),
+        )
     })?
 }
 

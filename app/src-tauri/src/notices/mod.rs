@@ -14,7 +14,9 @@
 //! - a terminal that waits on the person always reaches them: unless they are
 //!   looking at it, it is a system notice, never a toast, and the phone hears it
 //!   even at the desk;
-//! - a system notice macOS would not show is pushed to the phone instead;
+//! - a system notice macOS would not show is pushed to the phone instead; a
+//!   run macOS gives no notification center (outside an app bundle) shows
+//!   none at all, so it pushes none instead;
 //! - a suppressed notice is never dropped: the webview still lists it in-app.
 //!
 //! A phone push goes to the declared `notify` sink, the one board questions use.
@@ -654,9 +656,11 @@ async fn covered_by_board(
 /// the request's terminal already covers its wait. When that cannot be told,
 /// a wait the phone is due is pushed anyway and the outcome says so. A system
 /// notice that could not be shown never keeps the phone from hearing: each
-/// device is attempted, and the outcome carries each one's failure. When the
-/// phone was not due only because the person is at the desk, it is pushed
-/// instead, so the notice is never lost.
+/// device is attempted, and the outcome carries each one's failure. A phone
+/// that is due starts its push at once, beside the desktop post, which can
+/// wait a minute on macOS's first ask. When the phone was not due only
+/// because the person is at the desk, it waits for the desktop's answer and
+/// is pushed instead when the post failed, so the notice is never lost.
 ///
 /// # Errors
 /// A refused request, or a missing or unreadable Notices row.
@@ -671,7 +675,7 @@ pub async fn deliver<Shown>(
     terminal_name: impl FnOnce(u32) -> Result<String, String>,
 ) -> Result<NoticeOutcome, String>
 where
-    Shown: std::future::Future<Output = Result<(), String>>,
+    Shown: std::future::Future<Output = Result<(), PostError>>,
 {
     check(request).map_err(|e| e.to_string())?;
     let notices = settings
@@ -686,37 +690,46 @@ where
         presence(&notices),
         covered.as_ref().is_ok_and(|c| *c),
     );
-    let desktop_error = if desktop == DesktopRoute::System {
-        show(request)
-            .await
-            .err()
-            .inspect(|e| log::error!("desktop notice: {e}"))
-    } else {
-        None
+    let showing = async {
+        if desktop == DesktopRoute::System {
+            show(request)
+                .await
+                .err()
+                .inspect(|e| log::error!("desktop notice: {e}"))
+        } else {
+            None
+        }
     };
-    // The phone held back only because the desktop would show it; the desktop
-    // did not, so the phone is the one place left that can.
-    let instead = phone == PhoneRoute::DesktopInUse && desktop_error.is_some();
-    if instead {
-        log::warn!("notices: the system notice did not show, so the phone is told instead");
-    }
-    let due = phone == PhoneRoute::Sent || instead;
-    let board_unchecked = due && covered.is_err();
-    let (phone, phone_error) = match (due, covered) {
+    let (desktop_error, pushed) = if phone == PhoneRoute::Sent {
+        let (shown, pushed) =
+            futures_util::future::join(showing, push_to_phone(settings, request, shell_pid)).await;
+        (shown, Some(pushed))
+    } else {
+        let shown = showing.await;
+        // The phone held back only because the desktop would show it; the
+        // desktop did not, so the phone is the one place left that can. A run
+        // with no notification center shows nothing ever, and is no reason.
+        let instead = phone == PhoneRoute::DesktopInUse
+            && shown.as_ref().is_some_and(|e| *e != PostError::NoCentre);
+        let pushed = if instead {
+            log::warn!("notices: the system notice did not show, so the phone is told instead");
+            Some(push_to_phone(settings, request, shell_pid).await)
+        } else {
+            None
+        };
+        (shown, pushed)
+    };
+    let board_unchecked = pushed.is_some() && covered.is_err();
+    match (&covered, pushed.is_some()) {
         // Unknown whether the person already heard: telling them twice beats
         // telling them nothing. The reason is technical, so it goes to the
         // log; the outcome only says the board went unchecked.
-        (true, Err(e)) => {
-            log::error!("phone notice: {e}; pushed without checking the board");
-            push_to_phone(settings, request, shell_pid).await
-        }
-        (true, Ok(_)) => push_to_phone(settings, request, shell_pid).await,
-        (false, Err(e)) => {
-            log::warn!("notices: {e}; the phone was not due a push anyway");
-            (phone, None)
-        }
-        (false, Ok(_)) => (phone, None),
-    };
+        (Err(e), true) => log::error!("phone notice: {e}; pushed without checking the board"),
+        (Err(e), false) => log::warn!("notices: {e}; the phone was not due a push anyway"),
+        (Ok(_), _) => {}
+    }
+    let (phone, phone_error) = pushed.unwrap_or((phone, None));
+    let desktop_error = desktop_error.map(|e| e.to_string());
     // Kinds and routes only: the text can name a command or a path.
     log::info!(
         "notices: {:?} went to desktop {desktop:?}, phone {phone:?}",
@@ -731,7 +744,7 @@ where
     })
 }
 
-fn show_on_desktop(app: &tauri::AppHandle, request: &NoticeRequest) -> Result<(), String> {
+fn show_on_desktop(app: &tauri::AppHandle, request: &NoticeRequest) -> Result<(), PostError> {
     system_notice(
         app,
         &request.title,
@@ -770,7 +783,7 @@ fn system_notice(
     title: &str,
     body: &str,
     target: Option<NoticeTarget>,
-) -> Result<(), String> {
+) -> Result<(), PostError> {
     post_unless_unseen(&app.config().identifier, || {
         post_system_notice(app, title, body, target)
     })
@@ -781,8 +794,8 @@ fn system_notice(
 /// process has no notification center to read back.
 fn post_unless_unseen(
     identifier: &str,
-    post: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
+    post: impl FnOnce() -> Result<(), PostError>,
+) -> Result<(), PostError> {
     if runs_unseen(identifier) {
         log::info!("notices: a build that runs unseen shows no system notice");
         return Ok(());
@@ -836,7 +849,7 @@ fn post_system_notice(
     title: &str,
     body: &str,
     target: Option<NoticeTarget>,
-) -> Result<(), String> {
+) -> Result<(), PostError> {
     macos::post(app, title, body, target)
 }
 
@@ -858,14 +871,14 @@ fn post_system_notice(
     title: &str,
     body: &str,
     _target: Option<NoticeTarget>,
-) -> Result<(), String> {
+) -> Result<(), PostError> {
     use tauri_plugin_notification::NotificationExt;
     app.notification()
         .builder()
         .title(title)
         .body(body)
         .show()
-        .map_err(|e| e.to_string())
+        .map_err(|e| PostError::Failed(e.to_string()))
 }
 
 /// A system notice outside the Notices choices: an agent's finished turn, a
@@ -877,9 +890,9 @@ pub async fn hylla_system_notice(
     title: String,
     body: String,
     target: Option<NoticeTarget>,
-) -> Result<(), String> {
+) -> Result<(), PostError> {
     if title.trim().is_empty() {
-        return Err(NoticeRefusal::EmptyTitle.to_string());
+        return Err(PostError::Failed(NoticeRefusal::EmptyTitle.to_string()));
     }
     off_the_runtime(move || system_notice(&app, &title, &body, target)).await
 }
@@ -887,11 +900,96 @@ pub async fn hylla_system_notice(
 /// Runs a system notice's post on a thread kept for blocking work: the post
 /// waits for macOS's answers, and no async worker may wait.
 async fn off_the_runtime(
-    post: impl FnOnce() -> Result<(), String> + Send + 'static,
-) -> Result<(), String> {
+    post: impl FnOnce() -> Result<(), PostError> + Send + 'static,
+) -> Result<(), PostError> {
     tauri::async_runtime::spawn_blocking(post)
         .await
-        .map_err(|e| format!("the system notice's thread failed: {e}"))?
+        .map_err(|e| PostError::Failed(format!("the system notice's thread failed: {e}")))?
+}
+
+/// Why a system notice did not show. The webview reads `kind` to tell a
+/// standing refusal, which it says once, from a failure of this one post.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PostError {
+    /// macOS gives this process no notification center: it runs outside an
+    /// app bundle, so no notice of it can ever show.
+    NoCentre,
+    /// The person turned Hylla's notices off, or said no when asked.
+    Refused,
+    /// The main thread did not take the notice in time, and it was
+    /// cancelled, so it never shows late.
+    TimedOut,
+    /// Anything else, in words the person can read.
+    Failed(String),
+}
+
+impl PostError {
+    /// The name the webview tells the reasons apart by.
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::NoCentre => "no_centre",
+            Self::Refused => "refused",
+            Self::TimedOut => "timed_out",
+            Self::Failed(_) => "failed",
+        }
+    }
+}
+
+impl std::fmt::Display for PostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoCentre => "macOS gives this process no notification center (it is not an app bundle); nothing was shown",
+            Self::Refused => "macOS does not let Hylla show notices: System Settings > Notifications > Hylla",
+            Self::TimedOut => "the main thread did not hand the notice to macOS in time; it was not shown",
+            Self::Failed(why) => why,
+        })
+    }
+}
+
+impl std::error::Error for PostError {}
+
+/// On the wire: `{ "kind": "refused", "message": "…" }`.
+impl Serialize for PostError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        let mut wire = serializer.serialize_struct("PostError", 2)?;
+        wire.serialize_field("kind", self.kind())?;
+        wire.serialize_field("message", &self.to_string())?;
+        wire.end()
+    }
+}
+
+/// Who acts on a notice handed to the main thread: the main thread, which
+/// shows it, or the poster, which stopped waiting. Exactly one wins, so a
+/// notice reported as not shown never shows late.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Default)]
+struct Handover(Arc<std::sync::atomic::AtomicU8>);
+
+#[cfg(any(target_os = "macos", test))]
+impl Handover {
+    const WAITING: u8 = 0;
+    const TAKEN: u8 = 1;
+    const CANCELLED: u8 = 2;
+
+    fn claim(&self, to: u8) -> bool {
+        use std::sync::atomic::Ordering;
+        self.0
+            .compare_exchange(Self::WAITING, to, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// The main thread's claim: whether it may show the notice.
+    fn take(&self) -> bool {
+        self.claim(Self::TAKEN)
+    }
+
+    /// The poster's claim once its wait ran out: whether the notice is
+    /// cancelled. False when the main thread already took it.
+    fn cancel(&self) -> bool {
+        self.claim(Self::CANCELLED)
+    }
 }
 
 /// What macOS says about Hylla's notices
@@ -921,10 +1019,6 @@ impl Authorization {
     }
 }
 
-/// What the person reads when macOS keeps Hylla's notices from showing.
-pub const MACOS_REFUSES: &str =
-    "macOS does not let Hylla show notices: System Settings > Notifications > Hylla";
-
 /// Whether a system notice may be posted, from what macOS said: `status` is
 /// the read of Hylla's notice settings, or why it could not be read. A person
 /// never asked is asked once with `ask`, which answers whether they allowed
@@ -935,17 +1029,17 @@ pub const MACOS_REFUSES: &str =
 /// macOS refuses Hylla's notices, the person said no, or macOS could not be
 /// asked.
 pub fn post_verdict(
-    status: Result<Authorization, String>,
-    ask: impl FnOnce() -> Result<bool, String>,
-) -> Result<(), String> {
+    status: Result<Authorization, PostError>,
+    ask: impl FnOnce() -> Result<bool, PostError>,
+) -> Result<(), PostError> {
     match status? {
         Authorization::Allowed => Ok(()),
-        Authorization::Denied => Err(MACOS_REFUSES.to_owned()),
+        Authorization::Denied => Err(PostError::Refused),
         Authorization::NotDetermined => {
             if ask()? {
                 Ok(())
             } else {
-                Err(MACOS_REFUSES.to_owned())
+                Err(PostError::Refused)
             }
         }
         Authorization::Unknown(raw) => {
