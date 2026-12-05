@@ -2,6 +2,7 @@
 //! that runs the daemon from its own executable, so one install carries it.
 
 use std::any::Any;
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -9,7 +10,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -137,34 +138,101 @@ impl LaunchSlot {
     }
 }
 
-/// What hears of each session's end: the session's name and how its shell ended. It is called
-/// once per session, on that session's own waiter thread, after its clients were told and with
-/// no lock of the daemon held. It must return at once, handing any longer work to a thread of
-/// its own. A panic in it is caught and logged.
+/// What hears of each session's end that was seen: the session's name and how its shell ended.
+/// It is called once per such session, on that session's own waiter thread after its clients
+/// were told and with no lock of the daemon held, or, for an end told before it was set, on the
+/// thread that sets it. It must return at once, handing any longer work to a thread of its own.
+/// A panic in it is caught and logged.
 pub type ExitHandler = Box<dyn Fn(&str, Exited) + Send + Sync>;
 
 /// One daemon's exit handler, set at most once. Each daemon has its own slot, so two daemons in
-/// one process never tell each other's handler. A clone shares the slot. While no handler is
-/// set, a session's end tells nobody beyond its clients.
+/// one process never tell each other's handler. A clone shares the slot. A handover starts the
+/// waiters of the sessions it takes before the host sets the handler, so the slot keeps the ends
+/// told before then, up to 256 with the oldest dropped first, and hands them over when the
+/// handler is set.
 #[derive(Clone, Default)]
-pub struct ExitSlot(Arc<OnceLock<ExitHandler>>);
+pub struct ExitSlot(Arc<Mutex<Exits>>);
+
+/// The most ends an [`ExitSlot`] keeps while no handler is set; past it the oldest goes.
+const EARLY_ENDS_KEPT: usize = 256;
+
+/// An end told before the handler was set, with the log its teller gave.
+type EarlyEnd = (String, Exited, fn(&str));
+
+#[derive(Default)]
+struct Exits {
+    /// Set once every end told before it has been handed to it.
+    handler: Option<Arc<ExitHandler>>,
+    /// Whether a handler was given; a second is refused.
+    given: bool,
+    early: VecDeque<EarlyEnd>,
+}
 
 impl ExitSlot {
-    /// Sets the handler. A slot already set keeps the handler it has, and `handler` comes back
-    /// as the error.
+    /// Sets the handler and hands it, in order and once each, the ends told before. A slot
+    /// already given a handler keeps it, and `handler` comes back as the error.
     pub fn answer_with(&self, handler: ExitHandler) -> Result<(), ExitHandler> {
-        self.0.set(handler)
+        {
+            let mut exits = self.exits();
+            if exits.given {
+                return Err(handler);
+            }
+            exits.given = true;
+        }
+        let handler = Arc::new(handler);
+        // Without the lock while the handler runs; an end told meanwhile joins the queue and
+        // is handed over on the next turn, so the handler is set only once the queue is empty.
+        loop {
+            let early = {
+                let mut exits = self.exits();
+                if exits.early.is_empty() {
+                    exits.handler = Some(handler);
+                    return Ok(());
+                }
+                std::mem::take(&mut exits.early)
+            };
+            for (name, exited, log) in early {
+                call(&handler, &name, exited, log);
+            }
+        }
     }
 
-    /// Tells the handler, once one is set, that the session `name` ended as `exited`. A panic
-    /// in it goes to `log`.
+    /// Tells the handler that the session `name` ended as `exited`, or keeps the end, with one
+    /// line to `log`, until a handler is set. A panic in the handler goes to `log`.
     pub(crate) fn tell(&self, name: &str, exited: Exited, log: fn(&str)) {
-        let Some(handler) = self.0.get() else {
-            return;
+        let handler = {
+            let mut exits = self.exits();
+            if let Some(handler) = &exits.handler {
+                Arc::clone(handler)
+            } else {
+                if exits.early.len() >= EARLY_ENDS_KEPT
+                    && let Some((oldest, ..)) = exits.early.pop_front()
+                {
+                    log(&format!(
+                        "hylla-sessions: the end of session {oldest} is dropped: more than \
+                         {EARLY_ENDS_KEPT} ends came before the exit handler was set"
+                    ));
+                }
+                exits.early.push_back((name.to_owned(), exited, log));
+                log(&format!(
+                    "hylla-sessions: session {name} ended before the exit handler was set; its \
+                     end is kept for the handler"
+                ));
+                return;
+            }
         };
-        if panic::catch_unwind(AssertUnwindSafe(|| handler(name, exited))).is_err() {
-            log("hylla-sessions: the exit handler panicked; the session's end is told no further");
-        }
+        call(&handler, name, exited, log);
+    }
+
+    fn exits(&self) -> MutexGuard<'_, Exits> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Tells `handler` that `name` ended as `exited`, catching its panic into `log`.
+fn call(handler: &ExitHandler, name: &str, exited: Exited, log: fn(&str)) {
+    if panic::catch_unwind(AssertUnwindSafe(|| handler(name, exited))).is_err() {
+        log("hylla-sessions: the exit handler panicked; the session's end is told no further");
     }
 }
 
@@ -1102,5 +1170,81 @@ mod tests {
             ["panics", "calm"],
             "each end reaches the handler once"
         );
+    }
+
+    /// A slot with a handler that keeps each session it is told of.
+    fn hearing(slot: &ExitSlot) -> Arc<Mutex<Vec<String>>> {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::clone(&told);
+        let set = slot.answer_with(Box::new(move |name: &str, _exited: Exited| {
+            heard
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(name.to_owned());
+        }));
+        assert!(set.is_ok(), "an empty slot takes a handler");
+        told
+    }
+
+    /// Ends told before the handler is set reach it when it is set, once each and in order,
+    /// and each such tell writes one line; a later end reaches it directly. Fails when an end
+    /// in the gap between a handover's waiters and the core's handler is lost, told twice,
+    /// told out of order, or kept without a line.
+    #[test]
+    fn ends_told_before_the_handler_is_set_reach_it_once_in_order() {
+        let exited = Exited {
+            code: Some(0),
+            signal: None,
+        };
+        let slot = ExitSlot::default();
+        let teller = slot.clone();
+        let (told, early_lines, late_lines) = thread::spawn(move || {
+            teller.tell("first", exited, exit_log);
+            teller.tell("second", exited, exit_log);
+            let early_lines = EXIT_LOG.with(|lines| lines.borrow().clone());
+            let told = hearing(&teller);
+            teller.tell("third", exited, exit_log);
+            let late_lines = EXIT_LOG.with(|lines| lines.borrow().clone());
+            (told, early_lines, late_lines)
+        })
+        .join()
+        .expect("the teller");
+        assert_eq!(early_lines.len(), 2, "{early_lines:?}");
+        for (line, name) in early_lines.iter().zip(["first", "second"]) {
+            assert!(line.contains(name), "{early_lines:?}");
+        }
+        assert_eq!(late_lines, early_lines, "a told end logged a line");
+        assert_eq!(
+            *told.lock().unwrap_or_else(PoisonError::into_inner),
+            ["first", "second", "third"]
+        );
+    }
+
+    /// The ends kept while no handler is set are bounded: past the bound the oldest goes,
+    /// with one line naming it. Fails when the kept ends grow without bound in a daemon whose
+    /// host never sets a handler, or when one is dropped silently.
+    #[test]
+    fn the_ends_kept_before_a_handler_drop_the_oldest_past_the_bound() {
+        let exited = Exited {
+            code: Some(0),
+            signal: None,
+        };
+        let slot = ExitSlot::default();
+        let teller = slot.clone();
+        let (told, lines) = thread::spawn(move || {
+            for n in 0..=EARLY_ENDS_KEPT {
+                teller.tell(&format!("s{n}"), exited, exit_log);
+            }
+            let lines = EXIT_LOG.with(|lines| lines.borrow().clone());
+            (hearing(&teller), lines)
+        })
+        .join()
+        .expect("the teller");
+        let dropped: Vec<&String> = lines.iter().filter(|l| l.contains("dropped")).collect();
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
+        assert!(dropped[0].contains("s0"), "{dropped:?}");
+        let told = told.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let wanted: Vec<String> = (1..=EARLY_ENDS_KEPT).map(|n| format!("s{n}")).collect();
+        assert_eq!(told, wanted);
     }
 }

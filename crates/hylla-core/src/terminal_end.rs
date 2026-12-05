@@ -146,24 +146,23 @@ fn tell<R: Records>(
     let session = session.to_owned();
     run(Box::pin(async move {
         let outcome = records.end_holder(session.clone(), exit).await;
-        if let Some(line) = line_of(&session, outcome) {
-            sink(&line);
-        }
+        sink(&line_of(&session, outcome));
     }));
 }
 
-/// The log line of the end of `session`, or none when no record held it.
-fn line_of(session: &str, outcome: Result<Option<String>, String>) -> Option<String> {
+/// The log line of the end of `session`. An end no record held has its line too, so a settings
+/// database replaced under the daemon, where every holder reads as missing, shows in the log.
+fn line_of(session: &str, outcome: Result<Option<String>, String>) -> String {
     match outcome {
-        Ok(None) => None,
-        Ok(Some(short_id)) => Some(format!(
+        Ok(None) => format!("hylla-core: terminal {session} ended; no agent record holds it"),
+        Ok(Some(short_id)) => format!(
             "hylla-core: terminal {session} ended, so the agent record {short_id} is ended and \
              its name is free"
-        )),
-        Err(why) => Some(format!(
+        ),
+        Err(why) => format!(
             "hylla-core: terminal {session} ended, and the agent record that holds it could not \
              be ended: {why}"
-        )),
+        ),
     }
 }
 
@@ -270,7 +269,7 @@ mod tests {
     }
 
     /// One case: its name, whether a host runs, what the records answer, and the parts the one
-    /// log line must hold (none for no line).
+    /// log line must hold.
     type Case = (
         &'static str,
         bool,
@@ -287,14 +286,14 @@ mod tests {
     }
 
     /// Each end of a terminal asks the records about that terminal alone when a host runs, and
-    /// never when none runs; a record ended or not ended is one line naming the terminal, and a
-    /// terminal no record holds writes none. Fails when an end with no host is lost without a
-    /// line, when a miss is logged, or when the wrong terminal or another exit is asked about.
+    /// never when none runs; each end, a terminal no record holds too, is one line naming the
+    /// terminal. Fails when an end is lost without a line (a settings database replaced under
+    /// the daemon reads as no holder), or when the wrong terminal or another exit is asked about.
     #[test]
     fn an_end_asks_about_its_own_terminal_and_logs_what_came_of_it() {
         let cases: [Case; 4] = [
             ("no host", false, Ok(None), &["no core host runs"]),
-            ("no holder", true, Ok(None), &[]),
+            ("no holder", true, Ok(None), &["no agent record holds it"]),
             (
                 "a holder",
                 true,
@@ -328,14 +327,10 @@ mod tests {
             };
             assert_eq!(asked, expected_asked, "{case}");
             let lines = LINES.with(|lines| lines.borrow().clone());
-            if wanted.is_empty() {
-                assert!(lines.is_empty(), "{case}: {lines:?}");
-            } else {
-                assert_eq!(lines.len(), 1, "{case}: {lines:?}");
-                assert!(lines[0].contains("terminal desktop-7"), "{case}: {lines:?}");
-                for part in wanted {
-                    assert!(lines[0].contains(part), "{case}: {lines:?}");
-                }
+            assert_eq!(lines.len(), 1, "{case}: {lines:?}");
+            assert!(lines[0].contains("terminal desktop-7"), "{case}: {lines:?}");
+            for part in wanted {
+                assert!(lines[0].contains(part), "{case}: {lines:?}");
             }
         }
     }
