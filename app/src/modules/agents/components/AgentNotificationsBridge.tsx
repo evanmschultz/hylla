@@ -2,6 +2,7 @@ import { lookingAt } from "@/modules/notices/looking";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import type { Tab } from "@/modules/tabs";
 import { hasLeaf, leafIdForPty, subscribeAnyPtyId } from "@/modules/terminal";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef } from "react";
 import { displayAgent } from "../lib/format";
@@ -125,8 +126,9 @@ function tellWait(
 
 /**
  * Brings `leafId`'s agent to where it stands, from however far behind: a
- * wait is told once, as a live one is, a replayed one only in the bell, and
- * a turn that ended while nobody listened is shown without being told again.
+ * wait is told once, as a live one is, and a turn that ended while nobody
+ * listened is shown without being told again. A replayed wait is one bell
+ * row and stays unclaimed: the agent's first live ask for it is told.
  */
 function catchUp(leafId: number, now: Standing, ctx: Ctx): void {
   const store = useAgentStore.getState();
@@ -146,7 +148,11 @@ function catchUp(leafId: number, now: Standing, ctx: Ctx): void {
     return;
   }
   store.setStatus(leafId, "waiting");
-  if (now.state !== "attention" || !store.claimAttention(leafId)) return;
+  if (now.state !== "attention") return;
+  const claimed = now.replayed
+    ? store.claimReplayedBell(leafId)
+    : store.claimAttention(leafId);
+  if (!claimed) return;
   const session = useAgentStore.getState().sessions[leafId];
   if (session) tellWait(session, ctx, now.idle, now.replayed);
 }
@@ -260,9 +266,20 @@ export function AgentNotificationsBridge({
     listen<AgentSignal>("hylla:agent-signal", (e) =>
       handleSignal(e.payload, ctxRef.current, standing),
     )
-      .then((u) => {
-        if (alive) unlisten = u;
-        else u();
+      .then(async (u) => {
+        if (!alive) {
+          u();
+          return;
+        }
+        unlisten = u;
+        // Asked only once listening, so no change falls between the answer
+        // and the signals: a standing the desktop emitted before this page
+        // listened, or before it reloaded, is not lost.
+        const standings = await invoke<AgentSignal[]>("pty_agent_standings");
+        if (!alive || !Array.isArray(standings)) return;
+        for (const sig of standings) {
+          handleSignal(sig, ctxRef.current, standing);
+        }
       })
       .catch(() => {});
     const unbound = subscribeAnyPtyId(() =>

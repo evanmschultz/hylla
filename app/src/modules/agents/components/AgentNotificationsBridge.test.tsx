@@ -231,20 +231,22 @@ describe("terminal attention as a notice", () => {
   });
 
   // A wait rebuilt from the terminal's replay as the page attached may have
-  // been told by the app's earlier run: it is a bell row, and the next wait
-  // after the agent worked is told as any other.
-  it("a replayed wait is only a bell row, and the next live wait is told", async () => {
+  // been told by the app's earlier run: it is one bell row, however often it
+  // is replayed. It stays untold, so the agent's first live ask for the same
+  // wait (Claude's idle prompt after Hylla relaunched) is told, once.
+  it("a replayed wait is one bell row, and the first live ask for it is told once", async () => {
     const signal = await started(tabs());
-
-    signal({
+    const replay = {
       id: PTY,
       kind: "now",
       agent: "codex",
       state: "attention",
       idle: false,
       replayed: true,
-    });
-    signal({ id: PTY, kind: "attention" });
+    };
+
+    signal(replay);
+    signal(replay);
     await new Promise((r) => setTimeout(r, 0));
     const replayed = {
       posted: posted().length,
@@ -253,10 +255,17 @@ describe("terminal attention as a notice", () => {
       bell: useAgentStore.getState().notifications.map((n) => n.kind),
       status: useAgentStore.getState().sessions[LEAF]?.status,
     };
-    signal({ id: PTY, kind: "working" });
-    signal({ id: PTY, kind: "attention" });
+    signal({ id: PTY, kind: "attention", idle: true });
+    signal({ id: PTY, kind: "attention", idle: true });
+    signal(replay);
+    await new Promise((r) => setTimeout(r, 0));
 
-    expect({ replayed, live: posted().length }).toEqual({
+    expect({
+      replayed,
+      live: posted().map((r) => [r.kind, r.idle]),
+      // The replayed row, and the told notice's own.
+      bell: useAgentStore.getState().notifications.length,
+    }).toEqual({
       replayed: {
         posted: 0,
         banners: 0,
@@ -264,8 +273,67 @@ describe("terminal attention as a notice", () => {
         bell: ["attention"],
         status: "waiting",
       },
-      live: 1,
+      live: [["attention", true]],
+      bell: 2,
     });
+  });
+
+  // The desktop says where every terminal stands when the bridge asks, after
+  // it listens: a standing it emitted before anyone listened, or before the
+  // page reloaded, is not lost.
+  it("asks the desktop where each terminal stands once it listens", async () => {
+    const standing = (replayed: boolean) => ({
+      id: PTY,
+      kind: "now",
+      agent: "codex",
+      state: "attention",
+      idle: false,
+      replayed,
+    });
+    const cases = [
+      ["a replayed wait", [standing(true)], { posted: 0, bell: 1 }],
+      // A notice told lands in the bell too.
+      ["a live wait", [standing(false)], { posted: 1, bell: 1 }],
+      ["no terminal", [], { posted: 0, bell: 0 }],
+    ] as const;
+    const seen: Record<string, unknown> = {};
+    for (const [name, standings] of cases) {
+      let listeningWhenAsked = -1;
+      ipc.answer = (cmd, args) => {
+        if (cmd !== "pty_agent_standings") return desktop(cmd, args);
+        listeningWhenAsked = ipc.listening(SIGNAL);
+        return standings;
+      };
+      held.ptys.push(PTY);
+      await renderPane({ leafId: LEAF });
+      await waitFor(() => expect(session.ptyIdForLeaf(LEAF)).toBe(PTY));
+      const before = ipc.listening(SIGNAL);
+      render(
+        <AgentNotificationsBridge
+          tabs={tabs()}
+          activeId={9}
+          activeSpaceId={SPACE}
+          onActivate={vi.fn()}
+        />,
+      );
+      await waitFor(() =>
+        expect(ipc.argsOf("pty_agent_standings")).toHaveLength(1),
+      );
+      await new Promise((r) => setTimeout(r, 0));
+      seen[name] = {
+        listenedFirst: listeningWhenAsked === before + 1,
+        posted: posted().length,
+        bell: useAgentStore.getState().notifications.length,
+      };
+      startAfresh();
+      ipc.reset(desktop);
+    }
+
+    expect(seen).toEqual(
+      Object.fromEntries(
+        cases.map(([name, , want]) => [name, { listenedFirst: true, ...want }]),
+      ),
+    );
   });
 
   it("in a private tab carries the fixed words and is marked private", async () => {

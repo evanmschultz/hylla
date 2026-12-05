@@ -1412,6 +1412,24 @@ pub fn pty_idle(state: tauri::State<PtyState>) -> bool {
     idle(&state.sessions)
 }
 
+/// Where the agent stands in every live terminal, by id: a page that mounts
+/// after a standing was told reads it here. One the attached history left
+/// and no live signal has moved since says `replayed`.
+#[tauri::command]
+pub fn pty_agent_standings(state: tauri::State<PtyState>) -> Vec<AgentNowSignal> {
+    standings(&state.sessions)
+}
+
+fn standings(sessions: &Sessions) -> Vec<AgentNowSignal> {
+    let mut live: Vec<(u32, Arc<Session>)> = sessions
+        .read_map()
+        .iter()
+        .map(|(&id, s)| (id, s.clone()))
+        .collect();
+    live.sort_unstable_by_key(|(id, _)| *id);
+    live.iter().map(|(id, s)| s.standing(*id)).collect()
+}
+
 fn idle(sessions: &Sessions) -> bool {
     let live: Vec<Arc<Session>> = sessions.read_map().values().cloned().collect();
     !live.iter().any(|s| foreground_job(s))
@@ -2383,6 +2401,31 @@ mod tests {
 
     fn type_into(map: &Sessions, id: u32, text: &str) {
         write_by_id(map, id, text.as_bytes()).expect("write");
+    }
+
+    /// Every live terminal's standing, by id: a page that mounts late reads a
+    /// wait it missed, and a terminal with no agent reads as none. A shell
+    /// this process started has no history, so none is replayed.
+    #[cfg(unix)]
+    #[test]
+    fn the_standings_name_every_live_terminal_by_id() {
+        let map = Sessions::default();
+        let (page, data) = recording();
+        let (_, exit) = quiet();
+        let _waiting = spawn_in(map.clone(), 46, sh(), data, exit);
+        let (_, data) = recording();
+        let (_, exit) = quiet();
+        let _plain = spawn_in(map.clone(), 45, sh(), data, exit);
+        type_into(
+            &map,
+            46,
+            "printf '\\033]777;notify;Hylla;attention\\007'; echo as$((1+1))ked\n",
+        );
+        wait_for("the wait's mark", || has(&page, "as2ked"));
+
+        let mut waiting = AgentNowSignal::of(46, None);
+        (waiting.agent, waiting.state) = (Some("claude".into()), Some("attention"));
+        assert_eq!(standings(&map), vec![AgentNowSignal::of(45, None), waiting]);
     }
 
     /// A shell this process holds itself, as on Windows: the reset goes out
@@ -4174,7 +4217,8 @@ mod tests {
 
         /// A wait that began before this launch attached is in the history
         /// the daemon hands back: the adopted terminal tells it once, as
-        /// replayed, before any live signal, and the phone hears it too.
+        /// replayed, before any live signal; the phone hears it too, and a
+        /// page that mounts later reads it, replayed, in the standings.
         #[test]
         fn an_adopted_terminal_tells_a_wait_that_began_before_it_attached() {
             let _fresh = crate::modules::remote::testing::fresh();
@@ -4206,6 +4250,7 @@ mod tests {
             wait_for("the replayed standing", || !told.lock().unwrap().is_empty());
             let mut phone = Vec::new();
             map.read().unwrap()[&12].tell_agent(12, |now| phone.push(now));
+            let listed = standings(&map);
             map.read().unwrap()[&12].kill().expect("end the shell");
 
             let mut want = AgentNowSignal::of(12, None);
@@ -4215,8 +4260,8 @@ mod tests {
                 ..want.clone()
             };
             assert_eq!(
-                (told.lock().unwrap().clone(), phone),
-                (vec![replayed], vec![want])
+                (told.lock().unwrap().clone(), phone, listed),
+                (vec![replayed.clone()], vec![want], vec![replayed])
             );
         }
 

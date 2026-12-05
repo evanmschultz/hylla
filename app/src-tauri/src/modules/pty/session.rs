@@ -393,6 +393,12 @@ impl Session {
         tell(AgentNowSignal::of(id, now.as_ref()));
     }
 
+    /// Where terminal `id`'s agent stands for a page, marked `replayed`
+    /// while that is where the attached history left it.
+    pub(super) fn standing(&self, id: u32) -> AgentNowSignal {
+        AgentNowSignal::standing(id, lock(&self.agent).as_ref())
+    }
+
     /// The only way to resize: wait for the turn, then size through it.
     pub(super) fn sizing(&self) -> Sizing<'_> {
         Sizing {
@@ -1294,26 +1300,35 @@ fn start_threads(
         on_input_dropped,
     } = host;
     let agent_now = session.agent.clone();
-    // One line per signal, so a live check shows where a wait stops.
+    let (mut agent_detect, standing) = agent;
+    let standing = standing.map(|s| AgentNowSignal::standing(id, Some(&s)));
+    // One line per change, so a live check shows where a wait stops without
+    // a line for every tool the agent runs.
+    let last = std::cell::Cell::new(
+        standing
+            .as_ref()
+            .and_then(|s| s.state.map(|state| (state, s.idle))),
+    );
     let on_agent = move |signal: AgentSignal| {
-        log::info!(
-            "pty id={id}: agent {}{} (live)",
-            signal.kind,
-            if signal.idle { ", idle" } else { "" }
-        );
+        let state = (signal.kind, signal.idle);
+        if last.replace(Some(state)) != Some(state) {
+            log::info!(
+                "pty id={id}: agent {}{} (live)",
+                signal.kind,
+                if signal.idle { ", idle" } else { "" }
+            );
+        }
         let mut now = lock(&agent_now);
         *now = AgentNow::after(now.take(), &signal);
         report(signal);
     };
-    let (mut agent_detect, standing) = agent;
     let first_byte_r = first_byte;
     let reader_thread = thread::Builder::new()
         .name("hylla-pty-reader".into())
         .spawn(move || -> Ended {
             // Told on this thread before the first read, so it comes before
             // every live signal.
-            if let Some(standing) = standing {
-                let told = AgentNowSignal::replayed(id, &standing);
+            if let Some(told) = standing {
                 log::info!(
                     "pty id={id}: agent now {}{} (replayed)",
                     told.state.unwrap_or("none"),

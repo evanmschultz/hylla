@@ -76,6 +76,9 @@ pub struct AgentNow {
     /// `working`, `attention` or `finished`: the last signal's kind.
     state: &'static str,
     idle: bool,
+    /// Read from the history the terminal was attached with; no live signal
+    /// has moved it since.
+    replayed: bool,
 }
 
 impl AgentNow {
@@ -86,11 +89,13 @@ impl AgentNow {
                 agent: agent.clone(),
                 state: "working",
                 idle: false,
+                replayed: false,
             }),
             ("exited", _) => None,
             (state, _) => now.map(|now| Self {
                 state,
                 idle: signal.idle,
+                replayed: false,
                 ..now
             }),
         }
@@ -126,11 +131,12 @@ impl AgentNowSignal {
         }
     }
 
-    /// Where terminal `id`'s agent stood when its history ended.
-    pub fn replayed(id: u32, now: &AgentNow) -> Self {
+    /// Where terminal `id`'s agent stands, marked `replayed` while that is
+    /// where its attached history left it and no live signal has come since.
+    pub fn standing(id: u32, now: Option<&AgentNow>) -> Self {
         Self {
-            replayed: true,
-            ..Self::of(id, Some(now))
+            replayed: now.is_some_and(|n| n.replayed),
+            ..Self::of(id, now)
         }
     }
 }
@@ -164,6 +170,10 @@ impl AgentDetector {
         });
         // A command the history saw start or end is no change to tell now.
         detector.take_program_change();
+        let now = now.map(|now| AgentNow {
+            replayed: true,
+            ..now
+        });
         (detector, now)
     }
 
@@ -507,6 +517,7 @@ mod tests {
                 agent: "claude".into(),
                 state,
                 idle,
+                replayed: true,
             })
         };
         let cases = [
@@ -540,11 +551,21 @@ mod tests {
         }
 
         let (mut d, now) = AgentDetector::from_replay(&mark("attention"), 3);
-        let told = AgentNowSignal::replayed(3, &now.expect("a standing"));
+        let told = AgentNowSignal::standing(3, now.as_ref());
         assert_eq!(
             serde_json::to_value(&told).expect("json"),
             serde_json::json!({"id": 3, "kind": "now", "agent": "claude",
                 "state": "attention", "idle": false, "replayed": true}),
+        );
+        assert!(
+            !AgentNowSignal::of(3, now.as_ref()).replayed,
+            "a phone's listing is never a replay"
+        );
+        let moved = AgentNow::after(now, &Transition::Working.into_signal(3));
+        assert_eq!(
+            AgentNowSignal::standing(3, moved.as_ref()),
+            AgentNowSignal::of(3, at("working", false).as_ref()),
+            "a live signal ends the replayed standing"
         );
         assert_eq!(
             serde_json::to_value(AgentNowSignal::of(3, None)).expect("json"),

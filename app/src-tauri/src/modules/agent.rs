@@ -16,8 +16,9 @@ struct AgentSpec {
     dir: &'static str,
     file: &'static str,
     events: &'static [(&'static str, &'static str)],
-    /// Events a later build added. An install that holds ours under every
-    /// other event gains them at startup, so an update keeps it whole.
+    /// Events a later build added. An install that holds exactly the set an
+    /// earlier build wrote gains them at one startup, so an update keeps it
+    /// whole; a set the person changed keeps what he left.
     added: &'static [&'static str],
     matcher: bool,
     delivery: Delivery,
@@ -146,10 +147,14 @@ pub(crate) const IDLE_EVENT: &str = "idle";
 /// text cannot match.
 const IDLE_PROMPT_INPUT: &str = r#""notification_type"[[:space:]]*:[[:space:]]*"idle_prompt""#;
 
-/// Matches the `agent_id` key Claude Code puts in a hook's input only when
-/// the hook fires inside a subagent. Escaped in a string value, it cannot
-/// match.
-const SUBAGENT_INPUT: &str = r#""agent_id"[[:space:]]*:"#;
+/// Exits 0 when the hook input names a subagent: the `agent_id` key Claude
+/// Code puts among the input's common fields only when the hook fires inside
+/// one. Those fields come before the tool's own, so only the text before the
+/// first `"tool_input"` key is read: a tool's input or result may hold an
+/// `agent_id` key of its own. Escaped in a string value, neither key can
+/// match. It reads the whole input, so the agent's write of a long tool
+/// result never meets a closed pipe.
+const SUBAGENT_INPUT: &str = r#"awk '!cut { i = index($0, "\"tool_input\""); if (i) { $0 = substr($0, 1, i - 1); cut = 1 } if ($0 ~ /"agent_id"[[:space:]]*:/) found = 1 } END { exit !found }'"#;
 
 fn hook_command(spec: &AgentSpec, event: &str) -> Result<String, String> {
     match spec.delivery {
@@ -163,12 +168,11 @@ fn hook_command(spec: &AgentSpec, event: &str) -> Result<String, String> {
             ))
         }
         // A subagent's tool runs beside a wait of the main agent and ends
-        // none. `grep -c` reads the whole input, so the agent's write of a
-        // long tool result never meets a closed pipe.
+        // none.
         Delivery::TerminalSequence if event == "working" => {
             let marker = claude_marker(event);
             Ok(format!(
-                r#"if [ -n "${TERMINAL_ENV}" ]; then if [ ! -t 0 ] && grep -Ec '{SUBAGENT_INPUT}' > /dev/null; then :; else {marker}; fi; fi; true"#
+                r#"if [ -n "${TERMINAL_ENV}" ]; then if [ ! -t 0 ] && {SUBAGENT_INPUT}; then :; else {marker}; fi; fi; true"#
             ))
         }
         Delivery::TerminalSequence => {
@@ -228,6 +232,9 @@ fn migrate_config(mut root: Value, spec: &AgentSpec) -> Result<Option<Value>, St
     let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) else {
         return Ok(None);
     };
+    // Read before any rewrite: the rewrite below makes an older build's set
+    // look like this build's, so the added events go in on one startup only.
+    let gains_added = older_builds_set(spec, hooks)?;
     let mut rewritten = false;
     for (event, marker) in spec.events {
         let Some(arr) = hooks.get_mut(*event).and_then(Value::as_array_mut) else {
@@ -265,30 +272,66 @@ fn migrate_config(mut root: Value, spec: &AgentSpec) -> Result<Option<Value>, St
         arr.push(hook_group(spec, marker)?);
         rewritten = true;
     }
-    for (event, marker) in spec.events.iter().filter(|(e, _)| spec.added.contains(e)) {
-        let holds_ours = |event: &str| {
-            hooks
-                .get(event)
-                .and_then(Value::as_array)
-                .is_some_and(|groups| groups.iter().any(|g| group_has(g, owns)))
-        };
-        let earlier_whole = spec
-            .events
-            .iter()
-            .filter(|(e, _)| !spec.added.contains(e))
-            .all(|(e, _)| holds_ours(e));
-        if earlier_whole && !holds_ours(event) {
-            let group = hook_group(spec, marker)?;
-            match hooks.get_mut(*event).and_then(Value::as_array_mut) {
-                Some(arr) => arr.push(group),
-                None => {
-                    hooks.insert((*event).to_owned(), json!([group]));
-                }
+    let added = spec.events.iter().filter(|(e, _)| spec.added.contains(e));
+    for (event, marker) in added.filter(|_| gains_added) {
+        let group = hook_group(spec, marker)?;
+        match hooks.get_mut(*event).and_then(Value::as_array_mut) {
+            Some(arr) => arr.push(group),
+            None => {
+                hooks.insert((*event).to_owned(), json!([group]));
             }
-            rewritten = true;
         }
+        rewritten = true;
     }
     Ok(rewritten.then_some(root))
+}
+
+/// True when `hooks` is exactly the set a build before `spec.added` wrote:
+/// every other event holds our command in a form a build wrote, one at least
+/// in a form only an older build wrote, and no added event holds ours. A set
+/// the person changed since, or one this build wrote, is his as it stands.
+fn older_builds_set(
+    spec: &AgentSpec,
+    hooks: &serde_json::Map<String, Value>,
+) -> Result<bool, String> {
+    if spec.added.is_empty() {
+        return Ok(false);
+    }
+    let ours = |event: &str| -> Vec<&str> {
+        hooks
+            .get(event)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|g| g.get("hooks").and_then(Value::as_array))
+            .flatten()
+            .filter_map(|h| h.get("command").and_then(Value::as_str))
+            .filter(|c| owns(c))
+            .collect()
+    };
+    let mut older = false;
+    for (event, marker) in spec.events {
+        let commands = ours(event);
+        if spec.added.contains(event) {
+            if !commands.is_empty() {
+                return Ok(false);
+            }
+            continue;
+        }
+        if commands.is_empty() {
+            return Ok(false);
+        }
+        let today = hook_command(spec, marker)?;
+        for command in commands {
+            let before = is_prior(spec, marker, command)
+                || LEGACY_MARKERS.iter().any(|m| command.contains(m));
+            if !before && command != today {
+                return Ok(false);
+            }
+            older |= before;
+        }
+    }
+    Ok(older)
 }
 
 fn hook_group(spec: &AgentSpec, marker: &str) -> Result<Value, String> {
@@ -639,20 +682,31 @@ mod tests {
         input.to_string()
     }
 
+    /// A tool's hook input as Claude Code writes it: the common fields, a
+    /// subagent's `agent_id` among them, before the tool's own.
+    #[cfg(unix)]
+    fn tool_run(subagent: bool, input: &str, response: &str) -> String {
+        let agent = if subagent {
+            r#""agent_id":"a1","agent_type":"Explore","#
+        } else {
+            ""
+        };
+        format!(
+            r#"{{"session_id":"s","transcript_path":"/t.jsonl","cwd":"/","permission_mode":"default",{agent}"hook_event_name":"PostToolUse","tool_name":"mcp__hylla_board__hylla_card_get","tool_input":{input},"tool_response":{response},"tool_use_id":"t"}}"#
+        )
+    }
+
     /// A tool that ran, or a prompt sent, ends the wait in the main agent;
     /// a subagent's tool runs beside a wait of the main agent and ends none.
+    /// Only the input's own `agent_id` marks a subagent: a tool's input or
+    /// result may hold that key too.
     #[cfg(unix)]
     #[test]
     fn claudes_working_hook_is_the_main_agents_alone() {
         let cmd = hook_command(spec("claude"), "working").expect("command");
         let working = "\u{1b}]777;notify;Hylla;working\u{7}";
-        let tool = json!({"tool_name": "Bash", "tool_input": {"command": "ls"},
-            "tool_response": {"stdout": "a"}, "tool_use_id": "t"});
-        let mut in_subagent = tool.clone();
-        in_subagent["agent_id"] = json!("a1");
-        in_subagent["agent_type"] = json!("Explore");
-        let mut naming_it = tool.clone();
-        naming_it["tool_input"]["command"] = json!(r#"echo '"agent_id": 1'"#);
+        let plain = (r#"{"command":"ls"}"#, r#"{"stdout":"a"}"#);
+        let nested = r#"{"card":{"agent_id":"orch","title":"x"}}"#;
         for (name, input, want) in [
             (
                 "a prompt sent",
@@ -661,17 +715,28 @@ mod tests {
             ),
             (
                 "a tool the main agent ran",
-                hook_input("PostToolUse", tool),
+                tool_run(false, plain.0, plain.1),
                 Some(working),
             ),
             (
-                "a tool whose input names the field",
-                hook_input("PostToolUse", naming_it),
+                "a tool whose input names the field in a string",
+                tool_run(false, r#"{"command":"echo '\"agent_id\": 1'"}"#, plain.1),
                 Some(working),
             ),
             (
-                "a subagent's tool",
-                hook_input("PostToolUse", in_subagent),
+                "a main tool whose input holds the key",
+                tool_run(false, nested, plain.1),
+                Some(working),
+            ),
+            (
+                "a main tool whose result holds the key",
+                tool_run(false, plain.0, nested),
+                Some(working),
+            ),
+            ("a subagent's tool", tool_run(true, plain.0, plain.1), None),
+            (
+                "a subagent's tool whose input holds the key",
+                tool_run(true, nested, nested),
                 None,
             ),
         ] {
@@ -716,15 +781,39 @@ mod tests {
         } })
     }
 
-    /// An install that enabled every hook of the build before gains the
-    /// tool hook at startup, its own commands kept; one the person cut down
-    /// gains nothing.
+    /// The tool hook is added once, to exactly the set a build before it
+    /// installed. A set the person changed since, or one this build wrote
+    /// and he took the tool hook out of, keeps what he left.
     #[test]
-    fn an_enabled_install_gains_the_tool_hook_and_keeps_its_own_edits() {
+    fn only_the_set_of_a_build_before_the_tool_hook_gains_it() {
         let s = spec("claude");
-        let before = enabled_before_tools();
-        assert!(!hooks_current(s, &before.to_string()));
-        let out = migrate_config(before, s)
+        let mut cut = enabled_before_tools();
+        cut["hooks"].as_object_mut().unwrap().remove("Notification");
+        let mut edited = enabled_before_tools();
+        edited["hooks"]["Stop"][0]["hooks"][0]["command"] = json!(hook_command(s, "finished")
+            .unwrap()
+            .replace("; true", "; say done; true"));
+        let mut taken_out = merge_hooks(json!({}), s).unwrap();
+        taken_out["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .remove("PostToolUse");
+        for (name, config, gains) in [
+            ("the build before's set", enabled_before_tools(), true),
+            ("that set with an event removed", cut, false),
+            ("that set with our command edited", edited, false),
+            ("this build's set less the tool hook", taken_out, false),
+        ] {
+            let out = migrate_config(config.clone(), s).unwrap().unwrap_or(config);
+            assert_eq!(
+                out["hooks"].get("PostToolUse").is_some(),
+                gains,
+                "{name}: {out}"
+            );
+            assert_eq!(migrate_config(out, s).unwrap(), None, "{name}: again");
+        }
+
+        let out = migrate_config(enabled_before_tools(), s)
             .unwrap()
             .expect("the install is carried forward");
         assert!(hooks_current(s, &out.to_string()), "{out}");
@@ -733,14 +822,6 @@ mod tests {
             vec![hook_command(s, "working").unwrap()]
         );
         assert_eq!(commands(&out, "Notification")[0], "say mine", "{out}");
-        assert_eq!(migrate_config(out, s).unwrap(), None, "a second pass");
-
-        let mut cut = enabled_before_tools();
-        cut["hooks"].as_object_mut().unwrap().remove("Notification");
-        let out = migrate_config(cut, s)
-            .unwrap()
-            .expect("working is rewritten");
-        assert_eq!(out["hooks"].get("PostToolUse"), None, "{out}");
     }
 
     #[test]
