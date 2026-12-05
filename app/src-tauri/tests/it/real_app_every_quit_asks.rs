@@ -76,13 +76,24 @@ impl QuitFixture {
         &self,
         checked_exit: impl FnOnce(&Path) -> Result<(), String>,
     ) -> Result<(), String> {
+        let _lock = self.exit_and_lock(checked_exit)?;
+        std::fs::remove_file(self.data.join("quit-daemon.birth"))
+            .map_err(|e| format!("clear the first launch's proof: {e}"))
+    }
+
+    /// Proves the launch's daemon ended, then takes the daemon's lock: exit of
+    /// the original instance alone does not rule out a successor serving this
+    /// fixture. The caller holds the lock while it removes what it must.
+    fn exit_and_lock(
+        &self,
+        checked_exit: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<std::fs::File, String> {
         checked_exit(&self.data)?;
         let lock =
             std::fs::File::open(self.lock_path()).map_err(|e| format!("open daemon lock: {e}"))?;
         lock.try_lock()
             .map_err(|e| format!("successor not ruled out: {e}"))?;
-        std::fs::remove_file(self.data.join("quit-daemon.birth"))
-            .map_err(|e| format!("clear the first launch's proof: {e}"))
+        Ok(lock)
     }
 
     fn finish(self, checked_exit: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
@@ -94,13 +105,8 @@ impl QuitFixture {
         checked_exit: impl FnOnce(&Path) -> Result<(), String>,
         release_bundle: impl FnOnce(),
     ) -> Result<(), String> {
-        checked_exit(&self.data)?;
-        // Keep the daemon's lock until both removals finish. Exit of the original
-        // instance alone does not rule out a successor serving this fixture.
-        let lock =
-            std::fs::File::open(self.lock_path()).map_err(|e| format!("open daemon lock: {e}"))?;
-        lock.try_lock()
-            .map_err(|e| format!("successor not ruled out: {e}"))?;
+        // Kept until both removals finish.
+        let _lock = self.exit_and_lock(checked_exit)?;
         release_bundle();
         std::fs::remove_dir_all(&self.home)
             .map_err(|e| format!("remove HOME {}: {e}", self.home.display()))?;
@@ -325,6 +331,85 @@ fn quit_fixture_retains_when_successor_holds_lock() {
     assert_eq!(retained, (true, true));
 }
 
+/// Between two launches the fixture clears only the first launch's proof, and
+/// only once that launch's daemon has ended and no successor holds its lock.
+#[test]
+fn quit_fixture_between_launches_clears_only_a_proved_exit() {
+    struct Case {
+        name: &'static str,
+        exit: Result<(), &'static str>,
+        lock_held: bool,
+        birth: bool,
+        error: Option<&'static str>,
+        birth_after: bool,
+    }
+    let cases = [
+        Case {
+            name: "exit proved, lock free",
+            exit: Ok(()),
+            lock_held: false,
+            birth: true,
+            error: None,
+            birth_after: false,
+        },
+        Case {
+            name: "a successor holds the lock",
+            exit: Ok(()),
+            lock_held: true,
+            birth: true,
+            error: Some("successor not ruled out"),
+            birth_after: true,
+        },
+        Case {
+            name: "exit not proved",
+            exit: Err("daemon exit timed out"),
+            lock_held: true,
+            birth: true,
+            error: Some("daemon exit timed out"),
+            birth_after: true,
+        },
+        Case {
+            name: "no first launch's proof",
+            exit: Ok(()),
+            lock_held: false,
+            birth: false,
+            error: Some("clear the first launch's proof"),
+            birth_after: false,
+        },
+    ];
+    for case in cases {
+        let fixture = QuitFixture::new();
+        let (home, data) = (fixture.home.clone(), fixture.data.clone());
+        let birth = data.join("quit-daemon.birth");
+        let lock = std::fs::File::create(fixture.lock_path()).unwrap();
+        if case.lock_held {
+            lock.try_lock().unwrap();
+        } else {
+            drop(lock);
+        }
+        if case.birth {
+            std::fs::write(&birth, b"proof").unwrap();
+        }
+        let result = fixture.between_launches(|_| case.exit.map_err(str::to_owned));
+        let state = (birth.exists(), home.is_dir(), data.is_dir());
+        drop(fixture);
+        for p in [home, data] {
+            if p.is_dir() {
+                std::fs::remove_dir_all(p).unwrap();
+            }
+        }
+        match case.error {
+            None => assert_eq!(result, Ok(()), "{}", case.name),
+            Some(error) => assert!(
+                result.as_ref().is_err_and(|e| e.starts_with(error)),
+                "{}: {result:?}",
+                case.name
+            ),
+        }
+        assert_eq!(state, (case.birth_after, true, true), "{}", case.name);
+    }
+}
+
 #[test]
 fn quit_fixture_retains_on_exit_timeout() {
     let fixture = QuitFixture::new();
@@ -357,15 +442,25 @@ fn quit_fixture_retains_on_exit_timeout() {
 #[test]
 fn an_ended_unreaped_instance_is_absent() {
     use real_app::background::{instance_present, token_of};
-    let mut child = std::process::Command::new("/bin/cat")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .expect("start cat");
-    let pid = child.id();
+    /// Kills and reaps the child when the test ends, a failed assertion too.
+    struct Reaped(std::process::Child);
+    impl Drop for Reaped {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut child = Reaped(
+        std::process::Command::new("/bin/cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("start cat"),
+    );
+    let pid = child.0.id();
     let token = token_of(pid).expect("a live child's token");
     assert!(instance_present(&token).expect("a live child is readable"));
-    drop(child.stdin.take());
+    drop(child.0.stdin.take());
     // SAFETY: `info` is a whole siginfo_t on this stack, written by the call.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     // Waits for cat's exit and leaves it unreaped.
@@ -380,9 +475,27 @@ fn an_ended_unreaped_instance_is_absent() {
     };
     assert_eq!(waited, 0, "waitid: {}", std::io::Error::last_os_error());
     let unreaped = instance_present(&token).map_err(|e| e.to_string());
-    child.wait().expect("reap cat");
+    child.0.wait().expect("reap cat");
     let reaped = instance_present(&token).map_err(|e| e.to_string());
     assert_eq!((unreaped, reaped), (Ok(false), Ok(false)));
+}
+
+/// What a second read of a pid's identity says of the instance a token
+/// names, once the first read failed and the pid still answers.
+#[test]
+fn a_second_identity_read_settles_a_reused_pid() {
+    use real_app::background::present_by_reread;
+    for (case, now, expected) in [
+        ("the same lifetime", Some(SYNTHETIC), Some(true)),
+        (
+            "another lifetime at the pid",
+            Some(Token([0, 0, 0, 0, 0, 42, 0, 18])),
+            Some(false),
+        ),
+        ("still unreadable", None, None),
+    ] {
+        assert_eq!(present_by_reread(&SYNTHETIC, now), expected, "{case}");
+    }
 }
 
 /// What the process table says of a pid whose identity cannot be read.
@@ -824,6 +937,9 @@ fn panel_pressed(view: &str) -> String {
     )
 }
 
+/// Relaunches only once the first launch's daemon has ended, so it leaves out
+/// a relaunch onto a live daemon: that hand-over, as after an update, is
+/// `real_app_update_keeps_shells`'s.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_quit_keeps_a_sidebar_choice_before_its_debounce() {
