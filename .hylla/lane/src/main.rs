@@ -204,7 +204,7 @@ enum Command {
         install_script: bool,
         /// Land a tooling change with no gate round, once lint and the tool's own tests pass on
         /// the exact commit. Tooling is xtask/, .claude/hooks/, .hylla/lane/, .hylla/build-clean/,
-        /// .hylla/launcher/, .hylla/explain-kit/, the tools workspace's .hylla/Cargo.toml and
+        /// .hylla/explain-kit/, the tools workspace's .hylla/Cargo.toml and
         /// .hylla/Cargo.lock, and scripts/ other than the install script.
         /// Refuses (77) right before the merge when origin/main moved since the commit under
         /// xtask/ or under a tool folder the change changes too; the tools workspace's manifest
