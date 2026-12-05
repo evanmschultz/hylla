@@ -224,6 +224,7 @@ fn edge(from: &WorkNode, to: &WorkNode, kind: CardEdgeKind) -> CardEdge {
         to: to.id.clone(),
         kind,
         entry: None,
+        count: 1,
     }
 }
 
@@ -972,6 +973,57 @@ async fn card_graph_a_link_to_a_comment_on_the_focus_is_a_link_to_the_focus() {
     assert!(!graph.left_out.ties_unread, "{:?}", graph.left_out);
 }
 
+/// Several links between two cards are one edge that counts them, either
+/// way round the focus: the focus's text and two of its comments that link a
+/// card, and a card's text and two of its comments that link the focus, each
+/// give count 3, though the read around the focus and the read out of the
+/// shown cards both take the rows into the focus. One link gives count 1.
+#[tokio::test]
+async fn card_graph_counts_the_links_behind_each_edge() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let out = card(&work, "out", "ready", &[], None).await;
+    let focus = card(&work, "focus", "ready", std::slice::from_ref(&out.id), None).await;
+    note_on(&work, "focus-note", &focus, Some(&out.id)).await;
+    note_on(&work, "focus-other-note", &focus, Some(&out.id)).await;
+    let into = card(
+        &work,
+        "into",
+        "ready",
+        std::slice::from_ref(&focus.id),
+        None,
+    )
+    .await;
+    note_on(&work, "into-note", &into, Some(&focus.id)).await;
+    note_on(&work, "into-other-note", &into, Some(&focus.id)).await;
+    let once = card(
+        &work,
+        "once",
+        "ready",
+        std::slice::from_ref(&focus.id),
+        None,
+    )
+    .await;
+    let graph = graph(&work, &focus, &agent(), 50).await;
+
+    let mut expected = vec![
+        CardEdge {
+            count: 3,
+            ..edge(&focus, &out, CardEdgeKind::Link)
+        },
+        CardEdge {
+            count: 3,
+            ..edge(&into, &focus, CardEdgeKind::Link)
+        },
+        edge(&once, &focus, CardEdgeKind::Link),
+    ];
+    let mut actual = graph.edges.clone();
+    let order = |e: &CardEdge| (e.kind, e.from.clone(), e.to.clone());
+    expected.sort_by_key(order);
+    actual.sort_by_key(order);
+    assert_eq!(actual, expected);
+}
+
 /// The links into the focus's comments are read out of `max_ties` with the
 /// rest: the plan's six ties, its comment's `on` row and two links into the
 /// comment fill nine rows exactly, and one row fewer leaves a link unread.
@@ -1039,8 +1091,9 @@ fn board_keys(graph: &BoardGraph) -> Vec<&str> {
     graph.cards.iter().map(|c| c.key.as_str()).collect()
 }
 
-/// Each edge as its two cards' keys and its kind, in the graph's order.
-fn board_edges(graph: &BoardGraph) -> Vec<(&str, &str, CardEdgeKind)> {
+/// Each edge as its two cards' keys, its kind and its count, in the graph's
+/// order.
+fn board_edges(graph: &BoardGraph) -> Vec<(&str, &str, CardEdgeKind, usize)> {
     let keys: HashMap<&NodeId, &str> = graph
         .cards
         .iter()
@@ -1049,7 +1102,7 @@ fn board_edges(graph: &BoardGraph) -> Vec<(&str, &str, CardEdgeKind)> {
     graph
         .edges
         .iter()
-        .map(|e| (keys[&e.from], keys[&e.to], e.kind))
+        .map(|e| (keys[&e.from], keys[&e.to], e.kind, e.count))
         .collect()
 }
 
@@ -1061,6 +1114,7 @@ enum Shape {
     Parents,
     LinksBothWays,
     DuplicateLink,
+    ThreeLinks,
     LinkCycle,
     WaitInside,
     WaitOnADuty,
@@ -1121,6 +1175,12 @@ async fn seed(work: &WorkGraph, shape: Shape) {
             let a = ready("a").await;
             let b = card(work, "b", "ready", std::slice::from_ref(&a.id), None).await;
             note_on(work, "b-note", &b, Some(&a.id)).await;
+        }
+        Shape::ThreeLinks => {
+            let a = ready("a").await;
+            let b = card(work, "b", "ready", std::slice::from_ref(&a.id), None).await;
+            note_on(work, "b-note", &b, Some(&a.id)).await;
+            note_on(work, "b-other-note", &b, Some(&a.id)).await;
         }
         Shape::LinkCycle => {
             let a = ready("a").await;
@@ -1193,7 +1253,7 @@ struct BoardCase {
     shape: Shape,
     bounds: BoardGraphBounds,
     cards: &'static [&'static str],
-    edges: &'static [(&'static str, &'static str, CardEdgeKind)],
+    edges: &'static [(&'static str, &'static str, CardEdgeKind, usize)],
     left_out: CardGraphLeftOut,
 }
 
@@ -1227,9 +1287,9 @@ async fn board_graph_cases() {
             bounds: all(),
             cards: &["first", "goal", "plan", "second"],
             edges: &[
-                ("first", "plan", Parent),
-                ("plan", "goal", Parent),
-                ("second", "plan", Parent),
+                ("first", "plan", Parent, 1),
+                ("plan", "goal", Parent, 1),
+                ("second", "plan", Parent, 1),
             ],
             left_out: none(),
         },
@@ -1238,15 +1298,23 @@ async fn board_graph_cases() {
             shape: Shape::LinksBothWays,
             bounds: all(),
             cards: &["a", "b"],
-            edges: &[("a", "b", Link), ("b", "a", Link)],
+            edges: &[("a", "b", Link, 1), ("b", "a", Link, 1)],
             left_out: none(),
         },
         BoardCase {
-            name: "a link made twice is one edge",
+            name: "a link made twice is one edge that counts both",
             shape: Shape::DuplicateLink,
             bounds: all(),
             cards: &["a", "b"],
-            edges: &[("b", "a", Link)],
+            edges: &[("b", "a", Link, 2)],
+            left_out: none(),
+        },
+        BoardCase {
+            name: "three links between two cards are one edge with count 3",
+            shape: Shape::ThreeLinks,
+            bounds: all(),
+            cards: &["a", "b"],
+            edges: &[("b", "a", Link, 3)],
             left_out: none(),
         },
         BoardCase {
@@ -1254,7 +1322,11 @@ async fn board_graph_cases() {
             shape: Shape::LinkCycle,
             bounds: all(),
             cards: &["a", "b", "c"],
-            edges: &[("a", "c", Link), ("b", "a", Link), ("c", "b", Link)],
+            edges: &[
+                ("a", "c", Link, 1),
+                ("b", "a", Link, 1),
+                ("c", "b", Link, 1),
+            ],
             left_out: none(),
         },
         BoardCase {
@@ -1262,7 +1334,7 @@ async fn board_graph_cases() {
             shape: Shape::WaitInside,
             bounds: all(),
             cards: &["a", "b"],
-            edges: &[("b", "a", Wait)],
+            edges: &[("b", "a", Wait, 1)],
             left_out: none(),
         },
         BoardCase {
@@ -1270,7 +1342,7 @@ async fn board_graph_cases() {
             shape: Shape::WaitOnADuty,
             bounds: all(),
             cards: &["a", "b"],
-            edges: &[("b", "a", Wait)],
+            edges: &[("b", "a", Wait, 1)],
             left_out: none(),
         },
         BoardCase {
@@ -1323,7 +1395,7 @@ async fn board_graph_cases() {
                 ..all()
             },
             cards: &["a", "c"],
-            edges: &[("c", "a", Link), ("a", "c", Wait)],
+            edges: &[("c", "a", Link, 1), ("a", "c", Wait, 1)],
             left_out: none(),
         },
         BoardCase {
@@ -1346,7 +1418,7 @@ async fn board_graph_cases() {
                 ..all()
             },
             cards: &["a", "parent", "sub"],
-            edges: &[("sub", "parent", Parent), ("a", "parent", Link)],
+            edges: &[("sub", "parent", Parent, 1), ("a", "parent", Link, 1)],
             left_out: none(),
         },
         BoardCase {
@@ -1366,7 +1438,7 @@ async fn board_graph_cases() {
             shape: Shape::Chain,
             bounds: board_bounds(2, 100, false),
             cards: &["a", "b"],
-            edges: &[("b", "a", Link)],
+            edges: &[("b", "a", Link, 1)],
             left_out: CardGraphLeftOut { cards: 1, ..none() },
         },
         BoardCase {
@@ -1374,7 +1446,7 @@ async fn board_graph_cases() {
             shape: Shape::ParentsAndLinks,
             bounds: board_bounds(100, 1, false),
             cards: &["goal", "plan", "sub"],
-            edges: &[("plan", "goal", Parent)],
+            edges: &[("plan", "goal", Parent, 1)],
             left_out: CardGraphLeftOut {
                 ties_unread: true,
                 ..none()
@@ -1385,7 +1457,7 @@ async fn board_graph_cases() {
             shape: Shape::ParentsAndLinks,
             bounds: board_bounds(100, 2, false),
             cards: &["goal", "plan", "sub"],
-            edges: &[("plan", "goal", Parent), ("sub", "plan", Parent)],
+            edges: &[("plan", "goal", Parent, 1), ("sub", "plan", Parent, 1)],
             left_out: CardGraphLeftOut {
                 ties_unread: true,
                 ..none()
@@ -1874,7 +1946,7 @@ async fn board_graph_tie_reads_stop_at_max_ties() {
     assert_eq!(tight.graph.cards.len(), 2_000 + 3);
     let drawn: Vec<(String, String, CardEdgeKind)> = board_edges(&tight.graph)
         .into_iter()
-        .map(|(from, to, kind)| (from.to_owned(), to.to_owned(), kind))
+        .map(|(from, to, kind, _)| (from.to_owned(), to.to_owned(), kind))
         .collect();
     let first: Vec<(String, String, CardEdgeKind)> = (1..=50)
         .map(|i| {

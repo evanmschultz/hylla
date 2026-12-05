@@ -276,6 +276,7 @@ import {
   replyRecipients,
   sentTo,
 } from "./recipients";
+import { runGuarded } from "./runGuarded";
 import {
   decidedAs,
   decidedMessage,
@@ -956,7 +957,9 @@ function AnswerForm({
   );
   // The box's words now, for a send that settles after the person typed on.
   const textNow = useRef(text);
-  textNow.current = text;
+  useLayoutEffect(() => {
+    textNow.current = text;
+  });
   const restId = useId();
   const closed = threadHeld && question.answers.length > 0;
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
@@ -1045,101 +1048,105 @@ function AnswerForm({
     const intent = onSending();
     setDeciding(decision ?? null);
     setState({ kind: "sending" });
-    try {
-      const outcome =
-        decision !== undefined
-          ? await client.kanbanCardDecide(
-              cardId,
-              question.id,
-              decision,
-              text,
-              to,
-            )
-          : files.length === 0 && linksInText(text, links).length === 0
-            ? await client.kanbanCardAnswer(cardId, question.id, text, to)
-            : await client.kanbanCardAnswer(
+    await runGuarded(
+      async () => {
+        const outcome =
+          decision !== undefined
+            ? await client.kanbanCardDecide(
                 cardId,
                 question.id,
+                decision,
                 text,
                 to,
-                files.map((f) => f.path),
-                linksInText(text, links),
-              );
-      // Sent: the one moment the kept copy goes, and the text with it, so
-      // the answered question never reads as still holding text to send.
-      draftSent();
-      void board.sent();
-      toSent();
-      setText("");
-      setFiles([]);
-      setLinks([]);
-      setState({ kind: "answered" });
-      if (decision !== undefined) {
-        const shown = question.settings_request?.changes.length ?? 0;
-        onAnswered(
-          outcome,
-          decisionBody(decision, text, shown),
-          to,
-          intent,
-          decidedMessage(decision, shown),
-        );
-      } else onAnswered(outcome, text, to, intent);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      const dropped = droppedUnderway(err);
-      // A decision the desktop did not answer may still have been recorded,
-      // and the card says so from the moment it is: read it, and say what
-      // it holds rather than that nobody knows.
-      const decided =
-        decision !== undefined && (noReply(err) || dropped)
-          ? await decisionOn(client, cardId, question.id)
-          : null;
-      if (decision !== undefined && decided !== null) {
-        // Decided with other words, as on another device: the box's are set
-        // aside first, and stay in the box when they cannot be. Words that
-        // reached the box while the aside was written are not the ones set
-        // aside, so they stay in the box too.
-        const boxText = textNow.current;
-        if (
-          !(await asideUnlike(cardId, question, decided.answer, boxText)) ||
-          textNow.current !== boxText
-        ) {
-          setState({ kind: "idle" });
-          onStale?.();
-          return;
-        }
+              )
+            : files.length === 0 && linksInText(text, links).length === 0
+              ? await client.kanbanCardAnswer(cardId, question.id, text, to)
+              : await client.kanbanCardAnswer(
+                  cardId,
+                  question.id,
+                  text,
+                  to,
+                  files.map((f) => f.path),
+                  linksInText(text, links),
+                );
+        // Sent: the one moment the kept copy goes, and the text with it, so
+        // the answered question never reads as still holding text to send.
         draftSent();
         void board.sent();
         toSent();
         setText("");
+        setFiles([]);
+        setLinks([]);
         setState({ kind: "answered" });
-        const shown = question.settings_request?.changes.length ?? 0;
-        onAnswered(
-          {
-            answer_id: decided.answer.id,
-            run_id: null,
-            step_key: null,
-            run_status: null,
-          },
-          decided.answer.body,
-          decided.answer.to ?? [],
-          intent,
-          decidedAs(decision, decided.approved, shown),
+        if (decision !== undefined) {
+          const shown = question.settings_request?.changes.length ?? 0;
+          onAnswered(
+            outcome,
+            decisionBody(decision, text, shown),
+            to,
+            intent,
+            decidedMessage(decision, shown),
+          );
+        } else onAnswered(outcome, text, to, intent);
+      },
+      async (err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        const dropped = droppedUnderway(err);
+        // A decision the desktop did not answer may still have been recorded,
+        // and the card says so from the moment it is: read it, and say what
+        // it holds rather than that nobody knows.
+        const decided =
+          decision !== undefined && (noReply(err) || dropped)
+            ? await decisionOn(client, cardId, question.id)
+            : null;
+        if (decision !== undefined && decided !== null) {
+          // Decided with other words, as on another device: the box's are set
+          // aside first, and stay in the box when they cannot be. Words that
+          // reached the box while the aside was written are not the ones set
+          // aside, so they stay in the box too.
+          const boxText = textNow.current;
+          if (
+            !(await asideUnlike(cardId, question, decided.answer, boxText)) ||
+            textNow.current !== boxText
+          ) {
+            setState({ kind: "idle" });
+            onStale?.();
+            return;
+          }
+          draftSent();
+          void board.sent();
+          toSent();
+          setText("");
+          setState({ kind: "answered" });
+          const shown = question.settings_request?.changes.length ?? 0;
+          onAnswered(
+            {
+              answer_id: decided.answer.id,
+              run_id: null,
+              step_key: null,
+              run_status: null,
+            },
+            decided.answer.body,
+            decided.answer.to ?? [],
+            intent,
+            decidedAs(decision, decided.approved, shown),
+          );
+          onStale?.();
+          return;
+        }
+        setState(
+          noReply(err) || dropped
+            ? { kind: "checking", ...countsNow(), message, dropped }
+            : { kind: "failed", message, unsure: false, away: linkAway(err) },
         );
+        // A refusal can be the board moving on under this box, as a timeout
+        // can be an answer that landed late: either way the board is re-read.
         onStale?.();
-        return;
-      }
-      setState(
-        noReply(err) || dropped
-          ? { kind: "checking", ...countsNow(), message, dropped }
-          : { kind: "failed", message, unsure: false, away: linkAway(err) },
-      );
-      // A refusal can be the board moving on under this box, as a timeout
-      // can be an answer that landed late: either way the board is re-read.
-      onStale?.();
-    } finally {
-      inFlight.current = false;
-    }
+      },
+      () => {
+        inFlight.current = false;
+      },
+    );
   };
 
   // On a finger's lift, as Send is (`Composer`): iOS can hold the click back.
@@ -1706,9 +1713,8 @@ function QuestionItem({
   }
   const bodyId = useId();
   // Only where its Markdown shows differently is there anything to switch.
-  const switchToRaw = rendersDifferently(
-    `${headline ?? ""}\n\n${detail ?? ""}`,
-  ) ? (
+  const differs = rendersDifferently(`${headline ?? ""}\n\n${detail ?? ""}`);
+  const switchToRaw = differs ? (
     <ShownAsSwitch
       shownAs={shownAs}
       onChange={setShownAs}
@@ -2068,7 +2074,10 @@ function CommentForm({
       misses: number;
     }[]
   >([]);
+  // The key of the send that failed: the ref for the recheck, which reads it
+  // after a draw; the state for the draw, which reads no ref.
   const failureAttempt = useRef<string | null>(null);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
   const [recheckFailure, setRecheckFailure] = useState<{
     keys: string[];
     detail: string;
@@ -2089,12 +2098,14 @@ function CommentForm({
     files: files.map((file) => file.path),
     links: linksInText(text, links),
   });
-  latest.current = {
-    text,
-    to,
-    files: files.map((file) => file.path),
-    links: linksInText(text, links),
-  };
+  useLayoutEffect(() => {
+    latest.current = {
+      text,
+      to,
+      files: files.map((file) => file.path),
+      links: linksInText(text, links),
+    };
+  });
   const waiting = uncertain.length > 0;
   const [misses, counts] = useWaitCounts(reads, missCount, waiting);
   const [sending, setSending] = useState(false);
@@ -2154,6 +2165,7 @@ function CommentForm({
           done.has(failureAttempt.current)
         ) {
           failureAttempt.current = null;
+          setFailedKey(null);
           setFailure(null);
         }
         for (const match of confirmed) {
@@ -2196,63 +2208,71 @@ function CommentForm({
     let attemptedKey: string | null = null;
     // Only an answer from the core can say it; a send found saved has none.
     let told: NotHeld | undefined;
-    try {
-      const nodeId = await keys.send(content, async (key) => {
-        attemptedKey = key;
-        const outcome = await client.kanbanCardComment(
-          cardId,
-          key,
-          text,
-          unpicked ? undefined : sentTo,
-          paths,
-          [],
-          sentLinks,
+    await runGuarded(
+      async () => {
+        const nodeId = await keys.send(content, async (key) => {
+          attemptedKey = key;
+          const outcome = await client.kanbanCardComment(
+            cardId,
+            key,
+            text,
+            unpicked ? undefined : sentTo,
+            paths,
+            [],
+            sentLinks,
+          );
+          told = outcome.not_held;
+          return outcome.node_id;
+        });
+        setUncertain((held) =>
+          held.filter((attempt) => attempt.key !== attemptedKey),
         );
-        told = outcome.not_held;
-        return outcome.node_id;
-      });
-      setUncertain((held) =>
-        held.filter((attempt) => attempt.key !== attemptedKey),
-      );
-      failureAttempt.current = null;
-      draftSent();
-      void board.sent();
-      setText("");
-      setFiles([]);
-      setLinks([]);
-      onSaved(nodeId, sentTo, intent, undefined, told);
-    } catch (err) {
-      const failed = sendFailure(err);
-      const stillUncertain =
-        previousAttempt !== undefined &&
-        !(err instanceof HyllaClientError && err.body?.already_saved === true);
-      setFailure(
-        stillUncertain
-          ? {
-              ...failed,
-              unsure: true,
-              ...(!failed.unsure ? { retryRefused: failed.message } : {}),
-            }
-          : failed,
-      );
-      failureAttempt.current = attemptedKey;
-      const key = attemptedKey;
-      if (key !== null) {
-        const attempt = previousAttempt ?? {
-          key,
-          content,
-          intent,
-          ...startedCounts,
-        };
-        setUncertain((held) => [
-          ...held.filter((previous) => previous.key !== key),
-          ...(failed.unsure || stillUncertain ? [attempt] : []),
-        ]);
-      }
-    } finally {
-      inFlight.current = false;
-      setSending(false);
-    }
+        failureAttempt.current = null;
+        setFailedKey(null);
+        draftSent();
+        void board.sent();
+        setText("");
+        setFiles([]);
+        setLinks([]);
+        onSaved(nodeId, sentTo, intent, undefined, told);
+      },
+      async (err: unknown) => {
+        const failed = sendFailure(err);
+        const stillUncertain =
+          previousAttempt !== undefined &&
+          !(
+            err instanceof HyllaClientError && err.body?.already_saved === true
+          );
+        setFailure(
+          stillUncertain
+            ? {
+                ...failed,
+                unsure: true,
+                ...(!failed.unsure ? { retryRefused: failed.message } : {}),
+              }
+            : failed,
+        );
+        failureAttempt.current = attemptedKey;
+        setFailedKey(attemptedKey);
+        const key = attemptedKey;
+        if (key !== null) {
+          const attempt = previousAttempt ?? {
+            key,
+            content,
+            intent,
+            ...startedCounts,
+          };
+          setUncertain((held) => [
+            ...held.filter((previous) => previous.key !== key),
+            ...(failed.unsure || stillUncertain ? [attempt] : []),
+          ]);
+        }
+      },
+      () => {
+        inFlight.current = false;
+        setSending(false);
+      },
+    );
   };
   return (
     <Composer
@@ -2293,9 +2313,7 @@ function CommentForm({
             <DraftNotKeptNotice draft={board} />
             {recheckFailure !== null &&
               (failure === null ||
-                !recheckFailure.keys.includes(
-                  failureAttempt.current ?? "",
-                )) && (
+                !recheckFailure.keys.includes(failedKey ?? "")) && (
                 <Alert variant="destructive" data-tone="error">
                   <AlertTitle>Comment confirmation failed</AlertTitle>
                   <AlertDescription>
@@ -2309,7 +2327,7 @@ function CommentForm({
                 what="Comment"
                 failure={
                   recheckFailure !== null &&
-                  recheckFailure.keys.includes(failureAttempt.current ?? "")
+                  recheckFailure.keys.includes(failedKey ?? "")
                     ? {
                         ...failure,
                         detail: [failure.detail, recheckFailure.detail]
@@ -2767,35 +2785,17 @@ function SubCardTree({
         aria-label={`Sub-cards of ${card.title}`}
         className="flex flex-col gap-1 border-l-2 border-primary/40 pl-2"
       >
-        {rows.map((c) => {
-          const where = columnLabel(columns, c.column);
-          const open = c.questions.filter((q) => q.answers.length === 0).length;
-          return (
-            <li key={c.id} className="flex flex-col gap-1">
-              <SubCardRow
-                openLabel={`Open ${c.title}, in ${where}${open > 0 ? `, ${open} open question${open === 1 ? "" : "s"}` : ""}`}
-                card={c}
-                columns={columns}
-                kinds={kinds}
-                onOpen={() => requestQuestion(c.id, "card")}
-                onChangeState={onMove && ((pressed) => openPicker(c, pressed))}
-                moving={moving.has(c.id)}
-                moveFailure={failures.get(c.id) ?? null}
-                title={c.title}
-              >
-                <div
-                  data-tree-card={c.id}
-                  className="h-auto min-h-(--touch-target) w-full flex-col items-start justify-start gap-0 whitespace-normal py-1 text-left"
-                >
-                  <span className="max-w-full text-small font-normal wrap-anywhere text-muted-foreground">
-                    In {where}
-                    {open > 0 && ` · ${open} open`}
-                  </span>
-                </div>
-              </SubCardRow>
-            </li>
-          );
-        })}
+        {rows.map((c) => (
+          <SubCardTreeRow
+            key={c.id}
+            card={c}
+            columns={columns}
+            kinds={kinds}
+            openPicker={onMove && openPicker}
+            moving={moving.has(c.id)}
+            moveFailure={failures.get(c.id) ?? null}
+          />
+        ))}
       </ul>
       {onMove && (
         <SubCardPicker
@@ -2806,6 +2806,55 @@ function SubCardTree({
         />
       )}
     </section>
+  );
+}
+
+/**
+ * One row of the sub-card list. It is handed only its own moving and failure
+ * state, so a move of one sub-card draws that row alone, not the whole list.
+ */
+function SubCardTreeRow({
+  card,
+  columns,
+  kinds,
+  openPicker,
+  moving,
+  moveFailure,
+}: {
+  card: KanbanFreeCard;
+  columns: readonly KanbanColumn[];
+  kinds: readonly KanbanTag[];
+  /** Opens the list's one column picker; absent when no sub-card can move. */
+  openPicker?: (card: KanbanFreeCard, chip: HTMLButtonElement) => void;
+  moving: boolean;
+  moveFailure: string | null;
+}): ReactElement {
+  const where = columnLabel(columns, card.column);
+  const open = card.questions.filter((q) => q.answers.length === 0).length;
+  return (
+    <li className="flex flex-col gap-1">
+      <SubCardRow
+        openLabel={`Open ${card.title}, in ${where}${open > 0 ? `, ${open} open question${open === 1 ? "" : "s"}` : ""}`}
+        card={card}
+        columns={columns}
+        kinds={kinds}
+        onOpen={() => requestQuestion(card.id, "card")}
+        onChangeState={openPicker && ((pressed) => openPicker(card, pressed))}
+        moving={moving}
+        moveFailure={moveFailure}
+        title={card.title}
+      >
+        <div
+          data-tree-card={card.id}
+          className="h-auto min-h-(--touch-target) w-full flex-col items-start justify-start gap-0 whitespace-normal py-1 text-left"
+        >
+          <span className="max-w-full text-small font-normal wrap-anywhere text-muted-foreground">
+            In {where}
+            {open > 0 && ` · ${open} open`}
+          </span>
+        </div>
+      </SubCardRow>
+    </li>
   );
 }
 
@@ -3683,12 +3732,6 @@ export function KanbanCardDetail({
       links.clear();
     };
   }, [client, cardId]);
-  // A file of this card shown without it, as after a relaunch, is linked to
-  // it again once it opens: the file turns through the card's files again,
-  // with Mark up, and back from it is this card.
-  const relinkRef = useRef<
-    ((path: string, a: KanbanAttachment) => void) | null
-  >(null);
 
   // What this reader sent from a card, by question (`QuestionItem`). Keyed by
   // card, as the message above is.
@@ -3702,11 +3745,10 @@ export function KanbanCardDetail({
   // What the reader picked for the pinned box with a Reply or "Comment
   // instead", and what it showed at the last render. Each is held with the
   // card and the push it came under: a new card, or a push naming a
-  // question, starts from what they name. Refs, so no board read is needed
-  // to keep the box where it is, and a render is asked for whenever one is
-  // set by hand.
-  const picked = useRef<BoxOn | null>(null);
-  const shownOn = useRef<BoxOn | null>(null);
+  // question, starts from what they name. Held here, so no board read is
+  // needed to keep the box where it is.
+  const [picked, setPicked] = useState<BoxOn | null>(null);
+  const [shownOn, setShownOn] = useState<BoxOn | null>(null);
   const [, setRedraw] = useState(0);
   // The pinned box starts folded: nothing on a card is open until the person
   // opens it. A Reply or a Respond opens it, and on the
@@ -3737,22 +3779,24 @@ export function KanbanCardDetail({
   const replyTo =
     card === null
       ? null
-      : replyTarget(
-          card,
-          picked.current,
-          shownOn.current,
-          focusQuestionId,
-          sent,
-        );
+      : replyTarget(card, picked, shownOn, focusQuestionId, sent);
+  const shownCardId = card?.id ?? null;
+  const shownQuestionId = replyTo?.id ?? null;
   useLayoutEffect(() => {
-    shownOn.current =
-      card === null
+    setShownOn((was) =>
+      shownCardId === null
         ? null
-        : {
-            cardId: card.id,
-            linkedTo: focusQuestionId,
-            questionId: replyTo?.id ?? null,
-          };
+        : was !== null &&
+            was.cardId === shownCardId &&
+            was.linkedTo === focusQuestionId &&
+            was.questionId === shownQuestionId
+          ? was
+          : {
+              cardId: shownCardId,
+              linkedTo: focusQuestionId,
+              questionId: shownQuestionId,
+            },
+    );
   });
   // Who the comment box addresses, once the reader, a Respond or a board draft
   // changed it from the default: per card, so another card starts afresh.
@@ -3763,12 +3807,12 @@ export function KanbanCardDetail({
    */
   const pick = (questionId: string | null, to?: string[]): void => {
     if (card === null) return;
-    picked.current = { cardId: card.id, linkedTo: focusQuestionId, questionId };
+    const on = { cardId: card.id, linkedTo: focusQuestionId, questionId };
     // Rendered before focus moves, inside the press: iOS raises the keyboard
     // only for focus given while the finger's press is still being handled.
     flushSync(() => {
       if (to !== undefined) setCommentTo(card, to);
-      setRedraw((n) => n + 1);
+      setPicked(on);
       setFolded(false);
     });
     if (dockBox.current !== null) focusComposerBox(dockBox.current);
@@ -3799,6 +3843,7 @@ export function KanbanCardDetail({
     card !== null &&
     commentStartsFromDefaults(card, names, person) &&
     columns.some((c) => c.name === cardColumn && c.private !== true);
+  const [cardBody, setCardBody] = useState<HTMLDivElement | null>(null);
   // The box takes room from the thread: the entry answered stays in sight.
   const respond = useRespondOn(
     person,
@@ -3810,21 +3855,23 @@ export function KanbanCardDetail({
       revealInCard(entryIn(cardBody, entry.id), { block: "nearest" });
     },
   );
-  const dock = (commentInstead?: () => void): DockShape => ({
+  // Re-decided when the keyboard or a turn resizes the panel, and when the
+  // card's header or answer box may have changed.
+  const [panel, setPanel] = useState<HTMLElement | null>(null);
+  const dock: DockShape = {
     fold: {
       folded,
       onToggle: () => setFolded(!folded),
       what: DOCK_WHAT,
     },
-    commentInstead,
     // A discard changes only the device's store, which no render watches.
     release: () => {
-      picked.current = null;
-      shownOn.current = null;
+      setPicked(null);
+      setShownOn(null);
       setRedraw((n) => n + 1);
     },
     dropRegion: panel,
-  });
+  };
 
   // A tap naming another question on the card already open: no open event
   // fires, so focus moves here. The box already replies to it.
@@ -4018,9 +4065,62 @@ export function KanbanCardDetail({
     if (!gone) setKeptId(null);
   }, [gone]);
 
-  // Re-decided when the keyboard or a turn resizes the panel, and when the
-  // card's header or answer box may have changed.
-  const [panel, setPanel] = useState<HTMLElement | null>(null);
+  // A card file is read by id, over this card's client: the phone has no path
+  // to a desktop file, and both devices then read it the same way. On the
+  // phone it carries the card, whose files its view turns through, with
+  // Apple's markup a button there. `shown` is the open card.
+  const linkedOf = (
+    shown: DetailCard,
+    path: string,
+    a: KanbanAttachment,
+  ): LinkedFile => {
+    const read = () => client.attachmentRead(a.attachment_id, a.size);
+    if (!isPhoneBuild()) return { mediaType: a.media_type, read };
+    const turned = turning.current;
+    turning.current = null;
+    turned?.over();
+    const files = turned?.files ?? filesAsListed(panel, everyFile(shown));
+    // The turn made from this file, so leaving it ends only that one.
+    let mine: Turn | null = null;
+    const linked: LinkedFile = {
+      mediaType: a.media_type,
+      read,
+      attachment: a,
+      cardId: shown.id,
+      card: {
+        attachment: a,
+        files,
+        turned: turned !== null,
+        focus: turned?.focus,
+        // One open at a time: a turn made while another is under way takes
+        // its place, and that one is over.
+        open: (next, from, focus) =>
+          new Promise<void>((over) => {
+            const before = turning.current;
+            const opening = { attachment: next, opener: from };
+            mine = { files, focus, over, opening };
+            turning.current = mine;
+            before?.over();
+            setOpening(opening);
+          }),
+        stop: () => {
+          const left = mine;
+          if (left === null || turning.current !== left) return;
+          setOpening((now) => (now === left.opening ? null : now));
+          endTurn();
+        },
+        markUp: canMarkUp(a.media_type)
+          ? () => void useMarkupStore.getState().begin(client, shown.id, a)
+          : undefined,
+        status: () => <MarkupStatus cardId={shown.id} />,
+      },
+    };
+    cardLinks.current.set(path, linked);
+    return linked;
+  };
+  // A file of this card shown without it, as after a relaunch, is linked to
+  // it again once it opens: the file turns through the card's files again,
+  // with Mark up, and back from it is this card.
   // After every render: the card lists its files only once they are drawn,
   // and the order they are drawn in is the order the file turns through.
   useEffect(() => {
@@ -4034,10 +4134,14 @@ export function KanbanCardDetail({
     for (const [path, l] of waiting) {
       const id = l.attachment?.attachment_id;
       const a = listed.find((f) => f.attachment_id === id);
-      if (a !== undefined) relinkRef.current?.(path, a);
+      if (a === undefined) continue;
+      // A relink is no turn: a turn under way stays with the file it is for.
+      const turn = turning.current;
+      turning.current = null;
+      linkFile(path, linkedOf(card, path, a));
+      turning.current = turn;
     }
   });
-  const [cardBody, setCardBody] = useState<HTMLDivElement | null>(null);
   // Native capture runs before a fold or selection handler, without a render
   // that could disturb the browser's own text selection.
   const bodyIntent = useRef(0);
@@ -4085,7 +4189,12 @@ export function KanbanCardDetail({
     };
   }, [cardBody, cardId]);
   // Before the arrivals: they judge where the reader is once the rest is in.
-  const thread = useStagedThread(card, focusQuestionId, cardBody, scrollInCard);
+  const { list: threadList, drawn: threadDrawn } = useStagedThread(
+    card,
+    focusQuestionId,
+    cardBody,
+    scrollInCard,
+  );
   // Said on the card's status line, as its other news is.
   const arriving = useArrivingComments(
     card,
@@ -4389,62 +4498,6 @@ export function KanbanCardDetail({
           cardWords,
           titleId,
         );
-  // A card file is read by id, over this card's client: the phone has no path
-  // to a desktop file, and both devices then read it the same way. On the
-  // phone it carries the card, whose files its view turns through, with
-  // Apple's markup a button there.
-  const linkedOf = (path: string, a: KanbanAttachment): LinkedFile => {
-    const read = () => client.attachmentRead(a.attachment_id, a.size);
-    if (!isPhoneBuild()) return { mediaType: a.media_type, read };
-    const turned = turning.current;
-    turning.current = null;
-    turned?.over();
-    const files = turned?.files ?? filesAsListed(panel, everyFile(card));
-    // The turn made from this file, so leaving it ends only that one.
-    let mine: Turn | null = null;
-    const linked: LinkedFile = {
-      mediaType: a.media_type,
-      read,
-      attachment: a,
-      cardId: card.id,
-      card: {
-        attachment: a,
-        files,
-        turned: turned !== null,
-        focus: turned?.focus,
-        // One open at a time: a turn made while another is under way takes
-        // its place, and that one is over.
-        open: (next, from, focus) =>
-          new Promise<void>((over) => {
-            const before = turning.current;
-            const opening = { attachment: next, opener: from };
-            mine = { files, focus, over, opening };
-            turning.current = mine;
-            before?.over();
-            setOpening(opening);
-          }),
-        stop: () => {
-          const left = mine;
-          if (left === null || turning.current !== left) return;
-          setOpening((now) => (now === left.opening ? null : now));
-          endTurn();
-        },
-        markUp: canMarkUp(a.media_type)
-          ? () => void useMarkupStore.getState().begin(client, card.id, a)
-          : undefined,
-        status: () => <MarkupStatus cardId={card.id} />,
-      },
-    };
-    cardLinks.current.set(path, linked);
-    return linked;
-  };
-  relinkRef.current = (path, a) => {
-    // A relink is no turn: a turn under way stays with the file it is for.
-    const turn = turning.current;
-    turning.current = null;
-    linkFile(path, linkedOf(path, a));
-    turning.current = turn;
-  };
   // Today's file, where every file opens: never the linked
   // version. The desktop only: the phone has no way to read today's file.
   const openCurrent = (a: KanbanAttachment): (() => void) | undefined =>
@@ -4619,28 +4672,28 @@ export function KanbanCardDetail({
                       busy={actionUnderway !== null}
                       onMove={
                         writesOff === null
-                          ? async (column) => {
+                          ? (column) => {
                               setActionUnderway(ACTION_LABELS.move.busy);
                               setActionFailure(null);
-                              try {
-                                afterMove(
-                                  await client.kanbanCardMove(
-                                    shownCard.id,
-                                    shownCard.version,
-                                    column,
+                              return runGuarded(
+                                async () =>
+                                  afterMove(
+                                    await client.kanbanCardMove(
+                                      shownCard.id,
+                                      shownCard.version,
+                                      column,
+                                    ),
                                   ),
-                                );
-                              } catch (error) {
-                                setActionFailure({
-                                  what: "move",
-                                  message:
-                                    error instanceof Error
-                                      ? error.message
-                                      : String(error),
-                                });
-                              } finally {
-                                setActionUnderway(null);
-                              }
+                                (error) =>
+                                  setActionFailure({
+                                    what: "move",
+                                    message:
+                                      error instanceof Error
+                                        ? error.message
+                                        : String(error),
+                                  }),
+                                () => setActionUnderway(null),
+                              );
                             }
                           : undefined
                       }
@@ -4967,11 +5020,11 @@ export function KanbanCardDetail({
                     startsFolded={startsFolded(openOn, "comment")}
                   >
                     <ul
-                      ref={thread.list}
+                      ref={threadList}
                       data-testid="kanban-thread"
                       className="flex flex-col gap-3"
                     >
-                      {thread.drawn.map((e) => (
+                      {threadDrawn.map((e) => (
                         <Entry
                           key={e.id}
                           entry={e}
@@ -5114,7 +5167,7 @@ export function KanbanCardDetail({
                   misses={misses}
                   boardError={boardError}
                   boxRef={dockBox}
-                  dock={dock(() => pick(null))}
+                  dock={{ ...dock, commentInstead: () => pick(null) }}
                   defaultTo={
                     replyRecipients(replyTo.author, names, person, card) ??
                     NO_NAMES
@@ -5133,7 +5186,7 @@ export function KanbanCardDetail({
                   misses={misses}
                   client={client}
                   boxRef={dockBox}
-                  dock={dock()}
+                  dock={dock}
                   to={commentRecipients}
                   unpicked={commentUnpicked}
                   setTo={(names, how) => setCommentTo(card, names, how)}
@@ -5170,7 +5223,8 @@ export function KanbanCardDetail({
           <CardFileOpen
             opening={opening}
             onOpenFile={
-              onOpenFile && ((path, a) => onOpenFile(path, linkedOf(path, a)))
+              onOpenFile &&
+              ((path, a) => onOpenFile(path, linkedOf(card, path, a)))
             }
             onDone={() => {
               setOpening(null);

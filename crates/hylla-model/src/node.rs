@@ -148,18 +148,20 @@ pub const LOCKFILE_KIND_PREFIX: &str = "build.Lockfile.";
 /// The kind prefix of every locked package node, `deps.Package.<ecosystem>`.
 pub const PACKAGE_KIND_PREFIX: &str = "deps.Package.";
 
-/// The kind prefixes of the nodes a lock file stands for: the lock file itself
-/// and each package it pins.
+/// The kind prefixes of the background kinds: the nodes a lock file stands
+/// for, the lock file itself and each package it pins.
 ///
-/// The developer ruled that these stay in the graph so the dependency chain can
-/// be walked, and stay out of the way otherwise: a search that names no kind
-/// leaves them out, and no route summarizes them. A lock file is refused
+/// A background kind is a real node, always in the graph, that affects code;
+/// default search and the default view do not put it in front, and naming its
+/// kind brings it forward. The developer ruled that these stay in the graph so
+/// the dependency chain can be walked: a search that names no kind leaves them
+/// out, and no route summarizes them. A lock file is refused
 /// content embedding by its kind; a package carries no content or locator, so
 /// it has nothing to embed. One list, so the search and the enrichment rules
 /// cannot drift apart.
 pub const LOCK_GRAPH_KIND_PREFIXES: [&str; 2] = [LOCKFILE_KIND_PREFIX, PACKAGE_KIND_PREFIX];
 
-/// Whether `kind` is under one of [`LOCK_GRAPH_KIND_PREFIXES`].
+/// Whether `kind` is a background kind: under one of [`LOCK_GRAPH_KIND_PREFIXES`].
 #[must_use]
 pub fn is_lock_graph_kind(kind: &str) -> bool {
     LOCK_GRAPH_KIND_PREFIXES
