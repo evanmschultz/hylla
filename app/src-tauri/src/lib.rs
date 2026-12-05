@@ -3734,23 +3734,15 @@ mod remote_host_tests {
         host.set_paused(true).await.expect("paused");
         let mut dial = tokio::spawn({
             let key = key.clone();
-            async move {
-                let outcome = resume(at, &desktop, &key).await;
-                (outcome, std::time::Instant::now())
-            }
+            async move { resume(at, &desktop, &key).await }
         });
         remote::testing::held_by_the_pause(&mut seen, key.public(), &mut dial).await;
-        let resumed_at = std::time::Instant::now();
         host.set_paused(false).await.expect("resumed");
-        let (outcome, admitted_at) = dial.await.expect("the dial ends");
-        eprintln!(
-            "MEASURED resume-to-admitted: {:?}",
-            admitted_at.duration_since(resumed_at)
-        );
+        let outcome = dial.await.expect("the dial ends");
 
         // The held dial itself is let in, woken by the Resume: the bound never ran out,
         // and no second dial was made.
-        let let_in = seen.borrow().get(key.public()).copied();
+        let let_in = seen.latest(key.public());
         assert_eq!(
             (outcome, let_in),
             (Auth::Admitted, Some(remote::ParkSeen::LetInByResume))
@@ -5255,7 +5247,7 @@ mod phone_link_host_tests {
         let (id, key) = pair_one(&r).await;
         let desktop = desktop_key(&r.host.view().await.expect("a view"));
         let mut seen = r.host.park_seen().await;
-        let saw = |seen: &remote::testing::ParkBook| seen.borrow().get(key.public()).copied();
+        let saw = |seen: &remote::testing::ParkBook| seen.latest(key.public());
         r.host.set_paused(true).await.expect("paused");
         let dial = || {
             let key = key.clone();
@@ -5284,9 +5276,6 @@ mod phone_link_host_tests {
         r.host.revoke_device(&id).await.expect("unpaired");
         let on_unpair = held.await.expect("joined");
         let unpaired = saw(&seen);
-        for (_, _, took) in &cycles {
-            eprintln!("MEASURED paused redial cycle: {took:?}");
-        }
 
         // Each redial, seen waiting, ran its hold to the bound before the next; the waiting
         // dial was let in by the Resume and the held one ended by the unpair.
