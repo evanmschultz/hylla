@@ -452,16 +452,6 @@ pub const RULES: &[Rule] = &[
               here",
     },
     Rule {
-        pat: Pat::File("xtask/src/heavy_queue/service.rs"),
-        effects: &[Everything],
-        why: "the run service; the gate checkout reads the process table through it",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/heavy_queue/fixture_runner.rs"),
-        effects: &[Everything],
-        why: "the process-table read the gate checkout reaches through the run service",
-    },
-    Rule {
         pat: Pat::Under("xtask/src/heavy_queue/"),
         effects: &[PackageAt("xtask/"), LocalTool],
         why: "the local run service, which no hosted job runs",
