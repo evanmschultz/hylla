@@ -20,6 +20,11 @@ const GATE_FOLDERS: [&str; 2] = ["xtask/", ".github/"];
 /// xtask: the lint and the change map that judged a tooling change.
 const XTASK: &str = "xtask/";
 
+/// The manifest and lock of the workspace the two tool crates share, and the tool folders each
+/// one builds: a change to either reaches both tools.
+const TOOLS_WORKSPACE_FILES: [&str; 2] = [".hylla/Cargo.toml", ".hylla/Cargo.lock"];
+const TOOLS_WORKSPACE_MEMBERS: [&str; 2] = [".hylla/build-clean/", ".hylla/lane/"];
+
 /// What origin/main and the head each changed since they parted.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Sides {
@@ -120,14 +125,23 @@ fn read_overlap(stdout: &str) -> Option<Option<String>> {
 
 /// Where main's side meets the head's on the tooling route: xtask, or a tool folder both changed.
 pub(super) fn tooling(sides: &Sides) -> Option<String> {
-    let mine: BTreeSet<&str> = sides.branch.iter().filter_map(|p| tool_of(p)).collect();
+    let mine: BTreeSet<&str> = sides.branch.iter().flat_map(|p| tools_of(p)).collect();
     let moved: BTreeSet<&str> = sides
         .main
         .iter()
-        .filter_map(|p| tool_of(p))
+        .flat_map(|p| tools_of(p))
         .filter(|t| *t == XTASK || mine.contains(t))
         .collect();
     list(moved)
+}
+
+/// The tool folders a path reaches: both tools for the tools workspace's manifest or lock, else
+/// the one folder [`tool_of`] names.
+fn tools_of(path: &str) -> Vec<&str> {
+    if TOOLS_WORKSPACE_FILES.contains(&path) {
+        return TOOLS_WORKSPACE_MEMBERS.to_vec();
+    }
+    tool_of(path).into_iter().collect()
 }
 
 /// The tool folder a path is under: `xtask/`, `scripts/`, or two folders deep under a folder
@@ -207,6 +221,30 @@ mod tests {
                 "main changed a file at the root of a dot-folder",
                 &[".hylla/constitutions.json"],
                 &[".hylla/constitutions.json", lane],
+                None,
+            ),
+            (
+                "main changed the tools lock, the change one tool",
+                &[".hylla/Cargo.lock"],
+                &[lane],
+                Some(".hylla/lane/"),
+            ),
+            (
+                "main changed a tool, the change the tools manifest",
+                &[".hylla/build-clean/src/lib.rs"],
+                &[".hylla/Cargo.toml", ".hylla/Cargo.lock"],
+                Some(".hylla/build-clean/"),
+            ),
+            (
+                "both changed the tools lock",
+                &[".hylla/Cargo.lock"],
+                &[".hylla/Cargo.lock"],
+                Some(".hylla/build-clean/, .hylla/lane/"),
+            ),
+            (
+                "main changed the tools lock, the change only xtask",
+                &[".hylla/Cargo.lock"],
+                &["xtask/src/a.rs"],
                 None,
             ),
             (
