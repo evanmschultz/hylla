@@ -392,6 +392,7 @@ export function GraphShell({
   layout,
   rootRef,
   layoutChoice,
+  flow = false,
   children,
 }: {
   layout: GraphLayout;
@@ -399,6 +400,8 @@ export function GraphShell({
   /** The pane's layout choice and its packages switch: in the bar, or in the
    * search row. */
   layoutChoice?: React.ReactNode;
+  /** The Flow layout is shown: no canvas fills the boxes the graph fills. */
+  flow?: boolean;
   children: React.ReactNode;
 }): React.ReactElement {
   const [hosts] = React.useState(createGraphHosts);
@@ -429,7 +432,7 @@ export function GraphShell({
     }
   }, []);
   const setGraphGone = React.useCallback(() => setPresent(false), []);
-  const graph = graphState(present, canvasIn);
+  const graph = graphState(present, canvasIn, flow);
   /** The focus inside a box whose canvas was taken out, until the box is
    * filled and in sight again. */
   const heldRef = React.useRef<{ box: BarBox; focus: HeldFocus } | null>(null);
