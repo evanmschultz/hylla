@@ -530,6 +530,99 @@ const focusedIn = (group: Locator): Promise<string> =>
       : "",
   );
 
+/**
+ * From the moment `fail()` is called, every flow layout the page posts to its
+ * layout worker fails at once with an error of the case's own, as a worker
+ * that could not lay the graph out answers; layouts posted before then run
+ * on the real worker.
+ */
+async function failLaterLayouts(page: Page): Promise<() => Promise<void>> {
+  await page.addInitScript(() => {
+    const Real = window.Worker;
+    const w = window as unknown as { __e2eFailLayouts: boolean };
+    w.__e2eFailLayouts = false;
+    window.Worker = class extends Real {
+      postMessage(message: unknown, transfer?: unknown): void {
+        const asked = message as { id?: unknown; graph?: unknown } | null;
+        if (
+          w.__e2eFailLayouts &&
+          typeof asked?.id === "number" &&
+          asked.graph !== undefined
+        ) {
+          const id = asked.id;
+          setTimeout(() =>
+            this.onmessage?.(
+              new MessageEvent("message", {
+                data: { id, ok: false, message: "e2e: the layout fails" },
+              }),
+            ),
+          );
+          return;
+        }
+        super.postMessage(message, transfer as Transferable[]);
+      }
+    };
+  });
+  return () =>
+    page.evaluate(() => {
+      (window as unknown as { __e2eFailLayouts: boolean }).__e2eFailLayouts =
+        true;
+    });
+}
+
+/**
+ * Starts recording each text the map's summary line shows, in order, from
+ * the first time it is on the page; the reader returns them.
+ */
+async function recordSummaries(page: Page): Promise<() => Promise<string[]>> {
+  await page.evaluate(() => {
+    const w = window as unknown as { __e2eSummaries: string[] };
+    w.__e2eSummaries = [];
+    const note = () => {
+      const text = document.querySelector(
+        '[data-testid="graph-data-summary"]',
+      )?.textContent;
+      if (text == null || w.__e2eSummaries.at(-1) === text) return;
+      w.__e2eSummaries.push(text);
+    };
+    note();
+    new MutationObserver(note).observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+  });
+  return () =>
+    page.evaluate(
+      () => (window as unknown as { __e2eSummaries: string[] }).__e2eSummaries,
+    );
+}
+
+/**
+ * The left edges of the drawn boxes' columns, on screen, each once and
+ * sorted: the flow runs left to right, so a column is one left edge.
+ */
+async function columnLefts(page: Page): Promise<number[]> {
+  const lefts = Object.values(await boxRects(page)).map(([x]) => Math.round(x));
+  return [...new Set(lefts)].sort((p, q) => p - q);
+}
+
+/** How many columns of the answer the named boxes stand in. */
+const columnsOf = (answer: FlowAnswer, names: readonly string[]): number =>
+  new Set(
+    answer.nodes.filter((n) => names.includes(n.name)).map((n) => n.column),
+  ).size;
+
+/** Waits until the drawing's columns stand one step apart, with no band left empty. */
+async function noEmptyBand(page: Page, columns: number): Promise<void> {
+  await boxesStill(page);
+  const lefts = await columnLefts(page);
+  expect(lefts).toHaveLength(columns);
+  const steps = lefts.slice(1).map((x, i) => x - lefts[i]);
+  for (const step of steps)
+    expect(Math.abs(step - steps[0])).toBeLessThanOrEqual(2);
+}
+
 test.describe("the graph pane's Flow layout", () => {
   test.describe.configure({ timeout: 120_000 });
 
@@ -1383,6 +1476,202 @@ test.describe("the graph pane's Flow layout", () => {
     expect(body.id).toBe(idOf(answer, "build"));
   });
 
+  test("P, then Esc, unpin and keep the keys on the box", async ({ page }) => {
+    const reads = await openGraph(page);
+    const answer = await flowOf(page, "discounted_total");
+    const before = reads.length;
+    await box(page, "apply").click();
+    await expect(box(page, "apply")).toBeFocused();
+
+    await page.keyboard.press("p");
+    await pinnedTo(page, answer, "apply");
+    await expect(box(page, "apply")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await unpinned(page, answer);
+    await expect(box(page, "apply")).toBeFocused();
+    await expect(box(page, "apply")).toHaveAttribute("aria-current", "true");
+    expect(reads).toHaveLength(before);
+  });
+
+  test("Unpin from the keyboard gives the box the keys", async ({ page }) => {
+    const reads = await openGraph(page);
+    const answer = await flowOf(page, "discounted_total");
+    const before = reads.length;
+    await box(page, "apply").click();
+    await expect(box(page, "apply")).toBeFocused();
+    await page.keyboard.press("p");
+    await pinnedTo(page, answer, "apply");
+    await expect(box(page, "apply")).toBeFocused();
+
+    // The strip stands before the drawing: Shift and Tab reach its last
+    // button, Unpin, first.
+    const unpin = pinStrip(page).getByRole("button", { name: "Unpin apply" });
+    await tabInto(page, pinStrip(page), true);
+    await expect(unpin).toBeFocused();
+    await page.keyboard.press("Enter");
+    await unpinned(page, answer);
+    await expect(box(page, "apply")).toBeFocused();
+    expect(reads).toHaveLength(before);
+  });
+
+  test("with a pin, a search that matches nothing and then one that matches keep the keys in the search box", async ({
+    page,
+  }) => {
+    const reads = await openGraph(page);
+    const answer = await flowOf(page, "discounted_total");
+    await pinByClicks(page, answer, "apply");
+    await boxesStill(page);
+    const before = reads.length;
+
+    const query = page.getByLabel("Search query");
+    await query.click();
+    await expect(query).toBeFocused();
+    // Made at run time, so the fixture's sources never hold the word.
+    await query.fill(["zz9qx", "flow", "never", "token"].join(""));
+    await expect(page.getByTestId("search-empty")).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(query).toBeFocused();
+    await query.fill("build");
+    await expect(page.getByTestId("search-hit").first()).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(query).toBeFocused();
+    await boxesStill(page);
+    await expect(query).toBeFocused();
+    await expect(pinStrip(page)).toHaveText(/Pinned: apply/);
+    expect(reads).toHaveLength(before);
+  });
+
+  test("the pin strip stays put while the drawing pans and zooms", async ({
+    page,
+  }) => {
+    await openGraph(page);
+    const answer = await flowOf(page, "discounted_total");
+    await pinByClicks(page, answer, "apply");
+    await boxesStill(page);
+    const strip = await rectOf(pinStrip(page));
+    const view = await viewRect(page);
+    await page.mouse.move(view.x + view.width / 2, view.y + view.height / 2);
+
+    for (const [step, move] of [
+      ["pan", () => page.mouse.wheel(120, 80)],
+      [
+        "zoom",
+        async () => {
+          await page.keyboard.down("Control");
+          await page.mouse.wheel(0, -240);
+          await page.keyboard.up("Control");
+        },
+      ],
+    ] as const) {
+      await test.step(step, async () => {
+        const world = await worldTransform(page);
+        await move();
+        await expect.poll(() => worldTransform(page)).not.toBe(world);
+        await boxesStill(page);
+        expect(await rectOf(pinStrip(page))).toEqual(strip);
+        await expect(pinStrip(page)).toHaveText(/Pinned: apply/);
+      });
+    }
+  });
+
+  test("when the pinned chain cannot be laid out, the whole drawing stays with the rest dimmed, and a click off the chain drops the pin", async ({
+    page,
+  }) => {
+    const failLayouts = await failLaterLayouts(page);
+    const reads = await openGraph(page);
+    const answer = await flowOf(page, "discounted_total");
+    const chain = chainNames(answer, "apply");
+    const off = (await drawnNames(page)).filter((n) => !chain.includes(n));
+    expect(off.length).toBeGreaterThan(0);
+    const before = reads.length;
+
+    await failLayouts();
+    await box(page, "apply").click();
+    await expect(box(page, "apply")).toHaveAttribute("aria-current", "true");
+    await box(page, "apply").click();
+    await expect(pinStrip(page)).toHaveText(/Pinned: apply/);
+    await expect(
+      page.getByTestId("graph-flow-root").getByTestId("flow-status"),
+    ).toContainText("Could not lay out the nodes");
+    // The whole graph stays drawn: the boxes off the chain are dimmed.
+    await drawnFor(page, answer);
+    for (const name of off)
+      await expect(box(page, name)).toHaveAttribute("data-dim", "");
+    for (const name of chain)
+      await expect(box(page, name)).not.toHaveAttribute("data-dim", "");
+
+    await box(page, off[0]).click();
+    await expect(box(page, off[0])).toHaveAttribute("aria-current", "true");
+    await unpinned(page, answer);
+    expect(reads).toHaveLength(before);
+  });
+
+  test("on a phone-wide pane the pin strip's buttons are 44 px", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await openGraph(page);
+    await flowOf(page, "discounted_total");
+    // The focus box is selected by the pick: one more click pins it.
+    await box(page, "discounted_total").click();
+    await expect(pinStrip(page)).toHaveText(/Pinned: discounted_total/);
+    for (const name of [
+      "Show pinned box discounted_total",
+      "Unpin discounted_total",
+    ]) {
+      const size = await rectOf(pinStrip(page).getByRole("button", { name }));
+      expect(size.width, name).toBeGreaterThanOrEqual(44);
+      expect(size.height, name).toBeGreaterThanOrEqual(44);
+    }
+  });
+
+  test("the real layout worker leaves no column empty, in the whole flow and in a pinned chain", async ({
+    page,
+  }) => {
+    await openGraph(page);
+    const answer = await flowOf(page, "discounted_total");
+    await closeInfoBox(page);
+    await noEmptyBand(
+      page,
+      columnsOf(
+        answer,
+        answer.nodes.map((n) => n.name),
+      ),
+    );
+    await pinByClicks(page, answer, "apply");
+    await noEmptyBand(page, columnsOf(answer, chainNames(answer, "apply")));
+  });
+
+  test("Flow, then Graph: the map's summary says the renderer is missing until the new canvas is drawn", async ({
+    page,
+  }) => {
+    await openGraph(page);
+    const summary = page.getByTestId("graph-data-summary");
+    await expect(summary).toBeAttached({ timeout: 60_000 });
+    await expect(page.getByTestId("cosmos-graph")).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(summary).not.toContainText("renderer: missing", {
+      timeout: 60_000,
+    });
+
+    await flowOf(page, "discounted_total");
+    await expect(summary).toHaveCount(0);
+    const shown = await recordSummaries(page);
+    await layoutChoice(page, "Graph").click();
+    await expect(page.getByTestId("cosmos-graph")).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(summary).not.toContainText("renderer: missing", {
+      timeout: 60_000,
+    });
+    const texts = await shown();
+    expect(texts.length).toBeGreaterThan(1);
+    expect(texts[0]).toContain("renderer: missing");
+  });
+
   test("the Flow layout with the pin strip open has no WCAG A/AA violations", async ({
     page,
   }, testInfo) => {
@@ -1408,5 +1697,48 @@ test.describe("the graph pane's Flow layout", () => {
       contentType: "text/plain",
     });
     assertClean(violations, "axe on the Flow layout");
+  });
+});
+
+test.describe("the Flow layout in WebKit", () => {
+  test.describe.configure({ timeout: 120_000 });
+
+  test.beforeEach(({ page: _page }, testInfo) => {
+    test.skip(
+      !testInfo.project.name.startsWith("webkit-"),
+      "a click gives a button no focus only in WebKit",
+    );
+  });
+
+  // A press on a box in WebKit gives the drawing's region the keys, and the
+  // pin then hands them to the pinned box.
+  test.fixme(
+    true,
+    "turn back on and fix once the feature is built; card d228f48d-e26d-43f5-97c4-fe0f69f571a8",
+  );
+
+  test("a pin by the mouse gives the pinned box no keys", async ({ page }) => {
+    const reads = await openGraph(page);
+    const answer = await flowOf(page, "discounted_total");
+    const before = reads.length;
+    await page.evaluate(() => {
+      (window as unknown as { __e2eKeysAt: Element | null }).__e2eKeysAt =
+        document.activeElement;
+    });
+    const keysStay = () =>
+      page.evaluate(
+        () =>
+          document.activeElement ===
+          (window as unknown as { __e2eKeysAt: Element | null }).__e2eKeysAt,
+      );
+
+    await pinByClicks(page, answer, "apply");
+    await boxesStill(page);
+    await expect(box(page, "apply")).not.toBeFocused();
+    await expect(
+      page.getByTestId("graph-flow-root").locator(":focus"),
+    ).toHaveCount(0);
+    expect(await keysStay()).toBe(true);
+    expect(reads).toHaveLength(before);
   });
 });

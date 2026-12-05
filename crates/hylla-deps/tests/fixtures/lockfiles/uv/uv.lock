@@ -1,0 +1,38 @@
+version = 1
+requires-python = ">=3.12"
+
+[[package]]
+name = "app"
+version = "1.0.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "forked" },
+    { name = "idna" },
+    { name = "local" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "forked", git = "https://github.com/someone/forked?rev=main" },
+    { name = "idna", specifier = ">=3" },
+    { name = "local", directory = "../local" },
+]
+
+[[package]]
+name = "forked"
+version = "0.1.0"
+source = { git = "https://github.com/someone/forked?rev=main#0123456789abcdef0123456789abcdef01234567" }
+
+[[package]]
+name = "idna"
+version = "3.10"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/idna-3.10.tar.gz", hash = "sha256:sdist-idna", size = 190490 }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/idna-3.10-py3-none-any.whl", hash = "sha256:wheel-idna", size = 70442 },
+]
+
+[[package]]
+name = "local"
+version = "0.2.0"
+source = { directory = "../local" }
