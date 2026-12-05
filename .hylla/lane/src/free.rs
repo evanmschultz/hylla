@@ -109,7 +109,9 @@ pub trait Edge {
     /// Prints `line` at once, before a slow step starts.
     fn announce(&self, line: &str);
     /// The real path of `path` when it is an existing folder; `None` when it is not there.
-    fn canonical(&self, path: &Path) -> Option<PathBuf>;
+    fn canonical(&self, path: &Path) -> Result<Option<PathBuf>, String>;
+    /// The worktree named by the owner marker, or `None` for an unmarked folder.
+    fn owner(&self, folder: &Path) -> Result<Option<PathBuf>, String>;
     /// Whether a cargo build holds a lock in one of the folder's profile folders.
     fn cargo_holds(&self, folder: &Path) -> Result<bool, String>;
     /// Whether any process has a file open under the folder.
@@ -194,8 +196,8 @@ const EMPTY_VERDICTS: [&str; 5] = ["emptied", "removed", "skipped", "refused", "
 
 /// Reads build-empty's run over `folders`: one line per folder, by the verdict it printed for
 /// that folder, or left when it printed none; then each other line it printed, but its total,
-/// and on a failed exit the last line of its error output. A line is `left` unless the run
-/// ended with exit 0.
+/// and on a failed exit the last line of its error output. A failed exit always leaves at
+/// least one line marked `left`, even when every folder has a successful verdict.
 pub fn read_empty(folders: &[PathBuf], ran: &Ran) -> Vec<Line> {
     let exit = ran
         .code
@@ -233,11 +235,18 @@ pub fn read_empty(folders: &[PathBuf], ran: &Ran) -> Vec<Line> {
             left,
         });
     }
-    if left && let Some(last) = ran.stderr.lines().rev().find(|l| !l.trim().is_empty()) {
-        lines.push(Line {
-            text: format!("build output: xtask build-empty ({exit}): {}", last.trim()),
-            left,
-        });
+    if left {
+        if let Some(last) = ran.stderr.lines().rev().find(|l| !l.trim().is_empty()) {
+            lines.push(Line {
+                text: format!("build output: xtask build-empty ({exit}): {}", last.trim()),
+                left,
+            });
+        } else if !lines.iter().any(|line| line.left) {
+            lines.push(Line {
+                text: format!("build output: xtask build-empty failed ({exit})"),
+                left,
+            });
+        }
     }
     lines
 }
@@ -259,14 +268,8 @@ impl Line {
 }
 
 /// Why `folder` may not be freed as a build folder of the lane whose folder is named
-/// `lane_dir`, or `None` when it may. `folder` and `roots` are real paths. `others` names the
-/// build folder of every other worktree, the main checkout's included.
-pub fn refuse(
-    folder: &Path,
-    lane_dir: &str,
-    roots: &[PathBuf],
-    others: &[String],
-) -> Option<String> {
+/// `lane_dir`, or `None` when its location and name are allowed.
+pub fn refuse(folder: &Path, lane_dir: &str, roots: &[PathBuf]) -> Option<String> {
     let Some(name) = folder.file_name().and_then(|n| n.to_str()) else {
         return Some("it has no folder name".to_owned());
     };
@@ -283,18 +286,25 @@ pub fn refuse(
         return Some("it is a stable build's folder".to_owned());
     }
     let own = format!("{BUILD_PREFIX}{}", lane_dir.to_ascii_lowercase());
-    let named =
-        |base: &str| name == base || BUILD_SIBLINGS.iter().any(|s| name == format!("{base}{s}"));
-    if lane_dir.is_empty() || !named(&own) {
+    if lane_dir.is_empty() || !named_for(name, &own) {
         return Some("it is not named for this lane".to_owned());
-    }
-    if others.iter().any(|o| named(o)) {
-        return Some("another worktree's build folders have the same name".to_owned());
     }
     None
 }
 
-/// The folders a lane's build folders are looked for in: the folder `var` names in place of
+fn named_for(name: &str, base: &str) -> bool {
+    name == base || BUILD_SIBLINGS.iter().any(|s| name == format!("{base}{s}"))
+}
+
+fn collision(folder: &Path, others: &[String]) -> Option<&'static str> {
+    let name = folder.file_name()?.to_str()?;
+    others
+        .iter()
+        .any(|o| named_for(name, o))
+        .then_some("another worktree's build folders have the same name")
+}
+
+/// The allowed parents of a registered build folder: the folder `var` names in place of
 /// both volumes, or each volume that exists. A value that is not an absolute path to an existing
 /// folder frees nothing.
 pub fn roots_from(var: Option<OsString>) -> Result<Vec<PathBuf>, String> {
@@ -322,8 +332,8 @@ pub fn roots_from(var: Option<OsString>) -> Result<Vec<PathBuf>, String> {
 /// What one lane's freeing reads before it acts.
 #[derive(Debug, Clone)]
 pub struct Scope {
-    /// The lane's folder name.
-    pub lane_dir: String,
+    /// The canonical worktree path that must own the registered folder.
+    pub lane: PathBuf,
     /// The folder the lane's build file names, when it names one.
     pub named: Option<PathBuf>,
     pub roots: Vec<PathBuf>,
@@ -346,10 +356,6 @@ pub fn others_from(listed: &str, lane: &Utf8Path) -> Vec<String> {
 impl Scope {
     /// Reads the scope of the lane at `lane` through `git`, which runs in any worktree.
     pub fn read(git: &Git, lane: &Utf8Path) -> Result<Self, String> {
-        let lane_dir = lane
-            .file_name()
-            .ok_or_else(|| format!("{lane} has no folder name"))?
-            .to_owned();
         let roots = roots_from(std::env::var_os(BUILD_VOLUME_VAR))?;
         let listed = git
             .run(&["worktree", "list", "--porcelain", "-z"])
@@ -359,7 +365,7 @@ impl Scope {
             .map_err(|e| e.to_string())?
             .map(|p| p.into_std_path_buf());
         Ok(Self {
-            lane_dir,
+            lane: lane.as_std_path().to_owned(),
             named,
             roots,
             others,
@@ -369,46 +375,103 @@ impl Scope {
 
 /// Frees each build folder of the lane in `scope` by `policy`: one line per folder found.
 pub fn free_lane(edge: &dyn Edge, policy: Policy, scope: &Scope) -> Vec<Line> {
-    let own = format!("{BUILD_PREFIX}{}", scope.lane_dir.to_ascii_lowercase());
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    for root in &scope.roots {
-        candidates.push(root.join(&own));
-        for sibling in BUILD_SIBLINGS {
-            candidates.push(root.join(format!("{own}{sibling}")));
-        }
-    }
-    if let Some(named) = &scope.named
-        && !candidates.contains(named)
-    {
-        candidates.push(named.clone());
+    let lane_dir = scope
+        .lane
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    let own = format!("{BUILD_PREFIX}{}", lane_dir.to_ascii_lowercase());
+    let Some(base) = &scope.named else {
+        return vec![Line::left(&scope.lane, "no registered build folder")];
+    };
+    let validate = |folder: &Path, sibling: bool| validate_folder(edge, scope, folder, sibling);
+    if base.file_name().and_then(|n| n.to_str()) != Some(&own) {
+        return vec![Line::left(base, "not the base build folder of this lane")];
     }
     let mut lines = Vec::new();
     let mut passed = Vec::new();
-    for candidate in candidates {
-        let Some(real) = edge.canonical(&candidate) else {
-            continue;
-        };
-        if real != candidate {
-            lines.push(Line::left(
-                &candidate,
-                &format!("it leads to {}, never freed", real.display()),
-            ));
-            continue;
+    match validate(base, false) {
+        Err(line) => return vec![line],
+        Ok(false) => {}
+        Ok(true) => {
+            passed.push(base.clone());
+            for suffix in BUILD_SIBLINGS {
+                let sibling = base.with_file_name(format!("{own}{suffix}"));
+                match validate(&sibling, true) {
+                    Ok(true) => passed.push(sibling),
+                    Ok(false) => {}
+                    Err(line) => lines.push(line),
+                }
+            }
         }
-        if let Some(why) = refuse(&real, &scope.lane_dir, &scope.roots, &scope.others) {
-            lines.push(Line::left(&real, &why));
-            continue;
-        }
-        passed.push(real);
     }
     if !passed.is_empty() {
         edge.announce(&format!(
             "freeing build output of {}: {} {} folder(s)…",
-            scope.lane_dir,
+            lane_dir,
             policy.verb(),
             passed.len()
         ));
     }
+    passed.retain(|folder| match validate(folder, folder != base) {
+        Ok(true) => true,
+        Ok(false) => false,
+        Err(line) => {
+            lines.push(line);
+            false
+        }
+    });
+    run_policy(edge, policy, lane_dir, passed, lines)
+}
+
+fn validate_folder(
+    edge: &dyn Edge,
+    scope: &Scope,
+    folder: &Path,
+    sibling: bool,
+) -> Result<bool, Line> {
+    let lane_dir = scope
+        .lane
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    if let Some(why) = refuse(folder, lane_dir, &scope.roots) {
+        return Err(Line::left(folder, &why));
+    }
+    let Some(real) = edge.canonical(folder).map_err(|e| Line::left(folder, &e))? else {
+        return Ok(false);
+    };
+    if let Some(why) = collision(folder, &scope.others) {
+        return Err(Line::left(folder, why));
+    }
+    if real != folder {
+        return Err(Line::left(
+            folder,
+            &format!("it leads to {}, never freed", real.display()),
+        ));
+    }
+    match edge.owner(folder) {
+        Ok(None) if sibling => Ok(true),
+        Ok(Some(owner)) if !sibling && owner == scope.lane => Ok(true),
+        Ok(Some(owner)) => Err(Line::left(
+            folder,
+            &format!("claimed by {}", owner.display()),
+        )),
+        Ok(None) => Err(Line::left(
+            folder,
+            "the registered folder has no owner marker",
+        )),
+        Err(e) => Err(Line::left(folder, &e)),
+    }
+}
+
+fn run_policy(
+    edge: &dyn Edge,
+    policy: Policy,
+    lane_dir: &str,
+    passed: Vec<PathBuf>,
+    mut lines: Vec<Line>,
+) -> Vec<Line> {
     match policy {
         Policy::KeepNewest => {
             for folder in passed {
@@ -426,10 +489,7 @@ pub fn free_lane(edge: &dyn Edge, policy: Policy, scope: &Scope) -> Vec<Line> {
     }
     if lines.is_empty() {
         lines.push(Line {
-            text: format!(
-                "build output: no build folder of {} to free",
-                scope.lane_dir
-            ),
+            text: format!("build output: no build folder of {lane_dir} to free"),
             left: false,
         });
     }
@@ -456,7 +516,7 @@ fn free_folder(edge: &dyn Edge, folder: &Path) -> Line {
             return Line::left(
                 folder,
                 &format!(
-                    "no {BUILD_FOLDER_MARK} but build output present, which build-trim refuses; cargo xtask build-empty empties it"
+                    "no {BUILD_FOLDER_MARK} but build output present, which build-trim refuses; nothing trimmed"
                 ),
             );
         }
@@ -524,9 +584,92 @@ pub fn after_land(
     done
 }
 
+/// Read-only scope check. Only the worker consumes a request and runs the policy.
+#[cfg(target_os = "macos")]
+pub fn verify_worker(
+    main: &Path,
+    lane: &Path,
+    expected: &Path,
+    operation: &str,
+    targets: &[PathBuf],
+) -> Result<PathBuf, String> {
+    let utf8 = |p: &Path| {
+        camino::Utf8PathBuf::from_path_buf(p.to_owned()).map_err(|_| "path is not UTF-8".to_owned())
+    };
+    let main = utf8(main)?;
+    let lane = utf8(lane)?;
+    let git = Git::at(&lane);
+    let allowed = match POLICY {
+        Policy::KeepNewest => operation == "build-trim" && targets.len() == 1,
+        Policy::Empty => operation == "build-empty" && !targets.is_empty(),
+    };
+    if !allowed {
+        return Err("operation does not match the installed cleanup policy".into());
+    }
+    if !git.is_clean(true).map_err(|e| e.to_string())? {
+        return Err("the cleanup lane has uncommitted files".into());
+    }
+    let base = format!("{}/{}", crate::REMOTE, crate::DEFAULT_BRANCH);
+    if !git.is_ancestor("HEAD", &base).map_err(|e| e.to_string())?
+        && !crate::cmd::land::only_clean_merges(&git, "HEAD", &base).map_err(|e| e.to_string())?
+    {
+        return Err("the lane holds work that did not land".into());
+    }
+    let git = Git::at(&main);
+    let listed = git
+        .run(&["worktree", "list", "--porcelain", "-z"])
+        .map_err(|e| e.to_string())?;
+    if !parse_porcelain(&listed)
+        .iter()
+        .any(|(path, _)| canonical(path) == lane)
+        || main == lane
+        || crate::lanes::is_gate(&lane)
+    {
+        return Err("not a listed cleanup lane".into());
+    }
+    let edge = RealEdge {
+        main: &main,
+        worker: None,
+    };
+    verify_targets(&edge, expected, targets, &Scope::read(&git, &lane)?)?;
+    Ok(Git::at(&lane)
+        .git_dir()
+        .map_err(|e| e.to_string())?
+        .join(crate::lane_lock::LOCK_FILE)
+        .into_std_path_buf())
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn verify_targets(
+    edge: &dyn Edge,
+    expected: &Path,
+    targets: &[PathBuf],
+    scope: &Scope,
+) -> Result<(), String> {
+    let lane = Utf8Path::from_path(&scope.lane).ok_or("lane is not UTF-8")?;
+    if scope.named.as_deref() != Some(expected)
+        || build_folder_name(lane).as_deref() != expected.file_name().and_then(|s| s.to_str())
+    {
+        return Err("the registered base build folder changed".into());
+    }
+    for folder in std::iter::once(expected).chain(targets.iter().map(PathBuf::as_path)) {
+        if folder.parent() != expected.parent()
+            || !validate_folder(edge, scope, folder, folder != expected)
+                .map_err(|line| line.text)?
+        {
+            return Err(format!(
+                "{} is not a current cleanup target",
+                folder.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The real edges, with xtask run from the main checkout `main`.
 pub struct RealEdge<'a> {
     pub main: &'a Utf8Path,
+    pub worker: Option<(&'a crate::lane_lock::LaneHold, &'a Scope)>,
 }
 
 impl Edge for RealEdge<'_> {
@@ -536,9 +679,41 @@ impl Edge for RealEdge<'_> {
         let _ = std::io::stdout().flush();
     }
 
-    fn canonical(&self, path: &Path) -> Option<PathBuf> {
-        let real = fs::canonicalize(path).ok()?;
-        real.is_dir().then_some(real)
+    fn canonical(&self, path: &Path) -> Result<Option<PathBuf>, String> {
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("could not inspect it: {e}")),
+            Ok(_) => {}
+        }
+        let real = fs::canonicalize(path).map_err(|e| format!("could not resolve it: {e}"))?;
+        let meta = fs::metadata(&real).map_err(|e| format!("could not inspect it: {e}"))?;
+        if !meta.is_dir() {
+            return Err("it is not a directory".into());
+        }
+        Ok(Some(real))
+    }
+
+    fn owner(&self, folder: &Path) -> Result<Option<PathBuf>, String> {
+        #[derive(serde::Deserialize)]
+        struct Owner {
+            worktree: PathBuf,
+        }
+        let out = std::process::Command::new("hylla-build")
+            .arg("--root")
+            .arg(folder.parent().ok_or("no volume")?)
+            .arg("inspect-owner")
+            .arg(folder)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(format!(
+                "hylla-build inspect-owner: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        serde_json::from_slice::<Option<Owner>>(&out.stdout)
+            .map(|owner| owner.map(|o| o.worktree))
+            .map_err(|e| e.to_string())
     }
 
     fn cargo_holds(&self, folder: &Path) -> Result<bool, String> {
@@ -579,9 +754,6 @@ impl Edge for RealEdge<'_> {
             "--delete",
         ];
         let out = self.run_bounded(&args, Some((KEEP_VAR, KEEP_NEWEST_UNITS)), "trim")?;
-        if !out.status.success() {
-            return Err(failure(CARGO, self.main, &args, &out).to_string());
-        }
         let stdout = String::from_utf8_lossy(&out.stdout);
         match stdout
             .lines()
@@ -612,12 +784,50 @@ impl RealEdge<'_> {
         env: Option<(&str, &str)>,
         what: &str,
     ) -> Result<Output, String> {
-        let mut cmd = crate::cmd::land::proof_command(self.main, args);
+        let (hold, scope) = self.worker.ok_or("no held lane for a cleanup worker")?;
+        let lane = scope.lane.to_str().ok_or("lane is not UTF-8")?;
+        let base = scope
+            .named
+            .as_deref()
+            .and_then(Path::to_str)
+            .ok_or("no registered target")?;
+        let (cargo, task) = args.split_at(6);
+        let scoped: Vec<_> = cargo
+            .iter()
+            .copied()
+            .chain(["lane-cleanup", lane, base])
+            .chain(task.iter().copied())
+            .collect();
+        let mut cmd = crate::cmd::land::proof_command(self.main, &scoped);
         if let Some((key, value)) = env {
             cmd.env(key, value);
         }
+        let (result, received) = hold
+            .handoff(self.main.as_str(), &scoped[7..], |id| {
+                let (input, mut writer) = std::io::pipe().map_err(|e| e.to_string())?;
+                std::io::Write::write_all(&mut writer, &id).map_err(|e| e.to_string())?;
+                drop(writer);
+                self.wait_for_worker(cmd, input, what)
+            })
+            .map_err(|e| e.to_string())?;
+        let out = result?;
+        // Keep the child error when it failed before consuming the request. With a receipt,
+        // build-empty can report which folders it acted on before the failure.
+        if !out.status.success() && (task.first() == Some(&"build-trim") || received.is_err()) {
+            return Err(failure(CARGO, self.main, &scoped, &out).to_string());
+        }
+        received.map_err(|e| e.to_string())?;
+        Ok(out)
+    }
+
+    fn wait_for_worker(
+        &self,
+        mut cmd: std::process::Command,
+        input: std::io::PipeReader,
+        what: &str,
+    ) -> Result<Output, String> {
         let mut child = cmd
-            .stdin(Stdio::null())
+            .stdin(input)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -839,7 +1049,10 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         present: Vec<PathBuf>,
+        inspect_error: Option<(PathBuf, &'static str)>,
+        claim_on_announce: Option<PathBuf>,
         links: Vec<(PathBuf, PathBuf)>,
+        markers: Vec<(PathBuf, Option<PathBuf>)>,
         held: Option<Result<bool, String>>,
         open: Option<Result<bool, String>>,
         fails: bool,
@@ -875,11 +1088,23 @@ mod tests {
         fn announce(&self, line: &str) {
             self.said.borrow_mut().push(line.to_owned());
         }
-        fn canonical(&self, path: &Path) -> Option<PathBuf> {
-            if let Some((_, to)) = self.links.iter().find(|(from, _)| from == path) {
-                return Some(to.clone());
+        fn canonical(&self, path: &Path) -> Result<Option<PathBuf>, String> {
+            if let Some((_, why)) = self.inspect_error.as_ref().filter(|(p, _)| p == path) {
+                return Err(why.to_string());
             }
-            self.present.iter().find(|p| *p == path).cloned()
+            if let Some((_, to)) = self.links.iter().find(|(from, _)| from == path) {
+                return Ok(Some(to.clone()));
+            }
+            Ok(self.present.iter().find(|p| *p == path).cloned())
+        }
+        fn owner(&self, folder: &Path) -> Result<Option<PathBuf>, String> {
+            if self.claim_on_announce.as_deref() == Some(folder) && !self.said.borrow().is_empty() {
+                return Ok(Some(PathBuf::from("/another/wt-x-mobile")));
+            }
+            if let Some((_, owner)) = self.markers.iter().find(|(p, _)| p == folder) {
+                return Ok(owner.clone());
+            }
+            Ok((folder.file_name() == Some("hylla-build-wt-x".as_ref())).then(|| scope().lane))
         }
         fn cargo_holds(&self, _: &Path) -> Result<bool, String> {
             self.held.clone().unwrap_or(Ok(false))
@@ -918,7 +1143,7 @@ mod tests {
 
     fn scope() -> Scope {
         Scope {
-            lane_dir: "wt-x".to_owned(),
+            lane: PathBuf::from("/lanes/wt-x"),
             named: Some(PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-x")),
             roots: roots(),
             others: vec!["hylla-build-wt-y".to_owned(), MAIN_BUILD.to_owned()],
@@ -957,7 +1182,9 @@ mod tests {
             let folder = folder
                 .replace("B/", "/Volumes/HyllaBuild/")
                 .replace("G/", "/Volumes/HyllaGate/");
-            let got = refuse(Path::new(&folder), lane, &roots(), &others);
+            let folder = Path::new(&folder);
+            let got = refuse(folder, lane, &roots())
+                .or_else(|| collision(folder, &others).map(str::to_owned));
             match want {
                 None => assert_eq!(got, None, "{case}"),
                 Some(words) => assert!(
@@ -987,21 +1214,357 @@ mod tests {
     }
 
     #[test]
+    fn free_and_after_land_use_only_the_registered_target() {
+        let roots = ["/scratch/first", "/scratch/second"].map(PathBuf::from);
+        let other = roots[0].join("hylla-build-wt-x");
+        let registered = roots[1].join("hylla-build-wt-x");
+        let scope = Scope {
+            named: Some(registered.clone()),
+            roots: roots.into(),
+            ..scope()
+        };
+        let sibling = registered.with_file_name("hylla-build-wt-x-mobile");
+        let foreign = PathBuf::from("/other/wt-x");
+        for case in [
+            "owned",
+            "missing",
+            "no registration",
+            "unmarked",
+            "foreign",
+            "collision",
+            "claimed sibling",
+        ] {
+            let mut scope = scope.clone();
+            let mut present = vec![
+                other.clone(),
+                sibling.clone(),
+                other.with_file_name("hylla-build-wt-x-mobile"),
+            ];
+            if case != "missing" {
+                present.push(registered.clone());
+            }
+            let mut markers = Vec::new();
+            let expected = match case {
+                "owned" => vec![registered.clone(), sibling.clone()],
+                "no registration" => {
+                    scope.named = None;
+                    vec![]
+                }
+                "collision" => {
+                    scope.others.push("hylla-build-wt-x-mobile".into());
+                    vec![registered.clone()]
+                }
+                "claimed sibling" => {
+                    markers.push((sibling.clone(), Some(foreign.clone())));
+                    vec![registered.clone()]
+                }
+                "unmarked" | "foreign" => {
+                    markers.push((
+                        registered.clone(),
+                        (case == "foreign").then(|| foreign.clone()),
+                    ));
+                    vec![]
+                }
+                _ => vec![],
+            };
+            for (command, policy) in [
+                ("free", Policy::KeepNewest),
+                ("free", Policy::Empty),
+                ("after land", POLICY),
+            ] {
+                let fake = Fake {
+                    present: present.clone(),
+                    markers: markers.clone(),
+                    ..Fake::default()
+                };
+                if command == "free" {
+                    free_lane(&fake, policy, &scope);
+                } else {
+                    after_land(&fake, Ok(scope.clone()), None, Done::All);
+                }
+                let paths: Vec<_> = fake.ran.into_inner().into_iter().map(|(_, p)| p).collect();
+                let argvs = fake.argvs.into_inner();
+                if policy == Policy::Empty && !expected.is_empty() {
+                    assert_eq!(
+                        argvs,
+                        [build_empty_args(&expected).unwrap()],
+                        "{command}: {case}"
+                    );
+                    assert!(paths.is_empty());
+                } else {
+                    assert_eq!(paths, expected, "{command}: {case}");
+                    assert!(argvs.is_empty(), "{command}: {case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inspection_failure_is_left_but_an_absent_sibling_does_not_collide() {
+        let mut scope = scope();
+        let base = scope.named.clone().unwrap();
+        let sibling = base.with_file_name("hylla-build-wt-x-mobile");
+        let other = scope.roots[1].join(sibling.file_name().unwrap());
+        scope.others.push("hylla-build-wt-x-mobile".into());
+        for policy in [Policy::KeepNewest, Policy::Empty] {
+            for why in [None, Some("permission denied")] {
+                for target in [&base, &sibling] {
+                    let fake = Fake {
+                        present: vec![base.clone(), other.clone()],
+                        inspect_error: why.map(|e| (target.to_path_buf(), e)),
+                        emptied: Ran {
+                            code: Some(0),
+                            stdout: format!("emptied {}: 0.0 GiB\n", base.display()),
+                            ..Ran::default()
+                        },
+                        ..Fake::default()
+                    };
+                    let lines = free_lane(&fake, policy, &scope);
+                    let left: Vec<_> = lines.into_iter().filter(|line| line.left).collect();
+                    assert_eq!(
+                        left,
+                        why.map(|e| Line::left(target, e))
+                            .into_iter()
+                            .collect::<Vec<_>>()
+                    );
+                    let expected = if target == &base && why.is_some() {
+                        vec![]
+                    } else {
+                        vec![base.clone()]
+                    };
+                    match policy {
+                        Policy::KeepNewest => assert_eq!(
+                            *fake.ran.borrow(),
+                            expected
+                                .iter()
+                                .cloned()
+                                .map(|p| ("keep-newest", p))
+                                .collect::<Vec<_>>()
+                        ),
+                        Policy::Empty => assert_eq!(
+                            *fake.argvs.borrow(),
+                            if expected.is_empty() {
+                                vec![]
+                            } else {
+                                vec![build_empty_args(&expected).unwrap()]
+                            }
+                        ),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn neither_policy_may_use_a_sibling_claimed_after_validation() {
+        let scope = scope();
+        let base = scope.named.clone().unwrap();
+        let sibling = base.with_file_name("hylla-build-wt-x-mobile");
+        let mut used_after_claim = Vec::new();
+        for policy in [Policy::KeepNewest, Policy::Empty] {
+            let fake = Fake {
+                present: vec![base.clone(), sibling.clone()],
+                claim_on_announce: Some(sibling.clone()),
+                ..Fake::default()
+            };
+            free_lane(&fake, policy, &scope);
+            if fake.owner(&sibling).unwrap().is_some()
+                && (fake.ran.borrow().iter().any(|(_, p)| p == &sibling)
+                    || fake
+                        .argvs
+                        .borrow()
+                        .iter()
+                        .flatten()
+                        .any(|p| Path::new(p) == sibling))
+            {
+                used_after_claim.push(policy);
+            }
+        }
+        assert!(used_after_claim.is_empty(), "{used_after_claim:?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn handoff_rejects_an_intervening_holder_at_the_same_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lock = tmp.path().join("lane.lock");
+        let lane = Utf8Path::from_path(tmp.path()).unwrap();
+        let caller = crate::lane_lock::hold_at(
+            &lock,
+            lane,
+            &crate::lane_lock::Holder::me("free"),
+            1,
+            || unreachable!(),
+            |_| unreachable!(),
+        )
+        .unwrap()
+        .unwrap();
+        let ((), received) = caller
+            .handoff(lane.as_str(), &["build-trim"], |_| {
+                crate::lane_lock::hold_at(
+                    &lock,
+                    lane,
+                    &crate::lane_lock::Holder::me("cut --slot"),
+                    1,
+                    || unreachable!(),
+                    |_| unreachable!(),
+                )
+                .unwrap()
+                .unwrap();
+            })
+            .unwrap();
+        assert_eq!(
+            received.unwrap_err().to_string(),
+            "cleanup lane changed hands"
+        );
+        assert!(
+            caller
+                .handoff(lane.as_str(), &["build-trim"], |_| panic!("stale scope"))
+                .is_err()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn real_cargo_passes_the_request_pipe_to_the_worker() {
+        use std::process::Command;
+        const CHILD: &str = "LANE_FIXTURE_HANDOFF_LOCK";
+        if let Some(lock) = std::env::var_os(CHILD) {
+            let lock = Path::new(&lock);
+            assert_eq!(lock, std::env::current_dir().unwrap().join("fixture.lock"));
+            let mut input = [0; 32];
+            let ok = std::io::Read::read_exact(&mut std::io::stdin(), &mut input).is_ok()
+                && input == [7; 32];
+            assert_eq!(ok, std::env::var_os("LANE_FIXTURE_EXPECT_HELD").is_some());
+            println!("handoff observed {}", if ok { "held" } else { "refused" });
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = fs::canonicalize(tmp.path()).unwrap();
+        let lock = dir.join("fixture.lock");
+        fs::create_dir(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname='handoff'\nversion='0.0.0'\nedition='2024'\n[workspace]\n",
+        )
+        .unwrap();
+        fs::write(dir.join("src/main.rs"), r#"fn main() {
+            use std::os::unix::process::CommandExt;
+            panic!("{}", std::process::Command::new(std::env::args_os().nth(1).unwrap())
+                .args(["--nocapture", "--exact", "free::tests::real_cargo_passes_the_request_pipe_to_the_worker"]).exec());
+        }"#).unwrap();
+        for held in [true, false] {
+            let (input, mut writer) = std::io::pipe().unwrap();
+            if held {
+                std::io::Write::write_all(&mut writer, &[7; 32]).unwrap();
+            }
+            drop(writer);
+            let mut cmd = Command::new(env!("CARGO"));
+            cmd.current_dir(&dir)
+                .args(["run", "--offline", "--quiet", "--"])
+                .arg(std::env::current_exe().unwrap())
+                .env(CHILD, &lock)
+                .env("CARGO_HOME", dir.join("cargo-home"))
+                .env("CARGO_TARGET_DIR", dir.join("target"))
+                .env_remove("RUSTC_WRAPPER")
+                .env_remove("LANE_FIXTURE_EXPECT_HELD");
+            if held {
+                cmd.env("LANE_FIXTURE_EXPECT_HELD", "1");
+            }
+            let observed = dir.join("observed");
+            let mut child = cmd
+                .stdin(input)
+                .stdout(fs::File::create(&observed).unwrap())
+                .spawn()
+                .unwrap();
+            let start = Instant::now();
+            assert!(
+                wait_bounded(
+                    &mut child,
+                    Duration::from_secs(60),
+                    &mut || std::thread::sleep(Duration::from_millis(20)),
+                    &mut || start.elapsed()
+                )
+                .unwrap()
+            );
+            assert!(child.wait().unwrap().success());
+            let output = fs::read_to_string(observed).unwrap();
+            assert!(
+                output.contains(if held {
+                    "handoff observed held"
+                } else {
+                    "handoff observed refused"
+                }),
+                "{output}"
+            );
+        }
+    }
+
+    #[test]
+    fn worker_rechecks_registration_collision_and_sibling_marker() {
+        let scope = scope();
+        let base = scope.named.clone().unwrap();
+        let sibling = base.with_file_name("hylla-build-wt-x-mobile");
+        let targets = std::slice::from_ref(&sibling);
+        for case in ["valid", "unregistered", "collision", "claimed"] {
+            let mut now = scope.clone();
+            let mut edge = Fake {
+                present: vec![base.clone(), sibling.clone()],
+                ..Fake::default()
+            };
+            match case {
+                "unregistered" => now.named = None,
+                "collision" => now.others.push("hylla-build-wt-x-mobile".into()),
+                "claimed" => edge
+                    .markers
+                    .push((sibling.clone(), Some(scope.lane.clone()))),
+                _ => {}
+            }
+            assert_eq!(
+                verify_targets(&edge, &base, targets, &now).is_ok(),
+                case == "valid",
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_missing_entries_read_as_absent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let edge = RealEdge {
+            worker: None,
+            main: Utf8Path::new("/unused"),
+        };
+        let entry = |name: &str| tmp.path().join(name);
+        fs::write(entry("file"), b"").unwrap();
+        std::os::unix::fs::symlink("loop", entry("loop")).unwrap();
+        std::os::unix::fs::symlink("missing", entry("dangling")).unwrap();
+        for name in ["loop", "dangling", "file", "file/child"] {
+            assert!(edge.canonical(&entry(name)).is_err(), "{name}");
+        }
+        assert_eq!(edge.canonical(&entry("missing")), Ok(None));
+    }
+
+    #[test]
     fn each_found_folder_of_the_lane_is_freed_and_nothing_else_is_touched() {
         let own = PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-x");
-        let tauri = PathBuf::from("/Volumes/HyllaGate/hylla-build-wt-x-tauri");
+        let tauri = PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-x-tauri");
         let link = PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-x-mobile");
         let elsewhere = PathBuf::from("/elsewhere/hylla-build-wt-x");
         let other = PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-y");
-        let mut s = scope();
-        s.named = Some(elsewhere.clone());
+        let outside = Scope {
+            named: Some(elsewhere.clone()),
+            ..scope()
+        };
         for policy in [Policy::KeepNewest, Policy::Empty] {
             let fake = Fake {
                 present: vec![own.clone(), tauri.clone(), other.clone(), elsewhere.clone()],
                 links: vec![(link.clone(), other.clone())],
                 ..Fake::default()
             };
-            let lines = free_lane(&fake, policy, &s);
+            let mut lines = free_lane(&fake, policy, &outside);
+            assert!(fake.ran.borrow().is_empty() && fake.argvs.borrow().is_empty());
+            lines.extend(free_lane(&fake, policy, &scope()));
             let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
             assert!(
                 texts
@@ -1034,9 +1597,9 @@ mod tests {
     #[test]
     fn the_empty_policy_runs_xtask_build_empty_with_this_exact_argv() {
         let own = PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-x");
-        let gate = PathBuf::from("/Volumes/HyllaGate/hylla-build-wt-x-mobile");
+        let mobile = PathBuf::from("/Volumes/HyllaBuild/hylla-build-wt-x-mobile");
         let fake = Fake {
-            present: vec![own, gate],
+            present: vec![own, mobile],
             ..Fake::default()
         };
         free_lane(&fake, Policy::Empty, &scope());
@@ -1051,7 +1614,7 @@ mod tests {
                 "--",
                 "build-empty",
                 "/Volumes/HyllaBuild/hylla-build-wt-x",
-                "/Volumes/HyllaGate/hylla-build-wt-x-mobile",
+                "/Volumes/HyllaBuild/hylla-build-wt-x-mobile",
                 "--delete",
                 "--skip-busy",
             ]]
@@ -1181,6 +1744,19 @@ mod tests {
                     "build output: OWN left: xtask build-empty printed no line for it (a signal ended it)",
                     true,
                 )],
+            ),
+            (
+                "failed after printing a successful folder verdict",
+                Some(1),
+                "emptied OWN: 1.0 GiB\n",
+                "",
+                vec![
+                    line(
+                        "build output: OWN freed 1.0 GiB (emptied by xtask build-empty)",
+                        false,
+                    ),
+                    line("build output: xtask build-empty failed (exit 1)", true),
+                ],
             ),
         ];
         for (case, code, stdout, stderr, want) in cases {
@@ -1560,6 +2136,7 @@ mod tests {
     #[test]
     fn only_a_marked_file_reads_as_a_cargo_build() {
         let edge = RealEdge {
+            worker: None,
             main: Utf8Path::new("/nowhere"),
         };
         // (case, how the mark is made, built)
@@ -1615,7 +2192,7 @@ mod tests {
                 "partly filled after an emptying: left",
                 true,
                 format!(
-                    "build output: {} left: no .rustc_info.json but build output present, which build-trim refuses; cargo xtask build-empty empties it",
+                    "build output: {} left: no .rustc_info.json but build output present, which build-trim refuses; nothing trimmed",
                     own.display()
                 ),
                 true,
@@ -1644,6 +2221,7 @@ mod tests {
     #[test]
     fn only_a_profile_folder_reads_as_build_output() {
         let edge = RealEdge {
+            worker: None,
             main: Utf8Path::new("/nowhere"),
         };
         // (case, the files made, holds output)
@@ -1691,6 +2269,7 @@ mod tests {
         touch(&t.join(BUILD_FOLDER_MARK));
         touch(&t.join("debug/deps/libx.rlib"));
         let edge = RealEdge {
+            worker: None,
             main: Utf8Path::new("/nowhere"),
         };
         assert_eq!(edge.cargo_holds(t), Ok(false));
