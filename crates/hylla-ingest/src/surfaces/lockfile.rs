@@ -3,7 +3,7 @@
 //! `go.sum`, `poetry.lock`, `uv.lock`, `pdm.lock` and `Pipfile.lock`.
 //!
 //! A lockfile is dependency data, not source: the main structural walk leaves
-//! it to this walker ([`super::classify`]), which mints its `build.Lockfile`
+//! it to this walker (`super::classify`), which mints its `build.Lockfile`
 //! node and the `deps.Package`/`depends_on` graph it pins. A lockfile its
 //! reader refuses (an unread format version, the binary `bun.lockb`, a
 //! malformed or non-UTF-8 file) keeps its node and stops nothing: the refusal
@@ -72,7 +72,7 @@ fn ecosystem_for(name: &str) -> Option<&'static str> {
 }
 
 /// Every node kind this surface mints: one `build.Lockfile.<tag>` per
-/// [`LOCKFILES`] tag and one `deps.Package.<ecosystem>` per reader. Sorted, no
+/// `LOCKFILES` tag and one `deps.Package.<ecosystem>` per reader. Sorted, no
 /// repeats; what enrichment must declare a class for.
 #[must_use]
 pub fn minted_kinds() -> Vec<String> {
