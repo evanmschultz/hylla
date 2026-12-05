@@ -2203,7 +2203,7 @@ impl VectorIndex for SqliteStorage {
 }
 
 /// The open node row a vector write checks against, as
-/// [`write_prevalidated_embedding_outcomes`] reads it.
+/// `write_prevalidated_embedding_outcomes` reads it.
 pub(crate) const EMBEDDING_TARGET_ROW_SQL: PerLayout = per_layout!(|w| concat!(
     "SELECT snapshot_start, locator_json,
                             CAST(kind AS BLOB) AS kind,
@@ -2218,7 +2218,7 @@ pub(crate) const EMBEDDING_TARGET_ROW_SQL: PerLayout = per_layout!(|w| concat!(
 ));
 
 /// The start of one facet's open vector row, as
-/// [`write_prevalidated_embedding_outcomes`] reads it.
+/// `write_prevalidated_embedding_outcomes` reads it.
 pub(crate) const OPEN_VECTOR_START_SQL: PerLayout = per_layout!(|w| concat!(
     "SELECT snapshot_start FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
@@ -2227,7 +2227,7 @@ pub(crate) const OPEN_VECTOR_START_SQL: PerLayout = per_layout!(|w| concat!(
 ));
 
 /// Rewrites one facet's open vector in place, as
-/// [`write_prevalidated_embedding_outcomes`] runs it.
+/// `write_prevalidated_embedding_outcomes` runs it.
 pub(crate) const REWRITE_OPEN_VECTOR_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE node_embeddings SET embedding = ?6
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
@@ -2236,7 +2236,7 @@ pub(crate) const REWRITE_OPEN_VECTOR_SQL: PerLayout = per_layout!(|w| concat!(
 ));
 
 /// Clears the content reject flag of a node's open row, as
-/// [`write_prevalidated_embedding_outcomes`] runs it.
+/// `write_prevalidated_embedding_outcomes` runs it.
 pub(crate) const CLEAR_EMBEDDING_REJECT_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE nodes SET embedding_rejected = 0
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
@@ -2248,7 +2248,7 @@ pub(crate) const CLEAR_EMBEDDING_REJECT_SQL: PerLayout = per_layout!(|w| concat!
 ));
 
 /// Sets the content reject flag of a node's open row, as
-/// [`write_prevalidated_embedding_outcomes`] runs it.
+/// `write_prevalidated_embedding_outcomes` runs it.
 pub(crate) const SET_EMBEDDING_REJECT_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE nodes SET embedding_rejected = 1
                              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3

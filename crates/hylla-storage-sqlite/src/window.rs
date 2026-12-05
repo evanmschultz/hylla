@@ -170,7 +170,7 @@ pub(crate) mod null_open {
 
 /// The window fragments of [`Layout::MaxOpen`], spelled as in
 /// [`null_open`]. Each renders the [`null_open`] text until a format keeps
-/// an open end as [`OPEN`](hylla_model::axes::OPEN).
+/// an open end as [`OPEN`].
 pub(crate) mod max_open {
     /// "This row is open".
     macro_rules! open {
