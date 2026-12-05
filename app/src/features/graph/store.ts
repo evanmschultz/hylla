@@ -105,8 +105,9 @@ export interface GraphState {
   picks: number;
   /** How many times the person has pressed Retry. */
   retries: number;
-  /** The map draws package and lock file nodes and their edges, which the
-   * core leaves out unless asked. The page sets it from the bar's switch. */
+  /** The map draws the background kinds (package and lock file nodes) and
+   * their edges, which the core leaves out unless asked. The page sets it
+   * from the bar's switch. */
   includePackages: boolean;
 
   /** Set the active scope (the hook's bootstrap). */
@@ -159,8 +160,9 @@ export interface GraphState {
   setGivenUp: (message: string) => void;
   /** Enter the error phase for a broken scope link, which Retry cannot mend. */
   setLinkError: (message: string) => void;
-  /** Draw packages and lock files, or not: the hook reads the view again. A
-   * shown view stays shown until the new one arrives. */
+  /** Draw the background kinds (packages and lock files), or not: the hook
+   * reads the view again. A shown view stays shown until the new one
+   * arrives. */
   setIncludePackages: (on: boolean) => void;
 }
 

@@ -861,8 +861,9 @@ function colorAt(colors: Float32Array, index: number): Rgba | null {
 
 /**
  * The edges the status box counts as not drawn: those this canvas could not
- * draw, and those the core left out with the packages. The client's dropped
- * edges are the wire's two dangling buckets, counted here.
+ * draw, and those the core left out with the background kinds (packages and
+ * lock files). The client's dropped edges are the wire's two dangling
+ * buckets, counted here.
  */
 export function notDrawnEdgeCount(
   droppedEdges: number,
@@ -1123,7 +1124,8 @@ export function GraphCanvas({
   // two dangling buckets are the same edges counted server-side, and they are
   // carried only as the CAUSE split behind the disclosure. One number on
   // screen, one place it comes from.
-  // The core leaves package edges out of the view; they are not drawn either.
+  // The core leaves the edges of background kinds (packages and lock files)
+  // out of the view; they are not drawn either.
   const notDrawnEdges = notDrawnEdgeCount(
     graph.getAttribute("droppedEdges"),
     excluded,

@@ -1096,8 +1096,9 @@ mod tests {
     }
 
     /// The keyword search every client calls, weighted or plain, leaves out
-    /// lock files and packages unless its kind filter names one, and finds the
-    /// code symbol that shares the package's name either way.
+    /// the background kinds, lock files and packages, unless its kind filter
+    /// names one, and finds the code symbol that shares the package's name
+    /// either way.
     #[tokio::test]
     async fn a_keyword_search_leaves_out_lock_files_and_packages_unless_its_kind_names_them() {
         let storage = store().await;
