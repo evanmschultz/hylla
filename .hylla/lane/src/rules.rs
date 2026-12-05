@@ -1,7 +1,9 @@
-//! The role table and every refusal's text. Pure: no git, no file system.
+//! The role table and every refusal's text. Pure: no git, no file system; the declared type of
+//! a name comes in through [`DeclaredTypes`].
 
 use camino::Utf8PathBuf;
 
+use crate::declared::{AgentKind, DeclaredTypes};
 use crate::name::SessionName;
 
 /// The commands the role table judges.
@@ -37,31 +39,62 @@ impl Cmd {
     }
 }
 
-/// Who may run `cmd`. `owner` is the recorded owner of the lane's branch; only `commit` reads it.
-///
-/// Any orch may run every command on any worktree. Anyone else may read with `status`, and may
-/// `commit` only in a lane recorded as theirs.
-pub fn decide(name: &SessionName, cmd: Cmd, owner: Option<&str>) -> Result<(), Refusal> {
-    if name.is_orch() {
+/// Whether `name` may run `cmd`, by the agent type `types` declares for it. `owner` is the
+/// recorded owner of the lane's branch; only `commit` reads it. `status` asks no type. A type
+/// that cannot be known for certain refuses.
+pub fn authorize(
+    name: &SessionName,
+    cmd: Cmd,
+    owner: Option<&str>,
+    types: &dyn DeclaredTypes,
+) -> Result<(), Refusal> {
+    if cmd == Cmd::Status {
         return Ok(());
     }
-    match cmd {
-        Cmd::Status => Ok(()),
-        Cmd::Commit => match owner {
+    let kind = types
+        .type_of(name.as_str())
+        .map_err(|fault| Refusal::TypeUnknown {
+            name: name.to_string(),
+            why: fault.to_string(),
+        })?;
+    decide(name, &kind, cmd, owner)
+}
+
+/// Who may run `cmd`, by the declared kind of `name`. `owner` is the recorded owner of the
+/// lane's branch; only `commit` reads it.
+///
+/// An orch may run every command on any worktree. A builder may `commit` only in a lane
+/// recorded as its own. Every other type only reads with `status`.
+pub fn decide(
+    name: &SessionName,
+    kind: &AgentKind,
+    cmd: Cmd,
+    owner: Option<&str>,
+) -> Result<(), Refusal> {
+    match (kind, cmd) {
+        (_, Cmd::Status) | (AgentKind::Orch, _) => Ok(()),
+        (AgentKind::Builder, Cmd::Commit) => match owner {
             Some(o) if o == name.as_str() => Ok(()),
             Some(o) => Err(Refusal::NotYours {
                 owner: o.to_owned(),
             }),
             None => Err(Refusal::NoOwner),
         },
-        Cmd::Cut
-        | Cmd::Own
-        | Cmd::Sync
-        | Cmd::Release
-        | Cmd::Land
-        | Cmd::Free
-        | Cmd::Prepare
-        | Cmd::ConcludeMerge => Err(Refusal::OrchOnly { cmd: cmd.word() }),
+        (AgentKind::Other(_), Cmd::Commit) => Err(Refusal::NotABuilder {
+            name: name.to_string(),
+            kind: kind.word().to_owned(),
+        }),
+        (
+            _,
+            Cmd::Cut
+            | Cmd::Own
+            | Cmd::Sync
+            | Cmd::Release
+            | Cmd::Land
+            | Cmd::Free
+            | Cmd::Prepare
+            | Cmd::ConcludeMerge,
+        ) => Err(Refusal::OrchOnly { cmd: cmd.word() }),
     }
 }
 
@@ -70,6 +103,14 @@ pub fn decide(name: &SessionName, cmd: Cmd, owner: Option<&str>) -> Result<(), R
 pub enum Refusal {
     #[error("Pass your board session name with --as, like orch2 or astra5c.")]
     BadName,
+    #[error(
+        "The declared agent type of {name} could not be read ({why}); pass your session's current board name, or ask your orch on the piece's card."
+    )]
+    TypeUnknown { name: String, why: String },
+    #[error(
+        "{name} is declared a {kind}, and only a session whose declared agent type is builder commits, in its own lane; ask your orch on the piece's card."
+    )]
+    NotABuilder { name: String, kind: String },
     #[error("Pass the builder's board session name with --for, like astra5c.")]
     BadBuilder,
     #[error(
@@ -78,7 +119,9 @@ pub enum Refusal {
     BadSubject(&'static str),
     #[error("Pick a branch name of lowercase letters, digits, - and /, not main or HEAD.")]
     BadBranch,
-    #[error("Only an orch may run lane {cmd}; ask your orch on the piece's card.")]
+    #[error(
+        "Only a session whose declared agent type is orch may run lane {cmd}; ask your orch on the piece's card."
+    )]
     OrchOnly { cmd: &'static str },
     #[error("This lane belongs to {owner}; commit only in your own lane, or ask your orch.")]
     NotYours { owner: String },
@@ -105,7 +148,7 @@ pub enum Refusal {
     #[error("{path} is in the middle of a {op}; finish or abort it first.")]
     Busy { path: Utf8PathBuf, op: &'static str },
     #[error(
-        "{path} is in the middle of a merge; an orch finishes it with lane commit --conclude-merge, or aborts it with git merge --abort."
+        "{path} is in the middle of a merge; a session whose declared agent type is orch finishes it with lane commit --conclude-merge, or aborts it with git merge --abort."
     )]
     MergeInProgress { path: Utf8PathBuf },
     #[error(
@@ -313,6 +356,8 @@ impl Refusal {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::BadName => "BadName",
+            Self::TypeUnknown { .. } => "TypeUnknown",
+            Self::NotABuilder { .. } => "NotABuilder",
             Self::BadBuilder => "BadBuilder",
             Self::BadSubject(_) => "BadSubject",
             Self::BadBranch => "BadBranch",
@@ -380,8 +425,52 @@ impl Refusal {
 mod tests {
     use super::*;
 
+    use crate::declared::TypeFault;
+
     fn n(s: &str) -> SessionName {
         SessionName::parse(s).expect("name")
+    }
+
+    /// A hand-written list of declared types: each name with its type's name, or the fault its
+    /// read gives.
+    struct Fake(Vec<(&'static str, Result<&'static str, TypeFault>)>);
+
+    impl DeclaredTypes for Fake {
+        fn type_of(&self, name: &str) -> Result<AgentKind, TypeFault> {
+            let found: Vec<_> = self.0.iter().filter(|(n, _)| *n == name).collect();
+            match found.as_slice() {
+                [] => Err(TypeFault::Absent),
+                [(_, Ok(t))] => Ok(AgentKind::of(t)),
+                [(_, Err(f))] => Err(f.clone()),
+                many => Err(TypeFault::Ambiguous(many.len())),
+            }
+        }
+    }
+
+    /// Asks the fake nothing: `status` must never read a type.
+    struct Unasked;
+
+    impl DeclaredTypes for Unasked {
+        fn type_of(&self, name: &str) -> Result<AgentKind, TypeFault> {
+            panic!("status asked the type of {name}")
+        }
+    }
+
+    fn board() -> Fake {
+        Fake(vec![
+            ("napier", Ok("orch")),
+            ("georg", Ok("orch")),
+            ("orch9", Ok("builder")),
+            ("orch", Ok("researcher")),
+            ("astra5c", Ok("builder")),
+            ("ana", Ok("verifier")),
+            ("rhea", Ok("researcher")),
+            ("hal", Ok("helper")),
+            ("twice", Ok("orch")),
+            ("twice", Ok("orch")),
+            ("broken", Err(TypeFault::Unreadable("hylla failed".into()))),
+            ("hand", Err(TypeFault::NoRecord)),
+        ])
     }
 
     const ORCH_ONLY: [Cmd; 8] = [
@@ -394,28 +483,31 @@ mod tests {
         Cmd::Prepare,
         Cmd::ConcludeMerge,
     ];
-    const ALL: [Cmd; 10] = [
-        Cmd::Status,
-        Cmd::Commit,
-        Cmd::Cut,
-        Cmd::Own,
-        Cmd::Sync,
-        Cmd::Release,
-        Cmd::Land,
-        Cmd::Free,
-        Cmd::Prepare,
-        Cmd::ConcludeMerge,
-    ];
 
     #[test]
-    fn an_orch_may_run_everything_anywhere() {
-        for who in ["orch", "orch2", "orch10"] {
-            for cmd in ALL {
+    fn the_declared_type_decides_every_orch_command() {
+        let types = board();
+        let cases = [
+            ("a non-numeric orch name", "napier", true),
+            ("another non-numeric orch name", "georg", true),
+            ("an orch-looking name declared a builder", "orch9", false),
+            ("the name orch declared a researcher", "orch", false),
+            ("a builder", "astra5c", false),
+            ("a verifier", "ana", false),
+            ("a helper type", "hal", false),
+        ];
+        for (case, who, allowed) in cases {
+            for cmd in ORCH_ONLY {
                 for owner in [None, Some(who), Some("astra5c")] {
+                    let want = if allowed {
+                        Ok(())
+                    } else {
+                        Err(Refusal::OrchOnly { cmd: cmd.word() })
+                    };
                     assert_eq!(
-                        decide(&n(who), cmd, owner),
-                        Ok(()),
-                        "{who} {cmd:?} {owner:?}"
+                        authorize(&n(who), cmd, owner, &types),
+                        want,
+                        "{case} {cmd:?} {owner:?}"
                     );
                 }
             }
@@ -423,36 +515,109 @@ mod tests {
     }
 
     #[test]
-    fn anyone_may_read_status() {
-        for owner in [None, Some("astra5c"), Some("other")] {
-            assert_eq!(decide(&n("astra5c"), Cmd::Status, owner), Ok(()));
+    fn only_a_builder_commits_and_only_in_its_own_lane() {
+        let types = board();
+        let not_a_builder = |name: &str, kind: &str| {
+            Err(Refusal::NotABuilder {
+                name: name.into(),
+                kind: kind.into(),
+            })
+        };
+        let cases = [
+            (
+                "a builder in its own lane",
+                "astra5c",
+                Some("astra5c"),
+                Ok(()),
+            ),
+            (
+                "an orch-looking builder in its own lane",
+                "orch9",
+                Some("orch9"),
+                Ok(()),
+            ),
+            (
+                "a builder in another's lane",
+                "astra5c",
+                Some("orch9"),
+                Err(Refusal::NotYours {
+                    owner: "orch9".into(),
+                }),
+            ),
+            (
+                "a builder in a lane with no owner",
+                "astra5c",
+                None,
+                Err(Refusal::NoOwner),
+            ),
+            ("an orch in any lane", "napier", Some("astra5c"), Ok(())),
+            ("an orch in a lane with no owner", "napier", None, Ok(())),
+            (
+                "a verifier recorded as owner",
+                "ana",
+                Some("ana"),
+                not_a_builder("ana", "verifier"),
+            ),
+            (
+                "a researcher recorded as owner",
+                "rhea",
+                Some("rhea"),
+                not_a_builder("rhea", "researcher"),
+            ),
+            (
+                "a helper type recorded as owner",
+                "hal",
+                Some("hal"),
+                not_a_builder("hal", "helper"),
+            ),
+            (
+                "the name orch declared a researcher",
+                "orch",
+                Some("orch"),
+                not_a_builder("orch", "researcher"),
+            ),
+        ];
+        for (case, who, owner, want) in cases {
+            assert_eq!(
+                authorize(&n(who), Cmd::Commit, owner, &types),
+                want,
+                "{case}"
+            );
         }
     }
 
     #[test]
-    fn a_builder_commits_only_in_its_own_lane() {
-        let me = n("astra5c");
-        assert_eq!(decide(&me, Cmd::Commit, Some("astra5c")), Ok(()));
-        assert_eq!(
-            decide(&me, Cmd::Commit, Some("orch2")),
-            Err(Refusal::NotYours {
-                owner: "orch2".into()
-            })
-        );
-        assert_eq!(decide(&me, Cmd::Commit, None), Err(Refusal::NoOwner));
+    fn a_type_not_known_for_certain_refuses_everything_but_status() {
+        let types = board();
+        let cases = [
+            ("an unknown name", "nobody", TypeFault::Absent),
+            (
+                "a read that fails",
+                "broken",
+                TypeFault::Unreadable("hylla failed".into()),
+            ),
+            ("two records for one name", "twice", TypeFault::Ambiguous(2)),
+            ("a session with no record", "hand", TypeFault::NoRecord),
+        ];
+        for (case, who, fault) in cases {
+            for cmd in ORCH_ONLY.into_iter().chain([Cmd::Commit]) {
+                assert_eq!(
+                    authorize(&n(who), cmd, Some(who), &types),
+                    Err(Refusal::TypeUnknown {
+                        name: who.into(),
+                        why: fault.to_string(),
+                    }),
+                    "{case} {cmd:?}"
+                );
+            }
+        }
     }
 
     #[test]
-    fn a_non_orch_is_refused_every_orch_command() {
-        for who in ["astra5c", "orchx", "verifier"] {
-            for cmd in ORCH_ONLY {
-                for owner in [None, Some(who)] {
-                    assert_eq!(
-                        decide(&n(who), cmd, owner),
-                        Err(Refusal::OrchOnly { cmd: cmd.word() }),
-                        "{who} {cmd:?}"
-                    );
-                }
+    fn anyone_may_read_status_and_no_type_is_asked() {
+        for who in ["astra5c", "nobody", "napier"] {
+            for owner in [None, Some("astra5c"), Some("other")] {
+                assert_eq!(authorize(&n(who), Cmd::Status, owner, &Unasked), Ok(()));
             }
         }
     }
@@ -460,6 +625,14 @@ mod tests {
     fn every_refusal() -> Vec<Refusal> {
         vec![
             Refusal::BadName,
+            Refusal::TypeUnknown {
+                name: "napier".into(),
+                why: "no running session holds this name in hylla board agents".into(),
+            },
+            Refusal::NotABuilder {
+                name: "ana".into(),
+                kind: "verifier".into(),
+            },
             Refusal::BadBuilder,
             Refusal::BadSubject("x"),
             Refusal::BadBranch,

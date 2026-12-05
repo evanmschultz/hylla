@@ -113,6 +113,9 @@ pub const GH: &str = "gh";
 /// Cargo, which runs the main checkout's xtask for `lane land`'s proof; found on PATH.
 pub const CARGO: &str = "cargo";
 
+/// The hylla program, which reads the declared agent type of a board name; found on PATH.
+pub const HYLLA: &str = "hylla";
+
 #[cfg(test)]
 mod tests {
     use super::*;

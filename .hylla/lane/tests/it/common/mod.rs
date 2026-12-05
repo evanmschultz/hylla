@@ -4,7 +4,10 @@
 //! config, a git ceiling at the temp folder and a working folder inside it, so nothing reaches the
 //! real lanes, the real repository or GitHub. `LANE_GATE_VOLUME` names an empty folder in it, so
 //! the tool sees no gate round unless a test makes one there. `LANE_BUILD_VOLUME` names another
-//! empty folder, so the tool frees no real build folder.
+//! empty folder, so the tool frees no real build folder. A stub `hylla` on PATH answers the
+//! tool's read of who runs now from `agents.json` in the stub folder, so no test reads a real
+//! Hylla store: by default `orch` and `orch2` are declared orchs, and `astra5c` and `orion`
+//! builders.
 
 // Each test program uses a different part of this module.
 #![allow(dead_code)]
@@ -52,6 +55,47 @@ if [ "$1" = -C ] && [ "$3 $4 $5" = "diff --cached --name-only" ] && [ -f "$STUB_
 fi
 exec /opt/homebrew/bin/git "$@"
 "#;
+
+/// The stub `hylla` the tool finds on PATH: it logs its argv, answers only
+/// `--json board agents`, fails with the text of `hylla-fails` when that file is in
+/// `$STUB_DIR`, and else prints `agents.json` there; with no such file it fails as a missing
+/// list would.
+const STUB_HYLLA: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$STUB_DIR/hylla.log"
+[ "$*" = "--json board agents" ] || { echo "stub hylla: unexpected $*" >&2; exit 2; }
+[ -f "$STUB_DIR/hylla-fails" ] && { cat "$STUB_DIR/hylla-fails" >&2; exit 1; }
+exec cat "$STUB_DIR/agents.json"
+"#;
+
+/// The names every fixture declares, with their agent types.
+pub const DECLARED: [(&str, &str); 4] = [
+    ("orch", "orch"),
+    ("orch2", "orch"),
+    ("astra5c", "builder"),
+    ("orion", "builder"),
+];
+
+/// One running name in `hylla --json board agents`: with its record's type and state, or with no
+/// record.
+pub fn running(name: &str, agent: Option<(&str, &str)>) -> String {
+    let agent = agent.map_or_else(
+        || "null".to_owned(),
+        |(type_name, state)| {
+            format!(
+                r#"{{"short_id":"s-{name}","type_name":"{type_name}","state":"{state}","terminal":null}}"#
+            )
+        },
+    );
+    format!(r#"{{"name":"{name}","agent":{agent},"work":null}}"#)
+}
+
+/// What `hylla --json board agents` prints for these running entries and this `unread` value.
+pub fn agents_report(entries: &[String], unread: &str) -> String {
+    format!(
+        r#"{{"kind":"Board","action":"agents","line":"","result":{{"running":[{}],"unread":{unread},"queue_declared":true,"pinned":"","withheld":[]}}}}"#,
+        entries.join(",")
+    )
+}
 
 /// Git's words for a fetch that another fetch of the same repository beat to the ref lock.
 pub const LOST_REF_LOCK: &str = "error: cannot lock ref 'refs/remotes/origin/main': is at 296630294b62 but expected 91f972ea57f0";
@@ -118,10 +162,12 @@ impl Fixture {
             "worktree-path = \"{{ repo_path }}/lanes/wt-{{ branch | sanitize }}\"\n",
         )
         .expect("wt config");
-        let wt = bin.join("wt");
-        fs::write(&wt, STUB).expect("stub wt");
         use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&wt, fs::Permissions::from_mode(0o755)).expect("chmod");
+        for (program, text) in [("wt", STUB), ("hylla", STUB_HYLLA)] {
+            let path = bin.join(program);
+            fs::write(&path, text).expect("stub program");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
         let fx = Self {
             origin: base.join("origin.git"),
             seed: base.join("seed"),
@@ -180,6 +226,12 @@ impl Fixture {
         fx.git(
             &fx.root,
             &["worktree", "add", "-q", fx.main.as_str(), "main"],
+        );
+        fx.declare(&DECLARED);
+        assert_eq!(
+            fx.found("hylla").as_deref(),
+            Some(fx.bin.join("hylla").as_str()),
+            "the hylla on the fixture PATH must be the stub"
         );
         let url = fx.git_text(&fx.main, &["remote", "get-url", "origin"]);
         assert!(
@@ -319,6 +371,34 @@ impl Fixture {
         .expect("approvals");
     }
 
+    /// Declares exactly these running names, each with a living record of its type.
+    pub fn declare(&self, names: &[(&str, &str)]) {
+        let entries: Vec<String> = names
+            .iter()
+            .map(|(name, type_name)| running(name, Some((type_name, "living"))))
+            .collect();
+        self.agents_json(&agents_report(&entries, "null"));
+    }
+
+    /// Makes the stub `hylla` print `text` for the list of who runs now.
+    pub fn agents_json(&self, text: &str) {
+        fs::write(self.stub.join("agents.json"), text).expect("agents.json");
+    }
+
+    /// Makes the stub `hylla` fail with `text` on stderr.
+    pub fn hylla_fails(&self, text: &str) {
+        fs::write(self.stub.join("hylla-fails"), format!("{text}\n")).expect("hylla knob");
+    }
+
+    /// Every argv the stub `hylla` saw, one line each.
+    pub fn hylla_calls(&self) -> Vec<String> {
+        fs::read_to_string(self.stub.join("hylla.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// Every argv the stub `wt` saw, one line each.
     pub fn wt_calls(&self) -> Vec<String> {
         fs::read_to_string(self.stub.join("argv.log"))
@@ -340,6 +420,16 @@ impl Fixture {
             .expect("open gate lock");
         file.try_lock().expect("take gate lock");
         file
+    }
+
+    /// The path of `program` as the fixture's PATH finds it, if any.
+    pub fn found(&self, program: &str) -> Option<String> {
+        let out = self
+            .cmd("/bin/sh", &self.base)
+            .args(["-c", "command -v \"$0\"", program])
+            .output()
+            .expect("sh");
+        out.status.success().then(|| stdout(&out).trim().to_owned())
     }
 
     /// Puts the stub `git` first on PATH and proves it is the one found.
