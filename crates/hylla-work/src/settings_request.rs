@@ -555,7 +555,11 @@ async fn recorded_decision(
 
 /// Writes `recorded` as the answer to `asked`, which showed `shown`, to
 /// `to`, moving the card where `settle` says in the same write.
-async fn write_answer(
+///
+/// Boxed, so each caller up to the catch-up's task holds a pointer rather than
+/// copies of the answer's whole state: in a debug build those copies pass half
+/// a 2 MiB worker stack.
+fn write_answer(
     work: &WorkGraph,
     asked: &WorkNode,
     shown: &[ShownChange],
@@ -563,8 +567,8 @@ async fn write_answer(
     recorded: &DecidedRequest,
     to: Vec<String>,
     settle: &Settling<'_>,
-) -> Result<WorkNode, WorkError> {
-    work.answer_settling(
+) -> impl Future<Output = Result<WorkNode, WorkError>> {
+    Box::pin(work.answer_settling(
         asked,
         developer.clone(),
         decision_words(recorded, shown),
@@ -590,8 +594,7 @@ async fn write_answer(
             body: outcome_words(recorded, shown),
         }),
         crate::ItemLinks::none(),
-    )
-    .await
+    ))
 }
 
 /// A decision `settings.db` holds on a settings request whose answer the
