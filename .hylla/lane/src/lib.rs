@@ -1,14 +1,17 @@
 //! `lane`: the one route for git writes in this repository's worktrees.
 //!
 //! Each command takes the caller's board session name with `--as` and checks it against one rule
-//! table before it writes. The name is the caller's claim: it keeps honest agents in order and is
-//! not a security boundary. The tool cannot see whether a helper (subagent) calls it.
+//! table before it writes. The name is the caller's claim and only the key of a read: the rule
+//! table judges the agent type the board declares for that name, read through the hylla program,
+//! and refuses when that type cannot be known for certain. This keeps honest agents in order and
+//! is not a security boundary. The tool cannot see whether a helper (subagent) calls it.
 //!
 //! Every git and wt call is built here as a fixed argument vector and never goes through a shell.
 //! A caller's string reaches git only as a validated name, a commit message after `--message=`, or
 //! a path after `--` with literal pathspecs.
 
 pub mod cmd;
+pub mod declared;
 pub mod free;
 pub mod git;
 pub mod lane_lock;

@@ -1,13 +1,14 @@
 //! `lane commit`: one commit, with one subject line and nothing else, in the caller's own lane;
-//! or, for an orch, the merge commit that finishes a merge `lane sync --keep-conflict` left.
+//! or, for a session whose declared agent type is orch, the merge commit that finishes a merge `lane sync --keep-conflict` left.
 
 use camino::Utf8Path;
 
 use crate::cmd::few;
+use crate::declared::HyllaProgram;
 use crate::lane_lock::hold_or_fail;
 use crate::lanes::{Here, Repo, lane_relative, owner_of};
 use crate::name::SessionName;
-use crate::rules::{Cmd, Refusal, decide};
+use crate::rules::{Cmd, Refusal, authorize};
 use crate::subject::check_subject;
 use crate::{DEFAULT_BRANCH, Done, Error, REMOTE, Result};
 
@@ -31,7 +32,12 @@ pub fn run(cwd: &Utf8Path, args: &Args<'_>) -> Result<(Done, String)> {
     if here.top == repo.main {
         return Err(Refusal::OnMain.into());
     }
-    decide(&name, Cmd::Commit, owner_of(git, &branch)?.as_deref())?;
+    authorize(
+        &name,
+        Cmd::Commit,
+        owner_of(git, &branch)?.as_deref(),
+        &HyllaProgram,
+    )?;
     let _hold = hold_or_fail(git, &here.top, "commit")?;
     match git.operation()? {
         Some("merge") => {
@@ -104,7 +110,7 @@ pub fn run(cwd: &Utf8Path, args: &Args<'_>) -> Result<(Done, String)> {
 /// path is left unmerged. Hands back the merge commit.
 pub fn conclude(cwd: &Utf8Path, name: &str) -> Result<(Done, String)> {
     let name = SessionName::parse(name)?;
-    decide(&name, Cmd::ConcludeMerge, None)?;
+    authorize(&name, Cmd::ConcludeMerge, None, &HyllaProgram)?;
     let here = Here::find(cwd)?;
     let git = &here.git;
     let branch = git.branch()?.ok_or(Refusal::Detached)?;
