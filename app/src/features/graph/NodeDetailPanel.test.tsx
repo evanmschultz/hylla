@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 
-import type { HyllaClient, NodeDetail, NodeSource } from "@/lib/hylla";
+import type {
+  GraphStepQuery,
+  HyllaClient,
+  NodeDetail,
+  NodeSource,
+} from "@/lib/hylla";
 import { setSourceOpener } from "@/modules/editor/lib/sourceOpener";
 import {
   act,
@@ -8,6 +13,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import * as React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -438,6 +444,66 @@ describe("an edge row", () => {
     expect(classes).toContain("break-words");
     expect(classes).not.toContain("truncate");
     expect(row?.hasAttribute("title")).toBe(false);
+  });
+});
+
+describe("the walk of the graph", () => {
+  const detail = {
+    node: {
+      core: { id: "Z", kind: "code.function_item", name: "z" },
+      enrichment: null,
+    },
+    incoming: [],
+    outgoing: [],
+  } as unknown as NodeDetail;
+
+  it("reads the selected node's steps from the core, and a row walks on", async () => {
+    const graphStep = vi.fn((query: GraphStepQuery) =>
+      Promise.resolve({
+        items:
+          query.request.direction === "up" &&
+          query.request.relation === "contains"
+            ? [
+                {
+                  start: "Z",
+                  id: "FILE",
+                  kind: "code.File",
+                  name: "z.rs",
+                  family: "contains",
+                  verb: null,
+                },
+              ]
+            : [],
+        missing_ends: [],
+        left_out: 0,
+        left_out_verbs: [],
+        missing_starts: [],
+        limit: 100,
+        next_cursor: null,
+        truncated: false,
+      }),
+    );
+    const ready = {
+      nodeDetail: () => Promise.resolve(detail),
+      graphStep,
+    } as unknown as HyllaClient;
+    render(
+      <GraphLayoutProvider value={PANE}>
+        <NodeDetailPanel client={ready} selectedFold={selectedFold} />
+      </GraphLayoutProvider>,
+    );
+    const parents = await screen.findByTestId("step-walk-parents");
+    const row = await within(parents).findByRole("button", { name: "z.rs" });
+    expect(
+      graphStep.mock.calls.every(
+        ([query]) =>
+          query.scope === "Corpus" &&
+          query.request.starts.length === 1 &&
+          query.request.starts[0] === "Z",
+      ),
+    ).toBe(true);
+    fireEvent.click(row);
+    expect(useGraphStore.getState().selection).toBe("FILE");
   });
 });
 
