@@ -1947,9 +1947,18 @@ export function FlowSurface({
         // The canvas's boxes are found as the pointer moves over it.
         else if (e.target !== canvasRef.current) leavePointer();
       }}
-      onPointerLeave={() => {
+      onPointerLeave={(e) => {
         hoverPoint.current = null;
         leavePointer();
+        // A mouse or a pen that leaves under the pan's slop is held by
+        // nothing, so its release lands outside, unheard: its press ends
+        // here. One whose button is still down may come back and pan on.
+        if (
+          hoversWith(e.pointerType) &&
+          e.buttons === 0 &&
+          e.currentTarget.hasPointerCapture?.(e.pointerId) !== true
+        )
+          pointers.current.delete(e.pointerId);
         if (pointers.current.size === 0) releasePress();
       }}
       onPointerMove={(e) => {
@@ -1994,6 +2003,8 @@ export function FlowSurface({
       }}
       onPointerUp={endPointer}
       onPointerCancel={endPointer}
+      // A context menu takes the press's click, which would end its hold.
+      onContextMenu={releasePress}
       onClick={(e) => {
         // After the pick, in the same update: the chain goes from the
         // hover's to the pick's with no dark frame between.

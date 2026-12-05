@@ -2555,6 +2555,79 @@ describe("FlowSurface's hover box", () => {
     expect(made.hover.onHoverEnd).toHaveBeenCalledTimes(1);
   });
 
+  it("tells the hover's end when a context menu takes the press's click", () => {
+    const cases: [string, Record<string, unknown>][] = [
+      ["a pen's press and hold", { pointerType: "pen", button: 0 }],
+      [
+        "a mouse's ctrl-click",
+        { pointerType: "mouse", button: 0, ctrlKey: true },
+      ],
+    ];
+    for (const [name, init] of cases) {
+      const made = hovered();
+      restOn(made.box, init.pointerType as string);
+      wait(100);
+      fireEvent.pointerDown(made.box, init);
+      expect(made.hover.onHoverEnd, name).not.toHaveBeenCalled();
+      fireEvent.contextMenu(made.box, init);
+      fireEvent.pointerUp(made.box, init);
+      // No click comes after a context menu.
+      expect(made.hover.onHoverEnd, name).toHaveBeenCalledTimes(1);
+      cleanup();
+    }
+  });
+
+  it("lets a press go that leaves the surface before it pans, and hovers again", () => {
+    const { box, surface, hover } = hovered();
+    restOn(box);
+    wait(100);
+    const press = { pointerType: "mouse", button: 0, pointerId: 1 };
+    fireEvent.pointerDown(box, press);
+    // Under the pan's slop nothing holds the pointer, so its release lands
+    // outside the surface, where the surface never hears it.
+    fireEvent.pointerLeave(surface, press);
+    expect(hover.onHoverEnd).toHaveBeenCalledTimes(1);
+    restOn(box);
+    wait(100);
+    expect(tip()).not.toBeNull();
+    expect(hover.onNodeHover).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a held press that leaves and comes back panning, with no rest", () => {
+    const { box, surface, hover, view } = hovered();
+    const world = () =>
+      view.container.querySelector<HTMLElement>(".flow-world")?.style.transform;
+    const press = { pointerType: "mouse", button: 0, pointerId: 1, buttons: 1 };
+    fireEvent.pointerDown(box, { ...press, clientX: 10, clientY: 10 });
+    // The button is still down: the press goes on outside and comes back.
+    fireEvent.pointerLeave(surface, press);
+    restOn(box);
+    wait(100);
+    expect(tip()).toBeNull();
+    expect(hover.onNodeHover).not.toHaveBeenCalled();
+    const before = world();
+    fireEvent.pointerMove(box, { ...press, clientX: 200, clientY: 10 });
+    runFrames();
+    expect(world()).not.toBe(before);
+  });
+
+  it("keeps a captured pan going when it crosses the surface's edge", () => {
+    const { box, surface, view } = hovered();
+    const world = () =>
+      view.container.querySelector<HTMLElement>(".flow-world")?.style.transform;
+    surface.hasPointerCapture = () => true;
+    const press = { pointerType: "mouse", button: 0, pointerId: 1, buttons: 1 };
+    fireEvent.pointerDown(box, { ...press, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(box, { ...press, clientX: 200, clientY: 10 });
+    runFrames();
+    const mid = world();
+    // The capture alone holds the press, whatever buttons the leave reports.
+    fireEvent.pointerLeave(surface, { ...press, buttons: 0 });
+    fireEvent.pointerMove(surface, { ...press, clientX: 400, clientY: 10 });
+    runFrames();
+    expect(world()).not.toBe(mid);
+  });
+
   it("shows nothing when the pointer leaves before the rest is done", () => {
     const { box, surface, hover } = hovered();
     restOn(box);
