@@ -286,8 +286,11 @@ where
 
 /// The starting, living or lost record that holds `name` under any of its spellings, the
 /// current one first. At most one does: a save is refused while another record holds the name
-/// under any spelling.
-async fn holding_record(
+/// under any spelling. The terminal tools judge a session by the same record the list shows.
+///
+/// # Errors
+/// A failed read of a record.
+pub async fn holding_record(
     settings: &SettingsDb,
     names: &BoardNames,
     name: &str,

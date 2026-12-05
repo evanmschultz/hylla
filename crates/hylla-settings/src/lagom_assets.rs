@@ -120,6 +120,18 @@ impl LagomPolicyEntry {
     pub fn document(&self) -> Json {
         lagom_core::document::to_value(&self.policy)
     }
+
+    /// Whether this ceiling keeps the tool named `tool`: its own entry's presence, else the
+    /// ceiling's default, as lagom resolves it before it shows a session a tool.
+    #[must_use]
+    pub fn keeps(&self, tool: &str) -> bool {
+        self.policy
+            .tools
+            .get(tool)
+            .and_then(|entry| entry.presence)
+            .unwrap_or(self.policy.default_presence)
+            == Presence::Keep
+    }
 }
 
 impl DenySetEntry {
@@ -958,6 +970,37 @@ mod tests {
     use super::*;
 
     const SEALED: &str = r#"{"lagom_policy":1,"default_presence":"drop","tools":{"hylla_search":{"presence":"keep"}}}"#;
+
+    /// A ceiling keeps a tool its entry keeps, and no tool its entry drops or that it names
+    /// with no presence or not at all, since a sealed ceiling's default drops.
+    ///
+    /// Red: in `LagomPolicyEntry::keeps`, compare with `Presence::Drop`.
+    #[test]
+    fn a_ceiling_keeps_only_the_tools_its_entries_keep() {
+        let policy = parse_lagom_policy(
+            "kept",
+            r#"{"lagom_policy":1,"default_presence":"drop","tools":{
+                "hylla_search":{"presence":"keep"},
+                "hylla_card_get":{"presence":"drop"},
+                "hylla_board_get":{"description":"passthrough"}
+            }}"#,
+        )
+        .expect("a sealed ceiling");
+        let entry = LagomPolicyEntry {
+            name: "kept".to_owned(),
+            origin: AssetOrigin::Custom,
+            note: None,
+            policy,
+        };
+        for (tool, want) in [
+            ("hylla_search", true),
+            ("hylla_card_get", false),
+            ("hylla_board_get", false),
+            ("hylla_never_named", false),
+        ] {
+            assert_eq!(entry.keeps(tool), want, "{tool}");
+        }
+    }
 
     #[test]
     fn every_shipped_document_passes_the_write_rule() {

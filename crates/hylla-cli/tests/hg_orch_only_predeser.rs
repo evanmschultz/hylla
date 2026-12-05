@@ -416,8 +416,8 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 /// A queue write takes a key and a scope, or else a close handle or a row to repair, a choice the
 /// schema leaves to the handler, so a witness of only the required fields names none of them.
 /// A retry of failed board text takes one card or all, the same kind of choice. A synthesized
-/// name is no session on the board, so taking it off is refused naming it. A serve started by
-/// hand runs under no limit minted from an agent type, so the launch and terminal tools refuse
+/// name is no session on the board, so taking it off is refused naming it. No agent record of a
+/// type holds the board name of a serve started by hand, so the launch and terminal tools refuse
 /// it before they do anything.
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass

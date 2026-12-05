@@ -831,13 +831,14 @@ pub const REGISTRY: &[ToolSpec] = &[
     // The desktop's terminals, as its Settings and the phone list and close
     // them. `Sm`: a terminal runs anything its user can, so no bound or
     // card-pinned serve sees or ends one. The tool itself also refuses a serve
-    // that runs under no limit minted from an agent type.
+    // whose board name no agent record of a type that keeps it holds.
     ToolSpec {
         wire_name: "hylla_terminal_list",
         summary: "Lists the desktop's terminals: number, name, the program in the foreground \
                   and its folder, age, idle time and whether it ended. Only a session Hylla \
-                  started from an agent type whose limit keeps this tool may call it; \
-                  terminal-not-allowed means this session has no such limit.",
+                  started from an agent type whose limit keeps this tool may call it: an agent \
+                  record of that type holds the board name the session holds by its live lock. \
+                  terminal-not-allowed means no such record holds this session's name.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -849,25 +850,27 @@ pub const REGISTRY: &[ToolSpec] = &[
                   running in it are hung up, as when its window closes, and whatever ignores the \
                   hang-up (a nohup job) is killed after the declared grace; unsaved work in it is \
                   lost. Only a session Hylla started from an agent type whose limit keeps this \
-                  tool may call it; terminal-not-allowed means this session has no such limit.",
+                  tool may call it: an agent record of that type holds the board name the \
+                  session holds by its live lock. terminal-not-allowed means no such record \
+                  holds this session's name.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
         planned: false,
     },
     // Launching an agent in a new tab. `Sm`: a bound or card-pinned serve never launches. The
-    // tool itself also refuses a serve that runs under no limit minted from an agent type, before
-    // the core is asked.
+    // tool itself also refuses a serve whose board name no agent record of a type that keeps it
+    // holds, before the core is asked.
     ToolSpec {
         wire_name: "hylla_agent_launch",
         summary: "Launches an agent of the named type in a new tab of the desktop, under a free \
                   board name, in an absolute folder, and tells it the prompt first. Only a \
                   session Hylla started from an agent type whose limit keeps this tool may call \
-                  it; terminal-not-allowed means this session has no such limit, whatever board \
-                  name it holds. launch-unknown means it may have started: hylla_terminal_list \
-                  shows a terminal named for it if it did. Never launch again under a new name. \
-                  It may pick a \
-                  start profile and a model, and nothing else: a board launch may pick a profile \
+                  it: an agent record of that type holds the board name the session holds by \
+                  its live lock. terminal-not-allowed means no such record holds this session's \
+                  name. launch-unknown means it may have started: hylla_terminal_list shows a \
+                  terminal named for it if it did. Never launch again under a new name. It may \
+                  pick a start profile and a model, and nothing else: a board launch may pick a profile \
                   and a model only, and a change to a word, a component or a variable stays with \
                   a person, through hylla launch or its launch screen. The core checks both and \
                   the whole line, and refuses one that does not fit with the reason.",

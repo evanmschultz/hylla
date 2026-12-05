@@ -52,7 +52,7 @@ pub use address::{
 };
 pub use agents_running::{
     AGENTS_UNREAD_NOTE, AgentHolding, AgentRunning, AgentsDetail, AgentsRunning,
-    AgentsRunningError, NOBODY_RUNNING, PINNED_NOT_LISTED, RowHeld, agents_running,
+    AgentsRunningError, NOBODY_RUNNING, PINNED_NOT_LISTED, RowHeld, agents_running, holding_record,
 };
 pub use archive_purge::{
     ArchivePurgeKept, ArchivePurgePlan, ArchivePurgePolicy, ArchivePurgePolicyError,
