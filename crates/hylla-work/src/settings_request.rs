@@ -622,7 +622,8 @@ pub struct DecidedAhead {
 }
 
 /// The settings requests open at one pin, each with the cards its `on` edges
-/// name, in the order the store reads them: which decision can touch which
+/// name, in the order the store reads them
+/// ([`hylla_storage::Storage::edges_by_ids_at`] states it): which decision can touch which
 /// card, known before any decision is read. One read of their ids and one of
 /// their `on` edges, with no body, never one per request; the store pages the
 /// edge read by the ids it binds at once, as it pages every read by ids.
@@ -678,6 +679,20 @@ impl OpenRequests {
             .try_collect()
             .await?;
         Ok(Self::from_edges(ids, edges))
+    }
+
+    /// The requests `ids` with the cards their `on` edges name, as `head`
+    /// holds them, with no read. `head` is a view just read that holds each
+    /// request's outgoing edges, as [`WorkGraph::narrow_head`] of `ids` holds
+    /// them: in the order the store streams them, as [`Self::read_of`] reads
+    /// them.
+    pub(crate) fn held_in(head: &WorkHead, ids: Vec<NodeId>) -> Self {
+        let edges = ids
+            .iter()
+            .flat_map(|id| head.held_edges_from(id))
+            .cloned()
+            .collect();
+        Self::from_edges(ids, edges)
     }
 
     /// The requests `ids` with the cards the `on` edges among `edges` name,
@@ -803,6 +818,35 @@ impl DecisionsAhead {
         settings: &SettingsDb,
         ids: Vec<NodeId>,
     ) -> Result<Self, WorkError> {
+        let decided = Self::decisions_of(settings, ids).await?;
+        let decided_ids = decided.iter().map(|(id, _)| id.clone()).collect();
+        let open = OpenRequests::read_of(work, decided_ids, head.at()).await?;
+        Self::of_decided(work, head, settings, decided, open).await
+    }
+
+    /// [`Self::read_of`] where `head` is the view [`WorkGraph::narrow_head`]
+    /// read of the open requests `ids`: it already holds the edges that name
+    /// their cards, so they are not read again.
+    ///
+    /// # Errors
+    /// As [`Self::read`].
+    pub(crate) async fn read_held(
+        work: &WorkGraph,
+        head: &WorkHead,
+        settings: &SettingsDb,
+        ids: Vec<NodeId>,
+    ) -> Result<Self, WorkError> {
+        let decided = Self::decisions_of(settings, ids).await?;
+        let decided_ids = decided.iter().map(|(id, _)| id.clone()).collect();
+        let open = OpenRequests::held_in(head, decided_ids);
+        Self::of_decided(work, head, settings, decided, open).await
+    }
+
+    /// The decisions `settings.db` holds on the requests `ids`, in their order.
+    async fn decisions_of(
+        settings: &SettingsDb,
+        ids: Vec<NodeId>,
+    ) -> Result<Vec<(NodeId, DecidedRequest)>, WorkError> {
         let mut decided = Vec::new();
         for id in ids {
             if let Some(decision) = settings
@@ -813,13 +857,18 @@ impl DecisionsAhead {
                 decided.push((id, decision));
             }
         }
-        let decided_ids = decided.iter().map(|(id, _)| id.clone()).collect();
-        let mut cards: BTreeMap<NodeId, Option<NodeId>> =
-            OpenRequests::read_of(work, decided_ids, head.at())
-                .await?
-                .take_all()
-                .into_iter()
-                .collect();
+        Ok(decided)
+    }
+
+    /// The decisions `decided` on the cards `open` holds for their requests.
+    async fn of_decided(
+        work: &WorkGraph,
+        head: &WorkHead,
+        settings: &SettingsDb,
+        decided: Vec<(NodeId, DecidedRequest)>,
+        mut open: OpenRequests,
+    ) -> Result<Self, WorkError> {
+        let mut cards: BTreeMap<NodeId, Option<NodeId>> = open.take_all().into_iter().collect();
         let mut ahead = Self::default();
         for (id, decision) in decided {
             let card = cards.remove(&id).flatten();
@@ -1139,7 +1188,7 @@ pub async fn finish_decided(
         return Ok(FinishedDecisions::default());
     }
     let head = work.narrow_head(Vec::new(), pending.clone(), at).await?;
-    let ahead = DecisionsAhead::read_of(work, &head, settings, pending).await?;
+    let ahead = DecisionsAhead::read_held(work, &head, settings, pending).await?;
     if ahead.is_empty() {
         return Ok(FinishedDecisions::default());
     }
