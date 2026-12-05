@@ -966,9 +966,9 @@ corpus.** Standalone is the requirement: ingest is language-server-first and the
 of the ingest root alone, so a workspace member would seed a copy whose manifest inherits keys no
 workspace supplies (`seed_fixture_repo`, `crates/hylla-fe-api/src/bin/devserver.rs`).
 `search.spec.ts` and `graph-scale.spec.ts` measure against `hylla@main` and therefore
-SKIP, naming the absent scope and what is served (`skipUnlessDogfoodCorpus`,
-`app/tests/e2e/corpus-scope.ts`), unless the devserver is run with `--db` on the fixture
-(`docs/fixtures/FE3B_E4C0_FIXTURE.json`) and reused. **Those two specs guard nothing in a default
+SKIP, naming the absent scope, what is served and card `graph-scale-test-without-fe3b-db-2026-11-08`
+(`skipUnlessDogfoodCorpus`, `app/tests/e2e/corpus-scope.ts`): the fixture database they were pinned to
+is deleted, and `docs/fixtures/FE3B_E4C0_FIXTURE.json` keeps only its retired identity. **Those two specs guard nothing in a default
 run; a green `step e2e` is not evidence for FE2 search or FE3b scale.** An unreachable or erroring
 backend THROWS there rather than skipping — a dead backend must never launder into a pass.
 **THE SEED IS ONE ARTIFACT, AND THE CORPUS IS SHARED AND MUTABLE — a spec that needs a second
