@@ -1,7 +1,7 @@
 # Nightly: the checks no gate round runs, on GitHub's free standard runners.
 #
-# The local gate (`cargo xtask ci-job changed --base origin/main`) is what a merge waits for. This
-# workflow holds no merge: a red night is a card. Each job but `docs`, `mac-crates` and
+# The merge gate is the hosted check `gate` of `hosted-gate.yml`. This workflow holds no merge: a
+# red night is a card. Each job but `docs`, `mac-crates` and
 # `browser-build` calls the repository's own entry point (`cargo xtask ci-job <job>`), so a hosted
 # night and a local run do the same thing. `mac-crates` runs the steps of hosted-gate.yml's job of
 # that name, which has no entry point of its own. `browser-build` builds the programs the browser
@@ -80,8 +80,7 @@ env:
 
 jobs:
     # The workspace's API docs, warnings denied: the command `ci-job docs` runs, less its Tauri
-    # crates' check and the developer's own machine tools (`gate_map::MAC_LEFT_OUT`), as the hosted
-    # lint leaves them out.
+    # crates' check.
     docs:
         name: docs
         # Off while the repository is private: then every runner minute is billed.
@@ -109,7 +108,7 @@ jobs:
             - name: Docs
               env:
                   RUSTDOCFLAGS: -D warnings --document-private-items -A rustdoc::private_intra_doc_links
-              run: cargo doc --locked --workspace --exclude hylla-lane --exclude hylla-build-clean --all-features --no-deps
+              run: cargo doc --locked --workspace --all-features --no-deps
 
     # Every hook suite under the pinned CPython. The suites feed command text to the guards and
     # read their verdicts; nothing in them needs macOS, so the cheaper Linux runner does. xtask

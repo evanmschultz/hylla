@@ -70,6 +70,23 @@ fn implements_fixture() -> Files {
     vec![("src/lib.rs", lib)]
 }
 
+/// [`implements_fixture`] with `Many` also deriving `Clone` and
+/// implementing `Shape`: what rust-analyzer answers there is the real-server
+/// test's, as the scripted server names no impl block's header.
+fn mixed_implements_fixture() -> String {
+    let lib = implements_fixture().remove(0).1;
+    let lib = lib.replacen(
+        "\npub struct Many;\n",
+        "\n#[derive(Clone)]\npub struct Many;\n",
+        1,
+    );
+    assert!(
+        lib.contains("#[derive(Clone)]"),
+        "the fixture declares Many"
+    );
+    format!("{lib}\nimpl Shape for Many {{}}\n")
+}
+
 /// Eight functions, all imported by one other module and called there, one
 /// call a line.
 fn imports_fixture() -> Files {
@@ -106,18 +123,15 @@ fn functions() -> String {
         .collect()
 }
 
-/// `(S0, Shape)` to `(S7, Shape)`, and `Many` to each of its inherent impls.
+/// `(S0, Shape)` to `(S7, Shape)`. An inherent impl of `Many` is implemented
+/// by nothing, so `Many` has no edge.
 fn implements_edges() -> Edges {
-    pairs(
-        (0..NAMES)
-            .map(|n| (format!("S{n}"), "Shape".to_owned()))
-            .chain([("Many".to_owned(), "Many".to_owned())]),
-    )
+    pairs((0..NAMES).map(|n| (format!("S{n}"), "Shape".to_owned())))
 }
 
 /// Every `implements` edge the pass wrote, as (from, to) node names, with how
-/// many edges each pair names: the three impl blocks of `Many` share a name,
-/// so only a count tells three edges from one.
+/// many edges each pair names: nodes can share a name, so only a count tells
+/// two edges from one.
 async fn implements_counts(ingest: &common::Traced) -> BTreeMap<(String, String), usize> {
     let mut counts = BTreeMap::new();
     for edge in ingest.pass_edges(LSP_IMPLEMENTS_PROVENANCE).await {
@@ -128,25 +142,22 @@ async fn implements_counts(ingest: &common::Traced) -> BTreeMap<(String, String)
     counts
 }
 
-/// [`implements_edges`], counted: one edge from each `S`, and one for each of
-/// `Many`'s three inherent impls.
+/// [`implements_edges`], counted: one edge from each `S`.
 fn implements_edge_counts() -> BTreeMap<(String, String), usize> {
     implements_edges()
         .into_iter()
-        .map(|pair| {
-            let count = if pair.0 == "Many" { 3 } else { 1 };
-            (pair, count)
-        })
+        .map(|pair| (pair, 1))
         .collect()
 }
 
-/// The scripted server's implementation table for [`implements_fixture`]:
-/// what rust-analyzer answers there. Every inherent impl of `Many` is named
-/// by one site, so the pass follows it once.
+/// The scripted server's implementation table for [`implements_fixture`].
+/// The scripted server names an implementor at its declaration's name, never
+/// at an impl block's header as rust-analyzer does, so it answers `Many`'s
+/// inherent impls nothing; the real-server test holds what rust-analyzer
+/// answers for them.
 fn implementations() -> [String; 2] {
     let pairs: Vec<(String, String)> = (0..NAMES)
         .map(|n| ("Shape".to_owned(), format!("S{n}")))
-        .chain([("Many".to_owned(), "Many".to_owned())])
         .collect();
     let pairs: Vec<(&str, &str)> = pairs
         .iter()
@@ -387,14 +398,33 @@ async fn each_batched_pass_keeps_its_window_in_flight_a_chunk_at_a_time() {
     }
 }
 
+/// Three traits that one struct implements: the scripted server names the
+/// struct as the site of each. `Gate`, the first struct, is where each
+/// pass's readiness gate asks, so no gate asks at `Square`.
+fn shared_site_fixture() -> Files {
+    let traits = ["Shape", "Named", "Drawn"];
+    let mut lib = "pub struct Gate;\n".to_owned();
+    for t in traits {
+        lib.push_str(&format!("pub trait {t} {{}}\n"));
+    }
+    lib.push_str("\npub struct Square;\n\n");
+    for t in traits {
+        lib.push_str(&format!("impl {t} for Square {{}}\n"));
+    }
+    vec![("src/lib.rs", lib)]
+}
+
 /// The implements pass follows a site that several of its queries name once,
-/// across chunks: `Many`'s, named by each of its three inherent impls.
+/// across chunks: `Square`'s, named by each of the three traits it
+/// implements, two in the first chunk and one in the second.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_site_several_implements_queries_name_is_followed_once() {
-    let files = implements_fixture();
+    let files = shared_site_fixture();
     let dir = TempDir::new().expect("log dir");
     let log = log_path(&dir);
-    let servers = scripted(&implementations(), &[], &log);
+    let traits = ["Shape", "Named", "Drawn"];
+    let table: Vec<(&str, &str)> = traits.iter().map(|t| (*t, "Square")).collect();
+    let servers = scripted(&testing::implementations(&table), &[], &log);
     let ingest = common::ingest_traced(
         "implements-shared-site",
         &files,
@@ -402,9 +432,15 @@ async fn a_site_several_implements_queries_name_is_followed_once() {
         NonZeroUsize::new(2).expect("nonzero"),
     )
     .await;
-    assert_eq!(implements_counts(&ingest).await, implements_edge_counts());
-    let followed = asked(&log, &files, "textDocument/definition", "pub struct Many");
-    assert_eq!(followed, ["src/lib.rs:34:11"], "Many's site, asked once");
+    assert_eq!(
+        implements_counts(&ingest).await,
+        traits
+            .iter()
+            .map(|t| (("Square".to_owned(), (*t).to_owned()), 1))
+            .collect::<BTreeMap<_, _>>()
+    );
+    let followed = asked(&log, &files, "textDocument/definition", "pub struct Square");
+    assert_eq!(followed, ["src/lib.rs:5:11"], "Square's site, asked once");
 }
 
 /// What a refused ask does to its pass.
@@ -520,7 +556,7 @@ async fn a_real_rust_analyzer_answers_every_batched_pass_several_at_a_time() {
             calls.join(" + ")
         ),
     ));
-    files.push(("src/m2.rs", implements_fixture().remove(0).1));
+    files.push(("src/m2.rs", mixed_implements_fixture()));
     const VALUES: [&str; 5] = [
         "src/m3.rs",
         "src/m4.rs",
@@ -573,10 +609,22 @@ async fn a_real_rust_analyzer_answers_every_batched_pass_several_at_a_time() {
         ),
         "the root re-exports every name it exposes"
     );
+    let counts = implements_counts(&ingest).await;
+    let mut want = implements_edge_counts();
+    want.insert(("Many".to_owned(), "Shape".to_owned()), 1);
     assert_eq!(
-        implements_counts(&ingest).await,
-        implements_edge_counts(),
-        "every struct `S` implements `Shape`, and `Many` has one edge for each of its inherent impls"
+        counts, want,
+        "every struct `S` and `Many` implement `Shape`, no inherent impl of `Many` is \
+         implemented, and the derive of `Clone` names nothing in the project"
+    );
+    let from_many: BTreeMap<_, _> = counts
+        .iter()
+        .filter(|((from, _), _)| from == "Many")
+        .collect();
+    assert_eq!(
+        from_many,
+        BTreeMap::from([(&("Many".to_owned(), "Shape".to_owned()), &1)]),
+        "`Many` implements `Shape` and nothing else: not itself, not `Clone`"
     );
     for phase in [
         "lsp.declared_bodies",
