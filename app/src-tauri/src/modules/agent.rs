@@ -102,6 +102,16 @@ const PRIOR_COMMANDS: &[(&str, &str, &str)] = &[
         "working",
         r#"if [ -n "$HYLLA_TERMINAL" ]; then if [ -n "$TMUX" ] && [ -n "$TMUX_PANE" ]; then printf '\033Ptmux;\033\033]777;notify;Hylla;working\007\033\\' > "$(tmux display -p -t "$TMUX_PANE" '#{pane_tty}')"; else printf '{"terminalSequence":"\\u001b]777;notify;Hylla;working\\u0007"}'; fi; fi; true"#,
     ),
+    (
+        "claude",
+        "working",
+        r#"if [ -n "$HYLLA_TERMINAL" ]; then if [ ! -t 0 ] && grep -Ec '"agent_id"[[:space:]]*:' > /dev/null; then :; else if [ -n "$TMUX" ] && [ -n "$TMUX_PANE" ]; then printf '\033Ptmux;\033\033]777;notify;Hylla;working\007\033\\' > "$(tmux display -p -t "$TMUX_PANE" '#{pane_tty}')"; else printf '{"terminalSequence":"\\u001b]777;notify;Hylla;working\\u0007"}'; fi; fi; fi; true"#,
+    ),
+    (
+        "claude",
+        "working",
+        r#"if [ -n "$HYLLA_TERMINAL" ]; then if [ ! -t 0 ] && awk '!cut { i = index($0, "\"tool_input\""); if (i) { $0 = substr($0, 1, i - 1); cut = 1 } if ($0 ~ /"agent_id"[[:space:]]*:/) found = 1 } END { exit !found }'; then :; else if [ -n "$TMUX" ] && [ -n "$TMUX_PANE" ]; then printf '\033Ptmux;\033\033]777;notify;Hylla;working\007\033\\' > "$(tmux display -p -t "$TMUX_PANE" '#{pane_tty}')"; else printf '{"terminalSequence":"\\u001b]777;notify;Hylla;working\\u0007"}'; fi; fi; fi; true"#,
+    ),
 ];
 
 fn is_prior(spec: &AgentSpec, marker: &str, command: &str) -> bool {
@@ -147,15 +157,6 @@ pub(crate) const IDLE_EVENT: &str = "idle";
 /// text cannot match.
 const IDLE_PROMPT_INPUT: &str = r#""notification_type"[[:space:]]*:[[:space:]]*"idle_prompt""#;
 
-/// Exits 0 when the hook input names a subagent: the `agent_id` key Claude
-/// Code puts among the input's common fields only when the hook fires inside
-/// one. Those fields come before the tool's own, so only the text before the
-/// first `"tool_input"` key is read: a tool's input or result may hold an
-/// `agent_id` key of its own. Escaped in a string value, neither key can
-/// match. It reads the whole input, so the agent's write of a long tool
-/// result never meets a closed pipe.
-const SUBAGENT_INPUT: &str = r#"awk '!cut { i = index($0, "\"tool_input\""); if (i) { $0 = substr($0, 1, i - 1); cut = 1 } if ($0 ~ /"agent_id"[[:space:]]*:/) found = 1 } END { exit !found }'"#;
-
 fn hook_command(spec: &AgentSpec, event: &str) -> Result<String, String> {
     match spec.delivery {
         // Claude's wait reads its input to say which wait it is. Input from a
@@ -167,12 +168,15 @@ fn hook_command(spec: &AgentSpec, event: &str) -> Result<String, String> {
                 r#"if [ -n "${TERMINAL_ENV}" ]; then if [ ! -t 0 ] && grep -Eq '{IDLE_PROMPT_INPUT}'; then {idle}; else {other}; fi; fi; true"#
             ))
         }
-        // A subagent's tool runs beside a wait of the main agent and ends
-        // none.
+        // Every tool that ran marks working, a subagent's too: one that ends
+        // a wait of the main agent costs at most one more notice for the
+        // agent's next ask, never a missed one. The input, a tool's whole
+        // result, is read to its end, so the agent's write of a long one
+        // never meets a closed pipe.
         Delivery::TerminalSequence if event == "working" => {
             let marker = claude_marker(event);
             Ok(format!(
-                r#"if [ -n "${TERMINAL_ENV}" ]; then if [ ! -t 0 ] && {SUBAGENT_INPUT}; then :; else {marker}; fi; fi; true"#
+                r#"if [ -n "${TERMINAL_ENV}" ]; then if [ ! -t 0 ]; then cat > /dev/null; fi; {marker}; fi; true"#
             ))
         }
         Delivery::TerminalSequence => {
@@ -696,69 +700,106 @@ mod tests {
         )
     }
 
-    /// A tool that ran, or a prompt sent, ends the wait in the main agent;
-    /// a subagent's tool runs beside a wait of the main agent and ends none.
-    /// Only the input's own `agent_id` marks a subagent: a tool's input or
-    /// result may hold that key too.
+    /// A prompt sent, or any tool that ran, marks working: the main agent's
+    /// or a subagent's, whatever `agent_id` its input or result holds.
     #[cfg(unix)]
     #[test]
-    fn claudes_working_hook_is_the_main_agents_alone() {
+    fn claudes_working_hook_marks_every_tool_that_ran() {
         let cmd = hook_command(spec("claude"), "working").expect("command");
-        let working = "\u{1b}]777;notify;Hylla;working\u{7}";
         let plain = (r#"{"command":"ls"}"#, r#"{"stdout":"a"}"#);
         let nested = r#"{"card":{"agent_id":"orch","title":"x"}}"#;
-        for (name, input, want) in [
+        for (name, input) in [
             (
                 "a prompt sent",
                 hook_input("UserPromptSubmit", json!({"prompt": "go"})),
-                Some(working),
             ),
             (
                 "a tool the main agent ran",
                 tool_run(false, plain.0, plain.1),
-                Some(working),
-            ),
-            (
-                "a tool whose input names the field in a string",
-                tool_run(false, r#"{"command":"echo '\"agent_id\": 1'"}"#, plain.1),
-                Some(working),
             ),
             (
                 "a main tool whose input holds the key",
                 tool_run(false, nested, plain.1),
-                Some(working),
             ),
             (
                 "a main tool whose result holds the key",
                 tool_run(false, plain.0, nested),
-                Some(working),
             ),
-            ("a subagent's tool", tool_run(true, plain.0, plain.1), None),
-            (
-                "a subagent's tool whose input holds the key",
-                tool_run(true, nested, nested),
-                None,
-            ),
+            ("a subagent's tool", tool_run(true, plain.0, plain.1)),
         ] {
             let (out, tty) = run_hook_with(&cmd, true, &[], &input);
             assert!(tty.is_empty(), "{name}");
-            match want {
-                Some(want) => assert_eq!(sequence(&out), want, "{name}"),
-                None => assert_eq!(out, "", "{name}"),
-            }
+            assert_eq!(
+                sequence(&out),
+                "\u{1b}]777;notify;Hylla;working\u{7}",
+                "{name}"
+            );
         }
     }
 
-    /// The working hook exactly as the build before it heard tools wrote it:
-    /// the form an existing install holds, built as that build built it.
+    /// Each working hook an earlier build wrote, exactly, built as that
+    /// build built it: an install that holds one is carried to today's.
     #[test]
-    fn our_previous_claude_working_hook_is_known_byte_for_byte() {
-        let before = format!(
-            r#"if [ -n "${TERMINAL_ENV}" ]; then {}; fi; true"#,
-            claude_marker("working")
-        );
-        assert_eq!(CLAUDE_WORKING_BEFORE_TOOLS, before);
-        assert!(is_prior(spec("claude"), "working", &before));
+    fn our_previous_claude_working_hooks_are_known_byte_for_byte() {
+        let marker = claude_marker("working");
+        let subagent = |check: &str| {
+            format!(
+                r#"if [ -n "${TERMINAL_ENV}" ]; then if [ ! -t 0 ] && {check}; then :; else {marker}; fi; fi; true"#
+            )
+        };
+        let forms = [
+            (
+                "before tools",
+                format!(r#"if [ -n "${TERMINAL_ENV}" ]; then {marker}; fi; true"#),
+            ),
+            (
+                "the subagent grep",
+                subagent(r#"grep -Ec '"agent_id"[[:space:]]*:' > /dev/null"#),
+            ),
+            (
+                "the subagent awk",
+                subagent(
+                    r#"awk '!cut { i = index($0, "\"tool_input\""); if (i) { $0 = substr($0, 1, i - 1); cut = 1 } if ($0 ~ /"agent_id"[[:space:]]*:/) found = 1 } END { exit !found }'"#,
+                ),
+            ),
+        ];
+        assert_eq!(forms[0].1, CLAUDE_WORKING_BEFORE_TOOLS);
+        let today = hook_command(spec("claude"), "working").unwrap();
+        for (name, form) in &forms {
+            assert!(is_prior(spec("claude"), "working", form), "{name}");
+            assert_ne!(*form, today, "{name}");
+        }
+    }
+
+    /// An install that holds this build's set with an earlier working hook
+    /// under both events moves to today's command, and gains no second tool
+    /// hook.
+    #[test]
+    fn an_earlier_tool_hook_install_moves_to_todays_command() {
+        let s = spec("claude");
+        let today = hook_command(s, "working").unwrap();
+        let earlier: Vec<&str> = PRIOR_COMMANDS
+            .iter()
+            .filter(|(agent, m, prior)| {
+                *agent == "claude" && *m == "working" && *prior != CLAUDE_WORKING_BEFORE_TOOLS
+            })
+            .map(|(_, _, prior)| *prior)
+            .collect();
+        assert_eq!(earlier.len(), 2);
+        for prior in earlier {
+            let mut config = merge_hooks(json!({}), s).unwrap();
+            for event in ["UserPromptSubmit", "PostToolUse"] {
+                config["hooks"][event][0]["hooks"][0]["command"] = json!(prior);
+            }
+            let out = migrate_config(config, s)
+                .unwrap()
+                .expect("the install is carried forward");
+            assert!(hooks_current(s, &out.to_string()), "{prior}: {out}");
+            for event in ["UserPromptSubmit", "PostToolUse"] {
+                assert_eq!(commands(&out, event), vec![today.clone()], "{prior}");
+            }
+            assert_eq!(migrate_config(out, s).unwrap(), None, "{prior}: again");
+        }
     }
 
     const CLAUDE_WORKING_BEFORE_TOOLS: &str = r#"if [ -n "$HYLLA_TERMINAL" ]; then if [ -n "$TMUX" ] && [ -n "$TMUX_PANE" ]; then printf '\033Ptmux;\033\033]777;notify;Hylla;working\007\033\\' > "$(tmux display -p -t "$TMUX_PANE" '#{pane_tty}')"; else printf '{"terminalSequence":"\\u001b]777;notify;Hylla;working\\u0007"}'; fi; fi; true"#;

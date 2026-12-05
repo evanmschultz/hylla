@@ -571,7 +571,8 @@ fn adopt_from(
                 ring_bytes: listed.ring_bytes,
             })?,
         };
-        sessions.write_map().insert(id, session);
+        sessions.write_map().insert(id, session.clone());
+        session.tell_replayed(id);
         // Control is the terminal's, kept by the daemon: a launch starts from
         // it rather than handing every terminal back to this computer.
         if let Some(owner) = &listed.owner {
@@ -4217,8 +4218,9 @@ mod tests {
 
         /// A wait that began before this launch attached is in the history
         /// the daemon hands back: the adopted terminal tells it once, as
-        /// replayed, before any live signal; the phone hears it too, and a
-        /// page that mounts later reads it, replayed, in the standings.
+        /// replayed, only once it is in the map, so a page that asks as it is
+        /// told reads it too; the phone hears it, and a page that mounts
+        /// later reads it, replayed, in the standings.
         #[test]
         fn an_adopted_terminal_tells_a_wait_that_began_before_it_attached() {
             let _fresh = crate::modules::remote::testing::fresh();
@@ -4242,8 +4244,12 @@ mod tests {
             adopt_from(link, &map, &next, |found| {
                 let id = found.id;
                 let into = told.clone();
+                let listed = map.clone();
                 let mut host = host(&map, id);
-                host.on_standing = Box::new(move |now| into.lock().unwrap().push(now));
+                host.on_standing = Box::new(move |now| {
+                    let in_map = listed.read().unwrap().contains_key(&id);
+                    into.lock().unwrap().push((now, in_map));
+                });
                 session::adopt_with(link, found, None, host)
             })
             .expect("adoption");
@@ -4261,7 +4267,7 @@ mod tests {
             };
             assert_eq!(
                 (told.lock().unwrap().clone(), phone, listed),
-                (vec![replayed.clone()], vec![want], vec![replayed])
+                (vec![(replayed.clone(), true)], vec![want], vec![replayed])
             );
         }
 

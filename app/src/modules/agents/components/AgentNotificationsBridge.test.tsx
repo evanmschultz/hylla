@@ -280,7 +280,9 @@ describe("terminal attention as a notice", () => {
 
   // The desktop says where every terminal stands when the bridge asks, after
   // it listens: a standing it emitted before anyone listened, or before the
-  // page reloaded, is not lost.
+  // page reloaded, is not lost. A page before this one may have told each
+  // wait, so every wait in the answer is one bell row and no notice; and an
+  // answer of no agent never ends a session the store holds.
   it("asks the desktop where each terminal stands once it listens", async () => {
     const standing = (replayed: boolean) => ({
       id: PTY,
@@ -290,14 +292,30 @@ describe("terminal attention as a notice", () => {
       idle: false,
       replayed,
     });
+    const none = { ...standing(false), agent: null, state: null };
     const cases = [
-      ["a replayed wait", [standing(true)], { posted: 0, bell: 1 }],
-      // A notice told lands in the bell too.
-      ["a live wait", [standing(false)], { posted: 1, bell: 1 }],
-      ["no terminal", [], { posted: 0, bell: 0 }],
+      [
+        "a replayed wait",
+        [standing(true)],
+        false,
+        { posted: 0, bell: 1, status: "waiting" },
+      ],
+      [
+        "a wait a page before the reload told",
+        [standing(false)],
+        false,
+        { posted: 0, bell: 1, status: "waiting" },
+      ],
+      [
+        "no agent, for a session the store holds",
+        [none],
+        true,
+        { posted: 0, bell: 0, status: "working" },
+      ],
+      ["no terminal", [], false, { posted: 0, bell: 0, status: undefined }],
     ] as const;
     const seen: Record<string, unknown> = {};
-    for (const [name, standings] of cases) {
+    for (const [name, standings, holds] of cases) {
       let listeningWhenAsked = -1;
       ipc.answer = (cmd, args) => {
         if (cmd !== "pty_agent_standings") return desktop(cmd, args);
@@ -307,6 +325,7 @@ describe("terminal attention as a notice", () => {
       held.ptys.push(PTY);
       await renderPane({ leafId: LEAF });
       await waitFor(() => expect(session.ptyIdForLeaf(LEAF)).toBe(PTY));
+      if (holds) useAgentStore.getState().start(LEAF, 2, "codex");
       const before = ipc.listening(SIGNAL);
       render(
         <AgentNotificationsBridge
@@ -324,6 +343,7 @@ describe("terminal attention as a notice", () => {
         listenedFirst: listeningWhenAsked === before + 1,
         posted: posted().length,
         bell: useAgentStore.getState().notifications.length,
+        status: useAgentStore.getState().sessions[LEAF]?.status,
       };
       startAfresh();
       ipc.reset(desktop);
@@ -331,9 +351,66 @@ describe("terminal attention as a notice", () => {
 
     expect(seen).toEqual(
       Object.fromEntries(
-        cases.map(([name, , want]) => [name, { listenedFirst: true, ...want }]),
+        cases.map(([name, , , want]) => [
+          name,
+          { listenedFirst: true, ...want },
+        ]),
       ),
     );
+  });
+
+  // A live signal heard while the ask is out may be newer than the answer:
+  // the answer never rolls the pane back, and the agent's next ask is told.
+  it("an answer older than a live signal never rolls the pane back", async () => {
+    let answer: (standings: unknown) => void = () => {};
+    ipc.answer = (cmd, args) =>
+      cmd === "pty_agent_standings"
+        ? new Promise((r) => {
+            answer = r;
+          })
+        : desktop(cmd, args);
+    held.ptys.push(PTY);
+    await renderPane({ leafId: LEAF });
+    await waitFor(() => expect(session.ptyIdForLeaf(LEAF)).toBe(PTY));
+    render(
+      <AgentNotificationsBridge
+        tabs={tabs()}
+        activeId={9}
+        activeSpaceId={SPACE}
+        onActivate={vi.fn()}
+      />,
+    );
+    await waitFor(() =>
+      expect(ipc.argsOf("pty_agent_standings")).toHaveLength(1),
+    );
+    const signal = (payload: Record<string, unknown>) =>
+      act(() => ipc.emit(SIGNAL, payload));
+
+    signal({ id: PTY, kind: "working", agent: null, idle: false });
+    await act(async () => {
+      answer([
+        {
+          id: PTY,
+          kind: "now",
+          agent: "codex",
+          state: "attention",
+          idle: false,
+          replayed: false,
+        },
+      ]);
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    const answered = {
+      status: useAgentStore.getState().sessions[LEAF]?.status,
+      posted: posted().length,
+      bell: useAgentStore.getState().notifications.length,
+    };
+    signal({ id: PTY, kind: "attention", agent: null, idle: false });
+
+    expect({ answered, posted: posted().length }).toEqual({
+      answered: { status: "working", posted: 0, bell: 0 },
+      posted: 1,
+    });
   });
 
   it("in a private tab carries the fixed words and is marked private", async () => {

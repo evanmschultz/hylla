@@ -99,7 +99,11 @@ pub struct Session {
     /// Counts the chunks the reader takes from the program, so a repaint can
     /// wait for output read after its resize call.
     pub(super) printed: Arc<Printed>,
+    /// The host's `on_standing`, until [`Session::tell_replayed`] takes it.
+    on_standing: Mutex<Option<OnStanding>>,
 }
+
+pub(super) type OnStanding = Box<dyn FnOnce(AgentNowSignal) + Send>;
 
 /// The count a new session keeps of its program's output.
 fn printed() -> Arc<Printed> {
@@ -399,6 +403,27 @@ impl Session {
         AgentNowSignal::standing(id, lock(&self.agent).as_ref())
     }
 
+    /// Tells the host, once, where the attached history left terminal `id`'s
+    /// agent. Called once the session is in the map, so a page that listens
+    /// hears it and one that asks after reads it. A live signal since then
+    /// was told itself and ends the replayed standing, so nothing is told.
+    pub(super) fn tell_replayed(&self, id: u32) {
+        let Some(tell) = lock(&self.on_standing).take() else {
+            return;
+        };
+        let now = lock(&self.agent);
+        let told = AgentNowSignal::standing(id, now.as_ref());
+        if !told.replayed {
+            return;
+        }
+        log::info!(
+            "pty id={id}: agent now {}{} (replayed)",
+            told.state.unwrap_or("none"),
+            if told.idle { ", idle" } else { "" }
+        );
+        tell(told);
+    }
+
     /// The only way to resize: wait for the turn, then size through it.
     pub(super) fn sizing(&self) -> Sizing<'_> {
         Sizing {
@@ -610,10 +635,11 @@ fn declared_fanout(cascade: &hylla_config::Cascade) -> Result<Option<Arc<Fanout>
 /// `AppHandle` of its own, so it runs unchanged without a Tauri app.
 pub(super) struct SessionHost {
     pub on_agent: Box<dyn Fn(AgentSignal) + Send>,
-    /// Runs once, before any live signal, with where the agent stood when the
-    /// history the terminal was attached with ended; never when no agent
-    /// stood there. A wait that began before this app attached is told so.
-    pub on_standing: Box<dyn FnOnce(AgentNowSignal) + Send>,
+    /// Runs at most once, from [`Session::tell_replayed`], with where the
+    /// agent stood when the history the terminal was attached with ended;
+    /// never when no agent stood there or a live signal came first. A wait
+    /// that began before this app attached is told so.
+    pub on_standing: OnStanding,
     /// Runs once the child has exited and its last output is delivered.
     pub on_reaped: Box<dyn FnOnce() + Send>,
     /// Runs once when the shell exits by itself or is ended, after the page
@@ -996,6 +1022,7 @@ pub(super) fn ended(
         resizing: Mutex::default(),
         agent: Arc::default(),
         printed: printed(),
+        on_standing: Mutex::default(),
     })
 }
 
@@ -1081,6 +1108,7 @@ fn start_daemon_session(
         resizing: Mutex::default(),
         agent: Arc::new(Mutex::new(standing.clone())),
         printed: printed(),
+        on_standing: Mutex::default(),
     });
     start_threads(
         id,
@@ -1256,6 +1284,7 @@ pub(super) fn spawn_command(
         resizing: Mutex::default(),
         agent: Arc::default(),
         printed: printed(),
+        on_standing: Mutex::default(),
     });
     let exit = Exit::Child(child, reaping);
     let agent = (AgentDetector::new(), None);
@@ -1301,14 +1330,13 @@ fn start_threads(
     } = host;
     let agent_now = session.agent.clone();
     let (mut agent_detect, standing) = agent;
-    let standing = standing.map(|s| AgentNowSignal::standing(id, Some(&s)));
+    let standing = AgentNowSignal::standing(id, standing.as_ref());
+    if standing.replayed {
+        *lock(&session.on_standing) = Some(on_standing);
+    }
     // One line per change, so a live check shows where a wait stops without
     // a line for every tool the agent runs.
-    let last = std::cell::Cell::new(
-        standing
-            .as_ref()
-            .and_then(|s| s.state.map(|state| (state, s.idle))),
-    );
+    let last = std::cell::Cell::new(standing.state.map(|state| (state, standing.idle)));
     let on_agent = move |signal: AgentSignal| {
         let state = (signal.kind, signal.idle);
         if last.replace(Some(state)) != Some(state) {
@@ -1326,16 +1354,6 @@ fn start_threads(
     let reader_thread = thread::Builder::new()
         .name("hylla-pty-reader".into())
         .spawn(move || -> Ended {
-            // Told on this thread before the first read, so it comes before
-            // every live signal.
-            if let Some(told) = standing {
-                log::info!(
-                    "pty id={id}: agent now {}{} (replayed)",
-                    told.state.unwrap_or("none"),
-                    if told.idle { ", idle" } else { "" }
-                );
-                on_standing(told);
-            }
             let mut filtered: Vec<u8> = Vec::with_capacity(READ_BUF);
             let mut da_filter = DaFilter::new();
             let mut dropped_bytes: u64 = 0;
@@ -1721,6 +1739,7 @@ mod tests {
             resizing: Mutex::default(),
             agent: Arc::default(),
             printed: printed(),
+            on_standing: Mutex::default(),
         });
 
         assert!(
@@ -1779,6 +1798,7 @@ mod tests {
             resizing: Mutex::default(),
             agent: Arc::default(),
             printed: printed(),
+            on_standing: Mutex::default(),
         });
 
         drop_session(session);
@@ -1830,6 +1850,7 @@ mod tests {
             resizing: Mutex::default(),
             agent: Arc::default(),
             printed: printed(),
+            on_standing: Mutex::default(),
         }
     }
 

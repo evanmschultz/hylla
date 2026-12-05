@@ -919,6 +919,9 @@ pub enum PostError {
     /// The main thread did not take the notice in time, and it was
     /// cancelled, so it never shows late.
     TimedOut,
+    /// macOS is still asking the person whether Hylla may show notices, and
+    /// this post's wait for the answer ran out.
+    Asking,
     /// Anything else, in words the person can read.
     Failed(String),
 }
@@ -931,6 +934,7 @@ impl PostError {
             Self::NoCentre => "no_centre",
             Self::Refused => "refused",
             Self::TimedOut => "timed_out",
+            Self::Asking => "asking",
             Self::Failed(_) => "failed",
         }
     }
@@ -942,6 +946,7 @@ impl std::fmt::Display for PostError {
             Self::NoCentre => "macOS gives this process no notification center (it is not an app bundle); nothing was shown",
             Self::Refused => "macOS does not let Hylla show notices: System Settings > Notifications > Hylla",
             Self::TimedOut => "the main thread did not hand the notice to macOS in time; it was not shown",
+            Self::Asking => "macOS is asking whether Hylla may show notices; answer it, and the next notice shows",
             Self::Failed(why) => why,
         })
     }
@@ -992,6 +997,98 @@ impl Handover {
     }
 }
 
+/// Hands the person's answer to the ask that is out; called once.
+#[cfg(any(target_os = "macos", test))]
+type AskAnswer = Box<dyn FnOnce(Result<bool, PostError>) + Send>;
+
+/// One ask of the person at a time. macOS shows one prompt, so every post
+/// made while it is out waits on that same answer instead of asking again.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Default)]
+struct OneAsk(Arc<(std::sync::Mutex<AskRounds>, std::sync::Condvar)>);
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct AskRounds {
+    /// How many asks were started.
+    started: u64,
+    /// The ask still waiting on the person, by its number.
+    out: Option<u64>,
+    /// The newest answer, with the number of its ask.
+    answered: Option<(u64, Result<bool, PostError>)>,
+    /// How many posts wait on an answer now.
+    waiting: usize,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl OneAsk {
+    fn rounds(&self) -> std::sync::MutexGuard<'_, AskRounds> {
+        let (rounds, _) = &*self.0;
+        rounds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The person's answer: from the ask that is out, or from a new one that
+    /// `start` makes and hands the given [`AskAnswer`]. Waits up to `bound`.
+    ///
+    /// # Errors
+    /// [`PostError::Asking`] when the person has not answered within `bound`;
+    /// otherwise what the ask answered.
+    fn answer(
+        &self,
+        start: impl FnOnce(AskAnswer),
+        bound: std::time::Duration,
+    ) -> Result<bool, PostError> {
+        let mut rounds = self.rounds();
+        let mine = if let Some(out) = rounds.out {
+            out
+        } else {
+            rounds.started += 1;
+            let mine = rounds.started;
+            rounds.out = Some(mine);
+            drop(rounds);
+            let me = self.clone();
+            start(Box::new(move |said| me.settle(mine, said)));
+            rounds = self.rounds();
+            mine
+        };
+        rounds.waiting += 1;
+        let (_, answered) = &*self.0;
+        let (mut rounds, _) = answered
+            .wait_timeout_while(
+                rounds,
+                bound,
+                |r| !matches!(&r.answered, Some((n, _)) if *n >= mine),
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rounds.waiting -= 1;
+        match &rounds.answered {
+            Some((n, said)) if *n >= mine => said.clone(),
+            _ => Err(PostError::Asking),
+        }
+    }
+
+    fn settle(&self, round: u64, said: Result<bool, PostError>) {
+        let mut rounds = self.rounds();
+        if rounds.out == Some(round) {
+            rounds.out = None;
+        }
+        if rounds.answered.as_ref().is_none_or(|(n, _)| *n < round) {
+            rounds.answered = Some((round, said));
+        }
+        drop(rounds);
+        let (_, answered) = &*self.0;
+        answered.notify_all();
+    }
+
+    /// How many posts wait on an answer now.
+    #[cfg(test)]
+    fn waiting(&self) -> usize {
+        self.rounds().waiting
+    }
+}
+
 /// What macOS says about Hylla's notices
 /// (`UNAuthorizationStatus`), as [`post_verdict`] reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1026,8 +1123,8 @@ impl Authorization {
 /// has no notification center.
 ///
 /// # Errors
-/// macOS refuses Hylla's notices, the person said no, or macOS could not be
-/// asked.
+/// macOS refuses Hylla's notices, the person said no or has not answered yet,
+/// or macOS could not be asked.
 pub fn post_verdict(
     status: Result<Authorization, PostError>,
     ask: impl FnOnce() -> Result<bool, PostError>,

@@ -25,7 +25,7 @@ use std::collections::HashSet;
 use std::ffi::{c_char, c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -39,8 +39,8 @@ use objc2_foundation::{
 use tauri::{Emitter, Manager};
 
 use super::{
-    launch, notice_id, post_verdict, why_no_target, Authorization, Handover, LostReason,
-    NoticeTarget, PostError, Targets, NOTICE_LOST_EVENT, NOTICE_OPEN_EVENT,
+    launch, notice_id, post_verdict, why_no_target, AskAnswer, Authorization, Handover, LostReason,
+    NoticeTarget, OneAsk, PostError, Targets, NOTICE_LOST_EVENT, NOTICE_OPEN_EVENT,
 };
 
 /// The app a click reaches, set at launch.
@@ -205,8 +205,11 @@ fn open(app: tauri::AppHandle, opened: Result<Option<NoticeTarget>, LostReason>)
 
 /// How long macOS has to say whether Hylla may show notices.
 const SETTINGS_WAIT: Duration = Duration::from_secs(5);
-/// How long the person has to answer macOS's first ask.
+/// How long a post waits for the person's answer to macOS's first ask.
 const ASK_WAIT: Duration = Duration::from_secs(60);
+
+/// The one ask of the person this run has out, if any.
+static ASKING: LazyLock<OneAsk> = LazyLock::new(OneAsk::default);
 /// How long the main thread has to hand the notice to macOS.
 const MAIN_WAIT: Duration = Duration::from_secs(5);
 
@@ -222,8 +225,8 @@ extern "C" {}
 /// blocking work, never the main thread or an async worker.
 ///
 /// # Errors
-/// Called on the main thread; macOS does not let Hylla show notices, or could
-/// not be asked; the process has no notification center; the main thread did
+/// Called on the main thread; macOS does not let Hylla show notices, could
+/// not be asked, or the person did not answer its ask in time; the process has no notification center; the main thread did
 /// not take the notice in time, and it was cancelled.
 pub fn post(
     app: &tauri::AppHandle,
@@ -239,7 +242,9 @@ pub fn post(
     }
     let _ = APP.set(app.clone()); // WHY: the handle is the same for every post and for install; the first one set wins.
     let center = authorization_center()?;
-    post_verdict(read_authorization(&center), || ask_authorization(&center))?;
+    post_verdict(read_authorization(&center), || {
+        ASKING.answer(|answer| ask_authorization(&center, answer), ASK_WAIT)
+    })?;
     let id = notice_id(launch());
     let (title, body) = (title.to_owned(), body.to_owned());
     let (done, handed) = mpsc::channel();
@@ -254,9 +259,8 @@ pub fn post(
         let _ = done.send(hand_to_macos(&id, &title, &body, target));
     })
     .map_err(|e| PostError::Failed(format!("the notice could not reach the main thread: {e}")))?;
-    let dropped = || {
-        PostError::Failed("the main thread dropped the notice before macOS had it".to_owned())
-    };
+    let dropped =
+        || PostError::Failed("the main thread dropped the notice before macOS had it".to_owned());
     match handed.recv_timeout(MAIN_WAIT) {
         Ok(shown) => shown,
         Err(RecvTimeoutError::Timeout) if handover.cancel() => Err(PostError::TimedOut),
@@ -372,11 +376,11 @@ fn read_authorization(center: &AnyObject) -> Result<Authorization, PostError> {
     }
 }
 
-/// Asks the person whether Hylla may show notices, with alerts and sound, and
-/// waits for their answer.
-fn ask_authorization(center: &AnyObject) -> Result<bool, PostError> {
-    let (tx, rx) = mpsc::channel();
-    let answer = RcBlock::new(move |granted: Bool, error: *mut AnyObject| {
+/// Asks the person whether Hylla may show notices, with alerts and sound;
+/// macOS hands their answer to `answer` when they give it.
+fn ask_authorization(center: &AnyObject, answer: AskAnswer) {
+    let answer = Mutex::new(Some(answer));
+    let heard = RcBlock::new(move |granted: Bool, error: *mut AnyObject| {
         let said = catch_unwind(AssertUnwindSafe(|| {
             if granted.as_bool() {
                 return Ok(true);
@@ -397,8 +401,10 @@ fn ask_authorization(center: &AnyObject) -> Result<bool, PostError> {
                 "Hylla failed while reading macOS's answer about notices".to_owned(),
             ))
         });
-        // WHY ignored: past ASK_WAIT the caller stopped waiting and said so.
-        let _ = tx.send(said);
+        let taken = answer.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(answer) = taken {
+            answer(said);
+        }
     });
     log::info!("notices: asking the person whether Hylla may show notices");
     // SAFETY: the options are an NSUInteger, and the block takes the BOOL and
@@ -407,15 +413,9 @@ fn ask_authorization(center: &AnyObject) -> Result<bool, PostError> {
         let _: () = msg_send![
             center,
             requestAuthorizationWithOptions: ALERT_AND_SOUND,
-            completionHandler: &*answer
+            completionHandler: &*heard
         ];
     }
-    rx.recv_timeout(ASK_WAIT).map_err(|_| {
-        PostError::Failed(
-            "macOS is asking whether Hylla may show notices; answer it, and the next notice shows"
-                .to_owned(),
-        )
-    })?
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]

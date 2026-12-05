@@ -1157,7 +1157,11 @@ async fn a_desktop_notice_that_fails_still_reaches_the_phone() {
         &work,
         &request(NoticeKind::Attention),
         |_| AWAY,
-        |_| refused(PostError::Failed("Notification Center refused it".to_owned())),
+        |_| {
+            refused(PostError::Failed(
+                "Notification Center refused it".to_owned(),
+            ))
+        },
         |_| Some(4242),
         crate::modules::pty::ids::identity,
     )
@@ -1170,7 +1174,9 @@ async fn a_desktop_notice_that_fails_still_reaches_the_phone() {
     );
     assert_eq!(
         outcome.desktop_error,
-        Some(PostError::Failed("Notification Center refused it".to_owned())),
+        Some(PostError::Failed(
+            "Notification Center refused it".to_owned()
+        )),
         "the desktop's failure is reported"
     );
     assert_eq!(outcome.phone_error, None, "{outcome:?}");
@@ -1184,7 +1190,11 @@ async fn a_desktop_notice_that_fails_still_reaches_the_phone() {
         &work,
         &request(NoticeKind::Attention),
         |_| AWAY,
-        |_| refused(PostError::Failed("Notification Center refused it".to_owned())),
+        |_| {
+            refused(PostError::Failed(
+                "Notification Center refused it".to_owned(),
+            ))
+        },
         |_| Some(4242),
         crate::modules::pty::ids::identity,
     )
@@ -1197,37 +1207,91 @@ async fn a_desktop_notice_that_fails_still_reaches_the_phone() {
     );
 }
 
-/// A banner macOS refuses is never the end of it: a notice the phone was not
-/// due, because the person is at the desk, is pushed to the phone instead.
+/// A banner macOS refuses, or one still waiting on the person's answer to
+/// macOS's ask, is never the end of it: a notice the phone was not due,
+/// because the person is at the desk, is pushed to the phone instead.
 #[tokio::test]
-async fn a_post_macos_refuses_is_heard_on_the_phone() {
-    let (base, log) = spawn_recording_fixture_server(200, Vec::new());
-    let db = settings_declared(&base).await;
+async fn a_post_macos_refuses_or_still_asks_about_is_heard_on_the_phone() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open_work(&dir).await;
-    let outcome = deliver(
-        &db,
-        &work,
-        &request(NoticeKind::LongCommand),
-        |_| AT_DESK,
-        |_| refused(PostError::Refused),
-        |_| Some(4242),
-        crate::modules::pty::ids::identity,
-    )
-    .await
-    .expect("delivered");
+    let cases = [
+        ("refused", PostError::Refused),
+        ("asking", PostError::Asking),
+    ];
+    for (kind, why) in cases {
+        let (base, log) = spawn_recording_fixture_server(200, Vec::new());
+        let db = settings_declared(&base).await;
+        let outcome = deliver(
+            &db,
+            &work,
+            &request(NoticeKind::LongCommand),
+            |_| AT_DESK,
+            |_| refused(why.clone()),
+            |_| Some(4242),
+            crate::modules::pty::ids::identity,
+        )
+        .await
+        .expect(kind);
+        assert_eq!(
+            (outcome.desktop, outcome.phone),
+            (DesktopRoute::System, PhoneRoute::Sent),
+            "{kind}: {outcome:?}"
+        );
+        // The webview tells a standing reason from one failed post by `kind`.
+        assert_eq!(
+            serde_json::to_value(&outcome).expect("outcome")["desktopError"],
+            serde_json::json!({"kind": kind, "message": why.to_string()}),
+            "{kind}: {outcome:?}"
+        );
+        assert_eq!(
+            log.lock().expect("log").len(),
+            1,
+            "{kind}: the phone heard nothing"
+        );
+    }
+}
+
+/// macOS asks the person once: a post that comes while the ask is out waits
+/// on that same answer, and a post whose bound runs out before the person
+/// answers fails as still asking.
+#[test]
+fn posts_during_one_ask_share_its_answer_and_one_past_its_bound_is_asking() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let ask = OneAsk::default();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let (keep, kept) = std::sync::mpsc::channel::<AskAnswer>();
+    let counting = |starts: Arc<AtomicUsize>, keep: std::sync::mpsc::Sender<AskAnswer>| {
+        move |answer: AskAnswer| {
+            starts.fetch_add(1, Ordering::SeqCst);
+            keep.send(answer).expect("the test holds the answer");
+        }
+    };
+    let short = std::time::Duration::from_millis(10);
     assert_eq!(
-        (outcome.desktop, outcome.phone),
-        (DesktopRoute::System, PhoneRoute::Sent),
-        "{outcome:?}"
+        ask.answer(counting(starts.clone(), keep.clone()), short),
+        Err(PostError::Asking),
+        "the first post's bound ran out before the person answered"
     );
-    // The webview tells a standing refusal from one failed post by `kind`.
+    let second = std::thread::spawn({
+        let (ask, starts, keep) = (ask.clone(), starts.clone(), keep.clone());
+        move || ask.answer(counting(starts, keep), std::time::Duration::from_secs(20))
+    });
+    while ask.waiting() == 0 {
+        std::thread::yield_now();
+    }
+    kept.recv().expect("the first post asked")(Ok(true));
+    assert_eq!(second.join().expect("the second post"), Ok(true));
+    assert_eq!(starts.load(Ordering::SeqCst), 1, "macOS was asked twice");
     assert_eq!(
-        serde_json::to_value(&outcome).expect("outcome")["desktopError"],
-        serde_json::json!({"kind": "refused", "message": PostError::Refused.to_string()}),
-        "{outcome:?}"
+        ask.answer(counting(starts.clone(), keep), short),
+        Err(PostError::Asking),
+        "a post after the answer waits on a new ask"
     );
-    assert_eq!(log.lock().expect("log").len(), 1, "the phone heard nothing");
+    assert_eq!(
+        starts.load(Ordering::SeqCst),
+        2,
+        "a post after the answer did not ask"
+    );
 }
 
 /// A failed post pushes instead only where the desk alone held the phone
@@ -1373,6 +1437,7 @@ fn a_failed_post_tells_the_webview_its_kind_and_words() {
         (PostError::NoCentre, "no_centre"),
         (PostError::Refused, "refused"),
         (PostError::TimedOut, "timed_out"),
+        (PostError::Asking, "asking"),
         (PostError::Failed("it broke".to_owned()), "failed"),
     ];
     for (error, kind) in cases {

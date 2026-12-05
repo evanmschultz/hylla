@@ -234,6 +234,50 @@ function handleSignal(
   }
 }
 
+/**
+ * Takes up what the desktop answered when the page asked where every
+ * terminal stands. An earlier page may have told each wait already, so a
+ * wait is only a bell row, and the agent's next live ask is told. `heard`
+ * holds the last live signal for each terminal since the ask went out: the
+ * answer may be older than it, so only the agent it names is taken, and
+ * only when no live signal named one. An answer of no agent never ends a
+ * session the store holds.
+ */
+function takeAnswer(
+  sig: AgentSignal,
+  heard: Map<number, AgentSignal>,
+  ctx: Ctx,
+  standing: Map<number, Standing>,
+): void {
+  if (sig.kind !== "now") return;
+  const live = heard.get(sig.id);
+  if (live) {
+    // Only a start or a standing names the agent, and either is known here.
+    if (
+      sig.agent === null ||
+      standing.get(sig.id) !== undefined ||
+      live.kind === "now" ||
+      live.kind === "started" ||
+      live.kind === "exited"
+    ) {
+      return;
+    }
+    handleSignal(
+      { ...sig, state: live.kind, idle: live.idle, replayed: false },
+      ctx,
+      standing,
+    );
+    return;
+  }
+  if (sig.agent === null) {
+    const leafId = leafFor(sig.id, ctx.tabs);
+    if (leafId !== null && useAgentStore.getState().sessions[leafId]) return;
+    handleSignal(sig, ctx, standing);
+    return;
+  }
+  handleSignal({ ...sig, replayed: true }, ctx, standing);
+}
+
 export function AgentNotificationsBridge({
   tabs,
   activeId,
@@ -263,9 +307,11 @@ export function AgentNotificationsBridge({
     let alive = true;
     let unlisten: (() => void) | undefined;
     const standing = standingRef.current;
-    listen<AgentSignal>("hylla:agent-signal", (e) =>
-      handleSignal(e.payload, ctxRef.current, standing),
-    )
+    let heard: Map<number, AgentSignal> | null = null;
+    listen<AgentSignal>("hylla:agent-signal", (e) => {
+      heard?.set(e.payload.id, e.payload);
+      handleSignal(e.payload, ctxRef.current, standing);
+    })
       .then(async (u) => {
         if (!alive) {
           u();
@@ -275,10 +321,16 @@ export function AgentNotificationsBridge({
         // Asked only once listening, so no change falls between the answer
         // and the signals: a standing the desktop emitted before this page
         // listened, or before it reloaded, is not lost.
-        const standings = await invoke<AgentSignal[]>("pty_agent_standings");
-        if (!alive || !Array.isArray(standings)) return;
-        for (const sig of standings) {
-          handleSignal(sig, ctxRef.current, standing);
+        const since = new Map<number, AgentSignal>();
+        heard = since;
+        try {
+          const standings = await invoke<AgentSignal[]>("pty_agent_standings");
+          if (!alive || !Array.isArray(standings)) return;
+          for (const sig of standings) {
+            takeAnswer(sig, since, ctxRef.current, standing);
+          }
+        } finally {
+          heard = null;
         }
       })
       .catch(() => {});
