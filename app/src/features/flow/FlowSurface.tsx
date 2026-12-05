@@ -137,6 +137,8 @@ export interface FlowNodeContent {
 export interface FlowEdgeContent {
   readonly id: string;
   readonly kind: "level" | "wait";
+  /** How many links the line stands for; above one, the line says so. */
+  readonly count?: number;
 }
 
 export interface FlowSurfaceProps {
@@ -398,6 +400,33 @@ function runPath(
   const path = new SvgPath();
   traceRun(points, from, to, layout.direction, layout.bend, path);
   return path.d;
+}
+
+/** The point halfway along a run of points, by length. */
+function midPoint(
+  points: ArrayLike<number>,
+  from: number,
+  to: number,
+): [number, number] {
+  let total = 0;
+  for (let p = from + 1; p < to; p += 1) {
+    total += Math.hypot(
+      points[2 * p] - points[2 * p - 2],
+      points[2 * p + 1] - points[2 * p - 1],
+    );
+  }
+  let left = total / 2;
+  for (let p = from + 1; p < to; p += 1) {
+    const x0 = points[2 * p - 2];
+    const y0 = points[2 * p - 1];
+    const step = Math.hypot(points[2 * p] - x0, points[2 * p + 1] - y0);
+    if (step >= left && step > 0) {
+      const t = left / step;
+      return [x0 + t * (points[2 * p] - x0), y0 + t * (points[2 * p + 1] - y0)];
+    }
+    left -= step;
+  }
+  return [points[2 * from], points[2 * from + 1]];
 }
 
 /** Where the boxes of the first level lie across the flow; none when it has none. */
@@ -1073,6 +1102,38 @@ export function FlowSurface({
     // Lit lines last, so they sit on top.
     lines.sort((a, b) => Number(a.on) - Number(b.on));
 
+    // A line that stands for several links says how many, halfway along it.
+    const counts: ReactElement[] = [];
+    for (const e of drawn) {
+      const count = edges[e]?.count ?? 1;
+      const run = count > 1 ? edgeRun(layout, e) : null;
+      if (run === null) continue;
+      const ends = straight.get(e);
+      const [x, y] =
+        drawnStraight(layout.route[e]) && ends !== undefined
+          ? midPoint(ends, 0, ends.length / 2)
+          : midPoint(layout.points, run[0], run[1]);
+      const upper = edgeEnds?.upper[e];
+      const lower = edgeEnds?.lower[e];
+      const between =
+        upper === undefined || lower === undefined
+          ? ""
+          : ` between ${nodes[upper]?.title ?? ""} and ${nodes[lower]?.title ?? ""}`;
+      const on = litEdges?.has(edges[e]?.id ?? "") ?? false;
+      counts.push(
+        <span
+          key={`c${e}`}
+          className="flow-edge-count"
+          role="img"
+          aria-label={`${count} links${between}`}
+          data-dim={shown && !on ? "" : undefined}
+          style={{ left: x, top: y }}
+        >
+          {`${count} links`}
+        </span>,
+      );
+    }
+
     const ids =
       visible.nodes.includes(focused ?? -1) ||
       focused === null ||
@@ -1229,6 +1290,7 @@ export function FlowSurface({
             />
           ))}
         </svg>
+        {counts}
         {headers}
         {boxes}
       </>
@@ -1242,6 +1304,7 @@ export function FlowSurface({
     layout,
     nodes,
     edges,
+    edgeEnds,
     edgeIndex,
     loops,
     straight,

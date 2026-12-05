@@ -268,6 +268,41 @@ describe("FlowSurface", () => {
     ]);
   });
 
+  it("says on a line how many links it stands for, named with its two boxes, and nothing on a line of one", () => {
+    const bench = benchGraph(12, 3);
+    const laid = levelLayout(bench.graph, { blockHeader: 24 });
+    const k = laid.route.indexOf(EdgeRoute.routed);
+    const one = laid.route.indexOf(EdgeRoute.routed, k + 1);
+    expect(one).toBeGreaterThan(k);
+    const edges = bench.edges.map((e, j) =>
+      j === k ? { ...e, count: 3 } : j === one ? { ...e, count: 1 } : e,
+    );
+    const { view } = setup({
+      edges,
+      edgeEnds: { upper: bench.graph.upper, lower: bench.graph.lower },
+    });
+    const upper = bench.nodes[bench.graph.upper[k]].title;
+    const lower = bench.nodes[bench.graph.lower[k]].title;
+    const label = screen.getByRole("img", {
+      name: `3 links between ${upper} and ${lower}`,
+    });
+    expect(label.textContent).toBe("3 links");
+    expect(view.container.querySelectorAll(".flow-edge-count")).toHaveLength(1);
+    // It sits on the line, within the box its points span.
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (let p = laid.pointStart[k]; p < laid.pointStart[k + 1]; p += 1) {
+      xs.push(laid.points[2 * p]);
+      ys.push(laid.points[2 * p + 1]);
+    }
+    const left = Number.parseFloat(label.style.left);
+    const top = Number.parseFloat(label.style.top);
+    expect(left).toBeGreaterThanOrEqual(Math.min(...xs));
+    expect(left).toBeLessThanOrEqual(Math.max(...xs));
+    expect(top).toBeGreaterThanOrEqual(Math.min(...ys));
+    expect(top).toBeLessThanOrEqual(Math.max(...ys));
+  });
+
   it("draws a wait edge dashed, in its own class", () => {
     const { bench, view } = setup();
     const waits = bench.edges.filter((e) => e.kind === "wait").length;
