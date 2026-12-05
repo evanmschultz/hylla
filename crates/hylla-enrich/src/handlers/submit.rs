@@ -20,9 +20,15 @@
 //! the CALLER (the MCP tool layer, in a later unit) owns provenance/timing
 //! (`algo_provenance`, `algo_version`, `last_reviewed_at`), while THIS
 //! handler is the sole authority over the three fields that encode gate
-//! outcome — `status`, `review_due`, `review_pass` — overwriting them itself
+//! outcome — `status`, `review_due`, `review_pass` — setting them itself
 //! after gate-checking so a caller can neither forge acceptance nor tamper
-//! with the monotonic review-pass counter.
+//! with the review-pass counter.
+//!
+//! A version holds one summary: a submit for a node whose open row already
+//! holds an accepted summary is refused
+//! ([`HandlerError::VersionAlreadySummarized`]), so the prior is none or an
+//! ineligible record, and a written `review_pass` is 1, or one past that
+//! record's pass.
 
 use std::collections::BTreeMap;
 
@@ -70,7 +76,7 @@ pub struct SummarySubmission {
     pub node_id: NodeId,
     /// The caller-built enrichment envelope: `algo_provenance`,
     /// `algo_version`, and `last_reviewed_at` are taken as given;
-    /// `status`/`review_due`/`review_pass` are overwritten by
+    /// `status`/`review_due`/`review_pass` are set by
     /// [`submit_summaries`] once the gate accepts this item (see module
     /// doc).
     pub enrichment: Enrichment,
@@ -141,9 +147,21 @@ pub async fn submit_summary<S: EnrichmentSubmitStore>(
         });
     }
 
+    // A version holds one summary: a new summary comes only with a new
+    // version, which ingest opens when the node or what it rests on changes.
+    // This also refuses a row a refutation marked `review_due`. Checked ahead
+    // of the child gate, so a permanent refusal never reads as a gate answer.
+    if context
+        .node
+        .enrichment
+        .as_ref()
+        .is_some_and(|prior| prior.status == EnrichmentStatus::Enriched)
+    {
+        return Err(HandlerError::VersionAlreadySummarized { id: item.node_id });
+    }
+
     let (child_id_list, summaries, ineligible) = gate_inputs(&context.children);
     containment_complete(&item.node_id, &child_id_list, &summaries, &ineligible)?;
-
     let review_pass = context
         .node
         .enrichment
@@ -476,8 +494,11 @@ mod tests {
         assert!(matches!(outcomes[0], SubmitOutcome::Accepted { .. }));
     }
 
+    /// The developer's rule: a version holds one summary. A second submit for
+    /// the same open row is refused before it is embedded or written, and the
+    /// first summary stays as it was.
     #[tokio::test]
-    async fn re_submission_increments_review_pass() {
+    async fn a_second_summary_on_one_version_is_refused_and_the_first_survives() {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
@@ -499,23 +520,85 @@ mod tests {
             &policy,
             &embedder(),
             &scope,
-            vec![
-                submission(leaf.core.id.clone()),
-                submission(leaf.core.id.clone()),
-            ],
+            vec![submission(leaf.core.id.clone()), {
+                let mut second = submission(leaf.core.id.clone());
+                second.enrichment.summary = "a second summary of the same version".to_string();
+                second
+            }],
         )
         .await;
-        assert!(
-            outcomes
-                .iter()
-                .all(|outcome| matches!(outcome, SubmitOutcome::Accepted { .. }))
-        );
+        assert!(matches!(outcomes[0], SubmitOutcome::Accepted { .. }));
+        match &outcomes[1] {
+            SubmitOutcome::Rejected { node_id, error } => {
+                assert_eq!(*node_id, leaf.core.id);
+                assert!(
+                    matches!(
+                        error,
+                        HandlerError::VersionAlreadySummarized { id } if *id == leaf.core.id
+                    ),
+                    "expected VersionAlreadySummarized, got {error:?}"
+                );
+            }
+            SubmitOutcome::Accepted { .. } => panic!("a second summary must be refused"),
+        }
 
         let stored = storage
             .get_node(&scope, &leaf.core.id)
             .await
             .expect("get_node");
-        assert_eq!(stored.enrichment.expect("enrichment").review_pass, 2);
+        assert_eq!(
+            stored.version.snapshot_start, leaf.version.snapshot_start,
+            "the refusal opened no new version"
+        );
+        let enrichment = stored.enrichment.expect("the first summary survives");
+        assert_eq!(enrichment.summary, "a grounded summary of this node");
+        assert_eq!(enrichment.review_pass, 1);
+    }
+
+    /// A summarized target is refused for what it is, even when a child no
+    /// longer passes the containment gate: the refusal is permanent, so it must
+    /// not hide behind a gate answer that invites a retry.
+    #[tokio::test]
+    async fn a_summarized_target_is_refused_before_the_child_gate() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = fixture_policy();
+
+        let mut parent = node(&artifact, "parent", "file.Source", 1);
+        parent.enrichment = Some(Enrichment {
+            review_pass: 1,
+            ..submission(parent.core.id.clone()).enrichment
+        });
+        let child = node(&artifact, "child", "code.Function", 1);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), child],
+                edges: vec![contains_edge(&artifact, "parent", "child", 1)],
+            })
+            .await
+            .expect("apply fixture");
+
+        let outcomes = submit_summaries(
+            &storage,
+            &policy,
+            &embedder(),
+            &scope,
+            vec![submission(parent.core.id.clone())],
+        )
+        .await;
+        match &outcomes[0] {
+            SubmitOutcome::Rejected { error, .. } => assert!(
+                matches!(
+                    error,
+                    HandlerError::VersionAlreadySummarized { id } if *id == parent.core.id
+                ),
+                "expected VersionAlreadySummarized, got {error:?}"
+            ),
+            SubmitOutcome::Accepted { .. } => panic!("a second summary must be refused"),
+        }
     }
 
     /// The developer's rule: no summary and no summary vector lands on a lock
@@ -895,8 +978,9 @@ mod tests {
             .expect("target");
         assert_eq!(saved.enrichment.expect("first enrichment").review_pass, 1);
 
-        // Child drift: parent context quoted pass 1; a child re-review to pass
-        // 2 invalidates that context and leaves the parent unwritten.
+        // Child drift: the parent context quoted the child's row; an in-place
+        // content rewrite of that child invalidates the context and leaves the
+        // parent unwritten.
         let parent = node(&artifact, "parent", "file.Source", version);
         let child = node(&artifact, "child", "code.Function", version);
         storage
@@ -935,24 +1019,20 @@ mod tests {
         )
         .await
         .expect("parent context");
-        let child_context = crate::handlers::context::enrichment_context(
-            &storage,
-            &policy,
-            &scope,
-            &child.core.id,
-            hylla_model::SnapshotPredicate::at(committed),
-        )
-        .await
-        .expect("child context after pass one");
-        submit_summary(
-            &storage,
-            &embedder(),
-            &scope,
-            child_context,
-            submission(child.core.id.clone()),
-        )
-        .await
-        .expect("child pass two");
+        let mut rewritten = storage
+            .get_node(&scope, &child.core.id)
+            .await
+            .expect("summarized child");
+        rewritten.core.content = Some("child body, rewritten in place".to_string());
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![rewritten],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("same-version in-place child content re-apply");
         assert!(
             submit_summary(
                 &storage,

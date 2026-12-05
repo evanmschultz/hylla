@@ -32,6 +32,10 @@
 //! core's host runs; it is refused while none runs. The daemon serves only its own user, so the
 //! handler takes no name as a permission.
 //!
+//! The hook also sets the daemon's exit handler. When a terminal of the daemon ends, the agent
+//! whose record holds that terminal has ended: its record is ended and its name is free to be
+//! drawn again, on the core host's runtime while it runs.
+//!
 //! The installed app and its daemon program call these entries. Both are built so panics unwind,
 //! and refuse to compile otherwise: in a build with `panic = "abort"`, a panic in the core ends
 //! the daemon and every terminal with it.
@@ -61,6 +65,8 @@ mod open_and_type;
 pub mod server_record;
 #[cfg(unix)]
 mod settings_starts;
+#[cfg(unix)]
+mod terminal_end;
 
 #[cfg(unix)]
 pub use entry::{app_entry, core_hook, main_from};

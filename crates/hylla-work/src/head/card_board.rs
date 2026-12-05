@@ -633,6 +633,41 @@ mod tests {
         }
     }
 
+    /// The order around many cards reads the decided column only when one of
+    /// them shows there, as one card's place does: each case gives the same
+    /// order both ways, so no order row of a column that cannot move a card
+    /// is read.
+    #[tokio::test]
+    async fn the_order_around_cards_reads_the_decided_column_as_one_cards_place_does() {
+        let s = seeded().await;
+        let work = graph(&s.store).await;
+        card(&work, "settled", "done").await;
+        let at = work.high_water().await.expect("pin");
+        let cases = [
+            ("a decision on the card", &s.free, &s.free),
+            (
+                "a decision on another card of its column",
+                &s.beside,
+                &s.free,
+            ),
+            ("a decision on an archived card", &s.archived, &s.archived),
+            ("a decision on a run's card", &s.step, &s.step),
+        ];
+        for (name, decided, read) in cases {
+            let facts = work
+                .card_facts_of_at(std::slice::from_ref(read), at)
+                .await
+                .expect("facts");
+            let ahead = decided_on(decided);
+            let one = work.card_place_at(&facts, &ahead, at).await.expect("place");
+            let (around, _) = work
+                .board_places_around_at(&facts, &ahead, at)
+                .await
+                .expect("around");
+            assert_eq!(around.columns, one.columns, "{name}");
+        }
+    }
+
     /// A run's step card is shown with its run, so its read holds the run's
     /// row though its thread names no run; a free card's holds none.
     #[tokio::test]

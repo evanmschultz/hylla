@@ -780,6 +780,15 @@ async fn prove(
                     ));
                 }
             }
+            // This harness's serve is not an agent Hylla started, so the tool's own check
+            // refuses after the gate let it through.
+            Ok(answer) if tool == "hylla_terminal_list" => {
+                if answer["error"]["data"]["hylla_error"] != "terminal-not-allowed" {
+                    fail(format!(
+                        "terminal read {tool} returned unexpected refusal: {answer}"
+                    ));
+                }
+            }
             Ok(answer) => fail(format!(
                 "in-slice read {tool}({arguments}) did not answer: {answer}"
             )),
