@@ -609,6 +609,42 @@ mod tests {
         ));
     }
 
+    /// Every summary prompt of an item whose stored text holds its own doc
+    /// comment tells the model so, in one shared sentence, so the summary
+    /// carries what the doc states.
+    #[test]
+    fn an_item_summary_prompt_says_its_text_holds_the_doc_comment() {
+        const DOC_CLAUSE: &str = "The fenced text opens with the item's own doc comment and \
+            attributes where it has them (a Python docstring sits at the top of the body \
+            instead): carry what that documentation states";
+        let kinds = [
+            "code.function",
+            "code.method",
+            "code.struct_or_class",
+            "code.trait_or_interface",
+            "code.const_or_static",
+            "code.macro",
+            "code.test",
+            "code.generator",
+            "code.signature",
+            "code.enumeration",
+            "code.type_alias",
+            "code.type_declaration",
+        ];
+        let prompts = shipped_delivered_prompts().expect("prompts");
+        for kind in kinds {
+            let p = prompts
+                .iter()
+                .find(|p| p.group == "default" && p.node_type == kind && p.action == "summarize")
+                .unwrap_or_else(|| panic!("{kind}: no shipped summary prompt"));
+            assert!(
+                p.template.ends_with(DOC_CLAUSE),
+                "{kind}: the summary prompt does not say its text holds the doc comment: {:?}",
+                p.template
+            );
+        }
+    }
+
     /// The pre-write cross-check refuses a definition naming a prompt no
     /// shipped template supplies.
     #[test]
