@@ -1859,7 +1859,6 @@ mod tests {
                                 request_digest: digest.clone(),
                                 write_digest: digest.clone(),
                                 changes: batch.clone(),
-                                retained_summary_invalidations: Vec::new(),
                                 embeddings: Vec::new(),
                                 payload_version: 1,
                                 receipt_seed: Vec::new(),
