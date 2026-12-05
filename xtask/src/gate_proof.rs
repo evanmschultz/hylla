@@ -84,22 +84,16 @@ const INSTALL_SCRIPT_PATHS: [&str; 2] = [
 ];
 
 /// The folders `--tooling` takes paths under, beside the docs paths `--docs-only` takes: xtask, the
-/// Claude Code hooks, the two tool crates and the explainer kit under `.hylla/` by name, and
-/// `scripts/` (less [`INSTALL_SCRIPT_PATHS`]). Nothing else under `.hylla/` is tooling: its other
-/// files feed the app build, the gate or the rules. The agent launcher (`.hylla/launcher/`) is
-/// product, not a local tool, so its change takes the gate.
-const TOOLING_PREFIXES: [&str; 6] = [
+/// Claude Code hooks, the explainer kit under `.hylla/` by name, and `scripts/` (less
+/// [`INSTALL_SCRIPT_PATHS`]). Nothing else under `.hylla/` is tooling: its other files feed the app
+/// build, the gate or the rules. The agent launcher (`.hylla/launcher/`) is product, not a local
+/// tool, so its change takes the gate.
+const TOOLING_PREFIXES: [&str; 4] = [
     "xtask/",
     ".claude/hooks/",
-    ".hylla/lane/",
-    ".hylla/build-clean/",
     ".hylla/explain-kit/",
     "scripts/",
 ];
-
-/// The manifest and lock of the workspace the lane and build-clean tools share: tooling files by
-/// exact name, not by `.hylla/` prefix, so a tool's dependency change lands as tooling too.
-const TOOLING_FILES: [&str; 2] = [".hylla/Cargo.toml", ".hylla/Cargo.lock"];
 
 /// Which proof the commit must carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -389,12 +383,10 @@ fn is_install_script_path(path: &str) -> bool {
     INSTALL_SCRIPT_PATHS.contains(&path)
 }
 
-/// A path under a tooling folder that is not the install script, or one of [`TOOLING_FILES`]. A
-/// prose file there, like a tool's README, is tooling too, so a tool and its own docs land
-/// together.
+/// A path under a tooling folder that is not the install script. A prose file there, like a tool's
+/// README, is tooling too, so a tool and its own docs land together.
 fn is_tooling_path(path: &str) -> bool {
-    TOOLING_FILES.contains(&path)
-        || (TOOLING_PREFIXES.iter().any(|p| path.starts_with(p)) && !is_install_script_path(path))
+    TOOLING_PREFIXES.iter().any(|p| path.starts_with(p)) && !is_install_script_path(path)
 }
 
 /// What `--tooling` takes: a tooling path, or a docs or rules path as `--docs-only` takes it.
@@ -954,15 +946,12 @@ mod tests {
         git(root, &["switch", "-q", "-c", "tooling"]);
         commit(root, "xtask/src/a.rs", "pub fn a() {}\n");
         commit(root, ".claude/hooks/guard.sh", "#!/bin/sh\n");
-        commit(root, ".hylla/lane/src/main.rs", "fn main() {}\n");
-        commit(root, ".hylla/lane/README.md", "lane\n");
-        commit(root, ".hylla/build-clean/src/main.rs", "fn main() {}\n");
-        commit(root, ".hylla/Cargo.toml", "[workspace]\n");
-        commit(root, ".hylla/Cargo.lock", "version = 4\n");
+        commit(root, ".hylla/explain-kit/build.mjs", "export {};\n");
+        commit(root, ".hylla/explain-kit/README.md", "kit\n");
         let head = commit(root, "scripts/sign-stable.sh", "#!/bin/sh\n");
         let v = judge(root, Mode::Tooling, &head).unwrap();
         assert!(v.landable, "{}", v.line);
-        assert_eq!(v.line, format!("gate-proof: tooling {head} 8 path(s)"));
+        assert_eq!(v.line, format!("gate-proof: tooling {head} 5 path(s)"));
 
         for (file, text) in [
             ("src/lib.rs", "pub fn e() {}\n"),
@@ -972,8 +961,9 @@ mod tests {
             (".hylla/cargo-tauri.toml", "[build]\n"),
             (".hylla/gate-checkout", ""),
             (".hylla/heavy-run.toml", "lock_root = \"/x\"\n"),
-            (".hylla/lanex/src/main.rs", "fn main() {}\n"),
-            (".hylla/Cargo.toml.orig", "[workspace]\n"),
+            (".hylla/explain-kitx/build.mjs", "export {};\n"),
+            (".hylla/lane/src/main.rs", "fn main() {}\n"),
+            (".hylla/Cargo.toml", "[workspace]\n"),
             (".hylla/launcher/src/main.rs", "fn main() {}\n"),
             ("Cargo.lock", "version = 4\n"),
         ] {
@@ -1008,7 +998,7 @@ mod tests {
             (
                 "tooling and the rules file and a skill",
                 &[
-                    ".hylla/lane/src/main.rs",
+                    ".hylla/explain-kit/build.mjs",
                     ".hylla/constitutions.json",
                     ".claude/skills/build/SKILL.md",
                 ],
@@ -1139,7 +1129,11 @@ mod tests {
             ),
             ("xtask alone", &["xtask/src/x.rs"], "tooling"),
             ("the launcher", &[".hylla/launcher/src/main.rs"], "hosted"),
-            ("the tools' manifest", &[".hylla/Cargo.toml"], "tooling"),
+            (
+                "the explainer kit",
+                &[".hylla/explain-kit/build.mjs"],
+                "tooling",
+            ),
             (
                 "the install script alone",
                 &["scripts/stable-install.sh"],

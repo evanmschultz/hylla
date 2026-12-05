@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use super::{
     Effect, MacRule, Packages, Pat, READS, RULES, RootDelta, Target, github_output,
-    hosted_mac_paths, is_local_package, is_local_tool, job_selection, mac_rule, plan, plan_with,
-    rule_for, test_packages,
+    hosted_mac_paths, is_local_tool, job_selection, mac_rule, plan, plan_with, rule_for,
+    test_packages,
 };
 
 /// Each `cargo xtask` command a hosted workflow starts, and the module `main.rs` hands it to.
@@ -657,8 +657,9 @@ fn the_gate_takes_only_the_named_run_service_items() {
     );
 }
 
-/// A narrowed xtask file selects the jobs a leaf package's file selects (the build-folder
-/// cleaner's), with xtask as the one test package. The gate's own files still run every job.
+/// A narrowed xtask file selects the jobs a contributor tool's file selects (the agent
+/// launcher's, which only xtask depends on), with xtask as the one test package. The gate's own
+/// files still run every job.
 #[test]
 fn a_narrowed_xtask_file_runs_xtask_alone() {
     let pkgs = Packages::load(&root()).expect("cargo metadata over the three graphs");
@@ -669,8 +670,8 @@ fn a_narrowed_xtask_file_runs_xtask_alone() {
             .map(|(j, _)| j)
             .collect()
     };
-    let leaf = plan(&pkgs, &[".hylla/build-clean/src/sweep.rs".to_owned()]);
-    assert_eq!(test_packages(&pkgs, &leaf), "hylla-build-clean xtask");
+    let leaf = plan(&pkgs, &[".hylla/launcher/src/lib.rs".to_owned()]);
+    assert_eq!(test_packages(&pkgs, &leaf), "hylla-agent-launch xtask");
     for (path, every_job) in [
         ("xtask/src/heavy_queue/request.rs", false),
         ("xtask/src/heavy_queue/mod.rs", false),
@@ -865,16 +866,6 @@ fn the_hosted_plan_leaves_out_local_tools() {
         "test_packages=xtask",
     ];
     let cases: &[(&str, &[&str], Want)] = &[
-        (
-            "the git-write tool",
-            &[".hylla/lane/src/lib.rs"],
-            Want::LocalChecks,
-        ),
-        (
-            "the build-folder cleaner",
-            &[".hylla/build-clean/src/sweep.rs"],
-            Want::LocalChecks,
-        ),
         ("worktrunk's hooks", &[".config/wt.toml"], Want::LocalChecks),
         (
             "the run service",
@@ -924,7 +915,7 @@ fn the_hosted_plan_leaves_out_local_tools() {
         ),
         (
             "a local tool beside a product crate",
-            &[".hylla/lane/src/lib.rs", "crates/mapeq/src/lib.rs"],
+            &[".config/wt.toml", "crates/mapeq/src/lib.rs"],
             Want::SameAs(&["crates/mapeq/src/lib.rs"]),
         ),
         ("the map", &["xtask/src/gate_map.rs"], Want::Every),
@@ -936,7 +927,7 @@ fn the_hosted_plan_leaves_out_local_tools() {
         ("an unknown path", &["some/new/file"], Want::Every),
         (
             "a local tool beside an unknown path",
-            &[".hylla/lane/src/lib.rs", "some/new/file"],
+            &[".config/wt.toml", "some/new/file"],
             Want::Every,
         ),
         (
@@ -948,11 +939,6 @@ fn the_hosted_plan_leaves_out_local_tools() {
             "xtask's own tests",
             &["xtask/tests/it/gate_scope.rs"],
             Want::AsLocal,
-        ),
-        (
-            "the git-write tool, planned locally",
-            &[".hylla/lane/src/lib.rs"],
-            Want::LocalTests("hylla-lane xtask"),
         ),
         (
             "the run service, planned locally",
@@ -1031,7 +1017,7 @@ fn a_local_tools_macos_code_reaches_the_mac_job_only_through_xtask() {
         MacRule::Every => panic!("a pull request's rule is never Every"),
     }
     let mixed: Vec<String> = [
-        ".hylla/lane/src/lib.rs",
+        ".config/wt.toml",
         ".claude/hooks/signal_guard.py",
         request.as_str(),
         "crates/hylla-sessions/src/lib.rs",
@@ -1045,33 +1031,4 @@ fn a_local_tools_macos_code_reaches_the_mac_job_only_through_xtask() {
             "crates/hylla-sessions/src/lib.rs".to_owned()
         ]
     );
-}
-
-/// No package outside the local tools depends on one, so a hosted plan that leaves out a local
-/// tool's change never leaves out a product package that would have been tested for it.
-#[test]
-fn no_product_package_depends_on_a_local_tool() {
-    let pkgs = Packages::load(&root()).expect("cargo metadata over the three graphs");
-    let local: BTreeSet<usize> = (0..pkgs.0.len())
-        .filter(|i| is_local_package(&pkgs.0[*i]))
-        .collect();
-    let names: BTreeSet<&str> = local.iter().map(|i| pkgs.0[*i].name.as_str()).collect();
-    assert_eq!(
-        names,
-        BTreeSet::from(["hylla-build-clean", "hylla-lane"]),
-        "the local tools' packages"
-    );
-    for i in &local {
-        let product: Vec<&str> = pkgs
-            .dependents_closure(&BTreeSet::from([*i]))
-            .into_iter()
-            .filter(|j| !local.contains(j))
-            .map(|j| pkgs.0[j].name.as_str())
-            .collect();
-        assert!(
-            product.is_empty(),
-            "{} is a local tool, yet {product:?} depend on it",
-            pkgs.0[*i].name
-        );
-    }
 }
