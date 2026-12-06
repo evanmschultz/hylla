@@ -624,6 +624,14 @@ mod tests {
     }
 
     /// A host's handle from `spawn`, with one quick try, once its tries have ended.
+    /// The real host with no piece: nothing but the test opens the data root's files, as the
+    /// core's own pieces would at its start.
+    fn no_pieces() -> SpawnFn {
+        Box::new(|_: CoreRegistry, config: HostConfig, gate: StartGate| {
+            CoreHost::spawn_gated(CoreRegistry::new(), config, gate)
+        })
+    }
+
     fn kept(socket: &Path, spawn: SpawnFn) -> KeptHost {
         let host = kept_host_with(
             Start::Serve,
@@ -739,7 +747,7 @@ mod tests {
     fn a_settings_database_moved_away_before_its_open_is_refused_and_not_made() {
         let dir = tempfile::tempdir().expect("tempdir");
         let socket = dir.path().join("sessions.sock");
-        let host = kept(&socket, Box::new(CoreHost::spawn_gated));
+        let host = kept(&socket, no_pieces());
         let run = host.runtimes().runner().expect("a running host");
         let dirs = DataDirs::of_terminal_sessions_socket(&socket).expect("the data root");
         let path = dirs.settings_db.path.as_std_path().to_owned();
@@ -790,7 +798,7 @@ mod tests {
     fn the_profile_check_reads_the_rows_of_the_launchs_project() {
         let dir = tempfile::tempdir().expect("tempdir");
         let socket = dir.path().join("sessions.sock");
-        let host = kept(&socket, Box::new(CoreHost::spawn_gated));
+        let host = kept(&socket, no_pieces());
         let run = host.runtimes().runner().expect("a running host");
         let project = dir.path().join("project");
         let other = dir.path().join("other");
@@ -851,7 +859,7 @@ mod tests {
     fn a_dropped_host_is_not_hosted() {
         let dir = tempfile::tempdir().expect("tempdir");
         let socket = dir.path().join("sessions.sock");
-        let host = kept(&socket, Box::new(CoreHost::spawn_gated));
+        let host = kept(&socket, no_pieces());
         assert!(
             matches!(host.settled_within(BOUND), HostState::Hosting(_)),
             "the host did not start"
