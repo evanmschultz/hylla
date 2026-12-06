@@ -9,6 +9,9 @@
 //! id come from one record, so the two never part.
 //!
 //! The order, and what each stop leaves:
+//! 0. The shipped agent types and start rows are seeded ([`crate::settings_ready()`]), so a store
+//!    no host has opened before finds its types. A failed seed stops the launch before anything
+//!    is read.
 //! 1. On a new start, a name the person gave is checked first. The start line is checked, with
 //!    that name or a stand-in in the name's place and stand-ins for the rest the save makes, and
 //!    the line's first word is found on the caller's search path: the program word, or the
@@ -69,6 +72,7 @@ use crate::agent_start::{
     AgentStartError, DrawAgent, TakenBy, board_admission, draw_agent, given_name_valid,
 };
 use crate::board_connection::{FolderLeft, MintSaved, MintSavedError, RecordLeft, mint_saved};
+use crate::settings_ready::{ReadyError, settings_ready};
 
 /// The key of the board entry under `mcpServers`: the server the shipped start line's channel
 /// word names.
@@ -555,6 +559,8 @@ pub enum LaunchStep {
     Wait,
     /// Saving the edited call as start rows.
     Save,
+    /// Seeding the shipped agent types and start rows, before any type is read.
+    ShippedRows,
 }
 
 impl std::fmt::Display for LaunchStep {
@@ -572,6 +578,7 @@ impl std::fmt::Display for LaunchStep {
             Self::Bind => "marking the agent living",
             Self::Wait => "the wait for the program",
             Self::Save => "the save of the edited call",
+            Self::ShippedRows => "the seed of the shipped agent types and start rows",
         })
     }
 }
@@ -872,6 +879,9 @@ pub enum LaunchFault {
     /// The saved record could not be read.
     #[error("the saved agent record could not be read: {}", chained(.0))]
     ReadSaved(Box<SettingsError>),
+    /// The shipped agent types and start rows could not be seeded before a type was read.
+    #[error("the settings store is not ready: {}", chained(.0))]
+    NotReady(Box<ReadyError>),
     /// No starting, living or lost agent holds the name.
     #[error("no agent record holds the name {name:?}. Start the agent from its type")]
     NoSavedAgent {
@@ -1625,6 +1635,26 @@ fn starting_only(record: AgentRecord, name: &str) -> Result<AgentRecord, LaunchE
     Ok(record)
 }
 
+/// What a stop before any record is read leaves of the record `who` names.
+fn untouched(who: &LaunchWho) -> RecordState {
+    match who {
+        LaunchWho::Type { .. } => RecordState::NoneSaved,
+        LaunchWho::Saved { .. } => RecordState::LeftAsFound,
+    }
+}
+
+/// Seeds the shipped agent types and start rows before a launch, a preview or a save reads a
+/// type. A failed seed stops it before anything is read, with every record as found.
+async fn ready_for(settings: &SettingsDb, who: &LaunchWho) -> Result<(), LaunchError> {
+    settings_ready(settings)
+        .await
+        .map(|_ready| ())
+        .map_err(|err| {
+            let fault = LaunchFault::NotReady(Box::new(err));
+            stop(LaunchStep::ShippedRows, untouched(who), fault)
+        })
+}
+
 /// A stop at the record step that left the record as found.
 fn as_found(fault: LaunchFault) -> LaunchError {
     stop(LaunchStep::Record, RecordState::LeftAsFound, fault)
@@ -2035,12 +2065,32 @@ pub struct LaunchType {
     pub not_startable: Option<String>,
 }
 
-/// Every stored agent type, by name, with whether a launch can start it.
+/// Why a launch's list of agent types or start rows could not be read.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum LaunchListError {
+    /// The shipped agent types and start rows could not be seeded first.
+    #[error("the settings store is not ready")]
+    NotReady(#[source] ReadyError),
+    /// The rows could not be read.
+    #[error("the rows could not be read")]
+    Read(#[source] SettingsError),
+}
+
+/// Every stored agent type, by name, with whether a launch can start it. The shipped types and
+/// start rows are seeded first, as [`settings_ready`] seeds them.
 ///
 /// # Errors
-/// [`SettingsError`] when the agent types cannot be read.
-pub async fn launch_types(settings: &SettingsDb) -> Result<Vec<LaunchType>, SettingsError> {
-    let listed = settings.agent_type_list(None).await?;
+/// [`LaunchListError::NotReady`] when the seed fails; [`LaunchListError::Read`] when the agent
+/// types cannot be read.
+pub async fn launch_types(settings: &SettingsDb) -> Result<Vec<LaunchType>, LaunchListError> {
+    settings_ready(settings)
+        .await
+        .map_err(LaunchListError::NotReady)?;
+    let listed = settings
+        .agent_type_list(None)
+        .await
+        .map_err(LaunchListError::Read)?;
     Ok(listed
         .items
         .into_iter()
@@ -2083,8 +2133,11 @@ pub async fn launch_types(settings: &SettingsDb) -> Result<Vec<LaunchType>, Sett
 /// that gives again a flag the line fills is a refusal, as at the launch. A refusal leaves
 /// everything as found.
 ///
+/// The shipped agent types and start rows are seeded first, as [`settings_ready`] seeds them.
+///
 /// # Errors
-/// [`LaunchError`] at [`LaunchStep::Record`] when the saved record cannot be read, is missing,
+/// [`LaunchError`] at [`LaunchStep::ShippedRows`] with [`LaunchFault::NotReady`] when that seed
+/// fails; at [`LaunchStep::Record`] when the saved record cannot be read, is missing,
 /// or is not starting and not one the launch would take the name back from
 /// ([`LaunchFault::NotStarting`]), or for such a record whose kept start folder is missing,
 /// is not a folder, cannot be entered, or cannot be checked when a program is found
@@ -2097,6 +2150,7 @@ pub async fn launch_types(settings: &SettingsDb) -> Result<Vec<LaunchType>, Sett
 /// rule, a missing value, the prompt's position, the size), [`LaunchFault::NoPlaceForPrompt`],
 /// or [`LaunchFault::RepeatedFlag`] for an extra word that gives again a flag the line fills.
 pub async fn launch_preview(ask: &LaunchAsk) -> Result<LaunchPreview, LaunchError> {
+    ready_for(&ask.settings, &ask.who).await?;
     let prompt = ask.prompt.as_ref();
     match &ask.who {
         LaunchWho::Type {
@@ -2174,15 +2228,13 @@ pub async fn launch_preview(ask: &LaunchAsk) -> Result<LaunchPreview, LaunchErro
 /// and for a save the
 /// store refuses ([`LaunchFault::Save`]: a taken name with no replace, a place the edited line
 /// does not keep, a row that breaks a stored rule); every stop [`launch_preview`] makes at the
-/// record and the line, but the check of that start folder.
+/// seed of the shipped rows, the record and the line, but the check of that start folder.
 pub async fn save_call(ask: &LaunchAsk, save: &CallSave) -> Result<CallSaved, LaunchError> {
-    let left = match &ask.who {
-        LaunchWho::Type { .. } => RecordState::NoneSaved,
-        LaunchWho::Saved { .. } => RecordState::LeftAsFound,
-    };
+    let left = untouched(&ask.who);
     let asked = save
         .read()
         .map_err(|err| stop(LaunchStep::Save, left.clone(), LaunchFault::SaveAsk(err)))?;
+    ready_for(&ask.settings, &ask.who).await?;
     let prompt = ask.prompt.as_ref();
     let (type_id, call, folder, made) = match &ask.who {
         LaunchWho::Type {
@@ -2319,9 +2371,13 @@ struct Begun {
 /// record living, waits, taking in the terminal's interrupt, quit and hangup signals, marks the
 /// record ended, and answers this function.
 ///
+/// Before any of that, the shipped agent types and start rows are seeded, as [`settings_ready`]
+/// seeds them, so a store no host has opened finds its types.
+///
 /// The streams that take in those three signals are made first, before any step, and are the
 /// ones the owner task takes. Before the program starts, the launch asks between its steps,
-/// without waiting, whether one of them has arrived: at the start; on a new start after the
+/// without waiting, whether one of them has arrived: at the start; after the seed of the
+/// shipped rows; on a new start after the
 /// program is found, after the record and after the prompt file; on a saved start after the
 /// record, after the program is found and after the prompt file; then after the mint, after
 /// the fill, and right before the program starts. A stop before the prompt file is taken leaves
@@ -2353,7 +2409,8 @@ struct Begun {
 ///
 /// # Errors
 /// [`LaunchError`], with the step, what was left of the record and the run folder, and the
-/// fault: every refusal [`launch_preview`] gives; [`LaunchFault::ProgramNotFound`];
+/// fault: every refusal [`launch_preview`] gives, [`LaunchFault::NotReady`] included;
+/// [`LaunchFault::ProgramNotFound`];
 /// [`LaunchFault::WrapperNotFound`];
 /// [`LaunchFault::PromptFile`]; [`LaunchFault::HostClaim`]; [`LaunchFault::SessionsFolder`];
 /// [`LaunchFault::Draw`]; [`LaunchFault::Mint`]; [`LaunchFault::Line`] at the fill;
@@ -2418,6 +2475,19 @@ async fn launch_watched<W: SignalWatch>(
         search_path: search_path.as_deref(),
         call: &call,
     };
+    let left = untouched(&who);
+    let readied = watch
+        .during(LaunchStep::ShippedRows, settings_ready(&settings))
+        .await;
+    if let Err(err) = readied {
+        let fault = LaunchFault::NotReady(Box::new(err));
+        let fault = watch.fault(LaunchStep::ShippedRows, fault);
+        return Err(stop(LaunchStep::ShippedRows, left, fault));
+    }
+    if let Some(signal) = watch.arrived(LaunchStep::ShippedRows) {
+        let fault = LaunchFault::Signalled { signal };
+        return Err(stop(LaunchStep::ShippedRows, left, fault));
+    }
     let begun = match who {
         LaunchWho::Type {
             name,
@@ -3486,9 +3556,8 @@ mod tests {
     /// non-ASCII letter.
     const PROMPT_BYTES: &[u8] = "first line\nsecond: \u{fc}ber".as_bytes();
 
-    /// A data root under a temp folder that is removed when this is dropped; its settings with
-    /// the shipped start rows and agent types; and a folder holding a stand-in `claude` and a
-    /// stand-in `codex`.
+    /// A data root under a temp folder that is removed when this is dropped; its settings; and a
+    /// folder holding a stand-in `claude` and a stand-in `codex`.
     struct Fixture {
         temp: tempfile::TempDir,
         settings: SettingsDb,
@@ -3496,7 +3565,23 @@ mod tests {
         bin: PathBuf,
     }
 
+    /// A [`Fixture`] whose settings hold the shipped start rows and agent types, seeded as a
+    /// host that opened the store first would leave them.
     async fn fixture() -> Fixture {
+        let f = unseeded().await;
+        f.settings
+            .seed_default_start_rows()
+            .await
+            .expect("the shipped start rows");
+        f.settings
+            .seed_default_agent_types()
+            .await
+            .expect("the shipped agent types");
+        f
+    }
+
+    /// A [`Fixture`] whose settings no host has seeded: no agent type and no start row.
+    async fn unseeded() -> Fixture {
         let temp = tempfile::tempdir().expect("tempdir");
         let mut cascade = Cascade::new();
         cascade.push(Layer::from_pairs(std::iter::once((
@@ -3505,14 +3590,6 @@ mod tests {
         ))));
         let dirs = resolve_data_dirs(&cascade, None).expect("data dirs");
         let settings = SettingsDb::open_in_memory().await.expect("settings");
-        settings
-            .seed_default_start_rows()
-            .await
-            .expect("the shipped start rows");
-        settings
-            .seed_default_agent_types()
-            .await
-            .expect("the shipped agent types");
         let bin = temp.path().join("bin");
         stand_in(&bin, "claude");
         stand_in(&bin, "codex");
@@ -4232,6 +4309,77 @@ mod tests {
         assert!(!started, "nothing started");
         let given = f.settings.agent_short_ids_given().await.expect("ids");
         assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// Every way into a launch finds the shipped agent types and start rows on a store no host
+    /// has seeded: the type list holds the builder, the start rows hold its profile, a preview
+    /// and a save fill its line, and a launch gets past the line to the program search.
+    ///
+    /// Red: drop the `settings_ready` call from `launch_types`, `launch_rows`,
+    /// `launch_preview`, `save_call` or `launch_watched`, and that way in finds no agent type.
+    #[tokio::test]
+    async fn every_way_into_a_launch_finds_the_shipped_rows_on_a_store_no_host_seeded() {
+        for way in ["types", "rows", "preview", "save", "launch"] {
+            let f = unseeded().await;
+            let who = LaunchWho::Type {
+                name: "builder".to_owned(),
+                start_folder: f.temp.path().to_path_buf(),
+                agent_name: None,
+            };
+            let found: Result<(), String> = match way {
+                "types" => launch_types(&f.settings)
+                    .await
+                    .map_err(|err| err.to_string())
+                    .and_then(|types| {
+                        types
+                            .iter()
+                            .any(|t| t.name == "builder")
+                            .then_some(())
+                            .ok_or_else(|| format!("no builder in {types:?}"))
+                    }),
+                "rows" => crate::launch_rows::launch_rows(&f.settings, f.temp.path())
+                    .await
+                    .map_err(|err| err.to_string())
+                    .and_then(|rows| {
+                        rows.profiles
+                            .iter()
+                            .any(|p| p.name.as_str() == "claude-code")
+                            .then_some(())
+                            .ok_or_else(|| format!("no claude-code profile in {rows:?}"))
+                    }),
+                "preview" => launch_preview(&f.ask(who, None))
+                    .await
+                    .map(|_| ())
+                    .map_err(|err| err.to_string()),
+                "save" => {
+                    let mut ask = f.ask(who, None);
+                    ask.call = LaunchCall {
+                        words: vec!["6.2=plan".to_owned()],
+                        ..LaunchCall::default()
+                    };
+                    let mine = CallSave {
+                        profile: Some("mine".to_owned()),
+                        ..CallSave::default()
+                    };
+                    save_call(&ask, &mine)
+                        .await
+                        .map(|_| ())
+                        .map_err(|err| err.to_string())
+                }
+                _ => {
+                    let mut ask = f.ask(who, None);
+                    ask.search_path = None;
+                    match launch_agent(ask, quiet()).await {
+                        Err(err) if matches!(err.source, LaunchFault::ProgramNotFound { .. }) => {
+                            Ok(())
+                        }
+                        Err(err) => Err(err.to_string()),
+                        Ok(_) => Err("a launch with no search path ran".to_owned()),
+                    }
+                }
+            };
+            assert_eq!(found, Ok(()), "{way}");
+        }
     }
 
     /// A preview of the shipped builder with the `codex` profile asked for shows the codex
@@ -6148,6 +6296,50 @@ mod tests {
         assert!(!started, "nothing started");
         let given = f.settings.agent_short_ids_given().await.expect("ids");
         assert!(given.is_empty(), "no short id was given");
+    }
+
+    /// An interrupt while the shipped rows are seeded lets the seed end, then stops the launch
+    /// after it, at once or when found after the step, with nothing saved: the seed's rows stay.
+    ///
+    /// Red: in `launch_watched`, drop the `watch.arrived(LaunchStep::ShippedRows)` check, and the
+    /// launch goes on to the line.
+    #[tokio::test]
+    async fn an_interrupt_during_the_seed_stops_after_it_with_nothing_saved() {
+        let cases = [
+            ("during", None, Some(LaunchStep::ShippedRows), 1),
+            ("after", Some(LaunchStep::ShippedRows), None, 0),
+        ];
+        for (case, after, during, count) in cases {
+            let f = unseeded().await;
+            let who = LaunchWho::Type {
+                name: "builder".to_owned(),
+                start_folder: f.temp.path().to_path_buf(),
+                agent_name: None,
+            };
+            let signals = StandInSignals {
+                after,
+                during,
+                count,
+            };
+            let mut started = false;
+            let err = launch_watched(f.ask(who, None), noting(&mut started), signals)
+                .await
+                .expect_err(case);
+            assert_eq!(
+                (err.step, &err.record),
+                (LaunchStep::ShippedRows, &RecordState::NoneSaved),
+                "{case}: {err}"
+            );
+            assert!(
+                matches!(err.source, LaunchFault::Signalled { .. }),
+                "{case}: {err:?}"
+            );
+            assert!(!started, "{case}: nothing started");
+            let given = f.settings.agent_short_ids_given().await.expect("ids");
+            assert!(given.is_empty(), "{case}: no short id was given");
+            let types = launch_types(&f.settings).await.expect("the types");
+            assert!(!types.is_empty(), "{case}: the seed ran to its end");
+        }
     }
 
     /// A signal the caller heard before the launch listened stops the launch at its first
