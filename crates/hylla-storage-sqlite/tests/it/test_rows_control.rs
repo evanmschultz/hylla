@@ -166,7 +166,6 @@ async fn committed_high_water(storage: &SqliteStorage, artifact: &ArtifactRef) -
                 Scope::Artifact(artifact.clone()),
                 vec![make_node(artifact, "candidate", candidate.value())],
             ),
-            retained_summary_invalidations: Vec::new(),
             embeddings: Vec::new(),
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
             receipt_seed: vec![1, 2, 3],
