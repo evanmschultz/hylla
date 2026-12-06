@@ -3482,6 +3482,9 @@ mod tests {
     /// The home folder the child-spec tests resolve `$HOME` to.
     const HOME: &str = "/home/someone";
 
+    /// A made-up before word that uses `$HOME`.
+    const HOME_WORD: &str = "HYLLA_MADE_UP_DIR=$HOME/.made-up";
+
     /// The text of a prompt file a stopped launch must leave as it was: two lines and a
     /// non-ASCII letter.
     const PROMPT_BYTES: &[u8] = "first line\nsecond: \u{fc}ber".as_bytes();
@@ -3631,6 +3634,26 @@ mod tests {
             short_id
         }
 
+        /// Puts [`HOME_WORD`] first in the stored claude-code profile's before text: the
+        /// shipped profile uses no `$HOME`.
+        async fn home_before(&self) {
+            let own = ProfileName::parse("claude-code").expect("a name");
+            let stored = self
+                .settings
+                .start_profile_get(&own)
+                .await
+                .expect("the profile");
+            assert!(!stored.before.contains("$HOME"), "{}", stored.before);
+            self.settings
+                .start_profile_update(
+                    &own,
+                    &format!("{HOME_WORD} {}", stored.before),
+                    &stored.components,
+                )
+                .await
+                .expect("a before word that uses $HOME");
+        }
+
         /// The stored record of `short_id`, when there is one.
         async fn record(&self, short_id: &ShortId) -> Option<AgentRecord> {
             self.settings
@@ -3706,15 +3729,16 @@ mod tests {
     #[tokio::test]
     async fn child_spec_resolves_home_and_splits_before_words() {
         let f = fixture().await;
+        f.home_before().await;
         let line = builder_line(&f.settings, None).await;
         let spec = child_spec(&line, &[], Some(Path::new(HOME)), "builder7").expect("a child");
         assert_eq!(
+            envs_named(&spec, "HYLLA_MADE_UP_"),
+            [("HYLLA_MADE_UP_DIR", OsStr::new("/home/someone/.made-up"))]
+        );
+        assert_eq!(
             envs_named(&spec, "CLAUDE_"),
             [
-                (
-                    "CLAUDE_CONFIG_DIR",
-                    OsStr::new("/home/someone/.claude-hylla")
-                ),
                 ("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", OsStr::new("1")),
                 ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", OsStr::new("733000")),
             ]
@@ -4378,8 +4402,8 @@ mod tests {
         assert_eq!(
             tagged,
             [
-                "before (changed for this launch): \"CLAUDE_CONFIG_DIR=$HOME/.claude-hylla \
-                 CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000\"",
+                "before (changed for this launch): \"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 \
+                 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000\"",
                 "claude-model (changed for this launch): \"claude-made-up-1\"",
                 "claude-permission-mode (changed for this launch): \"plan\"",
             ]
@@ -5504,6 +5528,7 @@ mod tests {
     #[tokio::test]
     async fn a_before_word_with_home_and_no_home_given_is_refused() {
         let f = fixture().await;
+        f.home_before().await;
         let line = builder_line(&f.settings, None).await;
         let err = child_spec(&line, &[], None, "builder7").expect_err("no home folder");
         assert!(matches!(err, LaunchFault::NoHome), "{err:?}");
@@ -7074,6 +7099,7 @@ mod tests {
     #[tokio::test]
     async fn a_preview_whose_line_gives_no_child_says_so_and_gives_1() {
         let f = fixture().await;
+        f.home_before().await;
         let who = LaunchWho::Type {
             name: "builder".to_owned(),
             start_folder: f.temp.path().to_path_buf(),
@@ -7158,8 +7184,8 @@ mod tests {
                  started.",
                 "start profile claude-code, the type's own",
                 rows.as_str(),
-                "before: \"CLAUDE_CONFIG_DIR=$HOME/.claude-hylla \
-                 CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000\"",
+                "before: \"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 \
+                 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000\"",
                 "claude-program: \"claude\"",
                 "claude-board-connection: \"--mcp-config\"",
                 "claude-board-connection: \"{board_config}\"",
