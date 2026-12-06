@@ -23,7 +23,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use camino::Utf8PathBuf;
 use hylla_config::{AlgoModelSetting, ProviderSetting};
-use hylla_model::{ArtifactRef, Page, Scope, SearchHit};
+use hylla_model::{ArtifactRef, Scope};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{
     AgentRouteRow, ApiAuthMode, EventRow, GranularityError, HarnessProfile, NodeTypeGranularity,
@@ -43,8 +43,8 @@ use crate::{
     CardMoveOutcome, CardMoveRequest, CardPinRequest, CardReparentRequest, CardStyleRequest,
     EnrichmentCoverage, FeApi, FeError, FlowView, FlowViewQuery, GraphStep, GraphStepQuery,
     GraphView, GraphViewQuery, IngestRequest, IngestSummary, KanbanBoard, KanbanCardVersion,
-    KanbanColumn, NodeDetail, NodeSource, NodeSourceQuery, SearchRequest, SubCardsRequest,
-    WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
+    KanbanColumn, NodeDetail, NodeSource, NodeSourceQuery, SearchAnswer, SearchRequest,
+    SubCardsRequest, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
     card_answer::{CardAnswerError, CardAnswerRunner},
     parse_node_id,
     work_board::{
@@ -665,7 +665,7 @@ async fn node_source(
 async fn search(
     State(state): State<RouterState>,
     WireJson(q): WireJson<SearchRequest>,
-) -> Result<Json<Page<SearchHit>>, FeError> {
+) -> Result<Json<SearchAnswer>, FeError> {
     Ok(Json(state.api.search(q).await?))
 }
 

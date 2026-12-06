@@ -6,9 +6,10 @@
 //! translates the wire-shaped [`SearchParams`](crate::tools::search::SearchParams) into a retrieval call and drops
 //! any hit the caller's [`crate::ScopeBinding`] does not permit before
 //! returning. Absent `mode` selects snapshot-pinned weighted keyword
-//! retrieval; a present one selects [`hylla_search::vector_search_weighted`], whose
-//! index is HEAD-only and unpaged — hence the guard that refuses rather than
-//! silently widens.
+//! retrieval; vector mode selects [`hylla_search::meaning_search`] and mixed
+//! mode [`hylla_search::mixed_page`], whose index is HEAD-only and unpaged —
+//! hence the guard that refuses rather than silently widens. A meaning search
+//! that cannot run answers with keyword hits marked [`SearchOutput::limited`].
 //!
 //! This module also defines [`ToolError`](crate::tools::search::ToolError) and
 //! [`parse_node_id`](crate::tools::search::parse_node_id), shared by
@@ -67,12 +68,6 @@ pub(crate) enum ToolError {
         /// The artifact@branch that was asked.
         artifact: String,
     },
-    /// The embedder answered the query with no vector at all. An upstream
-    /// contract violation, not an input the caller can amend — distinct from
-    /// [`ToolError::VectorModeUnsupported`] so a caller never retries by
-    /// changing a request that was never the problem.
-    #[error("the embedder returned no vector for the query")]
-    EmptyQueryEmbedding,
     /// The caller's [`crate::ScopeBinding`] rejected a write or a listed
     /// tool call.
     #[error(transparent)]
@@ -98,6 +93,13 @@ pub(crate) enum ToolError {
     /// declared domain, or names no known key.
     #[error(transparent)]
     QuerySetting(#[from] crate::query_settings::QuerySettingError),
+    /// A `hylla_search` request whose `mode` and `k` do not form a search,
+    /// named so the caller can fix it.
+    #[error("hylla_search refused: {reason}")]
+    SearchInvalid {
+        /// What to change.
+        reason: &'static str,
+    },
     /// A `hylla_query` request whose parts do not form a query, named so the
     /// caller can fix it.
     #[error("hylla_query refused: {reason}")]
@@ -136,10 +138,6 @@ impl From<ToolError> for rmcp::ErrorData {
                 err.to_string(),
                 Some(serde_json::json!({ "hylla_error": "structural-only-artifact" })),
             ),
-            ToolError::EmptyQueryEmbedding => rmcp::ErrorData::internal_error(
-                ToolError::EmptyQueryEmbedding.to_string(),
-                Some(serde_json::json!({ "hylla_error": "empty-query-embedding" })),
-            ),
             ToolError::QuerySetting(
                 ref inner @ (crate::query_settings::QuerySettingError::UnknownKey {
                     ref key, ..
@@ -152,10 +150,12 @@ impl From<ToolError> for rmcp::ErrorData {
                     serde_json::json!({ "hylla_error": "invalid-query-setting", "key": key });
                 rmcp::ErrorData::invalid_params(inner.to_string(), Some(data))
             }
-            err @ ToolError::QueryInvalid { .. } => rmcp::ErrorData::invalid_params(
-                err.to_string(),
-                Some(serde_json::json!({ "hylla_error": "invalid-query" })),
-            ),
+            err @ (ToolError::QueryInvalid { .. } | ToolError::SearchInvalid { .. }) => {
+                rmcp::ErrorData::invalid_params(
+                    err.to_string(),
+                    Some(serde_json::json!({ "hylla_error": "invalid-query" })),
+                )
+            }
             ToolError::Search(
                 inner @ (hylla_search::SearchError::EmptyQuery
                 | hylla_search::SearchError::NoWeightedLeg
@@ -349,7 +349,8 @@ const fn reinforce_by_default() -> bool {
     true
 }
 
-/// Vector-retrieval selection for `hylla_search`.
+/// Vector-retrieval selection for `hylla_search`, the older spelling of
+/// `"mode": "vector"` with `k` beside it.
 ///
 /// `k` is a REQUIRED plain `u32` with no serde default: a neighbour count is
 /// the caller's explicit bound, and a defaulted one would be exactly the
@@ -364,6 +365,66 @@ const fn reinforce_by_default() -> bool {
 pub struct VectorMode {
     /// Nearest-neighbour count to retrieve. Strictly positive.
     pub k: u32,
+}
+
+/// A retrieval mode by name, as the board's search names its modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchModeName {
+    /// Keyword retrieval, paged: the default.
+    Keyword,
+    /// Nearest neighbours by meaning; needs `k`.
+    Vector,
+    /// Keyword and meaning side by side, fused into one ranked page; needs
+    /// `k`.
+    Mixed,
+}
+
+/// `hylla_search`'s `mode`: a name, or the older `{"k": n}` for vector.
+///
+/// Read by hand rather than as an untagged enum, so a bad value is refused
+/// naming what is wrong in it (an unknown name, a missing or unknown key)
+/// instead of "matches no variant".
+#[derive(Debug, JsonSchema)]
+#[serde(untagged)]
+pub enum SearchMode {
+    /// `keyword`, `vector` or `mixed`; vector and mixed take `k` beside it.
+    Named(SearchModeName),
+    /// Vector search for `k` neighbours.
+    Vector(VectorMode),
+}
+
+impl<'de> Deserialize<'de> for SearchMode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        match serde_json::Value::deserialize(deserializer)? {
+            name @ serde_json::Value::String(_) => SearchModeName::deserialize(name)
+                .map(Self::Named)
+                .map_err(D::Error::custom),
+            object @ serde_json::Value::Object(_) => VectorMode::deserialize(object)
+                .map(Self::Vector)
+                .map_err(D::Error::custom),
+            other => Err(D::Error::custom(format!(
+                "`mode` is `keyword`, `vector`, `mixed` or {{\"k\": n}}, not {other}"
+            ))),
+        }
+    }
+}
+
+/// The search `mode` and `k` name together, as the core reads them.
+fn plan(mode: Option<&SearchMode>, k: Option<u32>) -> Result<hylla_search::SearchPlan, ToolError> {
+    let mode = mode.map(|mode| match mode {
+        SearchMode::Named(name) => hylla_search::ModeRequest::Named(match name {
+            SearchModeName::Keyword => hylla_search::SearchModeName::Keyword,
+            SearchModeName::Vector => hylla_search::SearchModeName::Vector,
+            SearchModeName::Mixed => hylla_search::SearchModeName::Mixed,
+        }),
+        SearchMode::Vector(VectorMode { k }) => hylla_search::ModeRequest::VectorK(*k),
+    });
+    hylla_search::SearchPlan::of(mode, k).map_err(|error| match error {
+        hylla_search::PlanError::ZeroK { field } => ToolError::ZeroBound { field },
+        hylla_search::PlanError::Unfit(reason) => ToolError::SearchInvalid { reason },
+    })
 }
 
 /// Mints [`VectorRefusal`]'s variants, its iterable inventory and its
@@ -500,10 +561,15 @@ pub struct SearchParams {
     /// `hylla_search` call returned. Omit for the first page.
     #[serde(default)]
     pub cursor: Option<String>,
-    /// Retrieval mode. Absent = keyword, the contract every existing caller
-    /// already has — never a defaulted `k` and never a silently-chosen mode.
+    /// Retrieval mode: `keyword`, `vector` or `mixed`, as the board's search
+    /// names them, or the older `{"k": n}` for vector. Absent = keyword — never
+    /// a defaulted `k` and never a silently-chosen mode.
     #[serde(default)]
-    pub mode: Option<VectorMode>,
+    pub mode: Option<SearchMode>,
+    /// Hits a `vector` or `mixed` search returns. Required by them, refused
+    /// by keyword search, which pages.
+    #[serde(default)]
+    pub k: Option<u32>,
 }
 
 /// One search hit, wire-shaped (plain strings, not `hylla_model` newtypes —
@@ -527,6 +593,20 @@ pub struct SearchHitDto {
     /// direction.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explored: Option<bool>,
+    /// Mixed mode: which half found this hit, as the board's mixed search says
+    /// it: one reason via `keyword`, one via `vector`, or one of each for
+    /// both. Omitted in the other modes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<MatchReasonDto>,
+}
+
+/// Why a mixed hit was found.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MatchReasonDto {
+    /// `keyword` or `vector`.
+    pub via: String,
+    /// That half's score for the hit, before fusion.
+    pub score: f32,
 }
 
 /// `hylla_search` output: the scope-filtered hit page plus the storage
@@ -545,30 +625,70 @@ pub struct SearchOutput {
     /// the hits may omit true nearest neighbours and the set is never
     /// complete. False for keyword retrieval and exact vector search.
     pub approximate: bool,
+    /// Set when vector or mixed mode could not run its meaning search: the
+    /// hits are then keyword hits, and this says why. Omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limited: Option<LimitedDto>,
+}
+
+/// Why a search answer is limited, wire-shaped from [`hylla_search::Limited`].
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LimitedDto {
+    /// `meaning-search-failed`: the meaning search did not run, so the hits
+    /// are keyword hits.
+    pub reason: String,
+    /// The kind of the cause: `model-unreachable` (the model server is down,
+    /// refuses, or answered no vector), `declaration-broken` (no usable
+    /// embedding declaration) or `no-vectors` (the store holds none).
+    pub kind: String,
+    /// The cause, in words.
+    pub cause: String,
+    /// One sentence a person reads: what failed, why, what the hits are, and
+    /// the count when there is one.
+    pub message: String,
+    /// How many nodes have no vector yet, where the store counts it cheaply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_embedded_yet: Option<u64>,
+}
+
+impl From<hylla_search::Limited> for LimitedDto {
+    fn from(limited: hylla_search::Limited) -> Self {
+        Self {
+            reason: limited.reason.as_str().to_owned(),
+            kind: limited.kind.as_str().to_owned(),
+            cause: limited.cause,
+            message: limited.message,
+            not_embedded_yet: limited.not_embedded_yet,
+        }
+    }
 }
 
 #[tool_router(router = search_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
-    /// Keyword-or-vector search over the graph (search-first). Absent `mode`:
+    /// Keyword, vector or mixed search over the graph (search-first). Keyword:
     /// the imports facet when `imports` is set,
     /// else qualified-identifier-aware keyword search — see
     /// [`hylla_search::search`] for the full ranking contract this wraps.
-    /// Present `mode`: [`hylla_search::vector_search_weighted`], whose refusals are
+    /// Vector: [`hylla_search::meaning_search`]; mixed:
+    /// [`hylla_search::mixed_page`]. Their refusals and keyword fallback are
     /// spelled out in the wire description because an agent predicts this
     /// tool's behaviour from that string alone.
     #[tool(
         name = "hylla_search",
-        description = "Scope-filtered search over the graph. Default is keyword retrieval at the \
-                       requested snapshot pin. Supplying `mode` selects vector nearest-neighbour \
-                       over persisted embeddings instead (one query, never a blend of both) and \
-                       requires `mode.k`. Vector search is exact unless the operator declared \
-                       the approximate index; then output `approximate` is true, and the hits \
-                       may miss true neighbours and are never complete. Vector mode fails loud, never falling back to keyword, \
-                       on a corpus with no embeddings and on an artifact ingested structural-only \
-                       (no embeddings, no summaries). It also refuses, rather than discards, \
-                       every request input an unpaged HEAD-only top-k cannot carry: `fields`, \
-                       `imports`, `language`, `kind`, `version_range`, `cursor`, and a \
-                       `version_pin` behind HEAD."
+        description = "Scope-filtered search over the graph. `mode` is `keyword` (the default), `vector` or `mixed`, \
+                       as on the board's search. Keyword retrieval reads the requested snapshot pin and pages with \
+                       `cursor`. `vector` ranks nearest neighbours over persisted embeddings; `mixed` runs keyword and \
+                       vector side by side and fuses them into one ranked page, each hit's `reasons` saying which half \
+                       found it (`via` keyword or vector). Both need `k`, the number of hits; the older \
+                       `\"mode\": {\"k\": n}` still means vector. Vector search is exact unless the operator declared the \
+                       approximate index; then output `approximate` is true, and the hits may miss true neighbours and \
+                       are never complete. When the meaning search cannot run, vector and mixed answer with keyword hits \
+                       for the same text, with no cursor, and set output `limited`: its `kind` is `model-unreachable`, \
+                       `declaration-broken` or `no-vectors` (the store holds no embeddings; `not_embedded_yet` then \
+                       counts the nodes), beside the cause in words. Vector and mixed fail loud on an artifact ingested \
+                       structural-only (no embeddings, no summaries). They also refuse, rather than discard, every \
+                       request input an unpaged HEAD-only top-k cannot carry: `fields`, `imports`, `language`, `kind`, \
+                       `version_range`, `cursor`, and a `version_pin` behind HEAD."
     )]
     async fn hylla_search_tool(
         &self,
@@ -583,11 +703,33 @@ impl HyllaServer {
 }
 
 impl HyllaServer {
+    /// The server's declared embedding route as the core's query embedder, or
+    /// why this server has none.
+    pub(crate) fn query_embedder<'s>(
+        &'s self,
+    ) -> hylla_search::ModelRoute<
+        impl Fn(String) -> hylla_search::ModelCall<'s, hylla_llm::LlmError> + Sync + 's,
+    > {
+        hylla_search::ModelRoute::new(
+            self.content_embedding()
+                .map(|runtime| {
+                    move |text: String| -> hylla_search::ModelCall<'s, hylla_llm::LlmError> {
+                        let embedder = runtime.embedder();
+                        Box::pin(async move { embedder.embed(&[text.as_str()]).await })
+                    }
+                })
+                .map_err(|unavailable| {
+                    format!("this server cannot embed: {}", unavailable.0.explain())
+                }),
+        )
+    }
+
     async fn run_search(&self, params: SearchParams) -> Result<SearchOutput, ToolError> {
+        let plan = plan(params.mode.as_ref(), params.k)?;
         // FIRST, ahead of authority resolution and of the query embed: both cost
         // the caller real work, and a refusal charged for is a refund, not a
         // refusal.
-        if params.mode.is_some()
+        if plan != hylla_search::SearchPlan::Keyword
             && let Some(refusal) = refused_vector_filter(&params)
         {
             return Err(ToolError::VectorModeUnsupported { refusal });
@@ -614,15 +756,13 @@ impl HyllaServer {
             other => unreachable!("resolve_bounded_read always yields At(_): {other:?}"),
         };
         let artifact_scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
-        // Weighted rank: both legs fold the durable veracity and the
+        let scope_binding = self.scope();
+        // Weighted rank: every leg folds the durable veracity and the
         // non-versioned activation axes into the ranking with the server's
         // resolved weights.
         let weights = self.blend_weights();
-        let (hits, truncated, next_cursor, approximate) = match params.mode {
-            Some(mode) => {
-                // First in this arm: nothing more is read for a search this
-                // server cannot embed.
-                let runtime = self.content_embedding()?;
+        let (hits, truncated, next_cursor, approximate, limited) = match plan {
+            hylla_search::SearchPlan::Meaning(k) | hylla_search::SearchPlan::Mixed(k) => {
                 // SEMANTIC, not syntactic: re-resolve the SAME artifact+branch at
                 // `@LATEST` through the one authority path, so a pin that already
                 // names HEAD (every lagom-pinned spawn) still succeeds.
@@ -634,38 +774,65 @@ impl HyllaServer {
                         refusal: VectorRefusal::VersionPin,
                     });
                 }
-                let k = std::num::NonZeroU32::new(mode.k)
-                    .ok_or(ToolError::ZeroBound { field: "mode.k" })?;
                 // Before the query embed, which the caller pays for.
                 self.refuse_structural_only(&bounded.artifact_ref).await?;
-                let embedded = runtime.embedder().embed(&[params.query.as_str()]).await?;
-                let embedding = embedded
-                    .into_iter()
-                    .next()
-                    .ok_or(ToolError::EmptyQueryEmbedding)?;
                 let vector_mode = self.vector_search();
-                let page = hylla_search::vector_search_weighted(
-                    self.storage(),
-                    &embedding,
-                    k,
-                    Some(&artifact_scope),
-                    vector_mode,
-                    &weights,
-                    now,
-                )
-                .await?;
-                // The declared mode decides the statement, not the hits: an
-                // approximate search returning zero rows is still approximate.
-                // `truncated` is the leg's own: it retrieves past `k` so the
-                // exploration stage has candidates, and says when it cut.
-                (
-                    page.items,
-                    page.truncated,
-                    page.next_cursor,
-                    vector_mode.is_approximate(),
-                )
+                let query = hylla_model::SearchQuery {
+                    query: params.query,
+                    scope: Some(artifact_scope.clone()),
+                    snapshot: Some(bounded.at),
+                    ..Default::default()
+                };
+                let embedder = self.query_embedder();
+                if let hylla_search::SearchPlan::Mixed(k) = plan {
+                    let answer = hylla_search::mixed_page(
+                        self.storage(),
+                        &embedder,
+                        hylla_search::MixedRequest {
+                            scope: artifact_scope,
+                            query,
+                            k,
+                            mode: vector_mode,
+                            now,
+                        },
+                        &weights,
+                        |hit| visible(scope_binding, hit.kind.as_str(), hit.language.as_deref()),
+                    )
+                    .await?;
+                    (
+                        answer.page.items,
+                        answer.page.truncated,
+                        answer.page.next_cursor,
+                        answer.approximate,
+                        answer.limited,
+                    )
+                } else {
+                    let answer = hylla_search::meaning_search(
+                        self.storage(),
+                        &embedder,
+                        query,
+                        k,
+                        vector_mode,
+                        &weights,
+                        now,
+                    )
+                    .await?;
+                    // The declared mode decides the statement, not the hits: an
+                    // approximate search returning zero rows is still
+                    // approximate. Keyword hits served in its place never are.
+                    // `truncated` is the leg's own: it retrieves past `k` so
+                    // the exploration stage has candidates, and says when it cut.
+                    let approximate = answer.limited.is_none() && vector_mode.is_approximate();
+                    (
+                        answer.page.items.into_iter().map(Into::into).collect(),
+                        answer.page.truncated,
+                        answer.page.next_cursor,
+                        approximate,
+                        answer.limited,
+                    )
+                }
             }
-            None => {
+            hylla_search::SearchPlan::Keyword => {
                 let query = hylla_model::SearchQuery {
                     query: params.query,
                     fields: params.fields.into_iter().map(Into::into).collect(),
@@ -679,7 +846,13 @@ impl HyllaServer {
                 };
                 let page =
                     hylla_search::search_weighted(self.storage(), query, &weights, now).await?;
-                (page.items, page.truncated, page.next_cursor, false)
+                (
+                    page.items.into_iter().map(Into::into).collect(),
+                    page.truncated,
+                    page.next_cursor,
+                    false,
+                    None,
+                )
             }
         };
 
@@ -687,10 +860,15 @@ impl HyllaServer {
         // (OQ8): usage = what the agent was really served, so a scope-elided or
         // budget-elided hit is never counted — keeps the ranking self-reinforce
         // honest for the audit tier.
-        let scope_binding = self.scope();
-        let served: Vec<hylla_model::SearchHit> = hits
+        let served: Vec<hylla_search::RankedHit> = hits
             .into_iter()
-            .filter(|hit| visible(scope_binding, hit.kind.as_str(), hit.language.as_deref()))
+            .filter(|ranked: &hylla_search::RankedHit| {
+                visible(
+                    scope_binding,
+                    ranked.hit.kind.as_str(),
+                    ranked.hit.language.as_deref(),
+                )
+            })
             .collect();
         // Reinforce each served node EXACTLY ONCE. A single node can surface
         // multiple times in `served` — the imports facet emits one hit per
@@ -704,8 +882,8 @@ impl HyllaServer {
         let mut seen = std::collections::HashSet::new();
         let served_ids: Vec<hylla_model::NodeId> = served
             .iter()
-            .filter(|hit| seen.insert(hit.id.clone()))
-            .map(|hit| hit.id.clone())
+            .filter(|ranked| seen.insert(ranked.hit.id.clone()))
+            .map(|ranked| ranked.hit.id.clone())
             .collect();
         if params.reinforce && !served_ids.is_empty() {
             // Reinforce the SERVED ids only — the sole activation-write surface
@@ -715,13 +893,25 @@ impl HyllaServer {
 
         let items = served
             .into_iter()
-            .map(|hit| SearchHitDto {
-                id: hit.id.to_string(),
-                kind: hit.kind.to_string(),
-                name: hit.name.to_string(),
-                language: hit.language.map(|l| l.to_string()),
-                score: hit.score,
-                explored: hit.explored,
+            .map(|ranked| SearchHitDto {
+                id: ranked.hit.id.to_string(),
+                kind: ranked.hit.kind.to_string(),
+                name: ranked.hit.name.to_string(),
+                language: ranked.hit.language.map(|l| l.to_string()),
+                score: ranked.hit.score,
+                explored: ranked.hit.explored,
+                reasons: ranked
+                    .reasons
+                    .into_iter()
+                    .map(|reason| MatchReasonDto {
+                        via: match reason.via {
+                            hylla_search::MatchVia::Keyword => "keyword",
+                            hylla_search::MatchVia::Vector => "vector",
+                        }
+                        .to_owned(),
+                        score: reason.score,
+                    })
+                    .collect(),
             })
             .collect();
 
@@ -730,6 +920,7 @@ impl HyllaServer {
             truncated,
             next_cursor: next_cursor.map(|c| c.to_string()),
             approximate,
+            limited: limited.map(LimitedDto::from),
         })
     }
 }
@@ -773,6 +964,7 @@ mod tests {
             version_range: None,
             cursor: None,
             mode: None,
+            k: None,
         }
     }
 
@@ -1010,13 +1202,17 @@ mod tests {
         assert!(err.to_string().contains("missing field `k`"), "{err}");
     }
 
+    /// `k` beside a keyword search is refused, never ignored: keyword search
+    /// pages instead.
     #[test]
-    fn hylla_search_top_level_k_fails_deserialization() {
+    fn hylla_search_top_level_k_without_a_vector_or_mixed_mode_is_refused() {
         let mut body = keyword_body();
         body["k"] = serde_json::json!(8);
-        let err = serde_json::from_value::<SearchParams>(body)
-            .expect_err("k lives inside mode; a top-level k must be loud, not ignored");
-        assert!(err.to_string().contains("unknown field `k`"), "{err}");
+        let params = serde_json::from_value::<SearchParams>(body).expect("k is a wire key");
+        let err = plan(params.mode.as_ref(), params.k)
+            .expect_err("a top-level k must be loud, not ignored");
+        assert!(matches!(err, ToolError::SearchInvalid { .. }), "{err:?}");
+        assert!(err.to_string().contains("pages instead"), "{err}");
     }
 
     #[test]
@@ -1126,6 +1322,10 @@ mod tests {
     async fn observed_server(schema: bool) -> Observed {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         if schema {
+            // A store that backs vectors, so a vector call reaches the model.
+            storage
+                .configure_embedding_dim(crate::testing::dimension())
+                .expect("vector width");
             storage.ensure_schema().await.expect("ensure_schema");
             storage
                 .ensure_search_schema()
@@ -1158,7 +1358,7 @@ mod tests {
     /// schema, so any refusal that did NOT fire ahead of storage fails loud.
     async fn vector_refusal_error(mutate: impl FnOnce(&mut SearchParams)) -> ToolError {
         let mut params = SearchParams {
-            mode: Some(VectorMode { k: 4 }),
+            mode: Some(SearchMode::Vector(VectorMode { k: 4 })),
             ..params_at("refusalprobe", &artifact(), "@LATEST")
         };
         mutate(&mut params);
@@ -1198,7 +1398,7 @@ mod tests {
         server_with_bands(vec![old, new], ScopeBinding::unrestricted())
             .await
             .run_search(SearchParams {
-                mode: Some(VectorMode { k: 4 }),
+                mode: Some(SearchMode::Vector(VectorMode { k: 4 })),
                 ..params_at("histprobe", &artifact, "snapshot:1000000")
             })
             .await
@@ -1278,15 +1478,6 @@ mod tests {
         );
     }
 
-    /// An embedder returning no vector is NOT a request the caller can amend,
-    /// so it must not arrive wearing the refusal tag that invites a retry.
-    #[test]
-    fn an_empty_query_embedding_is_tagged_apart_from_a_refusal() {
-        let wire: rmcp::ErrorData = ToolError::EmptyQueryEmbedding.into();
-        let payload = wire.data.expect("branch data");
-        assert_eq!(payload["hylla_error"], "empty-query-embedding", "{payload}");
-    }
-
     /// Arms the STORAGE observer: with no refused input the identical call
     /// reaches the schema-less corpus and fails there. Without this the ranged
     /// oracle above could pass over a storage nothing ever touched.
@@ -1296,7 +1487,7 @@ mod tests {
             .await
             .server
             .run_search(SearchParams {
-                mode: Some(VectorMode { k: 4 }),
+                mode: Some(SearchMode::Vector(VectorMode { k: 4 })),
                 ..params_at("refusalprobe", &artifact(), "@LATEST")
             })
             .await
@@ -1315,7 +1506,7 @@ mod tests {
         let answered = observed
             .server
             .run_search(SearchParams {
-                mode: Some(VectorMode { k: 4 }),
+                mode: Some(SearchMode::Vector(VectorMode { k: 4 })),
                 ..params_at("observerprobe", &artifact(), "@LATEST")
             })
             .await;
@@ -1392,24 +1583,106 @@ mod tests {
         }
     }
 
-    /// The one loud vector failure that is NOT an inventoried input refusal:
-    /// a corpus carrying no vectors at all, which surfaces as
-    /// `SearchError::VectorUnavailable` from storage rather than from the
-    /// inventory — so only this keeps the advertised set total.
+    /// The description names every kind of limited answer, a vector-less
+    /// store among them, so an agent predicts each from the text alone.
     #[test]
-    fn description_still_advertises_the_vector_less_corpus_failure() {
+    fn description_names_every_kind_of_limited_answer() {
         let description = routed_search_description();
+        for kind in [
+            hylla_search::LimitedKind::ModelUnreachable,
+            hylla_search::LimitedKind::DeclarationBroken,
+            hylla_search::LimitedKind::NoVectors,
+        ] {
+            assert!(
+                description.contains(kind.as_str()),
+                "{kind:?}: {description}"
+            );
+        }
         assert!(description.contains("no embeddings"), "{description}");
     }
 
-    /// `mode` selects the vector path; the typed refusal on a vector-less
-    /// corpus is what the description promises instead of a silent fallback.
+    /// On the wire, `mode` and `k` name one plan together, or the call is
+    /// refused naming what to change.
+    #[test]
+    fn the_wire_mode_and_k_name_one_plan() {
+        use hylla_search::SearchPlan as Plan;
+        let one = std::num::NonZeroU32::new(5).unwrap();
+        type Case = (&'static str, serde_json::Value, Result<Plan, &'static str>);
+        let cases: [Case; 10] = [
+            ("no mode", serde_json::json!({}), Ok(Plan::Keyword)),
+            (
+                "keyword by name",
+                serde_json::json!({"mode": "keyword"}),
+                Ok(Plan::Keyword),
+            ),
+            (
+                "vector by name",
+                serde_json::json!({"mode": "vector", "k": 5}),
+                Ok(Plan::Meaning(one)),
+            ),
+            (
+                "the older vector spelling",
+                serde_json::json!({"mode": {"k": 5}}),
+                Ok(Plan::Meaning(one)),
+            ),
+            (
+                "mixed",
+                serde_json::json!({"mode": "mixed", "k": 5}),
+                Ok(Plan::Mixed(one)),
+            ),
+            (
+                "mixed without k",
+                serde_json::json!({"mode": "mixed"}),
+                Err("needs `k`"),
+            ),
+            (
+                "keyword with k",
+                serde_json::json!({"k": 5}),
+                Err("pages instead"),
+            ),
+            (
+                "k twice",
+                serde_json::json!({"mode": {"k": 5}, "k": 5}),
+                Err("give `k` once"),
+            ),
+            (
+                "k zero",
+                serde_json::json!({"mode": "mixed", "k": 0}),
+                Err("greater than zero"),
+            ),
+            (
+                "an unknown name",
+                serde_json::json!({"mode": "semantic"}),
+                Err("unknown variant"),
+            ),
+        ];
+        for (case, extra, expected) in cases {
+            let mut wire = serde_json::json!({"query": "q", "artifact_id": "a", "branch": "main"});
+            for (key, value) in extra.as_object().expect("an object") {
+                wire[key] = value.clone();
+            }
+            let plan = serde_json::from_value::<SearchParams>(wire)
+                .map_err(|err| err.to_string())
+                .and_then(|params| {
+                    plan(params.mode.as_ref(), params.k).map_err(|err| err.to_string())
+                });
+            match (plan, expected) {
+                (Ok(got), Ok(want)) => assert_eq!(got, want, "{case}"),
+                (Err(got), Err(want)) => assert!(got.contains(want), "{case}: {got}"),
+                (got, want) => panic!("{case}: got {got:?}, want {want:?}"),
+            }
+        }
+    }
+
+    /// `mode` selects the vector path. A corpus that backs no vector index is
+    /// found before any embed: the answer is the keyword hits, marked limited
+    /// with kind `no-vectors` and a count of the nodes, never an empty page.
     #[tokio::test]
-    async fn hylla_search_mode_now_selects_the_vector_path_on_a_vector_less_corpus() {
+    async fn hylla_search_on_a_vector_less_corpus_answers_keyword_hits_marked_no_vectors() {
         let artifact = artifact();
         let target = node(&artifact, "modeprobe.rs", "code.Function", "modeprobeterm");
         // `server_with` never configures an embedding width, so this corpus backs
-        // no vector index — the falsifier for "mode reached storage at all".
+        // no vector index.
         let server = server_with(vec![target], ScopeBinding::unrestricted()).await;
 
         let keyword = server
@@ -1418,20 +1691,144 @@ mod tests {
             .expect("keyword search still serves this corpus");
         assert_eq!(keyword.items.len(), 1);
 
-        let err = server
-            .run_search(SearchParams {
-                mode: Some(VectorMode { k: 8 }),
-                ..params_at("modeprobeterm", &artifact, "@LATEST")
+        for (case, mode, k) in [
+            ("vector", SearchMode::Vector(VectorMode { k: 8 }), None),
+            ("mixed", SearchMode::Named(SearchModeName::Mixed), Some(8)),
+        ] {
+            let answer = server
+                .run_search(SearchParams {
+                    mode: Some(mode),
+                    k,
+                    ..params_at("modeprobeterm", &artifact, "@LATEST")
+                })
+                .await
+                .unwrap_or_else(|err| panic!("{case}: never refused: {err:?}"));
+            let names: Vec<&str> = answer.items.iter().map(|hit| hit.name.as_str()).collect();
+            assert_eq!(names, vec!["modeprobeterm"], "{case}");
+            let limited = answer.limited.as_ref().expect("limited");
+            assert_eq!(limited.kind, "no-vectors", "{case}");
+            assert_eq!(limited.not_embedded_yet, Some(1), "{case}");
+            assert_eq!(answer.next_cursor, None, "{case}");
+        }
+    }
+
+    /// A query that cannot be embedded, because the model server is down or
+    /// because no embedding declaration resolved: vector mode answers with the
+    /// keyword hits for the same text, and the mark naming the failure reaches
+    /// the caller, on the wire too. Keyword mode carries no mark.
+    #[tokio::test]
+    async fn a_vector_search_that_cannot_embed_answers_keyword_hits_marked_limited() {
+        const ABSENT_KEY: &str = "HYLLA_MCP_TEST_ABSENT_SEARCH_KEY";
+        type Runtime = Result<
+            hylla_ingest::embedding::ContentEmbeddingRuntime,
+            hylla_ingest::ContentRuntimeError,
+        >;
+        let model_down: fn() -> Runtime = || Ok(crate::testing::unreachable_runtime());
+        let undeclared: fn() -> Runtime = || {
+            Err(hylla_ingest::ContentRuntimeError::ApiKeyEnvVarUnset {
+                algo: hylla_ingest::EMBED_CONTENT_ALGO.to_owned(),
+                var: ABSENT_KEY.to_owned(),
             })
-            .await
-            .expect_err("vector mode on a vector-less corpus fails loud, never empty");
-        assert!(
-            matches!(
-                err,
-                ToolError::Search(hylla_search::SearchError::VectorUnavailable)
+        };
+        // (case, the server's embedding route, the kind, a word the cause must hold)
+        let cases = [
+            (
+                "the model server is down",
+                model_down,
+                "model-unreachable",
+                "",
             ),
-            "expected the typed VectorUnavailable, got {err:?}"
-        );
+            (
+                "no declaration resolved",
+                undeclared,
+                "declaration-broken",
+                ABSENT_KEY,
+            ),
+        ];
+        for (case, runtime, kind, needle) in cases {
+            let artifact = artifact();
+            let target = node(
+                &artifact,
+                "limitprobe.rs",
+                "code.Function",
+                "limitprobeterm",
+            );
+            let storage = SqliteStorage::open_in_memory().await.expect("open");
+            // A store that backs vectors, so the embed is what fails.
+            storage
+                .configure_embedding_dim(crate::testing::dimension())
+                .expect("vector width");
+            storage.ensure_schema().await.expect("ensure_schema");
+            storage
+                .ensure_search_schema()
+                .await
+                .expect("ensure_search_schema");
+            storage
+                .apply(ChangeSet {
+                    scope: Scope::Artifact(artifact.clone()),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![target],
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("apply");
+            let server = HyllaServer::with_ephemeral_gdd_wal(
+                ScopeBinding::unrestricted(),
+                Arc::new(storage),
+                runtime(),
+            );
+
+            for (mode, k) in [
+                (SearchMode::Vector(VectorMode { k: 4 }), None),
+                (SearchMode::Named(SearchModeName::Mixed), Some(4)),
+            ] {
+                let case = format!("{case}, {mode:?}");
+                let answer = server
+                    .run_search(SearchParams {
+                        mode: Some(mode),
+                        k,
+                        ..params_at("limitprobeterm", &artifact, "@LATEST")
+                    })
+                    .await
+                    .unwrap_or_else(|err| panic!("{case}: never refused: {err:?}"));
+                let names: Vec<&str> = answer.items.iter().map(|hit| hit.name.as_str()).collect();
+                assert_eq!(names, vec!["limitprobeterm"], "{case}: the keyword hits");
+                assert!(
+                    !answer.approximate,
+                    "{case}: keyword hits are never approximate"
+                );
+                let wire = serde_json::to_value(&answer).expect("json");
+                assert_eq!(
+                    wire["limited"]["reason"], "meaning-search-failed",
+                    "{case}: {wire}"
+                );
+                assert_eq!(wire["limited"]["kind"], kind, "{case}: {wire}");
+                assert!(
+                    wire["limited"].get("not_embedded_yet").is_none(),
+                    "{case}: no cheap count for a store with vectors: {wire}"
+                );
+                let cause = wire["limited"]["cause"].as_str().expect("a named cause");
+                assert!(
+                    !cause.is_empty() && cause.contains(needle),
+                    "{case}: {wire}"
+                );
+                let message = wire["limited"]["message"].as_str().expect("a sentence");
+                assert!(
+                    message.contains(cause) && message.contains("keyword hits"),
+                    "{case}: {message}"
+                );
+            }
+
+            let keyword = server
+                .run_search(params_at("limitprobeterm", &artifact, "@LATEST"))
+                .await
+                .expect("keyword search");
+            let wire = serde_json::to_value(&keyword).expect("json");
+            assert!(
+                wire.get("limited").is_none(),
+                "{case}: keyword mode is not limited: {wire}"
+            );
+        }
     }
 
     /// A corpus INGESTED through the real pipeline at the same declared width the
@@ -1526,7 +1923,7 @@ mod tests {
 
         let vector = server
             .run_search(SearchParams {
-                mode: Some(VectorMode { k: 64 }),
+                mode: Some(SearchMode::Vector(VectorMode { k: 64 })),
                 ..params_at(absent, &artifact, "@LATEST")
             })
             .await
@@ -1544,6 +1941,51 @@ mod tests {
             "an undeclared server must run the exact path and say so"
         );
         assert!(!keyword.approximate);
+    }
+
+    /// Mixed mode over an ingested corpus serves one ranked page from both
+    /// halves, each hit naming the half that found it, as the board's mixed
+    /// search names it; the keyword hit for the query's own word is among them.
+    #[tokio::test]
+    async fn hylla_search_mixed_mode_serves_both_halves_and_names_the_half_of_each_hit() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/mcp-mixed-fixture", "main").expect("artifact");
+        let (server, _storage, _blobs) = ingested_server(&artifact).await;
+        let answer = server
+            .run_search(SearchParams {
+                mode: Some(SearchMode::Named(SearchModeName::Mixed)),
+                k: Some(64),
+                ..params_at("greet", &artifact, "@LATEST")
+            })
+            .await
+            .expect("mixed search over the ingested corpus");
+        assert!(answer.limited.is_none(), "the meaning half ran: {answer:?}");
+        assert_eq!(answer.next_cursor, None, "a top-k is unpaged");
+        let wire = serde_json::to_value(&answer).expect("json");
+        let vias: Vec<(String, Vec<String>)> = wire["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(|hit| {
+                let vias = hit["reasons"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("every mixed hit says why: {hit}"))
+                    .iter()
+                    .map(|reason| reason["via"].as_str().expect("via").to_owned())
+                    .collect();
+                (hit["name"].as_str().expect("name").to_owned(), vias)
+            })
+            .collect();
+        assert!(
+            vias.iter()
+                .any(|(_, via)| via.contains(&"vector".to_owned())),
+            "the meaning half found nothing: {vias:?}"
+        );
+        assert!(
+            vias.iter()
+                .any(|(name, via)| name == "greet" && via.contains(&"keyword".to_owned())),
+            "the keyword half did not find greet: {vias:?}"
+        );
     }
 
     /// Vector mode over an artifact ingested structural-only
@@ -1581,7 +2023,7 @@ mod tests {
         .expect("structural-only ingest");
 
         let vector = |artifact: &ArtifactRef| SearchParams {
-            mode: Some(VectorMode { k: 64 }),
+            mode: Some(SearchMode::Vector(VectorMode { k: 64 })),
             ..params_at("greet", artifact, "@LATEST")
         };
         let control = server
@@ -1621,7 +2063,7 @@ mod tests {
         let (server, storage, _blobs) = ingested_server(&artifact).await;
         let scope = Scope::Artifact(artifact.clone());
         let params = || SearchParams {
-            mode: Some(VectorMode { k: 64 }),
+            mode: Some(SearchMode::Vector(VectorMode { k: 64 })),
             ..params_at("anything", &artifact, "@LATEST")
         };
 
@@ -1689,7 +2131,7 @@ mod tests {
             ArtifactRef::new("github.com/hylla-io/mcp-vector-ann", "main").expect("artifact");
         let (server, _storage, _blobs) = ingested_server(&artifact).await;
         let params = || SearchParams {
-            mode: Some(VectorMode { k: 64 }),
+            mode: Some(SearchMode::Vector(VectorMode { k: 64 })),
             ..params_at("anything", &artifact, "@LATEST")
         };
 
@@ -1752,7 +2194,7 @@ mod tests {
 
         let out = server
             .run_search(SearchParams {
-                mode: Some(VectorMode { k: 64 }),
+                mode: Some(SearchMode::Vector(VectorMode { k: 64 })),
                 ..params_at("anything", &artifact, "snapshot:1000000")
             })
             .await
@@ -1786,7 +2228,7 @@ mod tests {
 
         let range_err = server
             .run_search(SearchParams {
-                mode: Some(VectorMode { k: 4 }),
+                mode: Some(SearchMode::Vector(VectorMode { k: 4 })),
                 version_range: Some("snapshot:1000000..snapshot:1000000".into()),
                 ..params_at("combprobe", &artifact, "@LATEST")
             })
@@ -1804,7 +2246,7 @@ mod tests {
 
         let cursor_err = server
             .run_search(SearchParams {
-                mode: Some(VectorMode { k: 4 }),
+                mode: Some(SearchMode::Vector(VectorMode { k: 4 })),
                 cursor: Some("opaque".into()),
                 ..params_at("combprobe", &artifact, "@LATEST")
             })
@@ -1831,7 +2273,7 @@ mod tests {
 
         let err = server
             .run_search(SearchParams {
-                mode: Some(VectorMode { k: 0 }),
+                mode: Some(SearchMode::Vector(VectorMode { k: 0 })),
                 ..params_at("kprobe", &artifact, "@LATEST")
             })
             .await
@@ -1906,27 +2348,24 @@ mod tests {
     }
 
     /// Vector mode is HEAD-only, so an absent pin passes the pin gate and
-    /// reaches storage — here a vector-less corpus, whose typed refusal proves
+    /// reaches storage — here a vector-less corpus, whose limited answer proves
     /// the call got past the gate.
     #[tokio::test]
     async fn hylla_search_vector_mode_without_a_pin_passes_the_pin_gate() {
         let artifact = artifact();
         let target = node(&artifact, "v.rs", "code.Function", "vectorunpinned");
         let server = server_with(vec![target], ScopeBinding::unrestricted()).await;
-        let err = server
+        let answer = server
             .run_search(SearchParams {
                 version_pin: None,
-                mode: Some(VectorMode { k: 1 }),
+                mode: Some(SearchMode::Vector(VectorMode { k: 1 })),
                 ..params_at("vectorunpinned", &artifact, "@LATEST")
             })
             .await
-            .expect_err("vector-less corpus");
-        assert!(
-            matches!(
-                err,
-                ToolError::Search(hylla_search::SearchError::VectorUnavailable)
-            ),
-            "an absent pin is HEAD, never a pin refusal: {err:?}"
+            .unwrap_or_else(|err| panic!("an absent pin is HEAD, never a pin refusal: {err:?}"));
+        assert_eq!(
+            answer.limited.map(|limited| limited.kind),
+            Some("no-vectors".to_owned())
         );
     }
 
@@ -2227,7 +2666,7 @@ mod tests {
         let err = server_with_bands(vec![old, new], scope)
             .await
             .run_search(SearchParams {
-                mode: Some(VectorMode { k: 4 }),
+                mode: Some(SearchMode::Vector(VectorMode { k: 4 })),
                 version_pin: None,
                 ..params_at("ceilingprobe", &artifact, "@LATEST")
             })
@@ -2356,7 +2795,7 @@ mod tests {
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
         let out = server
             .run_search(SearchParams {
-                mode: Some(VectorMode { k: 8 }),
+                mode: Some(SearchMode::Vector(VectorMode { k: 8 })),
                 ..params_at("anything", &artifact, "@LATEST")
             })
             .await

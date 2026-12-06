@@ -317,8 +317,12 @@ fn requested_identity(args: &ServeArgs) -> Option<ShadowSessionIdentity> {
 /// Every tool that refuses while this serve cannot embed, in the words an
 /// operator reads them.
 const EMBEDDING_TOOLS: &str = "hylla_ingest with mode embeddings, hylla_submit_summary, \
-     hylla_search and hylla_query by vector, hylla_submit_concepts, \
-     hylla_concept_refine split and repoint";
+     hylla_submit_concepts, hylla_concept_refine split and repoint";
+
+/// What the searches by meaning do while this serve cannot embed, in the words
+/// an operator reads them.
+const LIMITED_SEARCHES: &str = "hylla_search by vector or mixed, and hylla_query with a \
+     vector part, answer with keyword hits marked limited, naming the cause";
 
 /// Logs, at error level, one line per store whose open-time embedding sweep
 /// left rows open or failed, naming every row or the error. The store opened
@@ -370,6 +374,7 @@ fn embedding_notice(
         lines.push(format!(
             "hylla serve: these refuse until it is fixed: {EMBEDDING_TOOLS}."
         ));
+        lines.push(format!("hylla serve: {LIMITED_SEARCHES}."));
     }
     if let Some((algo, Some(cause))) = board {
         lines.push(format!(
@@ -1998,6 +2003,24 @@ mod tests {
         ] {
             assert!(text.contains(part), "{part:?} missing from {text}");
         }
+        // A search by meaning does not refuse: it answers keyword hits marked
+        // limited, on a line of its own.
+        let refuse = content
+            .iter()
+            .find(|line| line.contains("refuse until"))
+            .expect("the refuse line");
+        assert!(
+            !refuse.contains("hylla_search") && !refuse.contains("hylla_query"),
+            "{refuse}"
+        );
+        let limited = content
+            .iter()
+            .find(|line| line.contains("marked limited"))
+            .expect("the search line");
+        assert!(
+            limited.contains("hylla_search") && limited.contains("hylla_query"),
+            "{limited}"
+        );
 
         let board = embedding_notice(
             &none,

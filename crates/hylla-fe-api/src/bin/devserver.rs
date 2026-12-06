@@ -916,7 +916,7 @@ mod tests {
 
     use super::*;
     use hylla_fe_api::SearchRequest;
-    use hylla_model::{Page, Scope, SearchHit};
+    use hylla_model::{Page, Scope};
 
     /// Formatted subscriber output, readable after the subscriber is done with it.
     #[derive(Clone, Default)]
@@ -1321,16 +1321,16 @@ mod tests {
             query: term.to_string(),
             ..Default::default()
         };
-        let score = |page: Page<SearchHit>| {
+        let score = |page: Page<hylla_search::RankedHit>| {
             assert_eq!(page.items.len(), 1, "fixture must yield exactly one hit");
-            page.items[0].score
+            page.items[0].hit.score
         };
 
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         let shipped =
             live_api(&weights_cascade(""), storage.clone(), &settings).expect("shipped weights");
         assert_eq!(
-            score(shipped.search(query()).await.expect("search")),
+            score(shipped.search(query()).await.expect("search").page),
             0.0,
             "control: the shipped veracity_weight fully suppresses a retracted node"
         );
@@ -1342,7 +1342,7 @@ mod tests {
         )
         .expect("declared weights");
         assert_ne!(
-            score(declared.search(query()).await.expect("search")),
+            score(declared.search(query()).await.expect("search").page),
             0.0,
             "declared veracity_weight = 0.0 must reach ranking, not the compiled default"
         );

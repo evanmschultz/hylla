@@ -52,6 +52,10 @@ fn a_second_openai_compatible_provider_carries_every_embedding_surface() {
         !hits["items"].as_array().expect("items").is_empty(),
         "{hits}"
     );
+    assert!(
+        hits.get("limited").is_none(),
+        "the meaning search ran: {hits}"
+    );
 
     // Board: the serve's embed worker embeds the card, and a vector search
     // embeds the query.
