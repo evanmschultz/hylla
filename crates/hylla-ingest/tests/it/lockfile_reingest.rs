@@ -21,13 +21,12 @@ use hylla_ingest::pipeline::IngestPipeline;
 use hylla_ingest::testing;
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, Node, NodeCore, NodeId,
-    NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
+    NodeIdBuilder, NodeQuery, PACKAGE_KIND_PREFIX, Scope, Snapshot, SnapshotPredicate,
+    SnapshotWindow,
 };
 use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
-
-const PACKAGE_KIND_PREFIX: &str = "deps.Package.";
 
 /// A committed git tree on branch `main`, ingested as a branch is.
 struct Repo {
