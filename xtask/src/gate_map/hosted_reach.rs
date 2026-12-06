@@ -856,7 +856,7 @@ fn the_hosted_plan_leaves_out_local_tools() {
             target,
         )
     };
-    let out = |p: &super::Plan| github_output(&root(), &pkgs, p, &MacRule::Every);
+    let out = |p: &super::Plan| github_output(&root(), &pkgs, p, &MacRule::Every).unwrap();
     let local_checks = [
         "lint=true",
         "test=true",

@@ -807,8 +807,13 @@ mod tests {
                     ),
                     None => ("", String::new()),
                 };
+                let scope = if *job == "rust-build" {
+                    "steps.build.outputs.workspace == 'true' && "
+                } else {
+                    ""
+                };
                 let guard = format!(
-                    "if: ${{{{ {status}steps.{id}.outcome == 'success' && {unfailed}env.SAVE_CACHE == 'true' }}}}"
+                    "if: ${{{{ {status}steps.{id}.outcome == 'success' && {unfailed}{scope}env.SAVE_CACHE == 'true' }}}}"
                 );
                 for step in steps {
                     if has(step, "uses: actions/cache/save@")

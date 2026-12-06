@@ -127,8 +127,8 @@
 # test step succeeded (the step its save names): a failed or cancelled step can stop a build half
 # done, and a half-built target/ recorded as built on its commit would test stale code, since
 # "Source times" then gives an old time to the sources of a crate that run never rebuilt. For the
-# same reason a job saves only when it builds the same set in every run: changes (xtask), lint
-# (the whole workspace), rust-build (the whole workspace archive) and mac-tauri (both Tauri
+# same reason a job saves only a complete build: changes (xtask), lint (the whole workspace),
+# rust-build (only when the plan requests the whole workspace) and mac-tauri (both Tauri
 # crates whole). mac-crates tests only the packages a change reaches, so it never saves: a commit
 # recorded over a build of some packages would give old times to another package's newer change.
 # Only nightly.yml's mac-crates job, which tests every package, saves that cache.
@@ -203,6 +203,8 @@ jobs:
             test: ${{ steps.plan.outputs.test }}
             test_parts: ${{ steps.plan.outputs.test_parts }}
             test_packages: ${{ steps.plan.outputs.test_packages }}
+            archive_packages: ${{ steps.plan.outputs.archive_packages }}
+            test_filter: ${{ steps.plan.outputs.test_filter }}
             mac_crates: ${{ steps.plan.outputs.mac_crates }}
             mac_packages: ${{ steps.plan.outputs.mac_packages }}
             mac_in_nightly: ${{ steps.plan.outputs.mac_in_nightly }}
@@ -687,13 +689,23 @@ jobs:
                       echo "no usable cached build: every file marked changed"
                   fi
 
-            # `TEST_BUILD`'s arguments, as an archive the partitions run from.
             - name: Build the test archive
               id: build
+              env:
+                  PACKAGES: ${{ needs.changes.outputs.archive_packages }}
               run: |
                   set -euo pipefail
-                  cargo nextest archive --locked --all-features --workspace \
+                  : "${PACKAGES:?missing archive packages}"
+                  if [[ $PACKAGES == --workspace ]]; then
+                      selection=(--workspace)
+                  else
+                      read -ra packages <<< "$PACKAGES"
+                      selection=()
+                      for package in "${packages[@]}"; do selection+=(-p "$package"); done
+                  fi
+                  cargo nextest archive --locked --all-features "${selection[@]}" \
                       --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
+                  if [[ $PACKAGES == --workspace ]]; then echo 'workspace=true' >> "$GITHUB_OUTPUT"; fi
                   df -h /
 
             # The archive holds built test programs of a public repository's own code, nothing else; it
@@ -710,16 +722,16 @@ jobs:
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
             - name: Trim before the save
-              if: ${{ steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.build.outcome == 'success' && steps.build.outputs.workspace == 'true' && env.SAVE_CACHE == 'true' }}
               run: cargo xtask build-trim target --delete
 
             # Main only: a pull request reads main's build and never writes one.
             - name: Record the built commit
-              if: ${{ steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.build.outcome == 'success' && steps.build.outputs.workspace == 'true' && env.SAVE_CACHE == 'true' }}
               run: git rev-parse HEAD > target/.ci-cache-marker
 
             - name: Save the build cache
-              if: ${{ steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              if: ${{ steps.build.outcome == 'success' && steps.build.outputs.workspace == 'true' && env.SAVE_CACHE == 'true' }}
               uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: |
@@ -953,18 +965,10 @@ jobs:
                   TEST_PROGRAMS_PREBUILT: "1"
                   PARTITION: ${{ matrix.partition }}
                   PARTS: ${{ strategy.job-total }}
-                  PACKAGES: ${{ needs.changes.outputs.test_packages }}
+                  FILTER: ${{ needs.changes.outputs.test_filter }}
               run: |
                   set -euo pipefail
-                  # The packages the map reached, as the gate's `ci-job changed` narrows its test job
-                  # (`gate_map::gate_filterset`), less the timing group. The profile's default-filter keeps
-                  # hylla-foundation out; its known-red ratchet is not run here.
-                  if [ -z "$PACKAGES" ] || [ "$PACKAGES" = "--workspace" ]; then
-                      filter="not group(=timing)"
-                  else
-                      # shellcheck disable=SC2086
-                      filter="($(printf 'package(=%s) | ' $PACKAGES | sed 's/ | $//')) & not group(=timing)"
-                  fi
+                  filter="${FILTER:?missing test filter}"
                   echo "filter: $filter"
                   cargo nextest run --archive-file "$RUNNER_TEMP/archive/nextest-archive.tar.zst" \
                       --extract-to "$GITHUB_WORKSPACE" --workspace-remap "$GITHUB_WORKSPACE" \

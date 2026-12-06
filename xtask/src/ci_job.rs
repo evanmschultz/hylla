@@ -10341,7 +10341,8 @@ pub(crate) mod tests {
                 None,
                 gate_map::Target::Hosted,
             );
-            let lines = gate_map::github_output(&root, &pkgs, &plan, &gate_map::MacRule::Every);
+            let lines =
+                gate_map::github_output(&root, &pkgs, &plan, &gate_map::MacRule::Every).unwrap();
             let json = lines
                 .iter()
                 .find_map(|line| line.strip_prefix("frontend_selection="))
@@ -10436,7 +10437,8 @@ pub(crate) mod tests {
         ] {
             let mut plan = plan_with_vitest(app, Vitest::None);
             plan.real_programs = real_programs;
-            let lines = gate_map::github_output(&root, &pkgs, &plan, &gate_map::MacRule::Every);
+            let lines =
+                gate_map::github_output(&root, &pkgs, &plan, &gate_map::MacRule::Every).unwrap();
             let json = lines
                 .iter()
                 .find_map(|s| s.strip_prefix("frontend_selection="))
