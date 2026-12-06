@@ -50,6 +50,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,6 +58,7 @@ use std::time::{Duration, SystemTime};
 
 use hylla_config::DataDirs;
 use hylla_harness::GateProgram;
+use hylla_sessions::{AgentEndedAnswer, AgentEndedAsk};
 use hylla_settings::launcher_arguments::{RepeatedFlag, VALUE_LIMIT, Values, check_extra_words};
 use hylla_settings::{
     AgentExit, AgentHost, AgentHostError, AgentRecord, AgentState, AgentTypeKey,
@@ -401,6 +403,11 @@ pub struct Launched {
     pub end: ChildEnd,
     /// Whether the record was marked ended. A failure here never hides how the program ended.
     pub end_write: Result<(), SettingsError>,
+    /// Whether the core took the board step of the ended record: `Err` with why when it could
+    /// not be asked or would not take it, and then the agent's board duties stay unmarked.
+    /// `None` when the record was not marked ended, so the core was not asked. A failure here
+    /// leaves the record ended.
+    pub board_ask: Option<Result<(), String>>,
 }
 
 /// How the started program ended.
@@ -495,15 +502,79 @@ impl std::fmt::Display for ChildStop {
     }
 }
 
-/// The end line: the agent's name and how its program ended, and why its record was not
-/// marked ended when that write failed.
+/// The end line: the agent's name and how its program ended, why its record was not marked
+/// ended when that write failed, and, loudly, that its board duties were left unmarked when the
+/// core could not be asked to mark them.
 impl std::fmt::Display for Launched {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} ended: {}", self.name, self.end)?;
         if let Some(words) = self.end_write_words() {
             write!(f, "; its record was not marked ended: {words}")?;
         }
+        if let Some(Err(why)) = &self.board_ask {
+            write!(
+                f,
+                "; BOARD DUTIES LEFT UNMARKED: the core was not told that {} ({}) ended, so its \
+                 unfinished board duties were not marked: {why}",
+                self.name, self.short_id
+            )?;
+        }
         Ok(())
+    }
+}
+
+/// How long `hylla launch` waits to reach the core's socket when its agent's program has ended.
+const CORE_CONNECT: Duration = Duration::from_secs(2);
+
+/// Where a launch tells the core that its agent's program ended and its record is ended, so the
+/// core runs the agent's board step: the core's socket in the program, a fake in a test.
+pub(crate) trait CoreEnds: Send + Sync + 'static {
+    /// Asks the core to mark the board duties of the ended record `short_id`. `Ok` once the core
+    /// took the step; `Err` with why when it could not be reached or would not take it.
+    fn agent_ended(
+        &self,
+        short_id: &ShortId,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>>;
+}
+
+/// The core's socket of one data root.
+pub(crate) struct CoreSocket {
+    socket: PathBuf,
+}
+
+impl CoreSocket {
+    /// The core's socket of the data root `dirs`.
+    pub(crate) fn of(dirs: &DataDirs) -> Self {
+        Self {
+            socket: dirs.terminal_sessions_socket().path.into_std_path_buf(),
+        }
+    }
+}
+
+impl CoreEnds for CoreSocket {
+    fn agent_ended(
+        &self,
+        short_id: &ShortId,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+        let socket = self.socket.clone();
+        let ask = AgentEndedAsk {
+            short_id: short_id.as_str().to_owned(),
+        };
+        Box::pin(async move {
+            // The client's socket calls block, so they run off the async workers.
+            let asked = tokio::task::spawn_blocking(move || {
+                hylla_sessions::agent_ended(&socket, &ask, CORE_CONNECT)
+            })
+            .await;
+            match asked {
+                Ok(Ok(AgentEndedAnswer::Taken { .. })) => Ok(()),
+                Ok(Ok(AgentEndedAnswer::Refused { code, words })) => {
+                    Err(format!("the core refused the ask ({code}): {words}"))
+                }
+                Ok(Err(err)) => Err(chained(&err)),
+                Err(join) => Err(format!("the ask did not run: {join}")),
+            }
+        })
     }
 }
 
@@ -3077,14 +3148,18 @@ async fn run_begun<W: SignalWatch>(
         return Err(signalled(settings, &short_id, run_folder, LaunchStep::Spawn, signal).await);
     }
     let signals = watch.source;
-    Box::pin(run_child(settings, begun, &spec, program, folder, signals)).await
+    let core = Box::new(CoreSocket::of(context.dirs));
+    Box::pin(run_child(
+        settings, begun, &spec, program, folder, signals, core,
+    ))
+    .await
 }
 
 /// Starts the child of `spec` from `program` in the record's start folder, and hands it to one
 /// spawned owner task, which binds the record living, waits for the child's end while it takes
-/// in the launch's own `signals`, and marks the record ended. A stop before the child starts
-/// removes the record and the run `folder`. The owner runs on when this future is dropped, so
-/// the record is finished either way.
+/// in the launch's own `signals`, marks the record ended, and asks `core` to mark the agent's
+/// board duties. A stop before the child starts removes the record and the run `folder`. The
+/// owner runs on when this future is dropped, so the record is finished either way.
 ///
 /// # Panics
 /// When the owner task panicked before it answered: its panic is passed on.
@@ -3095,6 +3170,7 @@ async fn run_child<W: SignalWatch>(
     program: PathBuf,
     folder: Option<PathBuf>,
     signals: W,
+    core: Box<dyn CoreEnds>,
 ) -> Result<Launched, LaunchError> {
     let short_id = begun.short_id.clone();
     let mut command = command_of(&program, spec, Path::new(&begun.start_folder));
@@ -3113,6 +3189,7 @@ async fn run_child<W: SignalWatch>(
         folder,
         host: begun.host,
         signals,
+        core,
     };
     let (reply, answer) = oneshot::channel();
     // WHY: no await comes between the program's start and this spawn, so a dropped caller always
@@ -3147,6 +3224,8 @@ struct Owned<W> {
     host: Option<Arc<AgentHost>>,
     /// The streams the launch made first, which take in the terminal's signals while it waits.
     signals: W,
+    /// The core, asked to mark this agent's board duties once its record is ended.
+    core: Box<dyn CoreEnds>,
 }
 
 /// Owns one started child from the bind to its end, and answers the caller through `reply`.
@@ -3160,9 +3239,10 @@ async fn own<W: SignalWatch>(
     let _ = reply.send(Box::pin(own_child(owned, child)).await);
 }
 
-/// Binds the record living, waits for `child`'s end, and marks the record ended. A failed bind
-/// or a failed wait stops the child, and acts on the record only as far as the stop confirms
-/// the child's end.
+/// Binds the record living, waits for `child`'s end, marks the record ended, then asks the core
+/// to mark the agent's unfinished board duties. The core runs that step, with its own tries;
+/// this side runs none. A failed bind or a failed wait stops the child, and acts on the record
+/// only as far as the stop confirms the child's end.
 async fn own_child<W: SignalWatch>(
     owned: Owned<W>,
     mut child: tokio::process::Child,
@@ -3174,6 +3254,7 @@ async fn own_child<W: SignalWatch>(
         folder,
         host,
         mut signals,
+        core,
     } = owned;
     if let Err(err) = settings.agent_record_mark_living(&short_id).await {
         return Err(bind_failed(&settings, &short_id, folder.as_deref(), &mut child, err).await);
@@ -3193,11 +3274,18 @@ async fn own_child<W: SignalWatch>(
         .map(|_ended| ());
     // The host claim the record names is let go only after the ended mark was tried.
     drop(host);
+    // Only an ended record frees the name, so only then is the core asked to mark its duties.
+    // The ask's answer never changes the record's end.
+    let board_ask = match &end_write {
+        Ok(()) => Some(core.agent_ended(&short_id).await),
+        Err(_) => None,
+    };
     Ok(Launched {
         short_id,
         name,
         end,
         end_write,
+        board_ask,
     })
 }
 
@@ -3548,6 +3636,7 @@ mod tests {
     use hylla_work::queue_holder::HolderUnknown;
 
     use super::*;
+    use crate::agent_end::test_board;
 
     /// The home folder the child-spec tests resolve `$HOME` to.
     const HOME: &str = "/home/someone";
@@ -5630,8 +5719,19 @@ mod tests {
             name: "builder7".to_owned(),
             end: ChildEnd::Exited(7),
             end_write: Ok(()),
+            board_ask: Some(Ok(())),
         };
         assert_eq!(launched.to_string(), "builder7 ended: exit 7");
+        launched.board_ask = Some(Err("no core listens".to_owned()));
+        let line = launched.to_string();
+        assert!(
+            line.starts_with("builder7 ended: exit 7; BOARD DUTIES LEFT UNMARKED: "),
+            "{line}"
+        );
+        for part in ["builder7 (abcdef)", "no core listens"] {
+            assert!(line.contains(part), "{line}");
+        }
+        launched.board_ask = None;
         launched.end_write = Err(SettingsError::CorruptRow("the end".to_owned()));
         let line = launched.to_string();
         assert!(
@@ -6018,6 +6118,192 @@ mod tests {
             f.temp.path().join("gate.seen").exists(),
             "the program ran on after the drop until it saw the gate"
         );
+    }
+
+    /// A short folder for a test daemon's socket: a unix socket path is capped near 104 bytes on
+    /// macOS.
+    fn socket_dir() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix("hl")
+            .tempdir()
+            .expect("tempdir")
+    }
+
+    /// Serves a session daemon on `socket` in this process, as a stand-in for the core: its
+    /// ended handler sends each short id it is asked about on `heard` and takes the ask. It
+    /// starts no process; its thread ends with this test's own process.
+    fn fake_core(socket: &Path, heard: std::sync::mpsc::Sender<String>) {
+        use hylla_sessions::serve::{ServeHook, Start, serve_with};
+        let wait = Duration::from_secs(5);
+        let daemon = hylla_sessions::Daemon::bind(hylla_sessions::Config {
+            socket: socket.to_owned(),
+            client_write_timeout: wait,
+            open_timeout: wait,
+            input_timeout: wait,
+            relaunch: None,
+        })
+        .expect("bind a daemon");
+        let heard = std::sync::Mutex::new(heard);
+        let handler: hylla_sessions::serve::EndedHandler = Box::new(move |ask: AgentEndedAsk| {
+            // WHY ignored: the receiver is gone only once the check has already failed.
+            let _ = heard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .send(ask.short_id);
+            AgentEndedAnswer::Taken {
+                words: "taken".to_owned(),
+            }
+        });
+        let (set, was_set) = std::sync::mpsc::channel();
+        let hook = ServeHook::new(move |context| {
+            // WHY ignored: the receiver is gone only once the check has already failed.
+            let _ = set.send(context.ended_slot().answer_with(handler).is_ok());
+            None
+        });
+        let socket = socket.to_owned();
+        std::thread::spawn(move || {
+            // WHY ignored: a daemon that stops serving fails the check that talks to it.
+            let _ = serve_with(daemon, &socket, Start::Serve, Some(hook));
+        });
+        assert_eq!(was_set.recv_timeout(wait), Ok(true), "no handler was set");
+    }
+
+    /// The owner of `child`, the started stand-in of the record `short_id` of `builder9`, that
+    /// asks `core` once the program ends.
+    fn owned_by(f: &Fixture, short_id: &ShortId, core: CoreSocket) -> Owned<StandInSignals> {
+        Owned {
+            settings: f.settings.clone(),
+            short_id: short_id.clone(),
+            name: "builder9".to_owned(),
+            folder: None,
+            host: None,
+            signals: StandInSignals {
+                after: None,
+                during: None,
+                count: 0,
+            },
+            core: Box::new(core),
+        }
+    }
+
+    /// The stand-in `codex` of `f`, started.
+    fn stand_in_child(f: &Fixture) -> tokio::process::Child {
+        tokio::process::Command::new(f.bin.join("codex"))
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("the stand-in starts")
+    }
+
+    /// Once its program ends, the owner of a launch marks the record ended, then asks the core,
+    /// over its socket, to mark the agent's duties under the record's short id, once. The launch
+    /// itself writes nothing on the board: no mark and no notice of any writer. The record names
+    /// no terminal, so the ask carries the short id alone.
+    ///
+    /// Red: in `own_child`, change `Ok(()) => Some(core.agent_ended(&short_id).await),` to
+    /// `Ok(()) => None,`.
+    #[tokio::test]
+    async fn the_owner_asks_the_core_once_its_program_ends() {
+        let f = fixture().await;
+        let short_id = f.save("builder", "builder9").await;
+        assert_eq!(
+            f.record(&short_id).await.expect("saved").agent.terminal,
+            None
+        );
+        let (work, limits) = test_board::open(&f.dirs).await;
+        let held = test_board::duty_of(&work, &limits, "held", "builder9").await;
+        let dir = socket_dir();
+        let socket = dir.path().join("s.sock");
+        let (heard, asked) = std::sync::mpsc::channel();
+        fake_core(&socket, heard);
+        let owned = owned_by(&f, &short_id, CoreSocket { socket });
+        let launched = tokio::time::timeout(BOUND, own_child(owned, stand_in_child(&f)))
+            .await
+            .expect("the program ends")
+            .expect("the launch ran");
+        assert_eq!(launched.end, ChildEnd::Exited(3));
+        assert!(launched.end_write.is_ok(), "{launched:?}");
+        let record = f.record(&short_id).await.expect("the record is kept");
+        assert_eq!(record.state, AgentState::Ended);
+        assert_eq!(launched.board_ask, Some(Ok(())), "{launched:?}");
+        let got: Vec<String> = asked.try_iter().collect();
+        assert_eq!(got, [short_id.as_str().to_owned()]);
+        assert_eq!(launched.to_string(), "builder9 ended: exit 3");
+        assert_eq!(
+            test_board::mark_on(&work, &held).await,
+            None,
+            "the launch marked"
+        );
+        let told = test_board::notices(&work, &held, "builder9").await;
+        assert!(told.is_empty(), "the launch wrote a notice: {told:?}");
+    }
+
+    /// When no core listens on the socket at the program's end, the record is still ended, the
+    /// end line says loudly that the board duties were left unmarked, naming the agent and its
+    /// short id, and the launch marks nothing itself.
+    ///
+    /// Red: in `Launched`'s `Display`, drop the `if let Some(Err(why)) = &self.board_ask` part.
+    #[tokio::test]
+    async fn an_unreachable_core_leaves_the_duties_unmarked_with_a_loud_line() {
+        let f = fixture().await;
+        let short_id = f.save("builder", "builder9").await;
+        let (work, limits) = test_board::open(&f.dirs).await;
+        let held = test_board::duty_of(&work, &limits, "held", "builder9").await;
+        let dir = socket_dir();
+        let core = CoreSocket {
+            socket: dir.path().join("s.sock"),
+        };
+        let owned = owned_by(&f, &short_id, core);
+        let launched = tokio::time::timeout(BOUND, own_child(owned, stand_in_child(&f)))
+            .await
+            .expect("the program ends")
+            .expect("the launch ran");
+        let record = f.record(&short_id).await.expect("the record is kept");
+        assert_eq!(record.state, AgentState::Ended);
+        assert!(matches!(&launched.board_ask, Some(Err(_))), "{launched:?}");
+        let line = launched.to_string();
+        for part in [
+            "builder9 ended: exit 3; BOARD DUTIES LEFT UNMARKED",
+            "builder9 (abcdef)",
+            "not marked",
+        ] {
+            assert!(line.contains(part), "{line}");
+        }
+        assert_eq!(test_board::mark_on(&work, &held).await, None, "marked");
+    }
+
+    /// The name check before a start is the record's own: a name whose record is ended is free
+    /// to give again at once, though its duties on the board are not marked yet and no core
+    /// was told of its end. The board's marks play no part in it.
+    ///
+    /// Red: in `agent_record_save`'s name check in hylla-settings, count an ended record of the
+    /// name as holding it.
+    #[tokio::test]
+    async fn an_ended_name_is_given_again_while_its_duties_are_unmarked() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let old = f.save("coder", "ana").await;
+        f.settings
+            .agent_record_mark_living(&old)
+            .await
+            .expect("living");
+        f.settings
+            .agent_record_mark_ended(&old, SystemTime::now().into())
+            .await
+            .expect("ended");
+        let (work, limits) = test_board::open(&f.dirs).await;
+        let held = test_board::duty_of(&work, &limits, "held", "ana").await;
+        let who = LaunchWho::Type {
+            name: "coder".to_owned(),
+            start_folder: f.temp.path().to_path_buf(),
+            agent_name: Some("ana".to_owned()),
+        };
+        let launched = launch_agent(f.ask(who, None), quiet())
+            .await
+            .expect("the name is free");
+        assert_eq!(launched.name, "ana");
+        assert_ne!(launched.short_id, old);
+        assert_eq!(test_board::mark_on(&work, &held).await, None, "marked");
     }
 
     /// `signalled`, which every saved-path stop calls, removes only the short id it is given.

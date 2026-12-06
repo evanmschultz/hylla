@@ -17,7 +17,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 
 use crate::ingest::IngestSlot;
-use crate::proto::{AgentLaunchAnswer, AgentLaunchAsk, Exited};
+use crate::proto::{AgentEndedAnswer, AgentEndedAsk, AgentLaunchAnswer, AgentLaunchAsk, Exited};
 
 /// The first argument that turns an app's executable into the daemon; what
 /// follows it is this crate's own command line.
@@ -69,6 +69,7 @@ pub struct HookContext<'a> {
     launches: LaunchSlot,
     ingests: IngestSlot,
     exits: ExitSlot,
+    endeds: EndedSlot,
 }
 
 impl HookContext<'_> {
@@ -110,6 +111,11 @@ impl HookContext<'_> {
     pub fn exit_slot(&self) -> ExitSlot {
         self.exits.clone()
     }
+
+    /// This daemon's slot for the ended handler; see [`EndedSlot`].
+    pub fn ended_slot(&self) -> EndedSlot {
+        self.endeds.clone()
+    }
 }
 
 /// What answers a [`crate::proto::Tag::AgentLaunch`]. It runs on the asking
@@ -134,6 +140,30 @@ impl LaunchSlot {
 
     /// The handler, once one is set.
     pub(crate) fn get(&self) -> Option<&LaunchHandler> {
+        self.0.get()
+    }
+}
+
+/// What answers a [`crate::proto::Tag::AgentEnded`]. It runs on the asking connection's own
+/// thread, with no lock of the daemon held. It must answer at once, handing the board step to
+/// work of its own; a panic in it costs only that ask.
+pub type EndedHandler = Box<dyn Fn(AgentEndedAsk) -> AgentEndedAnswer + Send + Sync>;
+
+/// One daemon's ended handler, set at most once. Each daemon has its own slot, so two daemons
+/// in one process never answer with each other's handler. A clone shares the slot. While no
+/// handler is set, every ask is refused.
+#[derive(Clone, Default)]
+pub struct EndedSlot(Arc<OnceLock<EndedHandler>>);
+
+impl EndedSlot {
+    /// Sets the handler. A slot already set keeps the handler it has, and `handler` comes back
+    /// as the error.
+    pub fn answer_with(&self, handler: EndedHandler) -> Result<(), EndedHandler> {
+        self.0.set(handler)
+    }
+
+    /// The handler, once one is set.
+    pub(crate) fn get(&self) -> Option<&EndedHandler> {
         self.0.get()
     }
 }
@@ -355,7 +385,7 @@ fn run_hook(
     socket: &Path,
     start: Start,
     wait: HookWait,
-    (launches, ingests, exits): (LaunchSlot, IngestSlot, ExitSlot),
+    (launches, ingests, exits, endeds): (LaunchSlot, IngestSlot, ExitSlot, EndedSlot),
 ) -> Option<Kept> {
     let log = wait.log;
     // No room in the channel: once the wait has given up, the hook's send
@@ -372,6 +402,7 @@ fn run_hook(
                     launches,
                     ingests,
                     exits,
+                    endeds,
                 },
                 log,
             );
@@ -500,6 +531,7 @@ fn serve_waiting(
                 daemon.launch_slot(),
                 daemon.ingest_slot(),
                 daemon.exit_slot(),
+                daemon.ended_slot(),
             ),
         )
     {

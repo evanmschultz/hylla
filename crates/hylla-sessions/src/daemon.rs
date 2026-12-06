@@ -23,14 +23,14 @@ use serde::{Deserialize, Serialize};
 use crate::exits::{Board, ExitProbe, Probe, ProbeState};
 use crate::ingest::{self, INGEST_UNREADABLE_CODE, INGEST_UNREADABLE_WORDS, IngestSlot};
 use crate::proto::{
-    self, AgentLaunchAnswer, AgentLaunchAsk, AlreadyThere, AttachOnly, Attached, Dismiss, Exited,
-    Handover, Hello, INGEST_BEAT, INGEST_FRAME_BOUND, Identity, IngestAsk, InputStalled, Listed,
-    Mismatch, NOT_HOSTED_CODE, NoSession, Open, Own, Owner, PROTOCOL, ProtoError, Refused, Rename,
-    ResetModes, Resize, Tag,
+    self, AgentEndedAnswer, AgentEndedAsk, AgentLaunchAnswer, AgentLaunchAsk, AlreadyThere,
+    AttachOnly, Attached, Dismiss, Exited, Handover, Hello, INGEST_BEAT, INGEST_FRAME_BOUND,
+    Identity, IngestAsk, InputStalled, Listed, Mismatch, NOT_HOSTED_CODE, NoSession, Open, Own,
+    Owner, PROTOCOL, ProtoError, Refused, Rename, ResetModes, Resize, Tag,
 };
 use crate::pty::{self, InputError, Wake, Woke};
 use crate::ring::Ring;
-use crate::serve::{ExitSlot, LaunchSlot};
+use crate::serve::{EndedSlot, ExitSlot, LaunchSlot};
 use crate::socket_state::{self, SocketState};
 
 /// One line to stderr, never `eprintln!`: that panics when stderr cannot be
@@ -393,6 +393,9 @@ pub(crate) struct Core {
     /// The handler each session's seen end is told to, once this daemon's host sets it. Each
     /// daemon makes its own, so no two daemons share one.
     pub(crate) exits: ExitSlot,
+    /// The handler an ended ask goes to, once this daemon's host sets it. Each daemon makes its
+    /// own, so no two daemons share one.
+    pub(crate) endeds: EndedSlot,
 }
 
 /// What a client asking for something a handover would miss is told.
@@ -425,6 +428,7 @@ impl Core {
             launches: LaunchSlot::default(),
             ingests: IngestSlot::default(),
             exits: ExitSlot::default(),
+            endeds: EndedSlot::default(),
         }
     }
 
@@ -735,6 +739,11 @@ impl Daemon {
     /// This daemon's own slot for the exit handler, shared with its core.
     pub(crate) fn exit_slot(&self) -> ExitSlot {
         self.core.exits.clone()
+    }
+
+    /// This daemon's own slot for the ended handler, shared with its core.
+    pub(crate) fn ended_slot(&self) -> EndedSlot {
+        self.core.endeds.clone()
     }
 
     /// Stops the accept loop from another thread, so a test's
@@ -1319,6 +1328,7 @@ enum Request {
     /// An ingest ask whose body did not read, or is larger than its bound. The parser's words
     /// reach no answer: they could quote the ask.
     UnreadableIngest,
+    AgentEnded(AgentEndedAsk),
 }
 
 impl Sink {
@@ -1688,6 +1698,9 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             proto::parse::<IngestAsk>(Tag::IngestAsk, &body)
                 .map_or(Request::UnreadableIngest, Request::Ingest),
         )),
+        Some((Tag::AgentEnded, body)) => proto::parse::<AgentEndedAsk>(Tag::AgentEnded, &body)
+            .map(Request::AgentEnded)
+            .map(Some),
         Some((got, _)) => Err(ProtoError::Unexpected {
             expected: Tag::Open,
             got,
@@ -1754,6 +1767,13 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         }
         Request::Ingest(ask) => {
             return ingest::answer_ingest(id, stream, &core.ingests, ask, INGEST_BEAT);
+        }
+        Request::AgentEnded(ask) => {
+            // No answer: the handler panicked, and closing tells the asker nothing was taken.
+            let Some(answer) = answer_ended(id, &core.endeds, ask) else {
+                return Ok(());
+            };
+            return proto::write_json(&mut stream, Tag::AgentEndAnswer, &answer);
         }
         Request::ListClosed => {
             let closed: Vec<String> = lock(&core.closed).iter().cloned().collect();
@@ -2749,6 +2769,25 @@ fn answer_launch(id: u64, launches: &LaunchSlot, ask: AgentLaunchAsk) -> Option<
             log!(
                 "hylla-sessions: client {id}: the launch handler panicked; its ask gets no answer"
             );
+            None
+        }
+    }
+}
+
+/// Answers an ended ask on the asking connection's own thread, with no lock of this daemon held.
+/// With no handler set, the answer says no core is hosted. A handler that panics gets no answer:
+/// the connection closes, and the panic costs only this ask.
+fn answer_ended(id: u64, endeds: &EndedSlot, ask: AgentEndedAsk) -> Option<AgentEndedAnswer> {
+    let Some(handler) = endeds.get() else {
+        return Some(AgentEndedAnswer::Refused {
+            code: NOT_HOSTED_CODE.to_owned(),
+            words: "this terminal service hosts no core".to_owned(),
+        });
+    };
+    match panic::catch_unwind(AssertUnwindSafe(|| handler(ask))) {
+        Ok(answer) => Some(answer),
+        Err(_) => {
+            log!("hylla-sessions: client {id}: the ended handler panicked; its ask gets no answer");
             None
         }
     }

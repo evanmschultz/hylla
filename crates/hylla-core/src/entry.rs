@@ -164,8 +164,9 @@ pub fn core_hook_with(limits: HostLimits) -> ServeHook {
 ///
 /// Besides the host, the hook sets the daemon's launch handler: each launch ask opens a tab and
 /// launches an agent in it while the host runs, and is refused while it does not. The handler
-/// holds no share of the host, so a host the daemon dropped is not kept alive by it. It also
-/// starts the ingest host.
+/// holds no share of the host, so a host the daemon dropped is not kept alive by it. It sets
+/// the exit handler and the ended handler, which end agent records and mark their board duties
+/// (see `terminal_end`). It also starts the ingest host.
 #[doc(hidden)]
 #[must_use]
 pub fn core_hook_with_account(limits: HostLimits, account: AccountFn) -> ServeHook {
@@ -197,14 +198,22 @@ pub fn core_hook_with_account(limits: HostLimits, account: AccountFn) -> ServeHo
             Ok(records) => terminal_end::answer_once_settled(
                 &host,
                 context.exit_slot(),
+                &context.ended_slot(),
                 records,
                 context.log_sink(),
             ),
-            Err(why) => terminal_end::set(
-                &context.exit_slot(),
-                terminal_end::unwritable(why, context.log_sink()),
-                context.log_sink(),
-            ),
+            Err(why) => {
+                terminal_end::set_ended(
+                    &context.ended_slot(),
+                    terminal_end::unwritable_ended(why.clone()),
+                    context.log_sink(),
+                );
+                terminal_end::set(
+                    &context.exit_slot(),
+                    terminal_end::unwritable(why, context.log_sink()),
+                    context.log_sink(),
+                );
+            }
         }
         let ingest = ingest_host::in_daemon(context.socket(), context.log_sink());
         if let Some(host) = &ingest {

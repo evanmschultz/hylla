@@ -42,9 +42,9 @@ pub mod terminals;
 
 #[cfg(unix)]
 pub use client::{
-    AgentLaunchError, Client, ClientError, Created, Event, Gone, IngestAskError, Parts, Watch,
-    agent_launch, dismiss, handover, identify, ingest, list, list_closed, rename, reset_modes,
-    set_owner, watch,
+    AgentEndedError, AgentLaunchError, Client, ClientError, Created, Event, Gone, IngestAskError,
+    Parts, Watch, agent_ended, agent_launch, dismiss, handover, identify, ingest, list,
+    list_closed, rename, reset_modes, set_owner, watch,
 };
 #[cfg(unix)]
 pub use daemon::{Config, Daemon, DaemonError, leave_launcher_session};
@@ -52,11 +52,12 @@ pub use daemon::{Config, Daemon, DaemonError, leave_launcher_session};
 pub use process::{ClosingSession, Reaping, wait_exit_unreaped};
 #[cfg(unix)]
 pub use proto::{
-    AGENT_LAUNCH_BOUND, AgentLaunchAnswer, AgentLaunchAsk, AlreadyThere, Attached, Exited,
-    Handover, HandoverResult, INGEST_BEAT, INGEST_BUILD, INGEST_FRAME_BOUND, INGEST_IDLE_BOUND,
-    Identity, IngestAnswer, IngestAnswered, IngestAsk, IngestAskMode, IngestProgress, InputStalled,
-    LAUNCH_EDIT_KEYS, LAUNCH_EDIT_REFUSED_CODE, LAUNCH_EDIT_REFUSED_WORDS, Listed, NOT_HOSTED_CODE,
-    Open, Owner, PROTOCOL, Resize,
+    AGENT_ENDED_BOUND, AGENT_LAUNCH_BOUND, AgentEndedAnswer, AgentEndedAsk, AgentLaunchAnswer,
+    AgentLaunchAsk, AlreadyThere, Attached, Exited, Handover, HandoverResult, INGEST_BEAT,
+    INGEST_BUILD, INGEST_FRAME_BOUND, INGEST_IDLE_BOUND, Identity, IngestAnswer, IngestAnswered,
+    IngestAsk, IngestAskMode, IngestProgress, InputStalled, LAUNCH_EDIT_KEYS,
+    LAUNCH_EDIT_REFUSED_CODE, LAUNCH_EDIT_REFUSED_WORDS, Listed, NOT_HOSTED_CODE, Open, Owner,
+    PROTOCOL, Resize,
 };
 #[cfg(unix)]
 pub use pty::{fork_lock, wait_exited};
