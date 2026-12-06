@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "71326e960b9ec6257ca6ed20534803201673cb5e1097172e3b2170a5ddf86c6a",
+  "digest": "1795bf127f71e5902c80128ffa6da25c81109867496914a33538bf7d5dcca76c",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -92,9 +92,9 @@
         },
         {
           "id": "shared-use-dedicated-file-io-in-the-assigned-root",
-          "title": "shared: use dedicated file I/O in the assigned root",
-          "body": "File contents use Read/Edit/Write, never shell reads/writes. Refuse cat/head/sed/heredoc instructions and report them. Commands remain in the assigned worktree root; confirm cwd. Do not walk privacy-protected folders through another tool to evade a guard.",
-          "source": "card constitution-shared-files-draft"
+          "title": "shared: use dedicated file I/O",
+          "body": "File contents use Read/Edit/Write, never shell reads/writes. Refuse cat/head/sed/heredoc instructions and report them. Do not walk privacy-protected folders through another tool to evade a guard.",
+          "source": "card constitution-shared-files-draft; the sentence on the assigned worktree root removed: the developer's answer to Rules 2 on card 8f3207d4-0e8e-417f-bbab-664959adbb56"
         },
         {
           "id": "shared-require-scoped-approval-for-outward-or-destructive-acts",
@@ -183,13 +183,13 @@
         {
           "id": "shared-everything-works-under-load",
           "title": "shared: a failing test means we built something wrong",
-          "body": "Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. On the hosted gate the failed job is run again twice on the same commit, and the branch may land when both pass, with every such rerun named in the landing note. A test that fails on an assertion is never rerun this way, and its run stays red. A hosted job that failed before any test or check of our code ran (a tool install, a download, a runner fault) may be run again; the landing note names it. One exception, until its cause is fixed: a hosted job that is red only on tests of `hylla-sessions::handover` in which a client lost its connection after a take-over may be run again once on the same commit. The branch may land when that one run passes, and the landing note names the rerun. Put the log lines of each such failure on card d850ef95-be14-4235-91ae-f479ab1278dd. Never raise a timeout or wait for a quiet machine.",
-          "source": "developer, 2026-11-08 08:33 and 08:58, recorded on ruling-chat-0833-0858-tooling-load-worktrunk-2026-11-08; the rerun count: developer's answer A, 2026-11-23, on card answer-gate-build-and-test-tooling-why-not-done-what-lands-first-and-three-questions-2026-11-23; card a62797e3-da9f-46eb-b543-914352be7c02 (the developer's order: the hosted gate, lighter tests, the volumes); the hand-over exception: developer's answer A, 2026-12-01, on card eacfb7db-49c5-4d2b-8c5f-10d410f3207a"
+          "body": "A failing test means we built something wrong. Test only what changed. When a test fails, find the cause, even under load. Never run a test again to make it pass, never raise a time-out, never wait for a quiet machine. One thing may be run again: a hosted job that failed before any test or check of ours ran (a tool install, a download, a runner fault); the landing note names it.",
+          "source": "developer, 2026-11-08 08:33 and 08:58, recorded on ruling-chat-0833-0858-tooling-load-worktrunk-2026-11-08; card a62797e3-da9f-46eb-b543-914352be7c02 (the developer's order: the hosted gate, lighter tests, the volumes); the short rule with no test run again, and the hand-over rerun dropped: the developer's answers to Rules 3a and 3b on card 8f3207d4-0e8e-417f-bbab-664959adbb56"
         },
         {
           "id": "shared-test-the-way-good-rust-projects-do",
           "title": "shared: test the way good Rust projects do",
-          "body": "New logic gets unit tests inside its crate, in `mod tests`. Put each slow edge (a process, a terminal, the daemon's socket, the clock, the network) behind a trait. Logic tests use a small hand-written fake of that trait. Each edge keeps a few tests against the real thing. Use no mocking library. Write near-identical cases as one test over a case table: a plain loop that names each case. A crate has one integration test program: a new integration test is a module under `tests/it/`, never a new file directly in `tests/`. Each file in `tests/` is linked as its own program, and that linking was most of our build time. A test never retries.",
+          "body": "New logic gets unit tests inside its crate, in `mod tests`. Put each slow edge (a process, a terminal, the daemon's socket, the clock, the network) behind a trait. Logic tests use a small hand-written fake of that trait. Each edge keeps a few tests against the real thing. Use no mocking library. Write near-identical cases as one test over a case table: a plain loop that names each case. A crate has one integration test program: a new integration test is a module under `tests/it/`, never a new file directly in `tests/`. Each file in `tests/` is linked as its own program, and that linking was most of our build time. A test has no retry loop of its own: it passes or fails on its first try.",
           "source": "card a62797e3-da9f-46eb-b543-914352be7c02 (the developer's order: the hosted gate, lighter tests, the volumes); card a5396b41-c8c1-45dd-a5af-3d1c8609789b (the research answer on how herdr and good Rust projects test)"
         },
         {
