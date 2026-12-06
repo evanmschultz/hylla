@@ -323,7 +323,7 @@ fn same_content(old: &Node, new: &Node) -> bool {
 }
 
 /// The root-relative file `node` sits in; `None` for a node with no locator.
-fn file_of(node: &Node) -> Option<&Utf8Path> {
+pub(crate) fn file_of(node: &Node) -> Option<&Utf8Path> {
     let locator = node.core.locator.as_ref()?;
     Some(locator.file_path.as_path())
 }
