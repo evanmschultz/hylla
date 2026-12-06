@@ -53,10 +53,13 @@ def bash(command: str, cwd: Path = REPO, env: dict | None = None) -> str:
     return decide("Bash", {"command": command}, cwd, env)
 
 
-def reason(command: str, guard: Path = GUARD, cwd: Path = REPO) -> str:
-    """The deny reason for a Bash command, or "" when it is allowed."""
-    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command},
-                          "cwd": str(cwd)})
+def reason(command: str, guard: Path = GUARD, cwd: Path = REPO, agent_id: str = "") -> str:
+    """The deny reason for a Bash command, or "" when it is allowed. `agent_id` makes it a
+    subagent's (a helper's) call."""
+    event = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
+    if agent_id:
+        event["agent_id"] = agent_id
+    payload = json.dumps(event)
     out = subprocess.run([sys.executable, "-B", str(guard)], input=payload, capture_output=True,
                          text=True, check=True, cwd=HERE).stdout
     if not out.strip():
@@ -321,6 +324,162 @@ def launch_cases(failures: list[str]) -> None:
         failures.append("launch_guard.py run alone should DENY: open -a X")
     if reason("open -g -a X", LAUNCH_GUARD):
         failures.append("launch_guard.py run alone should ALLOW: open -g -a X")
+
+
+HELPER_RULE = "non-orch agents use read-only git"
+HELPER = "a1b2c3"
+# A helper's plain git writes: each is refused for a helper and passes for the main session.
+HELPER_DENIED = [
+    "git checkout -- src/a.rs",
+    "git switch main",
+    "git restore src/a.rs",
+    "git reset --hard",
+    "git revert HEAD",
+    "git clean -fd",
+    "git stash",
+    "git stash push -m x",
+    "git stash pop",
+    "git commit -m 'fix: x'",
+    "git merge main",
+    "git rebase main",
+    "git cherry-pick abc",
+    "git am x.patch",
+    "git apply x.patch",
+    "git pull",
+    "git push origin x",
+    "git fetch origin",
+    "git tag v1",
+    "git tag -d v1",
+    "git branch new-one",
+    "git branch -D old",
+    "git branch -m a b",
+    "git branch --set-upstream-to=origin/x",
+    "git rm a.rs",
+    "git mv a.rs b.rs",
+    "git add .",
+    "git gc",
+    "git prune",
+    "git update-ref refs/heads/x HEAD",
+    "git update-index --assume-unchanged a",
+    "git config user.name x",
+    "git notes add -m x",
+    "git filter-branch HEAD",
+    "git replace a b",
+    "git -C /x checkout -- a.rs",
+    "git --no-pager -c core.x=1 reset HEAD",
+    "/usr/bin/git restore a.rs",
+    "cd /x && git checkout -- a.rs",
+    "true; git push",
+    "(cd /x; git add a)",
+    "git status && git commit -am x",
+    "gh pr create --title t",
+    "gh pr merge 12",
+    "gh pr close 12",
+    "gh pr update-branch 12",
+    "/Volumes/HyllaBuild/lane-bin/lane commit --as b -m x",
+    "lane commit --as b -m x",
+    "git bisect start",
+    "git remote add up https://x",
+    "git submodule update --init",
+    "git symbolic-ref HEAD refs/heads/x",
+    "git read-tree HEAD",
+    "git checkout-index -a",
+    "git reflog expire --all",
+    "git sparse-checkout set app",
+    "gh pr checkout 12",
+    "gh -R o/r pr merge 12",
+    "lane land --hosted x",
+    # A segment that names git but cannot be split into words.
+    "git checkout -- a.rs # it's mine",
+    "git init",
+    "git maintenance run",
+    "git pack-refs --all",
+    "git repack -a",
+    "git rerere forget a",
+    "git hash-object -w a",
+    "git commit-tree HEAD^{tree}",
+    "git mktag",
+    "git mktree",
+    "git write-tree",
+    "git fast-import",
+    "git unpack-objects",
+    "gh pr --repo o/r merge 12",
+    "gh pr -R o/r merge 12",
+    "gh pr --repo=o/r merge 12",
+    "gh pr merge 12 # it's ready",
+    "lane land x # it's ready",
+    "git push 2>&1",
+    "git branch new-one 2>/dev/null",
+]
+# A helper's reads, which pass.
+HELPER_ALLOWED = [
+    "git status",
+    "git log --oneline -5",
+    "git diff HEAD~1",
+    "git show HEAD",
+    "git rev-parse HEAD",
+    "git branch --show-current",
+    "git branch -a",
+    "git branch --contains HEAD",
+    "git config --get user.name",
+    "git config --list",
+    "git stash list",
+    "git stash show",
+    "git tag",
+    "git tag -l 'v*'",
+    "git -C /x log",
+    "git worktree list",
+    "gh pr view 12",
+    "gh pr list",
+    "rg 'git push' docs",
+    "echo git commit",
+    "lane status",
+    "lane --help",
+    "git remote -v",
+    "git submodule status",
+    "git symbolic-ref HEAD",
+    "git reflog",
+    "git sparse-checkout list",
+    "gh --repo o/r pr view 12",
+    "git config user.name",
+    "git tag --contains HEAD",
+    "git tag -n --sort=-v:refname",
+    "git commit --help",
+    "git stash push -h",
+    # `git worktree` writes are refused by the launch rules for every caller, not here.
+    "git worktree --help",
+    "echo 'it''s plain'",
+    # A here-document's body is input, not commands.
+    "cat <<'EOF'\ngit push\nEOF",
+    "git branch --show-current 2>/dev/null",
+    "git branch 2>&1",
+    "git branch >/tmp/b",
+    "git branch > /tmp/b",
+    "git branch # show them",
+    "git tag 2>/dev/null",
+    "git config user.name 2>/dev/null",
+    "git remote 2>/dev/null",
+    "git symbolic-ref --short HEAD 2>/dev/null",
+    "git hash-object a",
+    "git --help push",
+    "lane commit --help",
+    "lane land -h",
+    "lane -V",
+]
+
+
+def helper_cases(failures: list[str]) -> None:
+    for command in HELPER_DENIED:
+        why = reason(command, agent_id=HELPER)
+        if HELPER_RULE not in why:
+            failures.append(f"should DENY for a helper: {command!r} -> {why!r}")
+        why = reason(command)
+        if why:
+            failures.append(f"should ALLOW for the main session: {command!r} -> {why!r}")
+    for command in HELPER_ALLOWED:
+        why = reason(command, agent_id=HELPER)
+        if why:
+            failures.append(f"should ALLOW for a helper: {command!r} -> {why!r}")
 
 
 PNPM_RULE = "pnpm runs in its package folder"
@@ -655,6 +814,14 @@ def wiring_cases(d: Data, failures: list[str]) -> None:
                 if got != want:
                     failures.append(f"the wired chain for Bash should {want.upper()}: "
                                     f"{command} -> {got}")
+            # A helper's git write is refused through the chain; the main session's passes.
+            for agent, want in [({"agent_id": HELPER}, "deny"), ({}, "allow")]:
+                event = {"tool_name": "Bash", "tool_input": {"command": "git checkout -- a"},
+                         "cwd": str(REPO), **agent}
+                got = through_fail_closed(event, guards)
+                if got != want:
+                    failures.append(f"the wired chain for Bash should {want.upper()} "
+                                    f"git checkout {agent}: -> {got}")
 
 
 def main() -> int:
@@ -666,6 +833,7 @@ def main() -> int:
         if bash(command) != "allow":
             failures.append(f"should ALLOW: {command}")
     launch_cases(failures)
+    helper_cases(failures)
     pnpm_cases(failures)
     for tool, tool_input, want in [
         ("Read", {"file_path": f"{NAMED_DATA}/app-control.token"}, "deny"),

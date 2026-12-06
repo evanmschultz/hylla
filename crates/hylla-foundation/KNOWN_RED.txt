@@ -3,4 +3,4 @@
 # Every test is in the one program `it`, so a key is `it::<module>::<test>`.
 # This list only shrinks. A listed test that passes must be removed here in the
 # same change that makes it pass; nothing is ever added back or skipped.
-it::gdd::gdd_edit_to_callee_marks_callers_stale | U14g | nothing marks a dependant stale: the edit lands and its own file's rows advance, but no production writer sets `Enrichment.review_due`, so caller `total_area`, its containers and the artifact node keep the summaries they had
+it::gdd::gdd_edit_to_callee_marks_callers_stale | U14g | nothing marks a dependant stale: the edit lands, its own file's rows advance and the advance marks the edited node and the nodes that contain it `Enrichment.review_due`, but no writer marks a caller, so caller `total_area` keeps the summary it had

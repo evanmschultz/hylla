@@ -1116,9 +1116,9 @@ cited as a reason to widen a compiled domain rather than to serve it.
 
 **A user cannot today tell Hylla what NOT to ingest.** `hylla ingest repo <path>` walks the tree and
 takes whatever the `ignore` crate does not exclude. There is no config key, no CLI flag, no
-`.hyllaignore`, and no settings row — **an absence claim, verified by search 2026-09-07.** The only
-lever is the ignore-file family the walker already honours (`.gitignore`, `.ignore`, `.rgignore`),
-which is a repo-wide side effect rather than a declaration Hylla enforces.
+`.hyllaignore`, and no settings row — **an absence claim, verified by search 2026-09-07.** The
+interim lever is Hylla's own file, `.hylla/ingest-ignore` at the root of the artifact, committed
+with it: a file in the tree, not a declaration in settings.db.
 
 **What is owed.** Ingest scope becomes a DECLARATION persisted in settings.db, **per project AND per
 artifact type**, expressive enough for whole directories and for file types, and settable from the FE
@@ -1133,14 +1133,14 @@ material nobody wants indexed; a graph in which a search for how Hylla works sur
 planning records; and an operator with no way to say so. **"Ingest this repo" must not mean "ingest
 whatever happens to be sitting in it."**
 
-**Why deferred.** MVP has one operator who can drop a `.ignore` file, and the declaration vocabulary
+**Why deferred.** MVP has one operator who can commit a `.hylla/ingest-ignore` file, and the declaration vocabulary
 is the hard part — scope interacts with artifact identity, with re-ingest, and with what a stored
 scope means when it changes between runs over an existing corpus. Fixing the vocabulary to one case
 before a second project exists would be the HARDCODES-NOTHING failure in a new place.
 
 **Falsifiable:** an ingest surface that cannot express an exclusion; a scope stored in settings.db
 that a single run cannot override; a per-run override that mutates the persisted declaration; this
-row being cited to defer the interim `.ignore` lever, which is already in place.
+row being cited to defer the interim `.hylla/ingest-ignore` lever, which is already in place.
 
 ## RM34 · SCOPED CREDENTIALS FOR A HARNESS OF HARNESSES (dev-ruled 2026-09-07)
 

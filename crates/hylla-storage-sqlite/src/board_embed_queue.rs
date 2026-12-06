@@ -41,10 +41,10 @@ const DUE_INDEX: &str = "idx_board_embed_queue_due";
 /// Whether row `r` waits for a vector: a row the keyword index holds, less a
 /// file and a run's step, which carry no text of their own to embed. Bad JSON
 /// is guarded first, as the keyword index guards it.
-pub(crate) fn qualifies(r: &str) -> String {
+pub(crate) fn qualifies(layout: Layout, r: &str) -> String {
     format!(
         "({} AND {r}.kind <> 'work.attachment' AND CASE WHEN json_valid({r}.content) THEN {r}.kind <> 'work.card' OR json_extract({r}.content, '$.column') IS NOT NULL ELSE 0 END)",
-        crate::board_text::qualifies(r)
+        crate::board_text::qualifies(layout, r)
     )
 }
 
@@ -69,8 +69,8 @@ const AFRESH: &str = "ON CONFLICT (scope_kind, artifact_id, branch, node_id, sna
 /// `sqlite_master` stores, so an up-to-date file compares equal and the open
 /// writes nothing. An update that leaves a queued row's name and content as
 /// they were keeps its tries and state.
-fn triggers() -> [(&'static str, String); 3] {
-    let (new, old) = (qualifies("NEW"), qualifies("OLD"));
+fn triggers(layout: Layout) -> [(&'static str, String); 3] {
+    let (new, old) = (qualifies(layout, "NEW"), qualifies(layout, "OLD"));
     let moved = "(OLD.scope_kind IS NOT NEW.scope_kind OR OLD.artifact_id IS NOT NEW.artifact_id OR OLD.branch IS NOT NEW.branch OR OLD.node_id IS NOT NEW.node_id OR OLD.snapshot_start IS NOT NEW.snapshot_start)";
     [
         (
@@ -147,8 +147,8 @@ fn indexes_current(conn: &Connection) -> Result<bool, SqliteError> {
     Ok(true)
 }
 
-pub(crate) fn triggers_current(conn: &Connection) -> Result<bool, SqliteError> {
-    for (name, wanted) in triggers() {
+pub(crate) fn triggers_current(conn: &Connection, layout: Layout) -> Result<bool, SqliteError> {
+    for (name, wanted) in triggers(layout) {
         if crate::schema::trigger_sql(conn, name)?.as_deref() != Some(wanted.as_str()) {
             return Ok(false);
         }
@@ -162,7 +162,7 @@ pub(crate) fn current(conn: &Connection, layout: Layout) -> Result<bool, SqliteE
     Ok(objects_present(conn)?
         && crate::board_embed_state::table_present(conn)?
         && indexes_current(conn)?
-        && triggers_current(conn)?
+        && triggers_current(conn, layout)?
         && crate::board_embed_guard::guard_in_place(conn, layout)?)
 }
 
@@ -186,7 +186,7 @@ pub(crate) fn ensure_board_embed_queue(
             tx.execute_batch(&format!("DROP INDEX IF EXISTS {name}; {wanted};"))?;
         }
     }
-    for (name, wanted) in triggers() {
+    for (name, wanted) in triggers(layout) {
         if crate::schema::trigger_sql(&tx, name)?.as_deref() != Some(wanted.as_str()) {
             tx.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}; {wanted};"))?;
         }
@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn every_trigger_is_named_for_the_queue() {
-        for (name, sql) in triggers() {
+        for (name, sql) in Layout::ALL.into_iter().flat_map(triggers) {
             assert!(name.starts_with("board_embed_queue_"), "{name}");
             assert!(
                 sql.starts_with(&format!("CREATE TRIGGER {name} ")),

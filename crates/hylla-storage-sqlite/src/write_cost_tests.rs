@@ -384,7 +384,7 @@ async fn column_history_reads_of_a_card_write_are_flat_across_card_history() {
             }
             // The column guard's read runs on the reader with a statement of
             // its own, so its text runs here alone on the same data.
-            let sql = get_node_sql();
+            let sql = get_node_sql(storage.layout());
             let (read, vm_steps, fullscan_steps) =
                 run_alone(&conn, &sql, &params, true).expect("the guard's read");
             assert_eq!(read, 1, "history={history}: the guard reads the open row");
