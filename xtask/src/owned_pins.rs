@@ -12,8 +12,7 @@
 //! upstream with no comparable release tag is an UNKNOWN, and an unknown must never read
 //! as "up to date" — every one of them fails the gate with a named reason.
 //!
-//! Not wired into `cargo xtask ci`: it needs network, and a gate step that fails on an
-//! offline machine is a separate decision.
+//! It needs network: offline, every pin is an UNKNOWN and fails.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
