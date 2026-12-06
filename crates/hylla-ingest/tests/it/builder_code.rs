@@ -278,7 +278,7 @@ async fn builder_code_containment_edges_are_built_and_no_per_file_import_edge_is
 
     assert!(
         out.edges.iter().all(|e| e.label() != "imports"),
-        "build_file must mint NO imports edge (XH2 moved import linkage to the \
+        "build_file must mint NO imports edge (import linkage belongs to the \
          corpus-level cross-file pass): {:?}",
         out.edges
     );
@@ -632,7 +632,7 @@ fn fn_decl_id(nodes: &[Node], name: &str) -> NodeId {
     foo_decl_id_named(nodes, name)
 }
 
-/// S2b acceptance (1,2,3): ingesting a Rust fn with `File::open` + `drop`
+/// Tier-2 acceptance (1,2,3): ingesting a Rust fn with `File::open` + `drop`
 /// mints `code.ResourceAcquisition` + `code.ResourceRelease` tier-2 nodes,
 /// each with an EXTRACTED `annotates` edge to its enclosing FUNCTION node,
 /// each holding NO bytes of its own — its locator range lies inside the
@@ -747,7 +747,7 @@ async fn builder_code_tier2_sites_emit_nodes_with_extracted_containment_and_no_i
         .expect("apply accepts tier-2 nodes/edges");
 }
 
-/// S2b acceptance (7, in-crate seam proxy): every emitted `code.<Family>`
+/// Tier-2 acceptance (7, in-crate seam proxy): every emitted `code.<Family>`
 /// tier-2 node's subtype is EXACTLY one of the frozen substrate taxonomy. The
 /// end-to-end eligibility assert lives in `hylla-enrich`.
 #[tokio::test]
@@ -777,7 +777,7 @@ async fn builder_code_tier2_node_kinds_match_the_enrichment_substrate_taxonomy()
     }
 }
 
-/// S2b acceptance (6): two byte-identical sibling `drop()` calls in one
+/// Tier-2 acceptance (6): two byte-identical sibling `drop()` calls in one
 /// function get DISTINCT tier-2 ids (intra-parent ordinal disambiguates), and
 /// the whole build has no duplicate node id.
 #[tokio::test]
@@ -816,7 +816,7 @@ async fn builder_code_identical_sibling_sites_get_distinct_ids() {
         .expect("apply accepts distinct sibling tier-2 nodes");
 }
 
-/// S2b acceptance (4): a forward-only re-ingest of the same source closes the
+/// Tier-2 acceptance (4): a forward-only re-ingest of the same source closes the
 /// prior tier-2 windows and mints fresh at the new snapshot — deterministic
 /// disposable ids keep the SAME identity triple, so `apply` upserts (no
 /// `DuplicateNodeId`), and the tier-2 node still resolves at HEAD.
@@ -1098,7 +1098,7 @@ async fn builder_code_inherent_and_trait_impls_of_one_type_get_distinct_ids() {
     );
 }
 
-/// S2b acceptance (5): a file with NO tier-2 sites (only a plain decl) mints
+/// Tier-2 acceptance (5): a file with NO tier-2 sites (only a plain decl) mints
 /// ZERO tier-2 nodes — ingest is byte-identical to before this unit.
 #[tokio::test]
 async fn builder_code_file_with_no_tier2_sites_mints_no_substrate_nodes() {

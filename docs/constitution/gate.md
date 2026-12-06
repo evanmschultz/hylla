@@ -21,17 +21,16 @@
 ## Check commands
 
 ```bash
-cargo xtask ci      # the local aggregate gate. Its steps and their order are `ci_steps()` in
-                    #   xtask/src/main.rs — read them there, never from a list here.
-                    #   The last step is the size REPORT, which never fails.
-                    #   The push gate does not run it.
-                    #   Coverage floor (70%) is NOT hard — degrades to a REPORTED SKIP when
-                    #   cargo-llvm-cov is absent (`coverage()` in xtask/src/main.rs).
-                    #   This is the before-a-release run: the push recipe never runs
-                    #   coverage. Scheduled coverage is owed, not running.
-cargo xtask size    # the size report alone: hylla-cli built in release mode with LTO, its size
-                    #   and the biggest growth by crate. It never fails. `cargo xtask ci` runs
-                    #   it last; run it by itself when a stable or a release is built.
+cargo xtask check-mine # the checks a change reaches, before a ready call. The merge gate is the
+                    #   hosted gate; its jobs are `ci-job` groups (xtask/src/ci_job.rs).
+cargo xtask coverage # the tests under cargo-llvm-cov, judged against the 70% line floor.
+                    #   Degrades to a REPORTED SKIP when cargo-llvm-cov is absent (`coverage()` in
+                    #   xtask/src/main.rs). The push recipe never runs coverage. Scheduled
+                    #   coverage is owed, not running.
+cargo xtask size    # the size report: hylla-cli built in release mode with LTO, its size and the
+                    #   biggest growth by crate. It never fails, and the push gate does not run
+                    #   it; run it when a stable or a release is built.
+cargo xtask feature-checks # hylla-fe-api checked with each declared feature alone, and none.
 # EVERY cargo build lands in its checkout's own build folder under the declared scratch root, with
 # no prefix. `.cargo/config.toml` includes the checkout's untracked `.hylla/cargo-build.toml`
 # (`[build] target-dir = "<folder>"`), which the worktrunk pre-start hook (`.config/wt.toml`) writes
@@ -61,7 +60,7 @@ Machine-specific paths live in AGENTS.md "This Mac: build folders and heavy runs
   in their own lane. One exception: where the tools cannot reach, a checker may inject a temporary
   fault by hand in its own lane, to watch a guard fire, then remove it and show the restored code.
   A checker never repairs code.
-- **Neither tool is a gate.** No gate, `cargo xtask ci` or push step runs them, and a low score
+- **Neither tool is a gate.** No gate or push step runs them, and a low score
   never fails anything. They run on demand. Scheduled mutation runs remain owed.
 - **Every finding is a claim.** A surviving mutant may be a weak test, or an equivalent mutant
   (a change no test can see, such as dropping a fast path). An agent checks which before writing a
@@ -221,6 +220,8 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
   arguments, features and tier environment match. It names the stamp. Legacy tier-only records do
   not apply. The tree also binds the tracked recipe and tier config. Any difference runs them: an edit, an untracked
   file, or a commit that changes a byte. A run that starts with changes records nothing.
+  `cargo xtask gate-run prune [--dry-run]` holds the store's limit: it removes each stamp no ref,
+  worktree HEAD or lane commit reaches (`xtask/src/gate_run.rs`).
   `GATE_NO_STAMPS=1` runs everything the map selects.
 
 **THE GATE TAKES THE WHOLE MACHINE; A RUN BESIDE IT IS CAPPED BY CONFIG.** No caller
@@ -301,7 +302,7 @@ passes a thread or job count, and the recipe sets none.
   and the main checkout carry no cap. The hook matches the folder name: the marker cannot exist
   before the worktree does.
 - vitest: each project's config takes `XTASK_VITEST_WORKERS`, default 4. In the marked checkout the
-  gate's own vitest runs (`ci-job frontend-unit`, `gate-flakes vitest-*`) set
+  gate's own vitest runs (`ci-job frontend-unit`) set
   `XTASK_VITEST_WORKERS=100%` in their environment. Never `--maxWorkers`: vitest ranks a project's
   own config above it. A project whose files must not run together sets `fileParallelism: false`.
 - nextest: each config xtask runs (`.config/nextest.toml`, and each Tauri crate's own) caps
@@ -343,9 +344,11 @@ passes a thread or job count, and the recipe sets none.
   to the board.
   A retry-only pass of `ci-job e2e` fails when the local producer sets `--fail-on-flaky-tests`
   (`E2E_FAIL_ON_FLAKY` in `xtask/src/ci_job.rs`); it is not a clean first pass.
-- **The recipe does the re-run itself** for `vitest-app` (its unit run, and its real-programs run
-  as the step `vitest-real-programs`, whose inventory `gate-run record` reads with the unit run's),
-  `vitest-mobile`, `e2e` and the real-app tier, through `cargo xtask gate-flakes` (`xtask/src/gate_flakes.rs`):
+- **The recipe does the re-run itself** for `e2e` and the real-app tier, through
+  `cargo xtask gate-flakes` (`xtask/src/gate_flakes.rs`). The vitest tiers run on the hosted gate
+  only: there `ci-job frontend-unit` reads vitest's reports with the same readers and re-runs a
+  test that only timed out alone, twice (`xtask/src/ci_job/reruns.rs`), and names each flake in its
+  job summary; the ledger, `GATE_FLAKE_CARD:` and the stamp's `flakes` below are the recipe's:
   - The failed tests come from the tool's own reports, never from console text: Playwright's
     `--reporter=json`, and for vitest its `--reporter=json` plus the gate's second report,
     `xtask/src/gate_flakes_vitest_reporter.mjs`, through vitest's Reporter API. vitest's JSON report
@@ -378,8 +381,7 @@ passes a thread or job count, and the recipe sets none.
     `<run>/<suite>/reds.tsv` (`REDS` in that file): one line per case, with the test, its class
     (failed not by a timeout, timed out, did not run, or outside any test), its re-runs alone ("never
     re-run", or "n of 2 passed alone") and the first line of the reason.
-  - **Load is logged.** Every recipe step prints `gate-load: <step>: start|end: load1 … load5 …`,
-    read by `cargo xtask gate-flakes load`. Each flake records the load at its first failure
+  - **Load is logged.** Each flake records the load at its first failure
     (sampled every 5 s through the first run) and at the start of each re-run, in the ledger, the
     stamp's flake entry and the pull request's body.
   - What counts as a timeout is a closed list (`Signal` in that file): Playwright's result status
@@ -514,7 +516,8 @@ and runs only what it selects.
   guards below still read every tracked file, and xtask's tests still compile and read these
   tools. So the hosted plan (`gate-plan --github-output`, its carry and its push base) gives a
   local tool's path only those checks: `lint`, xtask's tests (`test`, with xtask the one test
-  package) and the phone suite's team-id search (`frontend-unit`); an xtask file also brings the
+  package), the phone suite's team-id search (`frontend-unit`) and, on a pull request, xtask's
+  rustdoc check (the hosted gate's `docs` job); an xtask file also brings the
   macOS test job for xtask when it holds macOS code. It reaches no other package and never every
   job, and a local tool outside xtask never brings the macOS test job. The local plan
   (`ci-job changed`, `check-mine`, this recipe) selects for them what it selected before, but for
@@ -553,7 +556,7 @@ and runs only what it selects.
   walker is gone or not run by a file it walks, and xtask's tests when a rule that can match a
   walked file does not name its walker.
 - **Coverage never runs on a push:** it reruns every Rust test instrumented, so the
-  push gate would run them twice. It runs in `cargo xtask ci`, the before-a-release run.
+  push gate would run them twice. No gate runs it; a person runs `cargo xtask coverage` by hand.
   Any plan reason saying "weekly on GitHub" is stale; scheduled coverage remains owed.
   `the_push_gate_runs_the_rust_tests_once` holds the map to the no-repeat rule.
 - **A front-end-only change selects e2e, and real-app only when it reaches native code.** No
@@ -591,7 +594,8 @@ and runs only what it selects.
 **Before a ready call, a builder runs `cargo xtask check-mine`**, plainly in its own checkout, as
 AGENTS.md "Heavy runs: which route" says: it runs what this map says the change reaches and sends
 its own heavy parts through the run service. The hosted gate runs
-the whole-workspace lint and the whole front-end suite (card a62797e3-da9f-46eb-b543-914352be7c02).
+the whole-workspace clippy, the rustdoc check of the reached packages (every package after the
+merge, on main's push run), and the whole front-end suite (card a62797e3-da9f-46eb-b543-914352be7c02).
 `cargo xtask gate-plan --base main` alone prints what the lane owes without running it.
 
 **LAND THROUGH A PULL REQUEST.** The one proof is the hosted gate's check `gate`, green on the pull
@@ -653,8 +657,8 @@ trap '[ "$GATE_DONE" = 1 ] || { echo "GATE_RESULT: FAIL (the recipe ended before
 gate_fail() { printf 'GATE_RESULT: FAIL (%s)\n' "$1"; exit 1; }
 # The recipe sets no thread or job count. The checkout's cargo config decides cargo's: no cap in the
 # gate's checkout, half the cores in a lane. Where `.hylla/gate-checkout` exists, the plan's
-# GATE_NEXTEST_PROFILE names nextest's whole-machine `gate` profile and xtask's vitest steps pass
-# every core; anywhere else both keep their config's cap.
+# GATE_NEXTEST_PROFILE names nextest's whole-machine `gate` profile; anywhere else nextest keeps
+# its config's cap.
 export PATH="$HOME/.cargo/bin:$PATH"
 # The declared scratch root, by the rule `xtask/src/scratch.rs` applies: an
 # absolute, existing dir other than `/`, holding a regular file (not a
@@ -693,14 +697,13 @@ export FILE_MODES_TEST_REQUIRED=1
 mkdir -p "$GATE_TARGET"; echo "GATE_TARGET=$GATE_TARGET CARGO_INCREMENTAL=$CARGO_INCREMENTAL CARGO_PROFILE_TEST_DEBUG=$CARGO_PROFILE_TEST_DEBUG PDFIUM_TEST_LIB_DIR=$PDFIUM_TEST_LIB_DIR"
 GATE_FAILURES=""
 GATE_SKIPS=""
-# This run's load-flake ledger. The vitest, real-app and e2e steps re-run a test
+# This run's load-flake ledger. The real-app and e2e steps re-run a test
 # that only timed out alone, twice (`cargo xtask gate-flakes`); each one that passed both is
 # written here, and the verdict and the stamp name it.
 GATE_FLAKES="$GATE_TARGET/gate-flakes/$(date +%s)-$$"
-# The xtask the plan below builds. Each step logs the machine's load at its start and its end, read
-# by it, so a timeout can be judged against the load it ran under.
+# The xtask the plan below builds; the real-app tier runs its job through it.
 GATE_XTASK="$GATE_TARGET/debug/xtask"
-step() { echo "=== $1 ==="; local s=$1; shift; "$GATE_XTASK" gate-flakes load "$s: start" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: the load at $s's start"; "$@" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: $*"; "$GATE_XTASK" gate-flakes load "$s: end" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: the load at $s's end"; }
+step() { echo "=== $1 ==="; shift; "$@" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: $*"; }
 
 # THE GATE MAP decides every tier below (`cargo xtask gate-plan`, above). It prints each
 # changed path, what it selects, and every tier as RUN or SKIP with the reason. A plan that fails
@@ -722,10 +725,15 @@ runs() {
   GATE_SKIPS="$GATE_SKIPS\n  SKIPPED: $1 — ${!why}"
   return 1
 }
+# A tier only the hosted gate runs: named as skipped, never in GATE_RAN, so no stamp claims it.
+hosted_only() {
+  echo "=== SKIPPED TIER: $1 — the hosted gate runs it ==="
+  GATE_SKIPS="$GATE_SKIPS\n  SKIPPED: $1 — the hosted gate runs it"
+}
 
 # FIRST, because it is seconds and it decides whether the rest is worth spending. NETWORK-BOUND
-# (`git ls-remote`), which is why it is a PRE-PUSH step and NOT in `cargo xtask ci` — offline there
-# would turn an infrastructure condition into a merge block. It FAILS CLOSED: an unreachable remote,
+# (`git ls-remote`), which is why it is a PRE-PUSH step: offline, a merge check would turn an
+# infrastructure condition into a merge block. It FAILS CLOSED: an unreachable remote,
 # an unparseable tag, a `rev`/branch pin, or an empty owned set are all UNKNOWN, and unknown is not
 # a pass.
 runs owned-pins && step owned-pins env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask owned-pins
@@ -761,10 +769,10 @@ if runs doctests; then
   step doctests env CARGO_TARGET_DIR="$GATE_TARGET" cargo test --doc "${GATE_DOC_SCOPE[@]}"
   step rustdoc env CARGO_TARGET_DIR="$GATE_TARGET" RUSTDOCFLAGS="-D warnings --document-private-items -A rustdoc::private_intra_doc_links" cargo doc --locked --all-features --no-deps "${GATE_DOC_SCOPE[@]}"
 fi
-# The plan always skips coverage: `cargo xtask ci` runs it; the schedule is owed.
+# The plan always skips coverage: `cargo xtask coverage` runs it by hand; the schedule is owed.
 runs coverage && step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
 # No size step: the release-mode LTO build of hylla-cli only reports its size and never fails.
-# It runs at release time, by itself or last in `cargo xtask ci` (Check commands above).
+# A person runs its own command by hand when a stable or a release is built (Check commands above).
 runs feature-checks && step feature-checks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask feature-checks
 # The partitions above skip crates/hylla-foundation (nextest default-filter): it is red BY DESIGN
 # until the founding behaviours exist. This step is its gate — a listed test that
@@ -772,18 +780,12 @@ runs feature-checks && step feature-checks env CARGO_TARGET_DIR="$GATE_TARGET" c
 runs foundation && step foundation env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask foundation
 
 # `frontend-static` through its local entry point: tsc over src and e2e, biome lint
-# and format, and `licence lists current`. The vitest steps run each project's binary as
-# `ci-job frontend-unit` does, narrowed by the plan to `vitest related` where it can be, through
-# `gate-flakes`, which reads vitest's JSON report and re-runs only a timeout. All need
-# `pnpm install --frozen-lockfile` in app/ AND mobile/. The app's real-programs run (specs that
-# start real Node and Playwright programs) runs after the unit run, alone, on one worker; the
-# plan gives it its own arguments, empty when nothing it reads changed.
+# and format, and `licence lists current`. It needs `pnpm install --frozen-lockfile` in app/ AND
+# mobile/. The vitest tiers run on the hosted gate only (`ci-job frontend-unit`), so the recipe
+# names them as skipped and never records them as run.
 runs frontend-static && step frontend-static env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask ci-job frontend-static
-if runs vitest-app; then
-  [ ${#GATE_VITEST_APP[@]} -eq 0 ] || step vitest-app env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-app --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_APP[@]}"
-  [ ${#GATE_VITEST_REAL_PROGRAMS[@]} -eq 0 ] || step vitest-real-programs env XTASK_VITEST_REAL_PROGRAMS=1 CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-real-programs --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_REAL_PROGRAMS[@]}"
-fi
-runs vitest-mobile && step vitest-mobile env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-mobile --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_MOBILE[@]}"
+hosted_only vitest-app
+hosted_only vitest-mobile
 
 # THE TWO TAURI CRATES, outside the workspace and so blind to every `--workspace` step. Each runs
 # when the change reaches it through a path dependency. Clippy COMPILES test targets and never
@@ -1018,8 +1020,8 @@ complete. The hosted gate runs the checks the map selects.
 
 Local properties that need care:
 - `lint` runs cargo-shear and cargo-deny bans over all three Cargo graphs: an unused or a
-  duplicated dependency fails it. `cargo xtask ci` runs the same pair as
-  `unused-deps` and `duplicate-deps`. cargo-shear is pinned `=1.14.1` and installed with
+  duplicated dependency fails it. `cargo xtask unused-deps` and `cargo xtask duplicate-deps` run
+  the same pair by hand. cargo-shear is pinned `=1.14.1` and installed with
   `cargo install --locked`.
   - Under `ci-job changed`, `lint` drops its whole-workspace clippy and rustdoc check when the
     plan reaches no workspace package and the map calls every changed path prose or front end
@@ -1141,8 +1143,8 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   non-zero and says how to get the tool. `--list` runs nothing. What it does not run it prints as `LEFT` lines, "left to GitHub",
   each with why: the Tauri suites' tests, which launch the apps, the clippy of a Tauri crate the
   change does not reach, a whole-workspace round when the plan selects every job, the
-  whole vitest suites, the vite builds, rustdoc of every workspace package it did not document and
-  of the Tauri crates, the hook suites, e2e, the
+  whole vitest suites, the vite builds, rustdoc of every workspace package it did not document (on
+  main's push run and the nightly, not on the pull request) and of the Tauri crates, the hook suites, e2e, the
   macOS job, code under a cfg that only Linux compiles, and the whole-workspace feature set.
 - **`nightly` runs what no round runs, on the checkout as it stands, whatever changed:**
   `real-app` (the whole `REAL_APP_FILTER`, and the Tauri lib's unit tests under its `wdio` build), `timing`, `hook-suites` (every hook suite),
@@ -1176,8 +1178,14 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   shard writes its red cases to the run summary and, when it is red or has a flake, uploads its
   evidence (gate-flakes' reports and ledger, the kept timeout evidence and Playwright's traces) as
   `browser-evidence-<i>-of-6`, kept one day. `mac-crates` runs the hosted gate's job of that name for every package of
-  `gate_map::MAC_PACKAGES`, and is the only job that saves that job's build cache: it builds the
-  test programs in a step of their own and saves when that build passed, even when a test then fails.
+  `gate_map::MAC_PACKAGES`, and saves that job's build cache: it builds the test programs in a
+  step of their own and saves when that build passed, even when a test then fails.
+  `.github/workflows/mac-cache.yml` saves the same cache after each push to main that changes a
+  file the build reads, with the same Build, trim, record and save steps and no tests, so a pull
+  request builds from a recent head of main, not the last night's. It is a workflow of its own: in
+  the hosted gate its long build would hold back the push runs, which wait for each other, and
+  its result would decide which push run is green. One build runs at a time; a newer push waits
+  and never cancels a running build.
   `mac-tauri` runs the hosted gate's job of that name (`ci-job tauri-suites`) and saves that
   job's build cache the same way: a step of its own first builds what the suites build, with the
   same commands and flags, and the save follows that build, so each morning a pull request's
@@ -1200,7 +1208,9 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   Mac jobs), and only while the repository is public. `cargo xtask gate-plan` selects its jobs from
   the changed files; a change to local tools alone (above) runs only the checks that still read
   them. It runs the format and lock checks, the dependency scans, `cargo xtask ci-job
-  lint`, the gate's test build once as a nextest archive and hashed partitions of it side by
+  lint` (on a pull request `ci-job lint-no-doc`, lint less its whole-workspace rustdoc check, and
+  beside it the hosted gate's `docs` job, `ci-job rustdoc-packages` over the packages the change reaches; main's
+  push run and the nightly build every package's docs), the gate's test build once as a nextest archive and hashed partitions of it side by
   side (one when the plan selects at most `gate_map::ONE_PART_MAX_PACKAGES` packages, else six),
   the two front-end jobs, the tests of the crates with macOS code and `ci-job tauri-suites` on
   a Mac runner. The partitions compile nothing: their test step sets `TEST_PROGRAMS_PREBUILT`
@@ -1259,7 +1269,7 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   test or mac-crates run covered are not read back from its run: a package in today's scope that
   it did not cover was reached by a path changed since, and that change selects the job; a
   hand-over file changed since, macOS code or not, stops the carry of mac-crates. `gate`
-  names each carried job, or step, the commit it passed on and the run in the run's summary. Never carried: `quick` with its dependency scans, a run by hand,
+  names each carried job, or step, the commit it passed on and the run in the run's summary. Never carried: `quick` with its dependency scans, `docs`, which runs whenever the plan reaches a package, a run by hand,
   a push to main but for its macOS jobs (below), and every job after a change to the workflow, to the gate's own code in xtask or to
   a path the map cannot place. The plan is the pull request's own code, so the map is not the only guard: before the
   plan is trusted, the changes job reads the changed paths with plain git, and a change under
@@ -1308,11 +1318,15 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   refuses such a file changed anywhere since the green base. Any doubt (a failed or partial read,
   a missing field, runs that disagree) runs the job. `gate` names each skipped job, the head and
   the run in the run's summary. Build caches are restored in every run and saved only by a push to main, for
-  the jobs it runs (so `mac-tauri`'s cache comes mainly from the nightly), and by the nightly's `mac-crates` and `mac-tauri` (above), and only when that job's own build or test step passed: a red or cancelled job
+  the jobs it runs (so `mac-tauri`'s cache comes mainly from the nightly), by `mac-cache.yml`, and by the nightly's `mac-crates` and `mac-tauri` (above), and only when that job's own build or test step passed: a red or cancelled job
   saves none, since its half-built cache recorded as built on its commit would test stale code. A
   job saves only when it builds the same set in every run; the hosted `mac-crates` tests only the
-  packages a change reaches, so it never saves, and the nightly's `mac-crates`, which tests every
-  package, is that cache's only saver; it saves when its build step passed, whatever its tests then say. Its `gate` check, green on a pull
+  packages a change reaches, so it never saves; `mac-cache.yml` and the nightly's `mac-crates`,
+  which each build every package, save that cache when their build step passed, whatever the
+  nightly's tests then say.
+  The test partitions build nothing and restore no build cache: each restores only `~/.cargo`'s
+  downloads, which the test build (`rust-build`) saves on a push to main under its own save's guard, and then
+  fetches what a changed lock adds. The hosted gate's `gate` check, green on a pull
   request's exact head commit, is the merge gate (AGENTS.md, "Git and worktrees").
 - **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the
   launchd timer `io.hylla.nightly` into `~/Library/LaunchAgents/io.hylla.nightly.plist` and loads
@@ -1407,15 +1421,17 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
 merging a pull request.
 Process records live on the board, not in the tree; do not add a records tier.
 **The hosted gate covers doctests and `owned-pins`; the real-app tier runs nightly and by hand, not
-per merge.** The size report is not push proof: `cargo xtask size` runs it at release time.
-Coverage remains in `cargo xtask ci`, outside the push recipe.
+per merge.** The size report is not push proof: no gate runs it; a person runs `cargo xtask size`
+by hand when a stable or a release is built.
+Coverage runs by `cargo xtask coverage`, outside the push recipe.
 **PDFIUM MUST BE REQUIRED WHERE REAL-PDFIUM TESTS SUPPLY PROOF.** The recipe exports
 `PDFIUM_TEST_LIB_DIR` and `PDFIUM_TEST_REQUIRED`; missing setup must not become a green skip.
 The deleted composite action supplies nothing. Check the distinct local job's environment too.
-**NOTHING ON THE PUSH PATH RUNS `doc-counts` OR `doc-foundation`.** Only `cargo xtask ci` runs them;
-the push recipe does not. They guard `docs/constitution/architecture.md`, `preamble.md`, the plan and
-`docs/constitution/crates.md` — after changing one, run `cargo xtask doc-counts` and
-`cargo xtask doc-foundation` by name.
+**THE HOSTED `lint` JOB RUNS `doc-counts` AND `doc-foundation`.** They guard
+`docs/constitution/architecture.md`, `preamble.md`, the plan and `docs/constitution/crates.md`; the
+gate map sends an edit of one of those to `lint`, so a pull request that breaks one turns red.
+`cargo xtask check-mine` runs both when a doc or a crate manifest changed. Run
+`cargo xtask doc-counts` and `cargo xtask doc-foundation` by name to check one alone.
 **AND THE LINT TIER IS WEAKER THAN ITS NAME IN TWO SEPARATE WAYS, BOTH MEASURED.**
 **(1) `biome` EXITS 0 ON WARNINGS.** `app/tests/e2e/kanban.spec.ts` already emits a warn-level
 `style/noNonNullAssertion` at HEAD, so the job is green today and catches **error-level rules ONLY**.
@@ -1429,9 +1445,9 @@ both are; a rule left at `warn` enforces nothing.
 away from the only file that violates it checks ZERO files and reports green. Vendored
 shadcn and ai-elements files are therefore in scope; a violation in one is fixed by a typed wrapper
 in `modules/` or a reasoned `@ts-expect-error`, never by a hand-edit a regeneration discards.
-**THE PUSH RECIPE RUNS `frontend-static` AND THE VITEST PROJECTS ITSELF**, `frontend-static` by
-`cargo xtask ci-job frontend-static` and each vitest project by its own binary under
-`cargo xtask gate-flakes`, so tsc, biome, the licence lists and vitest reach `GATE_RESULT`. Its
+**THE PUSH RECIPE RUNS `frontend-static` ITSELF**, by `cargo xtask ci-job frontend-static`, so
+tsc, biome and the licence lists reach `GATE_RESULT`; the vitest projects run on the hosted gate
+only (`ci-job frontend-unit`), and the recipe names them as skipped. Its
 other FE step is `step e2e ... cargo xtask gate-flakes e2e`, which runs what `pnpm test:e2e` runs:
 `tsc --noEmit -p tsconfig.e2e.json` followed by the main, quiet-board and stale-list runs
 (`playwright.config.ts`, `playwright.quiet.config.ts`, `playwright.stale.config.ts`), read from

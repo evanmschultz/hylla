@@ -11,14 +11,14 @@
 //! value. The per-row `scheme`
 //! discriminator keeps it from ever cross-comparing against a `SemverDecimal`
 //! value, so it is range-queryable AS a version within its own scheme, while the
-//! raw `git_hash` is kept alongside as provenance (V4 also resolves hash-ranges
+//! raw `git_hash` is kept alongside as provenance (hash ranges also resolve
 //! through it). An explicit `--release-version` takes precedence: it records
 //! a `SemverDecimal` value (the decimal number `major*10^15 + minor*10^9 +
-//! patch`) and the ordinal is dropped, the hash still kept. V7
-//! consumes [`is_dirty`] for its dirty-tree guard.
+//! patch`) and the ordinal is dropped, the hash still kept. The
+//! ingest's dirty-tree guard consumes [`is_dirty`].
 //!
-//! # Pure-Rust gitoxide, NEVER a subprocess, NEVER runs ingested code (V1c-gix)
-//! This supersedes the F2 "shell out to `git`" ruling. Hylla is a STATIC
+//! # Pure-Rust gitoxide, NEVER a subprocess, NEVER runs ingested code
+//! Hylla is a STATIC
 //! analyzer: it must NEVER execute code carried by an ingested, possibly hostile
 //! repo. The old `git status` subprocess did exactly that — a repo-local
 //! `.git/config core.fsmonitor=<script>` or a `.gitattributes` `filter=evil` +
@@ -55,7 +55,7 @@ use thiserror::Error;
 /// paired with the raw `hash`, both persisted at an auto-git ingest. The
 /// ordinal becomes the `snapshot_versions.version` value under a `GitOrdinal`
 /// scheme tag (range-queryable as a release identity), and the `hash` is kept as
-/// immutable provenance (`snapshot_versions.git_hash`) for V4 hash-range
+/// immutable provenance (`snapshot_versions.git_hash`) for hash-range
 /// resolution. An explicit `--release-version` overrides the ordinal: then
 /// only the hash is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,8 +76,8 @@ pub struct CommitProvenance {
 /// never a wrong ordinal.
 ///
 /// Variant SHAPES are stable API (re-exported via `lib.rs`, wrapped by
-/// `IngestError::Git`). Since V1c-gix replaced the `git` subprocess with in-
-/// process [`gix`], the process-only variants
+/// `IngestError::Git`). Since in-process [`gix`] replaced the `git`
+/// subprocess, the process-only variants
 /// ([`Spawn`](Self::Spawn)/[`Wait`](Self::Wait)/[`Timeout`](Self::Timeout)/
 /// [`NonUtf8`](Self::NonUtf8)/[`ParseOrdinal`](Self::ParseOrdinal)) are retained
 /// for that stability but are no longer produced; live gix failures surface as
@@ -85,27 +85,27 @@ pub struct CommitProvenance {
 /// [`ShallowClone`](Self::ShallowClone) or [`CommitTime`](Self::CommitTime).
 #[derive(Debug, Error)]
 pub enum GitError {
-    /// Retained for API stability; not produced since V1c-gix (no subprocess).
+    /// Retained for API stability; not produced (no subprocess).
     #[error("spawn git subprocess: {source}")]
     Spawn {
         /// Underlying OS error.
         #[source]
         source: std::io::Error,
     },
-    /// Retained for API stability; not produced since V1c-gix (no subprocess).
+    /// Retained for API stability; not produced (no subprocess).
     #[error("wait on git subprocess: {source}")]
     Wait {
         /// Underlying OS error.
         #[source]
         source: std::io::Error,
     },
-    /// Retained for API stability; not produced since V1c-gix (no subprocess).
+    /// Retained for API stability; not produced (no subprocess).
     #[error("git operation exceeded {timeout:?} timeout")]
     Timeout {
         /// The bound that was exceeded.
         timeout: std::time::Duration,
     },
-    /// Retained for API stability; not produced since V1c-gix (no subprocess).
+    /// Retained for API stability; not produced (no subprocess).
     #[error("git operation emitted non-UTF-8 output for `{args}`")]
     NonUtf8 {
         /// The operation description that produced non-UTF-8 output.
@@ -137,7 +137,7 @@ pub enum GitError {
     Command {
         /// The operation description that failed.
         args: String,
-        /// Process exit code — always `None` post-V1c-gix (in-process).
+        /// Process exit code — always `None` (in-process).
         code: Option<i32>,
         /// The underlying gix error, stringified for the operator.
         stderr: String,
@@ -152,7 +152,7 @@ pub enum GitError {
         /// What did not fit, for the operator.
         cause: String,
     },
-    /// Retained for API stability; not produced since V1c-gix (the ordinal is a
+    /// Retained for API stability; not produced (the ordinal is a
     /// counted rev-walk length, never parsed from text).
     #[error("parse first-parent ordinal from output {output:?}: {source}")]
     ParseOrdinal {
@@ -833,7 +833,7 @@ fn checked_out_of(kind: gix::head::Kind) -> CheckedOut {
 
 /// Whether `repo_root`'s work tree has uncommitted changes to tracked files OR
 /// untracked files (matching `git status --porcelain --untracked-files=normal`:
-/// any status entry = dirty). V7's dirty-tree ingest guard consumes this — a
+/// any status entry = dirty). The ingest's dirty-tree guard consumes this — a
 /// dirty tree matches no commit, so recording a snapshot↔ordinal mapping for it
 /// would be a lie.
 ///

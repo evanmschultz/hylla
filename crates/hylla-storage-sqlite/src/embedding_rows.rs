@@ -11,7 +11,7 @@
 //! is open for the facet reports nothing. Two statements with the same words
 //! and different spacing are two statements.
 
-use crate::window::window_open;
+use crate::window::{PerLayout, per_layout};
 
 /// Opens a row: inserts a vector whose window starts at `?7` and has no end.
 ///
@@ -28,69 +28,69 @@ pub(crate) const INSERT_OPEN_SQL: &str = "INSERT INTO node_embeddings
 ///
 /// `close_retired_embedding_windows` runs it through `returned_rows` and
 /// requires one changed row.
-pub(crate) const CLOSE_RETIRED_SQL: &str = concat!(
+pub(crate) const CLOSE_RETIRED_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE node_embeddings SET snapshot_end = ?7
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                        AND node_id = ?4 AND facet = ?5 AND snapshot_start = ?6
                        AND ",
-    window_open!(),
+    w::open!(),
     "
                      RETURNING 1"
-);
+));
 
 /// Closes the open row of a facet that starts at `?6`, ending its window at
 /// `?7`, and returns one row for it.
 ///
 /// `sweep_embedding_windows` runs it through `returned_rows` and counts the
 /// row as retired when one row changed.
-pub(crate) const CLOSE_SWEPT_SQL: &str = concat!(
+pub(crate) const CLOSE_SWEPT_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE node_embeddings SET snapshot_end = ?7
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND node_id = ?4 AND facet = ?5 AND snapshot_start = ?6
                    AND ",
-    window_open!(),
+    w::open!(),
     "
                  RETURNING 1"
-);
+));
 
 /// Closes whatever row is open for a facet, ending its window at `?6`, with no
 /// start guard.
 ///
 /// `write_prevalidated_embedding_outcomes` runs it with `tx.execute`, before a
 /// newer vector and for a node rejected over the cap; the count is unused.
-pub(crate) const CLOSE_OPEN_FACET_SQL: &str = concat!(
+pub(crate) const CLOSE_OPEN_FACET_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE node_embeddings SET snapshot_end = ?6
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                                    AND node_id = ?4 AND facet = ?5 AND ",
-    window_open!()
-);
+    w::open!()
+));
 
 /// Deletes the open row of a facet that starts at `?6`, and returns one row
 /// for it.
 ///
 /// `close_retired_embedding_windows` runs it through `returned_rows` and
 /// requires one changed row.
-pub(crate) const DELETE_RETIRED_AT_START_SQL: &str = concat!(
+pub(crate) const DELETE_RETIRED_AT_START_SQL: PerLayout = per_layout!(|w| concat!(
     "DELETE FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                        AND node_id = ?4 AND facet = ?5 AND snapshot_start = ?6
                        AND ",
-    window_open!(),
+    w::open!(),
     "
                      RETURNING 1"
-);
+));
 
 /// Deletes the open row of a facet that starts at `?6`.
 ///
 /// `write_prevalidated_embedding_outcomes` runs it with `tx.execute` for a
 /// node rejected over the cap; the count is unused.
-pub(crate) const DELETE_OPEN_AT_START_SQL: &str = concat!(
+pub(crate) const DELETE_OPEN_AT_START_SQL: PerLayout = per_layout!(|w| concat!(
     "DELETE FROM node_embeddings
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                                    AND node_id = ?4 AND facet = ?5 AND snapshot_start = ?6
                                    AND ",
-    window_open!()
-);
+    w::open!()
+));
 
 /// Deletes every row of one artifact scope that starts at `?3`.
 ///
