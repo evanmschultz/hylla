@@ -1,14 +1,14 @@
-//! Agent-driven enrichment substrate for Hylla.
+//! Agent-driven enrichment substrate for Hylla: the bottom-up summary
+//! pipeline.
 //!
-//! This crate holds the pure, store-independent parts of the bottom-up
-//! summary pipeline: the [`gate`] that decides whether a node's containment
-//! children are all satisfied (summarized or explicitly ineligible), and the
-//! [`policy`] that classifies which nodes are valid summary targets in the
-//! first place. Both are deliberately kept free of any `hylla-storage`
-//! dependency so they are trivially unit-testable — the store-backed wiring
+//! Two parts are pure and read no store, so they are unit-tested on their own:
+//! the [`gate`] decides whether a node's containment children are all
+//! satisfied (summarized or explicitly ineligible), and the [`policy`]
+//! classifies which nodes are valid summary targets in the first place. The
+//! crate as a whole depends on `hylla-storage`: the store-backed wiring
 //! (`hylla_enrichment_context`/`hylla_submit_summary`/`hylla_enrichment_ready`)
-//! lands in the [`handlers`] module and composes these two seams rather
-//! than re-implementing their decisions.
+//! in the [`handlers`] module reads and writes through it. It composes the two
+//! pure seams rather than re-implementing their decisions.
 
 pub mod gate;
 pub mod handlers {
