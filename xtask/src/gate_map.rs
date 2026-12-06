@@ -7172,7 +7172,7 @@ GATE_FLAKES=/owned/flakes
 
     /// A heavy tier a `ci-job` job carries is skipped in the recipe and named as that job's, in
     /// `ci-job changed` or, for a job no round runs, in the nightly; `--heavy` brings it back; a
-    /// heavy tier no job carries stays in the recipe. No skip names hosted CI, which runs no tier.
+    /// heavy tier no job carries stays in the recipe.
     #[test]
     fn the_recipe_leaves_carried_heavy_tiers_to_ci_job_changed() {
         let pkgs = real();
