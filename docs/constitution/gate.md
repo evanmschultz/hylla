@@ -21,17 +21,16 @@
 ## Check commands
 
 ```bash
-cargo xtask ci      # the local aggregate gate. Its steps and their order are `ci_steps()` in
-                    #   xtask/src/main.rs — read them there, never from a list here.
-                    #   The last step is the size REPORT, which never fails.
-                    #   The push gate does not run it.
-                    #   Coverage floor (70%) is NOT hard — degrades to a REPORTED SKIP when
-                    #   cargo-llvm-cov is absent (`coverage()` in xtask/src/main.rs).
-                    #   This is the before-a-release run: the push recipe never runs
-                    #   coverage. Scheduled coverage is owed, not running.
-cargo xtask size    # the size report alone: hylla-cli built in release mode with LTO, its size
-                    #   and the biggest growth by crate. It never fails. `cargo xtask ci` runs
-                    #   it last; run it by itself when a stable or a release is built.
+cargo xtask check-mine # the checks a change reaches, before a ready call. The merge gate is the
+                    #   hosted gate; its jobs are `ci-job` groups (xtask/src/ci_job.rs).
+cargo xtask coverage # the tests under cargo-llvm-cov, judged against the 70% line floor.
+                    #   Degrades to a REPORTED SKIP when cargo-llvm-cov is absent (`coverage()` in
+                    #   xtask/src/main.rs). The push recipe never runs coverage. Scheduled
+                    #   coverage is owed, not running.
+cargo xtask size    # the size report: hylla-cli built in release mode with LTO, its size and the
+                    #   biggest growth by crate. It never fails, and the push gate does not run
+                    #   it; run it when a stable or a release is built.
+cargo xtask feature-checks # hylla-fe-api checked with each declared feature alone, and none.
 # EVERY cargo build lands in its checkout's own build folder under the declared scratch root, with
 # no prefix. `.cargo/config.toml` includes the checkout's untracked `.hylla/cargo-build.toml`
 # (`[build] target-dir = "<folder>"`), which the worktrunk pre-start hook (`.config/wt.toml`) writes
@@ -61,7 +60,7 @@ Machine-specific paths live in AGENTS.md "This Mac: build folders and heavy runs
   in their own lane. One exception: where the tools cannot reach, a checker may inject a temporary
   fault by hand in its own lane, to watch a guard fire, then remove it and show the restored code.
   A checker never repairs code.
-- **Neither tool is a gate.** No gate, `cargo xtask ci` or push step runs them, and a low score
+- **Neither tool is a gate.** No gate or push step runs them, and a low score
   never fails anything. They run on demand. Scheduled mutation runs remain owed.
 - **Every finding is a claim.** A surviving mutant may be a weak test, or an equivalent mutant
   (a change no test can see, such as dropping a fast path). An agent checks which before writing a
@@ -556,7 +555,7 @@ and runs only what it selects.
   walker is gone or not run by a file it walks, and xtask's tests when a rule that can match a
   walked file does not name its walker.
 - **Coverage never runs on a push:** it reruns every Rust test instrumented, so the
-  push gate would run them twice. It runs in `cargo xtask ci`, the before-a-release run.
+  push gate would run them twice. No gate runs it; a person runs `cargo xtask coverage` by hand.
   Any plan reason saying "weekly on GitHub" is stale; scheduled coverage remains owed.
   `the_push_gate_runs_the_rust_tests_once` holds the map to the no-repeat rule.
 - **A front-end-only change selects e2e, and real-app only when it reaches native code.** No
@@ -731,8 +730,8 @@ hosted_only() {
 }
 
 # FIRST, because it is seconds and it decides whether the rest is worth spending. NETWORK-BOUND
-# (`git ls-remote`), which is why it is a PRE-PUSH step and NOT in `cargo xtask ci` — offline there
-# would turn an infrastructure condition into a merge block. It FAILS CLOSED: an unreachable remote,
+# (`git ls-remote`), which is why it is a PRE-PUSH step: offline, a merge check would turn an
+# infrastructure condition into a merge block. It FAILS CLOSED: an unreachable remote,
 # an unparseable tag, a `rev`/branch pin, or an empty owned set are all UNKNOWN, and unknown is not
 # a pass.
 runs owned-pins && step owned-pins env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask owned-pins
@@ -768,10 +767,10 @@ if runs doctests; then
   step doctests env CARGO_TARGET_DIR="$GATE_TARGET" cargo test --doc "${GATE_DOC_SCOPE[@]}"
   step rustdoc env CARGO_TARGET_DIR="$GATE_TARGET" RUSTDOCFLAGS="-D warnings --document-private-items -A rustdoc::private_intra_doc_links" cargo doc --locked --all-features --no-deps "${GATE_DOC_SCOPE[@]}"
 fi
-# The plan always skips coverage: `cargo xtask ci` runs it; the schedule is owed.
+# The plan always skips coverage: `cargo xtask coverage` runs it by hand; the schedule is owed.
 runs coverage && step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
 # No size step: the release-mode LTO build of hylla-cli only reports its size and never fails.
-# It runs at release time, by itself or last in `cargo xtask ci` (Check commands above).
+# A person runs its own command by hand when a stable or a release is built (Check commands above).
 runs feature-checks && step feature-checks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask feature-checks
 # The partitions above skip crates/hylla-foundation (nextest default-filter): it is red BY DESIGN
 # until the founding behaviours exist. This step is its gate — a listed test that
@@ -1019,8 +1018,8 @@ complete. The hosted gate runs the checks the map selects.
 
 Local properties that need care:
 - `lint` runs cargo-shear and cargo-deny bans over all three Cargo graphs: an unused or a
-  duplicated dependency fails it. `cargo xtask ci` runs the same pair as
-  `unused-deps` and `duplicate-deps`. cargo-shear is pinned `=1.14.1` and installed with
+  duplicated dependency fails it. `cargo xtask unused-deps` and `cargo xtask duplicate-deps` run
+  the same pair by hand. cargo-shear is pinned `=1.14.1` and installed with
   `cargo install --locked`.
   - Under `ci-job changed`, `lint` drops its whole-workspace clippy and rustdoc check when the
     plan reaches no workspace package and the map calls every changed path prose or front end
@@ -1408,15 +1407,17 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
 merging a pull request.
 Process records live on the board, not in the tree; do not add a records tier.
 **The hosted gate covers doctests and `owned-pins`; the real-app tier runs nightly and by hand, not
-per merge.** The size report is not push proof: `cargo xtask size` runs it at release time.
-Coverage remains in `cargo xtask ci`, outside the push recipe.
+per merge.** The size report is not push proof: no gate runs it; a person runs `cargo xtask size`
+by hand when a stable or a release is built.
+Coverage runs by `cargo xtask coverage`, outside the push recipe.
 **PDFIUM MUST BE REQUIRED WHERE REAL-PDFIUM TESTS SUPPLY PROOF.** The recipe exports
 `PDFIUM_TEST_LIB_DIR` and `PDFIUM_TEST_REQUIRED`; missing setup must not become a green skip.
 The deleted composite action supplies nothing. Check the distinct local job's environment too.
-**NOTHING ON THE PUSH PATH RUNS `doc-counts` OR `doc-foundation`.** Only `cargo xtask ci` runs them;
-the push recipe does not. They guard `docs/constitution/architecture.md`, `preamble.md`, the plan and
-`docs/constitution/crates.md` — after changing one, run `cargo xtask doc-counts` and
-`cargo xtask doc-foundation` by name.
+**THE HOSTED `lint` JOB RUNS `doc-counts` AND `doc-foundation`.** They guard
+`docs/constitution/architecture.md`, `preamble.md`, the plan and `docs/constitution/crates.md`; the
+gate map sends an edit of one of those to `lint`, so a pull request that breaks one turns red.
+`cargo xtask check-mine` runs both when a doc or a crate manifest changed. Run
+`cargo xtask doc-counts` and `cargo xtask doc-foundation` by name to check one alone.
 **AND THE LINT TIER IS WEAKER THAN ITS NAME IN TWO SEPARATE WAYS, BOTH MEASURED.**
 **(1) `biome` EXITS 0 ON WARNINGS.** `app/tests/e2e/kanban.spec.ts` already emits a warn-level
 `style/noNonNullAssertion` at HEAD, so the job is green today and catches **error-level rules ONLY**.

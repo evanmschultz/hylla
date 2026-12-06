@@ -310,26 +310,28 @@ pub const RULES: &[Rule] = &[
         effects: &[T(Tier::GateTests)],
         why: "xtask's tests read and run the gate recipe out of it",
     },
-    // xtask's doc-foundation and doc-counts tests read these and hold them to the code.
+    // Lint's doc-foundation and doc-counts checks, and xtask's tests of them, read these and hold
+    // them to the code. A rule that is not prose selects lint, so these need no lint effect.
     Rule {
         pat: Pat::File("docs/constitution/architecture.md"),
         effects: &[T(Tier::GateTests)],
-        why: "xtask's doc-foundation test holds its clauses",
+        why: "lint's doc-foundation check and its test hold its clauses",
     },
     Rule {
         pat: Pat::File("docs/constitution/preamble.md"),
         effects: &[T(Tier::GateTests)],
-        why: "xtask's doc-foundation test holds its clauses",
+        why: "lint's doc-foundation check and its test hold its clauses",
     },
     Rule {
         pat: Pat::File("docs/constitution/crates.md"),
         effects: &[T(Tier::GateTests)],
-        why: "xtask's doc-foundation and doc-counts tests hold its clauses and crate table",
+        why: "lint's doc-foundation and doc-counts checks and their tests hold its clauses and \
+              crate table",
     },
     Rule {
         pat: Pat::File("docs/MVP_EXECUTION_PLAN.md"),
         effects: &[T(Tier::GateTests)],
-        why: "xtask's doc-foundation test holds its clauses",
+        why: "lint's doc-foundation check and its test hold its clauses",
     },
     // The scanners' configuration: lint's advisory-ignores check reads both, and the
     // deps-security job selects itself by path (`PATH_JOBS`).
@@ -510,17 +512,7 @@ pub const RULES: &[Rule] = &[
     Rule {
         pat: Pat::File("xtask/src/coverage.rs"),
         effects: &[PackageAt("xtask/"), LocalTool],
-        why: "the coverage floor's judge, which only `cargo xtask ci` runs",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/doc_counts.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask doc-counts`, which only `cargo xtask ci` and a person run",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/doc_foundation.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask doc-foundation`, which only `cargo xtask ci` and a person run",
+        why: "the coverage floor's judge, which only `cargo xtask coverage` runs",
     },
     Rule {
         pat: Pat::File("xtask/src/doctor.rs"),
@@ -1762,9 +1754,9 @@ impl Plan {
 }
 
 /// Why the push gate never runs coverage: it reruns every Rust test instrumented, so a push would
-/// run them twice. `cargo xtask ci` keeps it.
-pub const COVERAGE_OFF_PUSH: &str = "weekly on GitHub and before a release (`cargo xtask ci`); \
-     the push gate runs the Rust tests once";
+/// run them twice. `cargo xtask coverage` runs it.
+pub const COVERAGE_OFF_PUSH: &str = "weekly on GitHub and before a release \
+     (`cargo xtask coverage`); the push gate runs the Rust tests once";
 
 const FOUNDATION: &str = "hylla-foundation";
 const FE_API: &str = "hylla-fe-api";
@@ -4771,17 +4763,17 @@ mod tests {
             assert!(run_set(&p).contains("tests"), "{files:?}: no test tier ran");
         }
         assert!(COVERAGE_OFF_PUSH.contains("weekly on GitHub and before a release"));
-        // `cargo xtask ci`, the before-a-release run, still owns coverage.
+        // `cargo xtask coverage` still runs it.
         let main = std::fs::read_to_string(root().join("xtask/src/main.rs")).unwrap();
         assert!(
-            main.contains("(\"test + coverage\", |_| coverage())"),
-            "cargo xtask ci no longer runs coverage"
+            main.contains("Some(\"coverage\") => coverage(),"),
+            "cargo xtask coverage is gone"
         );
     }
 
     /// The release-mode, LTO build of hylla-cli only reports its size and never fails, so the
     /// push gate does not pay for it: no tier is named for it, and the recipe never runs it.
-    /// `cargo xtask size` and `cargo xtask ci` run it at release time.
+    /// A person runs `cargo xtask size` by hand when a release is built.
     #[test]
     fn the_push_gate_leaves_the_size_report_to_release() {
         assert!(
@@ -5112,7 +5104,8 @@ mod tests {
 
     /// xtask's own tests read the recipe in gate.md and run it, and hold the pinned docs to the
     /// code (doc-foundation, doc-counts), so an edit of one runs them, and only them among the
-    /// Rust tiers. None of them lands as docs only.
+    /// Rust tiers. Lint runs the two doc checks, so an edit of one runs lint too. None of them
+    /// lands as docs only.
     #[test]
     fn a_doc_xtask_reads_runs_the_gate_tests() {
         let pkgs = real();
@@ -5128,6 +5121,7 @@ mod tests {
             assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
             let runs = run_set(&p);
             assert!(runs.contains("gate-tests"), "{f}: {runs:?}");
+            assert!(runs.contains("lint"), "{f}: {runs:?}");
             assert!(
                 !runs.contains("tests") && !runs.contains("clippy"),
                 "{f}: {runs:?}"

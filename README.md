@@ -686,7 +686,7 @@ sharded and mobile setups.
 
 ```sh
 cargo build              # compile the workspace
-cargo xtask ci           # the canonical local merge gate (fmt, clippy, tests, coverage, size)
+cargo xtask check-mine   # the checks a change reaches, before a pull request
 cargo test               # fast-tier unit/integration tests
 ```
 
@@ -711,7 +711,7 @@ passes, and a hosted pass is not evidence the local run does.
 
 Storage tests run against a real embedded SQLite store on a temp path — no Docker. Some tests use
 faithful test doubles and some provider tests are opt-in and need credentials; each covers a
-different property. `cargo xtask ci` reports a skipped tier (for example, coverage when
+different property. xtask reports a skipped tier (for example, `cargo xtask coverage` when
 `cargo-llvm-cov` is absent) rather than passing it. The desktop app under `app/src-tauri` is
 excluded from the Cargo workspace and is checked separately.
 
