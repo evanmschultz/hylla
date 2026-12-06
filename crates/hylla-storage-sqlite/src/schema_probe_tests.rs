@@ -603,7 +603,7 @@ async fn a_current_file_of_another_width_is_refused() {
 /// Each line of `schema_steps`, and the look the probe holds for it. A step added to `schema_steps` fails this test until
 /// its look is in `schema_looks` and listed here: without the look a file
 /// owing only that step would be called current and never get it.
-const STEP_LOOKS: [(&str, Option<&str>); 30] = [
+const STEP_LOOKS: [(&str, Option<&str>); 33] = [
     ("let format = read_board_format(conn, self.role)?;", None),
     ("let layout = layout_of(format);", None),
     // Refuses a Lean file and writes nothing, so it holds no look.
@@ -690,6 +690,9 @@ const STEP_LOOKS: [(&str, Option<&str>); 30] = [
         "stamp_schema_version(conn, layout, self.role)?;",
         Some("schema stamp"),
     ),
+    ("}", None),
+    ("if self.role == StoreRole::Corpus {", None),
+    ("ensure_endpoint_rows(conn)?;", Some("corpus edge endpoints")),
     ("}", None),
     ("Ok(format)", None),
 ];
