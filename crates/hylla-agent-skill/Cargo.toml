@@ -5,7 +5,7 @@
 # no `hylla-mcp` edge. One body, two callers, zero shared dependency.
 [package]
 name = "hylla-agent-skill"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

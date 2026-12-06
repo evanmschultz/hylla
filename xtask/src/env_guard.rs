@@ -827,6 +827,10 @@ fn classify_lines(content: &str) -> Vec<CodeLine<'_>> {
 /// space, so char positions still match the raw line; `lex` carries the
 /// context the line ends in over to the next one.
 fn strip_code(line: &str, lex: &mut Lex) -> String {
+    strip_except_literal(line, lex, &[])
+}
+
+fn strip_except_literal(line: &str, lex: &mut Lex, literal: &[char]) -> String {
     let chars: Vec<char> = line.chars().collect();
     let n = chars.len();
     let mut out = vec![' '; n];
@@ -879,6 +883,11 @@ fn strip_code(line: &str, lex: &mut Lex) -> String {
                 // String open — guard against a trailing identifier char
                 // so `for`/`error`/`sub` don't misfire as `r`/`b` prefixes.
                 let prefix_ok = i == 0 || !is_ident_char(chars[i - 1]);
+                if !literal.is_empty() && chars[i..].starts_with(literal) {
+                    out[i..i + literal.len()].copy_from_slice(literal);
+                    i += literal.len();
+                    continue;
+                }
                 if prefix_ok && let Some((new_lex, consumed)) = try_open_string(&chars, i) {
                     *lex = new_lex;
                     i += consumed;
@@ -898,9 +907,20 @@ fn strip_code(line: &str, lex: &mut Lex) -> String {
     out.into_iter().collect()
 }
 
+/// Code including one quoted argument of interest; other literals and comments are blank.
+pub(crate) fn rust_code_with_literal(content: &str, literal: &str) -> String {
+    let mut lex = Lex::Code;
+    let literal: Vec<_> = literal.chars().collect();
+    content
+        .lines()
+        .map(|line| strip_except_literal(line, &mut lex, &literal))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The identifiers (a raw `r#x` kept whole) and single punctuation characters
 /// of a [`strip_code`] line.
-fn tokens(code: &str) -> Vec<&str> {
+pub(crate) fn tokens(code: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut it = code.char_indices().peekable();
     while let Some((start, c)) = it.next() {

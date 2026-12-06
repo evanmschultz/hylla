@@ -3,7 +3,7 @@
 [package]
 name = "hylla-prompt"
 description = "The prompt profile an ingest declares, resolved against settings.db bodies and the declared node-type taxonomy — one rule for every ingest host"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

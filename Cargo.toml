@@ -7,6 +7,9 @@ members = ["crates/*", "xtask", ".hylla/launcher"]
 exclude = ["app/src-tauri", "mobile/src-tauri"]
 
 [workspace.package]
+# WHY only some members inherit it: it is the version of the `hylla` program and the Mac app. Only
+# the members that compile it in inherit it; every other member keeps its own fixed version, so a bump
+# rebuilds only the readers and what depends on them (xtask/src/version_bump.rs holds this).
 version = "0.0.22"
 edition = "2024"
 # WHY equal to rust-toolchain.toml: the only compiler we build and test with is the declared floor.

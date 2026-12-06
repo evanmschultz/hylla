@@ -4,7 +4,7 @@
 # mint guard), and hylla-llm takes no hylla-config edge. Sits below both, like hylla-agent-skill.
 [package]
 name = "hylla-chat-client"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

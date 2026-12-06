@@ -36,10 +36,11 @@
 # commit changes, as xtask/src/version_bump.rs judges it: [workspace.package] version in
 # Cargo.toml, the `=<version>` pins of path dependencies on our crates that inherit the shared
 # version, both locks' entries for those crates, and the version of app/package.json and
-# app/src-tauri/tauri.conf.json. A crate that declares its own version keeps it, even when it
-# equals the shared one. The step refuses a change to any file but the root's, a workspace
-# member's or the app's manifest, the two locks and the two JSON files. Nothing is committed. The
-# builds run `--locked`, so a lock the step got wrong fails the build.
+# app/src-tauri/tauri.conf.json. Only the crates that compile the version in inherit it. A crate
+# that declares its own version keeps it, even when it equals the shared one. The step refuses a
+# change to any file but the root's, a workspace member's or the app's manifest, the two locks and
+# the two JSON files. Nothing is committed. The builds run `--locked`, so a lock the step got wrong
+# fails the build.
 #
 # SIGNING. An Apple Development certificate of the team (a Developer ID Application one of the
 # same team passes the same checks) from the secrets of the GitHub Environment `app-update`,
@@ -94,14 +95,14 @@
 # its own key: this job builds the release profile, which no gate job shares. Every crate of ours
 # that takes the shared version rebuilds on every run, because the version step changes that
 # version each run; so in practice only the third-party crates (and the crates of ours that keep
-# their own version) come from the cache. Its key holds the lock files but no commit, so the cache
-# keeps one entry per set of locks: only a push to main saves it, and only when no entry of that
-# key exists yet. As in hosted-gate.yml it is saved whenever the run was not cancelled, a failed
-# build too, so a cold build that runs out of time still leaves its third-party crates for the next
-# run. A job that reaches its own timeout counts as cancelled and saves nothing, so each build step
-# has a step timeout that ends it, as a failure, early enough for the save. An entry saved by a
-# build that did not finish stays partial until the locks change: later runs restore it and build
-# the rest, but do not save again.
+# their own version and depend on none that takes the shared one) come from the cache. Its key
+# holds the lock files but no commit, so the cache keeps one entry per set of locks: only a push to
+# main saves it, and only when no entry of that key exists yet. As in hosted-gate.yml it is saved
+# whenever the run was not cancelled, a failed build too, so a cold build that runs out of time
+# still leaves its third-party crates for the next run. A job that reaches its own timeout counts as
+# cancelled and saves nothing, so each build step has a step timeout that ends it, as a failure,
+# early enough for the save. An entry saved by a build that did not finish stays partial until the
+# locks change: later runs restore it and build the rest, but do not save again.
 #
 # FREE ONLY WHILE THE REPOSITORY IS PUBLIC: the guard nightly.yml explains. macos-26 is a standard
 # runner (3 Apple M1 cores, 7 GB); never name a larger one.
@@ -295,8 +296,8 @@ jobs:
                       esac
                   done < <(perl -0ne 'my ($w) = /^\[workspace\]\s*\n(.*?)(?=^\[|\z)/ms or die "no [workspace]\n"; my ($m) = $w =~ /^members\s*=\s*\[(.*?)\]/ms or die "no members\n"; print "$_\n" for $m =~ /"([^"]+)"/g' Cargo.toml)
                   # The packages that inherit the shared version. Only they move: a crate that declares
-                  # its own version (hylla-recovery, hylla-remote-link, mapeq, the app's hylla-app)
-                  # keeps it, even when it equals the shared one.
+                  # its own version (each member that does not compile the version in, and the app's
+                  # hylla-app) keeps it, even when it equals the shared one.
                   inherit=' '
                   for manifest in "${manifests[@]:2}"; do
                       # shellcheck disable=SC2016

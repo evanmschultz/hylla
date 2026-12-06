@@ -10,6 +10,11 @@
 //! would for any change. When it holds, `ci-job changed` runs the first steps (format and locked
 //! reads), `deps-security`, the `build` job and the tests of the packages that compile the version
 //! in, and no clippy or doc (`version_only_partition` in `xtask/src/ci_job.rs`).
+//!
+//! Only the packages that compile the version in (`version_readers` in `xtask/src/ci_job.rs`)
+//! inherit the shared version. Every other member keeps its own fixed version, which no bump
+//! moves: Cargo builds a package again when its version or a dependency's version changes, so a
+//! bump rebuilds only the readers and the packages that depend on them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -56,6 +61,16 @@ pub fn prove_since(root: &Path, base: &str, changed: &[String]) -> Result<Bump, 
 /// The names of the workspace members that write their own `version` and so do not inherit the
 /// shared one, read from the manifests in the tree at `root`.
 fn own_version_packages(root: &Path) -> Result<BTreeSet<String>, String> {
+    Ok(member_packages(root)?
+        .into_iter()
+        .filter(|(_, _, own_version)| *own_version)
+        .map(|(name, _, _)| name)
+        .collect())
+}
+
+/// Every workspace member with a manifest in the tree at `root`: its package name, its folder
+/// and whether it writes its own `version`.
+fn member_packages(root: &Path) -> Result<Vec<(String, std::path::PathBuf, bool)>, String> {
     let text = std::fs::read_to_string(root.join(ROOT_MANIFEST))
         .map_err(|e| format!("the root {ROOT_MANIFEST} cannot be read in the tree: {e}"))?;
     let mut dirs = Vec::new();
@@ -69,7 +84,7 @@ fn own_version_packages(root: &Path) -> Result<BTreeSet<String>, String> {
             None => dirs.push(root.join(member)),
         }
     }
-    let mut own = BTreeSet::new();
+    let mut out = Vec::new();
     for dir in dirs {
         let Ok(text) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
             continue;
@@ -77,14 +92,14 @@ fn own_version_packages(root: &Path) -> Result<BTreeSet<String>, String> {
         let doc = toml_table(&text, &format!("the manifest in {}", dir.display()))?;
         let package = doc.get("package").and_then(|p| p.as_table());
         let name = package.and_then(|p| p.get("name")).and_then(|n| n.as_str());
-        let literal = package
+        let own_version = package
             .and_then(|p| p.get("version"))
             .is_some_and(|v| v.is_str());
-        if let (Some(name), true) = (name, literal) {
-            own.insert(name.to_owned());
+        if let Some(name) = name {
+            out.push((name.to_owned(), dir, own_version));
         }
     }
-    Ok(own)
+    Ok(out)
 }
 
 /// Whether the change of `changed` paths, each read as `(old, new)` by `read`, moves the
@@ -602,6 +617,30 @@ mod tests {
             let got = judge(&files).expect_err(what);
             assert!(got.starts_with(want), "{what}: {got}");
         }
+    }
+
+    /// Only the packages that compile the version in inherit the shared one, and each of them
+    /// does: every other member writes its own fixed version, so a bump leaves its build, and the
+    /// builds of the members below the readers, as they were.
+    #[test]
+    fn only_the_packages_that_read_the_version_inherit_it() {
+        let root = crate::workspace_root().expect("the test binary runs inside the workspace");
+        let readers = ci_job::version_readers(&root).unwrap();
+        let members = member_packages(&root).unwrap();
+        assert!(members.len() > 30, "{} members", members.len());
+        let mut wrong = Vec::new();
+        for (name, dir, own_version) in &members {
+            let dir = dir.strip_prefix(&root).unwrap();
+            let reads = readers.iter().any(|r| Path::new(r).starts_with(dir));
+            if reads == *own_version {
+                wrong.push(format!(
+                    "{name} (reads the version: {reads}, inherits it: {})",
+                    !own_version
+                ));
+            }
+        }
+        wrong.sort();
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// A bump from 0.0.1 to 0.0.2 with three members that write their own version `0.0.1`: the
