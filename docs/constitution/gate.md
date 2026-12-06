@@ -1312,7 +1312,10 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   saves none, since its half-built cache recorded as built on its commit would test stale code. A
   job saves only when it builds the same set in every run; the hosted `mac-crates` tests only the
   packages a change reaches, so it never saves, and the nightly's `mac-crates`, which tests every
-  package, is that cache's only saver; it saves when its build step passed, whatever its tests then say. Its `gate` check, green on a pull
+  package, is that cache's only saver; it saves when its build step passed, whatever its tests then say.
+  The test partitions build nothing and restore no build cache: each restores only `~/.cargo`'s
+  downloads, which the test build (`rust-build`) saves on a push to main under its own save's guard, and then
+  fetches what a changed lock adds. The hosted gate's `gate` check, green on a pull
   request's exact head commit, is the merge gate (AGENTS.md, "Git and worktrees").
 - **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the
   launchd timer `io.hylla.nightly` into `~/Library/LaunchAgents/io.hylla.nightly.plist` and loads

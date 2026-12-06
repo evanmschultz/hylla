@@ -116,8 +116,8 @@
 # Not per pull request: the real-app and WebDriver suites, the browser suites (`e2e`), timing,
 # coverage and the foundation ratchet. nightly.yml runs some of them; the local gate runs the rest.
 #
-# THE BUILD CACHE. Each Rust job restores a cache of ~/.cargo's downloads and its build folders
-# (target/, and each Tauri crate's own target/ in mac-tauri), keyed by the
+# THE BUILD CACHE. Each Rust job that builds restores a cache of ~/.cargo's downloads and its
+# build folders (target/, and each Tauri crate's own target/ in mac-tauri), keyed by the
 # toolchain, the lock files and the commit, falling back to the newest entry of the same lock files,
 # then of any. Only a push to main (`SAVE_CACHE`) and nightly.yml's mac-crates and mac-tauri jobs
 # save one, so a pull request always starts from main's newest build and never writes. A push run saves only for the jobs it runs; a job it skips
@@ -132,16 +132,20 @@
 # crates whole). mac-crates tests only the packages a change reaches, so it never saves: a commit
 # recorded over a build of some packages would give old times to another package's newer change.
 # Only nightly.yml's mac-crates job, which tests every package, saves that cache.
+# The test parts (rust-tests) build nothing, so they restore no build cache. Each restores only
+# ~/.cargo's downloads (`cargo-home-v1-`, keyed by the system and Cargo.lock, falling back to the
+# newest entry of any lock), which rust-build saves beside its build cache, on main only and under
+# the same guard. Each part's "Fetch the locked packages" step then adds what a changed lock needs.
 # "Source times": a checkout gives every file a new modified
 # time, and cargo rebuilds a crate whose sources are newer than its build, so every tracked file gets
 # one old time, and only the files that differ from the commit the cache was built on (kept in
 # target/.ci-cache-marker) get the current one. With no marker every file counts as changed: a wrong
 # "unchanged" would test stale code. Before a save, `cargo xtask build-trim` removes old build
-# output, so the repository's cache stays inside its size limit.
+# output in target/, so the repository's cache stays inside its size limit.
 #
 # FREE ONLY WHILE THE REPOSITORY IS PUBLIC. Every job carries the guard nightly.yml explains. Never
 # name a larger runner: larger runners are billed, also for a public repository. ubuntu-24.04 has 4
-# cores, 16 GB and a 14 GB disk; macos-26 has 3 Apple M1 cores and 7 GB.
+# cores, 16 GB and GitHub's stated minimum of 14 GB disk (df shows far more free); macos-26 has 3 Apple M1 cores and 7 GB.
 #
 # EVERY PINNED THING IS EXACT: each action by full commit SHA with its release beside it, each tool
 # by exact version, each download by its published digest. `fallback: none` on install-action: a
@@ -729,6 +733,25 @@ jobs:
                       target/
                   key: ${{ steps.cache.outputs.cache-primary-key }}
 
+            # The parts fetch every locked package, of every platform and feature; the build reached
+            # only the Linux ones it compiled. This fetch makes the save hold them all.
+            - name: Fetch the locked packages
+              if: ${{ steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              run: cargo fetch --locked
+
+            # The test parts restore only the downloads, never this job's target/: see "THE BUILD
+            # CACHE" in the header. The paths and their order match the parts' restore. A key that
+            # exists already only warns.
+            - name: Save the locked packages
+              if: ${{ steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                  key: cargo-home-v1-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
     lsp-tools:
         name: lsp tools
         needs: changes
@@ -806,10 +829,11 @@ jobs:
                   done
                   test -x /bin/zsh
 
-            - name: Free runner disk
-              run: |
-                  sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-                  df -h /
+            # No freeing here: a part compiles nothing, and the runner's free space (df below) holds
+            # the unpacked archive and the tools many times over. The step after the tests shows the
+            # peak use.
+            - name: Disk space
+              run: df -h /
 
             # rust-analyzer and rust-src: the toolchain's own language server, which ingest tests start.
             - name: Install Rust toolchain
@@ -937,8 +961,22 @@ jobs:
                   name: nextest-archive
                   path: ${{ runner.temp }}/archive
 
+            # The downloads rust-build saves on main: one git clone among them takes minutes to fetch.
+            # A changed lock restores an older set by the prefix, and the fetch below adds the rest.
+            - name: Restore the locked packages
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                  key: cargo-home-v1-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+                  restore-keys: |
+                      cargo-home-v1-${{ runner.os }}-
+
             # A test that asks cargo for its resolve (`cargo metadata`) reads the lock's packages from
-            # disk. Without this step each such test downloads them inside its own time limit.
+            # disk. Without this step each such test downloads them inside its own time limit. After a
+            # full restore the packages and the git clone are on disk already, so it downloads none.
             - name: Fetch the locked packages
               run: cargo fetch --locked
 
@@ -970,6 +1008,10 @@ jobs:
                       --extract-to "$GITHUB_WORKSPACE" --workspace-remap "$GITHUB_WORKSPACE" \
                       --profile gate -E "$filter" --partition "hash:$PARTITION/$PARTS" \
                       --no-tests=warn --no-fail-fast
+
+            - name: Disk space after the tests
+              if: ${{ always() }}
+              run: df -h /
 
     frontend:
         name: frontend
