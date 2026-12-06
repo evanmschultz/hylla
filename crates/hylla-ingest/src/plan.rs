@@ -207,7 +207,7 @@ mod tests {
     use super::*;
     use crate::builder::{
         CodeBuilder, MARKDOWN_FILE_KIND, MARKDOWN_SECTION_KIND, PAGE_CHUNK_KIND, PAGED_DOC_KIND,
-        PAGED_PAGE_KIND,
+        PAGED_PAGE_KIND, plain::PLAIN_TEXT_CHUNK_KIND,
     };
 
     /// `path -> bytes`, standing in for the tree the build reads.
@@ -374,7 +374,8 @@ mod tests {
     }
 
     /// Markdown goes to the section builder, so its unit rule and a declared
-    /// container never apply; a headless file has no section to plan.
+    /// container never apply; a headless file has no section to plan, and its
+    /// text is cut into plain-text chunks.
     #[test]
     fn markdown_plans_the_sections_it_holds() {
         let headed = Tree::new(&[("README.md", "# Title\n\nbody\n")]);
@@ -385,7 +386,7 @@ mod tests {
         let headless = Tree::new(&[("NOTES.md", "just prose\n")]);
         assert_eq!(
             kinds(&headless.plan(&units_with(&[]))),
-            vec![ARTIFACT_KIND, MARKDOWN_FILE_KIND]
+            vec![ARTIFACT_KIND, MARKDOWN_FILE_KIND, PLAIN_TEXT_CHUNK_KIND]
         );
     }
 
