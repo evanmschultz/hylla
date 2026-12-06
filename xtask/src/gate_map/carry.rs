@@ -1727,7 +1727,11 @@ mod tests {
                     );
                 let linux_scope = match (*job, step) {
                     ("rust-build", "Build the test archive") => {
-                        trimmed == "PACKAGES: ${{ needs.changes.outputs.archive_packages }}"
+                        matches!(
+                            trimmed,
+                            "PACKAGES: ${{ needs.changes.outputs.archive_packages }}"
+                                | "TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}"
+                        )
                     }
                     ("rust-tests", name) if name.starts_with("Tests, partition ") => {
                         trimmed == "FILTER: ${{ needs.changes.outputs.test_filter }}"

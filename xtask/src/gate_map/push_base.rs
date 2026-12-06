@@ -810,15 +810,19 @@ mod tests {
                     ),
                     None => ("", String::new()),
                 };
-                let scope = if *job == "rust-build" {
-                    "steps.build.outputs.workspace == 'true' && "
-                } else {
-                    ""
-                };
-                let guard = format!(
-                    "if: ${{{{ {status}steps.{id}.outcome == 'success' && {unfailed}{scope}env.SAVE_CACHE == 'true' }}}}"
-                );
                 for step in steps {
+                    // Downloads do not record any crate as built. Only target/ and its
+                    // commit marker need the whole-workspace guard.
+                    let build_state = step.iter().any(|line| line.trim() == "target/")
+                        || has(step, "> target/.ci-cache-marker");
+                    let scope = if *job == "rust-build" && build_state {
+                        "steps.build.outputs.workspace == 'true' && "
+                    } else {
+                        ""
+                    };
+                    let guard = format!(
+                        "if: ${{{{ {status}steps.{id}.outcome == 'success' && {unfailed}{scope}env.SAVE_CACHE == 'true' }}}}"
+                    );
                     if has(step, "uses: actions/cache/save@")
                         || has(step, "> target/.ci-cache-marker")
                     {

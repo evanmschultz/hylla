@@ -7386,6 +7386,28 @@ GATE_FLAKES=/owned/flakes
             MAC_PACKAGES.join(" "),
             "{unknown:?}"
         );
+        for (path, tests, archive) in [
+            (
+                "xtask/src/heavy_queue/request.rs",
+                "xtask",
+                "xtask hylla-stand-ins",
+            ),
+            ("xtask/src/gate_map.rs", "--workspace", "--workspace"),
+            (
+                ".github/workflows/hosted-gate.yml",
+                "--workspace",
+                "--workspace",
+            ),
+            (
+                "crates/hylla-chat-client/src/lib.rs",
+                "hylla-chat-client hylla-cli hylla-foundation hylla-mcp xtask",
+                "hylla-chat-client hylla-cli hylla-foundation hylla-mcp xtask hylla-stand-ins",
+            ),
+        ] {
+            let selected = outputs(&pkgs, &of(&pkgs, &[path]));
+            assert_eq!(selected["test_packages"], tests, "{path}");
+            assert_eq!(selected["archive_packages"], archive, "{path}");
+        }
         let tool = outputs(&pkgs, &of(&pkgs, &[".config/wt.toml"]));
         assert_eq!(tool["test"], "true");
         assert_eq!(tool["tauri_suites"], "false", "{tool:?}");
@@ -7412,15 +7434,23 @@ GATE_FLAKES=/owned/flakes
             .unwrap();
         let (_, body) = build.split_once("run: |\n").unwrap();
         let (script, _) = body.split_once("\n\n").unwrap();
-        for (save, packages, expected, whole) in [
-            ("true", "xtask hylla-stand-ins", "--workspace", true),
+        for (save, packages, tested, expected, whole) in [
+            ("false", "hylla-stand-ins", "xtask", "", false),
+            (
+                "true",
+                "xtask hylla-stand-ins",
+                "xtask",
+                "--workspace",
+                true,
+            ),
             (
                 "false",
                 "xtask hylla-stand-ins",
+                "xtask",
                 "-p xtask -p hylla-stand-ins",
                 false,
             ),
-            ("false", "--workspace", "--workspace", true),
+            ("false", "--workspace", "--workspace", "--workspace", true),
         ] {
             let temp = tempfile::tempdir().unwrap();
             let output = temp.path().join("output");
@@ -7428,11 +7458,21 @@ GATE_FLAKES=/owned/flakes
                 .arg("-c")
                 .arg(format!("cargo() {{ printf '%s\\n' \"$*\"; }}\n{script}"))
                 .env("PACKAGES", packages)
+                .env("TEST_PACKAGES", tested)
                 .env("SAVE_CACHE", save)
                 .env("GITHUB_OUTPUT", &output)
                 .env("RUNNER_TEMP", temp.path())
                 .output()
                 .unwrap();
+            if expected.is_empty() {
+                assert!(
+                    !run.status.success(),
+                    "archive omitted selected package {tested}"
+                );
+                assert!(String::from_utf8_lossy(&run.stderr).contains(tested));
+                assert!(run.stdout.is_empty(), "must fail before building");
+                continue;
+            }
             assert!(
                 run.status.success(),
                 "{}",

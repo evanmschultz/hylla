@@ -811,6 +811,7 @@ jobs:
               id: build
               env:
                   PACKAGES: ${{ needs.changes.outputs.archive_packages }}
+                  TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
               run: |
                   set -euo pipefail
                   : "${PACKAGES:?missing archive packages}"
@@ -819,6 +820,13 @@ jobs:
                   if [[ $PACKAGES == --workspace ]]; then
                       selection=(--workspace)
                   else
+                      read -ra tested <<< "${TEST_PACKAGES:?missing shard packages}"
+                      for package in "${tested[@]}"; do
+                          if [[ " $PACKAGES " != *" $package "* ]]; then
+                              echo "::error::archive missing shard package $package" >&2
+                              exit 1
+                          fi
+                      done
                       read -ra packages <<< "$PACKAGES"
                       selection=()
                       for package in "${packages[@]}"; do selection+=(-p "$package"); done
