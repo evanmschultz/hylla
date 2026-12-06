@@ -8,7 +8,7 @@
 //! BEFORE any walking/building/writing happens, so a rejected re-ingest is a
 //! pure no-op rather than a partial side effect that needs cleaning up.
 //!
-//! # Parallelism (E2)
+//! # Parallelism
 //! Building is a bounded-parallel fan-out, not a serial for-loop:
 //! `Route::Bage` files (code/markdown, `Send`-safe) parse+build across a
 //! `tokio::task::JoinSet` of at most [`default_concurrency`] workers that
@@ -360,7 +360,7 @@ where
     /// commit is already ingested is unknown — and unknown refuses.
     #[error("read the recorded snapshot-version mappings: {0}")]
     ReadMappings(#[source] StorageError),
-    /// M-D1b ruling 3 (meta-committedness coherence): the artifact's
+    /// Meta-committedness coherence: the artifact's
     /// PERSISTED `latest_version` read at the forward guard is itself NOT
     /// COMMITTED — a working sub-sequence or a negative multiple of
     /// [`Snapshot::SCALE`]. `latest_version` is the committed head; a
@@ -369,11 +369,11 @@ where
     /// bands, [`StorageError::ArtifactAdvanceWorkingBand`]). Admitting it
     /// breaks the raw-value forward guard: a stale negative/working head lets
     /// the raw `>` compare pass a same-band committed re-ingest that then
-    /// REWRITES rows in place (the executed S2 shape: seed meta `-1`, then
-    /// `committed(0)` re-ingest twice both `Ok`). Fail-loud rather than
+    /// REWRITES rows in place (seed meta `-1`, then a `committed(0)`
+    /// re-ingest twice: both `Ok`). Fail-loud rather than
     /// silently trust a corrupt head.
     #[error(
-        "ingest rejected: artifact's recorded latest_version {current} is not committed (not a NON-NEGATIVE integer multiple of {scale}; a polluted/legacy head, M-D1b)"
+        "ingest rejected: artifact's recorded latest_version {current} is not committed (not a NON-NEGATIVE integer multiple of {scale}; a polluted/legacy head)"
     )]
     NonCommittedMeta {
         /// The non-committed `latest_version` value read from the artifact row.
@@ -388,7 +388,7 @@ where
     #[error("apply changeset: {0}")]
     Apply(#[source] StorageError),
     /// The atomic band-monotonic `advance_artifact_latest_version` recording the
-    /// artifact's new `latest_version` after a successful apply failed (AF7(i)) —
+    /// artifact's new `latest_version` after a successful apply failed —
     /// e.g. a backend error or a working-band candidate
     /// ([`StorageError::ArtifactAdvanceWorkingBand`]).
     #[error("record artifact metadata: {0}")]
@@ -489,7 +489,7 @@ where
     /// Resolving git provenance for the snapshot↔commit mapping failed:
     /// shallow clone, non-git dir, or the in-process git read
     /// (gix) failed. Surfaced as a typed cause so a git-provenance failure is
-    /// never a silently-wrong ordinal; V6/V7 wire this variant when recording
+    /// never a silently-wrong ordinal; ingest raises this variant when recording
     /// the mapping / enforcing the dirty-tree guard.
     #[error("resolve git provenance for {repo}: {source}")]
     Git {
@@ -510,11 +510,11 @@ where
         reconcile: hylla_storage::ReconcileReport,
     },
     /// The repo's git work tree is DIRTY (uncommitted/untracked changes to
-    /// files the ingest does not leave out). A dirty tree matches no commit, so ingesting it would record a
-    /// snapshot↔version mapping carrying a HEAD hash the tree does not match —
-    /// a provenance lie. No caller can override it. Raised BEFORE any
-    /// walk/build/apply, so a rejected ingest is a pure no-op (no rows, no
-    /// mapping).
+    /// files the ingest does not leave out). A dirty tree matches no commit, so
+    /// ingesting it would record a snapshot↔version mapping carrying a HEAD
+    /// hash the tree does not match — a provenance lie. No caller can override
+    /// it. Raised BEFORE any walk/build/apply, so a rejected ingest is a pure
+    /// no-op (no rows, no mapping).
     #[error(
         "ingest rejected: git work tree at {repo} is dirty (uncommitted/untracked changes in {} path(s): {}); commit or remove them, then ingest again",
         paths.len(),
@@ -1579,14 +1579,14 @@ where
             }
         };
 
-        // Only the committed `.ignore` blobs are read here, so a refused
+        // Only the committed `.hylla/ingest-ignore` blob is read here, so a refused
         // ingest reads no other blob. Rules that cannot be read leave the
         // dirty check with none, and `SourceTree::open` below reports why.
         let committed_ignore = SourceTree::committed_ignore(repo, &artifact.branch).ok();
         // A dirty git work tree matches no commit, so ingesting it would record
         // a provenance-lying mapping: it is always refused. A path the ingest
-        // leaves out (the call's ignore list, the branch's committed `.ignore`)
-        // never reaches the graph, so it is not counted. Checked BEFORE the
+        // leaves out (the call's ignore list, the branch's committed
+        // `.hylla/ingest-ignore`) never reaches the graph, so it is not counted. Checked BEFORE the
         // forward guard and the walk so a rejected ingest is a pure no-op. A
         // non-git root has no dirtiness notion (`NotAGitRepo`) and is admitted;
         // any OTHER git error is fail-loud (never silently treated as clean).
@@ -1594,7 +1594,7 @@ where
             self.call_ignore.ignores_entry(path, is_dir)
                 || committed_ignore
                     .as_ref()
-                    .is_some_and(|rules| rules.ignores_entry(path, is_dir))
+                    .is_some_and(|rules| rules.ignores_path(path, is_dir))
         };
         match crate::git::dirty_paths_except(repo, &ignored_by_ingest) {
             Ok(paths) if !paths.is_empty() => {
@@ -1624,13 +1624,13 @@ where
 
         let head = match self.storage.get_artifact(&artifact).await {
             Ok(meta) => {
-                // M-D1b ruling 3: the persisted head MUST be committed for the
+                // The persisted head MUST be committed for the
                 // raw-value forward guard to be coherent. A polluted/legacy
                 // non-committed `latest_version` (working sub-seq or negative
                 // multiple — only reachable via a raw out-of-band
                 // `upsert_artifact`) would let the `>` compare admit a
                 // same-band committed re-ingest that then rewrites rows in
-                // place (executed S2). Fail-loud, never silently trust it.
+                // place. Fail-loud, never silently trust it.
                 let head = meta.latest_version;
                 if head.is_working() || head.value() < 0 {
                     return Err(IngestError::NonCommittedMeta {
@@ -2029,7 +2029,7 @@ where
         // Per-file cross-file FACTS (bage import/export + scope/occurrence),
         // keyed by walk index like `per_file`. Filled only for
         // `Route::Bage` code files (markdown/unsupported languages yield `None`);
-        // consumed by the single-writer XH2 imports + XH3 references passes below
+        // consumed by the single-writer imports + references passes below
         // AFTER every worker finishes.
         let mut per_file_facts: Vec<Option<FileFacts>> = (0..walked.len()).map(|_| None).collect();
 
@@ -2283,7 +2283,7 @@ where
             );
         }
 
-        // Build-surface walkers (S4): the main structural walk deliberately
+        // Build-surface walkers: the main structural walk deliberately
         // routes lockfiles and workflows AWAY from itself via
         // `crate::surfaces::classify` (EXCLUSIVE routing) — so these two
         // narrow walkers are the ONE place a real ingest mints them, with no
@@ -2942,10 +2942,44 @@ where
                 ),
             ),
             (Some(runtime), Some(prepared)) => {
-                let inputs: Vec<&str> =
-                    prepared.inputs().iter().map(|input| input.text()).collect();
+                // A written node whose input is its base row's copies that
+                // row's content vector instead of asking the provider again.
+                // Only the named ids are read, as they stood at the base, and
+                // only when the base's vectors were made under this very
+                // declaration.
+                let reused = match (keeps, self.storage.vector(), request_base) {
+                    (true, Some(index), Some(at)) => {
+                        let ids = prepared.inputs().iter().map(|i| i.target().node_id());
+                        let asked = crate::content_reuse::candidates(ids, &cs.nodes, &prior_nodes);
+                        if asked.is_empty() {
+                            HashMap::new()
+                        } else {
+                            crate::content_reuse::reusable(
+                                index
+                                    .open_vectors_at(
+                                        prepared.scope(),
+                                        hylla_model::EmbeddingFacet::Content,
+                                        &asked,
+                                        at,
+                                    )
+                                    .await
+                                    .map_err(IngestError::ReadCheckpointBase)?,
+                                &prior_nodes,
+                                usize::try_from(prepared.dimension().get())
+                                    .expect("configured u32 dimension fits usize"),
+                            )
+                        }
+                    }
+                    _ => HashMap::new(),
+                };
+                let inputs: Vec<&str> = prepared
+                    .inputs()
+                    .iter()
+                    .filter(|input| !reused.contains_key(input.target().node_id()))
+                    .map(|input| input.text())
+                    .collect();
                 let phase = PhaseClock::start(timings, &artifact, "embed");
-                let outcomes = hylla_llm::guard_embed(
+                let fresh = hylla_llm::guard_embed(
                     runtime.embedder().as_ref(),
                     &inputs,
                     runtime.guard(),
@@ -2957,6 +2991,15 @@ where
                     source: EmbeddingExecutionError::Provider(Box::new(source)),
                 })?;
                 phase.finish(inputs.len());
+                let outcomes = crate::content_reuse::merge(
+                    prepared.inputs().iter().map(|i| i.target().node_id()),
+                    reused,
+                    fresh,
+                )
+                .map_err(|source| IngestError::EmbeddingAfterReconcile {
+                    reconcile: Box::new(reconcile.clone()),
+                    source: EmbeddingExecutionError::Lower(Box::new(source)),
+                })?;
                 let plan = lower_content_outcomes(
                     prepared,
                     outcomes,
@@ -3284,15 +3327,18 @@ struct ServerStart {
 
 impl ServerStart {
     /// Starts the servers on the blocking pool. The workspace copy, its
-    /// canonical paths and a warm entry's resync are plain file work: on a
-    /// runtime thread they would hold that thread, and on a single-threaded
-    /// runtime the parse itself, for as long as they take.
+    /// canonical paths and a warm entry's resync are plain file work, kept
+    /// off the runtime's threads. The start's own requests run by `block_on`
+    /// on the runtime: on a multi-threaded runtime, as ingests run, they move
+    /// beside the parse; on a single-threaded one, as many tests run, they
+    /// move only while the runtime's one thread waits. Its time counts from
+    /// here, so it includes any wait for a blocking thread.
     fn spawn(artifact: &ArtifactRef, plan: ServerStartPlan) -> Self {
         tracing::info!(artifact = %artifact, phase = "lsp.start", "ingest phase started");
         let servers = plan.detected.len();
         let runtime = tokio::runtime::Handle::current();
+        let started = std::time::Instant::now();
         let task = tokio::task::spawn_blocking(move || {
-            let started = std::time::Instant::now();
             let ServerStartPlan {
                 pool,
                 session,
@@ -3403,8 +3449,10 @@ impl Default for Deferred {
 impl DeferredTrace {
     /// Writes the held lines to `trace`, then passes each later line straight
     /// on. The held lines wait for room in the trace's channel: they come in
-    /// one burst, which can be larger than its declared capacity. Lines the
-    /// start records meanwhile are held too, so the order stays the start's.
+    /// one burst, which can be larger than its declared capacity. Before the
+    /// switch the channel drains, so the burst does not leave it full for the
+    /// lines passed on, which never wait. Lines the start records meanwhile
+    /// are held too, so the order stays the start's.
     async fn attach(&self, trace: &crate::lsp::trace::RunTrace) {
         loop {
             let held = {
@@ -3413,15 +3461,23 @@ impl DeferredTrace {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 match &mut *state {
-                    Deferred::Held(held) if !held.is_empty() => std::mem::take(held),
-                    Deferred::Held(_) => {
-                        *state = Deferred::Passed(trace.sink("lsp.start"));
-                        return;
-                    }
+                    Deferred::Held(held) => std::mem::take(held),
                     Deferred::Passed(_) => return,
                 }
             };
-            trace.record_held("lsp.start", &held).await;
+            if held.is_empty() {
+                trace.wait_until_drained().await;
+                let mut state = self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if matches!(&*state, Deferred::Held(held) if held.is_empty()) {
+                    *state = Deferred::Passed(trace.sink("lsp.start"));
+                    return;
+                }
+            } else {
+                trace.record_held("lsp.start", &held).await;
+            }
         }
     }
 }
@@ -4186,6 +4242,23 @@ mod tests {
 
     const TEST_EMBEDDING_MODEL: &str = "test/publication-effects-v1";
 
+    /// The reject text names the rule itself and points at no plan label a
+    /// reader cannot open.
+    #[test]
+    fn the_non_committed_meta_text_states_the_rule_alone() {
+        let err = IngestError::<std::io::Error>::NonCommittedMeta {
+            current: -1,
+            scale: Snapshot::SCALE,
+        };
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "ingest rejected: artifact's recorded latest_version -1 is not committed (not a NON-NEGATIVE integer multiple of {}; a polluted/legacy head)",
+                Snapshot::SCALE
+            )
+        );
+    }
+
     /// Hylla's own client against a loopback provider answering a 2-wide zero
     /// vector per input, plus a count of the requests it received.
     fn counting_embedder() -> (BoundedEmbedder, Arc<AtomicUsize>) {
@@ -4826,8 +4899,10 @@ mod tests {
     }
 
     /// A dirty git work tree (untracked file present) is REJECTED with
-    /// [`IngestError::DirtyTree`] BEFORE any write — the artifact is never recorded (no apply, so structurally no
-    /// mapping row a CLI caller would record afterwards).
+    /// [`IngestError::DirtyTree`] BEFORE any write — the artifact is never
+    /// recorded (no apply, so structurally no mapping row a CLI caller would
+    /// record afterwards). Without the guard a dirty tree would ingest and
+    /// record a provenance-lying HEAD-hash mapping.
     #[tokio::test]
     async fn dirty_git_tree_is_rejected_before_any_write() {
         let dir = TempDir::new().expect("tempdir");
@@ -5004,7 +5079,7 @@ mod tests {
     }
 
     /// The tree must be clean except for files the ingest itself leaves out:
-    /// a path the branch's committed `.ignore` or the call's ignore list
+    /// a path the branch's committed `.hylla/ingest-ignore` or the call's ignore list
     /// excludes never reaches the graph, so it never refuses the ingest. A
     /// dirty path the ingest would read still refuses, named.
     #[tokio::test]
@@ -5056,11 +5131,11 @@ mod tests {
         for (case, call_ignore, dirty, refused) in cases {
             let dir = TempDir::new().expect("tempdir");
             let root = utf8_root(&dir);
-            commit_main(
+            commit_files(
                 &root,
                 &[
                     ("lib.rs", "fn kept() -> i32 {\n    1\n}\n"),
-                    (".ignore", "*.log\nbuild/\n"),
+                    (".hylla/ingest-ignore", "*.log\nbuild/\n"),
                 ],
             );
             for (path, body) in dirty {
@@ -5093,7 +5168,7 @@ mod tests {
     }
 
     /// A staged rename counts both its sides: a file the ingest reads, moved
-    /// to a name the committed `.ignore` leaves out, still leaves the tree
+    /// to a name the committed `.hylla/ingest-ignore` leaves out, still leaves the tree
     /// without the file the branch holds, so the ingest refuses and names it.
     #[tokio::test]
     async fn a_staged_rename_to_an_ignored_name_refuses_naming_its_source() {
@@ -5101,16 +5176,26 @@ mod tests {
         let root = utf8_root(&dir);
         let body = "fn kept() -> i32 {\n    1\n}\n";
         let rules = "*.log\n";
-        commit_main(&root, &[("lib.rs", body), (".ignore", rules)]);
+        commit_files(&root, &[("lib.rs", body), (".hylla/ingest-ignore", rules)]);
         let repo = gix::open(root.as_std_path()).expect("open repo");
+        let mut hylla = gix::objs::Tree::empty();
+        hylla.entries.push(gix::objs::tree::Entry {
+            mode: gix::objs::tree::EntryKind::Blob.into(),
+            filename: "ingest-ignore".into(),
+            oid: repo.write_blob(rules.as_bytes()).expect("blob").detach(),
+        });
+        let hylla = repo.write_object(&hylla).expect("tree").detach();
         let mut staged = gix::objs::Tree::empty();
-        for (name, bytes) in [(".ignore", rules), ("scratch.log", body)] {
-            staged.entries.push(gix::objs::tree::Entry {
-                mode: gix::objs::tree::EntryKind::Blob.into(),
-                filename: name.into(),
-                oid: repo.write_blob(bytes.as_bytes()).expect("blob").detach(),
-            });
-        }
+        staged.entries.push(gix::objs::tree::Entry {
+            mode: gix::objs::tree::EntryKind::Blob.into(),
+            filename: "scratch.log".into(),
+            oid: repo.write_blob(body.as_bytes()).expect("blob").detach(),
+        });
+        staged.entries.push(gix::objs::tree::Entry {
+            mode: gix::objs::tree::EntryKind::Tree.into(),
+            filename: ".hylla".into(),
+            oid: hylla,
+        });
         staged.entries.sort();
         let staged = repo.write_object(&staged).expect("tree").detach();
         repo.index_from_tree(staged.as_ref())
@@ -5144,9 +5229,9 @@ mod tests {
         );
     }
 
-    /// A file the branch's committed `.ignore` comes to leave out is closed by
-    /// the next ingest, as a deleted file is: the graph never keeps serving
-    /// a file its declaration has dropped.
+    /// A file the branch's committed `.hylla/ingest-ignore` comes to leave out
+    /// is closed by the next ingest, as a deleted file is: the graph never
+    /// keeps serving a file its declaration has dropped.
     #[tokio::test]
     async fn a_file_a_committed_ignore_drops_is_closed_by_the_next_ingest() {
         let dir = TempDir::new().expect("tempdir");
@@ -5179,7 +5264,14 @@ mod tests {
             "precondition: both files are in the graph"
         );
 
-        commit_next(&root, &[(".ignore", "dropped.rs\n")]);
+        commit_files(
+            &root,
+            &[
+                ("lib.rs", "fn kept() -> i32 {\n    1\n}\n"),
+                ("dropped.rs", "fn dropped() -> i32 {\n    2\n}\n"),
+                (".hylla/ingest-ignore", "dropped.rs\n"),
+            ],
+        );
         let report = p
             .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
             .await
@@ -5188,7 +5280,7 @@ mod tests {
         assert_eq!(
             open_files(node_rows(&storage, &scope, None).await),
             BTreeSet::from(["lib.rs".to_owned()]),
-            "a file the committed `.ignore` drops must not stay open"
+            "a file the committed `.hylla/ingest-ignore` drops must not stay open"
         );
         let closed: Vec<Node> = all_committed_rows(&storage, &scope)
             .await
@@ -5311,9 +5403,9 @@ mod tests {
         );
     }
 
-    /// A commit whose only change is a committed `.ignore` dropping a file
-    /// writes no row: nothing else changed, so every other row is kept. The
-    /// ingest must still close the dropped file at its own snapshot rather
+    /// A commit whose only change is a committed `.hylla/ingest-ignore`
+    /// dropping a file writes no row: nothing else changed, so every other row
+    /// is kept. The ingest must still close the dropped file at its own snapshot rather
     /// than refuse an eviction that carries no row to date it.
     #[tokio::test]
     async fn an_ingest_whose_only_change_drops_a_file_still_closes_it() {
@@ -5340,7 +5432,14 @@ mod tests {
             "precondition: the markdown file is in the graph"
         );
 
-        commit_next(&root, &[(".ignore", "notes.md\n")]);
+        commit_files(
+            &root,
+            &[
+                ("lib.rs", "fn kept() -> i32 {\n    1\n}\n"),
+                ("notes.md", "# Notes\n\nKept out later.\n"),
+                (".hylla/ingest-ignore", "notes.md\n"),
+            ],
+        );
         let report = p
             .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
             .await
@@ -5808,7 +5907,7 @@ mod tests {
         edit_landing_mid_ingest_refuses_and_survives(TestInjectAt::BeforeCandidateApply).await;
     }
 
-    /// S4 re-ingest idempotency: a repo carrying a `Cargo.lock` + a CI workflow
+    /// Build-surface re-ingest idempotency: a repo carrying a `Cargo.lock` + a CI workflow
     /// ingested TWICE (committed band 1 then 2) must NOT raise `DuplicateNodeId`
     /// on the surface/deps nodes — their ids are stable per (artifact, path), so
     /// the second apply UPSERTS them, closing the band-1 windows forward-only
@@ -6303,6 +6402,267 @@ mod tests {
         assert!(
             open.is_empty(),
             "no open vector row on the lock file at HEAD: {open:?}"
+        );
+    }
+
+    /// An edit to one of two functions in a file restates the whole file, but
+    /// the sibling whose text is the same keeps its vector: the provider is
+    /// not asked for it again, and its new row holds the old vector's bytes.
+    /// The edited function is still embedded.
+    #[tokio::test]
+    async fn an_unchanged_sibling_keeps_its_vector_without_a_provider_call() {
+        use hylla_storage::EmbeddingFacet;
+
+        let lib = |edited_body: &str| {
+            format!(
+                "pub fn kept() -> i32 {{\n    1\n}}\n\npub fn edited() -> i32 {{\n    {edited_body}\n}}\n"
+            )
+        };
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), lib("2")).expect("write lib.rs");
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/unchanged-sibling-vector", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = embedding_store().await;
+        let (_, blob_dir) = blob_store();
+        // Each ingest's provider answers under its own salt, so a vector made
+        // again differs from the one the first ingest made.
+        let ingest = |salt: &'static str, at: i64| {
+            let (runtime, inputs) =
+                crate::testing::recording_text_embedding_runtime(crate::testing::MODEL, salt);
+            let pipeline = pipeline(
+                storage.clone(),
+                FsBlobStore::new(
+                    Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf()).expect("utf8"),
+                ),
+            )
+            .with_content_embedding(runtime)
+            .with_embedding_units(crate::testing::shipped_embedding_units());
+            let root = root.clone();
+            let artifact = artifact.clone();
+            async move {
+                pipeline
+                    .ingest(&root, artifact, Snapshot::committed(at).unwrap())
+                    .await
+                    .expect("ingest");
+                inputs.lock().expect("inputs").concat()
+            }
+        };
+        // The open row named `name` that holds a content vector at
+        // snapshot 2, with that vector. A function's name may also name rows
+        // that are never embedded, so the one with the vector is found.
+        let embedded_row = |name: &'static str| {
+            let storage = storage.clone();
+            let scope = scope.clone();
+            async move {
+                let rows: Vec<Node> = node_rows(&storage, &scope, None)
+                    .await
+                    .into_iter()
+                    .filter(|n| n.core.name == name && n.version.is_open())
+                    .collect();
+                let ids: Vec<NodeId> = rows.iter().map(|n| n.core.id.clone()).collect();
+                let index = Storage::vector(&storage).expect("vector capability");
+                let mut read = index
+                    .open_vectors_at(
+                        &scope,
+                        EmbeddingFacet::Content,
+                        &ids,
+                        Snapshot::committed(2).unwrap(),
+                    )
+                    .await
+                    .expect("read vectors");
+                assert_eq!(
+                    read.len(),
+                    1,
+                    "one open content vector on the `{name}` rows {ids:?}: {read:?}"
+                );
+                let vector = read.remove(0);
+                let row = rows
+                    .into_iter()
+                    .find(|n| n.core.id == vector.node_id)
+                    .expect("the vector's row");
+                (row, vector)
+            }
+        };
+
+        let first_inputs = ingest("first:", 1).await;
+        let kept_input = first_inputs
+            .iter()
+            .find(|i| i.contains("fn kept") && !i.contains("fn edited"))
+            .unwrap_or_else(|| panic!("the first ingest embeds `kept`: {first_inputs:?}"))
+            .clone();
+
+        std::fs::write(dir.path().join("lib.rs"), lib("3")).expect("edit lib.rs");
+        let second_inputs = ingest("second:", 2).await;
+
+        assert!(
+            !second_inputs.contains(&kept_input),
+            "the unchanged sibling reached the provider again ({} inputs): {second_inputs:?}",
+            second_inputs.len()
+        );
+        let edited_input = second_inputs
+            .iter()
+            .find(|i| i.contains("fn edited") && i.contains("    3\n") && !i.contains("fn kept"))
+            .unwrap_or_else(|| panic!("the edited function is embedded again: {second_inputs:?}"))
+            .clone();
+
+        let (kept, kept_vector) = embedded_row("kept").await;
+        assert_eq!(
+            kept.version.snapshot_start,
+            Snapshot::committed(2).unwrap(),
+            "the edited file is restated whole, so `kept` gets a new row"
+        );
+        assert_eq!(
+            kept_vector.snapshot_start,
+            Snapshot::committed(2).unwrap(),
+            "the vector belongs to the new row"
+        );
+        assert_eq!(
+            kept_vector.embedding,
+            Some(crate::testing::text_vector(&format!("first:{kept_input}"))),
+            "the sibling's new row holds the vector the first ingest made"
+        );
+        let (_, edited_vector) = embedded_row("edited").await;
+        assert_eq!(
+            edited_vector.embedding,
+            Some(crate::testing::text_vector(&format!(
+                "second:{edited_input}"
+            ))),
+            "the edited function's vector is made from its new text"
+        );
+    }
+
+    /// Whether a re-ingest asks the provider again for a function whose own
+    /// text did not change, as one table. Each step writes `lib.rs` and
+    /// ingests it at the next snapshot under its model, at the same width;
+    /// every step edits `edited`, so the file is restated each time. On the
+    /// last step `kept`'s input reaches the provider exactly when the case
+    /// says.
+    #[tokio::test]
+    async fn a_restated_node_reaches_the_provider_only_when_its_base_vector_cannot_be_reused() {
+        const OTHER_MODEL: &str = "hylla-ingest-test-other-embedding-model";
+        let model = crate::testing::MODEL;
+        let step =
+            |kept: &'static str, edited: &'static str, model: &'static str| (kept, edited, model);
+        let cases = [
+            (
+                "same declaration, text unchanged",
+                vec![step("1", "2", model), step("1", "3", model)],
+                false,
+            ),
+            (
+                "another model at the same width",
+                vec![step("1", "2", model), step("1", "3", OTHER_MODEL)],
+                true,
+            ),
+            (
+                "the vector for this text belongs to an older closed row",
+                vec![
+                    step("1", "2", model),
+                    step("5", "3", model),
+                    step("1", "4", model),
+                ],
+                true,
+            ),
+        ];
+        let kept_alone = |i: &String| i.contains("fn kept") && !i.contains("fn edited");
+        let edited_alone = |i: &String| i.contains("fn edited") && !i.contains("fn kept");
+        for (case, steps, want_sent) in cases {
+            let dir = TempDir::new().expect("tempdir");
+            let root = utf8_root(&dir);
+            let artifact = ArtifactRef::new("github.com/me/content-reuse-cases", "main").unwrap();
+            let storage = embedding_store().await;
+            let (blobs, _blob_dir) = blob_store();
+            let mut last = Vec::new();
+            for (at, (kept, edited, model)) in (1_i64..).zip(steps) {
+                std::fs::write(
+                    dir.path().join("lib.rs"),
+                    format!(
+                        "pub fn kept() -> i32 {{\n    {kept}\n}}\n\npub fn edited() -> i32 {{\n    {edited}\n}}\n"
+                    ),
+                )
+                .expect("write lib.rs");
+                let (runtime, inputs) = crate::testing::recording_text_embedding_runtime(model, "");
+                pipeline(storage.clone(), blobs.clone())
+                    .with_content_embedding(runtime)
+                    .with_embedding_units(crate::testing::shipped_embedding_units())
+                    .ingest(&root, artifact.clone(), Snapshot::committed(at).unwrap())
+                    .await
+                    .unwrap_or_else(|error| panic!("{case}: ingest {at}: {error}"));
+                last = inputs.lock().expect("inputs").concat();
+                if at == 1 {
+                    assert!(
+                        last.iter().any(kept_alone),
+                        "{case}: the first ingest embeds `kept`: {last:?}"
+                    );
+                }
+            }
+            assert!(
+                last.iter().any(edited_alone),
+                "{case}: the edited function is embedded: {last:?}"
+            );
+            assert_eq!(
+                last.iter().any(kept_alone),
+                want_sent,
+                "{case}: whether `kept` reached the provider: {last:?}"
+            );
+        }
+    }
+
+    /// `f` holds a summary and `g`, which it calls, changes. `f` is written
+    /// again with no summary, but its own text is the same: its new row keeps
+    /// its content vector, and the provider is not asked for it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_summarised_caller_whose_own_text_is_unchanged_keeps_its_content_vector() {
+        use hylla_storage::EmbeddingFacet;
+
+        let (runtime, inputs) =
+            crate::testing::recording_text_embedding_runtime(crate::testing::MODEL, "");
+        let (storage, artifact, _) = ingest_a_callee_edit_under(Some(runtime), &["f"], None).await;
+        let scope = Scope::Artifact(artifact.clone());
+        let again = Snapshot::committed(2).unwrap();
+        let f = storage
+            .get_node(&scope, &dependant_unit(&artifact, "f"))
+            .await
+            .expect("f");
+        assert_eq!(f.version.snapshot_start, again, "f's summary is at stake");
+
+        // Each ingest's inputs ride one request; the second ingest's is the
+        // first that holds the new `g`.
+        let calls = inputs.lock().expect("inputs").clone();
+        let new_g = "pub fn g() -> i32 {\n    2\n}";
+        let second = calls
+            .iter()
+            .position(|call| call.iter().any(|i| i.contains(new_g)))
+            .unwrap_or_else(|| panic!("the second ingest embeds the new g: {calls:?}"));
+        let f_text = "pub fn f() -> i32 {\n    crate::b::g()\n}";
+        assert!(
+            calls[..second].iter().flatten().any(|i| i.contains(f_text)),
+            "the first ingest embeds f: {calls:?}"
+        );
+        let asked_again: Vec<&String> = calls[second..]
+            .iter()
+            .flatten()
+            .filter(|i| i.contains(f_text))
+            .collect();
+        assert!(
+            asked_again.is_empty(),
+            "f's own text is unchanged, yet it reached the provider again: {asked_again:?}"
+        );
+        let index = Storage::vector(&storage).expect("vector capability");
+        let read = index
+            .open_vectors_at(
+                &scope,
+                EmbeddingFacet::Content,
+                std::slice::from_ref(&f.core.id),
+                again,
+            )
+            .await
+            .expect("read vectors");
+        assert_eq!(
+            read.iter().map(|v| v.snapshot_start).collect::<Vec<_>>(),
+            vec![again],
+            "f's new row holds a content vector"
         );
     }
 
@@ -8101,11 +8461,8 @@ mod tests {
         }
     }
 
-    /// Lines a start recorded before the trace file opened all reach it, in
-    /// order, though they are many more than the trace's channel holds at
-    /// once.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn held_start_lines_all_reach_a_trace_smaller_than_their_burst() {
+    /// The lines one scripted start records while no trace is attached.
+    async fn scripted_start_handshake() -> Vec<RequestTraceEvent> {
         let (_dir, root) = rust_repo();
         let (_ws, workspace) = workspace_base();
         let (blobs, _bd) = blob_store();
@@ -8148,7 +8505,44 @@ mod tests {
             Deferred::Passed(_) => panic!("no trace was attached"),
         };
         assert!(!handshake.is_empty(), "the start traced nothing");
-        for _ in 1..64 {
+        handshake
+    }
+
+    /// A start line recorded just after the held lines were replayed is not
+    /// lost to a channel the replay left full: the switch to passing lines
+    /// straight on waits until the channel has room again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_first_start_line_after_the_replay_waits_for_room() {
+        let handshake = scripted_start_handshake().await;
+        let [first, later, ..] = handshake.as_slice() else {
+            panic!("the start traced fewer than two lines: {handshake:?}");
+        };
+        let (trace, mut tap) = crate::lsp::trace::RunTrace::held_open(1);
+        let deferred = DeferredTrace::default();
+        deferred.record(first);
+        let mut attach = std::pin::pin!(deferred.attach(&trace));
+        assert!(
+            futures::poll!(attach.as_mut()).is_pending(),
+            "the replay filled the channel, so the switch must wait for room"
+        );
+        deferred.record(later);
+        let ((), seen) = tokio::join!(attach, async { [tap.next().await, tap.next().await] });
+        deferred.record(later);
+        let after = tap.next().await;
+        trace.check().expect("the line after the switch found room");
+        let key = |event: &RequestTraceEvent| Some((event.method.clone(), event.request_id));
+        assert_eq!(seen, [key(first), key(later)]);
+        assert_eq!(after, key(later));
+    }
+
+    /// Lines a start recorded before the trace file opened all reach it, in
+    /// order, though they are many more than the trace's channel holds at
+    /// once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn held_start_lines_all_reach_a_trace_smaller_than_their_burst() {
+        let handshake = scripted_start_handshake().await;
+        let deferred = DeferredTrace::default();
+        for _ in 0..64 {
             for event in &handshake {
                 deferred.record(event);
             }
@@ -9981,6 +10375,17 @@ mod tests {
         summarised: &[&str],
         replay_after_summary_of: Option<&str>,
     ) -> (SqliteStorage, ArtifactRef, IngestReport) {
+        let embedding = (!structural).then(crate::testing::content_embedding_runtime);
+        ingest_a_callee_edit_under(embedding, summarised, replay_after_summary_of).await
+    }
+
+    /// [`ingest_a_callee_edit`] with content vectors from `embedding`, or
+    /// structural when it is `None`.
+    async fn ingest_a_callee_edit_under(
+        embedding: Option<ContentEmbeddingRuntime>,
+        summarised: &[&str],
+        replay_after_summary_of: Option<&str>,
+    ) -> (SqliteStorage, ArtifactRef, IngestReport) {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
         let mut fixture = [
@@ -10023,10 +10428,9 @@ mod tests {
                     .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
             )
             .with_session_pool(pool.clone());
-        let pipeline = if structural {
-            pipeline.with_structural_only()
-        } else {
-            pipeline.with_content_embedding(crate::testing::content_embedding_runtime())
+        let pipeline = match embedding {
+            None => pipeline.with_structural_only(),
+            Some(runtime) => pipeline.with_content_embedding(runtime),
         };
 
         pipeline

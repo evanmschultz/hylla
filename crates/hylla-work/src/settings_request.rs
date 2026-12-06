@@ -350,13 +350,32 @@ pub async fn decide(
     decision: SettingsDecision,
     to: Vec<String>,
 ) -> Result<Decided, WorkError> {
+    let recorded = record(work, settings, question, developer, decision, Some(to)).await?;
+    settle_recorded(work, settings, question, developer, recorded).await
+}
+
+/// The second half of [`decide`]: writes the answer `recorded` holds, as
+/// `developer`, and moves the card, for the decision [`record`] returned for
+/// the same `question`. Between the two halves another call may decide the
+/// same request and write its answer; this half then gets `Ok` exactly as
+/// [`decide`] says.
+///
+/// # Errors
+/// As [`decide`], less those only [`record`] returns.
+async fn settle_recorded(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    question: &NodeId,
+    developer: &Author,
+    recorded: Recorded,
+) -> Result<Decided, WorkError> {
     let Recorded {
         asked,
         decision: recorded,
         own,
         same,
         ..
-    } = record(work, settings, question, developer, decision, Some(to)).await?;
+    } = recorded;
     let to = answer_to(work, settings, &recorded, &asked).await?;
     let Some(SettingsApproval::Request { shown, .. }) = &asked.settings_approval else {
         return Err(WorkError::NotASettingsRequest {
@@ -1490,5 +1509,157 @@ mod tests {
         let ahead = ahead([decided("q-2", &at(7)), decided("q-9", &at(7))]);
         let latest = ahead.on_card(&node("card")).expect("a decision");
         assert_eq!(latest.question, node("q-9"), "one instant");
+    }
+
+    /// The Approve's caller has recorded its decision and has not yet written
+    /// its answer when a Deny arrives, finds the approval recorded, and writes
+    /// that answer itself. The Approve settings.db recorded still gets its `Ok`
+    /// and the Deny is told it was already answered: never zero `Ok`. The two
+    /// halves of the Approve's call ([`record`], then [`settle_recorded`]) set
+    /// the order, so the Deny always writes first.
+    #[tokio::test]
+    async fn a_deny_that_finishes_a_recorded_approve_leaves_the_approve_its_ok() {
+        use crate::{AskedChange, NewCard};
+        use camino::Utf8PathBuf;
+        use hylla_config::{
+            Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML,
+        };
+
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
+        cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits definition"));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work_db = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
+        let settings_db = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let work = WorkGraph::open_at(&work_db, &cascade)
+            .await
+            .expect("work.db");
+        let settings = SettingsDb::open(settings_db.clone())
+            .await
+            .expect("settings.db");
+        // The Deny comes from another host (the phone's desktop, a devserver):
+        // its own handles on the same two files.
+        let other_work = WorkGraph::open_at(&work_db, &cascade)
+            .await
+            .expect("a second handle on work.db");
+        let other_settings = SettingsDb::open(settings_db)
+            .await
+            .expect("a second handle on settings.db");
+        let limits = WorkLimits::resolve(&cascade).expect("limits");
+        let who = |name: &str| Author::new(name).expect("author");
+
+        // The request's card as the MCP gate puts it: in the board's first
+        // column that asks the person, placed in that column's order.
+        let copy = settings.scratch_copy().await.expect("copy");
+        copy.db()
+            .setting_set("probe.held", &serde_json::json!(true))
+            .await
+            .expect("write the copy");
+        let changes = copy.changes().await.expect("compare");
+        let columns = crate::board_columns(&settings).await.expect("columns");
+        let waiting = columns
+            .list()
+            .iter()
+            .find(|c| c.needs_human)
+            .expect("a column asks the person")
+            .name
+            .clone();
+        let card = work
+            .create_card(
+                NewCard {
+                    key: "card-held".to_owned(),
+                    author: who("orch"),
+                    title: "Change setting: Probe".to_owned(),
+                    column: waiting.clone(),
+                    body: "orch asks to change settings.".to_owned(),
+                    to: Vec::new(),
+                },
+                &columns.declared().expect("declared"),
+            )
+            .await
+            .expect("card");
+        crate::Board::new(&work, &settings)
+            .place(&card, &who("developer"), &waiting, Some(0))
+            .await
+            .expect("placed in its column's order");
+        let question = work
+            .ask_settings(
+                &card.id,
+                NewQuestion {
+                    key: "held".to_owned(),
+                    author: who("orch"),
+                    title: "Approve changing Probe?".to_owned(),
+                    body: "One setting.".to_owned(),
+                    refs: Vec::new(),
+                    to: Vec::new(),
+                    terminal: None,
+                },
+                AskedChange {
+                    reason: None,
+                    calls: Vec::new(),
+                    changes,
+                },
+                &limits,
+            )
+            .await
+            .expect("ask");
+
+        // The person on each host, told apart by the writer id each answer
+        // stores: the answer goes to whom the recorded Approve named whichever
+        // host writes it, so the id is what says which one did.
+        let approver = who("developer").with_id("approve-host");
+        let denier = who("developer").with_id("deny-host");
+        let recorded = record(
+            &work,
+            &settings,
+            &question.id,
+            &approver,
+            SettingsDecision::Approve,
+            Some(vec!["approver".to_owned()]),
+        )
+        .await
+        .expect("the Approve is recorded");
+        assert!(recorded.own, "settings.db recorded the Approve's own call");
+        let denied = decide(
+            &other_work,
+            &other_settings,
+            &question.id,
+            &denier,
+            SettingsDecision::Deny {
+                comment: Some("no".to_owned()),
+            },
+            vec!["denier".to_owned()],
+        )
+        .await;
+        let Err(WorkError::AlreadyAnswered { answer, .. }) = denied else {
+            panic!("the Deny lost to the recorded Approve: {denied:?}");
+        };
+        let on_board = work.node(&answer).await.expect("answer");
+        assert_eq!(
+            on_board.author.id(),
+            Some("deny-host"),
+            "the Deny wrote the answer, the case under test"
+        );
+        let approved = settle_recorded(&work, &settings, &question.id, &approver, recorded)
+            .await
+            .expect("the recorded Approve gets its Ok");
+        assert!(approved.decision.approved);
+        assert_eq!(answer, approved.answer.id, "one answer");
+        assert!(
+            matches!(
+                on_board.settings_approval,
+                Some(SettingsApproval::Decision { approved: true, .. })
+            ),
+            "{on_board:?}"
+        );
+        assert_eq!(
+            work.node(&card.id).await.expect("card").body,
+            "Approved: 1 change applied."
+        );
+        assert_eq!(
+            on_board.to,
+            vec!["approver".to_owned()],
+            "to whom the recorded decision named, whoever wrote it"
+        );
     }
 }

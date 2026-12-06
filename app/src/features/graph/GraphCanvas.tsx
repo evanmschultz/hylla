@@ -944,7 +944,7 @@ export function EdgesByReason({
   const reasons: readonly [string, string, number][] = [
     ["filtered", "an end was filtered out", excluded.edges_dangling_filtered],
     ["unresolved", "an end was never read", excluded.edges_dangling_unresolved],
-    ["left-out", "to packages left out", excluded.edges_left_out ?? 0],
+    ["left-out", "to background packages", excluded.edges_left_out ?? 0],
   ];
   return (
     <>
@@ -959,6 +959,28 @@ export function EdgesByReason({
         </p>
       ))}
     </>
+  );
+}
+
+/** The background kinds the core left out of the view, most nodes first,
+ * each with its count. */
+export function KindsNotDrawn({
+  byKind,
+}: {
+  readonly byKind: readonly (readonly [string, number])[];
+}): React.ReactElement {
+  return (
+    <div data-testid="graph-not-drawn-kinds">
+      <p>Background kinds:</p>
+      <ul className="flex max-h-32 flex-col overflow-y-auto">
+        {byKind.map(([kind, count]) => (
+          <li key={kind} className="flex items-center gap-1.5">
+            <span className="truncate">{shortKind(kind)}</span>
+            <span className="ml-auto text-muted-foreground">{count}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -2701,15 +2723,7 @@ export function GraphCanvas({
                 : undefined
             }
           >
-            <p>Kinds left out:</p>
-            <ul className="flex max-h-32 flex-col overflow-y-auto">
-              {notDrawnByKind.map(([kind, count]) => (
-                <li key={kind} className="flex items-center gap-1.5">
-                  <span className="truncate">{shortKind(kind)}</span>
-                  <span className="ml-auto text-muted-foreground">{count}</span>
-                </li>
-              ))}
-            </ul>
+            <KindsNotDrawn byKind={notDrawnByKind} />
             {excluded !== null && (
               <>
                 <p className="mt-1">Edges, by reason:</p>

@@ -1,8 +1,9 @@
 //! Gitignore-aware repo walk.
 //!
-//! The `ignore` crate (ripgrep's walker) supplies `.gitignore`/`.ignore`/
-//! global-git-excludes awareness and deterministic order; what the user's own
-//! ignore rules leave out is theirs. Every file Hylla itself leaves out — the
+//! The `ignore` crate (ripgrep's walker) supplies `.gitignore` and
+//! global-git-excludes awareness and deterministic order; the artifact's own
+//! `.hylla/ingest-ignore` is applied beside it, and `.ignore` is not read.
+//! What the user's own ignore rules leave out is theirs. Every file Hylla itself leaves out — the
 //! declared [`crate::skiplist::SkipList`], dot paths, build surfaces,
 //! lockfiles, env files — is counted and named in [`Walk::not_read`], never
 //! dropped silently. Every other file is routed via [`crate::router::route`].
@@ -11,6 +12,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use ignore::WalkBuilder;
 use thiserror::Error;
 
+use crate::committed_ignore::CommittedIgnore;
 use crate::ignore_list::CallIgnore;
 use crate::not_read::{NotRead, NotReadReason};
 use crate::router::{self, Route};
@@ -46,6 +48,17 @@ pub enum WalkError {
     RootNotADirectory {
         /// The root as the caller spelled it.
         root: Utf8PathBuf,
+    },
+    /// The artifact's `.hylla/ingest-ignore` cannot be applied, so what the
+    /// ingest reads would not be what the artifact declares.
+    #[error("`{path}` under {root} cannot be applied: {detail}")]
+    IgnoreFile {
+        /// The root as the caller spelled it.
+        root: Utf8PathBuf,
+        /// The root-relative path of the file.
+        path: Utf8PathBuf,
+        /// What is wrong with it.
+        detail: String,
     },
 }
 
@@ -106,8 +119,8 @@ pub fn walk(root: &Utf8Path) -> Result<Walk, WalkError> {
     walk_declared(root, &SkipList::shipped(), &CallIgnore::none())
 }
 
-/// Walks `root`, honoring `.gitignore`/`.ignore`/global git excludes and the
-/// call's `ignore` list, records what [`NotReadReason::of`] leaves out under
+/// Walks `root`, honoring `.gitignore`, global git excludes, the root's
+/// `.hylla/ingest-ignore` and the call's `ignore` list, records what [`NotReadReason::of`] leaves out under
 /// the declared `skip` list, and routes every other file via [`router::route`]:
 /// a file with no parser takes the plain-text route, the ingest default.
 ///
@@ -141,10 +154,33 @@ fn walk_dir(root: &Utf8Path, skip: &SkipList, ignore: &CallIgnore) -> Result<Wal
     // repository store itself is no file of the artifact, and a git source
     // never lists it either, so it is not descended.
     builder.hidden(false);
-    builder.filter_entry(|entry| {
-        !(entry.depth() > 0
-            && entry.file_name() == ".git"
-            && entry.file_type().is_some_and(|t| t.is_dir()))
+    // Only Hylla's own ignore file declares what an ingest leaves out, as on
+    // a branch; `.ignore` is a general-purpose file other tools read.
+    builder.ignore(false);
+    let declared = CommittedIgnore::from_dir(root).map_err(|e| WalkError::IgnoreFile {
+        root: root.to_owned(),
+        path: e.path,
+        detail: e.detail,
+    })?;
+    let top = root.as_std_path().to_owned();
+    builder.filter_entry(move |entry| {
+        if entry.depth() == 0 {
+            return true;
+        }
+        let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
+        if is_dir && entry.file_name() == ".git" {
+            return false;
+        }
+        // A yielded path not under the root is refused by name below.
+        let Some(relative) = entry
+            .path()
+            .strip_prefix(&top)
+            .ok()
+            .and_then(Utf8Path::from_path)
+        else {
+            return true;
+        };
+        !declared.ignores_entry(relative, is_dir)
     });
 
     let mut found = Walk::default();
@@ -178,8 +214,8 @@ pub fn walk_source(source: &SourceTree) -> Result<Walk, WalkError> {
 ///
 /// A git source lists the checked-out head's tree: tracked files are the branch
 /// whatever `.gitignore` says, and untracked ones never appear. The branch's
-/// own committed `.ignore` files leave files out as they do on a directory
-/// walk, and the same not-read, skip-list and call-ignore rules as
+/// own committed `.hylla/ingest-ignore` leaves files out as it does on a
+/// directory walk, and the same not-read, skip-list and call-ignore rules as
 /// [`walk_declared`] apply, and a file with no parser takes the plain-text
 /// route, the ingest default.
 ///
@@ -492,7 +528,7 @@ mod tests {
         );
     }
 
-    /// EXCLUSIVE routing (S4 seal): a root `.github/workflows` YAML is
+    /// EXCLUSIVE routing: a root `.github/workflows` YAML is
     /// surface-owned, so the main structural walk must skip it — no bage node
     /// at the id the surface walker will mint, no silent clobber. A Dockerfile
     /// is bage's to parse, so the main walk routes it.
@@ -791,16 +827,21 @@ mod tests {
         assert_eq!(walk(&root).expect("walk"), on_disk);
     }
 
-    /// A branch honours its committed `.ignore` files exactly as a directory
-    /// walk of the same tree does, nested files and negations included, and
-    /// an uncommitted edit to one changes nothing the branch reads.
+    /// A branch honours its committed `.hylla/ingest-ignore` exactly as a
+    /// directory walk of the same tree does, negations included; `.ignore`
+    /// files leave nothing out of either; and an uncommitted edit to the
+    /// ingest ignore changes nothing the branch reads.
     #[test]
     fn a_branch_and_its_directory_honour_the_same_ignore_files() {
         let dir = TempDir::new().expect("tempdir");
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
         for (path, body) in [
-            (".ignore", "evidence/\n*.json\n"),
-            ("app/.ignore", "!keep.json\nlocal.rs\n"),
+            (
+                ".hylla/ingest-ignore",
+                "evidence/\n*.json\n!app/keep.json\napp/local.rs\n",
+            ),
+            (".ignore", "lib.rs\n"),
+            ("app/.ignore", "main.rs\n"),
             ("lib.rs", "fn f() {}\n"),
             ("data.json", "{}\n"),
             ("evidence/run.rs", "fn r() {}\n"),
@@ -839,9 +880,31 @@ mod tests {
             "init",
         ]);
         // On disk only: the branch still holds the committed rules.
-        std::fs::write(root.join(".ignore"), "").expect("edit");
+        std::fs::write(root.join(".hylla/ingest-ignore"), "").expect("edit");
         let source = SourceTree::open(&root, "main").expect("git source");
         assert_eq!(walk_source(&source).expect("walk"), on_disk);
+    }
+
+    /// A directory walk refuses an ingest ignore it cannot apply, naming the
+    /// file, as a branch does: a declaration that silently stops excluding
+    /// changes what the ingest reads.
+    #[test]
+    fn a_directory_walk_refuses_an_ingest_ignore_it_cannot_apply() {
+        for (case, body) in [
+            ("a pattern that does not compile", b"[z-a]\n".as_slice()),
+            ("not UTF-8", b"\xff\n".as_slice()),
+        ] {
+            let dir = TempDir::new().expect("tempdir");
+            let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+            std::fs::create_dir_all(root.join(".hylla")).expect("dir");
+            std::fs::write(root.join(".hylla/ingest-ignore"), body).expect("write");
+            std::fs::write(root.join("lib.rs"), "fn f() {}\n").expect("write");
+            let err = walk(&root).expect_err(case);
+            assert!(
+                err.to_string().contains(".hylla/ingest-ignore"),
+                "{case}: {err}"
+            );
+        }
     }
 
     /// A surface file the call ignores is not read another way: it counts as

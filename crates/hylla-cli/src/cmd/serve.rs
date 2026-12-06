@@ -577,22 +577,11 @@ async fn build_parts(
     for row in &routes.edited_kept {
         tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
     }
-    let agent_types = settings
-        .seed_default_agent_types()
+    let ready = hylla_runtime::settings_ready(&settings)
         .await
-        .context("seed the shipped agent types")?;
-    for row in &agent_types.edited_kept {
-        tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
-    }
-    let start_rows = settings
-        .seed_default_start_rows()
-        .await
-        .context("seed the shipped start components and start profiles")?;
-    for row in &start_rows.report.edited_kept {
-        tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
-    }
-    if let Some(held_back) = start_rows.held_back {
-        tracing::warn!("{}", held_back.warning());
+        .context("make the settings store ready")?;
+    for line in ready.warnings() {
+        tracing::warn!("{line}");
     }
     // An agent record whose host process is gone is marked lost. A failure is logged and never
     // stops the serve.

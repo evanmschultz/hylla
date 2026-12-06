@@ -387,8 +387,10 @@ language whose server is not installed is refused, and the error names the serve
   option.
 
 **What gets included.** A branch ingest reads the branch's committed files, whatever `.gitignore`
-says, less what the branch's own committed `.ignore` files leave out. A directory ingest honours
-`.gitignore`, `.ignore` and your global git excludes. Both then skip a built-in list: `.DS_Store`,
+says, less what the branch's own committed `.hylla/ingest-ignore` leaves out. A directory ingest honours
+`.gitignore`, your global git excludes and the `.hylla/ingest-ignore` on disk. Hylla reads that file
+only at the root; its patterns use the `.gitignore` syntax, relative to the root. A `.ignore` file
+leaves nothing out of an ingest. Both then skip a built-in list: `.DS_Store`,
 `Thumbs.db`; the directories `node_modules`, `vendor`, `target`, `dist`, `build`, `.git`, `.cache`,
 `__pycache__`, `graphify-out`, `.hylla`; and binary, archive and image extensions. Lockfiles are
 dependency data, not skipped: each `Cargo.lock`, `package-lock.json`, `npm-shrinkwrap.json`,
@@ -401,7 +403,7 @@ the reader and the reason: under "Lock files not read" in the `hylla` program's 
 receives; no app screen shows it yet. The ingest goes on. A `package-lock.json` beside an `npm-shrinkwrap.json`, or a
 `bun.lockb` beside a `bun.lock`, is not read either, as its package manager does not read it: that is logged at INFO and
 listed only in `lockfile_dependencies`. To
-exclude more today, commit a `.ignore`; a Hylla-specific include/exclude setting is planned for
+exclude more today, commit a `.hylla/ingest-ignore`; an include/exclude setting in Hylla's settings is planned for
 after MVP.
 
 **Documents.** Code and Markdown are parsed from source. PDF loading keeps the original bytes, a PNG

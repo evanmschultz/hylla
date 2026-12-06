@@ -3,25 +3,25 @@
     "group": "default",
     "node_type": "code.function",
     "action": "summarize",
-    "template": "summarize this function — state what it computes, its inputs/outputs, and any side effects, grounded in the fenced body and its child summaries"
+    "template": "summarize this function — state what it computes, its inputs/outputs, and any side effects, grounded in the fenced body and its child summaries. The fenced text opens with the item's own doc comment and attributes where it has them (a Python docstring sits at the top of the body instead): carry what that documentation states"
   },
   {
     "group": "default",
     "node_type": "code.method",
     "action": "summarize",
-    "template": "summarize this method — state its effect on the receiver's state, its inputs/outputs, and side effects, grounded in the fenced body and child summaries"
+    "template": "summarize this method — state its effect on the receiver's state, its inputs/outputs, and side effects, grounded in the fenced body and child summaries. The fenced text opens with the item's own doc comment and attributes where it has them (a Python docstring sits at the top of the body instead): carry what that documentation states"
   },
   {
     "group": "default",
     "node_type": "code.struct_or_class",
     "action": "summarize",
-    "template": "summarize this type — state what it models, its key fields, and the invariants it maintains, grounded in the fenced definition and member summaries"
+    "template": "summarize this type — state what it models, its key fields, and the invariants it maintains, grounded in the fenced definition and member summaries. The fenced text opens with the item's own doc comment and attributes where it has them (a Python docstring sits at the top of the body instead): carry what that documentation states"
   },
   {
     "group": "default",
     "node_type": "code.trait_or_interface",
     "action": "summarize",
-    "template": "summarize this trait/interface — state the behavioral contract it defines and what an implementer must provide, grounded in the fenced declaration and member summaries"
+    "template": "summarize this trait/interface — state the behavioral contract it defines and what an implementer must provide, grounded in the fenced declaration and member summaries. The fenced text opens with the item's own doc comment and attributes where it has them (a Python docstring sits at the top of the body instead): carry what that documentation states"
   },
   {
     "group": "default",
@@ -51,19 +51,19 @@
     "group": "default",
     "node_type": "code.const_or_static",
     "action": "summarize",
-    "template": "summarize this constant/static — state the value's meaning, unit, and where it is used, grounded in the fenced definition"
+    "template": "summarize this constant/static — state the value's meaning, unit, and where it is used, grounded in the fenced definition. The fenced text opens with the item's own doc comment and attributes where it has them (a Python docstring sits at the top of the body instead): carry what that documentation states"
   },
   {
     "group": "default",
     "node_type": "code.macro",
     "action": "summarize",
-    "template": "summarize this macro — state what it expands to and its intended call-site effect, grounded in the fenced definition"
+    "template": "summarize this macro — state what it expands to and its intended call-site effect, grounded in the fenced definition. The fenced text opens with the item's own doc comment and attributes where it has them (a Python docstring sits at the top of the body instead): carry what that documentation states"
   },
   {
     "group": "default",
     "node_type": "code.test",
     "action": "summarize",
-    "template": "summarize this test — state the behavior under test and the property it asserts, grounded in the fenced body"
+    "template": "summarize this test — state the behavior under test and the property it asserts, grounded in the fenced body. The fenced text opens with the item's own doc comment and attributes where it has them (a Python docstring sits at the top of the body instead): carry what that documentation states"
   },
   {
     "group": "default",
@@ -75,31 +75,31 @@
     "group": "default",
     "node_type": "code.generator",
     "action": "summarize",
-    "template": "summarize this generator — state what it yields, in what order, what drives each resumption, and when it finishes, grounded in the fenced body and its child summaries"
+    "template": "summarize this generator — state what it yields, in what order, what drives each resumption, and when it finishes, grounded in the fenced body and its child summaries. The fenced text opens with the item's own doc comment and attributes where it has them (a Python docstring sits at the top of the body instead): carry what that documentation states"
   },
   {
     "group": "default",
     "node_type": "code.signature",
     "action": "summarize",
-    "template": "summarize this declaration — it carries no body, so state the contract it obliges an implementer to meet: its parameters, its result, and what a caller may assume, grounded in the fenced signature"
+    "template": "summarize this declaration — it carries no body, so state the contract it obliges an implementer to meet: its parameters, its result, and what a caller may assume, grounded in the fenced signature. The fenced text opens with the item's own doc comment and attributes where it has them (a Python docstring sits at the top of the body instead): carry what that documentation states"
   },
   {
     "group": "default",
     "node_type": "code.enumeration",
     "action": "summarize",
-    "template": "summarize this enumeration — state what its variants distinguish between, what each one carries, and which case is the ordinary one, grounded in the fenced definition"
+    "template": "summarize this enumeration — state what its variants distinguish between, what each one carries, and which case is the ordinary one, grounded in the fenced definition. The fenced text opens with the item's own doc comment and attributes where it has them (a Python docstring sits at the top of the body instead): carry what that documentation states"
   },
   {
     "group": "default",
     "node_type": "code.type_alias",
     "action": "summarize",
-    "template": "summarize this type alias — state the underlying type and why the alias exists rather than the type it names, grounded in the fenced definition"
+    "template": "summarize this type alias — state the underlying type and why the alias exists rather than the type it names, grounded in the fenced definition. The fenced text opens with the item's own doc comment and attributes where it has them (a Python docstring sits at the top of the body instead): carry what that documentation states"
   },
   {
     "group": "default",
     "node_type": "code.type_declaration",
     "action": "summarize",
-    "template": "summarize this named type — state which form it takes, what it models, and the fields or contract it exposes, grounded in the fenced declaration"
+    "template": "summarize this named type — state which form it takes, what it models, and the fields or contract it exposes, grounded in the fenced declaration. The fenced text opens with the item's own doc comment and attributes where it has them (a Python docstring sits at the top of the body instead): carry what that documentation states"
   },
   {
     "group": "default",

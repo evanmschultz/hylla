@@ -752,6 +752,19 @@ const DECLARATION_UPSERT: &str = "INSERT INTO lsp_servers (language, command, ar
         missing_executable_patterns = excluded.missing_executable_patterns,
         updated_at = excluded.updated_at";
 
+/// What [`SettingsDb::lsp_declare_refusing_fallback_loss`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LspDeclareOutcome {
+    /// The declaration is stored.
+    Written,
+    /// Nothing was written: the stored row holds these fallback candidates
+    /// and the declaration has none, so writing it would drop them.
+    WouldDropFallbacks {
+        /// The command of each stored fallback, in order.
+        fallbacks: Vec<String>,
+    },
+}
+
 impl SettingsDb {
     /// Registers (upsert on `language`) a full declaration: primary plus
     /// ordered fallbacks, each with its install hint.
@@ -766,6 +779,43 @@ impl SettingsDb {
         )
         .await?;
         Ok(())
+    }
+
+    /// [`SettingsDb::lsp_declare`], refused when the stored row holds
+    /// fallback candidates and `decl` declares none: such a write would drop
+    /// them with no word. The check and the write are one statement.
+    ///
+    /// # Errors
+    /// As [`SettingsDb::lsp_declare`], plus the read that names a refusal's
+    /// fallbacks.
+    pub async fn lsp_declare_refusing_fallback_loss(
+        &self,
+        decl: &LspDeclaration,
+    ) -> Result<LspDeclareOutcome, SettingsError> {
+        let params = declaration_params(decl, util::now_rfc3339()?)?;
+        let sql = format!(
+            "{DECLARATION_UPSERT}
+     WHERE json_array_length(lsp_servers.fallbacks) = 0
+        OR json_array_length(excluded.fallbacks) > 0
+     RETURNING language"
+        );
+        let written = count_returned_with_lock_retry(
+            || self.conn().query(&sql, params.clone()),
+            |_| std::future::ready(()),
+        )
+        .await?;
+        if written > 0 {
+            return Ok(LspDeclareOutcome::Written);
+        }
+        let stored = self.lsp_declaration(decl.language()).await?;
+        Ok(LspDeclareOutcome::WouldDropFallbacks {
+            fallbacks: stored
+                .candidates()
+                .iter()
+                .skip(1)
+                .map(|c| c.command.clone())
+                .collect(),
+        })
     }
 
     /// Seeds the shipped server declarations under the dpkg conffile rule, in
@@ -973,7 +1023,7 @@ impl SettingsDb {
                     initialization_options = NULL, send_process_id = 1,
                     experimental_capabilities = NULL, ready_signals = '[]',
                     ready_failures = '[]', missing_executable_patterns = '[]', private_home = 0, workspace = NULL,
-                    updated_at = excluded.updated_at",
+                    query_bounds = NULL, updated_at = excluded.updated_at",
                     params.clone(),
                 )
             },
@@ -2114,6 +2164,64 @@ mod tests {
         ));
     }
 
+    /// A one-candidate declaration over a row with fallbacks is refused and
+    /// writes nothing; over a row without them, a new language, or with
+    /// fallbacks of its own, it is written.
+    #[tokio::test]
+    async fn declaring_refuses_only_a_write_that_drops_fallbacks() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        let one = |language: &str| {
+            LspDeclaration::new(language, vec![LspCandidate::new("x", vec![])], None)
+                .expect("declaration")
+        };
+        let python = db.lsp_declaration("python").await.expect("python");
+        let shipped_fallbacks: Vec<String> = python
+            .candidates()
+            .iter()
+            .skip(1)
+            .map(|c| c.command.clone())
+            .collect();
+        assert!(!shipped_fallbacks.is_empty(), "{python:?}");
+        assert_eq!(
+            db.lsp_declare_refusing_fallback_loss(&one("python"))
+                .await
+                .expect("declare"),
+            LspDeclareOutcome::WouldDropFallbacks {
+                fallbacks: shipped_fallbacks
+            }
+        );
+        assert_eq!(db.lsp_declaration("python").await.expect("python"), python);
+
+        let with_fallback = LspDeclaration::new(
+            "python",
+            vec![
+                LspCandidate::new("x", vec![]),
+                LspCandidate::new("y", vec![]),
+            ],
+            None,
+        )
+        .expect("declaration");
+        for (case, decl) in [
+            ("a row without fallbacks", one("go")),
+            ("a new language", one("zig")),
+            ("a declaration with its own fallbacks", with_fallback),
+        ] {
+            assert_eq!(
+                db.lsp_declare_refusing_fallback_loss(&decl)
+                    .await
+                    .expect("declare"),
+                LspDeclareOutcome::Written,
+                "{case}"
+            );
+            assert_eq!(
+                db.lsp_declaration(decl.language()).await.expect("read"),
+                decl,
+                "{case}"
+            );
+        }
+    }
+
     /// The listed record carries the seeded install hint.
     #[tokio::test]
     async fn listed_server_carries_install_hint() {
@@ -2152,6 +2260,42 @@ mod tests {
         .expect("set");
         let decl = db.lsp_declaration("python").await.expect("decl");
         assert_eq!(decl.candidates(), [LspCandidate::new("pylsp", vec![])]);
+    }
+
+    /// `lsp_set` replaces the server, so query limits declared for the old
+    /// one go with it.
+    #[tokio::test]
+    async fn lsp_set_over_a_declaration_clears_its_query_bounds() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let declared = LspDeclaration::new(
+            "custom",
+            vec![LspCandidate {
+                query_bounds: Some(LspQueryBounds {
+                    call_timeout_ms: 1_000,
+                    query_deadline_ms: 2_000,
+                    ready_deadline_ms: None,
+                    why: None,
+                }),
+                ..LspCandidate::new("old-server", vec![])
+            }],
+            None,
+        )
+        .expect("declaration");
+        db.lsp_declare(&declared).await.expect("declare");
+        db.lsp_set(&LspServer {
+            language: "custom".into(),
+            command: "replacement".into(),
+            args: vec![],
+            root_markers: None,
+            install_hint: None,
+        })
+        .await
+        .expect("replace");
+        let stored = db.lsp_declaration("custom").await.expect("read");
+        assert_eq!(
+            stored.candidates(),
+            [LspCandidate::new("replacement", vec![])]
+        );
     }
 
     /// A declaration no server could launch from is refused at construction.

@@ -51,13 +51,19 @@ export type PhoneRoute =
   | "sink_off"
   | "failed";
 
+/** Why a system notice did not show — mirror of `notices::PostError`. */
+export type PostFailure = {
+  kind: "no_centre" | "refused" | "asking" | "timed_out" | "failed";
+  message: string;
+};
+
 export type NoticeOutcome = {
   desktop: DesktopRoute;
   /**
    * The system notice was due and could not be shown. The phone's route is
    * attempted all the same.
    */
-  desktopError: string | null;
+  desktopError: PostFailure | null;
   phone: PhoneRoute;
   phoneError: string | null;
   /**

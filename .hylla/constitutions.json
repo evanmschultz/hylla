@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "b5bda5e94891d058522ba899b437041d46bd025a626428a262584f1d010431dd",
+  "digest": "71326e960b9ec6257ca6ed20534803201673cb5e1097172e3b2170a5ddf86c6a",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -117,8 +117,8 @@
         {
           "id": "shared-non-orch-agents-use-read-only-git",
           "title": "shared: non-orch agents use read-only git",
-          "body": "Orch alone pushes, opens and merges pull requests, merges main into branches, cuts branches, and makes and removes worktrees. A builder commits on its own branch in the worktree orch gave it: one lowercase conventional subject, no body. It never pushes, merges, switches a branch or touches another worktree. Every other agent (verifier, researcher, planner, helper) uses read-only git, even if a brief asks for a write. A saved component keeps its caller's limit.",
-          "source": "developer, 2026-11-19, on card q-git-rule-words-builders-commit-on-their-own-branches-2026-11-19; card a62797e3-da9f-46eb-b543-914352be7c02 (the developer's order: the hosted gate, lighter tests, the volumes)"
+          "body": "Orch alone pushes, opens and merges pull requests, merges main into branches, cuts branches, and makes and removes worktrees. A builder commits on its own branch in the worktree orch gave it, or on a branch it makes in its own clone of `tools/` (AGENTS.md \"Local tools\"): one lowercase conventional subject, no body. It never pushes, merges, switches a branch (making its branch in its clone of `tools/` aside) or touches another worktree. Every other agent (verifier, researcher, planner, helper) uses read-only git, even if a brief asks for a write. A saved component keeps its caller's limit.",
+          "source": "developer, 2026-11-19, on card q-git-rule-words-builders-commit-on-their-own-branches-2026-11-19; card a62797e3-da9f-46eb-b543-914352be7c02 (the developer's order: the hosted gate, lighter tests, the volumes); developer, 2026-12-05, on card fc97ba5c-5998-4e83-a8dc-2d6f55bddb7e (the local tools live in tools/, in a repository of their own)"
         },
         {
           "id": "shared-user-facing-renames-need-developer-approval",
@@ -266,7 +266,7 @@
         {
           "id": "orch-declare-model-routing-and-report-the-actual-model",
           "title": "Orch: declare model routing and report the actual model",
-          "body": "Set each helper's model by its task, as AGENTS.md says; never luna. Apply the ruled OpenAI-family exceptions for builder/research lanes. Report actual routing, not a requested model label. Independent checks stay in the lane's family unless ruled otherwise.",
+          "body": "Set each helper's model by its task, as AGENTS.md says; never Fable. Apply the ruled OpenAI-family exceptions for builder/research lanes. Report actual routing, not a requested model label. Independent checks stay in the lane's family unless ruled otherwise.",
           "source": "card constitution-orch-model-draft"
         },
         {
@@ -307,8 +307,8 @@
         {
           "id": "builder-work-only-in-your-own-lane",
           "title": "Builder: work only in your own lane",
-          "body": "Work only in your assigned worktree and its own build dirs; never main or another lane. Commit on your own branch, in your worktree. Hand pushes, pull requests, merges, branches and worktrees to orch with your report.",
-          "source": "skills-2026-11-10 section 3"
+          "body": "Work only in your assigned worktree, or your own clone of `tools/`, and their build dirs; never main or another lane. Commit on your own branch, in your worktree, or for a local tools change on a branch you make in your own clone of `tools/` (AGENTS.md \"Local tools\"). Hand pushes, pull requests, merges, other branches and worktrees to orch with your report.",
+          "source": "skills-2026-11-10 section 3; developer, 2026-12-05, on card fc97ba5c-5998-4e83-a8dc-2d6f55bddb7e (the local tools live in tools/, in a repository of their own)"
         },
         {
           "id": "builder-prove-red-then-green-on-real-data",
