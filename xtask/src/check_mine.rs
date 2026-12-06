@@ -250,9 +250,8 @@ pub fn clippy_argv(names: &[String]) -> Vec<String> {
 /// The service's words for a rustdoc run over `names`, with every feature as lint's whole-workspace
 /// rustdoc check builds them.
 pub fn rustdoc_argv(names: &[String]) -> Vec<String> {
-    let mut a = words(&["cargo", "doc", "--locked"]);
-    a.extend(dash_p(names));
-    a.extend(words(&["--all-features", "--no-deps"]));
+    let mut a = words(&["cargo"]);
+    a.extend(ci_job::packages_doc(names));
     a
 }
 
@@ -409,38 +408,46 @@ pub fn derive(
             });
         }
         let mut parts: Vec<&str> = Vec::new();
+        // A pull request's lint builds no docs: the hosted gate's docs job builds the reached
+        // packages' docs, and main's push run and the nightly build every package's.
+        let docs_whole = if clippy.is_empty() {
+            "the workspace rustdoc check"
+        } else {
+            "rustdoc of every other workspace package"
+        };
         if let Some(why) = &everything {
             if clippy.is_empty() {
                 parts.push("clippy of every workspace package");
-                parts.push("the workspace rustdoc check");
             } else {
                 parts.push("clippy of every other workspace package");
-                parts.push("rustdoc of every other workspace package");
             }
             leave(
                 &mut left,
                 "lint",
                 format!(
-                    "{}: the plan selects every job ({why})",
+                    "{}: the plan selects every job ({why}). {docs_whole}: the hosted gate's \
+                     docs job builds every package's docs",
                     lint_rest(&mut parts, rust_changed, cargo_changed)
                 ),
             );
         } else {
+            let mut docs = String::new();
             if gate_map::reaches_workspace_builds(p) {
                 if clippy.is_empty() {
                     parts.push(
                         "the workspace clippy, which the change reaches through no one package",
                     );
-                    parts.push("the workspace rustdoc check");
-                } else {
-                    parts.push("rustdoc of every other workspace package");
                 }
+                docs = format!(
+                    ". {docs_whole}: main's push run and the nightly, after the merge; a pull \
+                     request's docs job builds only the reached packages"
+                );
             }
             leave(
                 &mut left,
                 "lint",
                 format!(
-                    "{}: lint runs them whole on GitHub",
+                    "{}: lint runs them whole on GitHub{docs}",
                     lint_rest(&mut parts, rust_changed, cargo_changed)
                 ),
             );
@@ -3516,17 +3523,17 @@ mod tests {
             (
                 "a leaf crate",
                 &["crates/a/src/lib.rs"],
-                "rustdoc of every other workspace package",
+                "rustdoc of every other workspace package: ",
             ),
             (
                 "an xtask gate file",
                 &["xtask/src/gate_map.rs"],
-                "rustdoc of every other workspace package",
+                "rustdoc of every other workspace package: ",
             ),
             (
                 "a root lock change",
                 &["Cargo.lock"],
-                "rustdoc of every other workspace package",
+                "rustdoc of every other workspace package: ",
             ),
         ];
         for (what, changed, left_words) in cases {
@@ -3546,6 +3553,7 @@ mod tests {
                 .find(|(j, _)| j == "lint")
                 .unwrap_or_else(|| panic!("{what}: lint is not left"));
             assert!(why.contains(left_words), "{what}: {why}");
+            assert!(why.contains("docs job builds"), "{what}: {why}");
             assert!(
                 !why.contains("the workspace rustdoc check"),
                 "{what}: {why}"

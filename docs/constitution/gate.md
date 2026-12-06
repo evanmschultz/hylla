@@ -516,7 +516,8 @@ and runs only what it selects.
   guards below still read every tracked file, and xtask's tests still compile and read these
   tools. So the hosted plan (`gate-plan --github-output`, its carry and its push base) gives a
   local tool's path only those checks: `lint`, xtask's tests (`test`, with xtask the one test
-  package) and the phone suite's team-id search (`frontend-unit`); an xtask file also brings the
+  package), the phone suite's team-id search (`frontend-unit`) and, on a pull request, xtask's
+  rustdoc check (the hosted gate's `docs` job); an xtask file also brings the
   macOS test job for xtask when it holds macOS code. It reaches no other package and never every
   job, and a local tool outside xtask never brings the macOS test job. The local plan
   (`ci-job changed`, `check-mine`, this recipe) selects for them what it selected before, but for
@@ -593,7 +594,8 @@ and runs only what it selects.
 **Before a ready call, a builder runs `cargo xtask check-mine`**, plainly in its own checkout, as
 AGENTS.md "Heavy runs: which route" says: it runs what this map says the change reaches and sends
 its own heavy parts through the run service. The hosted gate runs
-the whole-workspace lint and the whole front-end suite (card a62797e3-da9f-46eb-b543-914352be7c02).
+the whole-workspace clippy, the rustdoc check of the reached packages (every package after the
+merge, on main's push run), and the whole front-end suite (card a62797e3-da9f-46eb-b543-914352be7c02).
 `cargo xtask gate-plan --base main` alone prints what the lane owes without running it.
 
 **LAND THROUGH A PULL REQUEST.** The one proof is the hosted gate's check `gate`, green on the pull
@@ -1141,8 +1143,8 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   non-zero and says how to get the tool. `--list` runs nothing. What it does not run it prints as `LEFT` lines, "left to GitHub",
   each with why: the Tauri suites' tests, which launch the apps, the clippy of a Tauri crate the
   change does not reach, a whole-workspace round when the plan selects every job, the
-  whole vitest suites, the vite builds, rustdoc of every workspace package it did not document and
-  of the Tauri crates, the hook suites, e2e, the
+  whole vitest suites, the vite builds, rustdoc of every workspace package it did not document (on
+  main's push run and the nightly, not on the pull request) and of the Tauri crates, the hook suites, e2e, the
   macOS job, code under a cfg that only Linux compiles, and the whole-workspace feature set.
 - **`nightly` runs what no round runs, on the checkout as it stands, whatever changed:**
   `real-app` (the whole `REAL_APP_FILTER`, and the Tauri lib's unit tests under its `wdio` build), `timing`, `hook-suites` (every hook suite),
@@ -1176,8 +1178,14 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   shard writes its red cases to the run summary and, when it is red or has a flake, uploads its
   evidence (gate-flakes' reports and ledger, the kept timeout evidence and Playwright's traces) as
   `browser-evidence-<i>-of-6`, kept one day. `mac-crates` runs the hosted gate's job of that name for every package of
-  `gate_map::MAC_PACKAGES`, and is the only job that saves that job's build cache: it builds the
-  test programs in a step of their own and saves when that build passed, even when a test then fails.
+  `gate_map::MAC_PACKAGES`, and saves that job's build cache: it builds the test programs in a
+  step of their own and saves when that build passed, even when a test then fails.
+  `.github/workflows/mac-cache.yml` saves the same cache after each push to main that changes a
+  file the build reads, with the same Build, trim, record and save steps and no tests, so a pull
+  request builds from a recent head of main, not the last night's. It is a workflow of its own: in
+  the hosted gate its long build would hold back the push runs, which wait for each other, and
+  its result would decide which push run is green. One build runs at a time; a newer push waits
+  and never cancels a running build.
   `mac-tauri` runs the hosted gate's job of that name (`ci-job tauri-suites`) and saves that
   job's build cache the same way: a step of its own first builds what the suites build, with the
   same commands and flags, and the save follows that build, so each morning a pull request's
@@ -1200,7 +1208,9 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   Mac jobs), and only while the repository is public. `cargo xtask gate-plan` selects its jobs from
   the changed files; a change to local tools alone (above) runs only the checks that still read
   them. It runs the format and lock checks, the dependency scans, `cargo xtask ci-job
-  lint`, the gate's test build once as a nextest archive and hashed partitions of it side by
+  lint` (on a pull request `ci-job lint-no-doc`, lint less its whole-workspace rustdoc check, and
+  beside it the hosted gate's `docs` job, `ci-job rustdoc-packages` over the packages the change reaches; main's
+  push run and the nightly build every package's docs), the gate's test build once as a nextest archive and hashed partitions of it side by
   side (one when the plan selects at most `gate_map::ONE_PART_MAX_PACKAGES` packages, else six),
   the two front-end jobs, the tests of the crates with macOS code and `ci-job tauri-suites` on
   a Mac runner. The partitions compile nothing: their test step sets `TEST_PROGRAMS_PREBUILT`
@@ -1259,7 +1269,7 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   test or mac-crates run covered are not read back from its run: a package in today's scope that
   it did not cover was reached by a path changed since, and that change selects the job; a
   hand-over file changed since, macOS code or not, stops the carry of mac-crates. `gate`
-  names each carried job, or step, the commit it passed on and the run in the run's summary. Never carried: `quick` with its dependency scans, a run by hand,
+  names each carried job, or step, the commit it passed on and the run in the run's summary. Never carried: `quick` with its dependency scans, `docs`, which runs whenever the plan reaches a package, a run by hand,
   a push to main but for its macOS jobs (below), and every job after a change to the workflow, to the gate's own code in xtask or to
   a path the map cannot place. The plan is the pull request's own code, so the map is not the only guard: before the
   plan is trusted, the changes job reads the changed paths with plain git, and a change under
@@ -1308,11 +1318,15 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   refuses such a file changed anywhere since the green base. Any doubt (a failed or partial read,
   a missing field, runs that disagree) runs the job. `gate` names each skipped job, the head and
   the run in the run's summary. Build caches are restored in every run and saved only by a push to main, for
-  the jobs it runs (so `mac-tauri`'s cache comes mainly from the nightly), and by the nightly's `mac-crates` and `mac-tauri` (above), and only when that job's own build or test step passed: a red or cancelled job
+  the jobs it runs (so `mac-tauri`'s cache comes mainly from the nightly), by `mac-cache.yml`, and by the nightly's `mac-crates` and `mac-tauri` (above), and only when that job's own build or test step passed: a red or cancelled job
   saves none, since its half-built cache recorded as built on its commit would test stale code. A
   job saves only when it builds the same set in every run; the hosted `mac-crates` tests only the
-  packages a change reaches, so it never saves, and the nightly's `mac-crates`, which tests every
-  package, is that cache's only saver; it saves when its build step passed, whatever its tests then say. Its `gate` check, green on a pull
+  packages a change reaches, so it never saves; `mac-cache.yml` and the nightly's `mac-crates`,
+  which each build every package, save that cache when their build step passed, whatever the
+  nightly's tests then say.
+  The test partitions build nothing and restore no build cache: each restores only `~/.cargo`'s
+  downloads, which the test build (`rust-build`) saves on a push to main under its own save's guard, and then
+  fetches what a changed lock adds. The hosted gate's `gate` check, green on a pull
   request's exact head commit, is the merge gate (AGENTS.md, "Git and worktrees").
 - **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the
   launchd timer `io.hylla.nightly` into `~/Library/LaunchAgents/io.hylla.nightly.plist` and loads
