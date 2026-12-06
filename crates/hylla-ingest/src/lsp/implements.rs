@@ -66,9 +66,13 @@ pub enum ImplementsEdgeError {
     /// answer, within the declared query bound; see [`ServerNotReady`].
     #[error(transparent)]
     NotReady(Box<ServerNotReady>),
-    /// A server named an implementor position that does not exist in the bytes
-    /// it was given.
-    #[error("`{language}` server named {path}:{line}:{character}, outside the file: {cause}")]
+    /// A server named an implementor position on a line bage could not read as
+    /// UTF-8 text.
+    /// A position past the end of the file is no error: bage clamps it to the
+    /// end.
+    #[error(
+        "`{language}` server named {path}:{line}:{character}, on a line that is not UTF-8 text: {cause}"
+    )]
     Position {
         /// Parser language name.
         language: String,
@@ -220,8 +224,8 @@ impl ImplementsPlan {
 /// the first failed session, in the order given, fails the pass.
 ///
 /// # Errors
-/// [`ImplementsEdgeError`] naming the server that failed, or a position
-/// outside its file.
+/// [`ImplementsEdgeError`] naming the server that failed, or a position on a
+/// line that is not UTF-8 text.
 pub(crate) fn fold(
     plan: &ImplementsPlan,
     answers: Vec<SessionOutput<Result<Answered, PassFailure>>>,
@@ -474,7 +478,7 @@ enum Step {
     /// to learn what the declaration's own name refers to: never an
     /// implementor of it ([`names_its_own_obligation`]).
     Names(usize),
-    /// The server named a position outside the file's bytes.
+    /// The server named a site on a line bage could not read as UTF-8 text.
     Unplaceable(LspError),
 }
 
@@ -690,10 +694,17 @@ fn follow<'d>(
                                 .expect("one definition answer per position followed"),
                         ),
                     };
-                    // The site is a position the same server just named in
-                    // the project, so its refusal to follow it is not a gap
-                    // either: it fails the pass, named at the site.
-                    let answer = answer.inspect_err(|_| failed_site = Some(index))?;
+                    let answer = match answer {
+                        // A site the query names itself only takes out what
+                        // the query's own name refers to, so a refusal there
+                        // takes nothing out and ends nothing.
+                        Err(LspError::Refused { .. }) if names => Vec::new(),
+                        // Any other site is a position the same server just
+                        // named in the project, so its refusal to follow it
+                        // is not a gap either: it fails the pass, named at
+                        // the site.
+                        answer => answer.inspect_err(|_| failed_site = Some(index))?,
+                    };
                     let declarations = answer.into_iter().map(|declaration| Implementor {
                         of: query.node.clone(),
                         path: declaration.path,
@@ -1391,7 +1402,8 @@ mod tests {
     }
 
     /// A chunk whose sites are not followed still fails each query that
-    /// failed, or that named a site outside its file, and finds nothing for
+    /// failed, or that named a site on a line that is not UTF-8 text, and
+    /// finds nothing for
     /// the rest: a ran-out chunk never reads as an empty success.
     #[test]
     fn an_unfollowed_chunk_keeps_every_failure() {
@@ -1403,7 +1415,7 @@ mod tests {
         let closed = || LspError::Closed {
             method: "textDocument/implementation".to_owned(),
         };
-        let outside = || LspError::MalformedUtf8(7);
+        let malformed = || LspError::MalformedUtf8(7);
         let cases: [Case; 5] = [
             ("nothing named", Ok(Vec::new()), Ok(())),
             (
@@ -1412,9 +1424,9 @@ mod tests {
                 Ok(()),
             ),
             (
-                "a site outside its file",
-                Ok(vec![Step::Follow(0), Step::Unplaceable(outside())]),
-                Err(outside()),
+                "a site on a line that is not UTF-8 text",
+                Ok(vec![Step::Follow(0), Step::Unplaceable(malformed())]),
+                Err(malformed()),
             ),
             ("a failed ask", Err(closed()), Err(closed())),
             ("a refused ask", Err(refused()), Err(refused())),
@@ -1966,6 +1978,68 @@ mod tests {
                 [(&decls[4].id, 5), (&decls[4].id, 0)],
                 "{in_flight} in flight: only Shape is implemented, by Square and Many"
             );
+        }
+    }
+
+    /// A site inside the query's own declaration is followed only to take
+    /// out what the query's own name refers to. A refusal there leaves the
+    /// query's implementors as they were before that site was followed, and
+    /// the pass goes on; any other failure there still fails the pass.
+    #[test]
+    fn a_refusal_at_the_querys_own_site_only_leaves_nothing_taken_out() {
+        type Own = fn() -> Result<Vec<SymbolLocation>, LspError>;
+        /// Query 3's implementor lines, or words its failure names.
+        type Want = Result<&'static [u32], &'static str>;
+        let cases: [(&str, Own, Want); 3] = [
+            ("answered", || Ok(vec![at("src/lib.rs", 40, 0)]), Ok(&[])),
+            ("refused", || Err(refused()), Ok(&[40])),
+            (
+                "closed",
+                || {
+                    Err(LspError::Closed {
+                        method: "textDocument/definition".to_owned(),
+                    })
+                },
+                Err("Server(Closed"),
+            ),
+        ];
+        let world = World::new();
+        for (name, own, want) in cases {
+            // Query 3 names its own header at line 13 and an implementor at
+            // line 30, declared at line 40.
+            let answered = world.answered(|hop, asked| {
+                asked
+                    .iter()
+                    .map(|q| match (hop, q.line) {
+                        (Hop::Implementation, 3) => Ok(vec![below(q, 10), below(q, 27)]),
+                        (Hop::Definition, 13) => own(),
+                        _ => Ok(vec![below(q, 10)]),
+                    })
+                    .collect()
+            });
+            match (answered, want) {
+                (Ok(answered), Ok(three)) => {
+                    let found: Vec<(&NodeId, u32)> =
+                        answered.found.iter().map(|i| (&i.of, i.line)).collect();
+                    let want: Vec<(&NodeId, u32)> = world
+                        .queries
+                        .iter()
+                        .zip(0u32..)
+                        .flat_map(|(q, n)| {
+                            let lines = if n == 3 { three.to_vec() } else { vec![20 + n] };
+                            lines.into_iter().map(move |line| (&q.node, line))
+                        })
+                        .collect();
+                    assert_eq!(found, want, "{name}");
+                }
+                (Err(failure), Err(named)) => {
+                    assert!(
+                        format!("{failure:?}").contains(named),
+                        "{name}: {failure:?}"
+                    );
+                }
+                (answered, _) => panic!("{name}: {:?}", answered.map(|a| a.found.len())),
+            }
         }
     }
 

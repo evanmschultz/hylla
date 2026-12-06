@@ -988,8 +988,9 @@ pub const REGISTRY: &[ToolSpec] = &[
                   given columns and any of the given states (active, archived, waiting); omit \
                   both for every card. A query matches by keyword (any word in a card's title, \
                   text, comments, questions, answers, outcomes or file names, never in the \
-                  lines of its history such as a move, ranked by relevance; the last word, with \
-                  nothing after it, also matches words it begins), vector (nearest meaning, only \
+                  lines of its history such as a move, ranked by relevance; a query of one word, \
+                  with nothing after it, also matches words it begins, while every word of a \
+                  longer query matches whole), vector (nearest meaning, only \
                   cards at or above the model's declared similarity threshold) or mixed (both, \
                   fused by the declared keyword and vector weights). Each card says why it \
                   matched: its 3 best-scoring reasons, with more_reasons counting the rest; \

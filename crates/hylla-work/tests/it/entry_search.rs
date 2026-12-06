@@ -211,7 +211,7 @@ async fn a_word_at_the_start_of_a_later_line_is_found() {
             assert_eq!(ids, wanted, "{format:?}: {typed:?}");
         }
         let both = work
-            .entries_found(&EntryWords::of("ready pla"), at, offered, 50)
+            .entries_found(&EntryWords::of("ready plan"), at, offered, 50)
             .await
             .expect("found");
         assert_eq!(both.hits.len(), 1, "{format:?}: every word");

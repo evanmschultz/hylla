@@ -193,17 +193,19 @@ impl IntoResponse for FeError {
             | FeError::Search(hylla_search::SearchError::InvalidStep(_)) => StatusCode::BAD_REQUEST,
             // The caller fixes these: check out a branch, name the id the core
             // could not decide, or leave out a branch an older client sent.
-            // A git folder it cannot read stays 500.
+            // A git folder it cannot read stays 500; a main checkout whose real
+            // path it cannot read does not, as naming the artifact fixes it.
             FeError::CheckoutArtifact(
                 hylla_ingest::CheckoutArtifactError::DetachedHead { .. }
                 | hylla_ingest::CheckoutArtifactError::NotOnABranch { .. }
-                | hylla_ingest::CheckoutArtifactError::NoFolderName { .. }
+                | hylla_ingest::CheckoutArtifactError::RealPathUnreadable { .. }
                 | hylla_ingest::CheckoutArtifactError::SentBranchDiffers { .. }
                 | hylla_ingest::CheckoutArtifactError::Invalid(_)
                 | hylla_ingest::CheckoutArtifactError::Repository {
                     source:
                         hylla_ingest::RepositoryIdError::UnreadableRemote { .. }
-                        | hylla_ingest::RepositoryIdError::NoMainCheckout { .. },
+                        | hylla_ingest::RepositoryIdError::NoMainCheckout { .. }
+                        | hylla_ingest::RepositoryIdError::MainCheckoutUnreadable { .. },
                     ..
                 },
             ) => StatusCode::BAD_REQUEST,
@@ -837,62 +839,15 @@ impl ArtifactRootSource for hylla_settings::SettingsDb {
 #[async_trait]
 impl LanguageServerSource for hylla_settings::SettingsDb {
     async fn language_servers(&self) -> Result<hylla_ingest::LanguageServers, FeError> {
-        let declarations = self
-            .lsp_declarations(None)
+        hylla_ingest_host::declared_language_servers(self, None)
             .await
-            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
-        let requirements = self
-            .unit_language_requirements()
-            .await
-            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
-        let root_markers: Vec<(String, Vec<String>)> = declarations
-            .items
-            .iter()
-            .filter_map(|decl| Some((decl.language().to_owned(), decl.root_markers()?.to_vec())))
-            .collect();
-        let servers =
-            hylla_ingest::LanguageServers::new(declarations.items.into_iter().map(|decl| {
-                let candidates = decl.candidates().iter().map(server_candidate).collect();
-                (decl.language().to_owned(), candidates)
-            }))
-            .with_language_requirements(requirements)
-            .with_root_markers(root_markers);
-        // Absent bounds and policy stay absent: ingest refuses only when a
-        // session is needed.
-        let bounds = self
-            .lsp_session_bounds()
-            .await
-            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
-        let servers = match bounds {
-            Some(b) => servers.with_session_bounds(session_bounds(&b)),
-            None => servers,
-        };
-        let policy = self
-            .lsp_session_pool()
-            .await
-            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
-        Ok(match policy {
-            Some(hylla_settings::LspSessionPoolPolicy {
-                idle_timeout_ms,
-                max_idle_sessions,
-                query_parallelism,
-                query_in_flight,
-            }) => servers.with_session_pool_policy(hylla_ingest::SessionPoolPolicy {
-                idle_timeout: std::time::Duration::from_millis(idle_timeout_ms),
-                max_idle: max_idle_sessions as usize,
-                query_parallelism,
-                query_in_flight,
-            }),
-            None => servers,
-        })
+            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))
     }
 
     async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError> {
-        let rules = self
-            .unit_rules_all()
+        hylla_ingest_host::declared_embedding_units(self)
             .await
-            .map_err(|e| FeError::UnitDeclarations(Box::new(e)))?;
-        hylla_ingest::EmbeddingUnits::new(rules).map_err(|e| FeError::UnitDeclarations(Box::new(e)))
+            .map_err(|e| FeError::UnitDeclarations(Box::new(e)))
     }
 
     async fn language_containers(
@@ -904,9 +859,8 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
     }
 
     async fn skip_list(&self) -> Result<hylla_ingest::skiplist::SkipList, FeError> {
-        self.ingest_skip_list()
+        hylla_ingest_host::declared_skip_list(self)
             .await
-            .map(hylla_ingest::skiplist::SkipList::from_declaration)
             .map_err(|e| match e {
                 hylla_settings::SkipListReadError::Declaration(_) => {
                     FeError::SkipListDeclaration(Box::new(e))
@@ -917,12 +871,6 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
             })
     }
 }
-
-#[cfg(feature = "work-board")]
-use hylla_ingest::settings_translation::server_candidate;
-
-#[cfg(feature = "work-board")]
-use hylla_ingest::settings_translation::session_bounds;
 
 /// The real [`FeApi`] implementation, backed by one shared [`Storage`]
 /// adapter.
@@ -954,8 +902,8 @@ pub struct LiveFeApi {
     /// warm between ingests for as long as the declared pool policy allows.
     lsp_session_pool: Arc<hylla_ingest::LspSessionPool>,
     /// The host's lock over its ONE `settings.db` connection, held only while
-    /// an ingest records its settings rows, so an ingest never holds it for
-    /// its whole length.
+    /// an ingest reads its declarations or records its settings rows, so an
+    /// ingest never holds it for its whole length.
     settings_write: Option<Arc<tokio::sync::Mutex<()>>>,
 }
 
@@ -979,12 +927,30 @@ impl LiveFeApi {
     }
 
     /// Takes the lock every other writer of the host's `settings.db`
-    /// connection holds, so the rows an ingest records never interleave with
-    /// another writer's transaction on that connection.
+    /// connection holds, so the rows an ingest reads and records never
+    /// interleave with another writer's transaction on that connection.
     #[must_use]
     pub fn with_settings_write_lock(mut self, lock: Arc<tokio::sync::Mutex<()>>) -> Self {
         self.settings_write = Some(lock);
         self
+    }
+
+    /// The lock [`Self::with_settings_write_lock`] wired, if any.
+    ///
+    /// Public so a HOST can prove it shares ONE lock with its router: without
+    /// it the ingest records its settings rows unlocked and no suite turns red.
+    #[must_use]
+    pub fn settings_write_lock(&self) -> Option<&Arc<tokio::sync::Mutex<()>>> {
+        self.settings_write.as_ref()
+    }
+
+    /// Holds the host's settings lock, when it wired one, for one short read or
+    /// write on the shared `settings.db` connection.
+    async fn settings_guard(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        match &self.settings_write {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        }
     }
 
     /// Takes the host's resolved base for the copy an ingest roots its
@@ -1380,9 +1346,12 @@ impl LiveFeApi {
             .prompt_profiles
             .as_ref()
             .ok_or(FeError::IngestDeclarationUnavailable)?;
-        let declared = declarations
-            .ingest_declaration(&req.artifact_type, &req.prompt_profile)
-            .await?;
+        let declared = {
+            let _settings = self.settings_guard().await;
+            declarations
+                .ingest_declaration(&req.artifact_type, &req.prompt_profile)
+                .await?
+        };
         // Encode the release number FIRST — before ANY ingest write —
         // through the shared semver→`Version` encoding (the exact path CLI/MCP
         // use). A malformed string fails HERE, stranding no rows; a well-formed
@@ -1401,6 +1370,7 @@ impl LiveFeApi {
         let mapping = exact_release_mapping(snapshot, release);
         // Without a source nothing is declared: an embedding ingest refuses any
         // parser node rather than guessing its class.
+        let settings_read = self.settings_guard().await;
         let (language_servers, embedding_units, language_containers, skip_list) =
             match &self.language_servers {
                 Some(source) => (
@@ -1416,6 +1386,8 @@ impl LiveFeApi {
                     hylla_ingest::skiplist::SkipList::shipped(),
                 ),
             };
+        // Released before the pipeline: an ingest never holds the lock for its length.
+        drop(settings_read);
         // The declarations say WHICH servers; the host says WHERE their copy
         // lives, so neither this crate nor the settings store resolves a path.
         let language_servers = match &self.lsp_workspace_root {
@@ -1439,10 +1411,7 @@ impl LiveFeApi {
             .await
             .map_err(map_code_ingest_error)?;
 
-        let _settings_write = match &self.settings_write {
-            Some(lock) => Some(lock.lock().await),
-            None => None,
-        };
+        let _settings_write = self.settings_guard().await;
         // The checkout these path ids are relative to. CANONICAL,
         // so it is the same string the GDD trust gate resolves a target to.
         // Nothing else on the machine can supply it: the corpus deliberately
@@ -1676,6 +1645,7 @@ mod tests {
 
     use camino::Utf8PathBuf;
     use futures::stream::BoxStream;
+    use hylla_ingest::settings_translation::server_candidate;
     use hylla_model::{
         ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, Node, NodeCore,
         NodeIdBuilder, NodeQuery, SearchQuery, SnapshotPredicate, SnapshotWindow,
@@ -3691,10 +3661,11 @@ mod tests {
             .await
             .expect("apply");
         let wire = serde_json::json!({ "scope": scope, "id": located.core.id });
+        let checkout = TempDir::new().expect("tempdir");
+        let root = Utf8PathBuf::from_path_buf(checkout.path().to_path_buf()).expect("UTF-8");
 
-        let api = LiveFeApi::new(storage.clone()).with_artifact_root_source(Arc::new(FixedRoot(
-            Some(Utf8PathBuf::from("/work/checkout")),
-        )));
+        let api = LiveFeApi::new(storage.clone())
+            .with_artifact_root_source(Arc::new(FixedRoot(Some(root.clone()))));
         let answer = api
             .node_source(serde_json::from_value(wire.clone()).expect("the app's request parses"))
             .await
@@ -3703,7 +3674,7 @@ mod tests {
             serde_json::to_value(answer).expect("serialize"),
             serde_json::json!({
                 "kind": "found",
-                "absolute_path": "/work/checkout/src/a.rs",
+                "absolute_path": root.join("src/a.rs").as_str(),
                 "start_line": 4,
                 "end_line": 9,
             })
@@ -4026,6 +3997,43 @@ mod tests {
         assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
     }
 
+    /// A checkout whose real path cannot be read, a plain folder or the main
+    /// checkout of a repository with no `origin`, is the caller's to fix by
+    /// naming the artifact: a 400 whose message says so.
+    #[test]
+    fn a_checkout_whose_real_path_cannot_be_read_is_a_400_that_asks_for_the_artifact() {
+        let root = Utf8PathBuf::from("/work/r");
+        let cases = [
+            (
+                "a plain folder",
+                hylla_ingest::CheckoutArtifactError::RealPathUnreadable {
+                    root: root.clone(),
+                    cause: "no such folder".into(),
+                },
+            ),
+            (
+                "the main checkout of a repository with no origin",
+                hylla_ingest::CheckoutArtifactError::Repository {
+                    root: root.clone(),
+                    source: hylla_ingest::RepositoryIdError::MainCheckoutUnreadable {
+                        path: "/work/main".into(),
+                        cause: "no such folder".into(),
+                    },
+                },
+            ),
+        ];
+        for (name, error) in cases {
+            let error = FeError::CheckoutArtifact(error);
+            let shown = error.to_string();
+            assert!(shown.contains("name the artifact"), "{name}: {shown}");
+            assert_eq!(
+                error.into_response().status(),
+                StatusCode::BAD_REQUEST,
+                "{name}"
+            );
+        }
+    }
+
     /// An older client may still send a branch. The one the checkout has is
     /// ignored; any other is refused as the caller's to fix, and nothing is
     /// stored under it.
@@ -4227,6 +4235,7 @@ mod tests {
     struct LockWitness {
         inner: Arc<SettingsPromptGate>,
         lock: Arc<tokio::sync::Mutex<()>>,
+        held_at_declaration: Arc<std::sync::Mutex<Option<bool>>>,
         held_at_record: Arc<std::sync::Mutex<Option<bool>>>,
     }
 
@@ -4237,6 +4246,8 @@ mod tests {
             artifact_type: &str,
             prompt_set: &str,
         ) -> Result<IngestDeclared, FeError> {
+            let held = self.lock.try_lock().is_err();
+            *self.held_at_declaration.lock().expect("witness") = Some(held);
             self.inner
                 .ingest_declaration(artifact_type, prompt_set)
                 .await
@@ -4258,6 +4269,107 @@ mod tests {
         }
     }
 
+    /// Records whether the host's settings lock was held at each declaration
+    /// read an ingest makes, then reads through the real source.
+    struct SourceWitness {
+        inner: hylla_settings::SettingsDb,
+        lock: Arc<tokio::sync::Mutex<()>>,
+        held: Arc<std::sync::Mutex<Vec<(&'static str, bool)>>>,
+    }
+
+    impl SourceWitness {
+        fn witness(&self, read: &'static str) {
+            let held = self.lock.try_lock().is_err();
+            self.held.lock().expect("witness").push((read, held));
+        }
+    }
+
+    #[async_trait]
+    impl LanguageServerSource for SourceWitness {
+        async fn language_servers(&self) -> Result<hylla_ingest::LanguageServers, FeError> {
+            self.witness("language_servers");
+            self.inner.language_servers().await
+        }
+        async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError> {
+            self.witness("embedding_units");
+            self.inner.embedding_units().await
+        }
+        async fn language_containers(
+            &self,
+        ) -> Result<hylla_ingest::builder::LanguageContainers, FeError> {
+            self.witness("language_containers");
+            self.inner.language_containers().await
+        }
+        async fn skip_list(&self) -> Result<hylla_ingest::skiplist::SkipList, FeError> {
+            self.witness("skip_list");
+            self.inner.skip_list().await
+        }
+    }
+
+    /// The settings rows an ingest READS share ONE connection with every
+    /// settings writer, so each read runs under the host's lock. The lock is
+    /// free again when the ingest ends; a guard held across the pipeline would
+    /// deadlock the record step, which takes the same lock.
+    #[tokio::test]
+    async fn ingest_reads_its_settings_rows_under_the_settings_lock() {
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let held_at_declaration = Arc::new(std::sync::Mutex::new(None));
+        let held_at_source = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let api = embedding_api(embedding_store().await)
+            .await
+            .with_language_server_source(Arc::new(SourceWitness {
+                inner: declared_languages().await,
+                lock: Arc::clone(&lock),
+                held: Arc::clone(&held_at_source),
+            }))
+            .with_prompt_profile_gate(Arc::new(LockWitness {
+                inner: real_declaration().await,
+                lock: Arc::clone(&lock),
+                held_at_declaration: Arc::clone(&held_at_declaration),
+                held_at_record: Arc::default(),
+            }))
+            .with_settings_write_lock(Arc::clone(&lock));
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        api.ingest_start(IngestRequest {
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
+            repo: Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8"),
+            artifact: ArtifactRef::new("hylla-fixture/read-witness", "main")
+                .unwrap()
+                .into(),
+            version: "0.0.1".into(),
+        })
+        .await
+        .expect("ingest");
+
+        assert_eq!(
+            *held_at_declaration.lock().expect("witness"),
+            Some(true),
+            "the ingest declaration was read without the settings lock"
+        );
+        let reads = held_at_source.lock().expect("witness").clone();
+        for read in [
+            "language_servers",
+            "embedding_units",
+            "language_containers",
+            "skip_list",
+        ] {
+            assert_eq!(
+                reads
+                    .iter()
+                    .find(|(name, _)| *name == read)
+                    .map(|(_, held)| *held),
+                Some(true),
+                "{read} was not read under the settings lock: {reads:?}"
+            );
+        }
+        assert!(lock.try_lock().is_ok(), "ingest released the settings lock");
+    }
+
     /// The settings rows an ingest records share ONE connection with every
     /// other settings writer, so they must be written under the host's lock.
     #[tokio::test]
@@ -4269,6 +4381,7 @@ mod tests {
             .with_prompt_profile_gate(Arc::new(LockWitness {
                 inner: real_declaration().await,
                 lock: Arc::clone(&lock),
+                held_at_declaration: Arc::default(),
                 held_at_record: Arc::clone(&held_at_record),
             }))
             .with_settings_write_lock(Arc::clone(&lock));
@@ -4534,6 +4647,69 @@ mod tests {
             ["Cargo.toml".to_owned(), "rust-project.json".to_owned()]
         );
         assert!(declared.root_markers("python").is_empty());
+    }
+
+    /// settings.db's declared session bounds and pool policy reach the desktop
+    /// and devserver ingest declaration, and an undeclared row stays absent.
+    #[cfg(feature = "work-board")]
+    #[tokio::test]
+    async fn settings_session_bounds_and_pool_policy_reach_the_ingest_declaration() {
+        let shipped = hylla_settings::shipped_lsp_session_bounds().expect("shipped bounds");
+        let bounds = hylla_settings::LspSessionBounds {
+            call_timeout_ms: shipped.call_timeout_ms + 1,
+            ..shipped
+        };
+        let policy = hylla_settings::LspSessionPoolPolicy {
+            idle_timeout_ms: 1234,
+            max_idle_sessions: 3,
+            query_parallelism: std::num::NonZeroUsize::new(5).expect("nonzero"),
+            query_in_flight: std::num::NonZeroUsize::new(7).expect("nonzero"),
+        };
+        let expected_policy = hylla_ingest::SessionPoolPolicy {
+            idle_timeout: std::time::Duration::from_millis(1234),
+            max_idle: 3,
+            query_parallelism: std::num::NonZeroUsize::new(5).expect("nonzero"),
+            query_in_flight: std::num::NonZeroUsize::new(7).expect("nonzero"),
+        };
+        for (case, declared) in [("declared", true), ("absent", false)] {
+            let settings = hylla_settings::SettingsDb::open_in_memory()
+                .await
+                .expect("open settings");
+            settings
+                .seed_default_lsp_servers()
+                .await
+                .expect("seed servers");
+            if declared {
+                settings
+                    .lsp_session_bounds_set(&bounds)
+                    .await
+                    .expect("declare bounds");
+                settings
+                    .lsp_session_pool_set(&policy)
+                    .await
+                    .expect("declare policy");
+            } else {
+                for key in [
+                    hylla_settings::LSP_SESSION_BOUNDS_KEY,
+                    hylla_settings::LSP_SESSION_POOL_KEY,
+                ] {
+                    settings.setting_delete(key).await.expect("remove");
+                }
+            }
+            let servers = LanguageServerSource::language_servers(&settings)
+                .await
+                .expect("read");
+            assert_eq!(
+                servers.session_bounds().map(|b| b.call_timeout),
+                declared.then(|| std::time::Duration::from_millis(bounds.call_timeout_ms)),
+                "{case}: session bounds"
+            );
+            assert_eq!(
+                servers.session_pool_policy(),
+                declared.then_some(expected_policy),
+                "{case}: pool policy"
+            );
+        }
     }
 
     /// Rust's declared server is a command this machine does not have.

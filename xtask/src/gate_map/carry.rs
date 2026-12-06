@@ -36,7 +36,9 @@
 //! code, so mac-crates also reads `mac_handover` from the change since ([`Group::since_keys`]):
 //! true there, the job runs with the main plan's values, its hand-over tests included. `quick`
 //! is never carried: its dependency scans judge advisories that change with the world, not with
-//! the files, and the job takes about a minute.
+//! the files, and the job takes about a minute. Nor is `docs`: it reads `test_packages`, which a
+//! carry never changes, so it runs whenever the main plan reaches a package and its verdict needs
+//! no earlier run.
 //!
 //! Any doubt carries nothing it touches, and the group runs as the main plan says: no run, a
 //! failed or partial API read, a base that is not an ancestor (a force push), a tree under test
@@ -59,8 +61,11 @@ use crate::{ci_job, gate_stamp};
 pub struct Group {
     /// The job ids, as the gate job's `needs` names them.
     pub jobs: &'static [&'static str],
-    /// The jobs' names as GitHub lists a run's jobs: one per matrix entry.
+    /// The jobs' names as GitHub lists a run's jobs, but the matrix job of [`Group::parts`].
     pub names: &'static [&'static str],
+    /// For a matrix job split into hashed parts, named `<this> <k>/<n>`: the plan picks `n` for
+    /// each run, so the group needs every part of that run's split, `1/n` to `n/n`.
+    pub parts: Option<&'static str>,
     /// The `gate-plan` outputs that select the group; any one `true` selects it.
     pub keys: &'static [&'static str],
     /// More outputs that, `true` in the plan of the change since the base, stop the carry; the
@@ -73,14 +78,15 @@ pub struct Group {
     pub step: Option<(&'static str, &'static str)>,
 }
 
-/// Every carried group. `rust-build` and `lsp-tools` make what the six partitions need, so the
-/// three are one group, carried only when all eight jobs passed. `frontend` runs its static step
+/// Every carried group. `rust-build` and `lsp-tools` make what the test parts need, so the
+/// three are one group, carried only when both and every part passed. `frontend` runs its static step
 /// and its unit step by two outputs, so each step is a group of its own: a green job may have
-/// run only one of them. `changes`, `quick` and `gate` are never carried.
+/// run only one of them. `changes`, `quick`, `docs` and `gate` are never carried.
 pub const GROUPS: &[Group] = &[
     Group {
         jobs: &["lint"],
         names: &["lint"],
+        parts: None,
         keys: &["lint"],
         since_keys: &[],
         from_since: &[],
@@ -88,16 +94,8 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         jobs: &["rust-build", "lsp-tools", "rust-tests"],
-        names: &[
-            "rust build",
-            "lsp tools",
-            "rust tests 1/6",
-            "rust tests 2/6",
-            "rust tests 3/6",
-            "rust tests 4/6",
-            "rust tests 5/6",
-            "rust tests 6/6",
-        ],
+        names: &["rust build", "lsp tools"],
+        parts: Some("rust tests"),
         keys: &["test"],
         since_keys: &[],
         from_since: &[],
@@ -106,6 +104,7 @@ pub const GROUPS: &[Group] = &[
     Group {
         jobs: &["frontend"],
         names: &["frontend"],
+        parts: None,
         keys: &["frontend_static"],
         since_keys: &[],
         from_since: &[],
@@ -114,6 +113,7 @@ pub const GROUPS: &[Group] = &[
     Group {
         jobs: &["frontend"],
         names: &["frontend"],
+        parts: None,
         keys: &["frontend_unit"],
         since_keys: &[],
         from_since: &[],
@@ -123,6 +123,7 @@ pub const GROUPS: &[Group] = &[
     Group {
         jobs: &["mac-crates"],
         names: &["mac crates"],
+        parts: None,
         keys: &["mac_crates"],
         // A base run may have left the hand-over's tests out.
         since_keys: &["mac_handover"],
@@ -132,6 +133,7 @@ pub const GROUPS: &[Group] = &[
     Group {
         jobs: &["mac-tauri"],
         names: &["mac tauri"],
+        parts: None,
         keys: &["tauri_suites"],
         since_keys: &[],
         from_since: &[],
@@ -252,7 +254,52 @@ fn verdict(g: &Group, run: &Run, jobs: &[Job]) -> Verdict {
             Verdict::Red => return Verdict::Red,
         }
     }
+    if let Some(prefix) = g.parts {
+        match parts_verdict(prefix, run, jobs) {
+            Verdict::Green => {}
+            Verdict::Unjudged => green = false,
+            Verdict::Red => return Verdict::Red,
+        }
+    }
     if green {
+        Verdict::Green
+    } else {
+        Verdict::Unjudged
+    }
+}
+
+/// The verdict of the matrix job named `<prefix> <k>/<n>` in one run: red when any part is red,
+/// green only when every part of one split, `1/n` to `n/n`, passed.
+fn parts_verdict(prefix: &str, run: &Run, jobs: &[Job]) -> Verdict {
+    let mut seen: BTreeSet<(u32, u32)> = BTreeSet::new();
+    let mut green = true;
+    for job in jobs {
+        let Some(rest) = job
+            .name
+            .strip_prefix(prefix)
+            .and_then(|r| r.strip_prefix(' '))
+        else {
+            continue;
+        };
+        match judge(job.conclusion.as_deref(), run.cancelled) {
+            Verdict::Green => {}
+            Verdict::Unjudged => green = false,
+            Verdict::Red => return Verdict::Red,
+        }
+        let part = rest
+            .split_once('/')
+            .and_then(|(k, n)| Some((k.parse().ok()?, n.parse().ok()?)));
+        match part {
+            Some(part) => {
+                seen.insert(part);
+            }
+            None => green = false,
+        }
+    }
+    let whole = seen
+        .first()
+        .is_some_and(|&(_, n)| seen.iter().copied().eq((1..=n).map(|k| (k, n))));
+    if green && whole {
         Verdict::Green
     } else {
         Verdict::Unjudged
@@ -461,7 +508,7 @@ pub(super) fn utc_day(stamp: &str) -> Option<i64> {
     let y: i64 = stamp[0..4].parse().ok()?;
     let m: u32 = stamp[5..7].parse().ok()?;
     let d: u32 = stamp[8..10].parse().ok()?;
-    let day = crate::nightly_timer::days_from_civil(y, m, d);
+    let day = crate::gate_stamp::days_from_civil(y, m, d);
     let secs = u64::try_from(day).ok()?.checked_mul(86_400)?;
     (gate_stamp::civil(secs) == (y, i64::from(m), i64::from(d))).then_some(day)
 }
@@ -768,6 +815,10 @@ mod tests {
         .map(|k| format!("{k}={}", b(k)))
         .collect();
         let tested = if b("test") { "hylla-core xtask" } else { "" };
+        lines.push(format!(
+            "test_parts={}",
+            super::super::hosted_test_parts(tested)
+        ));
         lines.push(format!("test_packages={tested}"));
         lines.push(format!("mac_crates={}", b("mac_crates")));
         let mac = if b("mac_crates") || b("mac_in_nightly") {
@@ -792,13 +843,17 @@ mod tests {
         github_output(&root, pkgs, &p, &rule)
     }
 
-    /// Every job of a run with `conclusion`, but the named ones with theirs. A job whose steps a
-    /// group judges has those steps, each `success`.
+    /// Every job of a run with `conclusion`, but the named ones with theirs. A job split into
+    /// parts runs as six. A job whose steps a group judges has those steps, each `success`.
     fn jobs(conclusion: &str, except: &[(&str, &str)]) -> Vec<Job> {
-        let names: BTreeSet<&str> = GROUPS
+        let names: BTreeSet<String> = GROUPS
             .iter()
-            .flat_map(|g| g.names.iter().copied())
-            .chain(["changes", "quick", "gate"])
+            .flat_map(|g| g.names.iter().map(|n| (*n).to_owned()))
+            .chain(GROUPS.iter().filter_map(|g| g.parts).flat_map(|p| {
+                let n = super::super::HOSTED_TEST_PARTS;
+                (1..=n).map(move |k| format!("{p} {k}/{n}"))
+            }))
+            .chain(["changes", "quick", "gate"].map(str::to_owned))
             .collect();
         names
             .into_iter()
@@ -809,17 +864,31 @@ mod tests {
                     .map_or(conclusion, |(_, c)| *c);
                 let steps = GROUPS
                     .iter()
-                    .filter(|g| g.names.contains(&n))
+                    .filter(|g| g.names.contains(&n.as_str()))
                     .filter_map(|g| g.step)
                     .map(|(s, _)| (s.to_owned(), Some("success".to_owned())))
                     .collect();
                 Job {
-                    name: n.to_owned(),
+                    name: n,
                     conclusion: Some(c.to_owned()),
                     steps,
                 }
             })
             .collect()
+    }
+
+    /// `run_jobs` with the test parts split as one part, concluded `conclusion`.
+    fn one_part(run_jobs: Vec<Job>, conclusion: &str) -> Vec<Job> {
+        let mut out: Vec<Job> = run_jobs
+            .into_iter()
+            .filter(|j| !j.name.starts_with("rust tests "))
+            .collect();
+        out.push(Job {
+            name: "rust tests 1/1".to_owned(),
+            conclusion: Some(conclusion.to_owned()),
+            steps: vec![],
+        });
+        out
     }
 
     /// `run_jobs` with the step `step` of every job concluded `conclusion`.
@@ -1058,6 +1127,35 @@ mod tests {
                 fake: one(
                     1,
                     jobs("success", &[("rust tests 2/6", "cancelled")]),
+                    out(&[]),
+                ),
+                main: out(ALL),
+                carried: at(NOT_TESTS, 1),
+                on: vec!["test", "deps_security"],
+            },
+            Case {
+                name: "a run split in one part carries the test group as six do",
+                fake: one(1, one_part(jobs("success", &[]), "success"), out(&[])),
+                main: out(ALL),
+                carried: at(EVERY, 1),
+                on: vec!["deps_security"],
+            },
+            Case {
+                name: "a red part of a one-part split runs the whole test group",
+                fake: one(1, one_part(jobs("success", &[]), "failure"), out(&[])),
+                main: out(ALL),
+                carried: at(NOT_TESTS, 1),
+                on: vec!["test", "deps_security"],
+            },
+            Case {
+                name: "parts of two splits are no whole split",
+                fake: one(
+                    1,
+                    jobs("success", &[])
+                        .into_iter()
+                        .filter(|j| j.name != "rust tests 6/6")
+                        .chain(one_part(vec![], "success"))
+                        .collect(),
                     out(&[]),
                 ),
                 main: out(ALL),
@@ -1350,7 +1448,7 @@ mod tests {
                 );
             }
             let main = parse(&case.main);
-            for k in ["test_packages", "mac_packages", "e2e"] {
+            for k in ["test_parts", "test_packages", "mac_packages", "e2e"] {
                 assert_eq!(lines[k], main[k], "{}: {k} is the main plan's", case.name);
             }
             assert_eq!(
@@ -1401,7 +1499,7 @@ mod tests {
              "run_attempt": 2, "run_started_at": "2026-12-01 23:59:59"},
             {"id": 9, "head_sha": sha(9), "event": "pull_request", "status": "completed", "conclusion": "success"}
         ]});
-        let dec1 = crate::nightly_timer::days_from_civil(2026, 12, 1);
+        let dec1 = crate::gate_stamp::days_from_civil(2026, 12, 1);
         let read: Vec<(u64, bool, Option<u64>, Option<i64>)> = runs_from(&page)
             .unwrap()
             .iter()
@@ -1499,7 +1597,7 @@ mod tests {
     }
 
     /// The groups are the workflow's own jobs and names; a group needs nothing outside itself but
-    /// `changes`; every other job is one of the three never carried; a job is in two groups only
+    /// `changes`; every other job is one of the four never carried; a job is in two groups only
     /// as two steps, each run by its group's one output; and the workflow passes `--carry` with
     /// the read it needs and prints what was carried.
     ///
@@ -1511,7 +1609,7 @@ mod tests {
         let root = crate::workspace_root().unwrap();
         let yml = std::fs::read_to_string(root.join(HOSTED_GATE_WORKFLOW)).unwrap();
         let blocks = job_blocks(&yml);
-        let never = ["changes", "quick", "gate"];
+        let never = ["changes", "quick", "docs", "gate"];
         let gate_needs = needs(&blocks["gate"]);
         let mut grouped: BTreeMap<&str, Vec<&Group>> = BTreeMap::new();
         for g in GROUPS {
@@ -1541,13 +1639,20 @@ mod tests {
                 );
             }
             for name in g.names {
-                let found = if name.starts_with("rust tests ") {
-                    blocks["rust-tests"].contains("name: rust tests ${{ matrix.partition }}/6")
-                } else {
-                    let line = format!("name: {name}\n");
-                    g.jobs.iter().any(|j| blocks[*j].contains(&line))
-                };
-                assert!(found, "no job is named {name}");
+                let line = format!("name: {name}\n");
+                assert!(
+                    g.jobs.iter().any(|j| blocks[*j].contains(&line)),
+                    "no job is named {name}"
+                );
+            }
+            if let Some(prefix) = g.parts {
+                let line = format!(
+                    "name: {prefix} ${{{{ matrix.partition }}}}/${{{{ strategy.job-total }}}}\n"
+                );
+                assert!(
+                    g.jobs.iter().any(|j| blocks[*j].contains(&line)),
+                    "no matrix job is named {prefix} <k>/<n>"
+                );
             }
             if let Some((step, _)) = g.step {
                 assert_eq!(g.keys.len(), 1, "{step}: a step is run by one output");
@@ -1587,6 +1692,8 @@ mod tests {
             // Only the expression of the hand-over's left-out tests: `HANDOVER`, judged below,
             // decides whether the step applies it.
             "HANDOVER_FILTER: ${{ needs.changes.outputs.mac_handover_filter }}",
+            // How many parts split the selected tests; every part's verdict counts.
+            "partition: ${{ fromJSON(needs.changes.outputs.test_parts) }}",
         ];
         for (job, groups) in &grouped {
             let judged: Vec<&str> = groups
@@ -1625,7 +1732,15 @@ mod tests {
                 );
             }
         }
-        assert!(blocks["rust-tests"].contains("partition: [1, 2, 3, 4, 5, 6]"));
+        assert!(
+            blocks["rust-tests"]
+                .contains("partition: ${{ fromJSON(needs.changes.outputs.test_parts) }}")
+        );
+        assert!(blocks["changes"].contains("test_parts: ${{ steps.plan.outputs.test_parts }}"));
+        assert!(
+            blocks["rust-tests"].contains(r#"--partition "hash:$PARTITION/$PARTS""#),
+            "the Tests step splits by the matrix's own size"
+        );
         for (id, block) in &blocks {
             assert!(
                 grouped.contains_key(id.as_str()) != never.contains(&id.as_str()),

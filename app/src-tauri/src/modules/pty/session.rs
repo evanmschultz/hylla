@@ -99,7 +99,11 @@ pub struct Session {
     /// Counts the chunks the reader takes from the program, so a repaint can
     /// wait for output read after its resize call.
     pub(super) printed: Arc<Printed>,
+    /// The host's `on_standing`, until [`Session::tell_replayed`] takes it.
+    on_standing: Mutex<Option<OnStanding>>,
 }
+
+pub(super) type OnStanding = Box<dyn FnOnce(AgentNowSignal) + Send>;
 
 /// The count a new session keeps of its program's output.
 fn printed() -> Arc<Printed> {
@@ -393,6 +397,36 @@ impl Session {
         tell(AgentNowSignal::of(id, now.as_ref()));
     }
 
+    /// Where terminal `id`'s agent stands for a page, marked `replayed`
+    /// while that is where the attached history left it.
+    pub(super) fn standing(&self, id: u32) -> AgentNowSignal {
+        AgentNowSignal::standing(id, lock(&self.agent).as_ref())
+    }
+
+    /// Tells the host, once, where the attached history left terminal `id`'s
+    /// agent. Called once the session is in the map, so a page that listens
+    /// hears it and one that asks after reads it. A live signal since then
+    /// was told itself and ends the replayed standing, so nothing is told.
+    /// The host is told under the agent's lock, as each live signal is, so
+    /// no live signal falls between the read and the tell. The host only
+    /// emits an event, so the reader is not held.
+    pub(super) fn tell_replayed(&self, id: u32) {
+        let Some(tell) = lock(&self.on_standing).take() else {
+            return;
+        };
+        let now = lock(&self.agent);
+        let told = AgentNowSignal::standing(id, now.as_ref());
+        if !told.replayed {
+            return;
+        }
+        log::info!(
+            "pty id={id}: agent now {}{} (replayed)",
+            told.state.unwrap_or("none"),
+            if told.idle { ", idle" } else { "" }
+        );
+        tell(told);
+    }
+
     /// The only way to resize: wait for the turn, then size through it.
     pub(super) fn sizing(&self) -> Sizing<'_> {
         Sizing {
@@ -604,6 +638,11 @@ fn declared_fanout(cascade: &hylla_config::Cascade) -> Result<Option<Arc<Fanout>
 /// `AppHandle` of its own, so it runs unchanged without a Tauri app.
 pub(super) struct SessionHost {
     pub on_agent: Box<dyn Fn(AgentSignal) + Send>,
+    /// Runs at most once, from [`Session::tell_replayed`], with where the
+    /// agent stood when the history the terminal was attached with ended;
+    /// never when no agent stood there or a live signal came first. A wait
+    /// that began before this app attached is told so.
+    pub on_standing: OnStanding,
     /// Runs once the child has exited and its last output is delivered.
     pub on_reaped: Box<dyn FnOnce() + Send>,
     /// Runs once when the shell exits by itself or is ended, after the page
@@ -789,6 +828,7 @@ fn fanout_cascade<R: Runtime>(app: &AppHandle<R>) -> Result<hylla_config::Cascad
 
 fn app_host<R: Runtime>(app: AppHandle<R>, id: u32) -> SessionHost {
     let app_agent = app.clone();
+    let app_standing = app.clone();
     let app_lost = app.clone();
     let app_exited = app.clone();
     let app_program = app.clone();
@@ -827,6 +867,9 @@ fn app_host<R: Runtime>(app: AppHandle<R>, id: u32) -> SessionHost {
         // Emit fails only once the app is shutting down; nothing listens then.
         on_agent: Box::new(move |signal| {
             let _ = app_agent.emit(AGENT_EVENT, signal);
+        }),
+        on_standing: Box::new(move |standing| {
+            let _ = app_standing.emit(AGENT_EVENT, standing);
         }),
         on_lost: Box::new(move |lost| {
             let shell = LostShell {
@@ -982,6 +1025,7 @@ pub(super) fn ended(
         resizing: Mutex::default(),
         agent: Arc::default(),
         printed: printed(),
+        on_standing: Mutex::default(),
     })
 }
 
@@ -1037,6 +1081,7 @@ fn start_daemon_session(
     if let Some(fanout) = &fanout {
         fanout.seed(&replay, attached.truncated, &sizes);
     }
+    let (agent_detect, standing) = AgentDetector::from_replay(&replay, id);
     let (data, exit) = page.unzip();
     let conn = Arc::new(Mutex::new(writer));
     let input: Arc<Mutex<Box<dyn Write + Send>>> =
@@ -1064,8 +1109,9 @@ fn start_daemon_session(
             dismissed: false,
         })),
         resizing: Mutex::default(),
-        agent: Arc::default(),
+        agent: Arc::new(Mutex::new(standing.clone())),
         printed: printed(),
+        on_standing: Mutex::default(),
     });
     start_threads(
         id,
@@ -1078,6 +1124,7 @@ fn start_daemon_session(
             name: feed_name,
         },
         Exit::Daemon,
+        (agent_detect, standing),
     );
     Ok(session)
 }
@@ -1240,15 +1287,25 @@ pub(super) fn spawn_command(
         resizing: Mutex::default(),
         agent: Arc::default(),
         printed: printed(),
+        on_standing: Mutex::default(),
     });
     let exit = Exit::Child(child, reaping);
-    start_threads(id, &session, host, Feed::Local(reader), exit);
+    let agent = (AgentDetector::new(), None);
+    start_threads(id, &session, host, Feed::Local(reader), exit, agent);
     Ok((session, size))
 }
 
 /// The reader, flusher and exit waiter every session runs, whoever holds
-/// its terminal.
-fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: Feed, exit: Exit) {
+/// its terminal. `agent` is the detector the live feed goes on with and
+/// where the agent stood when the terminal's history ended, if anywhere.
+fn start_threads(
+    id: u32,
+    session: &Arc<Session>,
+    host: SessionHost,
+    mut feed: Feed,
+    exit: Exit,
+    agent: (AgentDetector, Option<AgentNow>),
+) {
     let sink = session.sink.clone();
     let exited = session.exited.clone();
     let answered = session.answered.clone();
@@ -1267,6 +1324,7 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
     let writer_for_da = writer;
     let SessionHost {
         on_agent: report,
+        on_standing,
         on_reaped,
         on_lost,
         on_exited,
@@ -1274,7 +1332,23 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
         on_input_dropped,
     } = host;
     let agent_now = session.agent.clone();
+    let (mut agent_detect, standing) = agent;
+    let standing = AgentNowSignal::standing(id, standing.as_ref());
+    if standing.replayed {
+        *lock(&session.on_standing) = Some(on_standing);
+    }
+    // One line per change, so a live check shows where a wait stops without
+    // a line for every tool the agent runs.
+    let last = std::cell::Cell::new(standing.state.map(|state| (state, standing.idle)));
     let on_agent = move |signal: AgentSignal| {
+        let state = (signal.kind, signal.idle);
+        if last.replace(Some(state)) != Some(state) {
+            log::info!(
+                "pty id={id}: agent {}{} (live)",
+                signal.kind,
+                if signal.idle { ", idle" } else { "" }
+            );
+        }
         let mut now = lock(&agent_now);
         *now = AgentNow::after(now.take(), &signal);
         report(signal);
@@ -1285,7 +1359,6 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
         .spawn(move || -> Ended {
             let mut filtered: Vec<u8> = Vec::with_capacity(READ_BUF);
             let mut da_filter = DaFilter::new();
-            let mut agent_detect = AgentDetector::new();
             let mut dropped_bytes: u64 = 0;
             let mut take = |bytes: &[u8]| {
                 // Counted as soon as its read returns, before any filtering,
@@ -1669,6 +1742,7 @@ mod tests {
             resizing: Mutex::default(),
             agent: Arc::default(),
             printed: printed(),
+            on_standing: Mutex::default(),
         });
 
         assert!(
@@ -1727,6 +1801,7 @@ mod tests {
             resizing: Mutex::default(),
             agent: Arc::default(),
             printed: printed(),
+            on_standing: Mutex::default(),
         });
 
         drop_session(session);
@@ -1778,6 +1853,7 @@ mod tests {
             resizing: Mutex::default(),
             agent: Arc::default(),
             printed: printed(),
+            on_standing: Mutex::default(),
         }
     }
 
@@ -1809,6 +1885,45 @@ mod tests {
         assert_eq!(before.0.load(Ordering::SeqCst), 3);
     }
 
+    /// A replayed wait is told once, and never after a live signal: the
+    /// live signal ends it. It is told with the agent's lock held, as each
+    /// live signal is, so none can come between the read and the tell and
+    /// land before it. Catches: a stale wait told after a live `working`.
+    #[cfg(unix)]
+    #[test]
+    fn a_replayed_wait_is_never_told_after_a_live_signal() {
+        let mark = format!("\x1b]777;{}attention\x07", crate::modules::agent::MARKER);
+        for (case, live_first, want) in [
+            ("no live signal", false, vec![(Some("attention"), true)]),
+            ("a live signal first", true, vec![]),
+        ] {
+            let session = local_with(Counting::default(), Arc::default());
+            let (_, now) = AgentDetector::from_replay(mark.as_bytes(), 7);
+            *lock(&session.agent) = now;
+            if live_first {
+                let working = AgentSignal {
+                    id: 7,
+                    kind: "working",
+                    agent: None,
+                    idle: false,
+                };
+                let mut now = lock(&session.agent);
+                *now = AgentNow::after(now.take(), &working);
+            }
+            let agent = session.agent.clone();
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let into = told.clone();
+            *lock(&session.on_standing) = Some(Box::new(move |s: AgentNowSignal| {
+                lock(&into).push((s.state, agent.try_lock().is_err()));
+            }));
+
+            session.tell_replayed(7);
+            session.tell_replayed(7);
+
+            assert_eq!(*lock(&told), want, "{case}");
+        }
+    }
+
     use super::super::fanout::{Delivery, Replay, Subscriber};
 
     /// Through the production spawn: the flusher the desktop reads from must
@@ -1835,6 +1950,7 @@ mod tests {
         let on_exit = Channel::<i32>::new(|_| Ok(()));
         let host = SessionHost {
             on_agent: Box::new(|_| {}),
+            on_standing: Box::new(|_| {}),
             on_reaped: Box::new(|| {}),
             on_lost: Box::new(|_| {}),
             on_exited: Box::new(|| {}),
@@ -1932,6 +2048,7 @@ mod tests {
         let into = signals.clone();
         let host = SessionHost {
             on_agent: Box::new(move |s| into.lock().unwrap().push(s.kind)),
+            on_standing: Box::new(|_| {}),
             on_reaped: Box::new(|| {}),
             on_lost: Box::new(|_| {}),
             on_exited: Box::new(|| {}),

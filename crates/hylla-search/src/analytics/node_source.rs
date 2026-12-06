@@ -72,7 +72,7 @@ pub enum NoSourceReason {
     NoLocator,
     /// The scope has no checkout on this machine: the corpus has none, an
     /// artifact has none until it is ingested here, and a recorded checkout
-    /// that is a link to nothing is none.
+    /// that is not on disk (gone, or a link to nothing) is none.
     NoRoot,
     /// The locator's path is absolute or climbs out of the checkout, or a link
     /// on its way leads out of the checkout, so a join would name a file
@@ -89,7 +89,8 @@ pub enum NoSourceReason {
 /// Reads the one node row ([`Storage::get_node`]) and, for a located node of
 /// an artifact, the one recorded root. A node with no locator is
 /// [`NoSourceReason::NoLocator`] in any scope; a located corpus node is
-/// [`NoSourceReason::NoRoot`]. A file that is not on disk is still
+/// [`NoSourceReason::NoRoot`], as is one whose recorded checkout is not on
+/// disk. A file that is not on disk in a checkout that is is still
 /// [`NodeSource::Found`]: the editor says it is missing.
 ///
 /// # Errors
@@ -130,7 +131,9 @@ where
         ));
     }
     let file = root.join(relative);
-    let Some(real_root) = real_path(&root).await else {
+    // A checkout that is not on disk (gone, or a link to nothing) holds no
+    // file, so it is no root at all.
+    let Ok(real_root) = tokio::fs::canonicalize(&root).await else {
         return none(NoSourceReason::NoRoot);
     };
     // A path that cannot be followed says nothing of where it leads, so it is
@@ -217,6 +220,7 @@ mod tests {
 
     use super::*;
     use crate::analytics::counting_storage::CountingNodeRows;
+    use crate::analytics::scratch::Scratch;
 
     /// The recorded roots, by artifact: a hand-written stand-in for the host's
     /// settings store.
@@ -240,11 +244,24 @@ mod tests {
         Scope::Artifact(artifact())
     }
 
-    fn roots() -> Roots {
-        Roots(HashMap::from([(
-            artifact(),
-            PathBuf::from("/work/checkout"),
-        )]))
+    /// A checkout on disk, recorded as the artifact's root, removed with the
+    /// guard.
+    fn checkout(test: &str) -> (Scratch, Roots) {
+        let scratch = Scratch::new(&format!("node-source-{test}"));
+        let root = scratch.0.join("checkout");
+        std::fs::create_dir_all(&root).expect("checkout");
+        let roots = Roots(HashMap::from([(artifact(), root)]));
+        (scratch, roots)
+    }
+
+    /// The root `roots` records for the artifact.
+    fn root_of(roots: &Roots) -> &Path {
+        roots.0.get(&artifact()).expect("a recorded root")
+    }
+
+    /// `path` below `root`, as a found answer names it.
+    fn found_at(root: &Path, path: &str) -> NodeSource {
+        found(root.join(path).to_str().expect("UTF-8"))
     }
 
     fn locator(file_path: &str) -> Locator {
@@ -314,16 +331,18 @@ mod tests {
     /// reason and builds no path.
     #[tokio::test]
     async fn a_node_source_is_its_checkout_file_at_its_lines_or_a_named_reason() {
+        let (_scratch, roots) = checkout("cases");
+        let root = root_of(&roots);
         let cases = [
             (
                 "located",
                 Some(locator("src/lib.rs")),
-                found("/work/checkout/src/lib.rs"),
+                found_at(root, "src/lib.rs"),
             ),
             (
                 "dotted",
                 Some(locator("./src/a.rs")),
-                found("/work/checkout/src/a.rs"),
+                found_at(root, "src/a.rs"),
             ),
             ("no_locator", None, no_source(NoSourceReason::NoLocator)),
             (
@@ -352,7 +371,7 @@ mod tests {
         let storage = store(cases.iter().map(|(n, l, _)| node(n, l.clone())).collect()).await;
         for (name, _, want) in cases {
             let id = node(name, None).core.id;
-            let got = node_source(&storage, &roots(), &scope(), &id)
+            let got = node_source(&storage, &roots, &scope(), &id)
                 .await
                 .expect("the read answers");
             assert_eq!(got, want, "case {name}");
@@ -375,6 +394,7 @@ mod tests {
     /// to.
     #[tokio::test]
     async fn a_corpus_node_names_whether_it_has_a_file() {
+        let (_scratch, roots) = checkout("corpus");
         let corpus_node = |name: &str, locator: Option<Locator>| {
             let mut node = node(name, locator);
             node.core.id = NodeIdBuilder::new(&corpus_concept_namespace())
@@ -409,7 +429,7 @@ mod tests {
         for (name, _, want) in cases {
             let id = corpus_node(name, None).core.id;
             let before = storage.point_reads.load(Ordering::SeqCst);
-            let got = node_source(&storage, &roots(), &Scope::Corpus, &id)
+            let got = node_source(&storage, &roots, &Scope::Corpus, &id)
                 .await
                 .expect("the read answers");
             assert_eq!(got, want, "case {name}");
@@ -424,14 +444,16 @@ mod tests {
     /// The read is the one node row by id: no scope scan and no edge.
     #[tokio::test]
     async fn the_read_is_one_node_row_and_no_edge() {
+        let (_scratch, roots) = checkout("one-row");
         let located = node("located", Some(locator("src/lib.rs")));
         let others = (0..20).map(|i| node(&format!("other_{i}"), None));
         let storage = CountingNodeRows::new(
             store(std::iter::once(located.clone()).chain(others).collect()).await,
         );
-        node_source(&storage, &roots(), &scope(), &located.core.id)
+        let got = node_source(&storage, &roots, &scope(), &located.core.id)
             .await
             .expect("the read answers");
+        assert_eq!(got, found_at(root_of(&roots), "src/lib.rs"));
         assert_eq!(
             (
                 storage.point_reads.load(Ordering::SeqCst),
@@ -446,8 +468,9 @@ mod tests {
     /// reason that hides it.
     #[tokio::test]
     async fn a_missing_node_is_the_storage_not_found() {
+        let (_scratch, roots) = checkout("missing-node");
         let storage = store(Vec::new()).await;
-        let error = node_source(&storage, &roots(), &scope(), &node("gone", None).core.id)
+        let error = node_source(&storage, &roots, &scope(), &node("gone", None).core.id)
             .await
             .expect_err("a missing node is an error");
         assert!(
@@ -478,6 +501,7 @@ mod tests {
     /// before. A span inside one line keeps its line.
     #[tokio::test]
     async fn a_span_that_ends_at_column_zero_ends_on_the_line_before() {
+        let (_scratch, roots) = checkout("column-zero");
         let at = |start_line, end_line| Locator {
             start_line,
             end_line,
@@ -497,35 +521,13 @@ mod tests {
         .await;
         for (name, _, want_end) in cases {
             let id = node(name, None).core.id;
-            let got = node_source(&storage, &roots(), &scope(), &id)
+            let got = node_source(&storage, &roots, &scope(), &id)
                 .await
                 .expect("the read answers");
             let NodeSource::Found { end_line, .. } = got else {
                 panic!("case {name}: {got:?}");
             };
             assert_eq!(end_line, want_end, "case {name}");
-        }
-    }
-
-    /// A folder under the system's temporary folder, removed with the guard.
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new(test: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "hylla-search-node-source-{}-{test}",
-                std::process::id()
-            ));
-            // A folder a killed run left behind holds nothing this run needs.
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("make the scratch folder");
-            Self(dir)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -556,7 +558,7 @@ mod tests {
         use std::fs::Permissions;
         use std::os::unix::fs::{PermissionsExt, symlink};
 
-        let scratch = Scratch::new("reaches");
+        let scratch = Scratch::new("node-source-reaches");
         let top = scratch.0.clone();
         let checkout = top.join("checkout");
         let outside = top.join("outside");
@@ -587,7 +589,6 @@ mod tests {
         let outside = || no_source(NoSourceReason::OutsideRoot);
         let unreachable = || no_source(NoSourceReason::UnreachablePath);
         let linked_root = top.join("checkout_link");
-        let missing_root = top.join("gone_checkout");
         let locked = checkout.join("locked");
         std::fs::create_dir_all(&locked).expect("locked folder");
         std::fs::write(locked.join("x.rs"), "fn d() {}\n").expect("locked file");
@@ -676,12 +677,6 @@ mod tests {
                 "src/out.rs",
                 outside(),
             ),
-            (
-                "missing_root",
-                &missing_root,
-                "src/lib.rs",
-                at(&missing_root, "src/lib.rs"),
-            ),
         ];
         if !lock_holds {
             eprintln!(
@@ -706,21 +701,31 @@ mod tests {
         }
     }
 
-    /// A recorded checkout that is a link to nothing is no folder on this
-    /// computer.
+    /// A recorded checkout that is not on disk is no folder on this computer,
+    /// whether it is gone or a link to nothing.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_recorded_checkout_that_links_to_nothing_has_no_root() {
-        let scratch = Scratch::new("root-to-nothing");
-        let root = scratch.0.join("checkout");
-        std::os::unix::fs::symlink(scratch.0.join("gone"), &root).expect("root link");
+    async fn a_recorded_checkout_that_is_not_on_disk_has_no_root() {
+        let scratch = Scratch::new("node-source-root-not-on-disk");
+        let link_to_nothing = scratch.0.join("checkout_link");
+        std::os::unix::fs::symlink(scratch.0.join("gone"), &link_to_nothing).expect("root link");
+        let cases = [
+            ("link_to_nothing", link_to_nothing),
+            ("gone", scratch.0.join("gone_checkout")),
+            (
+                "gone_with_its_parent",
+                scratch.0.join("gone_parent/checkout"),
+            ),
+        ];
         let located = node("located", Some(locator("src/lib.rs")));
         let storage = store(vec![located.clone()]).await;
-        let roots = Roots(HashMap::from([(artifact(), root)]));
-        let got = node_source(&storage, &roots, &scope(), &located.core.id)
-            .await
-            .expect("the read answers");
-        assert_eq!(got, no_source(NoSourceReason::NoRoot));
+        for (name, root) in cases {
+            let roots = Roots(HashMap::from([(artifact(), root)]));
+            let got = node_source(&storage, &roots, &scope(), &located.core.id)
+                .await
+                .expect("the read answers");
+            assert_eq!(got, no_source(NoSourceReason::NoRoot), "case {name}");
+        }
     }
 
     /// The wire shape the app reads.

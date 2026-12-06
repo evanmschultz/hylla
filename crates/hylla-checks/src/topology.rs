@@ -1,11 +1,11 @@
 //! Native topology checks — degree-based structural checks that need no
-//! external scanner (SPEC §6.12: "god-object/fan-in-out topology").
+//! external scanner: god-object and fan-in/fan-out topology.
 //!
 //! Unlike [`crate::sarif_ingest`] (which lands ALREADY-KNOWN external
 //! findings onto the graph), a [`GraphCheck`] like [`GodObjectCheck`]
 //! computes its own findings straight from graph queries — this is the
-//! "Hylla-implemented" half of §6.12's check pipeline, never shelling out to
-//! a linter or test runner (§1.1.14).
+//! "Hylla-implemented" half of the check pipeline, never shelling out to
+//! a linter or test runner.
 
 use std::collections::{BTreeMap, BTreeSet};
 

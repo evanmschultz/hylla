@@ -13,14 +13,23 @@
 #               jobs the merged pull request's run passed (THE MERGED PULL REQUEST below). A run by hand
 #               runs every job (`--event` other than `pull_request` and `push`). A change to
 #               local tools alone (the map's `LocalTool` rules) selects only the checks that
-#               still read them: lint, xtask's tests and the phone suite's team-id search.
-#   quick       The format checks and the locked reads that `ci-job lint` runs first
+#               still read them: lint, xtask's tests, the phone suite's team-id search and, on a
+#               pull request, xtask's rustdoc check (docs).
+#   quick      The format checks and the locked reads that `ci-job lint` runs first
 #               (`first_steps` in xtask/src/ci_job.rs, named `format-and-locks`; it has no entry
 #               point of its own), and `ci-job deps-security` when the map selects it.
-#   lint        `cargo xtask ci-job lint`.
+#   lint        `cargo xtask ci-job lint`. On a pull request `ci-job lint-no-doc`: lint less its
+#               whole-workspace rustdoc check, which the docs job narrows to the reached packages.
+#   docs        The hosted gate's own docs job, not `ci-job docs` (the nightly's, which also
+#               documents the Tauri crates). On a pull request only, when the change reaches a
+#               package: `cargo xtask ci-job
+#               rustdoc-packages` over the plan's `test_packages`, the rustdoc check of the
+#               packages the change reaches, under lint's flags. Main's push run and the nightly
+#               build every package's docs.
 #   rust-build  The gate's test build (`TEST_BUILD` in ci_job.rs), made once as a nextest archive.
-#   rust-tests  Six hashed partitions of that archive side by side: the gate's own split
-#               (`gate_map::TEST_PARTITIONS`), each with nextest's whole 20-minute run ceiling.
+#   rust-tests  Hashed partitions of that archive side by side, each with nextest's whole
+#               20-minute run ceiling: one when the plan selects at most
+#               `gate_map::ONE_PART_MAX_PACKAGES` packages, else six (`gate_map::hosted_test_parts`).
 #   lsp-tools   gopls, built once beside the test build for every partition.
 #   frontend    `ci-job frontend-static` and `ci-job frontend-unit`.
 #   mac-crates  The tests of the workspace crates whose code, tests or manifest hold a gate that
@@ -50,8 +59,8 @@
 # THE CARRY. A push to a pull request runs only what changed since an earlier run passed it. The
 # changes job reads, with its own token (`actions: read`), this workflow's completed runs of the
 # pull request's branch, newest first, only those whose head is an ancestor of the new head, at
-# most ten. A job, a group that passes together (rust build, lsp tools and the six partitions,
-# all eight green), or one of frontend's two steps (each run by its own output, judged by the
+# most ten. A job, a group that passes together (rust build, lsp tools and every partition of
+# the run's split, all green), or one of frontend's two steps (each run by its own output, judged by the
 # step's own conclusion), is carried when its newest verdict in those runs is a pass on head E and
 # the map's plan of the change from E to the tree under test does not select it; main's changes
 # since E are in that change. A failure ends the walk; a skip, or a cancel together with its whole
@@ -60,7 +69,8 @@
 # nor is a lint pass from a run that started on an earlier UTC day, since lint fails an advisory
 # ignore whose date has come. A carried job is skipped, and `gate` names it, or its half, in the
 # run's summary with E and the run. A job that runs runs its whole pull request scope. Never carried: `quick` (its scans judge advisories that
-# change with the world, and it takes a minute), anything on a run by hand, anything on a push to
+# change with the world, and it takes a minute), `docs` (it runs whenever the plan reaches a
+# package, since a carry never changes `test_packages`), anything on a run by hand, anything on a push to
 # main but the macOS jobs THE MERGED PULL REQUEST names, and
 # anything after a change to this file, to the gate's own code in xtask or to a path the map
 # cannot place, since the map
@@ -115,11 +125,11 @@
 # Not per pull request: the real-app and WebDriver suites, the browser suites (`e2e`), timing,
 # coverage and the foundation ratchet. nightly.yml runs some of them; the local gate runs the rest.
 #
-# THE BUILD CACHE. Each Rust job restores a cache of ~/.cargo's downloads and its build folders
-# (target/, and each Tauri crate's own target/ in mac-tauri), keyed by the
+# THE BUILD CACHE. Each Rust job that builds restores a cache of ~/.cargo's downloads and its
+# build folders (target/, and each Tauri crate's own target/ in mac-tauri), keyed by the
 # toolchain, the lock files and the commit, falling back to the newest entry of the same lock files,
-# then of any. Only a push to main (`SAVE_CACHE`) and nightly.yml's mac-crates and mac-tauri jobs
-# save one, so a pull request always starts from main's newest build and never writes. A push run saves only for the jobs it runs; a job it skips
+# then of any. Only a push to main (`SAVE_CACHE`), mac-cache.yml and nightly.yml's mac-crates and
+# mac-tauri jobs save one, so a pull request always starts from main's newest build and never writes. A push run saves only for the jobs it runs; a job it skips
 # keeps its newest entry, which the fallback key finds. A push skips mac-tauri when the merged pull
 # request's run passed it (THE MERGED PULL REQUEST), so nightly.yml's mac-tauri, which saves every
 # night, is that cache's main saver. A job saves only when its own build or
@@ -127,20 +137,29 @@
 # done, and a half-built target/ recorded as built on its commit would test stale code, since
 # "Source times" then gives an old time to the sources of a crate that run never rebuilt. For the
 # same reason a job saves only when it builds the same set in every run: changes (xtask), lint
-# (the whole workspace), rust-build (the whole workspace archive) and mac-tauri (both Tauri
-# crates whole). mac-crates tests only the packages a change reaches, so it never saves: a commit
-# recorded over a build of some packages would give old times to another package's newer change.
-# Only nightly.yml's mac-crates job, which tests every package, saves that cache.
+# (the whole workspace, its docs included: only a pull request's lint leaves them out), rust-build
+# (the whole workspace archive) and mac-tauri (both Tauri crates whole). mac-crates tests only the
+# packages a change reaches, so it never saves: a commit recorded over a build of some packages
+# would give old times to another package's newer change. Two writers build every package and save
+# that cache: mac-cache.yml after each push to main that changes a file the build reads, and
+# nightly.yml's mac-crates job once a night. mac-cache.yml is a workflow of its own, so its long
+# build never holds back this workflow's push runs, which wait for each other, and its result never
+# decides which push run is green (THE PUSH). docs builds only the reached packages' docs, so it
+# restores lint's cache, which holds every package's docs from main, and never saves.
+# The test parts (rust-tests) build nothing, so they restore no build cache. Each restores only
+# ~/.cargo's downloads (`cargo-home-v1-`, keyed by the system and Cargo.lock, falling back to the
+# newest entry of any lock), which rust-build saves beside its build cache, on main only and under
+# the same guard. Each part's "Fetch the locked packages" step then adds what a changed lock needs.
 # "Source times": a checkout gives every file a new modified
 # time, and cargo rebuilds a crate whose sources are newer than its build, so every tracked file gets
 # one old time, and only the files that differ from the commit the cache was built on (kept in
 # target/.ci-cache-marker) get the current one. With no marker every file counts as changed: a wrong
 # "unchanged" would test stale code. Before a save, `cargo xtask build-trim` removes old build
-# output, so the repository's cache stays inside its size limit.
+# output in target/, so the repository's cache stays inside its size limit.
 #
 # FREE ONLY WHILE THE REPOSITORY IS PUBLIC. Every job carries the guard nightly.yml explains. Never
 # name a larger runner: larger runners are billed, also for a public repository. ubuntu-24.04 has 4
-# cores, 16 GB and a 14 GB disk; macos-26 has 3 Apple M1 cores and 7 GB.
+# cores, 16 GB and GitHub's stated minimum of 14 GB disk (df shows far more free); macos-26 has 3 Apple M1 cores and 7 GB.
 #
 # EVERY PINNED THING IS EXACT: each action by full commit SHA with its release beside it, each tool
 # by exact version, each download by its published digest. `fallback: none` on install-action: a
@@ -200,6 +219,7 @@ jobs:
         outputs:
             lint: ${{ steps.plan.outputs.lint }}
             test: ${{ steps.plan.outputs.test }}
+            test_parts: ${{ steps.plan.outputs.test_parts }}
             test_packages: ${{ steps.plan.outputs.test_packages }}
             mac_crates: ${{ steps.plan.outputs.mac_crates }}
             mac_packages: ${{ steps.plan.outputs.mac_packages }}
@@ -297,6 +317,7 @@ jobs:
                   plan_code+='|xtask/src/constitution/board_folder\.rs$'
                   plan_code+='|xtask/src/constitution/board_pipeline\.rs$'
                   plan_code+='|xtask/src/constitution/board_source\.rs$|xtask/src/dep_hygiene\.rs$'
+                  plan_code+='|xtask/src/doc_counts\.rs$|xtask/src/doc_foundation\.rs$'
                   plan_code+='|xtask/src/env_guard\.rs$|xtask/src/exact_pins\.rs$'
                   plan_code+='|xtask/src/fmt_gate\.rs$|xtask/src/foundation\.rs$'
                   plan_code+='|xtask/src/gate_checkout\.rs$|xtask/src/gate_flakes\.rs$'
@@ -305,7 +326,7 @@ jobs:
                   plan_code+='|xtask/src/gate_map/push_base\.rs$|xtask/src/gate_run\.rs$'
                   plan_code+='|xtask/src/gate_stamp\.rs$|xtask/src/incremental_cap\.rs$'
                   plan_code+='|xtask/src/job_log\.rs$|xtask/src/job_times\.rs$'
-                  plan_code+='|xtask/src/licences\.rs$|xtask/src/nightly_timer\.rs$'
+                  plan_code+='|xtask/src/licences\.rs$'
                   plan_code+='|xtask/src/no_fonts\.rs$|xtask/src/object_prune\.rs$'
                   plan_code+='|xtask/src/owned_pins\.rs$|xtask/src/pinned_python\.rs$'
                   plan_code+='|xtask/src/self_ingest_shape\.rs$'
@@ -345,6 +366,8 @@ jobs:
                       for job in lint test tauri_suites frontend_static frontend_unit deps_security mac_crates; do
                           grep -qx "$job=true" "$RUNNER_TEMP/plan" || { echo "::error::the plan of every job left out $job"; exit 1; }
                       done
+                      # The docs job documents exactly test_packages, so the full plan names every package.
+                      grep -qx 'test_packages=--workspace' "$RUNNER_TEMP/plan" || { echo "::error::the plan of every job left out a package's docs"; exit 1; }
                       if [[ "$(grep '^frontend_selection=' "$RUNNER_TEMP/plan")" != 'frontend_selection={"app":"full","mobile":"full","real_programs":true}' ]]; then
                           echo "::error::the full plan must run both frontend suites and real-programs"
                           exit 1
@@ -598,9 +621,33 @@ jobs:
                       echo "no usable cached build: every file marked changed"
                   fi
 
+            # A pull request leaves the whole-workspace rustdoc check to the docs job, which builds
+            # only the packages the change reaches. Every other run keeps it, so a push to main
+            # builds the same set each time and its saved cache stays whole (THE BUILD CACHE).
             - name: Lint
               id: lint
-              run: cargo xtask ci-job lint
+              env:
+                  EVENT: ${{ github.event_name }}
+              run: |
+                  set -euo pipefail
+                  if [ "$EVENT" = pull_request ]; then
+                      cargo xtask ci-job lint-no-doc
+                  else
+                      cargo xtask ci-job lint
+                  fi
+
+            # Cargo judges a crate's rustdoc by one value, its newest source file's time and path,
+            # not file by file as it judges a build. "Source times" gives the files this run
+            # changed the current time, so their crates' docs would be saved with it, and the next
+            # run, which gives those unchanged files the old time, would document them again. Here
+            # every tracked file gets the old time back and the changed crates are documented once
+            # more, so the cache holds docs that a later run finds fresh.
+            - name: Rustdoc at the old times
+              if: ${{ steps.lint.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              run: |
+                  set -euo pipefail
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
+                  cargo xtask ci-job rustdoc-packages --workspace
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
             - name: Trim before the save
@@ -623,6 +670,78 @@ jobs:
                       target/
                       ~/.cargo/bin/cargo-shear
                   key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    docs:
+        name: docs
+        needs: changes
+        # Off while the repository is private: then every runner minute is billed. Only a pull
+        # request runs it; every other run's lint builds every package's docs.
+        if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && github.event_name == 'pull_request' && needs.changes.outputs.test_packages != '' }}
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+        permissions:
+            contents: read
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            # Lint's whole cache comes back whatever the package count, and a change to the gate's
+            # own code documents every package, so this job needs lint's room.
+            - name: Free runner disk
+              run: |
+                  sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+                  df -h /
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.99.0
+
+            # Lint's cache, read only: main's lint builds every package's docs, so most of what this
+            # job needs is built. The paths are lint's own: the cache's version covers the path
+            # list, so another list finds no entry.
+            - name: Restore the build cache
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                      ~/.cargo/bin/cargo-shear
+                  key: rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  restore-keys: |
+                      rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+
+            # See "Source times" in the header.
+            - name: Source times
+              run: |
+                  set -euo pipefail
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
+                  base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
+                  if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
+                      && git cat-file -e "$base^{commit}"; then
+                      git diff -z --name-only --no-renames --diff-filter=d "$base" HEAD \
+                          | xargs -0 -r touch -h -m --
+                      echo "files marked changed since the cached build's commit $base: $(git diff --name-only --no-renames --diff-filter=d "$base" HEAD | wc -l)"
+                  else
+                      git ls-files -z | xargs -0 touch -h -m --
+                      echo "no usable cached build: every file marked changed"
+                  fi
+
+            # The rustdoc check of the packages the change reaches, under lint's flags;
+            # `--workspace` builds every package.
+            - name: Rustdoc
+              env:
+                  PACKAGES: ${{ needs.changes.outputs.test_packages }}
+              run: |
+                  set -euo pipefail
+                  # One word per package, on purpose.
+                  # shellcheck disable=SC2086
+                  cargo xtask ci-job rustdoc-packages $PACKAGES
 
     rust-build:
         name: rust build
@@ -727,6 +846,25 @@ jobs:
                       target/
                   key: ${{ steps.cache.outputs.cache-primary-key }}
 
+            # The parts fetch every locked package, of every platform and feature; the build reached
+            # only the Linux ones it compiled. This fetch makes the save hold them all.
+            - name: Fetch the locked packages
+              if: ${{ steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              run: cargo fetch --locked
+
+            # The test parts restore only the downloads, never this job's target/: see "THE BUILD
+            # CACHE" in the header. The paths and their order match the parts' restore. A key that
+            # exists already only warns.
+            - name: Save the locked packages
+              if: ${{ steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                  key: cargo-home-v1-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
     lsp-tools:
         name: lsp tools
         needs: changes
@@ -754,7 +892,7 @@ jobs:
                   if-no-files-found: error
 
     rust-tests:
-        name: rust tests ${{ matrix.partition }}/6
+        name: rust tests ${{ matrix.partition }}/${{ strategy.job-total }}
         needs: [changes, rust-build, lsp-tools]
         # Off while the repository is private: then every runner minute is billed.
         if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && needs.changes.outputs.test == 'true' }}
@@ -765,8 +903,9 @@ jobs:
             contents: read
         strategy:
             fail-fast: false
+            # One part for a narrow selection, six for a wide one (`gate_map::hosted_test_parts`).
             matrix:
-                partition: [1, 2, 3, 4, 5, 6]
+                partition: ${{ fromJSON(needs.changes.outputs.test_parts) }}
         env:
             # As the gate's push recipe sets them: a missing pdfium library or a file system that
             # ignores permission bits fails its tests instead of skipping them.
@@ -803,10 +942,11 @@ jobs:
                   done
                   test -x /bin/zsh
 
-            - name: Free runner disk
-              run: |
-                  sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-                  df -h /
+            # No freeing here: a part compiles nothing, and the runner's free space (df below) holds
+            # the unpacked archive and the tools many times over. The step after the tests shows the
+            # peak use.
+            - name: Disk space
+              run: df -h /
 
             # rust-analyzer and rust-src: the toolchain's own language server, which ingest tests start.
             - name: Install Rust toolchain
@@ -934,21 +1074,36 @@ jobs:
                   name: nextest-archive
                   path: ${{ runner.temp }}/archive
 
+            # The downloads rust-build saves on main: one git clone among them takes minutes to fetch.
+            # A changed lock restores an older set by the prefix, and the fetch below adds the rest.
+            - name: Restore the locked packages
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                  key: cargo-home-v1-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+                  restore-keys: |
+                      cargo-home-v1-${{ runner.os }}-
+
             # A test that asks cargo for its resolve (`cargo metadata`) reads the lock's packages from
-            # disk. Without this step each such test downloads them inside its own time limit.
+            # disk. Without this step each such test downloads them inside its own time limit. After a
+            # full restore the packages and the git clone are on disk already, so it downloads none.
             - name: Fetch the locked packages
               run: cargo fetch --locked
 
             # --extract-to puts the archive's target/ at $GITHUB_WORKSPACE/target, the path the tests'
             # compile-time env!("CARGO_BIN_EXE_…") names. --no-tests=warn: a narrowed selection can leave a
             # partition no test.
-            - name: Tests, partition ${{ matrix.partition }} of 6
+            - name: Tests, partition ${{ matrix.partition }} of ${{ strategy.job-total }}
               env:
                   # This job compiles nothing: the stand-in programs a test starts come in the archive
                   # beside the test programs, and `hylla_test_support` uses them as they are, never
                   # asking cargo (`hylla_config::test_programs_env`).
                   TEST_PROGRAMS_PREBUILT: "1"
                   PARTITION: ${{ matrix.partition }}
+                  PARTS: ${{ strategy.job-total }}
                   PACKAGES: ${{ needs.changes.outputs.test_packages }}
               run: |
                   set -euo pipefail
@@ -964,8 +1119,12 @@ jobs:
                   echo "filter: $filter"
                   cargo nextest run --archive-file "$RUNNER_TEMP/archive/nextest-archive.tar.zst" \
                       --extract-to "$GITHUB_WORKSPACE" --workspace-remap "$GITHUB_WORKSPACE" \
-                      --profile gate -E "$filter" --partition "hash:$PARTITION/6" \
+                      --profile gate -E "$filter" --partition "hash:$PARTITION/$PARTS" \
                       --no-tests=warn --no-fail-fast
+
+            - name: Disk space after the tests
+              if: ${{ always() }}
+              run: df -h /
 
     frontend:
         name: frontend
@@ -1280,10 +1439,116 @@ jobs:
             - name: Start Python once
               run: /usr/bin/python3 --version
 
+            # Why cargo rebuilds what the restored cache holds. It runs the Tests step's own build,
+            # with cargo's fingerprint log on, so the Tests step finds that build done. The summary
+            # gives the count of fresh, dirty and new units, each dirty reason's kind with its count
+            # and first unit, and the fingerprint entries of PROBES, big dependencies that every
+            # macOS package reaches and no commit of ours changes. It prints counts, reason kinds,
+            # crate names and repository paths only: never a command line, a value or a
+            # fingerprint's contents. It changes no coverage, and it never fails the job.
+            - name: Why cargo rebuilds
+              continue-on-error: true
+              env:
+                  PACKAGES: ${{ needs.changes.outputs.mac_packages }}
+                  PROBES: aws-lc-sys libsqlite3-sys tokio
+              run: |
+                  set -uo pipefail
+                  if [ -z "$PACKAGES" ]; then
+                      echo "no packages: the Tests step stops the job"
+                      exit 0
+                  fi
+                  log="$RUNNER_TEMP/fingerprint.log"
+                  # A crate's fingerprint entries, by its exact name, in every profile folder.
+                  entries() {
+                      local n=0 dir found
+                      for dir in target/*/.fingerprint; do
+                          [ -d "$dir" ] || continue
+                          # shellcheck disable=SC2010
+                          found="$(ls "$dir" | grep -Ec "^$1-[0-9a-f]{16}\$" || true)"
+                          n=$((n + found))
+                      done
+                      echo "$n"
+                  }
+                  folders="$(for dir in target/*/.fingerprint; do
+                      [ -d "$dir" ] && echo "$dir: $(find "$dir" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ') entries after restore"
+                  done)"
+                  before=""
+                  for crate in $PROBES; do before="$before $crate=$(entries "$crate")"; done
+                  start=$SECONDS
+                  # cargo 1.99 logs under cargo::compiler::fingerprint; older ones under cargo::core.
+                  # Debug level adds one "fingerprint at" line per unit, which counts the units.
+                  # shellcheck disable=SC2046,SC2086
+                  CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::fingerprint=debug \
+                      cargo nextest run --locked --all-features $(printf -- '-p %s ' $PACKAGES) --profile gate --no-run \
+                      > /dev/null 2> "$log"
+                  built=$?
+                  after=""
+                  for crate in $PROBES; do after="$after $crate=$(entries "$crate")"; done
+                  {
+                      echo "### Why cargo rebuilds"
+                      echo
+                      echo "packages: $PACKAGES"
+                      echo "build: exit $built after $((SECONDS - start)) s; $(grep -cE '^ *Compiling ' "$log" || true) packages compiled"
+                      if [ "$built" != 0 ]; then
+                          echo "the build failed: the Tests step builds again and shows the errors"
+                      fi
+                      echo "${folders:-no fingerprint folder after restore}"
+                      # Only the reason's kind is printed, and for a stale file its repository path.
+                      BEFORE="$before" AFTER="$after" WS="$GITHUB_WORKSPACE" perl -e '
+                          use strict; use warnings;
+                          my $ws = ($ENV{WS} // "") . "/";
+                          my %at = (before => {}, after => {});
+                          for my $when (qw(before after)) {
+                              for (split " ", $ENV{uc $when} // "") { my ($c, $n) = split /=/; $at{$when}{$c} = $n; }
+                          }
+                          my %probe = map { $_ => 1 } split " ", $ENV{PROBES} // "";
+                          my ($units, $dirty, $new) = (0, 0, 0);
+                          my (%count, %first, %why, $unit);
+                          sub rel { my $p = shift; index($p, $ws) == 0 ? substr($p, length $ws) : "(outside the checkout)" }
+                          sub note {
+                              my ($cat, $where) = @_;
+                              $count{$cat}++;
+                              $first{$cat} //= $unit . ($where ? ", $where" : "");
+                              my ($name) = $unit =~ /^(\S+)/;
+                              $why{$name} //= $cat if $probe{$name};
+                              undef $unit;
+                          }
+                          while (my $line = <>) {
+                              if ($line =~ /fingerprint at: /) { $units++; next; }
+                              if ($line =~ /fingerprint (dirty|error) for ([A-Za-z0-9_.-]+) v/) {
+                                  my ($kind, $name) = ($1, $2);
+                                  my ($mode) = $line =~ m{ for .*?/(RunCustomBuild|Build|Test|Check|Doctest|Docscrape|Doc)\b};
+                                  $unit = "$name (" . ($mode // "unit") . ")";
+                                  if ($kind eq "error") { $new++; note("FreshBuild (no earlier fingerprint)", ""); }
+                                  else { $dirty++; }
+                                  next;
+                              }
+                              next unless defined $unit && $line =~ /:\s+dirty: ([A-Za-z]+)(.*)$/;
+                              my ($cat, $rest) = ($1, $2);
+                              if ($cat eq "FsStatusOutdated" && $rest =~ /^\(StaleItem\(([A-Za-z]+)/) { $cat .= "(StaleItem($1))"; }
+                              elsif ($cat eq "FsStatusOutdated" && $rest =~ /^\(([A-Za-z]+)/) { $cat .= "($1)"; }
+                              my $where = "";
+                              if ($cat =~ /StaleItem/ && $rest =~ /\b(?:stale|path|source): "([^"]*)"/) { $where = rel($1); }
+                              note($cat, $where);
+                          }
+                          printf "units: %d; fresh: %d; dirty: %d; new, with no earlier fingerprint: %d\n",
+                              $units, $units - $dirty - $new, $dirty, $new;
+                          print "no unit lines in the log: cargo logs its fingerprints under another name\n" unless $units;
+                          print "\n| reason | units | first unit |\n| --- | --- | --- |\n";
+                          for my $cat (sort { $count{$b} <=> $count{$a} || $a cmp $b } keys %count) {
+                              print "| $cat | $count{$cat} | $first{$cat} |\n";
+                          }
+                          print "\n| probe | fingerprint entries after restore | after this build | first reason |\n| --- | --- | --- | --- |\n";
+                          for my $p (split " ", $ENV{PROBES} // "") {
+                              printf "| %s | %s | %s | %s |\n", $p, $at{before}{$p} // "?", $at{after}{$p} // "?", $why{$p} // "fresh, or not in this build";
+                          }
+                      ' "$log" || echo "the fingerprint log could not be read"
+                  } | tee -a "$GITHUB_STEP_SUMMARY"
+
             # The stand-in programs some tests start (`STAND_INS` in
             # crates/hylla-test-support/src/lib.rs), built with the very command a test asks cargo
             # for, so no test compiles one inside its time limit (xtask/src/stand_ins.rs). The
-            # nightly's mac-crates builds them too, so this cache holds them.
+            # writers of this cache build them too (THE BUILD CACHE), so it holds them.
             - name: Stand-in programs
               run: cargo xtask stand-ins
 
@@ -1312,7 +1577,8 @@ jobs:
                   fi
                   echo "filter: $filter"
                   # nextest's run ceiling (`global-timeout`) is per run, so each hashed partition has the
-                  # whole of it. The first run builds; the later ones reuse its build. A red partition
+                  # whole of it. The first run builds what "Why cargo rebuilds" left unbuilt; the later
+                  # ones reuse its build. A red partition
                   # stops none after it, as in `ci-job changed`, and fails the step at the end.
                   failed=0
                   for part in $(seq 1 "$PARTITIONS"); do
@@ -1324,7 +1590,8 @@ jobs:
                   done
                   exit "$failed"
 
-            # No save: this job tests only the packages the change reached (THE BUILD CACHE).
+            # No save: this job tests only the packages the change reached. mac-cache.yml and the
+            # nightly save this cache (THE BUILD CACHE).
 
     mac-tauri:
         name: mac tauri
@@ -1498,7 +1765,7 @@ jobs:
 
     gate:
         name: gate
-        needs: [changes, quick, lint, rust-build, lsp-tools, rust-tests, frontend, mac-crates, mac-tauri]
+        needs: [changes, quick, lint, docs, rust-build, lsp-tools, rust-tests, frontend, mac-crates, mac-tauri]
         # Always, so a failed or cancelled job above still gives this check a verdict.
         if: ${{ always() && github.event.repository.private == false && github.event.repository.visibility == 'public' }}
         runs-on: ubuntu-24.04
@@ -1515,6 +1782,7 @@ jobs:
                   NEEDS: ${{ toJSON(needs) }}
                   LINT: ${{ needs.changes.outputs.lint }}
                   TEST: ${{ needs.changes.outputs.test }}
+                  TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
                   TAURI: ${{ needs.changes.outputs.tauri_suites }}
                   MAC: ${{ needs.changes.outputs.mac_crates }}
                   MAC_IN_NIGHTLY: ${{ needs.changes.outputs.mac_in_nightly }}
@@ -1556,6 +1824,13 @@ jobs:
                   if [ "$(selected "$FRONTEND_STATIC")" = true ] || [ "$(selected "$FRONTEND_UNIT")" = true ]; then
                       frontend=true
                   fi
+                  # The docs job runs only on a pull request, for the packages the change reaches. A
+                  # `test` selection that is missing means `changes` gave no outputs: then it counts as
+                  # selected, as every other selection does.
+                  docs=false
+                  if [ "$EVENT" = pull_request ] && { [ -n "${TEST_PACKAGES:-}" ] || [ -z "${TEST:-}" ]; }; then
+                      docs=true
+                  fi
                   failed=0
                   check() {
                       result="$(jq -r --arg job "$1" '.[$job].result' <<< "$NEEDS")"
@@ -1572,6 +1847,7 @@ jobs:
                   check changes true
                   check quick true
                   check lint "$(selected "$LINT")"
+                  check docs "$docs"
                   check rust-build "$(selected "$TEST")"
                   check lsp-tools "$(selected "$TEST")"
                   check rust-tests "$(selected "$TEST")"

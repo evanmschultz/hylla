@@ -20,6 +20,6 @@
     "external.RetractionNotice"
   ],
   "why": {
-    "not_summarized": "Surface nodes ingest mints from lockfiles and CI workflows, and the retraction notices a retraction sync binds to a paper. Their facts are graph structure (packages, pins, depends_on and flags edges, and a paper's veracity) and their bytes stay searchable; a prose summary of one costs an agent run and grounds nothing a dependant needs."
+    "not_summarized": "Surface nodes ingest mints from lockfiles and CI workflows, and the retraction notices a retraction sync binds to a paper. Their facts are graph structure (packages, pins, depends_on and flags edges, and a paper's veracity). A default search leaves out lock file and package nodes; name their kind to find them. A prose summary of one costs an agent run and grounds nothing a dependant needs."
   }
 }

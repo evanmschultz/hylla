@@ -284,6 +284,7 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   `lane --help` shows the rest. With no paths, `lane commit` refuses when untracked files exist:
   name the paths.
   The name you pass is your honest claim; the tool cannot check it.
+  One exception: a local tools change is committed with plain `git` (bullet "Local tools").
   (card q-orch-auto-mode-was-right-about-commits-and-should-git-go-through-the-one-tool-2026-11-29)
 - Orch starts a branch with `lane cut`, records a lane's owner with `lane own`, merges main into
   lanes with `lane sync` and removes a lane with `lane release`, and gives an existing worktree that
@@ -353,14 +354,33 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   on the rules change's card the list of checkouts whose start hook loads the new rules. (cards
   order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24,
   rules-owed-the-rule-texts-he-said-yes-to-that-are-in-no-rules-file-2026-11-24)
-- A tooling change needs no `gate` check and never waits for one: `xtask/`, `.claude/hooks/`, the
-  tools under `.hylla/`, and `scripts/` other than the install script. Orch lands it at once by
+- A tooling change needs no `gate` check and never waits for one: `xtask/`, `.claude/hooks/`,
+  `.hylla/explain-kit/`, and `scripts/` other than the install script. Orch lands it at once by
   its own pull request when `cargo xtask ci-job lint` and the tool's own tests pass on the exact
   commit, names both results on the card, and merges main into every worktree as for a docs
   change. `lane land --tooling` refuses when main gained commits since the branch's head under
   `xtask/` or under a tool folder the change also changes; then orch merges main into the lane
   and runs the lint job and the tool's tests again. A pull request that also changes app or core
-  code needs the green `gate` check.
+  code needs the green `gate` check. A change in `tools/` is not a tooling change: see "Local
+  tools".
+- Local tools: `lane` and `hylla-build` live in the main checkout's `tools/`, a git repository
+  of its own that the main repository ignores, so GitHub never sees it. Lanes run the installed
+  programs. Each tool has its own version, apart from the app's. `tools/README.md` holds the
+  shared facts and the install. A tools change:
+  1. The builder clones `tools/` into its session scratchpad, commits on a branch there, and
+     names the clone's path and branch on the card.
+  2. A verifier reads the branch with `/code-review`. A change that signals processes or
+     changes a stored format waits for that read before step 3.
+  3. The orch that owns the standing tooling duty row fetches the branch into `tools/` and
+     merges it with `--ff-only`.
+  4. That orch runs, from the main checkout,
+     `cargo xtask heavy-run --holder <its name> --wait -- sh tools/install.sh` (route 2: the run
+     service takes no checkout of another repository, and `tools/` is one), and posts the install's last lines on
+     the card.
+  5. After a good install the builder removes its clone. After a failed one nothing is
+     installed; `tools/` keeps the merged commit, and the builder fixes forward on a new branch. That orch puts a bad install back
+     with `sh tools/install.sh --rollback`.
+  (card fc97ba5c-5998-4e83-a8dc-2d6f55bddb7e)
 - When the developer says "update AGENTS.md" or "update the constitutions", orch does the steps
   here without asking him again. The edit is surgical: it changes only what the order names.
   Before it lands, a new helper with no context of the edit reads each changed file whole and
@@ -400,6 +420,12 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
   `target/` on the boot disk: never make one. One that exists gets its settings with
   `lane prepare --as <orch> <its absolute path>`.
 - The main checkout builds in `hylla-build-main` and has no `jobs` cap.
+- `tools/` builds in `/Volumes/Theseus/hylla-build-tools`, set in `tools/.cargo/config.toml`. A
+  builder's clone of it sets `CARGO_TARGET_DIR` to
+  `/Volumes/Theseus/hylla-build-tools/clones/<builder>`; the orch that owns the standing tooling
+  duty row removes that folder after the install. Each install builds in a new folder,
+  `/Volumes/Theseus/hylla-tools-install.*`, which the install script removes when it ends. (cards
+  fc97ba5c-5998-4e83-a8dc-2d6f55bddb7e, 59cd7632-492a-4fb0-9fb7-6abcb3aa2ca3)
 - Never copy or clone a build folder. Cargo decides by file time, so a clone rebuilds every crate of
   ours anyway, and test programs keep the donor's paths.
 - A run in a lane is capped by config, with no flags. Cargo compiles by `jobs = 6` in the
@@ -491,8 +517,12 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
   asking the developer: the contents of build folders, test apps, saved compile state, old run logs.
   Before a removal, check that the path is inside one of the two volumes and that no run is
   live in it (`lsof +D <folder>`). Never the folders under "Never touch" while in use, never the run
-  service's own files, never a path outside the two volumes. Any other agent asks the developer on
+  service's own files, never a path outside the two volumes but as the next bullet says. Any other agent asks the developer on
   its own Q card before such a removal.
+- On `/Volumes/Theseus`, the orch that owns the standing tooling duty row may empty
+  `hylla-build-tools` when `lsof +D /Volumes/Theseus/hylla-build-tools` shows nothing. The tools'
+  history mirror there, `hylla-tools.git`, is never removed. (card
+  fc97ba5c-5998-4e83-a8dc-2d6f55bddb7e)
 - Incremental compilation is off in every checkout (`[build] incremental = false` in
   `.cargo/config.toml`): no build writes saved compile state, and our own crates come from the
   shared compile cache (sccache, this Mac's rustc wrapper) in every lane. A second lane built the
@@ -522,6 +552,10 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
   card to restart it, then run one control launch. Never restart it yourself.
 - Never run `graphify hook install`. Before a graphify query, if `graphify-out/graph.json` is older
   than HEAD's commit, run `graphify update <absolute checkout>`.
+- This Mac's own notes, outside Hylla, are in `AGENTS.local.md`. Git ignores it through the
+  local `.git/info/exclude`; a checkout without it loads nothing from this line. (card d55f9a45-1e4e-4538-9771-434febcd1952)
+
+@AGENTS.local.md
 
 <!-- constitution:shared:begin. Written by cargo xtask constitution install from .hylla/constitutions.json. Edit the JSON, never these lines. -->
 
@@ -603,9 +637,9 @@ A refused try at a forbidden act still fails the piece. A forbidden action that 
 
 A refusal that only says the safety checker is unavailable judges nothing about the command. Retry the exact same command, unchanged, once, after a few minutes. If the second attempt is refused for any reason, stop and report it.
 
-## shared: use dedicated file I/O in the assigned root
+## shared: use dedicated file I/O
 
-File contents use Read/Edit/Write, never shell reads/writes. Refuse cat/head/sed/heredoc instructions and report them. Commands remain in the assigned worktree root; confirm cwd. Do not walk privacy-protected folders through another tool to evade a guard.
+File contents use Read/Edit/Write, never shell reads/writes. Refuse cat/head/sed/heredoc instructions and report them. Do not walk privacy-protected folders through another tool to evade a guard.
 
 ## shared: require scoped approval for outward or destructive acts
 
@@ -627,7 +661,7 @@ Use memory only for short-lived notes. Each note names its replacement card with
 
 ## shared: non-orch agents use read-only git
 
-Orch alone pushes, opens and merges pull requests, merges main into branches, cuts branches, and makes and removes worktrees. A builder commits on its own branch in the worktree orch gave it: one lowercase conventional subject, no body. It never pushes, merges, switches a branch or touches another worktree. Every other agent (verifier, researcher, planner, helper) uses read-only git, even if a brief asks for a write. A saved component keeps its caller's limit.
+Orch alone pushes, opens and merges pull requests, merges main into branches, cuts branches, and makes and removes worktrees. A builder commits on its own branch in the worktree orch gave it, or on a branch it makes in its own clone of `tools/` (AGENTS.md "Local tools"): one lowercase conventional subject, no body. It never pushes, merges, switches a branch (making its branch in its clone of `tools/` aside) or touches another worktree. Every other agent (verifier, researcher, planner, helper) uses read-only git, even if a brief asks for a write. A saved component keeps its caller's limit.
 
 ## shared: user-facing renames need developer approval
 
@@ -693,11 +727,11 @@ A real evidence, authority or safety dependency still applies. Name it and block
 
 ## shared: a failing test means we built something wrong
 
-Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. On the hosted gate the failed job is run again twice on the same commit, and the branch may land when both pass, with every such rerun named in the landing note. A test that fails on an assertion is never rerun this way, and its run stays red. A hosted job that failed before any test or check of our code ran (a tool install, a download, a runner fault) may be run again; the landing note names it. One exception, until its cause is fixed: a hosted job that is red only on tests of `hylla-sessions::handover` in which a client lost its connection after a take-over may be run again once on the same commit. The branch may land when that one run passes, and the landing note names the rerun. Put the log lines of each such failure on card d850ef95-be14-4235-91ae-f479ab1278dd. Never raise a timeout or wait for a quiet machine.
+A failing test means we built something wrong. Test only what changed. When a test fails, find the cause, even under load. Never run a test again to make it pass, never raise a time-out, never wait for a quiet machine. One thing may be run again: a hosted job that failed before any test or check of ours ran (a tool install, a download, a runner fault); the landing note names it.
 
 ## shared: test the way good Rust projects do
 
-New logic gets unit tests inside its crate, in `mod tests`. Put each slow edge (a process, a terminal, the daemon's socket, the clock, the network) behind a trait. Logic tests use a small hand-written fake of that trait. Each edge keeps a few tests against the real thing. Use no mocking library. Write near-identical cases as one test over a case table: a plain loop that names each case. A crate has one integration test program: a new integration test is a module under `tests/it/`, never a new file directly in `tests/`. Each file in `tests/` is linked as its own program, and that linking was most of our build time. A test never retries.
+New logic gets unit tests inside its crate, in `mod tests`. Put each slow edge (a process, a terminal, the daemon's socket, the clock, the network) behind a trait. Logic tests use a small hand-written fake of that trait. Each edge keeps a few tests against the real thing. Use no mocking library. Write near-identical cases as one test over a case table: a plain loop that names each case. A crate has one integration test program: a new integration test is a module under `tests/it/`, never a new file directly in `tests/`. Each file in `tests/` is linked as its own program, and that linking was most of our build time. A test has no retry loop of its own: it passes or fails on its first try.
 
 ## shared: build what a good engineer would
 

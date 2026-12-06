@@ -33,7 +33,7 @@ sha2 = { workspace = true }
 gix = { workspace = true, features = ["revision", "status", "sha1"] }
 csv = "=1.4.0"
 reqwest = { workspace = true }
-hylla-llm = { version = "=0.0.21", path = "../hylla-llm" }
+hylla-llm = { version = "=0.0.22", path = "../hylla-llm" }
 # Test fixtures ingest under the shipped unit declaration a fresh settings.db
 # holds; production ingest reads no settings and takes it from its host.
 hylla-settings = { path = "../hylla-settings", optional = true }
@@ -73,7 +73,7 @@ bench = false
 # crate, so `tests/` reaches `hylla_ingest::testing` with no extra flag while
 # production builds stay unaware of it.
 hylla-ingest = { path = ".", features = ["test-doubles", "settings-translation"] }
-# EMB2-J4: the six fake `Embedder` impls must still reach `ContentEmbeddingRuntime::new`
+# The six fake `Embedder` impls must still reach `ContentEmbeddingRuntime::new`
 # once it requires a `BoundedEmbedder`. Dev-dep-only feature ⇒ the hatch is absent from
 # any shipped binary.
 hylla-llm = { path = "../hylla-llm", features = ["test-doubles"] }

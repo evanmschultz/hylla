@@ -310,26 +310,28 @@ pub const RULES: &[Rule] = &[
         effects: &[T(Tier::GateTests)],
         why: "xtask's tests read and run the gate recipe out of it",
     },
-    // xtask's doc-foundation and doc-counts tests read these and hold them to the code.
+    // Lint's doc-foundation and doc-counts checks, and xtask's tests of them, read these and hold
+    // them to the code. A rule that is not prose selects lint, so these need no lint effect.
     Rule {
         pat: Pat::File("docs/constitution/architecture.md"),
         effects: &[T(Tier::GateTests)],
-        why: "xtask's doc-foundation test holds its clauses",
+        why: "lint's doc-foundation check and its test hold its clauses",
     },
     Rule {
         pat: Pat::File("docs/constitution/preamble.md"),
         effects: &[T(Tier::GateTests)],
-        why: "xtask's doc-foundation test holds its clauses",
+        why: "lint's doc-foundation check and its test hold its clauses",
     },
     Rule {
         pat: Pat::File("docs/constitution/crates.md"),
         effects: &[T(Tier::GateTests)],
-        why: "xtask's doc-foundation and doc-counts tests hold its clauses and crate table",
+        why: "lint's doc-foundation and doc-counts checks and their tests hold its clauses and \
+              crate table",
     },
     Rule {
         pat: Pat::File("docs/MVP_EXECUTION_PLAN.md"),
         effects: &[T(Tier::GateTests)],
-        why: "xtask's doc-foundation test holds its clauses",
+        why: "lint's doc-foundation check and its test hold its clauses",
     },
     // The scanners' configuration: lint's advisory-ignores check reads both, and the
     // deps-security job selects itself by path (`PATH_JOBS`).
@@ -477,6 +479,12 @@ pub const RULES: &[Rule] = &[
         why: "the mutant watchdog, which no hosted job runs",
     },
     Rule {
+        pat: Pat::File("xtask/src/nightly_timer.rs"),
+        effects: &[PackageAt("xtask/"), LocalTool],
+        why: "the launchd timer that hands the nightly job to the run service, which no hosted job \
+              runs",
+    },
+    Rule {
         pat: Pat::File("xtask/src/gate_proof.rs"),
         effects: &[PackageAt("xtask/"), LocalTool],
         why: "`cargo xtask gate-proof`, the landing check orch runs",
@@ -504,17 +512,7 @@ pub const RULES: &[Rule] = &[
     Rule {
         pat: Pat::File("xtask/src/coverage.rs"),
         effects: &[PackageAt("xtask/"), LocalTool],
-        why: "the coverage floor's judge, which only `cargo xtask ci` runs",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/doc_counts.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask doc-counts`, which only `cargo xtask ci` and a person run",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/doc_foundation.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask doc-foundation`, which only `cargo xtask ci` and a person run",
+        why: "the coverage floor's judge, which only `cargo xtask coverage` runs",
     },
     Rule {
         pat: Pat::File("xtask/src/doctor.rs"),
@@ -1756,9 +1754,9 @@ impl Plan {
 }
 
 /// Why the push gate never runs coverage: it reruns every Rust test instrumented, so a push would
-/// run them twice. `cargo xtask ci` keeps it.
-pub const COVERAGE_OFF_PUSH: &str = "weekly on GitHub and before a release (`cargo xtask ci`); \
-     the push gate runs the Rust tests once";
+/// run them twice. `cargo xtask coverage` runs it.
+pub const COVERAGE_OFF_PUSH: &str = "weekly on GitHub and before a release \
+     (`cargo xtask coverage`); the push gate runs the Rust tests once";
 
 const FOUNDATION: &str = "hylla-foundation";
 const FE_API: &str = "hylla-fe-api";
@@ -2114,6 +2112,30 @@ pub fn test_packages(pkgs: &Packages, p: &Plan) -> String {
         names.insert(FOUNDATION);
     }
     names.into_iter().collect::<Vec<_>>().join(" ")
+}
+
+/// The hosted gate's `rust-tests` parts for a wide selection: hashed partitions side by side.
+pub const HOSTED_TEST_PARTS: u32 = 6;
+
+/// The most packages a selection holds and still runs its hosted tests as one part. Each part
+/// pays about six minutes of runner set-up before its first test. xtask's own tests, the most
+/// common narrow selection, take under a minute in one part; fifteen packages take about ten
+/// minutes and the whole workspace about twelve, too near nextest's 20-minute run ceiling.
+pub const ONE_PART_MAX_PACKAGES: usize = 4;
+
+/// The hosted `rust-tests` matrix for `packages` (as [`test_packages`] names them): `[1]` for a
+/// selection of one to [`ONE_PART_MAX_PACKAGES`] packages, every part up to [`HOSTED_TEST_PARTS`]
+/// for a wider one, `--workspace` or a blank list (the workflow's Tests step runs the whole
+/// workspace for a blank list).
+pub fn hosted_test_parts(packages: &str) -> String {
+    let count = packages.split_whitespace().count();
+    let parts = if count == 0 || packages.trim() == "--workspace" || count > ONE_PART_MAX_PACKAGES {
+        HOSTED_TEST_PARTS
+    } else {
+        1
+    };
+    let list: Vec<String> = (1..=parts).map(|k| k.to_string()).collect();
+    format!("[{}]", list.join(","))
 }
 
 /// The workspace packages whose sources or manifest hold a platform gate that sets macOS apart
@@ -2665,7 +2687,8 @@ fn commit_of(root: &Path, rev: &str) -> Result<Option<String>> {
 }
 
 /// `gate-plan --github-output`: `<job>=true|false` per mapped job, with hyphens replaced by
-/// underscores, then `test_packages`, `frontend_selection`, `mac_crates`, `mac_packages` and `mac_in_nightly`
+/// underscores, then `test_parts` (the `rust-tests` matrix, [`hosted_test_parts`]), `test_packages`,
+/// `frontend_selection`, `mac_crates`, `mac_packages` and `mac_in_nightly`
 /// for the `mac-crates` job, then that job's hand-over scope in checkout `root`
 /// ([`mac_scope::github_output`]). `mac_in_nightly` is true when `rule` leaves reached macOS
 /// packages to the nightly.
@@ -2676,7 +2699,9 @@ pub fn github_output(root: &Path, pkgs: &Packages, p: &Plan, rule: &MacRule) -> 
         .into_iter()
         .map(|(job, r)| format!("{}={}", job.replace('-', "_"), r.is_ok()))
         .collect();
-    out.push(format!("test_packages={}", test_packages(pkgs, p)));
+    let tests = test_packages(pkgs, p);
+    out.push(format!("test_parts={}", hosted_test_parts(&tests)));
+    out.push(format!("test_packages={tests}"));
     out.push(format!(
         "frontend_selection={}",
         FrontendSelection::from(p).hosted_json()
@@ -4738,17 +4763,17 @@ mod tests {
             assert!(run_set(&p).contains("tests"), "{files:?}: no test tier ran");
         }
         assert!(COVERAGE_OFF_PUSH.contains("weekly on GitHub and before a release"));
-        // `cargo xtask ci`, the before-a-release run, still owns coverage.
+        // `cargo xtask coverage` still runs it.
         let main = std::fs::read_to_string(root().join("xtask/src/main.rs")).unwrap();
         assert!(
-            main.contains("(\"test + coverage\", |_| coverage())"),
-            "cargo xtask ci no longer runs coverage"
+            main.contains("Some(\"coverage\") => coverage(),"),
+            "cargo xtask coverage is gone"
         );
     }
 
     /// The release-mode, LTO build of hylla-cli only reports its size and never fails, so the
     /// push gate does not pay for it: no tier is named for it, and the recipe never runs it.
-    /// `cargo xtask size` and `cargo xtask ci` run it at release time.
+    /// A person runs `cargo xtask size` by hand when a release is built.
     #[test]
     fn the_push_gate_leaves_the_size_report_to_release() {
         assert!(
@@ -5079,7 +5104,8 @@ mod tests {
 
     /// xtask's own tests read the recipe in gate.md and run it, and hold the pinned docs to the
     /// code (doc-foundation, doc-counts), so an edit of one runs them, and only them among the
-    /// Rust tiers. None of them lands as docs only.
+    /// Rust tiers. Lint runs the two doc checks, so an edit of one runs lint too. None of them
+    /// lands as docs only.
     #[test]
     fn a_doc_xtask_reads_runs_the_gate_tests() {
         let pkgs = real();
@@ -5095,6 +5121,7 @@ mod tests {
             assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
             let runs = run_set(&p);
             assert!(runs.contains("gate-tests"), "{f}: {runs:?}");
+            assert!(runs.contains("lint"), "{f}: {runs:?}");
             assert!(
                 !runs.contains("tests") && !runs.contains("clippy"),
                 "{f}: {runs:?}"
@@ -5328,8 +5355,15 @@ mod tests {
             .filter_map(|s| s.split([' ', ';']).next())
             .map(str::to_owned)
             .collect();
+        // A tier the recipe leaves to the hosted gate is named, never asked and never run.
+        let hosted: BTreeSet<String> = recipe[0]
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("hosted_only "))
+            .map(str::to_owned)
+            .collect();
+        assert!(asked.is_disjoint(&hosted), "{asked:?} {hosted:?}");
         let named: BTreeSet<String> = Tier::ALL.iter().map(|t| t.name().to_owned()).collect();
-        assert_eq!(asked, named);
+        assert_eq!(&asked | &hosted, named);
         assert!(recipe[0].contains("cargo xtask gate-plan --shell"));
     }
 
@@ -7145,7 +7179,7 @@ GATE_FLAKES=/owned/flakes
 
     /// A heavy tier a `ci-job` job carries is skipped in the recipe and named as that job's, in
     /// `ci-job changed` or, for a job no round runs, in the nightly; `--heavy` brings it back; a
-    /// heavy tier no job carries stays in the recipe. No skip names hosted CI, which runs no tier.
+    /// heavy tier no job carries stays in the recipe.
     #[test]
     fn the_recipe_leaves_carried_heavy_tiers_to_ci_job_changed() {
         let pkgs = real();
@@ -7312,6 +7346,44 @@ GATE_FLAKES=/owned/flakes
             "{names:?}"
         );
         assert!(!names.contains("hylla-model"), "{names:?}");
+        // A blank package list is the wide split; the `rust-tests` job is skipped when `test` is false.
+        assert_eq!(docs["test"], "false", "{docs:?}");
+        assert_eq!(docs["test_parts"], all_parts(), "{docs:?}");
+        assert_eq!(tool["test_parts"], "[1]", "{tool:?}");
+        assert_eq!(unknown["test_parts"], all_parts(), "{unknown:?}");
+    }
+
+    /// The matrix list of every hosted test part, `[1,...,HOSTED_TEST_PARTS]`.
+    fn all_parts() -> String {
+        let list: Vec<String> = (1..=HOSTED_TEST_PARTS).map(|k| k.to_string()).collect();
+        format!("[{}]", list.join(","))
+    }
+
+    /// A narrow selection runs its hosted tests as one part; a wide one, every package or a blank
+    /// list as `HOSTED_TEST_PARTS`.
+    #[test]
+    fn the_hosted_test_parts_follow_the_selection_size() {
+        let six = all_parts();
+        let six = six.as_str();
+        let cases: &[(&str, &str, &str)] = &[
+            ("nothing selected", "", six),
+            ("xtask alone", "xtask", "[1]"),
+            ("two packages", "mapeq xtask", "[1]"),
+            (
+                "the most for one part",
+                "hylla-cli hylla-core hylla-mcp xtask",
+                "[1]",
+            ),
+            (
+                "one more than one part holds",
+                "hylla-cli hylla-core hylla-ingest hylla-mcp xtask",
+                six,
+            ),
+            ("every package", "--workspace", six),
+        ];
+        for (name, packages, want) in cases {
+            assert_eq!(hosted_test_parts(packages), *want, "{name}");
+        }
     }
 
     /// The macOS job runs exactly the reached packages that hold a macOS gate, and nothing when
@@ -9111,17 +9183,6 @@ GATE_FLAKES=/owned/flakes
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("cargo.log");
         let fake = dir.path().join("cargo");
-        // The xtask the recipe's `step()` reads the load through; `FAKE_XTASK_FAIL` makes it fail.
-        let xtask = dir.path().join("xtask");
-        std::fs::write(
-            &xtask,
-            "#!/bin/sh\nif [ -n \"$FAKE_XTASK_FAIL\" ]; then exit 1; fi\n\
-             echo \"gate-load: $3: load1 1.00 load5 2.00\"\n",
-        )
-        .unwrap();
-        let mut perms = std::fs::metadata(&xtask).unwrap().permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
-        std::fs::set_permissions(&xtask, perms).unwrap();
         std::fs::write(
             &fake,
             format!(
@@ -9148,8 +9209,6 @@ GATE_FLAKES=/owned/flakes
             .env_remove("GATE_HEAVY")
             .env_remove("GATE_BASE")
             .env_remove("FAKE_CARGO_FAIL_ON")
-            .env_remove("FAKE_XTASK_FAIL")
-            .env("GATE_XTASK", &xtask)
             .envs(env.iter().copied())
             .output()
             .expect("bash runs");
@@ -9208,23 +9267,6 @@ GATE_FLAKES=/owned/flakes
             "a passing run reads its flakes, then records its pass once"
         );
         assert!(out.contains("GATE_RESULT: PASS\n"), "{out}");
-        // Each step logs the load at its start and its end, around its own output.
-        let start = out.find("gate-load: stamp: start: load1 1.00 load5 2.00\n");
-        let end = out.find("gate-load: stamp: end: load1 1.00 load5 2.00\n");
-        assert!(
-            start.is_some_and(|s| end.is_some_and(|e| s < e)),
-            "the stamp step does not log its load: {out}"
-        );
-        // A load that cannot be read fails the gate, and records nothing.
-        let mut load_fails = passing.clone();
-        load_fails.push(("FAKE_XTASK_FAIL", "1"));
-        let (out, _) = with_fake_cargo(&script, &load_fails, "", 0);
-        assert!(
-            out.contains("GATE_RESULT: FAIL")
-                && out.contains("FAILED: the load at stamp's start")
-                && out.contains("FAILED: the load at stamp's end"),
-            "a load that cannot be read passed the gate: {out}"
-        );
         // The flake ledger's note is the verdict's suffix, word for word.
         let flaked = " (1 flakes re-run: e2e: playwright.config.ts [p] › a.spec.ts › t)";
         let (out, _) = with_fake_cargo(&script, &passing, flaked, 0);
@@ -9254,11 +9296,11 @@ GATE_FLAKES=/owned/flakes
         );
     }
 
-    /// Vitest and e2e run through `gate-flakes` with this run's
-    /// ledger, so no step reaches the verdict without the re-run rule, and `step()` reads the load
-    /// through the xtask the plan built, at the path cargo's alias builds it to.
+    /// E2e runs through `gate-flakes` with this run's ledger, so no step reaches the verdict
+    /// without the re-run rule, and the vitest tiers are left to the hosted gate, never run here;
+    /// `GATE_XTASK` is the xtask the plan built, at the path cargo's alias builds it to.
     #[test]
-    fn the_recipe_runs_vitest_and_e2e_under_the_load_flake_rule() {
+    fn the_recipe_runs_e2e_under_the_load_flake_rule() {
         let r = recipe();
         let flakes = "GATE_FLAKES=\"$GATE_TARGET/gate-flakes/";
         let defined = r.find(flakes).expect("the recipe names its flake ledger");
@@ -9266,58 +9308,16 @@ GATE_FLAKES=/owned/flakes
             defined < r.find("step() {").unwrap(),
             "GATE_FLAKES is set after step()"
         );
-        // step() reads the load through the xtask the plan builds.
+        // The real-app tier runs its job through the xtask the plan builds.
         assert!(
             r.find("GATE_XTASK=\"$GATE_TARGET/debug/xtask\"\n")
                 .is_some_and(|at| at < r.find("step() {").unwrap()),
             "GATE_XTASK is not set before step()"
         );
         let keep = "--run \"$GATE_FLAKES\" --keep-in \"$GATE_ROOT\"";
-        // The app's two vitest steps sit in its tier's block, each run only when the plan gave
-        // it arguments: vitest with none would watch.
-        let app = r
-            .split_once("if runs vitest-app; then\n")
-            .expect("the vitest-app tier is gated")
-            .1
-            .split_once("\nfi\n")
-            .expect("the vitest-app tier ends")
-            .0;
-        // Each step has its own suite name, so its inventory and work files are its own; the
-        // real-programs run comes after the unit run.
-        let mut at = Vec::new();
-        for (step, var, env) in [
-            ("vitest-app", "GATE_VITEST_APP", String::new()),
-            (
-                "vitest-real-programs",
-                "GATE_VITEST_REAL_PROGRAMS",
-                format!("{REAL_PROGRAMS_ENV}=1 "),
-            ),
-        ] {
-            let want = format!(
-                "[ ${{#{var}[@]}} -eq 0 ] || step {step} env {env}CARGO_TARGET_DIR=\"$GATE_TARGET\" \
-                 cargo xtask gate-flakes {step} {keep} -- \"${{{var}[@]}}\""
-            );
-            let line = app.lines().position(|l| l.trim() == want);
-            assert!(
-                line.is_some(),
-                "no `{want}` in the vitest-app block:\n{app}"
-            );
-            at.extend(line);
+        for want in ["hosted_only vitest-app", "hosted_only vitest-mobile"] {
+            assert!(r.lines().any(|l| l == want), "no `{want}` line");
         }
-        assert!(
-            at[0] < at[1],
-            "the real-programs run is not after the unit run:\n{app}"
-        );
-        let mobile = r
-            .lines()
-            .find(|l| l.starts_with("runs vitest-mobile && step vitest-mobile "))
-            .expect("no vitest-mobile step");
-        assert!(
-            mobile.ends_with(&format!(
-                "cargo xtask gate-flakes vitest-mobile {keep} -- \"${{GATE_VITEST_MOBILE[@]}}\""
-            )),
-            "{mobile}"
-        );
         let joined = r.replace("\\\n", " ");
         let open = "if runs e2e; then\n";
         let block = joined[joined.find(open).unwrap()..]
@@ -9342,7 +9342,7 @@ GATE_FLAKES=/owned/flakes
         assert!(
             code.iter()
                 .all(|l| !l.contains("pnpm test:e2e") && !l.contains("node_modules/.bin/vitest")),
-            "a step runs vitest or e2e outside the load-flake rule"
+            "a step runs vitest or e2e outside the recipe's rules"
         );
         // `cargo xtask` builds xtask's dev profile into CARGO_TARGET_DIR/debug, so GATE_XTASK is
         // the binary the plan just ran.

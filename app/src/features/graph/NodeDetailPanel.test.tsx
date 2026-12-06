@@ -92,17 +92,68 @@ describe("the Pin button", () => {
 });
 
 describe("the Open source button", () => {
-  /** A client whose detail never arrives and whose source read answers `answer`. */
+  const ARTIFACT = {
+    Artifact: { artifact_id: "github.com/me/z", branch: "main" },
+  } as const;
+  const SPAN = {
+    file_path: "src/z.rs",
+    start_byte: 0,
+    end_byte: 10,
+    start_line: 2,
+    start_col: 0,
+    end_line: 5,
+    end_col: 1,
+    region_hash: "ea797be75ac87c05",
+    file_raw_hash: "ea797be75ac87c05",
+    file_norm_hash: "eff696b098387009",
+  };
+
+  /** Node Z's detail, with `locator` as its span of a file. */
+  const detail = (locator: NodeDetail["node"]["core"]["locator"]) =>
+    ({
+      node: {
+        core: {
+          id: "Z",
+          scope: ARTIFACT,
+          kind: "concept.Concept",
+          name: "Z",
+          locator,
+          content: null,
+        },
+        version: { snapshot_start: 1, snapshot_end: null },
+        enrichment: null,
+      },
+      incoming: [],
+      outgoing: [],
+    }) as NodeDetail;
+
+  /** A client whose detail is a span of a file and whose source read answers
+   * `answer`. */
   function sourceClient(answer: NodeSource) {
     const nodeSource = vi.fn(() => Promise.resolve(answer));
     return {
       client: {
-        nodeDetail: () => new Promise(() => {}),
+        nodeDetail: () => Promise.resolve(detail(SPAN)),
         nodeSource,
       } as unknown as HyllaClient,
       nodeSource,
     };
   }
+
+  /** The panel, once the detail read has answered. */
+  async function renderAnswered(answered: HyllaClient, layout = WIDE) {
+    await act(async () => {
+      render(
+        <GraphLayoutProvider value={layout}>
+          <NodeDetailPanel client={answered} selectedFold={selectedFold} />
+        </GraphLayoutProvider>,
+      );
+    });
+  }
+
+  beforeEach(() => {
+    useGraphStore.setState({ scope: ARTIFACT });
+  });
 
   afterEach(() => {
     setSourceOpener(null);
@@ -118,7 +169,7 @@ describe("the Open source button", () => {
       start_line: 2,
       end_line: 5,
     });
-    render(<NodeDetailPanel client={client} selectedFold={selectedFold} />);
+    await renderAnswered(client);
     const button = screen.getByRole("button", {
       name: "Open source in the editor",
     });
@@ -126,7 +177,7 @@ describe("the Open source button", () => {
     await act(async () => {
       fireEvent.click(button);
     });
-    expect(nodeSource.mock.calls).toEqual([["Corpus", "Z"]]);
+    expect(nodeSource.mock.calls).toEqual([[ARTIFACT, "Z"]]);
     expect(open.mock.calls).toEqual([["/work/z.rs", 2, 5]]);
     expect(screen.queryByTestId("node-detail-no-source")).toBeNull();
   });
@@ -135,7 +186,7 @@ describe("the Open source button", () => {
     const open = vi.fn();
     setSourceOpener(open);
     const { client } = sourceClient({ kind: "no_source", reason: "no_root" });
-    render(<NodeDetailPanel client={client} selectedFold={selectedFold} />);
+    await renderAnswered(client);
     const button = screen.getByRole("button", {
       name: "Open source in the editor",
     }) as HTMLButtonElement;
@@ -162,10 +213,10 @@ describe("the Open source button", () => {
         end_line: 5,
       });
     const failing = {
-      nodeDetail: () => new Promise(() => {}),
+      nodeDetail: () => Promise.resolve(detail(SPAN)),
       nodeSource,
     } as unknown as HyllaClient;
-    render(<NodeDetailPanel client={failing} selectedFold={selectedFold} />);
+    await renderAnswered(failing);
     const button = screen.getByRole("button", {
       name: "Open source in the editor",
     });
@@ -185,7 +236,7 @@ describe("the Open source button", () => {
   it("turns the button on again when the graph's head moves", async () => {
     setSourceOpener(vi.fn());
     const { client } = sourceClient({ kind: "no_source", reason: "no_root" });
-    render(<NodeDetailPanel client={client} selectedFold={selectedFold} />);
+    await renderAnswered(client);
     const button = screen.getByRole("button", {
       name: "Open source in the editor",
     }) as HTMLButtonElement;
@@ -193,23 +244,22 @@ describe("the Open source button", () => {
       fireEvent.click(button);
     });
     expect(button.disabled).toBe(true);
-    act(() => {
+    await act(async () => {
       useGraphStore
         .getState()
         .setHead({ node_count: 1, edge_count: 0, max_snapshot: 2 });
     });
-    expect(button.disabled).toBe(false);
+    const again = screen.getByRole("button", {
+      name: "Open source in the editor",
+    }) as HTMLButtonElement;
+    expect(again.disabled).toBe(false);
     expect(screen.queryByTestId("node-detail-no-source")).toBeNull();
   });
 
-  it("is a finger's size where the panel's other buttons are", () => {
+  it("is a finger's size where the panel's other buttons are", async () => {
     setSourceOpener(vi.fn());
     const { client } = sourceClient({ kind: "no_source", reason: "no_root" });
-    render(
-      <GraphLayoutProvider value={PHONE}>
-        <NodeDetailPanel client={client} selectedFold={selectedFold} />
-      </GraphLayoutProvider>,
-    );
+    await renderAnswered(client, PHONE);
     expect(
       screen
         .getByRole("button", { name: "Open source in the editor" })
@@ -219,52 +269,16 @@ describe("the Open source button", () => {
 
   it("is not shown for a node that is part of no file", async () => {
     setSourceOpener(vi.fn());
-    const detail = (locator: NodeDetail["node"]["core"]["locator"]) =>
-      ({
-        node: {
-          core: {
-            id: "Z",
-            scope: "Corpus",
-            kind: "concept.Concept",
-            name: "Z",
-            locator,
-            content: null,
-          },
-          version: { snapshot_start: 1, snapshot_end: null },
-          enrichment: null,
-        },
-        incoming: [],
-        outgoing: [],
-      }) as NodeDetail;
     const cases = [
       { name: "a concept", locator: null, shown: false },
-      {
-        name: "a span of a file",
-        locator: {
-          file_path: "src/z.rs",
-          start_byte: 0,
-          end_byte: 10,
-          start_line: 2,
-          start_col: 0,
-          end_line: 5,
-          end_col: 1,
-          region_hash: "ea797be75ac87c05",
-          file_raw_hash: "ea797be75ac87c05",
-          file_norm_hash: "eff696b098387009",
-        },
-        shown: true,
-      },
+      { name: "a span of a file", locator: SPAN, shown: true },
     ];
     for (const { name, locator, shown } of cases) {
       const answered = {
         nodeDetail: () => Promise.resolve(detail(locator)),
         nodeSource: vi.fn(),
       } as unknown as HyllaClient;
-      await act(async () => {
-        render(
-          <NodeDetailPanel client={answered} selectedFold={selectedFold} />,
-        );
-      });
+      await renderAnswered(answered);
       expect(screen.getByTestId("node-detail-kind").textContent, name).toBe(
         "concept.Concept",
       );
@@ -276,14 +290,39 @@ describe("the Open source button", () => {
     }
   });
 
-  it("is not shown on the phone build, nor where no editor is mounted", () => {
+  it("is not shown while the node's detail is still loading", () => {
+    setSourceOpener(vi.fn());
+    const loading = {
+      nodeDetail: () => new Promise(() => {}),
+      nodeSource: vi.fn(),
+    } as unknown as HyllaClient;
+    render(<NodeDetailPanel client={loading} selectedFold={selectedFold} />);
+    expect(screen.queryByTestId("node-detail-open-source")).toBeNull();
+  });
+
+  it("is not shown in the corpus, where no checkout holds a node's file", async () => {
+    setSourceOpener(vi.fn());
+    useGraphStore.setState({ scope: "Corpus" });
+    const { client, nodeSource } = sourceClient({
+      kind: "no_source",
+      reason: "no_root",
+    });
+    await renderAnswered(client);
+    expect(screen.getByTestId("node-detail-kind").textContent).toBe(
+      "concept.Concept",
+    );
+    expect(screen.queryByTestId("node-detail-open-source")).toBeNull();
+    expect(nodeSource).not.toHaveBeenCalled();
+  });
+
+  it("is not shown on the phone build, nor where no editor is mounted", async () => {
     const { client } = sourceClient({ kind: "no_source", reason: "no_root" });
-    render(<NodeDetailPanel client={client} selectedFold={selectedFold} />);
+    await renderAnswered(client);
     expect(screen.queryByTestId("node-detail-open-source")).toBeNull();
     cleanup();
     setSourceOpener(vi.fn());
     vi.stubEnv("MODE", "mobile");
-    render(<NodeDetailPanel client={client} selectedFold={selectedFold} />);
+    await renderAnswered(client);
     expect(screen.queryByTestId("node-detail-open-source")).toBeNull();
   });
 });

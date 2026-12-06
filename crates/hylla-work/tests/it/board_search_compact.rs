@@ -630,16 +630,88 @@ async fn private_names_and_private_columns_never_reach_the_compact_index() {
 }
 
 /// The real store, with writes queued to land just before its next keyword
-/// reads: a close between a search's pin and its index read.
-struct CloseBeforeSearch {
+/// reads: a close between a search's pin and its index read. With `cap`, a
+/// keyword read returns at most that many hits a page, as a store may.
+pub(super) struct CloseBeforeSearch {
     inner: Arc<dyn Storage>,
+    cap: Option<std::num::NonZeroU32>,
     writes: std::sync::Mutex<VecDeque<BoxFuture<'static, ()>>>,
     searches: AtomicUsize,
     /// How many walks of the entry hits were asked of the store.
     entry_walks: AtomicUsize,
+    /// What the store does to the cursor each keyword read returns.
+    cursors: CursorFault,
+    /// The first cursor a keyword read returned.
+    first_cursor: std::sync::Mutex<Option<Cursor>>,
+    /// Whether a keyword read returned a cursor it had returned before.
+    repeated: std::sync::atomic::AtomicBool,
+    /// Whether the store scores a few rows alone and lists its words, as the
+    /// real store does, so a paged search walks its hits.
+    walks: bool,
+    /// Whether `cap` pages only a read that asks for fewer hits than any.
+    cap_bounded_only: bool,
 }
 
+/// What a store does to the cursor of each keyword read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CursorFault {
+    /// Each read names the page after it.
+    Honest,
+    /// A read sent a cursor names that same cursor again: it never advances.
+    RepeatsSent,
+    /// A read past the second names the first cursor again: a cycle.
+    RepeatsFirst,
+}
+
+/// Keyword reads past this many fail the search: a walk that pages forever
+/// ends with an error, not a hang.
+const READ_CAP: usize = 2_000;
+
 impl CloseBeforeSearch {
+    /// `inner`, its keyword reads paged at `cap` hits, with no write queued.
+    pub(super) fn capped(inner: Arc<dyn Storage>, cap: std::num::NonZeroU32) -> Self {
+        Self::paging(inner, Some(cap), CursorFault::Honest)
+    }
+
+    /// As [`Self::paging`], but `cap` pages only a read that asks for fewer
+    /// hits than any: a read of every hit comes in one page.
+    pub(super) fn paging_bounded(
+        inner: Arc<dyn Storage>,
+        cap: std::num::NonZeroU32,
+        cursors: CursorFault,
+    ) -> Self {
+        Self {
+            cap_bounded_only: true,
+            ..Self::paging(inner, Some(cap), cursors)
+        }
+    }
+
+    /// `inner`, its keyword reads paged at `cap` hits when given, each
+    /// read's cursor as `cursors` says.
+    pub(super) fn paging(
+        inner: Arc<dyn Storage>,
+        cap: Option<std::num::NonZeroU32>,
+        cursors: CursorFault,
+    ) -> Self {
+        Self {
+            inner,
+            cap,
+            writes: std::sync::Mutex::new(VecDeque::new()),
+            searches: AtomicUsize::new(0),
+            entry_walks: AtomicUsize::new(0),
+            cursors,
+            first_cursor: std::sync::Mutex::new(None),
+            repeated: std::sync::atomic::AtomicBool::new(false),
+            walks: true,
+            cap_bounded_only: false,
+        }
+    }
+
+    /// Whether a keyword read returned a cursor it had returned before.
+    pub(super) fn repeated(&self) -> bool {
+        self.repeated.load(Ordering::SeqCst)
+    }
+
     async fn land_next_write(&self) {
         self.searches.fetch_add(1, Ordering::SeqCst);
         let write = self.writes.lock().expect("writes").pop_front();
@@ -785,9 +857,69 @@ impl Storage for CloseBeforeSearch {
     async fn high_water(&self, scope: &Scope) -> Result<Snapshot, StorageError> {
         self.inner.high_water(scope).await
     }
-    async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
+    async fn search(&self, mut q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
         self.land_next_write().await;
-        self.inner.search(q).await
+        if self.searches.load(Ordering::SeqCst) > READ_CAP {
+            return Err(StorageError::WorkEmbeddingJobUnsupported);
+        }
+        if let Some(cap) = self.cap
+            && !(self.cap_bounded_only && q.page_rows.is_none_or(|rows| rows == NonZeroU32::MAX))
+        {
+            q.page_rows = Some(q.page_rows.map_or(cap, |rows| rows.min(cap)));
+        }
+        let sent = q.after.clone();
+        let mut page = self.inner.search(q).await?;
+        let Some(next) = page.next_cursor.clone() else {
+            return Ok(page);
+        };
+        let mut first = self.first_cursor.lock().expect("first cursor");
+        let again = match (self.cursors, sent) {
+            (CursorFault::RepeatsSent, Some(sent)) => Some(sent),
+            (CursorFault::RepeatsFirst, Some(sent)) if first.as_ref() != Some(&sent) => {
+                first.clone()
+            }
+            _ => None,
+        };
+        first.get_or_insert(next);
+        if let Some(again) = again {
+            self.repeated.store(true, Ordering::SeqCst);
+            page.next_cursor = Some(again);
+        }
+        Ok(page)
+    }
+    async fn keyword_terms_at(
+        &self,
+        scope: &Scope,
+        words: &[String],
+        prefix: Option<&str>,
+        at: Snapshot,
+    ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
+        if !self.walks {
+            return Err(StorageError::WorkBoardReadUnsupported);
+        }
+        self.inner.keyword_terms_at(scope, words, prefix, at).await
+    }
+    async fn keyword_terms_of(
+        &self,
+        scope: &Scope,
+        words: &[String],
+        rows: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
+        if !self.walks {
+            return Err(StorageError::WorkBoardReadUnsupported);
+        }
+        self.inner.keyword_terms_of(scope, words, rows, at).await
+    }
+    async fn keyword_hits_of(
+        &self,
+        q: SearchQuery,
+        rows: &[NodeId],
+    ) -> Result<Vec<SearchHit>, StorageError> {
+        if !self.walks {
+            return Err(StorageError::WorkBoardReadUnsupported);
+        }
+        self.inner.keyword_hits_of(q, rows).await
     }
     async fn keyword_prefix_ids(
         &self,
@@ -830,6 +962,12 @@ async fn racing(
     let raced = card(&plain, "raced", "backlog", "raced heading", "pangolin").await;
     let store = Arc::new(CloseBeforeSearch {
         inner: Arc::clone(plain.storage()),
+        cap: None,
+        cursors: CursorFault::Honest,
+        first_cursor: std::sync::Mutex::new(None),
+        repeated: std::sync::atomic::AtomicBool::new(false),
+        walks: false,
+        cap_bounded_only: false,
         writes: std::sync::Mutex::new(VecDeque::new()),
         searches: AtomicUsize::new(0),
         entry_walks: AtomicUsize::new(0),

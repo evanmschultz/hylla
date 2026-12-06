@@ -315,11 +315,17 @@ fn phones() -> MutexGuard<'static, Vec<Phone>> {
 struct Valve {
     state: Mutex<ValveState>,
     changed: Notify,
+    /// A second handle on the phone's socket, so a test can see what has arrived unread. The
+    /// phone's stream takes it back when dropped, so it never holds the socket open.
+    #[cfg(unix)]
+    socket: Mutex<Option<std::net::TcpStream>>,
 }
 
 #[derive(Debug, Default)]
 struct ValveState {
     held: bool,
+    /// Every write, flush and shutdown fails from now on, as with a peer that has gone.
+    failed: bool,
     /// The phone tried a write since the last hold.
     entered: bool,
     /// Every task with a write, flush or shutdown waiting on the hold, each once.
@@ -348,6 +354,13 @@ impl Valve {
         true
     }
 
+    /// The error every write, flush and shutdown gets once failed; `None` while not.
+    fn failure(&self) -> Option<std::io::Error> {
+        self.state()
+            .failed
+            .then(|| std::io::ErrorKind::BrokenPipe.into())
+    }
+
     /// Opens the valve and wakes every waiting write, flush and shutdown.
     fn open(&self) {
         let writers = {
@@ -360,7 +373,8 @@ impl Valve {
 }
 
 /// The phone's writes on one link. Held, every write, flush and shutdown the phone tries stays
-/// pending until [`Self::release`], as with a peer whose socket has no room left; reads pass.
+/// pending until [`Self::release`], as with a peer whose socket has no room left; failed
+/// ([`Self::fail`]), each one fails. Reads pass either way.
 #[derive(Clone, Debug)]
 pub struct PhoneWrites(Arc<Valve>);
 
@@ -396,6 +410,33 @@ impl PhoneWrites {
     pub fn release(&self) {
         self.0.open();
     }
+
+    /// Fails every write, flush and shutdown from now on with a broken pipe, the ones waiting on
+    /// a hold too, as with a desktop that has gone; reads still pass.
+    pub fn fail(&self) {
+        self.0.state().failed = true;
+        self.0.open();
+    }
+
+    /// Returns once the phone's socket holds bytes the phone has not read. A desktop's send can
+    /// finish before its bytes reach the phone's socket, since loopback may deliver them later.
+    #[cfg(unix)]
+    pub async fn unread(&self) {
+        let socket = self
+            .0
+            .socket
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .expect("the phone's socket is open")
+            .try_clone()
+            .expect("a third handle on the phone's socket");
+        let socket = TcpStream::from_std(socket).expect("register the second handle");
+        tokio::time::timeout(WAIT, socket.peek(&mut [0u8; 1]))
+            .await
+            .expect("bytes reached the phone's socket within the bound")
+            .expect("peek at the phone's socket");
+    }
 }
 
 /// The phone's TCP stream as the client writes through it under this feature: the same stream,
@@ -410,6 +451,10 @@ pub(crate) struct PhoneStream {
 impl PhoneStream {
     pub(crate) fn new(tcp: TcpStream) -> Self {
         let valve = Arc::new(Valve::default());
+        #[cfg(unix)]
+        if let Ok(socket) = std::os::fd::AsFd::as_fd(&tcp).try_clone_to_owned() {
+            *valve.socket.lock().unwrap_or_else(PoisonError::into_inner) = Some(socket.into());
+        }
         if let (Ok(phone), Ok(desktop)) = (tcp.local_addr(), tcp.peer_addr()) {
             phones().push(((phone, desktop), valve.clone()));
         }
@@ -420,6 +465,12 @@ impl PhoneStream {
 impl Drop for PhoneStream {
     fn drop(&mut self) {
         phones().retain(|(_, valve)| !Arc::ptr_eq(valve, &self.valve));
+        #[cfg(unix)]
+        self.valve
+            .socket
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         self.valve.open();
     }
 }
@@ -441,6 +492,9 @@ impl AsyncWrite for PhoneStream {
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         let this = self.get_mut();
+        if let Some(failure) = this.valve.failure() {
+            return Poll::Ready(Err(failure));
+        }
         if this.valve.holds(cx) {
             return Poll::Pending;
         }
@@ -449,6 +503,9 @@ impl AsyncWrite for PhoneStream {
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         let this = self.get_mut();
+        if let Some(failure) = this.valve.failure() {
+            return Poll::Ready(Err(failure));
+        }
         if this.valve.holds(cx) {
             return Poll::Pending;
         }
@@ -457,6 +514,9 @@ impl AsyncWrite for PhoneStream {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         let this = self.get_mut();
+        if let Some(failure) = this.valve.failure() {
+            return Poll::Ready(Err(failure));
+        }
         if this.valve.holds(cx) {
             return Poll::Pending;
         }
