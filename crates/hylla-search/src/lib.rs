@@ -117,14 +117,6 @@ pub enum SearchError {
         input: &'static str,
     },
 
-    /// A concept sense node holds no grounded summary. Mint refuses a blank one at the candidate
-    /// gate and again in storage, so this is bad data, never a state a group may show.
-    #[error("concept `{concept_id}` has no grounded summary")]
-    ConceptWithoutSummary {
-        /// The concept sense node whose summary is blank or absent.
-        concept_id: hylla_model::NodeId,
-    },
-
     /// The host's record of where an artifact's checkout is on this machine
     /// could not be read, or holds a root that is not an absolute UTF-8 path
     /// ([`analytics::node_source()`]).
