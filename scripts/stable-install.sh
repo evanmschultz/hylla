@@ -143,7 +143,8 @@
 #     no fewer rows. The tables come from the copy itself. LIVE_SHRINK_ANY names the tables that
 #     shrink by design; LIVE_SHRINK_ON_MIGRATION names those a migration step deletes from, which
 #     may shrink only when the schema version rose. A table of the copy that is gone from the live
-#     file passes only when the schema version rose and one of the two lists names it.
+#     file passes only when the schema version rose and one of the two lists names it, or when
+#     the settings migration through version 82 drops one of its three empty command tables.
 #   - Needs the same app process running, and no new or changed refusal file, after the checks
 #     and again just before this install's backup is removed.
 # A check that fails, cannot run or times out removes nothing more: not this install's backup,
@@ -158,7 +159,7 @@
 # row the copy does not report proves damage); and a table with
 # fewer rows than the copy that the shrink lists do not let shrink (a person may delete a card
 # between the backup and the check). A table of the copy that is gone from the live file proves
-# damage unless the shrink lists let it go. The same answer from the backup copy proves nothing. A
+# damage unless the shrink lists or the settings migration above let it go. The same answer from the backup copy proves nothing. A
 # damaged file often makes sqlite3 answer so ("database disk image is malformed") rather than with
 # a whole answer, and the backup may then be the only good copy. Which exits count is said at
 # live_query; sqlite's error text is never read to decide. On proven damage the install writes the
@@ -645,6 +646,7 @@ backups_dir_resolve() {
     WHY="the backups folder is missing or not a folder: $BACKUPS"; return 1
   fi
   BACKUPS_REAL="$(cd -P -- "$BACKUPS" && pwd -P)" || { WHY="cannot resolve $BACKUPS"; return 1; }
+  BACKUPS_DEV="$(stat -f %d -- "$BACKUPS_REAL")" || { WHY="cannot read the device of $BACKUPS_REAL"; return 1; }
 }
 
 # One install or clean-up at a time. The trap removes only a lock this run made.
@@ -1811,10 +1813,10 @@ live_may_shrink() {
   return 1
 }
 
-# live_rows <live file> <copy> <copy's schema version>: every table of the copy is in the live
+# live_rows <live file> <copy> <copy's schema version> <database name>: every table of the copy is in the live
 # file with no fewer rows, but for the tables live_may_shrink names. Each side's counts come from
 # one statement, so from one snapshot. Every table of the copy is judged: a gone table proves
-# damage unless live_may_shrink names it; a table with fewer rows fails the check and proves
+# damage unless a migration lets it go; a table with fewer rows fails the check and proves
 # nothing, since a person may delete rows between the backup and the check.
 live_rows() {
   local live="$1" copy="$2" cv="$3" tables have t sql='' n=0 i line cn ln
@@ -1831,6 +1833,14 @@ live_rows() {
     case "$have" in
       *"$NL$t$NL"*) ;;
       *)
+        # Settings migration 82 drops these unused tables. Keep the backup if one held data.
+        case "$4:$t" in
+          settings.db:command_continuations | settings.db:command_outbox | settings.db:command_reattach_operations)
+            if test "$cv" -lt 82 && test "$LV" -ge 82; then
+              live_query "$copy" "SELECT EXISTS(SELECT 1 FROM \"$t\");" || { LF_WHY="the backup copy's rows cannot be read: $LF_WHY"; return 1; }
+              test "$LQ" != 0 || continue
+            fi ;;
+        esac
         if test "$LV" -gt "$cv" && live_may_shrink "$t" "$cv"; then continue; fi
         LF_DAMAGE=1 LF_WHY="table $t is gone"; return 1 ;;
     esac
@@ -1868,7 +1878,7 @@ live_rows() {
 # the live file with an error (live_query_live). A whole answer from the live file that is not what
 # a database gives proves damage too: a schema version that is not a number, counts that are not
 # one per table, a count that cannot be read, an empty journal mode, and a table gone that the
-# shrink lists do not let go (live_rows). A journal mode that reads but is not wal is a setting,
+# migration rules do not let go (live_rows). A journal mode that reads but is not wal is a setting,
 # not damage: one line in the log notes it and the checks go on. These fail the check and leave
 # it empty: foreign key rows that the backup copy reports
 # too, row for row, or whose copy's rows cannot be listed; and a table with fewer rows than the
@@ -1912,7 +1922,7 @@ live_check_db() {
     return 1
   fi
   LF_CHECK=rows
-  live_rows "$live" "$copy" "$cv"
+  live_rows "$live" "$copy" "$cv" "$1"
 }
 
 # The whole live check after a passed swap: the new app has finished opening the databases, it
