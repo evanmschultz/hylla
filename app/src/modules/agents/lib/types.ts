@@ -27,7 +27,7 @@ export type AgentSignal =
   | {
       id: number;
       /**
-       * The whole of where the terminal's agent stands, told to a phone that
+       * The whole of where the terminal's agent stands, told to a page that
        * was away for the signals that put it there.
        */
       kind: "now";
@@ -35,6 +35,12 @@ export type AgentSignal =
       agent: string | null;
       state: AgentState | null;
       idle: boolean;
+      /**
+       * Rebuilt from the terminal's replay as a page attached: an earlier run
+       * of the app may already have told this wait, so it is only a bell row
+       * until the agent asks again live.
+       */
+      replayed?: boolean;
     };
 
 export type AgentSession = {
@@ -47,6 +53,11 @@ export type AgentSession = {
   attentionSince: number | null;
   /** This wait for the person was already a notice; set until the state changes. */
   attentionNoticed?: boolean;
+  /**
+   * This wait, rebuilt from a replay, is already a bell row; set until the
+   * state changes. It is not a notice: the first live ask is still told.
+   */
+  attentionBelled?: boolean;
 };
 
 export type AgentNotification = {
