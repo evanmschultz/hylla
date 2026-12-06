@@ -232,12 +232,6 @@ fn statements(layout: Layout) -> Vec<(&'static str, String)> {
                 .to_owned(),
         ),
         (
-            "ingest_checkpoint::RETAINED_SUMMARY_ROW_SQL",
-            crate::ingest_checkpoint::RETAINED_SUMMARY_ROW_SQL
-                .get(layout)
-                .to_owned(),
-        ),
-        (
             "ingest_checkpoint::CLOSED_EDGE_OPEN_AT_BASE_SQL",
             crate::ingest_checkpoint::CLOSED_EDGE_OPEN_AT_BASE_SQL
                 .get(layout)
@@ -372,6 +366,129 @@ fn statements(layout: Layout) -> Vec<(&'static str, String)> {
         (
             "vector::VECTOR_HEAD_SQL",
             crate::vector::VECTOR_HEAD_SQL.get(layout).to_owned(),
+        ),
+        (
+            "node_rows::CLOSE_AT_EVICT_SQL",
+            crate::node_rows::CLOSE_AT_EVICT_SQL.get(layout).to_owned(),
+        ),
+        (
+            "node_rows::CLOSE_AT_APPLY_SQL",
+            crate::node_rows::CLOSE_AT_APPLY_SQL.get(layout).to_owned(),
+        ),
+        (
+            "node_rows::CLOSE_AT_ADVANCE_SQL",
+            crate::node_rows::CLOSE_AT_ADVANCE_SQL
+                .get(layout)
+                .to_owned(),
+        ),
+        (
+            "node_rows::ADVANCE_IN_PLACE_SQL",
+            crate::node_rows::ADVANCE_IN_PLACE_SQL
+                .get(layout)
+                .to_owned(),
+        ),
+        (
+            "node_rows::PROMOTE_OPEN_SQL",
+            crate::node_rows::PROMOTE_OPEN_SQL.get(layout).to_owned(),
+        ),
+        (
+            "node_rows::PROMOTE_PRE_SESSION_CLOSE_SQL",
+            crate::node_rows::PROMOTE_PRE_SESSION_CLOSE_SQL
+                .get(layout)
+                .to_owned(),
+        ),
+        (
+            "node_rows::DELETE_WORKING_RESIDUE_SQL",
+            crate::node_rows::DELETE_WORKING_RESIDUE_SQL
+                .get(layout)
+                .to_owned(),
+        ),
+        (
+            "node_rows::REOPEN_GUARDED_SQL",
+            crate::node_rows::REOPEN_GUARDED_SQL.get(layout).to_owned(),
+        ),
+        (
+            "edge_rows::CLOSE_AT_EVICT_SQL",
+            crate::edge_rows::CLOSE_AT_EVICT_SQL.get(layout).to_owned(),
+        ),
+        (
+            "edge_rows::CLOSE_AT_APPLY_SQL",
+            crate::edge_rows::CLOSE_AT_APPLY_SQL.get(layout).to_owned(),
+        ),
+        (
+            "edge_rows::CLOSE_AT_ADVANCE_SQL",
+            crate::edge_rows::CLOSE_AT_ADVANCE_SQL
+                .get(layout)
+                .to_owned(),
+        ),
+        (
+            "edge_rows::PROMOTE_OPEN_SQL",
+            crate::edge_rows::PROMOTE_OPEN_SQL.get(layout).to_owned(),
+        ),
+        (
+            "edge_rows::PROMOTE_PRE_SESSION_CLOSE_SQL",
+            crate::edge_rows::PROMOTE_PRE_SESSION_CLOSE_SQL
+                .get(layout)
+                .to_owned(),
+        ),
+        (
+            "edge_rows::DELETE_WORKING_RESIDUE_SQL",
+            crate::edge_rows::DELETE_WORKING_RESIDUE_SQL
+                .get(layout)
+                .to_owned(),
+        ),
+        (
+            "edge_rows::REOPEN_EDGE_GUARDED_SQL",
+            crate::edge_rows::REOPEN_EDGE_GUARDED_SQL
+                .get(layout)
+                .to_owned(),
+        ),
+        (
+            "embedding_rows::CLOSE_RETIRED_SQL",
+            crate::embedding_rows::CLOSE_RETIRED_SQL
+                .get(layout)
+                .to_owned(),
+        ),
+        (
+            "embedding_rows::CLOSE_SWEPT_SQL",
+            crate::embedding_rows::CLOSE_SWEPT_SQL
+                .get(layout)
+                .to_owned(),
+        ),
+        (
+            "embedding_rows::CLOSE_OPEN_FACET_SQL",
+            crate::embedding_rows::CLOSE_OPEN_FACET_SQL
+                .get(layout)
+                .to_owned(),
+        ),
+        (
+            "embedding_rows::DELETE_RETIRED_AT_START_SQL",
+            crate::embedding_rows::DELETE_RETIRED_AT_START_SQL
+                .get(layout)
+                .to_owned(),
+        ),
+        (
+            "embedding_rows::DELETE_OPEN_AT_START_SQL",
+            crate::embedding_rows::DELETE_OPEN_AT_START_SQL
+                .get(layout)
+                .to_owned(),
+        ),
+        (
+            "board_text::OUTRUN_SQL",
+            crate::board_text::OUTRUN_SQL.get(layout).to_owned(),
+        ),
+        (
+            "reads::WORKING_BAND_STATE_SQL",
+            crate::reads::WORKING_BAND_STATE_SQL.get(layout).to_owned(),
+        ),
+        (
+            "reads::node_pairs_sql()",
+            crate::reads::node_pairs_sql(layout),
+        ),
+        ("reads::get_node_sql()", crate::reads::get_node_sql(layout)),
+        (
+            "board_text::qualifies(\"NEW\")",
+            crate::board_text::qualifies(layout, "NEW"),
         ),
     ]
 }
@@ -1138,10 +1255,6 @@ CREATE INDEX IF NOT EXISTS idx_nodes_open
                  )"#,
     ),
     (
-        "ingest_checkpoint::RETAINED_SUMMARY_ROW_SQL",
-        r#"SELECT kind, name, content, locator_json, uuid, enrichment_json FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND snapshot_start=?4 AND snapshot_end IS NULL"#,
-    ),
-    (
         "ingest_checkpoint::CLOSED_EDGE_OPEN_AT_BASE_SQL",
         r#"SELECT 1 FROM edges
          WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
@@ -1504,6 +1617,226 @@ END"#,
     ),
     ("vector::EXACT_TOP_K_M_OPEN", r#"m.snapshot_end IS NULL"#),
     ("vector::VECTOR_HEAD_SQL", r#"n.snapshot_end IS NULL"#),
+    (
+        "node_rows::CLOSE_AT_EVICT_SQL",
+        r#"UPDATE nodes SET snapshot_end = ?1
+                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                   AND node_id = ?5 AND snapshot_start = ?6 AND snapshot_end IS NULL"#,
+    ),
+    (
+        "node_rows::CLOSE_AT_APPLY_SQL",
+        r#"UPDATE nodes SET snapshot_end = ?1
+         WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
+           AND snapshot_start = ?6 AND snapshot_end IS NULL"#,
+    ),
+    (
+        "node_rows::CLOSE_AT_ADVANCE_SQL",
+        r#"UPDATE nodes SET snapshot_end = ?1
+                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
+                   AND snapshot_start = ?6 AND snapshot_end IS NULL"#,
+    ),
+    (
+        "node_rows::ADVANCE_IN_PLACE_SQL",
+        r#"UPDATE nodes
+                    SET snapshot_start = ?1, kind = ?2, name = ?3, file_path = ?4,
+                        locator_json = ?5, content = ?6
+                 WHERE scope_kind = ?7 AND artifact_id = ?8 AND branch = ?9 AND node_id = ?10
+                   AND snapshot_start = ?11 AND snapshot_end IS NULL"#,
+    ),
+    (
+        "node_rows::PROMOTE_OPEN_SQL",
+        r#"UPDATE nodes SET snapshot_start = ?1
+                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                   AND snapshot_start > ?5 AND snapshot_start < ?6
+                   AND snapshot_end IS NULL
+                 RETURNING node_id"#,
+    ),
+    (
+        "node_rows::PROMOTE_PRE_SESSION_CLOSE_SQL",
+        r#"UPDATE nodes SET snapshot_end = ?1
+                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                   AND (snapshot_start % ?6 = 0 OR snapshot_start < ?6)
+                   AND snapshot_end > ?5 AND snapshot_end < ?1 AND snapshot_end < 9223372036854775807
+                 RETURNING node_id"#,
+    ),
+    (
+        "node_rows::DELETE_WORKING_RESIDUE_SQL",
+        r#"DELETE FROM nodes
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND snapshot_start > ?4 AND snapshot_start < ?5
+                   AND snapshot_end IS NOT NULL AND +snapshot_end < 9223372036854775807
+                 RETURNING node_id"#,
+    ),
+    (
+        "node_rows::REOPEN_GUARDED_SQL",
+        r#"UPDATE nodes SET snapshot_end = NULL
+     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+       AND (snapshot_start % ?4 = 0 OR snapshot_start < ?4)
+       AND snapshot_end IS NOT NULL AND snapshot_end < 9223372036854775807 AND snapshot_end >= ?4 AND snapshot_end % ?4 != 0
+       AND NOT EXISTS (
+           SELECT 1 FROM nodes AS later
+            WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
+              AND later.node_id = nodes.node_id
+              AND (
+                  (later.snapshot_end IS NULL AND (later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4))
+                  OR ((later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4) AND later.snapshot_start > nodes.snapshot_start)
+                  OR (later.snapshot_end IS NOT NULL AND (later.snapshot_end % ?4 = 0 OR later.snapshot_end < ?4) AND later.snapshot_end > nodes.snapshot_start)
+              )
+       )
+     RETURNING 1"#,
+    ),
+    (
+        "edge_rows::CLOSE_AT_EVICT_SQL",
+        r#"UPDATE edges SET snapshot_end = ?1
+             WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+               AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
+               AND snapshot_start = ?9 AND snapshot_end IS NULL"#,
+    ),
+    (
+        "edge_rows::CLOSE_AT_APPLY_SQL",
+        r#"UPDATE edges SET snapshot_end = ?1
+         WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+           AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
+           AND snapshot_start = ?9 AND snapshot_end IS NULL"#,
+    ),
+    (
+        "edge_rows::CLOSE_AT_ADVANCE_SQL",
+        r#"UPDATE edges SET snapshot_end = ?1
+                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                   AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
+                   AND snapshot_start = ?9 AND snapshot_end IS NULL"#,
+    ),
+    (
+        "edge_rows::PROMOTE_OPEN_SQL",
+        r#"UPDATE edges SET snapshot_start = ?1
+                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                   AND snapshot_start > ?5 AND snapshot_start < ?6
+                   AND snapshot_end IS NULL
+                 RETURNING 1"#,
+    ),
+    (
+        "edge_rows::PROMOTE_PRE_SESSION_CLOSE_SQL",
+        r#"UPDATE edges SET snapshot_end = ?1
+                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                   AND (snapshot_start % ?6 = 0 OR snapshot_start < ?6)
+                   AND snapshot_end > ?5 AND snapshot_end < ?1 AND snapshot_end < 9223372036854775807
+                 RETURNING 1"#,
+    ),
+    (
+        "edge_rows::DELETE_WORKING_RESIDUE_SQL",
+        r#"DELETE FROM edges
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND snapshot_start > ?4 AND snapshot_start < ?5
+                   AND snapshot_end IS NOT NULL AND +snapshot_end < 9223372036854775807
+                 RETURNING 1"#,
+    ),
+    (
+        "edge_rows::REOPEN_EDGE_GUARDED_SQL",
+        r#"UPDATE edges SET snapshot_end = NULL
+     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+       AND (snapshot_start % ?4 = 0 OR snapshot_start < ?4)
+       AND snapshot_end IS NOT NULL AND snapshot_end < 9223372036854775807 AND snapshot_end >= ?4 AND snapshot_end % ?4 != 0
+       AND NOT EXISTS (
+           SELECT 1 FROM edges AS later
+            WHERE later.scope_kind = ?1 AND later.artifact_id = ?2 AND later.branch = ?3
+              AND later.from_id = edges.from_id AND later.to_id = edges.to_id
+              AND later.edge_family = edges.edge_family AND later.relation_kind = edges.relation_kind
+              AND (
+                  (later.snapshot_end IS NULL AND (later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4))
+                  OR ((later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4) AND later.snapshot_start > edges.snapshot_start)
+                  OR (later.snapshot_end IS NOT NULL AND (later.snapshot_end % ?4 = 0 OR later.snapshot_end < ?4) AND later.snapshot_end > edges.snapshot_start)
+              )
+       )
+     RETURNING 1"#,
+    ),
+    (
+        "embedding_rows::CLOSE_RETIRED_SQL",
+        r#"UPDATE node_embeddings SET snapshot_end = ?7
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                       AND node_id = ?4 AND facet = ?5 AND snapshot_start = ?6
+                       AND snapshot_end IS NULL
+                     RETURNING 1"#,
+    ),
+    (
+        "embedding_rows::CLOSE_SWEPT_SQL",
+        r#"UPDATE node_embeddings SET snapshot_end = ?7
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND node_id = ?4 AND facet = ?5 AND snapshot_start = ?6
+                   AND snapshot_end IS NULL
+                 RETURNING 1"#,
+    ),
+    (
+        "embedding_rows::CLOSE_OPEN_FACET_SQL",
+        r#"UPDATE node_embeddings SET snapshot_end = ?6
+                                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                                   AND node_id = ?4 AND facet = ?5 AND snapshot_end IS NULL"#,
+    ),
+    (
+        "embedding_rows::DELETE_RETIRED_AT_START_SQL",
+        r#"DELETE FROM node_embeddings
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                       AND node_id = ?4 AND facet = ?5 AND snapshot_start = ?6
+                       AND snapshot_end IS NULL
+                     RETURNING 1"#,
+    ),
+    (
+        "embedding_rows::DELETE_OPEN_AT_START_SQL",
+        r#"DELETE FROM node_embeddings
+                                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                                   AND node_id = ?4 AND facet = ?5 AND snapshot_start = ?6
+                                   AND snapshot_end IS NULL"#,
+    ),
+    (
+        "board_text::OUTRUN_SQL",
+        r#"SELECT EXISTS(SELECT 1 FROM nodes WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND snapshot_end IS NOT NULL AND snapshot_end < 9223372036854775807 AND snapshot_end > ?4 AND kind IN ('work.card','work.comment','work.question','work.answer','work.outcome','work.attachment'))"#,
+    ),
+    (
+        "reads::WORKING_BAND_STATE_SQL",
+        r#"SELECT
+                     (SELECT COUNT(*) FROM nodes
+                       WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                         AND ((snapshot_start >= ?1 AND snapshot_start % ?1 != 0)
+                              OR (snapshot_end IS NOT NULL AND snapshot_end < 9223372036854775807
+                                   AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0)))
+                   + (SELECT COUNT(*) FROM edges
+                       WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                         AND ((snapshot_start >= ?1 AND snapshot_start % ?1 != 0)
+                              OR (snapshot_end IS NOT NULL AND snapshot_end < 9223372036854775807
+                                   AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0))) AS row_count,
+                     (SELECT MAX(v) FROM (
+                          SELECT snapshot_start AS v FROM nodes
+                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                             AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
+                          UNION ALL
+                          SELECT snapshot_end AS v FROM nodes
+                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                             AND snapshot_end IS NOT NULL AND snapshot_end < 9223372036854775807
+                             AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
+                          UNION ALL
+                          SELECT snapshot_start AS v FROM edges
+                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                             AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
+                          UNION ALL
+                          SELECT snapshot_end AS v FROM edges
+                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                             AND snapshot_end IS NOT NULL AND snapshot_end < 9223372036854775807
+                             AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
+                     )) AS max_working"#,
+    ),
+    (
+        "reads::node_pairs_sql()",
+        r#"SELECT scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB) AS kind, CAST(name AS BLOB) AS name, locator_json, snapshot_start, snapshot_end, enrichment_json, CAST(content AS BLOB) AS content, veracity, embedding_rejected, external_calls_json, split_label_json, structural_only, requested.key FROM json_each(?1) AS requested CROSS JOIN nodes WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = json_extract(requested.value, '$[0]') AND snapshot_start <= json_extract(requested.value, '$[1]') AND CASE WHEN json_extract(requested.value, '$[1]') % ?5 = 0 THEN (snapshot_start < ?5 OR snapshot_start % ?5 = 0) AND (snapshot_end IS NULL OR (snapshot_end > json_extract(requested.value, '$[1]') AND snapshot_end % ?5 = 0) OR (snapshot_end >= ?5 AND snapshot_end % ?5 <> 0 AND NOT EXISTS (SELECT 1 FROM nodes AS succ WHERE succ.scope_kind = nodes.scope_kind AND succ.artifact_id = nodes.artifact_id AND succ.branch = nodes.branch AND succ.node_id = nodes.node_id AND succ.snapshot_start % ?5 = 0 AND succ.snapshot_start > nodes.snapshot_start AND succ.snapshot_start <= json_extract(requested.value, '$[1]')))) ELSE snapshot_end IS NULL OR snapshot_end > json_extract(requested.value, '$[1]') END"#,
+    ),
+    (
+        "reads::get_node_sql()",
+        r#"SELECT scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB) AS kind, CAST(name AS BLOB) AS name, locator_json, snapshot_start, snapshot_end, enrichment_json, CAST(content AS BLOB) AS content, veracity, embedding_rejected, external_calls_json, split_label_json, structural_only FROM nodes
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND node_id = ?4 AND snapshot_end IS NULL"#,
+    ),
+    (
+        "board_text::qualifies(\"NEW\")",
+        r#"NEW.snapshot_end IS NULL AND NEW.kind IN ('work.card','work.comment','work.question','work.answer','work.outcome','work.attachment') AND CASE WHEN json_valid(NEW.content) THEN json_type(NEW.content, '$.change') IS NULL ELSE 0 END"#,
+    ),
 ];
 
 #[test]

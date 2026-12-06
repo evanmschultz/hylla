@@ -51,7 +51,8 @@
 //!              its credit, minus superseded text
 //!   self-ingest-shape
 //!              the tree holds every path hylla-ingest's self-ingest test builds, and no
-//!              `.ignore` leaves out an app crate's Rust (self_ingest_shape.rs)
+//!              `.hylla/ingest-ignore` pattern leaves out an app crate's Rust
+//!              (self_ingest_shape.rs)
 //!   licences  [--check] write the About page's open-source licence lists (Rust + npm) from
 //!              cargo metadata and pnpm; `--check` fails when the committed file is stale
 //!   owned-pins deny a git dep we own being pinned behind its newest upstream release tag.
