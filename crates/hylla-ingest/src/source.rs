@@ -78,13 +78,13 @@ pub enum SourceError {
         /// The gix cause.
         detail: String,
     },
-    /// A committed `.ignore` file cannot be applied, so what the ingest reads
-    /// would not be what the artifact declares.
+    /// The committed `.hylla/ingest-ignore` cannot be applied, so what the
+    /// ingest reads would not be what the artifact declares.
     #[error("`{path}` in `{branch}` cannot be applied: {detail}")]
     IgnoreFile {
         /// The checked-out branch.
         branch: String,
-        /// The root-relative path of the `.ignore` file.
+        /// The root-relative path of the file.
         path: Utf8PathBuf,
         /// What is wrong with it.
         detail: String,
@@ -209,8 +209,8 @@ pub struct GitSource {
     /// Blobs committed executable; a materialized checkout keeps the bit, since
     /// a build a server runs may execute them.
     executables: BTreeSet<Utf8PathBuf>,
-    /// Blobs the branch's own `.ignore` files leave out of the ingest. They
-    /// stay in the checkout copy, since a server's build may still need them.
+    /// Blobs the branch's own `.hylla/ingest-ignore` leaves out of the ingest.
+    /// They stay in the checkout copy, since a server's build may still need them.
     ignored: BTreeSet<Utf8PathBuf>,
 }
 
@@ -370,8 +370,9 @@ impl SourceTree {
         }
     }
 
-    /// [`Self::tracked_files`] less what the tree's own committed `.ignore`
-    /// files leave out, as a directory walk of the same tree leaves it out.
+    /// [`Self::tracked_files`] less what the tree's own committed
+    /// `.hylla/ingest-ignore` leaves out, as a directory walk of the same tree
+    /// leaves it out.
     /// The structural walk reads these; the build surfaces, which read past
     /// every ignore file on disk too, read [`Self::tracked_files`].
     #[must_use]

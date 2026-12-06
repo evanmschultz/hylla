@@ -22,8 +22,8 @@ hylla-settings = { path = "../hylla-settings", optional = true }
 # The rule itself is shared with the MCP and CLI ingest hosts — this crate holds
 # the PORT, never a second copy of it.
 hylla-prompt = { path = "../hylla-prompt", optional = true }
-# `work-board` feature only: the language-server declaration read every ingest
-# host shares, so this crate holds the port and never a copy of the mapping.
+# `work-board` feature only: the language servers, embedding units and skip list
+# settings.db declares, read by the one mapping every ingest host shares.
 hylla-ingest-host = { path = "../hylla-ingest-host", optional = true }
 # `router` feature only: the workflow declaration door. `settings.db` stores the DAG as
 # an opaque `Value`, so the validate + schema-version gates live in the typed
@@ -63,13 +63,7 @@ tracing = { workspace = true }
 router = ["card-answer", "dep:hylla-settings", "dep:hylla-workflow"]
 # The kanban board read over work.db + the declared column vocabulary, with no
 # route table: the desktop shell takes it through `card-answer`, since it serves IPC.
-work-board = [
-    "dep:hylla-settings",
-    "dep:hylla-work",
-    "dep:hylla-prompt",
-    "dep:hylla-ingest-host",
-    "hylla-ingest/settings-translation",
-]
+work-board = ["dep:hylla-settings", "dep:hylla-work", "dep:hylla-prompt", "dep:hylla-ingest-host"]
 # Driving a declared run from the host: starting one, and resuming the one a card's question holds.
 run-control = [
     "work-board",
@@ -96,9 +90,10 @@ required-features = ["devserver"]
 [dev-dependencies]
 hylla-test-support = { path = "../hylla-test-support" }
 # Dev-only gate on `hylla_ingest::testing`, which the api.rs suite mints its
-# embedding runtime from. Without it the suite compiles only when a sibling
-# crate happens to enable the feature — green in a multi-crate run, E0433 alone.
-hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
+# embedding runtime from, and on the declaration translation its launched-server
+# tests read. Without it the suite compiles only when a sibling crate happens to
+# enable the feature — green in a multi-crate run, E0433 alone.
+hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles", "settings-translation"] }
 # Real adapter for the crate's #[cfg(test)] suite (api.rs), independent of the
 # optional prod dep gated by the `devserver` feature.
 hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
