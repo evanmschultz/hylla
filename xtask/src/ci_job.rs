@@ -8715,7 +8715,8 @@ pub(crate) mod tests {
         let owned = |w: &[&str]| -> Vec<String> { w.iter().map(|s| (*s).to_owned()).collect() };
         let doc_env = vec![("RUSTDOCFLAGS", RUSTDOC_FLAGS.to_owned())];
         // (case, arguments, the one step's cargo arguments, or None for no step)
-        let cases: &[(&str, &[&str], Option<&[&str]>)] = &[
+        type Case<'a> = (&'a str, &'a [&'a str], Option<&'a [&'a str]>);
+        let cases: &[Case] = &[
             ("no package", &[], None),
             (
                 "every package",
@@ -8744,7 +8745,7 @@ pub(crate) mod tests {
             ),
         ];
         for (case, packages, want) in cases {
-            let got = rustdoc_packages_steps(&root(), &owned(*packages))
+            let got = rustdoc_packages_steps(&root(), &owned(packages))
                 .unwrap_or_else(|e| panic!("{case}: {e:#}"));
             match want {
                 None => assert!(got.is_empty(), "{case}: runs a step"),
@@ -8757,7 +8758,7 @@ pub(crate) mod tests {
                         panic!("{case}: not a command");
                     };
                     assert_eq!(program.as_os_str(), "cargo", "{case}");
-                    assert_eq!(args, &owned(*want), "{case}");
+                    assert_eq!(args, &owned(want), "{case}");
                     assert_eq!(env, &doc_env, "{case}");
                 }
             }
