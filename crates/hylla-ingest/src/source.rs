@@ -19,7 +19,7 @@ use std::io;
 use camino::{Utf8Path, Utf8PathBuf};
 use thiserror::Error;
 
-use crate::committed_ignore::CommittedIgnore;
+use crate::committed_ignore::{CommittedIgnore, IGNORE_FILE};
 use crate::git::{self, GitError};
 
 /// Failures opening a [`SourceTree`] or comparing it with the checkout.
@@ -264,31 +264,7 @@ impl SourceTree {
             Err(GitError::NotAGitRepo { .. }) => return Ok(Self::Dir(root.to_owned())),
             Err(e) => return Err(e.into()),
         };
-        let branch_not_found = |detail: String| SourceError::BranchNotFound {
-            root: root.to_owned(),
-            branch: branch.to_owned(),
-            detail,
-        };
-        let full_name = format!("refs/heads/{branch}");
-        let mut reference = repo
-            .find_reference(full_name.as_str())
-            .map_err(|e| branch_not_found(e.to_string()))?;
-        let commit = reference
-            .peel_to_commit()
-            .map_err(|e| branch_not_found(e.to_string()))?;
-        let commit_id = commit.id;
-        let tree_failed = |detail: String| SourceError::Tree {
-            root: root.to_owned(),
-            branch: branch.to_owned(),
-            commit: commit_id.to_string(),
-            detail,
-        };
-        let tree = commit.tree().map_err(|e| tree_failed(e.to_string()))?;
-        let entries = tree
-            .traverse()
-            .breadthfirst
-            .files()
-            .map_err(|e| tree_failed(e.to_string()))?;
+        let (commit_id, entries) = Self::branch_entries(&repo, root, branch)?;
 
         let mut files = BTreeMap::new();
         let mut links = BTreeMap::new();
@@ -320,11 +296,7 @@ impl SourceTree {
             }
             target.insert(path, blob.take_data());
         }
-        let rules = CommittedIgnore::from_tree(&files).map_err(|e| SourceError::IgnoreFile {
-            branch: branch.to_owned(),
-            path: e.path,
-            detail: e.detail,
-        })?;
+        let rules = Self::parse_ignore(&files, branch)?;
         let ignored = files
             .keys()
             .filter(|path| rules.ignores(path))
@@ -340,6 +312,91 @@ impl SourceTree {
             executables,
             ignored,
         }))
+    }
+
+    /// The declared `branch`'s committed `.hylla/ingest-ignore` rules, read
+    /// from that blob alone, so a check that runs before [`Self::open`] reads
+    /// no other blob. A directory source has none: its walk reads the file
+    /// from disk.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub(crate) fn committed_ignore(
+        root: &Utf8Path,
+        branch: &str,
+    ) -> Result<CommittedIgnore, SourceError> {
+        let repo = match git::open_worktree(root) {
+            Ok(repo) => repo,
+            Err(GitError::NotAGitRepo { .. }) => return Ok(CommittedIgnore::default()),
+            Err(e) => return Err(e.into()),
+        };
+        let (commit_id, entries) = Self::branch_entries(&repo, root, branch)?;
+        let mut files = BTreeMap::new();
+        for entry in entries {
+            if !entry.mode.is_blob() || entry.filepath != IGNORE_FILE.as_bytes() {
+                continue;
+            }
+            // A path that is not UTF-8 is refused by `Self::open`.
+            let Ok(path) = String::from_utf8(entry.filepath.into()) else {
+                continue;
+            };
+            let path = Utf8PathBuf::from(path);
+            let mut blob = repo
+                .find_blob(entry.oid)
+                .map_err(|e| SourceError::ReadBlob {
+                    path: path.clone(),
+                    commit: commit_id.to_string(),
+                    detail: e.to_string(),
+                })?;
+            files.insert(path, blob.take_data());
+        }
+        Self::parse_ignore(&files, branch)
+    }
+
+    /// The head commit of `refs/heads/<branch>` and every entry of its tree.
+    fn branch_entries(
+        repo: &gix::Repository,
+        root: &Utf8Path,
+        branch: &str,
+    ) -> Result<(gix::ObjectId, Vec<gix::traverse::tree::recorder::Entry>), SourceError> {
+        let branch_not_found = |detail: String| SourceError::BranchNotFound {
+            root: root.to_owned(),
+            branch: branch.to_owned(),
+            detail,
+        };
+        let full_name = format!("refs/heads/{branch}");
+        let mut reference = repo
+            .find_reference(full_name.as_str())
+            .map_err(|e| branch_not_found(e.to_string()))?;
+        let commit = reference
+            .peel_to_commit()
+            .map_err(|e| branch_not_found(e.to_string()))?;
+        let commit_id = commit.id;
+        let tree_failed = |detail: String| SourceError::Tree {
+            root: root.to_owned(),
+            branch: branch.to_owned(),
+            commit: commit_id.to_string(),
+            detail,
+        };
+        let tree = commit.tree().map_err(|e| tree_failed(e.to_string()))?;
+        let entries = tree
+            .traverse()
+            .breadthfirst
+            .files()
+            .map_err(|e| tree_failed(e.to_string()))?;
+        Ok((commit_id, entries))
+    }
+
+    /// The rules of the `.hylla/ingest-ignore` blob among `files`.
+    fn parse_ignore(
+        files: &BTreeMap<Utf8PathBuf, Vec<u8>>,
+        branch: &str,
+    ) -> Result<CommittedIgnore, SourceError> {
+        CommittedIgnore::from_tree(files).map_err(|e| SourceError::IgnoreFile {
+            branch: branch.to_owned(),
+            path: e.path,
+            detail: e.detail,
+        })
     }
 
     /// The directory ids are relative to and the checkout servers read.

@@ -14,8 +14,8 @@
 //! raw `git_hash` is kept alongside as provenance (hash ranges also resolve
 //! through it). An explicit `--release-version` takes precedence: it records
 //! a `SemverDecimal` value (the decimal number `major*10^15 + minor*10^9 +
-//! patch`) and the ordinal is dropped, the hash still kept. The
-//! ingest's dirty-tree guard consumes [`is_dirty`].
+//! patch`) and the ordinal is dropped, the hash still kept. The ingest's
+//! dirty-tree guard reads [`dirty_paths_except`].
 //!
 //! # Pure-Rust gitoxide, NEVER a subprocess, NEVER runs ingested code
 //! Hylla is a STATIC
@@ -833,9 +833,10 @@ fn checked_out_of(kind: gix::head::Kind) -> CheckedOut {
 
 /// Whether `repo_root`'s work tree has uncommitted changes to tracked files OR
 /// untracked files (matching `git status --porcelain --untracked-files=normal`:
-/// any status entry = dirty). The ingest's dirty-tree guard consumes this — a
-/// dirty tree matches no commit, so recording a snapshot↔ordinal mapping for it
-/// would be a lie.
+/// any status entry = dirty). A dirty tree matches no commit, so recording a
+/// snapshot↔ordinal mapping for it would be a lie. The ingest's own guard
+/// reads [`dirty_paths_except`] instead, which leaves out the paths the ingest
+/// itself ignores.
 ///
 /// The worktree-vs-index comparison runs entirely in-process; external filter
 /// drivers are structurally disabled (`open_worktree`), so a hostile
@@ -858,13 +859,31 @@ pub fn is_dirty(repo_root: &Utf8Path) -> Result<bool, GitError> {
 /// # Errors
 /// As [`is_dirty`].
 pub fn dirty_paths(repo_root: &Utf8Path) -> Result<Vec<String>, GitError> {
+    dirty_paths_except(repo_root, &|_, _| false)
+}
+
+/// [`dirty_paths`] less every path `left_out` names, root-relative; its
+/// second argument says whether the path is a folder. A folder git reports
+/// as one untracked entry is left out when `left_out` names the folder, or
+/// else when every file below it is. A rename counts as its two sides, so a
+/// file moved to a name left out still counts where it was.
+///
+/// # Errors
+/// As [`is_dirty`].
+pub fn dirty_paths_except(
+    repo_root: &Utf8Path,
+    left_out: &dyn Fn(&Utf8Path, bool) -> bool,
+) -> Result<Vec<String>, GitError> {
     let repo = open_worktree(repo_root)?;
     let platform = repo
         .status(gix::progress::Discard)
         .map_err(|e| op_failed("status", e))?
         // Force untracked reporting on (like `--untracked-files=normal`); repo
         // config that would suppress it is already rejected, but this is explicit.
-        .untracked_files(gix::status::UntrackedFiles::Collapsed);
+        .untracked_files(gix::status::UntrackedFiles::Collapsed)
+        // Rename tracking would report a rename as its destination alone.
+        .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled)
+        .index_worktree_rewrites(None);
     let iter = platform
         .into_iter(Vec::<gix::bstr::BString>::new())
         .map_err(|e| op_failed("status", e))?;
@@ -872,43 +891,51 @@ pub fn dirty_paths(repo_root: &Utf8Path) -> Result<Vec<String>, GitError> {
     for item in iter {
         let item = item.map_err(|e| op_failed("status", e))?;
         let path = item.location().to_string();
-        // gix collapses a tree of empty directories into one untracked entry;
-        // git tracks no directory, so `git status` calls that tree clean.
-        if holds_no_file(&repo_root.join(&path)) {
-            continue;
+        // gix collapses an untracked folder into one entry, even a tree of
+        // empty folders; git tracks no folder, so `git status` calls that
+        // tree clean.
+        if holds_counted_file(repo_root, Utf8Path::new(&path), left_out) {
+            paths.push(path);
         }
-        paths.push(path);
     }
     paths.sort();
     paths.dedup();
     Ok(paths)
 }
 
-/// Whether `path` is a directory with no file or symlink anywhere below it.
-/// Links are never followed. A directory that cannot be listed is not known
-/// to be empty, so it counts as holding something.
-fn holds_no_file(path: &Utf8Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path.as_std_path()) else {
-        return false;
-    };
-    if !meta.is_dir() {
+/// Whether root-relative `path` is, or is a folder holding, a file or
+/// symlink that `left_out` does not name. A folder `left_out` names is not
+/// walked. A path with nothing on disk (a deleted file) counts unless left
+/// out. Links are never followed. A folder that cannot be listed is not
+/// known to be empty, so it counts.
+fn holds_counted_file(
+    root: &Utf8Path,
+    path: &Utf8Path,
+    left_out: &dyn Fn(&Utf8Path, bool) -> bool,
+) -> bool {
+    let full = root.join(path);
+    let is_dir = std::fs::symlink_metadata(full.as_std_path()).is_ok_and(|meta| meta.is_dir());
+    if left_out(path, is_dir) {
         return false;
     }
-    let Ok(entries) = std::fs::read_dir(path.as_std_path()) else {
-        return false;
+    if !is_dir {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(full.as_std_path()) else {
+        return true;
     };
     for entry in entries {
         let Ok(entry) = entry else {
-            return false;
+            return true;
         };
-        let Ok(name) = Utf8PathBuf::from_path_buf(entry.path()) else {
-            return false;
+        let Ok(name) = entry.file_name().into_string() else {
+            return true;
         };
-        if !holds_no_file(&name) {
-            return false;
+        if holds_counted_file(root, &path.join(name), left_out) {
+            return true;
         }
     }
-    true
+    false
 }
 
 /// Why a file cannot be read as it was at a pinned commit, or compared with
@@ -2425,6 +2452,30 @@ mod tests {
         assert!(!is_dirty(&root2).unwrap(), "clean tree must be not-dirty");
         write(&root2, "untracked.txt", "x");
         assert!(is_dirty(&root2).unwrap(), "untracked file must be dirty");
+    }
+
+    /// An untracked folder the predicate names as a folder is left out
+    /// whole, without a look at each file below it.
+    #[test]
+    fn an_untracked_folder_left_out_by_name_is_not_walked() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let tree = blob_tree(&repo, "a.txt", "clean");
+        commit_head(&repo, "c1", tree, &[]);
+        write(&root, "a.txt", "clean");
+        write_index_from_tree(&repo, tree);
+        std::fs::create_dir_all(root.join("build/deep").as_std_path()).expect("dirs");
+        write(&root, "build/out.rs", "x");
+        write(&root, "build/deep/more.rs", "x");
+
+        let asked = std::cell::RefCell::new(Vec::new());
+        let left_out = |path: &Utf8Path, is_dir: bool| {
+            asked.borrow_mut().push((path.to_string(), is_dir));
+            is_dir && path.as_str() == "build"
+        };
+        let dirty = dirty_paths_except(&root, &left_out).expect("status runs");
+        assert!(dirty.is_empty(), "{dirty:?}");
+        assert_eq!(asked.into_inner(), vec![("build".to_owned(), true)]);
     }
 
     /// Every dirty path is named, in path order: a refusal that only says

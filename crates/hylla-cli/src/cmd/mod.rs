@@ -302,6 +302,28 @@ mod tests {
         );
     }
 
+    /// Ingest refuses every dirty tree, so no flag lets one through.
+    #[test]
+    fn ingest_repo_refuses_allow_dirty() {
+        let error = Cli::try_parse_from([
+            "hylla",
+            "ingest",
+            "repo",
+            "/tmp/repo",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
+            "--allow-dirty",
+        ])
+        .expect_err("--allow-dirty is no flag of ingest repo");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::UnknownArgument,
+            "{error}"
+        );
+    }
+
     #[test]
     fn parses_ingest_repo_with_all_flags() {
         let cli = Cli::parse_from([
@@ -316,7 +338,6 @@ mod tests {
             "1.2.3",
             "--release-label",
             "rc.1",
-            "--allow-dirty",
             "--doi",
             "10.1/x",
             "--type",
@@ -333,7 +354,6 @@ mod tests {
                 assert_eq!(args.artifact_id.as_deref(), Some("github.com/me/foo"));
                 assert_eq!(args.release_version.as_deref(), Some("1.2.3"));
                 assert_eq!(args.release_label.as_deref(), Some("rc.1"));
-                assert!(args.allow_dirty);
                 assert_eq!(args.doi.as_deref(), Some("10.1/x"));
             }
             other => panic!("expected Ingest/Repo, got {other:?}"),
