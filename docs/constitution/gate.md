@@ -221,6 +221,8 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
   arguments, features and tier environment match. It names the stamp. Legacy tier-only records do
   not apply. The tree also binds the tracked recipe and tier config. Any difference runs them: an edit, an untracked
   file, or a commit that changes a byte. A run that starts with changes records nothing.
+  `cargo xtask gate-run prune [--dry-run]` holds the store's limit: it removes each stamp no ref,
+  worktree HEAD or lane commit reaches (`xtask/src/gate_run.rs`).
   `GATE_NO_STAMPS=1` runs everything the map selects.
 
 **THE GATE TAKES THE WHOLE MACHINE; A RUN BESIDE IT IS CAPPED BY CONFIG.** No caller
@@ -301,7 +303,7 @@ passes a thread or job count, and the recipe sets none.
   and the main checkout carry no cap. The hook matches the folder name: the marker cannot exist
   before the worktree does.
 - vitest: each project's config takes `XTASK_VITEST_WORKERS`, default 4. In the marked checkout the
-  gate's own vitest runs (`ci-job frontend-unit`, `gate-flakes vitest-*`) set
+  gate's own vitest runs (`ci-job frontend-unit`) set
   `XTASK_VITEST_WORKERS=100%` in their environment. Never `--maxWorkers`: vitest ranks a project's
   own config above it. A project whose files must not run together sets `fileParallelism: false`.
 - nextest: each config xtask runs (`.config/nextest.toml`, and each Tauri crate's own) caps
@@ -343,9 +345,11 @@ passes a thread or job count, and the recipe sets none.
   to the board.
   A retry-only pass of `ci-job e2e` fails when the local producer sets `--fail-on-flaky-tests`
   (`E2E_FAIL_ON_FLAKY` in `xtask/src/ci_job.rs`); it is not a clean first pass.
-- **The recipe does the re-run itself** for `vitest-app` (its unit run, and its real-programs run
-  as the step `vitest-real-programs`, whose inventory `gate-run record` reads with the unit run's),
-  `vitest-mobile`, `e2e` and the real-app tier, through `cargo xtask gate-flakes` (`xtask/src/gate_flakes.rs`):
+- **The recipe does the re-run itself** for `e2e` and the real-app tier, through
+  `cargo xtask gate-flakes` (`xtask/src/gate_flakes.rs`). The vitest tiers run on the hosted gate
+  only: there `ci-job frontend-unit` reads vitest's reports with the same readers and re-runs a
+  test that only timed out alone, twice (`xtask/src/ci_job/reruns.rs`), and names each flake in its
+  job summary; the ledger, `GATE_FLAKE_CARD:` and the stamp's `flakes` below are the recipe's:
   - The failed tests come from the tool's own reports, never from console text: Playwright's
     `--reporter=json`, and for vitest its `--reporter=json` plus the gate's second report,
     `xtask/src/gate_flakes_vitest_reporter.mjs`, through vitest's Reporter API. vitest's JSON report
@@ -378,8 +382,7 @@ passes a thread or job count, and the recipe sets none.
     `<run>/<suite>/reds.tsv` (`REDS` in that file): one line per case, with the test, its class
     (failed not by a timeout, timed out, did not run, or outside any test), its re-runs alone ("never
     re-run", or "n of 2 passed alone") and the first line of the reason.
-  - **Load is logged.** Every recipe step prints `gate-load: <step>: start|end: load1 … load5 …`,
-    read by `cargo xtask gate-flakes load`. Each flake records the load at its first failure
+  - **Load is logged.** Each flake records the load at its first failure
     (sampled every 5 s through the first run) and at the start of each re-run, in the ledger, the
     stamp's flake entry and the pull request's body.
   - What counts as a timeout is a closed list (`Signal` in that file): Playwright's result status
@@ -653,8 +656,8 @@ trap '[ "$GATE_DONE" = 1 ] || { echo "GATE_RESULT: FAIL (the recipe ended before
 gate_fail() { printf 'GATE_RESULT: FAIL (%s)\n' "$1"; exit 1; }
 # The recipe sets no thread or job count. The checkout's cargo config decides cargo's: no cap in the
 # gate's checkout, half the cores in a lane. Where `.hylla/gate-checkout` exists, the plan's
-# GATE_NEXTEST_PROFILE names nextest's whole-machine `gate` profile and xtask's vitest steps pass
-# every core; anywhere else both keep their config's cap.
+# GATE_NEXTEST_PROFILE names nextest's whole-machine `gate` profile; anywhere else nextest keeps
+# its config's cap.
 export PATH="$HOME/.cargo/bin:$PATH"
 # The declared scratch root, by the rule `xtask/src/scratch.rs` applies: an
 # absolute, existing dir other than `/`, holding a regular file (not a
@@ -693,14 +696,13 @@ export FILE_MODES_TEST_REQUIRED=1
 mkdir -p "$GATE_TARGET"; echo "GATE_TARGET=$GATE_TARGET CARGO_INCREMENTAL=$CARGO_INCREMENTAL CARGO_PROFILE_TEST_DEBUG=$CARGO_PROFILE_TEST_DEBUG PDFIUM_TEST_LIB_DIR=$PDFIUM_TEST_LIB_DIR"
 GATE_FAILURES=""
 GATE_SKIPS=""
-# This run's load-flake ledger. The vitest, real-app and e2e steps re-run a test
+# This run's load-flake ledger. The real-app and e2e steps re-run a test
 # that only timed out alone, twice (`cargo xtask gate-flakes`); each one that passed both is
 # written here, and the verdict and the stamp name it.
 GATE_FLAKES="$GATE_TARGET/gate-flakes/$(date +%s)-$$"
-# The xtask the plan below builds. Each step logs the machine's load at its start and its end, read
-# by it, so a timeout can be judged against the load it ran under.
+# The xtask the plan below builds; the real-app tier runs its job through it.
 GATE_XTASK="$GATE_TARGET/debug/xtask"
-step() { echo "=== $1 ==="; local s=$1; shift; "$GATE_XTASK" gate-flakes load "$s: start" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: the load at $s's start"; "$@" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: $*"; "$GATE_XTASK" gate-flakes load "$s: end" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: the load at $s's end"; }
+step() { echo "=== $1 ==="; shift; "$@" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: $*"; }
 
 # THE GATE MAP decides every tier below (`cargo xtask gate-plan`, above). It prints each
 # changed path, what it selects, and every tier as RUN or SKIP with the reason. A plan that fails
@@ -721,6 +723,11 @@ runs() {
   echo "=== SKIPPED TIER: $1 — ${!why} ==="
   GATE_SKIPS="$GATE_SKIPS\n  SKIPPED: $1 — ${!why}"
   return 1
+}
+# A tier only the hosted gate runs: named as skipped, never in GATE_RAN, so no stamp claims it.
+hosted_only() {
+  echo "=== SKIPPED TIER: $1 — the hosted gate runs it ==="
+  GATE_SKIPS="$GATE_SKIPS\n  SKIPPED: $1 — the hosted gate runs it"
 }
 
 # FIRST, because it is seconds and it decides whether the rest is worth spending. NETWORK-BOUND
@@ -772,18 +779,12 @@ runs feature-checks && step feature-checks env CARGO_TARGET_DIR="$GATE_TARGET" c
 runs foundation && step foundation env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask foundation
 
 # `frontend-static` through its local entry point: tsc over src and e2e, biome lint
-# and format, and `licence lists current`. The vitest steps run each project's binary as
-# `ci-job frontend-unit` does, narrowed by the plan to `vitest related` where it can be, through
-# `gate-flakes`, which reads vitest's JSON report and re-runs only a timeout. All need
-# `pnpm install --frozen-lockfile` in app/ AND mobile/. The app's real-programs run (specs that
-# start real Node and Playwright programs) runs after the unit run, alone, on one worker; the
-# plan gives it its own arguments, empty when nothing it reads changed.
+# and format, and `licence lists current`. It needs `pnpm install --frozen-lockfile` in app/ AND
+# mobile/. The vitest tiers run on the hosted gate only (`ci-job frontend-unit`), so the recipe
+# names them as skipped and never records them as run.
 runs frontend-static && step frontend-static env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask ci-job frontend-static
-if runs vitest-app; then
-  [ ${#GATE_VITEST_APP[@]} -eq 0 ] || step vitest-app env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-app --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_APP[@]}"
-  [ ${#GATE_VITEST_REAL_PROGRAMS[@]} -eq 0 ] || step vitest-real-programs env XTASK_VITEST_REAL_PROGRAMS=1 CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-real-programs --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_REAL_PROGRAMS[@]}"
-fi
-runs vitest-mobile && step vitest-mobile env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes vitest-mobile --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_VITEST_MOBILE[@]}"
+hosted_only vitest-app
+hosted_only vitest-mobile
 
 # THE TWO TAURI CRATES, outside the workspace and so blind to every `--workspace` step. Each runs
 # when the change reaches it through a path dependency. Clippy COMPILES test targets and never
@@ -1429,9 +1430,9 @@ both are; a rule left at `warn` enforces nothing.
 away from the only file that violates it checks ZERO files and reports green. Vendored
 shadcn and ai-elements files are therefore in scope; a violation in one is fixed by a typed wrapper
 in `modules/` or a reasoned `@ts-expect-error`, never by a hand-edit a regeneration discards.
-**THE PUSH RECIPE RUNS `frontend-static` AND THE VITEST PROJECTS ITSELF**, `frontend-static` by
-`cargo xtask ci-job frontend-static` and each vitest project by its own binary under
-`cargo xtask gate-flakes`, so tsc, biome, the licence lists and vitest reach `GATE_RESULT`. Its
+**THE PUSH RECIPE RUNS `frontend-static` ITSELF**, by `cargo xtask ci-job frontend-static`, so
+tsc, biome and the licence lists reach `GATE_RESULT`; the vitest projects run on the hosted gate
+only (`ci-job frontend-unit`), and the recipe names them as skipped. Its
 other FE step is `step e2e ... cargo xtask gate-flakes e2e`, which runs what `pnpm test:e2e` runs:
 `tsc --noEmit -p tsconfig.e2e.json` followed by the main, quiet-board and stale-list runs
 (`playwright.config.ts`, `playwright.quiet.config.ts`, `playwright.stale.config.ts`), read from
