@@ -7,6 +7,7 @@
 //! `FsBlobStore` wherever the native pdfium library is present.
 
 use camino::Utf8PathBuf;
+use hylla_ingest::SplitSize;
 use hylla_ingest::builder::{DocBuilder, DocLoadBuilder};
 use hylla_model::{ArtifactRef, NodeId, Scope, Snapshot};
 use hylla_storage_sqlite::SqliteStorage;
@@ -16,6 +17,11 @@ async fn store() -> SqliteStorage {
     let storage = SqliteStorage::open_in_memory().await.expect("open");
     storage.ensure_schema().await.expect("ensure_schema");
     storage
+}
+
+/// The size the text no section holds is cut at.
+fn size() -> SplitSize {
+    SplitSize::declared(std::num::NonZeroUsize::new(4000).expect("positive"))
 }
 
 fn write_markdown(dir: &TempDir, content: &str) -> Utf8PathBuf {
@@ -34,7 +40,7 @@ async fn builder_doc_markdown_fixture_yields_a_nested_section_chain_with_slugs()
         "# Title\n\nIntro.\n\n## Installation\n\nSteps.\n\n### Quick Start\n\nGo.\n\n## Usage\n\nUse it.\n",
     );
 
-    let out = DocBuilder::new()
+    let out = DocBuilder::new(size())
         .build_file(&artifact, Snapshot::new(1), &path)
         .expect("build markdown file");
 
@@ -98,7 +104,7 @@ async fn builder_doc_preamble_before_first_heading_does_not_mint_a_phantom_secti
         "![badge](https://example.com/badge.svg)\n\nSome preamble text.\n\n# Title\n\nBody.\n",
     );
 
-    let out = DocBuilder::new()
+    let out = DocBuilder::new(size())
         .build_file(&artifact, Snapshot::new(1), &path)
         .expect("build markdown file with preamble");
 
@@ -129,6 +135,19 @@ async fn builder_doc_preamble_before_first_heading_does_not_mint_a_phantom_secti
         "no bare trailing slash from an empty phantom slug segment: {}",
         title.core.id
     );
+    let chunks: Vec<Option<&str>> = out
+        .nodes
+        .iter()
+        .filter(|n| n.core.kind.as_str() == "plain-text.Chunk")
+        .map(|n| n.core.content.as_deref())
+        .collect();
+    assert_eq!(
+        chunks,
+        [Some(
+            "![badge](https://example.com/badge.svg)\n\nSome preamble text.\n\n"
+        )],
+        "the preamble is the file's own text, cut into a chunk"
+    );
 }
 
 /// A heading made only of inline HTML still gives a section with a name, so
@@ -144,7 +163,7 @@ async fn builder_doc_a_heading_of_tags_only_gives_a_named_section_that_applies()
     for (n, (name, src)) in cases.iter().enumerate() {
         let storage = store().await;
         let artifact = ArtifactRef::new(format!("github.com/me/doc-tags-{n}"), "main").unwrap();
-        let out = DocBuilder::new()
+        let out = DocBuilder::new(size())
             .build_bytes(
                 &artifact,
                 Snapshot::new(1),
@@ -182,7 +201,7 @@ async fn builder_doc_headless_markdown_yields_no_phantom_section() {
 
     let path = write_markdown(&dir, "Just a paragraph, no heading at all.\n");
 
-    let out = DocBuilder::new()
+    let out = DocBuilder::new(size())
         .build_file(&artifact, Snapshot::new(1), &path)
         .expect("build headless markdown file");
 
@@ -195,6 +214,51 @@ async fn builder_doc_headless_markdown_yields_no_phantom_section() {
         sections.is_empty(),
         "headless markdown has no headings, so no doc.Section nodes: {sections:?}"
     );
+}
+
+/// A Markdown file with no heading is cut into plain-text chunks under its
+/// file node, and the build applies to a real store with the chunk readable
+/// at head.
+#[tokio::test]
+async fn builder_doc_headless_markdown_is_cut_into_chunks_that_apply() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/doc-headless-chunks", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    let src = "Just a paragraph, no heading at all.\n";
+    let out = DocBuilder::new(size())
+        .build_bytes(
+            &artifact,
+            Snapshot::new(1),
+            camino::Utf8Path::new("NOTES.md"),
+            src.as_bytes(),
+        )
+        .expect("build headless markdown");
+    let chunk = out
+        .nodes
+        .iter()
+        .find(|n| n.core.kind.as_str() == "plain-text.Chunk")
+        .expect("the file's text is a chunk")
+        .core
+        .id
+        .clone();
+    assert_eq!(
+        chunk.as_str(),
+        "github.com/me/doc-headless-chunks@main/NOTES.md/chunk-0"
+    );
+    storage
+        .apply(hylla_model::ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: out.nodes,
+            edges: out.edges,
+        })
+        .await
+        .expect("apply");
+    let head = storage
+        .get_node(&scope, &chunk)
+        .await
+        .expect("chunk at head");
+    assert_eq!(head.core.content.as_deref(), Some(src));
 }
 
 /// A renamed heading is a new node at its new path: its id and its child's
@@ -214,13 +278,13 @@ async fn builder_doc_heading_rename_reingest_opens_a_new_id_and_mints_no_alias_e
     };
 
     let path_v1 = write_markdown(&dir, "# Title\n\n## Overview\n\n### Detail\n\nBody.\n");
-    let out_v1 = DocBuilder::new()
+    let out_v1 = DocBuilder::new(size())
         .build_file(&artifact, Snapshot::new(1), &path_v1)
         .expect("build v1");
 
     // v2 renames "Overview" -> "Summary" in place.
     let path_v2 = write_markdown(&dir, "# Title\n\n## Summary\n\n### Detail\n\nBody.\n");
-    let out_v2 = DocBuilder::new()
+    let out_v2 = DocBuilder::new(size())
         .build_file(&artifact, Snapshot::new(2), &path_v2)
         .expect("build v2");
 
@@ -256,7 +320,7 @@ async fn builder_doc_heading_renamed_repeatedly_is_the_node_at_each_new_path() {
         .enumerate()
     {
         let src = format!("# Title\n\n## {title}\n\nBody.\n");
-        let out = DocBuilder::new()
+        let out = DocBuilder::new(size())
             .build_bytes(&artifact, Snapshot::new(n as i64 + 1), path, src.as_bytes())
             .unwrap_or_else(|e| panic!("build {title}: {e}"));
         let id = out
