@@ -6,3 +6,5 @@ vendor/pdfium/lib/
 # The lock root `cargo xtask heavy-run` reads; it goes when that command does.
 # Never list `.hylla/` whole or `cargo-build.toml`: another pre-start key writes that file.
 .hylla/heavy-run.toml
+# This Mac's own agent notes, which AGENTS.md loads; git ignores them through info/exclude.
+AGENTS.local.md
