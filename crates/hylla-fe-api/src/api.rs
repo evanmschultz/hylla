@@ -836,54 +836,9 @@ impl ArtifactRootSource for hylla_settings::SettingsDb {
 #[async_trait]
 impl LanguageServerSource for hylla_settings::SettingsDb {
     async fn language_servers(&self) -> Result<hylla_ingest::LanguageServers, FeError> {
-        let declarations = self
-            .lsp_declarations(None)
+        hylla_ingest_host::declared_language_servers(self, None)
             .await
-            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
-        let requirements = self
-            .unit_language_requirements()
-            .await
-            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
-        let root_markers: Vec<(String, Vec<String>)> = declarations
-            .items
-            .iter()
-            .filter_map(|decl| Some((decl.language().to_owned(), decl.root_markers()?.to_vec())))
-            .collect();
-        let servers =
-            hylla_ingest::LanguageServers::new(declarations.items.into_iter().map(|decl| {
-                let candidates = decl.candidates().iter().map(server_candidate).collect();
-                (decl.language().to_owned(), candidates)
-            }))
-            .with_language_requirements(requirements)
-            .with_root_markers(root_markers);
-        // Absent bounds and policy stay absent: ingest refuses only when a
-        // session is needed.
-        let bounds = self
-            .lsp_session_bounds()
-            .await
-            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
-        let servers = match bounds {
-            Some(b) => servers.with_session_bounds(session_bounds(&b)),
-            None => servers,
-        };
-        let policy = self
-            .lsp_session_pool()
-            .await
-            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
-        Ok(match policy {
-            Some(hylla_settings::LspSessionPoolPolicy {
-                idle_timeout_ms,
-                max_idle_sessions,
-                query_parallelism,
-                query_in_flight,
-            }) => servers.with_session_pool_policy(hylla_ingest::SessionPoolPolicy {
-                idle_timeout: std::time::Duration::from_millis(idle_timeout_ms),
-                max_idle: max_idle_sessions as usize,
-                query_parallelism,
-                query_in_flight,
-            }),
-            None => servers,
-        })
+            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))
     }
 
     async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError> {
@@ -916,12 +871,6 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
             })
     }
 }
-
-#[cfg(feature = "work-board")]
-use hylla_ingest::settings_translation::server_candidate;
-
-#[cfg(feature = "work-board")]
-use hylla_ingest::settings_translation::session_bounds;
 
 /// The real [`FeApi`] implementation, backed by one shared [`Storage`]
 /// adapter.
@@ -1609,6 +1558,7 @@ mod tests {
 
     use camino::Utf8PathBuf;
     use futures::stream::BoxStream;
+    use hylla_ingest::settings_translation::server_candidate;
     use hylla_model::{
         ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, Node, NodeCore,
         NodeIdBuilder, NodeQuery, SearchQuery, SnapshotPredicate, SnapshotWindow,
@@ -4442,6 +4392,46 @@ mod tests {
             ["Cargo.toml".to_owned(), "rust-project.json".to_owned()]
         );
         assert!(declared.root_markers("python").is_empty());
+    }
+
+    /// The desktop and devserver read of settings.db's language servers is the
+    /// one every ingest host reads, with declared bounds and pool policy and
+    /// with both removed.
+    #[tokio::test]
+    async fn settings_language_servers_are_the_ingest_hosts_declaration() {
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        settings
+            .seed_default_ingest_declarations()
+            .await
+            .expect("seed");
+        for (case, removed) in [
+            ("declared bounds and pool", &[][..]),
+            (
+                "no bounds or pool",
+                &[
+                    hylla_settings::LSP_SESSION_BOUNDS_KEY,
+                    hylla_settings::LSP_SESSION_POOL_KEY,
+                ][..],
+            ),
+        ] {
+            for key in removed {
+                settings.setting_delete(key).await.expect("remove");
+            }
+            let declared = LanguageServerSource::language_servers(&settings)
+                .await
+                .expect("read");
+            let host = hylla_ingest_host::declared_language_servers(&settings, None)
+                .await
+                .expect("host read");
+            assert_eq!(
+                declared.session_pool_policy().is_some(),
+                removed.is_empty(),
+                "{case}: pool policy"
+            );
+            assert_eq!(declared, host, "{case}");
+        }
     }
 
     /// Rust's declared server is a command this machine does not have.
