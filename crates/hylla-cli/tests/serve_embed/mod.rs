@@ -160,7 +160,9 @@ pub fn serve_with_env(
     calls: &[(&str, Value)],
 ) -> Served {
     let mut command = settings_rows::hylla(data_dir);
-    command.arg("serve").env_remove(KEY_VAR);
+    // No test reads the person's login shell: with `SHELL` unset the server knows no terminal,
+    // so a key it lacks is refused by name at its start.
+    command.arg("serve").env_remove(KEY_VAR).env_remove("SHELL");
     if let Some(key) = key {
         command.env(KEY_VAR, key);
     }

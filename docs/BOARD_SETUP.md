@@ -228,7 +228,7 @@ claude --dangerously-load-development-channels server:hylla_board
 | --- | --- |
 | The CLI says `This settings file is from a newer Hylla`, `newer than the` or `newer than supported` | The data is newer than the CLI. Run step 1 at the installed app's commit, never a later one. |
 | The app will not start and says `was written by a newer Hylla build` | A newer build moved this data forward. Rebuilding the CLI does not undo this. |
-| `api key environment variable … is unset or blank` | Export the variable it names in the shell that starts Claude. |
+| `api key environment variable … is unset or blank in …` | Export the variable it names. When the message names only this process's environment, export it where the program is started. When it names a new terminal too, export it in your shell's startup file. |
 | `board.channel.enabled` … `no longer read` | Remove that declaration. Use step 6. |
 | `notify` status `failed` in the tool result | Read its `error`. For ntfy, also run the `curl` check in step 4. |
 | `notify` status `disabled` | The `notify` row is off. Run step 4. |

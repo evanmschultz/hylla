@@ -378,7 +378,8 @@ impl From<ConceptToolError> for rmcp::ErrorData {
                 | hylla_llm::LlmError::UnparseableRequestExtra { .. }
                 | hylla_llm::LlmError::NonObjectRequestExtra { .. }
                 | hylla_llm::LlmError::RequestExtraCollision { .. }
-                | hylla_llm::LlmError::RequestExtraHoldsApiKey,
+                | hylla_llm::LlmError::RequestExtraHoldsApiKey
+                | hylla_llm::LlmError::ApiKeyUnavailable { .. },
             ) => internal_tagged(other.to_string(), "invalid-declaration"),
             // Conversation state belongs to the server, not the MCP request.
             // Free-form reasons can quote argument content, so expose correlation

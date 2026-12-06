@@ -18,6 +18,8 @@
 //! the desktop never pushes one a second time.
 
 mod apns_vars;
+
+pub(crate) use apns_vars::app_then_terminal;
 #[cfg(target_os = "macos")]
 mod macos;
 

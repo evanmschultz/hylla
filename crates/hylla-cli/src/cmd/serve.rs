@@ -1981,6 +1981,7 @@ mod tests {
             Some(&hylla_ingest::ContentRuntimeError::ApiKeyEnvVarUnset {
                 algo: "embed_content".to_owned(),
                 var: "NOTICE_TEST_KEY".to_owned(),
+                looked_in: hylla_config::login_shell::LOOKED_IN_THIS_PROCESS,
             }),
             None,
         );

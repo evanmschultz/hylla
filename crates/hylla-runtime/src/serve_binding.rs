@@ -13,7 +13,8 @@
 //!
 //! A server's embedding features need its embedding provider's key, so the run passes the variable
 //! its OWN embedding declaration names (`providers.<p>.key_env_var`), by that name, with the value
-//! read from this process's environment when the server environment is built. The name comes off
+//! this process knows when the server environment is built: its environment's, or the one a new
+//! terminal gave it. The name comes off
 //! the one embedding route every surface embeds by, never compiled; the provider-key parser
 //! refuses the root's own name, so it can never shadow the root.
 //!
@@ -26,7 +27,6 @@ use std::collections::BTreeMap;
 
 use hylla_config::{
     Cascade, DATA_DIR_VAR, DataDirs, EMBED_CONTENT_ALGO, EnvVarName, PathProvenance,
-    resolve_secret_from_env,
 };
 use hylla_harness::GateProgram;
 use hylla_settings::{HYLLA_PLACEHOLDER, ProfileName, SettingsDb};
@@ -139,18 +139,24 @@ impl RunServe {
         BTreeMap::from([(DATA_DIR_VAR.to_owned(), self.data_dir.clone())])
     }
 
-    /// The secret variables a server this run starts needs that this environment holds, name to
-    /// value, read now. A value rides process environments only and is never written to a file.
-    /// One this environment does not hold is left out: the server starts without it and names it
-    /// when an embedding feature is used.
+    /// The secret variables a server this run starts needs that this process knows, name to
+    /// value, read now: from its environment, or the key a new terminal already gave it
+    /// ([`hylla_ingest::content_runtime::known_key`]), so the server asks no terminal of its own.
+    /// A value rides process environments only and is never written to a file. One this process
+    /// does not know is left out: the server starts without it and names it when an embedding
+    /// feature is used.
     pub fn server_secrets(&self) -> BTreeMap<String, String> {
+        self.secrets_known_by(hylla_ingest::content_runtime::known_key)
+    }
+
+    /// [`Self::server_secrets`], with `known` giving what this process knows of a variable.
+    fn secrets_known_by(
+        &self,
+        known: impl Fn(&EnvVarName) -> Option<String>,
+    ) -> BTreeMap<String, String> {
         self.embedding_key
             .iter()
-            .filter_map(|name| {
-                resolve_secret_from_env(name)
-                    .ok()
-                    .map(|value| (name.as_str().to_owned(), value))
-            })
+            .filter_map(|name| known(name).map(|value| (name.as_str().to_owned(), value)))
             .collect()
     }
 
@@ -331,6 +337,26 @@ mod tests {
         let serve = RunServe::new("/r", None, program()).with_embedding_key(name);
         assert!(!serve.server_env().contains_key(UNSET));
         assert!(serve.server_secrets().is_empty());
+    }
+
+    /// A key this process knows only from a new terminal is handed on as well, so the server
+    /// asks no terminal of its own.
+    #[test]
+    fn a_key_a_terminal_gave_is_handed_on() {
+        const SHELL_ONLY: &str = "FX_EMBED_KEY_FROM_A_TERMINAL_7C1";
+        assert!(
+            std::env::var_os(SHELL_ONLY).is_none(),
+            "{SHELL_ONLY} must be unset"
+        );
+        let name = EnvVarName::parse("test", SHELL_ONLY.to_owned()).expect("name");
+        let serve = RunServe::new("/r", None, program()).with_embedding_key(name);
+        let secrets = serve.secrets_known_by(|asked| {
+            (asked.as_str() == SHELL_ONLY).then(|| "sk-fake-from-a-terminal".to_owned())
+        });
+        assert_eq!(
+            secrets,
+            BTreeMap::from([(SHELL_ONLY.to_owned(), "sk-fake-from-a-terminal".to_owned())])
+        );
     }
 
     /// A key this process holds is handed on under its declared name. `PATH` is held by every
