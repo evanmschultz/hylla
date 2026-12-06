@@ -117,38 +117,83 @@ pub(crate) fn objects_current(conn: &Connection, sql: &str) -> Result<bool, Sqli
     Ok(true)
 }
 
+/// SQLite matches an object's name whatever its case, so the look does too.
 fn object_present(conn: &Connection, name: &str) -> Result<bool, SqliteError> {
     Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1 COLLATE NOCASE)",
         [name],
         |row| row.get(0),
     )?)
 }
 
 /// The names `sql` makes with `IF NOT EXISTS` and the names it drops with
-/// `IF EXISTS`, read from its words. `--` comments are left out.
+/// `IF EXISTS`, read from its words. Comments and string literals are left
+/// out, and a schema qualifier such as `main.` is read past to the name.
 pub(crate) fn guarded_object_names(sql: &str) -> (Vec<&str>, Vec<&str>) {
-    let words: Vec<&str> = sql
-        .lines()
-        .map(|line| line.split("--").next().unwrap_or_default())
-        .flat_map(|line| line.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_')))
-        .filter(|word| !word.is_empty())
-        .collect();
+    let words = sql_words(sql);
     let is = |at: usize, word: &str| {
         words
             .get(at)
             .is_some_and(|found| found.eq_ignore_ascii_case(word))
     };
+    let name = |at: usize| {
+        if is(at + 1, ".") {
+            words.get(at + 2).copied()
+        } else {
+            words.get(at).copied()
+        }
+    };
     let mut made = Vec::new();
     let mut dropped = Vec::new();
     for at in 0..words.len() {
         if is(at, "IF") && is(at + 1, "NOT") && is(at + 2, "EXISTS") {
-            made.extend(words.get(at + 3).copied());
+            made.extend(name(at + 3));
         } else if is(at, "DROP") && is(at + 2, "IF") && is(at + 3, "EXISTS") {
-            dropped.extend(words.get(at + 4).copied());
+            dropped.extend(name(at + 4));
         }
     }
     (made, dropped)
+}
+
+/// The words of `sql`, each `.` between them as a word of its own, with
+/// `--` and `/* */` comments and `'...'` string literals left out.
+fn sql_words(sql: &str) -> Vec<&str> {
+    let bytes = sql.as_bytes();
+    let is_word = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+    let mut words = Vec::new();
+    let mut at = 0;
+    while let Some(rest) = bytes.get(at..).filter(|rest| !rest.is_empty()) {
+        let skip = if rest.starts_with(b"--") {
+            rest.iter()
+                .position(|byte| *byte == b'\n')
+                .unwrap_or(rest.len())
+        } else if rest.starts_with(b"/*") {
+            rest.windows(2)
+                .skip(2)
+                .position(|pair| pair == b"*/")
+                .map_or(rest.len(), |end| end + 4)
+        } else if rest.starts_with(b"'") {
+            rest.iter()
+                .skip(1)
+                .position(|byte| *byte == b'\'')
+                .map_or(rest.len(), |end| end + 2)
+        } else if rest.starts_with(b".") {
+            words.push(".");
+            1
+        } else if rest.first().is_some_and(is_word) {
+            let length = rest
+                .iter()
+                .position(|byte| !is_word(byte))
+                .unwrap_or(rest.len());
+            // A word is ASCII and so ends on a character boundary.
+            words.extend(sql.get(at..at + length));
+            length
+        } else {
+            1
+        };
+        at += skip;
+    }
+    words
 }
 
 /// One piece placement is all three span values or none.
@@ -841,9 +886,16 @@ impl SqliteStorage {
                 #[cfg(test)]
                 let steps_would_write = this.steps_would_write(conn)?;
                 let mut stepped = None;
+                // The format the probe read in its own transaction: a stamp
+                // written since the first read above is the one recorded.
+                let mut probed = found;
                 hylla_sqlite::upgrade::guarded(
                     &mut *conn,
-                    |conn| this.schema_probe(conn),
+                    |conn| {
+                        let (due, format) = this.schema_probe(conn)?;
+                        probed = format;
+                        Ok::<_, SqliteError>(due)
+                    },
                     |conn, _due, leave| {
                         stepped = Some(this.schema_steps(conn, leave)?);
                         Ok(())
@@ -851,7 +903,7 @@ impl SqliteStorage {
                 )?;
                 #[cfg(test)]
                 this.check_schema_probe(conn, steps_would_write, stepped.is_some())?;
-                this.record_board_format(stepped.unwrap_or(found));
+                this.record_board_format(stepped.unwrap_or(probed));
                 // A write sweeps only what it closed, so an orphan an older
                 // build left is retired here, once per open. After the stamp,
                 // so its closes never take an upgrade's backfill time. It
@@ -920,7 +972,8 @@ impl SqliteStorage {
     /// Whether the open owes the file a schema step: the first step whose
     /// look finds something missing or old, or [`Probe::Current`]. Every
     /// look only reads, inside one deferred transaction, so all of them see
-    /// one committed state and none takes the write lock.
+    /// one committed state and none takes the write lock. With it, the board
+    /// format read inside that transaction.
     ///
     /// # Errors
     /// [`SqliteError::SchemaTooNew`] for a stamp this build cannot read; a
@@ -929,10 +982,14 @@ impl SqliteStorage {
     pub(crate) fn schema_probe(
         &self,
         conn: &Connection,
-    ) -> Result<Probe<&'static str>, SqliteError> {
-        probe_in_one_read(conn, |read| {
-            first_due(read, self.schema_looks(read_board_format(read, self.role)?))
-        })
+    ) -> Result<(Probe<&'static str>, BoardFormat), SqliteError> {
+        let mut read_format = None;
+        let due = probe_in_one_read(conn, |read| {
+            let format = read_board_format(read, self.role)?;
+            read_format = Some(format);
+            first_due(read, self.schema_looks(format))
+        })?;
+        Ok((due, read_format.ok_or(SqliteError::BoardFormatUnread)?))
     }
 
     /// Each step of [`Self::schema_steps`] that can write, in its order, with
@@ -3057,9 +3114,12 @@ mod check {
 #[cfg(test)]
 impl SqliteStorage {
     /// Runs the schema steps with every write refused and says whether one
-    /// tried to write. `None` for any other failure, which the open meets
-    /// itself.
-    fn steps_would_write(&self, conn: &mut Connection) -> Result<Option<bool>, SqliteError> {
+    /// tried to write, or the steps' own error when one failed for another
+    /// reason.
+    fn steps_would_write(
+        &self,
+        conn: &mut Connection,
+    ) -> Result<Result<bool, SqliteError>, SqliteError> {
         conn.pragma_update(None, "query_only", true)?;
         let ran = hylla_sqlite::upgrade::guarded(
             &mut *conn,
@@ -3068,35 +3128,37 @@ impl SqliteStorage {
         );
         conn.pragma_update(None, "query_only", false)?;
         Ok(match ran {
-            Ok(()) => Some(false),
+            Ok(()) => Ok(false),
             Err(SqliteError::Backend(error))
                 if error
                     .code()
                     .is_some_and(|code| code.primary == rusqlite::ffi::SQLITE_READONLY) =>
             {
-                Some(true)
+                Ok(true)
             }
-            Err(_) => None,
+            Err(error) => Err(error),
         })
     }
 
     /// The probe answers due exactly when a step would write, and current
-    /// once the steps ran.
+    /// once the steps ran. Steps that fail for another reason must fail the
+    /// open too, so an open that passed after them is a probe fault.
     fn check_schema_probe(
         &self,
         conn: &Connection,
-        steps_would_write: Option<bool>,
+        steps_would_write: Result<bool, SqliteError>,
         stepped: bool,
     ) -> Result<(), SqliteError> {
-        if let Some(would_write) = steps_would_write {
-            assert_eq!(
-                stepped, would_write,
-                "the schema probe ran the steps: {stepped}; a step would write: {would_write}"
-            );
-        }
+        let would_write = steps_would_write.unwrap_or_else(|error| {
+            panic!("the open passed, yet the schema steps fail with every write refused: {error}")
+        });
+        assert_eq!(
+            stepped, would_write,
+            "the schema probe ran the steps: {stepped}; a step would write: {would_write}"
+        );
         if stepped {
             assert_eq!(
-                self.schema_probe(conn)?,
+                self.schema_probe(conn)?.0,
                 Probe::Current,
                 "the steps left a step due"
             );
@@ -5587,6 +5649,40 @@ END;"
         assert_eq!(
             storage.schema_version().await.expect("version"),
             CORPUS_SCHEMA_VERSION
+        );
+    }
+
+    /// The open's own test check runs the steps with every write refused. A
+    /// step that fails for another reason is reported, never read as a
+    /// check with nothing to say.
+    #[tokio::test]
+    async fn the_write_check_reports_a_step_that_fails_for_another_reason() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let first = SqliteStorage::open_local(&path).await.expect("open");
+        first
+            .configure_embedding_dim(std::num::NonZeroU32::new(4).expect("dim"))
+            .expect("configure");
+        first.ensure_schema().await.expect("first open");
+        let store = SqliteStorage::open_local(&path).await.expect("open");
+        store
+            .configure_embedding_dim(std::num::NonZeroU32::new(8).expect("dim"))
+            .expect("configure");
+        let checking = store.clone();
+        let would = store
+            .conn
+            .with_conn(move |conn| checking.steps_would_write(conn))
+            .await
+            .expect("the check ran");
+        assert!(
+            matches!(
+                would,
+                Err(SqliteError::VectorDimMismatch {
+                    existing: 4,
+                    configured: 8
+                })
+            ),
+            "{would:?}"
         );
     }
 
