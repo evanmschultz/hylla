@@ -411,6 +411,7 @@ async fn probe(store: &SqliteStorage) -> Probe<&'static str> {
         .with_conn(move |conn| probing.schema_probe(conn))
         .await
         .expect("probe")
+        .0
 }
 
 /// An older shape: the shape it starts from, what makes it older, and the
@@ -424,7 +425,7 @@ struct Older {
 const CORPUS: &Shape = &CURRENT_SHAPES[1];
 const COMPACT: &Shape = &CURRENT_SHAPES[5];
 
-const OLDER_SHAPES: [Older; 20] = [
+const OLDER_SHAPES: [Older; 21] = [
     Older {
         from: CORPUS,
         sql: "ALTER TABLE nodes RENAME COLUMN snapshot_end TO version_end",
@@ -444,6 +445,11 @@ const OLDER_SHAPES: [Older; 20] = [
         from: CORPUS,
         sql: "DROP INDEX idx_nodes_review_due; ALTER TABLE nodes DROP COLUMN review_due",
         due: "enrichment columns",
+    },
+    Older {
+        from: CORPUS,
+        sql: "ALTER TABLE snapshot_versions DROP COLUMN scheme",
+        due: "snapshot_versions scheme column",
     },
     Older {
         from: CORPUS,
@@ -541,13 +547,154 @@ async fn an_older_shape_is_due_at_its_step_and_current_after_the_open() {
             .expect("raw")
             .execute_batch(older.sql)
             .unwrap_or_else(|error| panic!("{}: {error}", older.sql));
-        let store = open(&path, older.from).await;
-        assert_eq!(probe(&store).await, Probe::Due(older.due), "{}", older.sql);
-        store
-            .ensure_schema()
+        due_then_current_after_the_open(&path, older.from, older.due, older.sql).await;
+    }
+}
+
+/// The probe of the file at `path` names `due`, the open upgrades it, and
+/// the probe then calls it current. `case` names the case in a failure.
+async fn due_then_current_after_the_open(path: &Path, from: &Shape, due: &str, case: &str) {
+    let store = open(path, from).await;
+    assert_eq!(probe(&store).await, Probe::Due(due), "{case}");
+    store
+        .ensure_schema()
+        .await
+        .unwrap_or_else(|error| panic!("{case}: {error}"));
+    assert_eq!(probe(&store).await, Probe::Current, "{case}");
+}
+
+/// An older shape only a table rebuild makes, as SQLite cannot drop a
+/// column a CHECK or a UNIQUE names: the table, each piece of its current
+/// definition left out, and the first step the probe must name.
+struct OlderTable {
+    table: &'static str,
+    /// Each piece runs from its first text up to, not including, its second.
+    cuts: &'static [(&'static str, &'static str)],
+    due: &'static str,
+}
+
+const OLDER_TABLES: [OlderTable; 5] = [
+    OlderTable {
+        table: "ingest_checkpoints",
+        cuts: &[
+            (
+                "    publication_mapping_present INTEGER",
+                "    request_digest TEXT",
+            ),
+            (
+                "    -- NULL-SAFE BY CONSTRUCTION",
+                "    CHECK (\n        (state",
+            ),
+        ],
+        due: "checkpoint publication columns",
+    },
+    OlderTable {
+        table: "edges",
+        cuts: &[
+            ("    span_ordinal INTEGER,\n", "    uuid TEXT"),
+            (",\n    CHECK (", ",\n    PRIMARY KEY"),
+        ],
+        due: "edge span columns",
+    },
+    OlderTable {
+        table: "nodes",
+        cuts: &[(",\n    uuid TEXT", ",\n    PRIMARY KEY")],
+        due: "nodes uuid",
+    },
+    OlderTable {
+        table: "edges",
+        cuts: &[(",\n    CHECK (", ",\n    PRIMARY KEY")],
+        due: "edges span check",
+    },
+    OlderTable {
+        table: "external_facts",
+        cuts: &[(",\n    uuid TEXT", "\n)")],
+        due: "external_facts time",
+    },
+];
+
+/// Rebuilds the empty `table` of the file at `path` as its current
+/// definition with each of `cuts` left out, keeping its indexes and
+/// triggers, as an older build left it.
+fn rebuild_with_cuts(path: &Path, table: &str, cuts: &[(&str, &str)]) {
+    let conn = rusqlite::Connection::open(path).expect("raw");
+    let rows: i64 = conn
+        .query_row(&format!("SELECT count(*) FROM {table}"), (), |row| {
+            row.get(0)
+        })
+        .expect("rows");
+    assert_eq!(rows, 0, "{table}: the rebuild copies no rows");
+    let mut sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |row| row.get(0),
+        )
+        .expect("the table's definition");
+    for (from, to) in cuts {
+        let start = sql
+            .find(from)
+            .unwrap_or_else(|| panic!("{table}: no {from:?} in {sql}"));
+        let length = sql[start..]
+            .find(to)
+            .unwrap_or_else(|| panic!("{table}: no {to:?} after {from:?} in {sql}"));
+        sql.replace_range(start..start + length, "");
+    }
+    let named = format!("CREATE TABLE {table} ");
+    let older = sql
+        .strip_prefix(&named)
+        .unwrap_or_else(|| panic!("{table}: the definition starts {named:?}: {sql}"));
+    let dependents: Vec<String> = conn
+        .prepare(
+            "SELECT sql FROM sqlite_master
+             WHERE tbl_name = ?1 AND type IN ('index', 'trigger') AND sql IS NOT NULL",
+        )
+        .expect("prepare")
+        .query_map([table], |row| row.get(0))
+        .expect("dependents")
+        .collect::<Result<_, _>>()
+        .expect("dependent");
+    conn.execute_batch(&format!(
+        "CREATE TABLE older_{table} {older};
+         DROP TABLE {table};
+         ALTER TABLE older_{table} RENAME TO {table};"
+    ))
+    .unwrap_or_else(|error| panic!("{table}: {error}"));
+    for dependent in dependents {
+        conn.execute_batch(&dependent)
+            .unwrap_or_else(|error| panic!("{table}: {dependent}: {error}"));
+    }
+}
+
+/// Each older shape a rebuild makes is found due at the step that owes it,
+/// upgrades as before, and is current after.
+#[tokio::test]
+async fn an_older_rebuilt_table_is_due_at_its_step_and_current_after_the_open() {
+    for older in &OLDER_TABLES {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("store.db");
+        make_current(&path, CORPUS).await;
+        rebuild_with_cuts(&path, older.table, older.cuts);
+        due_then_current_after_the_open(&path, CORPUS, older.due, older.due).await;
+    }
+}
+
+/// The probe hands back the board format it read inside its own read, the
+/// one the open records when no step runs.
+#[tokio::test]
+async fn the_probe_hands_back_the_format_it_read() {
+    for shape in board_shapes() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("store.db");
+        make_current(&path, shape).await;
+        let store = open(&path, shape).await;
+        let probing = store.clone();
+        let read = store
+            .conn
+            .with_conn(move |conn| probing.schema_probe(conn))
             .await
-            .unwrap_or_else(|error| panic!("{}: {error}", older.sql));
-        assert_eq!(probe(&store).await, Probe::Current, "{}", older.sql);
+            .expect("probe");
+        assert_eq!(read, (Probe::Current, format_of(shape)), "{}", shape.name);
     }
 }
 
@@ -737,6 +884,104 @@ fn the_core_tables_look_reads_every_name_the_batch_makes_and_drops() {
     );
     assert_eq!(made, ["a", "c", "d"]);
     assert_eq!(dropped, ["b"]);
+}
+
+/// SQL the name reader must not be misled by: comments of either kind,
+/// words inside a string, and a schema qualifier before the name.
+#[test]
+fn the_guarded_names_skip_comments_and_strings_and_read_past_a_qualifier() {
+    let cases: [(&str, &str, &[&str], &[&str]); 6] = [
+        (
+            "a block comment",
+            "/* CREATE TABLE IF NOT EXISTS hidden (x); */ CREATE TABLE IF NOT EXISTS a (x);",
+            &["a"],
+            &[],
+        ),
+        (
+            "a block comment over lines",
+            "/*\n DROP INDEX IF EXISTS hidden;\n*/\nDROP INDEX IF EXISTS b;",
+            &[],
+            &["b"],
+        ),
+        (
+            "dashes inside a string",
+            "CREATE TABLE IF NOT EXISTS a (x TEXT DEFAULT '--'); CREATE INDEX IF NOT EXISTS b ON a (x);",
+            &["a", "b"],
+            &[],
+        ),
+        (
+            "words inside a string",
+            "CREATE TABLE IF NOT EXISTS a (x TEXT DEFAULT 'IF NOT EXISTS z; DROP INDEX IF EXISTS y');",
+            &["a"],
+            &[],
+        ),
+        (
+            "a schema qualifier",
+            "CREATE TABLE IF NOT EXISTS main.a (x); DROP INDEX IF EXISTS main.b;",
+            &["a"],
+            &["b"],
+        ),
+        (
+            "a quoted schema qualifier",
+            "CREATE TABLE IF NOT EXISTS \"main\".\"a\" (x);",
+            &["a"],
+            &[],
+        ),
+    ];
+    for (name, sql, made, dropped) in cases {
+        let (found_made, found_dropped) = crate::schema::guarded_object_names(sql);
+        assert_eq!(found_made, made, "{name}");
+        assert_eq!(found_dropped, dropped, "{name}");
+    }
+}
+
+/// SQLite names match whatever their case, so the look does too: an object
+/// made under one case is present under another.
+#[test]
+fn the_object_look_matches_names_in_any_case() {
+    let conn = rusqlite::Connection::open_in_memory().expect("open");
+    conn.execute_batch("CREATE TABLE Mixed (x); CREATE INDEX Idx_Mixed ON Mixed (x);")
+        .expect("objects");
+    let cases: [(&str, &str, bool); 3] = [
+        ("a table made", "CREATE TABLE IF NOT EXISTS mixed (x)", true),
+        (
+            "an index made",
+            "CREATE INDEX IF NOT EXISTS IDX_MIXED ON mixed (x)",
+            true,
+        ),
+        ("an index dropped", "DROP INDEX IF EXISTS idx_mixed", false),
+    ];
+    for (name, sql, current) in cases {
+        assert_eq!(
+            crate::schema::objects_current(&conn, sql).expect("look"),
+            current,
+            "{name}"
+        );
+    }
+}
+
+/// A failed look keeps its own error even when the read's rollback fails
+/// too; a look that passed reports the rollback's error.
+#[test]
+fn a_failed_look_keeps_its_own_error_when_the_rollback_fails_too() {
+    let conn = rusqlite::Connection::open_in_memory().expect("open");
+    let cases: [(&str, bool, &str); 2] = [
+        ("a failed look", true, "the look's own error"),
+        ("a passing look", false, "no transaction is active"),
+    ];
+    for (name, look_fails, wanted) in cases {
+        let probed = crate::schema::probe_in_one_read(&conn, |read| {
+            // Ending the read here makes its rollback fail.
+            read.execute_batch("COMMIT")?;
+            if look_fails {
+                Err(SqliteError::CorruptRow("the look's own error".into()))
+            } else {
+                Ok(None)
+            }
+        });
+        let error = probed.expect_err(name).to_string();
+        assert!(error.contains(wanted), "{name}: {error}");
+    }
 }
 
 /// A receipt look's name, and the one format its step runs on (`None`: both).
