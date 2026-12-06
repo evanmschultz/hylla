@@ -20,7 +20,7 @@ pub mod ids;
 pub mod plain;
 
 pub use chunk::{ChunkBuildOutput, PAGE_CHUNK_KIND, build_page_chunks, chunk_text};
-pub use code::{BuildError, BuildOutput, CodeBuilder, file_node_id};
+pub use code::{BuildError, BuildOutput, CodeBuilder, file_node_id, symbol_chain_at};
 pub use container::{ARTIFACT_KIND, CONTAINER_KIND_PREFIX, LanguageContainers, build_containers};
 pub use doc::{
     DocBuildError, DocBuildOutput, DocBuilder, MARKDOWN_FILE_KIND, MARKDOWN_SECTION_KIND,

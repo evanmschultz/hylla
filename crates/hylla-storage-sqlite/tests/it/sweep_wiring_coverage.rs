@@ -95,7 +95,9 @@
 //! A NAMED STRING CONST IS READ AS ITS LITERALS. A `const NAME: &str` defined
 //! at module level in this crate's `src`, outside `#[cfg(test)]`, and named in
 //! a function body counts as written in that body: its one literal, or each
-//! string-literal piece of its `concat!` on its own, never joined. `module::NAME`
+//! string-literal piece of its `concat!` on its own, never joined. A
+//! `const NAME: PerLayout` made by `per_layout!(|w| body)` counts the same way,
+//! read as its `body`; a body names it as `NAME.get(layout)`. `module::NAME`
 //! takes the const of the file `module.rs` (or `module/mod.rs`) only. A bare
 //! `NAME` takes the const of its own file; when that file defines none it takes
 //! the ONE const of that name in the crate. WHEN TWO OR MORE FILES DEFINE THE
@@ -510,9 +512,10 @@ fn path_qualifier(code: &[u8], at: usize) -> Option<String> {
 ///
 /// The type is `&str` or `&'static str`. The initialiser is one string literal
 /// or a `concat!`, whose string-literal pieces are each taken on their own —
-/// what a function body holding the same `concat!` yields. A const of another
-/// type, and one initialised by a call, another macro or another const, is
-/// `None`. `static` is another keyword and never reaches here.
+/// what a function body holding the same `concat!` yields. A `PerLayout` const
+/// made by `per_layout!(|w| body)` is read as its `body`, under the same rule.
+/// A const of another type, and one initialised by a call, another macro or
+/// another const, is `None`. `static` is another keyword and never reaches here.
 fn str_const_at(module: &str, src: &str, masked: &Masked, at: usize) -> Option<(StrConst, usize)> {
     let code = &masked.code;
     let n = code.len();
@@ -550,7 +553,8 @@ fn str_const_at(module: &str, src: &str, masked: &Masked, at: usize) -> Option<(
         .copied()
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
-    if ty != b"&str" && ty != b"&'staticstr" {
+    let per_layout = ty == b"PerLayout";
+    if ty != b"&str" && ty != b"&'staticstr" && !per_layout {
         return None;
     }
     let init_start = j + 1;
@@ -559,6 +563,11 @@ fn str_const_at(module: &str, src: &str, masked: &Masked, at: usize) -> Option<(
     }
     // Literals are blanked in `code`, so a lone literal leaves nothing behind.
     let init = code[init_start..j].trim_ascii();
+    let init = if per_layout {
+        per_layout_body(init)?
+    } else {
+        init
+    };
     let literals: Vec<String> = masked
         .literals
         .iter()
@@ -579,6 +588,26 @@ fn str_const_at(module: &str, src: &str, masked: &Masked, at: usize) -> Option<(
         literals,
     };
     Some((found, (j + 1).min(n)))
+}
+
+/// The `body` of a `per_layout!(|w| body)` initialiser, its literals blanked,
+/// or `None` for any other initialiser.
+fn per_layout_body(init: &[u8]) -> Option<&[u8]> {
+    let rest = init.strip_prefix(b"per_layout")?.trim_ascii_start();
+    let rest = rest.strip_prefix(b"!")?.trim_ascii_start();
+    let rest = rest.strip_prefix(b"(")?.trim_ascii_start();
+    let rest = rest.strip_prefix(b"|")?;
+    let bar = rest.iter().position(|&b| b == b'|')?;
+    let name = rest[..bar].trim_ascii();
+    if name.is_empty() || !name.iter().all(|&b| ident_byte(b)) {
+        return None;
+    }
+    Some(
+        rest[bar + 1..]
+            .trim_ascii()
+            .strip_suffix(b")")?
+            .trim_ascii(),
+    )
 }
 
 /// Every string const at brace depth 0 of one file. `masked.code` already has
@@ -1025,9 +1054,21 @@ pub(crate) const REOPEN_SQL: &'static str =
 pub const CLOSE_OPEN_SQL: &str = concat!(
     "UPDATE nodes SET snapshot_end = ?1
       WHERE node_id = ?2 AND ",
-    window_open!(),
+    null_open::open!(),
     r" RETURNING node_id"
 );
+pub(crate) const CLOSE_PER_LAYOUT_SQL: PerLayout = per_layout!(|w| concat!(
+    "UPDATE nodes SET snapshot_end = ?1
+      WHERE node_id = ?2 AND ",
+    w::open!(),
+    " RETURNING 1"
+));
+const REOPEN_PER_LAYOUT_SQL: PerLayout =
+    per_layout!(|w| "UPDATE nodes SET snapshot_end = NULL WHERE node_id = ?1");
+const BUILT_PER_LAYOUT_SQL: PerLayout = PerLayout::new([
+    "DELETE FROM nodes WHERE node_id = ?1",
+    "DELETE FROM nodes WHERE node_id = ?1",
+]);
 static STATIC_SQL: &str = "DELETE FROM nodes WHERE node_id = ?1";
 #[cfg(test)]
 const TEST_ONLY_SQL: &str = "DELETE FROM nodes WHERE node_id = ?1";
@@ -1044,6 +1085,12 @@ fn reopens(tx: &Tx) {
 fn closes_by_concat(tx: &Tx) {
     tx.execute(CLOSE_OPEN_SQL, ());
 }
+fn closes_per_layout(tx: &Tx, layout: Layout) {
+    tx.execute(CLOSE_PER_LAYOUT_SQL.get(layout), ());
+}
+fn reopens_per_layout(tx: &Tx, layout: Layout) {
+    tx.execute(REOPEN_PER_LAYOUT_SQL.get(layout), ());
+}
 fn only_mentions(tx: &Tx) {
     // CLOSE_SQL is what the caller runs.
     tx.execute("CLOSE_SQL", ());
@@ -1051,12 +1098,13 @@ fn only_mentions(tx: &Tx) {
 fn defines_its_own() {
     const CLOSE_SQL: &str = "SELECT 1";
 }
-fn names_what_is_not_collected(tx: &Tx) {
+fn names_what_is_not_collected(tx: &Tx, layout: Layout) {
     tx.execute(STATIC_SQL, ());
     tx.execute(TEST_ONLY_SQL, ());
     tx.execute(BUILT_SQL, ());
     tx.execute(OTHER_MACRO_SQL, ());
     tx.execute(BYTES_SQL, ());
+    tx.execute(BUILT_PER_LAYOUT_SQL.get(layout), ());
 }
 "#;
     let (funs, ambiguous) = parse_sources([(Path::new("rows.rs"), rows)]);
@@ -1080,6 +1128,19 @@ fn names_what_is_not_collected(tx: &Tx) {
     let close_piece = "update nodes set snapshot_end = ?1 where node_id = ?2 and";
     assert_eq!(by_concat.literals, [close_piece, "returning node_id"]);
     assert!(is_closer(by_concat));
+
+    // A statement in each layout is read as its body: the pieces of its
+    // `concat!`, or its one literal.
+    let per_layout = fun_named(&funs, "closes_per_layout");
+    assert_eq!(per_layout.literals, [close_piece, "returning 1"]);
+    assert!(is_closer(per_layout));
+    let reopens_per_layout = fun_named(&funs, "reopens_per_layout");
+    assert_eq!(
+        reopens_per_layout.literals,
+        ["update nodes set snapshot_end = null where node_id = ?1"],
+        "a `per_layout!` of one literal is collected"
+    );
+    assert!(!is_closer(reopens_per_layout));
 
     assert_eq!(
         fun_named(&funs, "only_mentions").literals,

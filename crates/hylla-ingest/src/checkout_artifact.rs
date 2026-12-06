@@ -74,7 +74,7 @@ pub enum CheckoutArtifactError {
     #[error(
         "ingest refused: cannot read the real path of the folder {root} to store it under ({cause}); name the artifact"
     )]
-    NoFolderName {
+    RealPathUnreadable {
         /// The folder.
         root: Utf8PathBuf,
         /// Why, for the operator.
@@ -173,12 +173,12 @@ pub fn checkout_artifact(
         None => match reader.repository_id(root) {
             Ok(id) => id.as_str().to_owned(),
             Err(RepositoryIdError::NotAGitRepo { .. }) => {
-                reader
-                    .local_path(root)
-                    .map_err(|cause| CheckoutArtifactError::NoFolderName {
+                reader.local_path(root).map_err(|cause| {
+                    CheckoutArtifactError::RealPathUnreadable {
                         root: root.to_owned(),
                         cause,
-                    })?
+                    }
+                })?
             }
             Err(source) => {
                 return Err(CheckoutArtifactError::Repository {
@@ -701,13 +701,13 @@ mod tests {
         };
         let root = Utf8Path::new("/gone/plain-folder");
         match checkout_artifact(&fake, root, None) {
-            Err(error @ CheckoutArtifactError::NoFolderName { .. }) => {
+            Err(error @ CheckoutArtifactError::RealPathUnreadable { .. }) => {
                 let shown = error.to_string();
                 for want in ["/gone/plain-folder", "no such folder", "name the artifact"] {
                     assert!(shown.contains(want), "{want:?} not in {shown}");
                 }
             }
-            other => panic!("expected NoFolderName, got {other:?}"),
+            other => panic!("expected RealPathUnreadable, got {other:?}"),
         }
         let named = checkout_artifact(&fake, root, Some("mine")).expect("an artifact");
         assert_eq!(named, ArtifactRef::new("mine", NON_GIT_BRANCH).unwrap());

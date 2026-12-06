@@ -1,5 +1,5 @@
 //! Fast integration tier ("fast" = in-process SQLite, real bage parse,
-//! real markdown/PDF fixtures, no Docker) for U2.5's doc builders:
+//! real markdown/PDF fixtures, no Docker) for the doc builders:
 //! [`hylla_ingest::builder::doc::DocBuilder`] (markdown section
 //! slug-chain, ids by path) applied to a REAL [`SqliteStorage`], and
 //! [`hylla_ingest::builder::docload::DocLoadBuilder`]
