@@ -87,6 +87,98 @@ async fn phone_link_reset_removes_only_the_whole_row() {
     assert_eq!(again["removed"], json!(false), "{again}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_type_profile_settings_round_trip() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let key = "agent_types/builder";
+    let row = json_out(dir.path(), &["get", key]);
+    assert_eq!(
+        field(&row, "agent_types/builder.start_profile")["value"],
+        "claude-code"
+    );
+    assert!(!settings_db(dir.path()).exists(), "get created settings.db");
+    for profile in ["codex", "claude-code", "codex"] {
+        settings_set(
+            dir.path(),
+            key,
+            &json!({"start_profile": profile}).to_string(),
+        );
+        let got = json_out(dir.path(), &["get", key]);
+        assert_eq!(
+            field(&got, "agent_types/builder.start_profile")["value"],
+            profile
+        );
+        assert_eq!(
+            field(&got, "agent_types/builder.model")["value"],
+            field(&row, "agent_types/builder.model")["value"]
+        );
+    }
+    for (patch, reason) in [
+        (
+            json!({"start_profile":"absent-profile"}),
+            "no start profile named",
+        ),
+        (
+            json!({"start_profile":"claude-code", "model":"other"}),
+            "only start_profile",
+        ),
+    ] {
+        let error = refused(dir.path(), key, &patch.to_string());
+        assert!(error.contains(reason), "{error}");
+        let got = json_out(dir.path(), &["get", key]);
+        assert_eq!(
+            field(&got, "agent_types/builder.start_profile")["value"],
+            "codex"
+        );
+    }
+    let db = SettingsDb::open(&settings_db(dir.path()))
+        .await
+        .expect("settings");
+    let builder = db.agent_type_get_by_name("builder").await.unwrap().unwrap();
+    let mut edited = builder.declaration.stated();
+    edited.model = Some("chosen-model".to_owned());
+    db.agent_type_upsert(Some(&builder.id), &edited)
+        .await
+        .unwrap();
+    json_out(dir.path(), &["reset", key]);
+    let got = json_out(dir.path(), &["get", key]);
+    assert_eq!(
+        field(&got, "agent_types/builder.start_profile")["value"],
+        "claude-code"
+    );
+    assert_eq!(
+        field(&got, "agent_types/builder.model")["value"],
+        "chosen-model"
+    );
+    json_out(
+        dir.path(),
+        &["reset", &format!("agent_types/{}", builder.id)],
+    );
+    let got = json_out(dir.path(), &["get", key]);
+    assert_eq!(
+        field(&got, "agent_types/builder.model")["value"],
+        field(&row, "agent_types/builder.model")["value"]
+    );
+    edited.name = "custom".to_owned();
+    edited.model = Some(String::new());
+    db.agent_type_upsert(None, &edited).await.unwrap();
+    let custom = "agent_types/custom";
+    let before = json_out(dir.path(), &["get", custom]);
+    let error = refused(dir.path(), custom, r#"{"start_profile":"claude-code"}"#);
+    assert!(error.contains("needs a model"), "{error}");
+    let reset = hylla(dir.path())
+        .args(["settings", "reset", custom])
+        .output()
+        .unwrap();
+    assert!(!reset.status.success());
+    let error = String::from_utf8_lossy(&reset.stderr);
+    assert!(
+        error.contains("no shipped start profile") && error.contains("set agent_types/custom"),
+        "{error}"
+    );
+    assert_eq!(json_out(dir.path(), &["get", custom]), before);
+}
+
 #[test]
 fn list_on_a_fresh_root_reads_shipped_and_mints_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
