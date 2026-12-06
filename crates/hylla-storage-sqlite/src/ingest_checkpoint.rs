@@ -187,7 +187,9 @@ impl SqliteStorage {
                     // Ahead of the epoch check: an edit that landed after the caller read
                     // the epoch also moved it, and the caller must hear about the open edit
                     // session, which it can act on, not an epoch number.
-                    if let Some(state) = Self::working_band_state_on(&tx, &request.artifact)? {
+                    if let Some(state) =
+                        Self::working_band_state_on(&tx, layout, &request.artifact)?
+                    {
                         return Err(SqliteError::IngestWorkingStateDrift {
                             artifact: request.artifact.clone(),
                             rows: state.row_count,
