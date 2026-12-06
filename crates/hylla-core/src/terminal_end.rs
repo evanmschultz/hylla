@@ -15,7 +15,7 @@
 //! line, when a record of the same name, under any of its spellings, started after this record
 //! started: a name has one holder at a time, so the duties of that name may be the newer
 //! agent's. A record has one job of tries at a time: an ask or an end of a record whose job
-//! runs starts no other.
+//! runs or finished within [`LATE_END`] starts no other.
 //!
 //! Ends the core cannot see:
 //! - `hylla launch` cannot reach the core, or no core host runs, when its program ends. The
@@ -23,8 +23,8 @@
 //!   holds a terminal, that terminal's end within [`LATE_END`] still runs the step.
 //! - `hylla launch` dies after it ended the record and before it asked. The same catch-up
 //!   holds: a terminal no living agent's record holds, whose agent's record ended lately, runs
-//!   that agent's step. The record's short id is the step's token, so a step that already ran
-//!   repeats nothing. Any other terminal no agent's record holds changes nothing.
+//!   that agent's step unless the core already took it. Any other terminal no agent's record
+//!   holds changes nothing.
 //! - Known gap: when that record holds no terminal (an agent started at a shell), no end ever
 //!   reaches the core, so its duties stay unmarked and no line says so.
 //!
@@ -34,11 +34,12 @@
 //! (its tries ended without one, or it died), a terminal's end is one line in the daemon's log,
 //! and a record that holds the terminal stays as it is; an ask is refused.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use std::time::{Duration, SystemTime};
 
 use hylla_config::{DataDirs, ResolvedPath};
@@ -157,34 +158,57 @@ impl Pause for Sleep {
     }
 }
 
-/// The short ids whose board step runs now. A record has one job of tries at a time, so a second
-/// ask or end of the same record starts none.
+/// Active jobs and recent completions share one lock across both end handlers.
 #[derive(Default)]
-pub(crate) struct Running(Mutex<HashSet<ShortId>>);
+pub(crate) struct Running(Mutex<HashMap<ShortId, Option<Instant>>>);
 
 /// The place of one short id in [`Running`], given up when its job ends.
 struct Claim {
     running: Arc<Running>,
     short_id: ShortId,
+    completed: bool,
 }
 
 impl Running {
-    /// The place of `short_id`; `None` while a job of it runs.
-    fn claim(self: &Arc<Self>, short_id: &ShortId) -> Option<Claim> {
-        let free = self
+    fn claim(self: &Arc<Self>, short_id: &ShortId) -> Result<Claim, &'static str> {
+        let mut jobs = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Instant::now();
+        jobs.retain(|_, end| end.is_none_or(|at| now.duration_since(at) <= LATE_END));
+        if let Some(end) = jobs.get(short_id) {
+            return Err(if end.is_some() {
+                "already finished"
+            } else {
+                "already runs"
+            });
+        }
+        jobs.insert(short_id.clone(), None);
+        Ok(Claim {
+            running: Arc::clone(self),
+            short_id: short_id.clone(),
+            completed: false,
+        })
+    }
+}
+
+impl Claim {
+    fn finish(mut self) {
+        self.completed = true;
+        self.running
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(short_id.clone());
-        free.then(|| Claim {
-            running: Arc::clone(self),
-            short_id: short_id.clone(),
-        })
+            .insert(self.short_id.clone(), Some(Instant::now()));
     }
 }
 
 impl Drop for Claim {
     fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
         self.running
             .0
             .lock()
@@ -378,11 +402,7 @@ async fn newer_namesake(settings: &SettingsDb, ended: &Ended) -> Result<Option<S
         .map_err(|e| e.to_string())?
         .all_names_of(&ended.name);
     settings
-        .agent_record_namesake_started_after(
-            &spellings,
-            &ended.short_id,
-            record.agent.started_at,
-        )
+        .agent_record_namesake_started_after(&spellings, &ended.short_id, record.agent.started_at)
         .await
         .map(|newer| newer.map(|record| record.agent.short_id))
         .map_err(|e| e.to_string())
@@ -495,18 +515,24 @@ fn take_ended<R: Records, P: Pause>(
             words: "no core host runs, so no board step runs".to_owned(),
         };
     };
-    let Some(claim) = running.claim(&short_id) else {
-        return AgentEndedAnswer::Taken {
-            words: format!("the core already runs the board step of the agent record {short_id}"),
-        };
+    let claim = match running.claim(&short_id) {
+        Ok(claim) => claim,
+        Err(state) => {
+            let words =
+                format!("the board step of the agent record {short_id} {state}; skipping this ask");
+            sink(&words);
+            return AgentEndedAnswer::Taken { words };
+        }
     };
     let words = format!("the core runs the board step of the agent record {short_id}");
     let records = Arc::clone(records);
     let pause = Arc::clone(pause);
     run(Box::pin(async move {
-        let _claim = claim;
         match records.ended_record(short_id.clone()).await {
-            Ok(ended) => mark_with_tries(&*records, &*pause, ASKED, &ended, sink).await,
+            Ok(ended) => {
+                mark_with_tries(&*records, &*pause, ASKED, &ended, sink).await;
+                claim.finish();
+            }
             Err(why) => sink(&format!(
                 "hylla-core: BOARD STEP LEFT UNDONE: {ASKED} for the agent record {short_id}, \
                  but {why}"
@@ -573,15 +599,16 @@ fn tell<R: Records, P: Pause>(
         };
         let cause = format!("terminal {session} ended");
         let ended = holder.ended();
-        let Some(_claim) = running.claim(&ended.short_id) else {
-            sink(&format!(
-                "hylla-core: {cause}; the board step of the agent record {} of {} already runs, \
-                 so this end starts no other",
+        match running.claim(&ended.short_id) {
+            Ok(claim) => {
+                mark_with_tries(&*records, &*pause, &cause, ended, sink).await;
+                claim.finish();
+            }
+            Err(state) => sink(&format!(
+                "hylla-core: {cause}; the board step of the agent record {} of {} {state}, so this end starts no other",
                 ended.short_id, ended.name
-            ));
-            return;
-        };
-        mark_with_tries(&*records, &*pause, &cause, ended, sink).await;
+            )),
+        }
     }));
 }
 
@@ -620,7 +647,7 @@ fn line_of(session: &str, outcome: &Result<Option<Holder>, String>) -> String {
         ),
         Ok(Some(Holder::EndedLately(Ended { short_id, name }))) => format!(
             "hylla-core: terminal {session} ended; no living agent record holds it, and the \
-             agent record {short_id} of {name} that held it ended lately, so its board step runs"
+             agent record {short_id} of {name} that held it ended lately"
         ),
         Err(why) => format!(
             "hylla-core: terminal {session} ended, and the agent record that holds it could not \
@@ -1037,6 +1064,7 @@ mod tests {
         /// The paths of the data root.
         dirs: DataDirs,
         records: Arc<Stored>,
+        running: Arc<Running>,
         // Last, so the folder goes after the databases in it are closed.
         _temp: tempfile::TempDir,
     }
@@ -1124,6 +1152,7 @@ mod tests {
             type_id,
             dirs,
             records,
+            running: Arc::default(),
             _temp: temp,
         }
     }
@@ -1131,15 +1160,15 @@ mod tests {
     /// Tells the end of [`TERMINAL`] to `records` through the core's own path, its job run to
     /// its end on `runtime` on this thread with waits that return at once, and gives the lines
     /// it wrote.
-    fn end_terminal(runtime: &Arc<tokio::runtime::Runtime>, records: &Arc<Stored>) -> Vec<String> {
+    fn end_terminal(runtime: &Arc<tokio::runtime::Runtime>, root: &Root) -> Vec<String> {
         LINES.with(|lines| lines.borrow_mut().clear());
         let runtime = Arc::clone(runtime);
         let run: Runner = Arc::new(move |job: RecordJob| runtime.block_on(job));
         tell(
             Some(run),
-            records,
+            &root.records,
             &Arc::new(Waits::default()),
-            &Arc::default(),
+            &root.running,
             TERMINAL,
             AgentExit::Signalled(1),
             to_lines,
@@ -1166,7 +1195,7 @@ mod tests {
     fn a_terminal_end_marks_its_agents_held_duty_and_tells_its_card() {
         let runtime = current_thread();
         let root = runtime.block_on(root(false));
-        let lines = end_terminal(&runtime, &root.records);
+        let lines = end_terminal(&runtime, &root);
         runtime.block_on(async {
             assert_eq!(state_of(&root).await, hylla_settings::AgentState::Ended);
             let (work, card) = root.board.as_ref().expect("a board");
@@ -1184,21 +1213,42 @@ mod tests {
         assert!(lines[1].contains("on 1 cards were marked"), "{lines:?}");
     }
 
-    /// A second end of the same terminal finds the record it ended lately and runs its board
-    /// step again under the same token, which marks nothing and tells no card again.
-    ///
-    /// Red: in `EndedBoard::step` in hylla-runtime, pass a new token each call in place of
-    /// `short_id`.
+    #[test]
+    fn a_terminal_close_after_an_ended_ask_leaves_a_later_duty_unmarked() {
+        let runtime = current_thread();
+        let root = runtime.block_on(root(false));
+        runtime
+            .block_on(root.settings.agent_record_mark_ended_as(
+                &root.short_id,
+                SystemTime::now().into(),
+                AgentExit::Exited(0),
+            ))
+            .expect("launch ended the record");
+        let (answer, _) = ask_ended(&runtime, &root, Waits::default());
+        assert!(matches!(answer, AgentEndedAnswer::Taken { .. }));
+        let (work, original) = root.board.as_ref().expect("a board");
+        assert!(
+            runtime
+                .block_on(test_board::mark_on(work, original))
+                .is_some()
+        );
+        let (_, limits) = runtime.block_on(test_board::open(&root.dirs));
+        let later = runtime.block_on(test_board::duty_of(work, &limits, "later", AGENT));
+        end_terminal(&runtime, &root);
+        assert_eq!(runtime.block_on(test_board::mark_on(work, &later)), None);
+    }
+
+    /// A second end of the same terminal explains the skip and leaves the original notice alone.
     #[test]
     fn a_second_end_of_the_terminal_marks_nothing_again() {
         let runtime = current_thread();
         let root = runtime.block_on(root(false));
-        let first = end_terminal(&runtime, &root.records);
+        let first = end_terminal(&runtime, &root);
         assert_eq!(first.len(), 2, "control: {first:?}");
-        let again = end_terminal(&runtime, &root.records);
+        let again = end_terminal(&runtime, &root);
         assert_eq!(again.len(), 2, "{again:?}");
         assert!(again[0].contains("ended lately"), "{again:?}");
-        assert!(again[1].contains("no unfinished duty"), "{again:?}");
+        assert!(again[1].contains("already finished"), "{again:?}");
         runtime.block_on(async {
             let (work, card) = root.board.as_ref().expect("a board");
             let told = test_board::notices(work, card, AGENT).await;
@@ -1230,7 +1280,7 @@ mod tests {
                     .await
                     .expect("the launch ended the record");
             });
-            let lines = end_terminal(&runtime, &root.records);
+            let lines = end_terminal(&runtime, &root);
             let (work, card) = root.board.as_ref().expect("a board");
             let mark = runtime.block_on(test_board::mark_on(work, card));
             assert_eq!(mark.is_some(), marked, "{case}: {lines:?}");
@@ -1261,7 +1311,7 @@ mod tests {
     fn a_board_step_that_fails_leaves_the_record_ended_and_is_not_tried_again() {
         let runtime = current_thread();
         let root = runtime.block_on(root(true));
-        let lines = end_terminal(&runtime, &root.records);
+        let lines = end_terminal(&runtime, &root);
         runtime.block_on(async {
             assert_eq!(state_of(&root).await, hylla_settings::AgentState::Ended);
         });
@@ -1419,7 +1469,7 @@ mod tests {
             Some(run),
             &root.records,
             &Arc::new(pause),
-            &Arc::default(),
+            &root.running,
             ask,
             to_lines,
         );
@@ -1438,11 +1488,7 @@ mod tests {
     fn an_ask_marks_the_duty_of_a_record_that_holds_no_terminal() {
         for (case, ago, marked) in [
             ("ended just now", Duration::ZERO, true),
-            (
-                "ended long ago",
-                LATE_END + Duration::from_secs(60),
-                false,
-            ),
+            ("ended long ago", LATE_END + Duration::from_secs(60), false),
         ] {
             let runtime = current_thread();
             let root = runtime.block_on(root_with(false, None, test_board::all_free()));
@@ -1662,7 +1708,7 @@ mod tests {
 
     /// A record has one job of tries at a time. While the job of an ask runs, a second ask of
     /// the same record is taken and starts no job, and an end of its terminal says so and runs
-    /// no step; once the job has ended, a later ask starts one again.
+    /// no step. The same holds for an ask just after the job finished.
     ///
     /// Red: in `Running::claim`, give a place every time.
     #[test]
@@ -1729,13 +1775,13 @@ mod tests {
         assert_eq!(records.marked_for(), vec![builder7()]);
         let third = take_ended(Some(here()), &records, &waits, &running, ask(), to_lines);
         assert!(
-            matches!(&third, AgentEndedAnswer::Taken { words } if !words.contains("already")),
+            matches!(&third, AgentEndedAnswer::Taken { words } if words.contains("already finished")),
             "{third:?}"
         );
         assert_eq!(
             records.marked_for(),
-            vec![builder7(); 2],
-            "the place was not given up"
+            vec![builder7()],
+            "a completed job ran again"
         );
         let lines = LINES.with(|lines| lines.borrow().clone());
         assert!(
@@ -1779,7 +1825,7 @@ mod tests {
             });
             let runtime = current_thread();
             let root = runtime.block_on(root_with(false, Some(TERMINAL), lock));
-            let lines = end_terminal(&runtime, &root.records);
+            let lines = end_terminal(&runtime, &root);
             let tries = if again { AGAIN.len() + 1 } else { 1 };
             assert_eq!(lines.len(), tries + 1, "{case}: {lines:?}");
             let last = lines.last().expect("a line");
