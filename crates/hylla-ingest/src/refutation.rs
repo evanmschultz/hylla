@@ -4,8 +4,9 @@
 //! Refutation FLAGS and
 //! BUBBLES, never force-recomputes. A dependant receives a review flag and a
 //! credibility reduction — never an automatic rewrite. This module raises the
-//! flag and never touches `summary`. A flagged version keeps its summary: a
-//! version holds one summary, so the enrichment submit refuses a second one.
+//! flag and never touches `summary`. A flagged version carries the summary
+//! written for an earlier version as a placeholder: the enrichment submit
+//! takes exactly one new summary for it, which clears the flag.
 //!
 //! # Bounded by dependency, never by proximity
 //! Reach is the reverse closure over [`EdgeFamily::DependsOn`] edges whose
@@ -184,7 +185,7 @@ where
         report.origin_flagged = true;
         if !enrichment.review_due {
             enrichment.review_due = true;
-            origin.version = SnapshotWindow::open(snapshot);
+            origin.version = forward_window(&origin, snapshot);
             writes.push(origin);
         }
     }
@@ -214,7 +215,7 @@ where
         }
 
         if changed {
-            updated.version = SnapshotWindow::open(snapshot);
+            updated.version = forward_window(&updated, snapshot);
             writes.push(updated);
         }
     }
@@ -323,6 +324,19 @@ fn travels(edge: &Edge, policy: &RefutationPolicy) -> bool {
         EdgeFamily::Contains => policy.include_containment_ancestors,
         EdgeFamily::DefinesValueOf => false,
     }
+}
+
+/// The window a marked row opens at `snapshot`. The head the snapshot is
+/// derived from counts every open row in scope, so it lies strictly past the
+/// row read; an equal start would rewrite that version in place and lose the
+/// record written for it.
+fn forward_window(read: &Node, snapshot: Snapshot) -> SnapshotWindow {
+    debug_assert!(
+        snapshot > read.version.snapshot_start,
+        "a refutation mark at {snapshot:?} must land past the version it read, {:?}",
+        read.version.snapshot_start
+    );
+    SnapshotWindow::open(snapshot)
 }
 
 /// The next committed band, so the mark lands FORWARD of every open row in
