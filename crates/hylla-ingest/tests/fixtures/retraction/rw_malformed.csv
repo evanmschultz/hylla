@@ -1,4 +1,4 @@
-# SYNTHETIC malformed fixture (OQ6) — row 2 has too few columns to force a typed CsvRow error.
+# SYNTHETIC malformed fixture — row 2 has too few columns to force a typed CsvRow error.
 Record ID,Title,Subject,Institution,Journal,Publisher,Country,Author,URLS,ArticleType,RetractionDate,RetractionDOI,RetractionPubMedID,OriginalPaperDate,OriginalPaperDOI,OriginalPaperPubMedID,RetractionNature,Reason,Paywalled,Notes
 1,Synthetic Study A,Life Sciences,Synthetic U,Journal of Synthesis,Synthetic Press,United States,A. Nonymous,,Research Article,5/1/2020 0:00,10.1234/retract.a,0,1/1/2018 0:00,10.1234/synthetic.a,0,Retraction,Fabrication of Data,No,synthetic
 2,short,row

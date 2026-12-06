@@ -1497,7 +1497,7 @@ mod tests {
         );
     }
 
-    /// E2E (S4 integration): ingesting a `Cargo.lock` fixture through
+    /// E2E: ingesting a `Cargo.lock` fixture through
     /// `walk_surface` folds the `build.Lockfile` node AND the within-corpus
     /// `deps.Package`/`depends_on` graph into ONE `BuildOutput`; a single atomic
     /// `apply` lands them, both queryable back off real SQLite, with the
@@ -1599,7 +1599,7 @@ version = "2.0.0"
         assert_eq!(edges.len(), 2, "root->a and a->b depends_on edges landed");
     }
 
-    /// Regression for the live e2e break (D1 dup-identity reject on real
+    /// Regression for the live e2e break (a dup-identity reject on real
     /// self-ingest): a repo with TWO lockfiles that both pin the SAME package
     /// version — mirroring this repo's `./Cargo.lock` + `./app/src-tauri/
     /// Cargo.lock` both locking `adler2 2.0.1` — must fold that shared

@@ -19,7 +19,8 @@ use hylla_test_support::rows::{
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
-use crate::window::{not_open_end, open_end};
+use crate::window::null_open::not_open_end;
+use crate::window::open_end;
 use crate::{SqliteError, SqliteStorage};
 
 /// The width the vector table is configured at.
@@ -319,7 +320,10 @@ async fn the_closed_row_reads_leave_the_open_end_out() {
                     ),
                     (
                         "pin outrun",
-                        format!("SELECT 1 WHERE ({})", crate::board_text::OUTRUN_SQL),
+                        format!(
+                            "SELECT 1 WHERE ({})",
+                            crate::board_text::OUTRUN_SQL.get(layout)
+                        ),
                         with(vec![Value::Integer(0)]),
                     ),
                 ];
@@ -401,16 +405,28 @@ async fn the_open_end_guard_keeps_each_statement_on_its_index() {
             let guarded = [
                 (
                     "node pre-session close",
-                    crate::node_rows::PROMOTE_PRE_SESSION_CLOSE_SQL,
+                    crate::node_rows::PROMOTE_PRE_SESSION_CLOSE_SQL.get(layout),
                 ),
-                ("node residue", crate::node_rows::DELETE_WORKING_RESIDUE_SQL),
-                ("node reopen", crate::node_rows::REOPEN_GUARDED_SQL),
+                (
+                    "node residue",
+                    crate::node_rows::DELETE_WORKING_RESIDUE_SQL.get(layout),
+                ),
+                (
+                    "node reopen",
+                    crate::node_rows::REOPEN_GUARDED_SQL.get(layout),
+                ),
                 (
                     "edge pre-session close",
-                    crate::edge_rows::PROMOTE_PRE_SESSION_CLOSE_SQL,
+                    crate::edge_rows::PROMOTE_PRE_SESSION_CLOSE_SQL.get(layout),
                 ),
-                ("edge residue", crate::edge_rows::DELETE_WORKING_RESIDUE_SQL),
-                ("edge reopen", crate::edge_rows::REOPEN_EDGE_GUARDED_SQL),
+                (
+                    "edge residue",
+                    crate::edge_rows::DELETE_WORKING_RESIDUE_SQL.get(layout),
+                ),
+                (
+                    "edge reopen",
+                    crate::edge_rows::REOPEN_EDGE_GUARDED_SQL.get(layout),
+                ),
                 (
                     "node anomaly",
                     crate::reconcile::REOPEN_ANOMALY_SQL.get(layout),
@@ -440,7 +456,7 @@ async fn the_open_end_guard_keeps_each_statement_on_its_index() {
                     crate::work_changes::NODES_CLOSED_SQL.get(layout),
                 ),
                 ("board edges closed", board_edges_closed.as_str()),
-                ("pin outrun", crate::board_text::OUTRUN_SQL),
+                ("pin outrun", crate::board_text::OUTRUN_SQL.get(layout)),
             ];
             // The hot board reads seek the closed rows from a lower end; each
             // must stop below the open-end entries, not walk them.

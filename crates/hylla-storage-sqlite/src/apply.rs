@@ -2744,14 +2744,15 @@ fn evict_paths(
                 continue;
             }
             SnapshotWindow::open(Snapshot::new(open_start)).close(close_at)?;
-            tx.prepare_cached(node_rows::CLOSE_AT_EVICT_SQL)?.execute((
-                close_at.value(),
-                scope_kind,
-                artifact_id,
-                branch,
-                node_id.as_str(),
-                open_start,
-            ))?;
+            tx.prepare_cached(node_rows::CLOSE_AT_EVICT_SQL.get(layout))?
+                .execute((
+                    close_at.value(),
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    node_id.as_str(),
+                    open_start,
+                ))?;
             windows_closed += 1;
             retired_embedding_windows.insert(crate::reads::parse_node_id(&node_id)?, close_at);
             evicted.insert(node_id);
@@ -3054,17 +3055,18 @@ fn close_incident_edges(
             ClobberRemedy::Ingest,
         )?;
         SnapshotWindow::open(Snapshot::new(open_start)).close(close_at)?;
-        tx.prepare_cached(edge_rows::CLOSE_AT_EVICT_SQL)?.execute((
-            close_at.value(),
-            scope_kind,
-            artifact_id,
-            branch,
-            from_id.as_str(),
-            to_id.as_str(),
-            edge_family.as_str(),
-            relation_kind.as_str(),
-            open_start,
-        ))?;
+        tx.prepare_cached(edge_rows::CLOSE_AT_EVICT_SQL.get(layout))?
+            .execute((
+                close_at.value(),
+                scope_kind,
+                artifact_id,
+                branch,
+                from_id.as_str(),
+                to_id.as_str(),
+                edge_family.as_str(),
+                relation_kind.as_str(),
+                open_start,
+            ))?;
         windows_closed += 1;
     }
     Ok(windows_closed)
@@ -5171,9 +5173,12 @@ fn apply_nodes_batched(
         for (node_id, open_start, new_start) in to_close {
             close_node_window_at(
                 tx,
-                scope_kind,
-                artifact_id,
-                branch,
+                LayoutScope {
+                    layout,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                },
                 node_id,
                 open_start,
                 new_start,
@@ -5709,9 +5714,12 @@ fn apply_edges_batched(
         for (identity, open_start, new_start) in to_close {
             close_edge_window_at(
                 tx,
-                scope_kind,
-                artifact_id,
-                branch,
+                LayoutScope {
+                    layout,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                },
                 identity,
                 open_start,
                 new_start,
@@ -5962,9 +5970,12 @@ fn close_open_node_window(
         OpenWindowStep::Close { open_start } => {
             close_node_window_at(
                 tx,
-                scope_kind,
-                artifact_id,
-                branch,
+                LayoutScope {
+                    layout,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                },
                 node_id,
                 open_start,
                 new_start,
@@ -6035,21 +6046,20 @@ fn open_window_step(
 /// `new_start`.
 fn close_node_window_at(
     tx: &Connection,
-    scope_kind: &str,
-    artifact_id: &str,
-    branch: &str,
+    scope: LayoutScope<'_>,
     node_id: &str,
     open_start: i64,
     new_start: i64,
 ) -> Result<(), SqliteError> {
-    tx.prepare_cached(node_rows::CLOSE_AT_APPLY_SQL)?.execute((
-        new_start,
-        scope_kind,
-        artifact_id,
-        branch,
-        node_id,
-        open_start,
-    ))?;
+    tx.prepare_cached(node_rows::CLOSE_AT_APPLY_SQL.get(scope.layout))?
+        .execute((
+            new_start,
+            scope.scope_kind,
+            scope.artifact_id,
+            scope.branch,
+            node_id,
+            open_start,
+        ))?;
     Ok(())
 }
 
@@ -6116,9 +6126,12 @@ fn close_open_edge_window(
         OpenWindowStep::Close { open_start } => {
             close_edge_window_at(
                 tx,
-                scope_kind,
-                artifact_id,
-                branch,
+                LayoutScope {
+                    layout,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                },
                 (from_id, to_id, edge_family, relation_kind),
                 open_start,
                 new_start,
@@ -6133,25 +6146,24 @@ fn close_open_edge_window(
 /// `new_start`.
 fn close_edge_window_at(
     tx: &Connection,
-    scope_kind: &str,
-    artifact_id: &str,
-    branch: &str,
+    scope: LayoutScope<'_>,
     identity: (&str, &str, &str, &str),
     open_start: i64,
     new_start: i64,
 ) -> Result<(), SqliteError> {
     let (from_id, to_id, edge_family, relation_kind) = identity;
-    tx.prepare_cached(edge_rows::CLOSE_AT_APPLY_SQL)?.execute((
-        new_start,
-        scope_kind,
-        artifact_id,
-        branch,
-        from_id,
-        to_id,
-        edge_family,
-        relation_kind,
-        open_start,
-    ))?;
+    tx.prepare_cached(edge_rows::CLOSE_AT_APPLY_SQL.get(scope.layout))?
+        .execute((
+            new_start,
+            scope.scope_kind,
+            scope.artifact_id,
+            scope.branch,
+            from_id,
+            to_id,
+            edge_family,
+            relation_kind,
+            open_start,
+        ))?;
     Ok(())
 }
 

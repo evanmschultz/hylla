@@ -814,6 +814,7 @@ fn insert_working_row(
 /// every op in the fold has passed [`validate_and_plan`].
 fn execute_plan(
     tx: &Connection,
+    layout: Layout,
     op: &WorkingSetOp,
     plan: &AdvancePlan,
 ) -> Result<u64, SqliteError> {
@@ -846,7 +847,7 @@ fn execute_plan(
         WorkingSetOp::Close(_) => {
             SnapshotWindow::open(op.expected_snapshot()).close(new_snapshot)?;
             tx.execute(
-                node_rows::CLOSE_AT_ADVANCE_SQL,
+                node_rows::CLOSE_AT_ADVANCE_SQL.get(layout),
                 (
                     new_snapshot.value(),
                     scope_kind,
@@ -867,7 +868,7 @@ fn execute_plan(
             // it `review_due` when the node's bytes changed).
             SnapshotWindow::open(req.expected_snapshot).close(new_snapshot)?;
             tx.execute(
-                node_rows::CLOSE_AT_ADVANCE_SQL,
+                node_rows::CLOSE_AT_ADVANCE_SQL.get(layout),
                 (
                     new_snapshot.value(),
                     scope_kind,
@@ -907,7 +908,7 @@ fn execute_plan(
             // (e.g. one grafted forward on the first edit or written via
             // `apply`). It travels with the row untouched.
             tx.execute(
-                node_rows::ADVANCE_IN_PLACE_SQL,
+                node_rows::ADVANCE_IN_PLACE_SQL.get(layout),
                 (
                     new_snapshot.value(),
                     node.core.kind.as_str(),
@@ -1238,6 +1239,7 @@ fn validate_and_plan_edge_close(
 /// op in the fold has passed its read-plan leg.
 fn execute_edge_plan(
     tx: &Connection,
+    layout: Layout,
     op: &WorkingSetOp,
     plan: &EdgePlan,
 ) -> Result<u64, SqliteError> {
@@ -1307,7 +1309,7 @@ fn execute_edge_plan(
             let relation_kind = c.relation_kind.as_deref().unwrap_or("");
             SnapshotWindow::open(c.expected_snapshot).close(plan.new_snapshot)?;
             tx.execute(
-                edge_rows::CLOSE_AT_ADVANCE_SQL,
+                edge_rows::CLOSE_AT_ADVANCE_SQL.get(layout),
                 (
                     plan.new_snapshot.value(),
                     scope_kind,
@@ -1556,7 +1558,7 @@ impl SqliteStorage {
                     let closed = op.is_close();
                     let report = match plan {
                         OpPlan::Node(node_plan) => {
-                            let windows_closed = execute_plan(&tx, op, node_plan)?;
+                            let windows_closed = execute_plan(&tx, layout, op, node_plan)?;
                             WorkingAdvanceReport {
                                 new_snapshot: node_plan.new_snapshot,
                                 // A close never inserts a row, so it is never a
@@ -1567,7 +1569,7 @@ impl SqliteStorage {
                             }
                         }
                         OpPlan::Edge(edge_plan) => {
-                            let windows_closed = execute_edge_plan(&tx, op, edge_plan)?;
+                            let windows_closed = execute_edge_plan(&tx, layout, op, edge_plan)?;
                             WorkingAdvanceReport {
                                 new_snapshot: edge_plan.new_snapshot,
                                 // Edge legs never carry a node first-edit (no committed→

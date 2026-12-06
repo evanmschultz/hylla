@@ -45,8 +45,8 @@ use crate::cursor::{ResumeKey, ResumeKind};
 use crate::page::build_page;
 use crate::schema::{WORK_CARD_PLACE, WORK_LIVE_END, WORK_QUESTION_IS_REQUEST};
 use crate::window::{
-    EDGE_IDENTITY, NODE_IDENTITY, end_from_stored, not_open_end, open_end, push_snapshot_predicate,
-    window_closed, window_open, without_start_seek,
+    EDGE_IDENTITY, Layout, NODE_IDENTITY, PerLayout, end_from_stored, open_end, per_layout,
+    push_snapshot_predicate, without_start_seek,
 };
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
@@ -64,7 +64,9 @@ pub(crate) const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id,
 /// more after them finds its next column.
 pub(crate) const NODE_COLUMNS_WIDTH: usize = 16;
 
-fn node_pairs_sql() -> String {
+/// The pinned pair read [`SqliteStorage::get_node_pairs`] runs, named so a
+/// test can pin its text.
+pub(crate) fn node_pairs_sql(layout: Layout) -> String {
     format!(
         concat!(
             "SELECT {NODE_COLUMNS}, requested.key FROM json_each(?1) AS requested \
@@ -74,7 +76,7 @@ fn node_pairs_sql() -> String {
          AND CASE WHEN json_extract(requested.value, '$[1]') % ?5 = 0 THEN \
            (snapshot_start < ?5 OR snapshot_start % ?5 = 0) AND \
            (",
-            window_open!(),
+            "{open}",
             " OR (snapshot_end > json_extract(requested.value, '$[1]') AND snapshot_end % ?5 = 0) \
             OR (snapshot_end >= ?5 AND snapshot_end % ?5 <> 0 AND NOT EXISTS \
               (SELECT 1 FROM nodes AS succ WHERE succ.scope_kind = nodes.scope_kind \
@@ -83,10 +85,11 @@ fn node_pairs_sql() -> String {
                AND succ.snapshot_start > nodes.snapshot_start \
                AND succ.snapshot_start <= json_extract(requested.value, '$[1]')))) \
          ELSE ",
-            window_open!(),
+            "{open}",
             " OR snapshot_end > json_extract(requested.value, '$[1]') END"
         ),
-        NODE_COLUMNS = NODE_COLUMNS
+        NODE_COLUMNS = NODE_COLUMNS,
+        open = crate::window::open(layout, ""),
     )
 }
 
@@ -181,14 +184,69 @@ const GRAPH_EDGE_COLUMNS: &str = "from_id, to_id, edge_family, relation_kind";
 
 /// The one-node HEAD read [`SqliteStorage::get_node`] runs, named so a test
 /// can measure the statement the read itself runs.
-pub(crate) fn get_node_sql() -> String {
+pub(crate) fn get_node_sql(layout: Layout) -> String {
     format!(
         "SELECT {NODE_COLUMNS} FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND node_id = ?4 AND {open}",
-        open = window_open!()
+        open = crate::window::open(layout, "")
     )
 }
+
+/// The working rows of one artifact scope, as
+/// [`SqliteStorage::working_band_state_on`] counts them: how many rows carry a
+/// working stamp on either end, and the greatest working value of either end,
+/// over `nodes` and `edges`. `?1` is `SCALE`; `?2` to `?4` name the scope.
+pub(crate) const WORKING_BAND_STATE_SQL: PerLayout = per_layout!(|w| {
+    concat!(
+    "SELECT
+                     (SELECT COUNT(*) FROM nodes
+                       WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                         AND ((snapshot_start >= ?1 AND snapshot_start % ?1 != 0)
+                              OR (",
+    w::closed!(),
+    " AND ",
+    w::not_open_end!(),
+    "
+                                   AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0)))
+                   + (SELECT COUNT(*) FROM edges
+                       WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                         AND ((snapshot_start >= ?1 AND snapshot_start % ?1 != 0)
+                              OR (",
+    w::closed!(),
+    " AND ",
+    w::not_open_end!(),
+    "
+                                   AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0))) AS row_count,
+                     (SELECT MAX(v) FROM (
+                          SELECT snapshot_start AS v FROM nodes
+                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                             AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
+                          UNION ALL
+                          SELECT snapshot_end AS v FROM nodes
+                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                             AND ",
+    w::closed!(),
+    " AND ",
+    w::not_open_end!(),
+    "
+                             AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
+                          UNION ALL
+                          SELECT snapshot_start AS v FROM edges
+                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                             AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
+                          UNION ALL
+                          SELECT snapshot_end AS v FROM edges
+                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                             AND ",
+    w::closed!(),
+    " AND ",
+    w::not_open_end!(),
+    "
+                             AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
+                     )) AS max_working"
+)
+});
 
 impl SqliteStorage {
     /// A change token comparable only across samples on this handle or its clones.
@@ -212,7 +270,8 @@ impl SqliteStorage {
     /// [`SqliteError::NodeNotFound`] if no open row matches — never a
     /// default-constructed `Node` (identity-triple round-trip contract).
     pub async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, SqliteError> {
-        let sql = get_node_sql();
+        let layout = self.layout();
+        let sql = get_node_sql(layout);
         let payload_rows = Arc::clone(&self.reader_payload_rows);
         let (scope, id) = (scope.clone(), id.clone());
         self.conn
@@ -316,8 +375,9 @@ impl SqliteStorage {
             ))
         })?;
         let r = r.clone();
+        let layout = self.layout();
         self.conn
-            .with_read(move |conn| Self::working_band_state_on(conn, &r))
+            .with_read(move |conn| Self::working_band_state_on(conn, layout, &r))
             .await
     }
 
@@ -332,6 +392,7 @@ impl SqliteStorage {
     /// The caller has validated `r`.
     pub(crate) fn working_band_state_on(
         conn: &Connection,
+        layout: Layout,
         r: &ArtifactRef,
     ) -> Result<Option<WorkingBandState>, SqliteError> {
         let scale = Snapshot::SCALE;
@@ -351,54 +412,7 @@ impl SqliteStorage {
         // edge-remove-only crashed session as FRESH (`row_count = 0` while
         // `max_working` is populated), silently continuing a dead session's band.
         // The `OR` dedupes per row (a row opened AND closed in-session counts once).
-        let mut stmt = conn.prepare(concat!(
-            "SELECT
-                     (SELECT COUNT(*) FROM nodes
-                       WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                         AND ((snapshot_start >= ?1 AND snapshot_start % ?1 != 0)
-                              OR (",
-            window_closed!(),
-            " AND ",
-            not_open_end!(),
-            "
-                                   AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0)))
-                   + (SELECT COUNT(*) FROM edges
-                       WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                         AND ((snapshot_start >= ?1 AND snapshot_start % ?1 != 0)
-                              OR (",
-            window_closed!(),
-            " AND ",
-            not_open_end!(),
-            "
-                                   AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0))) AS row_count,
-                     (SELECT MAX(v) FROM (
-                          SELECT snapshot_start AS v FROM nodes
-                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                             AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
-                          UNION ALL
-                          SELECT snapshot_end AS v FROM nodes
-                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                             AND ",
-            window_closed!(),
-            " AND ",
-            not_open_end!(),
-            "
-                             AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
-                          UNION ALL
-                          SELECT snapshot_start AS v FROM edges
-                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                             AND snapshot_start >= ?1 AND snapshot_start % ?1 != 0
-                          UNION ALL
-                          SELECT snapshot_end AS v FROM edges
-                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                             AND ",
-            window_closed!(),
-            " AND ",
-            not_open_end!(),
-            "
-                             AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0
-                     )) AS max_working"
-        ))?;
+        let mut stmt = conn.prepare(WORKING_BAND_STATE_SQL.get(layout))?;
         let mut rows = stmt.query((scale, scope_kind, artifact_id, branch))?;
 
         // The aggregate always yields exactly one row; a missing row is a
@@ -451,10 +465,11 @@ impl SqliteStorage {
         // One operation over both aggregates: a write committing between them
         // would pair one table's pre-write count with the other's post-write
         // count.
+        let layout = self.layout();
         self.conn
             .with_read(move |conn| {
-                let (node_count, node_max) = head_count_max(conn, "nodes", scope.as_ref())?;
-                let (edge_count, edge_max) = head_count_max(conn, "edges", scope.as_ref())?;
+                let (node_count, node_max) = head_count_max(conn, layout, "nodes", scope.as_ref())?;
+                let (edge_count, edge_max) = head_count_max(conn, layout, "edges", scope.as_ref())?;
                 Ok(GraphHead {
                     node_count,
                     edge_count,
@@ -474,7 +489,8 @@ impl SqliteStorage {
     /// [`SqliteError::Backend`] on a driver/transport failure;
     /// [`SqliteError::CorruptRow`] for a NULL kind.
     pub async fn node_counts(&self, q: NodeQuery) -> Result<Vec<NodeKindCount>, SqliteError> {
-        let (clauses, params) = node_predicates(&q);
+        let layout = self.layout();
+        let (clauses, params) = node_predicates(layout, &q);
         let sql = format!(
             "SELECT CAST(kind AS BLOB), COUNT(*), COUNT(enrichment_json) FROM nodes {} \
              GROUP BY kind",
@@ -508,7 +524,8 @@ impl SqliteStorage {
     /// [`SqliteError::Backend`] on a driver/transport failure;
     /// [`SqliteError::CorruptRow`] for a stored family or tier no writer makes.
     pub async fn edge_counts(&self, q: EdgeQuery) -> Result<Vec<EdgeLabelCount>, SqliteError> {
-        let (clauses, params) = edge_predicates(&q);
+        let layout = self.layout();
+        let (clauses, params) = edge_predicates(layout, &q);
         let sql = format!(
             "SELECT edge_family, relation_kind, confidence_tier, COUNT(*) FROM edges {} \
              GROUP BY edge_family, relation_kind, confidence_tier",
@@ -611,10 +628,11 @@ fn row_count(stored: i64) -> Result<u64, SqliteError> {
 /// param, matching this module's zero-string-interpolation posture.
 fn head_count_max(
     conn: &Connection,
+    layout: Layout,
     table: &str,
     scope: Option<&Scope>,
 ) -> Result<(u64, i64), SqliteError> {
-    let mut clauses = vec![window_open!().to_string()];
+    let mut clauses = vec![crate::window::open(layout, "")];
     let mut params: Vec<Value> = Vec::new();
     if let Some(scope) = scope {
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
@@ -652,9 +670,10 @@ impl SqliteStorage {
         scope: Scope,
         at: Snapshot,
     ) -> BoxStream<'static, Result<NodeId, SqliteError>> {
+        let layout = self.layout();
         Box::pin(row_stream(
             self.conn.clone(),
-            Self::work_pending_request_read(scope, at, self.work_board_read_indexes()),
+            Self::work_pending_request_read(layout, scope, at, self.work_board_read_indexes()),
             row_to_node_id,
             STREAM_CHUNK_ROWS,
         ))
@@ -664,8 +683,14 @@ impl SqliteStorage {
     /// ordinary question, however many a board has answered. Both clauses are literal:
     /// a bound kind does not imply the partial index's predicate. Without the hint
     /// the planner walks every open row of the scope by `snapshot_start`.
-    fn work_pending_request_read(scope: Scope, at: Snapshot, indexed: bool) -> KeysetRead {
+    fn work_pending_request_read(
+        layout: Layout,
+        scope: Scope,
+        at: Snapshot,
+        indexed: bool,
+    ) -> KeysetRead {
         let mut read = node_keyset_read(
+            layout,
             &NodeQuery {
                 scope: Some(scope.clone()),
                 snapshot: Some(SnapshotPredicate::At(at)),
@@ -678,12 +703,15 @@ impl SqliteStorage {
         }
         read.clauses.push("kind = 'work.question'".into());
         read.clauses.push(WORK_QUESTION_IS_REQUEST.into());
-        let (mut clauses, params) = edge_predicates(&EdgeQuery {
-            scope: Some(scope),
-            kinds: vec!["answers".into()],
-            snapshot: Some(SnapshotPredicate::At(at)),
-            ..EdgeQuery::default()
-        });
+        let (mut clauses, params) = edge_predicates(
+            layout,
+            &EdgeQuery {
+                scope: Some(scope),
+                kinds: vec!["answers".into()],
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..EdgeQuery::default()
+            },
+        );
         clauses.push("to_id = nodes.node_id".into());
         read.clauses.push(format!(
             "NOT EXISTS (SELECT 1 FROM edges WHERE {})",
@@ -700,7 +728,8 @@ impl SqliteStorage {
         at: Snapshot,
         recipients: Vec<String>,
     ) -> BoxStream<'static, Result<NodeId, SqliteError>> {
-        let mut read = Self::work_addressed_read(scope, at, recipients.clone());
+        let layout = self.layout();
+        let mut read = Self::work_addressed_read(layout, scope, at, recipients.clone());
         if !self
             .work_projection_schema
             .load(std::sync::atomic::Ordering::Acquire)
@@ -726,8 +755,14 @@ impl SqliteStorage {
         ))
     }
 
-    fn work_addressed_read(scope: Scope, at: Snapshot, recipients: Vec<String>) -> KeysetRead {
+    fn work_addressed_read(
+        layout: Layout,
+        scope: Scope,
+        at: Snapshot,
+        recipients: Vec<String>,
+    ) -> KeysetRead {
         let mut read = node_keyset_read(
+            layout,
             &NodeQuery {
                 scope: Some(scope),
                 kinds: vec![
@@ -763,7 +798,8 @@ impl SqliteStorage {
         card: &NodeId,
         at: Snapshot,
     ) -> Result<Vec<Vec<String>>, SqliteError> {
-        let (sql, params) = Self::work_recipient_removals_query(scope, card, at);
+        let layout = self.layout();
+        let (sql, params) = Self::work_recipient_removals_query(layout, scope, card, at);
         self.conn
             .with_read(move |conn| {
                 let mut statement = conn.prepare(&sql)?;
@@ -790,20 +826,27 @@ impl SqliteStorage {
     }
 
     fn work_recipient_removals_query(
+        layout: Layout,
         scope: &Scope,
         card: &NodeId,
         at: Snapshot,
     ) -> (String, Vec<Value>) {
-        let (nodes, mut params) = node_predicates(&NodeQuery {
-            scope: Some(scope.clone()),
-            snapshot: Some(SnapshotPredicate::At(at)),
-            ..NodeQuery::default()
-        });
-        let (edges, edge_params) = edge_predicates(&EdgeQuery {
-            scope: Some(scope.clone()),
-            snapshot: Some(SnapshotPredicate::At(at)),
-            ..EdgeQuery::default()
-        });
+        let (nodes, mut params) = node_predicates(
+            layout,
+            &NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..NodeQuery::default()
+            },
+        );
+        let (edges, edge_params) = edge_predicates(
+            layout,
+            &EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..EdgeQuery::default()
+            },
+        );
         params.extend(edge_params);
         params.push(Value::Text(card.to_string()));
         let sql = format!(
@@ -840,6 +883,7 @@ impl SqliteStorage {
         cards: &hylla_storage::WorkCardSelection,
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardFacts>, SqliteError> {
+        let layout = self.layout();
         use hylla_storage::WorkCardSelection;
 
         let metadata = self
@@ -869,7 +913,7 @@ impl SqliteStorage {
                     return Ok(facts);
                 }
                 let (sql, params) = Self::work_card_facts_query_with_metadata(
-                    &scope, at, metadata, indexed, driver,
+                    layout, &scope, at, metadata, indexed, driver,
                 );
                 let mut statement = conn.prepare(&sql)?;
                 for value in values {
@@ -896,11 +940,17 @@ impl SqliteStorage {
         scope: &Scope,
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardPlace>, SqliteError> {
+        let layout = self.layout();
         let metadata = self
             .work_projection_schema
             .load(std::sync::atomic::Ordering::Acquire);
-        let (sql, params) =
-            Self::work_card_places_query(scope, at, metadata, self.work_board_read_indexes());
+        let (sql, params) = Self::work_card_places_query(
+            layout,
+            scope,
+            at,
+            metadata,
+            self.work_board_read_indexes(),
+        );
         let steps = self.conn.read_steps();
         self.conn
             .with_read(move |conn| {
@@ -979,15 +1029,19 @@ impl SqliteStorage {
         kind: &str,
         at: Snapshot,
     ) -> Result<Vec<(NodeId, NodeId)>, SqliteError> {
+        let layout = self.layout();
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let (mut clauses, params) = edge_predicates(&EdgeQuery {
-            scope: Some(scope.clone()),
-            kinds: vec![kind.into()],
-            snapshot: Some(SnapshotPredicate::At(at)),
-            ..Default::default()
-        });
+        let (mut clauses, params) = edge_predicates(
+            layout,
+            &EdgeQuery {
+                scope: Some(scope.clone()),
+                kinds: vec![kind.into()],
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..Default::default()
+            },
+        );
         // A window, never the whole list: SQLite holds the list in a temporary
         // B-tree, which spills to a file once it outgrows the temp cache.
         clauses.push("to_id IN (SELECT value FROM json_each(?))".to_owned());
@@ -1029,21 +1083,28 @@ impl SqliteStorage {
     /// board read indexes exist, so the read is driven by the live-card index;
     /// without the hint the planner walks every thread row of the scope.
     fn work_card_places_query(
+        layout: Layout,
         scope: &Scope,
         at: Snapshot,
         metadata: bool,
         indexed: bool,
     ) -> (String, Vec<Value>) {
-        let (node_clauses, node_params) = node_predicates(&NodeQuery {
-            scope: Some(scope.clone()),
-            snapshot: Some(SnapshotPredicate::At(at)),
-            ..NodeQuery::default()
-        });
-        let (edge_clauses, edge_params) = edge_predicates(&EdgeQuery {
-            scope: Some(scope.clone()),
-            snapshot: Some(SnapshotPredicate::At(at)),
-            ..EdgeQuery::default()
-        });
+        let (node_clauses, node_params) = node_predicates(
+            layout,
+            &NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..NodeQuery::default()
+            },
+        );
+        let (edge_clauses, edge_params) = edge_predicates(
+            layout,
+            &EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..EdgeQuery::default()
+            },
+        );
         // As in the facts read: a usable `snapshot_start` would draw the planner
         // to a range over every edge rather than the seek on `from_id`.
         let step_clauses: Vec<String> = edge_clauses
@@ -1094,22 +1155,29 @@ impl SqliteStorage {
     /// `metadata`: the compact card rows exist to read from. `indexed`: the board read
     /// indexes exist, so every card row and thread seek names its index.
     fn work_card_facts_query_with_metadata(
+        layout: Layout,
         scope: &Scope,
         at: Snapshot,
         metadata: bool,
         indexed: bool,
         driver: CardFactsDriver,
     ) -> (String, Vec<Value>) {
-        let (node_clauses, node_params) = node_predicates(&NodeQuery {
-            scope: Some(scope.clone()),
-            snapshot: Some(SnapshotPredicate::At(at)),
-            ..NodeQuery::default()
-        });
-        let (edge_clauses, edge_params) = edge_predicates(&EdgeQuery {
-            scope: Some(scope.clone()),
-            snapshot: Some(SnapshotPredicate::At(at)),
-            ..EdgeQuery::default()
-        });
+        let (node_clauses, node_params) = node_predicates(
+            layout,
+            &NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..NodeQuery::default()
+            },
+        );
+        let (edge_clauses, edge_params) = edge_predicates(
+            layout,
+            &EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..EdgeQuery::default()
+            },
+        );
         // Left usable, `snapshot_start` makes the planner prefer a range over every
         // edge to the primary key's seek on `from_id`.
         let step_clauses: Vec<String> = edge_clauses
@@ -1244,14 +1312,20 @@ impl SqliteStorage {
         columns: &[String],
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardOrder>, SqliteError> {
+        let layout = self.layout();
         if columns.is_empty() {
             return Ok(Vec::new());
         }
         let metadata = self
             .work_projection_schema
             .load(std::sync::atomic::Ordering::Acquire);
-        let (sql, params) =
-            Self::work_card_orders_query(scope, at, metadata, self.work_board_read_indexes());
+        let (sql, params) = Self::work_card_orders_query(
+            layout,
+            scope,
+            at,
+            metadata,
+            self.work_board_read_indexes(),
+        );
         let columns = columns.to_vec();
         let steps = self.conn.read_steps();
         self.conn
@@ -1289,21 +1363,28 @@ impl SqliteStorage {
     /// `metadata`: the compact card rows exist to read from. `indexed`: the board read
     /// indexes exist, so the card rows and every thread seek name their index.
     fn work_card_orders_query(
+        layout: Layout,
         scope: &Scope,
         at: Snapshot,
         metadata: bool,
         indexed: bool,
     ) -> (String, Vec<Value>) {
-        let (node_clauses, node_params) = node_predicates(&NodeQuery {
-            scope: Some(scope.clone()),
-            snapshot: Some(SnapshotPredicate::At(at)),
-            ..NodeQuery::default()
-        });
-        let (edge_clauses, edge_params) = edge_predicates(&EdgeQuery {
-            scope: Some(scope.clone()),
-            snapshot: Some(SnapshotPredicate::At(at)),
-            ..EdgeQuery::default()
-        });
+        let (node_clauses, node_params) = node_predicates(
+            layout,
+            &NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..NodeQuery::default()
+            },
+        );
+        let (edge_clauses, edge_params) = edge_predicates(
+            layout,
+            &EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..EdgeQuery::default()
+            },
+        );
         // As in the facts read: a usable `snapshot_start` would draw the planner to a
         // range over every edge rather than the seek on `from_id`.
         let step_clauses: Vec<String> = edge_clauses
@@ -1398,12 +1479,13 @@ impl SqliteStorage {
         id: &NodeId,
         at: Snapshot,
     ) -> Result<Node, SqliteError> {
+        let layout = self.layout();
         let query = NodeQuery {
             scope: Some(scope.clone()),
             snapshot: Some(SnapshotPredicate::At(at)),
             ..NodeQuery::default()
         };
-        let (mut clauses, mut params) = node_predicates(&query);
+        let (mut clauses, mut params) = node_predicates(layout, &query);
         clauses.push("node_id = ?".to_owned());
         params.push(Value::Text(id.to_string()));
         let sql = format!(
@@ -1433,6 +1515,7 @@ impl SqliteStorage {
         scope: &Scope,
         pairs: &[(NodeId, Snapshot)],
     ) -> Result<Vec<Result<Node, SqliteError>>, SqliteError> {
+        let layout = self.layout();
         if pairs.is_empty() {
             return Ok(Vec::new());
         }
@@ -1443,7 +1526,7 @@ impl SqliteStorage {
         self.conn
             .with_read(move |conn| {
                 let (kind, artifact, branch) = scope_columns(&scope);
-                let mut statement = conn.prepare(&node_pairs_sql())?;
+                let mut statement = conn.prepare(&node_pairs_sql(layout))?;
                 let mut rows = statement.query(rusqlite::params![
                     request,
                     kind,
@@ -1498,10 +1581,12 @@ impl SqliteStorage {
         ids: &[NodeId],
         at: Snapshot,
     ) -> BoxStream<'static, Result<Node, SqliteError>> {
+        let layout = self.layout();
         if ids.is_empty() {
             return Box::pin(futures::stream::empty());
         }
         let mut read = node_keyset_read(
+            layout,
             &NodeQuery {
                 scope: Some(scope.clone()),
                 snapshot: Some(SnapshotPredicate::At(at)),
@@ -1533,10 +1618,12 @@ impl SqliteStorage {
         ids: &[NodeId],
         snapshot: Option<SnapshotPredicate>,
     ) -> BoxStream<'static, Result<NodeLabelRow, SqliteError>> {
+        let layout = self.layout();
         if ids.is_empty() {
             return Box::pin(futures::stream::empty());
         }
         let mut read = node_keyset_read(
+            layout,
             &NodeQuery {
                 scope: Some(scope.clone()),
                 snapshot,
@@ -1572,10 +1659,12 @@ impl SqliteStorage {
         at: Snapshot,
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<Node, SqliteError>> {
+        let layout = self.layout();
         if ids.is_empty() {
             return Box::pin(futures::stream::empty());
         }
         let mut read = node_keyset_read(
+            layout,
             &NodeQuery {
                 scope: Some(scope.clone()),
                 snapshot: Some(SnapshotPredicate::AtOrBefore(at)),
@@ -1603,10 +1692,12 @@ impl SqliteStorage {
         ids: &[NodeId],
         at: Snapshot,
     ) -> BoxStream<'static, Result<Node, SqliteError>> {
+        let layout = self.layout();
         if ids.is_empty() {
             return Box::pin(futures::stream::empty());
         }
         let mut read = node_keyset_read(
+            layout,
             &NodeQuery {
                 scope: Some(scope.clone()),
                 snapshot: Some(SnapshotPredicate::At(at)),
@@ -1638,10 +1729,11 @@ impl SqliteStorage {
         kinds: &[String],
         at: Snapshot,
     ) -> BoxStream<'static, Result<Edge, SqliteError>> {
+        let layout = self.layout();
         if ids.is_empty() {
             return Box::pin(futures::stream::empty());
         }
-        let read = bulk_edge_keyset_read(scope, ids, incoming, kinds, at);
+        let read = bulk_edge_keyset_read(layout, scope, ids, incoming, kinds, at);
         Box::pin(row_stream(
             self.conn.clone(),
             read,
@@ -1659,6 +1751,7 @@ impl SqliteStorage {
         recipients: &[String],
         at: Snapshot,
     ) -> BoxStream<'static, Result<Edge, SqliteError>> {
+        let layout = self.layout();
         if let Err(refused) = self.refuse_on_lean("the receipt edge read") {
             return refused_stream(refused);
         }
@@ -1669,9 +1762,9 @@ impl SqliteStorage {
             // A Compact file keeps no Legacy receipt projection, so every
             // receipt edge into `ids` is read, as on a Legacy file whose
             // projection is not ready.
-            bulk_edge_keyset_read(scope, ids, true, &["receipt_of".into()], at)
+            bulk_edge_keyset_read(layout, scope, ids, true, &["receipt_of".into()], at)
         } else {
-            Self::work_receipt_edge_read(scope, ids, recipients, at)
+            Self::work_receipt_edge_read(layout, scope, ids, recipients, at)
         };
         Box::pin(row_stream(
             self.conn.clone(),
@@ -1682,17 +1775,21 @@ impl SqliteStorage {
     }
 
     fn work_receipt_edge_read(
+        layout: Layout,
         scope: &Scope,
         ids: &[NodeId],
         recipients: &[String],
         at: Snapshot,
     ) -> KeysetRead {
-        let mut read = bulk_edge_keyset_read(scope, ids, true, &["receipt_of".into()], at);
-        let (mut clauses, params) = node_predicates(&NodeQuery {
-            scope: Some(scope.clone()),
-            snapshot: Some(SnapshotPredicate::At(at)),
-            ..Default::default()
-        });
+        let mut read = bulk_edge_keyset_read(layout, scope, ids, true, &["receipt_of".into()], at);
+        let (mut clauses, params) = node_predicates(
+            layout,
+            &NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..Default::default()
+            },
+        );
         clauses.push("nodes.node_id = edges.from_id".into());
         clauses.push("(CASE WHEN NOT json_valid(nodes.content) THEN 1 WHEN nodes.kind != 'work.receipt' THEN json_type(nodes.content, '$.receipt') IS NULL OR json_type(nodes.content, '$.receipt') = 'null' ELSE 0 END OR EXISTS (SELECT 1 FROM work_receipt_routes route JOIN json_each(?) recipient ON recipient.value = route.recipient WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.snapshot_start=nodes.snapshot_start))".into());
         // Each statement checks readiness and source rows on one read snapshot. A list
@@ -1798,10 +1895,11 @@ impl SqliteStorage {
         q: NodeQuery,
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<Node, SqliteError>> {
+        let layout = self.layout();
         if let Err(refused) = refuse_axis_filters(q.version.as_ref(), q.git.as_ref()) {
             return refused_stream(refused);
         }
-        let read = node_keyset_read(&q, NODE_COLUMNS);
+        let read = node_keyset_read(layout, &q, NODE_COLUMNS);
         let payload_rows = Arc::clone(&self.reader_payload_rows);
         Box::pin(row_stream(
             self.conn.clone(),
@@ -1824,10 +1922,11 @@ impl SqliteStorage {
     /// predicates come from the same [`node_predicates`] the row read uses, so
     /// the two answers cannot drift.
     pub fn node_ids(&self, q: NodeQuery) -> BoxStream<'static, Result<NodeId, SqliteError>> {
+        let layout = self.layout();
         if let Err(refused) = refuse_axis_filters(q.version.as_ref(), q.git.as_ref()) {
             return refused_stream(refused);
         }
-        let read = node_keyset_read(&q, NODE_ID_COLUMN);
+        let read = node_keyset_read(layout, &q, NODE_ID_COLUMN);
         Box::pin(row_stream(
             self.conn.clone(),
             read,
@@ -1853,7 +1952,8 @@ impl SqliteStorage {
         q: NodeQuery,
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<GraphNodeRow, SqliteError>> {
-        let read = node_keyset_read(&q, GRAPH_NODE_COLUMNS);
+        let layout = self.layout();
+        let read = node_keyset_read(layout, &q, GRAPH_NODE_COLUMNS);
         Box::pin(row_stream(
             self.conn.clone(),
             read,
@@ -1879,9 +1979,10 @@ impl SqliteStorage {
         q: EdgeQuery,
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<GraphEdgeRow, SqliteError>> {
+        let layout = self.layout();
         Box::pin(row_stream(
             self.conn.clone(),
-            graph_edge_keyset_read(&q),
+            graph_edge_keyset_read(layout, &q),
             row_to_graph_edge,
             chunk_rows,
         ))
@@ -1896,10 +1997,11 @@ impl SqliteStorage {
         scope: &Scope,
         prefix: &str,
     ) -> BoxStream<'static, Result<Node, SqliteError>> {
+        let layout = self.layout();
         let payload_rows = Arc::clone(&self.reader_payload_rows);
         Box::pin(row_stream(
             self.conn.clone(),
-            id_prefix_read(scope, prefix),
+            id_prefix_read(layout, scope, prefix),
             move |row| {
                 count_payload(&payload_rows);
                 row_to_node(row)
@@ -1921,8 +2023,9 @@ impl SqliteStorage {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Node>, SqliteError> {
+        let layout = self.layout();
         refuse_axis_filters(q.version.as_ref(), q.git.as_ref())?;
-        let read = node_keyset_read(&q, NODE_COLUMNS);
+        let read = node_keyset_read(layout, &q, NODE_COLUMNS);
         let payload_rows = Arc::clone(&self.reader_payload_rows);
         self.keyset_page(
             read,
@@ -1991,10 +2094,11 @@ impl SqliteStorage {
         q: EdgeQuery,
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<Edge, SqliteError>> {
+        let layout = self.layout();
         if let Err(refused) = refuse_axis_filters(q.version.as_ref(), q.git.as_ref()) {
             return refused_stream(refused);
         }
-        let read = edge_keyset_read(&q);
+        let read = edge_keyset_read(layout, &q);
         Box::pin(row_stream(self.conn.clone(), read, row_to_edge, chunk_rows))
     }
 
@@ -2011,8 +2115,9 @@ impl SqliteStorage {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Edge>, SqliteError> {
+        let layout = self.layout();
         refuse_axis_filters(q.version.as_ref(), q.git.as_ref())?;
-        let read = edge_keyset_read(&q);
+        let read = edge_keyset_read(layout, &q);
         self.keyset_page(read, ResumeKind::Edge, row_to_edge, limit, after)
             .await
     }
@@ -2442,7 +2547,7 @@ fn take_issued_params() -> Vec<Vec<Value>> {
 
 /// Builds the `WHERE` predicate clauses + bound params shared by every
 /// `nodes`/`nodes_page` query, from `q`'s filters.
-fn node_predicates(q: &NodeQuery) -> (Vec<String>, Vec<Value>) {
+fn node_predicates(layout: Layout, q: &NodeQuery) -> (Vec<String>, Vec<Value>) {
     let mut clauses = Vec::new();
     let mut params = Vec::new();
 
@@ -2473,14 +2578,14 @@ fn node_predicates(q: &NodeQuery) -> (Vec<String>, Vec<Value>) {
         params.push(Value::Text(file_path.as_str().to_string()));
     }
 
-    push_snapshot_predicate(&mut clauses, &mut params, q.snapshot, NODE_IDENTITY);
+    push_snapshot_predicate(layout, &mut clauses, &mut params, q.snapshot, NODE_IDENTITY);
 
     (clauses, params)
 }
 
 /// Builds the `WHERE` predicate clauses + bound params shared by every
 /// `edges`/`edges_page` query, from `q`'s filters.
-pub(crate) fn edge_predicates(q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
+pub(crate) fn edge_predicates(layout: Layout, q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
     let mut clauses = Vec::new();
     let mut params = Vec::new();
 
@@ -2517,7 +2622,7 @@ pub(crate) fn edge_predicates(q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
         params.push(Value::Text(to.as_str().to_string()));
     }
 
-    push_snapshot_predicate(&mut clauses, &mut params, q.snapshot, EDGE_IDENTITY);
+    push_snapshot_predicate(layout, &mut clauses, &mut params, q.snapshot, EDGE_IDENTITY);
 
     (clauses, params)
 }
@@ -2541,8 +2646,8 @@ fn where_clause(clauses: &[String]) -> String {
 /// `snapshot_start` — so every chunk, scoped or not, seeks that index to its
 /// resume point. Keyed any other way, an unscoped chunk scans and sorts the
 /// whole table, and a drain costs the square of the table.
-fn node_keyset_read(q: &NodeQuery, projection: &'static str) -> KeysetRead {
-    let (clauses, params) = node_predicates(q);
+fn node_keyset_read(layout: Layout, q: &NodeQuery, projection: &'static str) -> KeysetRead {
+    let (clauses, params) = node_predicates(layout, q);
     let mut keys = Vec::new();
     if q.scope.is_none() {
         keys.extend(["scope_kind", "artifact_id", "branch"]);
@@ -2652,8 +2757,9 @@ fn refused_stream<T: Send + 'static>(
 
 /// The open rows of `scope` whose id starts with `prefix`, as a range the primary
 /// key can seek.
-fn id_prefix_read(scope: &Scope, prefix: &str) -> KeysetRead {
+fn id_prefix_read(layout: Layout, scope: &Scope, prefix: &str) -> KeysetRead {
     let mut read = node_keyset_read(
+        layout,
         &NodeQuery {
             scope: Some(scope.clone()),
             ..NodeQuery::default()
@@ -2670,8 +2776,8 @@ fn id_prefix_read(scope: &Scope, prefix: &str) -> KeysetRead {
 }
 
 /// The stream read over `edges` for `q`; see [`node_keyset_read`].
-fn edge_keyset_read(q: &EdgeQuery) -> KeysetRead {
-    let (mut clauses, params) = edge_predicates(q);
+fn edge_keyset_read(layout: Layout, q: &EdgeQuery) -> KeysetRead {
+    let (mut clauses, params) = edge_predicates(layout, q);
     let mut keys = Vec::new();
     if q.scope.is_none() {
         keys.extend(["scope_kind", "artifact_id", "branch"]);
@@ -2718,26 +2824,30 @@ fn edge_keyset_read(q: &EdgeQuery) -> KeysetRead {
 
 /// [`edge_keyset_read`] with [`GRAPH_EDGE_COLUMNS`] as the projection: the
 /// same predicates, keys and order, fewer columns.
-fn graph_edge_keyset_read(q: &EdgeQuery) -> KeysetRead {
+fn graph_edge_keyset_read(layout: Layout, q: &EdgeQuery) -> KeysetRead {
     KeysetRead {
         projection: GRAPH_EDGE_COLUMNS,
-        ..edge_keyset_read(q)
+        ..edge_keyset_read(layout, q)
     }
 }
 
 fn bulk_edge_keyset_read(
+    layout: Layout,
     scope: &Scope,
     ids: &[NodeId],
     incoming: bool,
     kinds: &[String],
     at: Snapshot,
 ) -> KeysetRead {
-    let mut read = edge_keyset_read(&EdgeQuery {
-        scope: Some(scope.clone()),
-        kinds: kinds.iter().map(|kind| kind.as_str().into()).collect(),
-        snapshot: Some(SnapshotPredicate::At(at)),
-        ..Default::default()
-    });
+    let mut read = edge_keyset_read(
+        layout,
+        &EdgeQuery {
+            scope: Some(scope.clone()),
+            kinds: kinds.iter().map(|kind| kind.as_str().into()).collect(),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..Default::default()
+        },
+    );
     // Target-first pagination avoids sorting every matching target again per chunk.
     if incoming {
         read.table = "edges INDEXED BY idx_edges_into";
@@ -4596,6 +4706,7 @@ mod tests {
             }
             apply(&storage, make_changeset(scope.clone(), nodes)).await;
             let (sql, mut params) = SqliteStorage::work_card_facts_query_with_metadata(
+                Layout::NullOpen,
                 &scope,
                 at,
                 false,
@@ -4674,7 +4785,12 @@ mod tests {
                 nodes.push(node);
             }
             apply(&storage, make_changeset(scope.clone(), nodes)).await;
-            let read = SqliteStorage::work_addressed_read(scope.clone(), at, vec!["reader".into()]);
+            let read = SqliteStorage::work_addressed_read(
+                Layout::NullOpen,
+                scope.clone(),
+                at,
+                vec!["reader".into()],
+            );
             storage.conn.with_read(move |conn| {
             let (sql, params) = read.chunk_sql(None, 256)?;
             let plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?.query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(3))?.collect::<Result<Vec<_>, _>>()?;
@@ -4922,6 +5038,7 @@ mod tests {
         let artifact = artifact();
         let id = NodeIdBuilder::new(&artifact).segment("target").build();
         let read = bulk_edge_keyset_read(
+            Layout::NullOpen,
             &Scope::Artifact(artifact),
             &[id],
             true,
@@ -4941,6 +5058,7 @@ mod tests {
         let artifact = artifact();
         let id = NodeIdBuilder::new(&artifact).segment("target").build();
         let read = bulk_edge_keyset_read(
+            Layout::NullOpen,
             &Scope::Artifact(artifact),
             &[id],
             true,
@@ -5425,7 +5543,13 @@ mod tests {
                 .await
                 .expect("validated fixture routes")
         );
-        let read = SqliteStorage::work_receipt_edge_read(&scope, &[id], &["reader".into()], at);
+        let read = SqliteStorage::work_receipt_edge_read(
+            Layout::NullOpen,
+            &scope,
+            &[id],
+            &["reader".into()],
+            at,
+        );
         let (sql, params) = read.chunk_sql(None, 256).expect("chunk SQL");
         let (plan, selected, steps, elapsed) = storage
             .conn
@@ -5557,12 +5681,15 @@ mod tests {
         let storage = store().await;
         let scope = Scope::Artifact(artifact());
         let target = NodeIdBuilder::new(&artifact()).segment("target").build();
-        let read = edge_keyset_read(&EdgeQuery {
-            scope: Some(scope.clone()),
-            to: Some(target),
-            snapshot: Some(SnapshotPredicate::At(Snapshot::committed(2).expect("pin"))),
-            ..Default::default()
-        });
+        let read = edge_keyset_read(
+            Layout::NullOpen,
+            &EdgeQuery {
+                scope: Some(scope.clone()),
+                to: Some(target),
+                snapshot: Some(SnapshotPredicate::At(Snapshot::committed(2).expect("pin"))),
+                ..Default::default()
+            },
+        );
         let (sql, params) = read.chunk_sql(None, 256).expect("chunk SQL");
         let plan = storage
             .conn
@@ -5584,6 +5711,7 @@ mod tests {
         let targets = ["target-a", "target-b"]
             .map(|key| NodeIdBuilder::new(&artifact()).segment(key).build());
         let read = bulk_edge_keyset_read(
+            Layout::NullOpen,
             &scope,
             &targets,
             true,
@@ -5715,7 +5843,7 @@ mod tests {
                 "{shape}: the probes read {rows} edges"
             );
 
-            let read = edge_keyset_read(&query(Some(id(0))));
+            let read = edge_keyset_read(Layout::NullOpen, &query(Some(id(0))));
             let endpoint = if incoming { "to_id=?" } else { "from_id=?" };
             let resume: Vec<Value> = read
                 .keys
@@ -5839,6 +5967,7 @@ mod tests {
         changes.edges = edges;
         storage.apply(changes).await.expect("fixture");
         let read = bulk_edge_keyset_read(
+            Layout::NullOpen,
             &scope,
             &targets,
             true,
@@ -5867,9 +5996,10 @@ mod tests {
                 .collect();
             let kinds = vec!["on".to_owned(), "answers".to_owned()];
             let at = Snapshot::committed(5).expect("pin");
-            let (sql, params) = bulk_edge_keyset_read(&scope, &ids, false, &kinds, at)
-                .chunk_sql(None, 256)
-                .expect("chunk");
+            let (sql, params) =
+                bulk_edge_keyset_read(Layout::NullOpen, &scope, &ids, false, &kinds, at)
+                    .chunk_sql(None, 256)
+                    .expect("chunk");
             let plan = plan_of(&storage, sql, params).await;
             let what = format!("the outgoing bulk edge read, analyzed {analyzed}");
             // The id list itself is the one scan the read may make.
@@ -5898,6 +6028,7 @@ mod tests {
             .await
             .expect("fixture");
         let mut read = node_keyset_read(
+            Layout::NullOpen,
             &NodeQuery {
                 scope: Some(scope),
                 snapshot: Some(SnapshotPredicate::At(at)),
@@ -6144,7 +6275,12 @@ mod tests {
                     (CardFactsDriver::OneColumn, "a-column"),
                 ] {
                     let (sql, mut params) = SqliteStorage::work_card_facts_query_with_metadata(
-                        &scope, at, metadata, true, driver,
+                        Layout::NullOpen,
+                        &scope,
+                        at,
+                        metadata,
+                        true,
+                        driver,
                     );
                     params.push(Value::Text(bound.to_owned()));
                     let plan = plan_of(&storage, sql, params).await;
@@ -6188,7 +6324,12 @@ mod tests {
             (CardFactsDriver::OneColumn, "a-column"),
         ] {
             let (sql, mut params) = SqliteStorage::work_card_facts_query_with_metadata(
-                &scope, at, false, false, driver,
+                Layout::NullOpen,
+                &scope,
+                at,
+                false,
+                false,
+                driver,
             );
             params.push(Value::Text(bound.to_owned()));
             let plan = plan_of(&storage, sql, params).await;
@@ -6221,7 +6362,12 @@ mod tests {
             for metadata in [true, false] {
                 let what = format!("place={place} metadata={metadata}");
                 let (sql, _) = SqliteStorage::work_card_facts_query_with_metadata(
-                    &scope, at, metadata, true, driver,
+                    Layout::NullOpen,
+                    &scope,
+                    at,
+                    metadata,
+                    true,
+                    driver,
                 );
                 for hint in [
                     "nodes INDEXED BY idx_work_card_live",
@@ -6242,7 +6388,12 @@ mod tests {
                 );
 
                 let (sql, _) = SqliteStorage::work_card_facts_query_with_metadata(
-                    &scope, at, metadata, false, driver,
+                    Layout::NullOpen,
+                    &scope,
+                    at,
+                    metadata,
+                    false,
+                    driver,
                 );
                 for index in board_indexes {
                     assert!(!sql.contains(index), "{what}: {index} unindexed: {sql}");
@@ -6271,8 +6422,13 @@ mod tests {
             .into_iter()
             .flat_map(|at| [(at, true), (at, false)])
             {
-                let (sql, mut params) =
-                    SqliteStorage::work_card_orders_query(&scope, at, metadata, true);
+                let (sql, mut params) = SqliteStorage::work_card_orders_query(
+                    Layout::NullOpen,
+                    &scope,
+                    at,
+                    metadata,
+                    true,
+                );
                 assert_eq!(
                     sql.contains("work_addressed_"),
                     metadata,
@@ -6301,7 +6457,8 @@ mod tests {
         }
         let storage = store().await;
         let at = Snapshot::committed(2).expect("pin");
-        let (sql, mut params) = SqliteStorage::work_card_orders_query(&scope, at, false, false);
+        let (sql, mut params) =
+            SqliteStorage::work_card_orders_query(Layout::NullOpen, &scope, at, false, false);
         for index in [
             "idx_work_card_live",
             "idx_work_card_open_place",
@@ -6322,8 +6479,13 @@ mod tests {
 
     /// The steps one column's order read runs, with the rows it returned.
     async fn orders_cost(storage: &SqliteStorage, at: Snapshot) -> (usize, i32) {
-        let (sql, mut params) =
-            SqliteStorage::work_card_orders_query(&Scope::Artifact(artifact()), at, true, true);
+        let (sql, mut params) = SqliteStorage::work_card_orders_query(
+            Layout::NullOpen,
+            &Scope::Artifact(artifact()),
+            at,
+            true,
+            true,
+        );
         params.push(Value::Text("todo".to_owned()));
         let read = storage
             .conn
@@ -6562,7 +6724,8 @@ mod tests {
         for analyzed in [false, true] {
             let storage = populated_facts_store(analyzed).await;
             let at = Snapshot::committed(2).expect("pin");
-            let read = SqliteStorage::work_pending_request_read(scope.clone(), at, true);
+            let read =
+                SqliteStorage::work_pending_request_read(Layout::NullOpen, scope.clone(), at, true);
             let (sql, params) = read.chunk_sql(None, 256).expect("chunk");
             let plan = plan_of(&storage, sql, params).await;
             let what = format!("pending requests analyzed={analyzed}");
@@ -6617,9 +6780,10 @@ mod tests {
             }
         };
         let read = |storage: &SqliteStorage| {
-            let (sql, params) = SqliteStorage::work_pending_request_read(scope.clone(), at, true)
-                .chunk_sql(None, 256)
-                .expect("chunk");
+            let (sql, params) =
+                SqliteStorage::work_pending_request_read(Layout::NullOpen, scope.clone(), at, true)
+                    .chunk_sql(None, 256)
+                    .expect("chunk");
             let conn = storage.conn.clone();
             async move {
                 conn.with_read(move |conn| {
@@ -6668,8 +6832,14 @@ mod tests {
         let scope = Scope::Artifact(artifact());
         let at = Snapshot::committed(100).expect("pin");
         let cost = |storage: &SqliteStorage, driver: CardFactsDriver, bound: &str| {
-            let (sql, mut params) =
-                SqliteStorage::work_card_facts_query_with_metadata(&scope, at, true, true, driver);
+            let (sql, mut params) = SqliteStorage::work_card_facts_query_with_metadata(
+                Layout::NullOpen,
+                &scope,
+                at,
+                true,
+                true,
+                driver,
+            );
             params.push(Value::Text(bound.to_owned()));
             let conn = storage.conn.clone();
             async move {
@@ -7786,6 +7956,7 @@ mod tests {
         }).await.expect("owned history fixture");
         let at = Snapshot::committed(1).expect("pin");
         let (sql, mut params) = SqliteStorage::work_card_facts_query_with_metadata(
+            Layout::NullOpen,
             &scope,
             at,
             false,
@@ -7847,8 +8018,8 @@ mod tests {
             let scope = Scope::Artifact(ArtifactRef::new("history", "main").expect("scope"));
             for pred in [SnapshotPredicate::After(Snapshot::new(69999000000)), SnapshotPredicate::ClosedAfter(Snapshot::new(69999000000))] {
                 for (table, read) in [
-                    ("nodes", node_keyset_read(&NodeQuery { scope: Some(scope.clone()), snapshot: Some(pred), ..NodeQuery::default() }, NODE_COLUMNS)),
-                    ("edges", edge_keyset_read(&EdgeQuery { scope: Some(scope.clone()), snapshot: Some(pred), ..EdgeQuery::default() })),
+                    ("nodes", node_keyset_read(Layout::NullOpen, &NodeQuery { scope: Some(scope.clone()), snapshot: Some(pred), ..NodeQuery::default() }, NODE_COLUMNS)),
+                    ("edges", edge_keyset_read(Layout::NullOpen, &EdgeQuery { scope: Some(scope.clone()), snapshot: Some(pred), ..EdgeQuery::default() })),
                 ] {
                     let (sql, params) = read.chunk_sql(None, 1024)?;
                     let plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
@@ -7897,7 +8068,7 @@ mod tests {
                  VALUES ('artifact', 'history', 'main', 'history@main/assignment/one', 'work.assignment', 'n', 1000000);"
             )?;
             let scope = Scope::Artifact(ArtifactRef::new("history", "main").expect("scope"));
-            let (sql, params) = id_prefix_read(&scope, "history@main/assignment/").chunk_sql(None, 1024)?;
+            let (sql, params) = id_prefix_read(Layout::NullOpen, &scope, "history@main/assignment/").chunk_sql(None, 1024)?;
             let plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
                 .query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(3))?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -8158,8 +8329,8 @@ mod tests {
             snapshot: Some(SnapshotPredicate::at(Snapshot::new(7))),
             ..Default::default()
         };
-        let id_read = node_keyset_read(&q, NODE_ID_COLUMN);
-        let row_read = node_keyset_read(&q, NODE_COLUMNS);
+        let id_read = node_keyset_read(Layout::NullOpen, &q, NODE_ID_COLUMN);
+        let row_read = node_keyset_read(Layout::NullOpen, &q, NODE_COLUMNS);
         let keys = id_read.keys.join(", ");
         let resumed = [Value::Text("some/node".into())];
 
@@ -8289,8 +8460,8 @@ mod tests {
                 ..Default::default()
             };
             same_but_projection(
-                &node_keyset_read(&q, GRAPH_NODE_COLUMNS),
-                &node_keyset_read(&q, NODE_COLUMNS),
+                &node_keyset_read(Layout::NullOpen, &q, GRAPH_NODE_COLUMNS),
+                &node_keyset_read(Layout::NullOpen, &q, NODE_COLUMNS),
                 "nodes",
                 &case,
             );
@@ -8300,8 +8471,8 @@ mod tests {
                 ..Default::default()
             };
             same_but_projection(
-                &graph_edge_keyset_read(&q),
-                &edge_keyset_read(&q),
+                &graph_edge_keyset_read(Layout::NullOpen, &q),
+                &edge_keyset_read(Layout::NullOpen, &q),
                 "edges",
                 &case,
             );
@@ -9312,8 +9483,12 @@ mod tests {
         );
         assert_eq!(storage.reader_payload_row_count(), before);
         for (pin, expected_rows) in [(1, 6), (2, 5)] {
-            let (sql, params) =
-                SqliteStorage::work_recipient_removals_query(&scope, &card.core.id, committed(pin));
+            let (sql, params) = SqliteStorage::work_recipient_removals_query(
+                Layout::NullOpen,
+                &scope,
+                &card.core.id,
+                committed(pin),
+            );
             let (plan, count, steps) = storage
                 .conn
                 .with_read(move |conn| {
@@ -9606,7 +9781,7 @@ mod tests {
     async fn pinned_pair_query_uses_identity_indexes() {
         let storage = store().await;
         storage.conn.with_read(|conn| {
-            let sql = format!("EXPLAIN QUERY PLAN {}", node_pairs_sql());
+            let sql = format!("EXPLAIN QUERY PLAN {}", node_pairs_sql(Layout::NullOpen));
             let mut statement = conn.prepare(&sql)?;
             let plan = statement.query_map(rusqlite::params!["[]", "artifact", "test", "main", Snapshot::SCALE], |row| row.get::<_, String>(3))?.collect::<Result<Vec<_>, _>>()?;
             assert!(plan.iter().any(|line| line.starts_with("SEARCH nodes USING INDEX sqlite_autoindex_nodes_") && line.contains("scope_kind=? AND artifact_id=? AND branch=? AND node_id=? AND snapshot_start<?")), "{plan:?}");
@@ -11394,8 +11569,14 @@ mod tests {
 
     /// The history read of named ids, built as the read builds it, so a test can measure
     /// its statements. A test that does this also holds it to what the read really issued.
-    fn named_versions_read(scope: &Scope, ids: &[NodeId], at: Snapshot) -> KeysetRead {
+    fn named_versions_read(
+        layout: Layout,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> KeysetRead {
         let mut read = node_keyset_read(
+            layout,
             &NodeQuery {
                 scope: Some(scope.clone()),
                 snapshot: Some(SnapshotPredicate::AtOrBefore(at)),
@@ -11509,7 +11690,7 @@ mod tests {
         take_issued_statements();
         let read = drain(storage.node_versions_by_ids_at(&scope, &ids, at)).await;
         assert_eq!(read.len(), rows);
-        let (rebuilt, _) = named_versions_read(&scope, &ids, at)
+        let (rebuilt, _) = named_versions_read(Layout::NullOpen, &scope, &ids, at)
             .chunk_sql(None, 256)
             .expect("chunk");
         assert_eq!(
@@ -11524,7 +11705,7 @@ mod tests {
             }
             let (count, steps) = drain_counting_vm_steps(
                 &storage,
-                named_versions_read(&scope, &ids, at),
+                named_versions_read(Layout::NullOpen, &scope, &ids, at),
                 row_to_node,
             )
             .await;
@@ -11534,7 +11715,7 @@ mod tests {
                 "the named read used {steps} VM steps, analyzed={analyzed}"
             );
 
-            let mut forced = named_versions_read(&scope, &ids, at);
+            let mut forced = named_versions_read(Layout::NullOpen, &scope, &ids, at);
             forced.table = "nodes INDEXED BY idx_nodes_opened";
             let (count, steps) = drain_counting_vm_steps(&storage, forced, row_to_node).await;
             assert_eq!(count, rows, "control: the same rows, analyzed={analyzed}");
@@ -11966,9 +12147,12 @@ mod tests {
                 };
                 reads.push((
                     format!("{label} nodes {window}"),
-                    node_keyset_read(&node_q, NODE_COLUMNS),
+                    node_keyset_read(Layout::NullOpen, &node_q, NODE_COLUMNS),
                 ));
-                reads.push((format!("{label} edges {window}"), edge_keyset_read(&edge_q)));
+                reads.push((
+                    format!("{label} edges {window}"),
+                    edge_keyset_read(Layout::NullOpen, &edge_q),
+                ));
             }
         }
         assert_eq!(reads.len(), 8);
@@ -12218,8 +12402,14 @@ mod tests {
         };
 
         for (name, read) in [
-            ("graph nodes", node_keyset_read(&node_q, GRAPH_NODE_COLUMNS)),
-            ("graph edges", graph_edge_keyset_read(&edge_q)),
+            (
+                "graph nodes",
+                node_keyset_read(Layout::NullOpen, &node_q, GRAPH_NODE_COLUMNS),
+            ),
+            (
+                "graph edges",
+                graph_edge_keyset_read(Layout::NullOpen, &edge_q),
+            ),
         ] {
             let after: Vec<Value> = read
                 .keys

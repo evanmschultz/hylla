@@ -10,7 +10,7 @@
 //! apart on purpose: where a caller runs them through the statement cache, each
 //! text is its own entry.
 
-use crate::window::{not_open_end, window_closed, window_open};
+use crate::window::{PerLayout, per_layout};
 
 /// Inserts the first working row of an identity with an open window, its
 /// enrichment columns read off the carried blob. `advance`'s
@@ -79,38 +79,38 @@ pub(crate) static FULL_FRESH_NODE_SQL: std::sync::LazyLock<String> =
 /// Closes the open window of a node whose path is evicted, at the batch's
 /// close point. `apply`'s `evict_paths` runs it cached and counts the close
 /// itself.
-pub(crate) const CLOSE_AT_EVICT_SQL: &str = concat!(
+pub(crate) const CLOSE_AT_EVICT_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE nodes SET snapshot_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                    AND node_id = ?5 AND snapshot_start = ?6 AND ",
-    window_open!()
-);
+    w::open!()
+));
 
 /// Closes a node's open prior window at the incoming row's start.
 /// `apply`'s `close_open_node_window` runs it cached and reports one close.
-pub(crate) const CLOSE_AT_APPLY_SQL: &str = concat!(
+pub(crate) const CLOSE_AT_APPLY_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE nodes SET snapshot_end = ?1
          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
            AND snapshot_start = ?6 AND ",
-    window_open!()
-);
+    w::open!()
+));
 
 /// Closes a node's open window at a working snapshot. `advance`'s
 /// `execute_plan` runs it uncached for a close and for a first edit, and
 /// reports one close for each.
-pub(crate) const CLOSE_AT_ADVANCE_SQL: &str = concat!(
+pub(crate) const CLOSE_AT_ADVANCE_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE nodes SET snapshot_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
                    AND snapshot_start = ?6 AND ",
-    window_open!()
-);
+    w::open!()
+));
 
 /// Moves the start of a node's open working row to a later working snapshot
 /// and rewrites its content columns, with no new row. A non-NULL `?12` is the
 /// row's enrichment blob marked `review_due`, written with its column; NULL
 /// leaves the enrichment columns as they are. `advance`'s `execute_plan` runs
 /// it uncached and reports no close.
-pub(crate) const ADVANCE_IN_PLACE_SQL: &str = concat!(
+pub(crate) const ADVANCE_IN_PLACE_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE nodes
                     SET snapshot_start = ?1, kind = ?2, name = ?3, file_path = ?4,
                         locator_json = ?5, content = ?6,
@@ -118,50 +118,50 @@ pub(crate) const ADVANCE_IN_PLACE_SQL: &str = concat!(
                         review_due = COALESCE(json_extract(?12, '$.review_due'), review_due)
                  WHERE scope_kind = ?7 AND artifact_id = ?8 AND branch = ?9 AND node_id = ?10
                    AND snapshot_start = ?11 AND ",
-    window_open!()
-);
+    w::open!()
+));
 
 /// Re-stamps the start of every open working row of one band to the next
 /// committed point. `promote`'s `promote_working` runs it uncached through
 /// `returned_node_ids` and counts the returned ids.
-pub(crate) const PROMOTE_OPEN_SQL: &str = concat!(
+pub(crate) const PROMOTE_OPEN_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE nodes SET snapshot_start = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                    AND snapshot_start > ?5 AND snapshot_start < ?6
                    AND ",
-    window_open!(),
+    w::open!(),
     "
                  RETURNING node_id"
-);
+));
 
 /// Re-stamps a working close of a pre-session committed row forward to the
 /// next committed point. `promote`'s `promote_working` runs it uncached
 /// through `returned_node_ids` and counts the returned ids.
-pub(crate) const PROMOTE_PRE_SESSION_CLOSE_SQL: &str = concat!(
+pub(crate) const PROMOTE_PRE_SESSION_CLOSE_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE nodes SET snapshot_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                    AND (snapshot_start % ?6 = 0 OR snapshot_start < ?6)
                    AND snapshot_end > ?5 AND snapshot_end < ?1 AND ",
-    not_open_end!(),
+    w::not_open_end!(),
     "
                  RETURNING node_id"
-);
+));
 
 /// Deletes the closed working rows of one band. `promote`'s `promote_working`
 /// runs it uncached through `returned_node_ids` and counts the returned ids.
-pub(crate) const DELETE_WORKING_RESIDUE_SQL: &str = concat!(
+pub(crate) const DELETE_WORKING_RESIDUE_SQL: PerLayout = per_layout!(|w| concat!(
     "DELETE FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND snapshot_start > ?4 AND snapshot_start < ?5
                    AND ",
-    window_closed!(),
+    w::closed!(),
     // The unary `+` keeps the guard off the closed rows' index, so the
     // delete seeks the band's starts, never every closed row of the scope.
     " AND +",
-    not_open_end!(),
+    w::not_open_end!(),
     "
                  RETURNING node_id"
-);
+));
 
 /// Re-opens first-edit-closed committed originals to HEAD, guarded by `NOT
 /// EXISTS` of the conflict predicate so a candidate with conflicting later
@@ -170,14 +170,15 @@ pub(crate) const DELETE_WORKING_RESIDUE_SQL: &str = concat!(
 /// does not reliably support aliasing an UPDATE target); the correlated `later`
 /// subquery references the outer row by the bare table name `nodes`, matching
 /// the `c`-aliased predicate of `reconcile`'s `REOPEN_ANOMALY_SQL` arm-for-arm.
-pub(crate) const REOPEN_GUARDED_SQL: &str = concat!(
+pub(crate) const REOPEN_GUARDED_SQL: PerLayout = per_layout!(|w| {
+    concat!(
     "UPDATE nodes SET snapshot_end = NULL
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
        AND (snapshot_start % ?4 = 0 OR snapshot_start < ?4)
        AND ",
-    window_closed!(),
+    w::closed!(),
     " AND ",
-    not_open_end!(),
+    w::not_open_end!(),
     " AND snapshot_end >= ?4 AND snapshot_end % ?4 != 0
        AND NOT EXISTS (
            SELECT 1 FROM nodes AS later
@@ -185,16 +186,17 @@ pub(crate) const REOPEN_GUARDED_SQL: &str = concat!(
               AND later.node_id = nodes.node_id
               AND (
                   (",
-    window_open!("later."),
+    w::open!("later."),
     " AND (later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4))
                   OR ((later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4) AND later.snapshot_start > nodes.snapshot_start)
                   OR (",
-    window_closed!("later."),
+    w::closed!("later."),
     " AND (later.snapshot_end % ?4 = 0 OR later.snapshot_end < ?4) AND later.snapshot_end > nodes.snapshot_start)
               )
        )
      RETURNING 1"
-);
+)
+});
 
 /// Deletes every GDD working node row of one scope, open or closed. Params
 /// `(scope_kind, artifact_id, branch, SCALE)`.
