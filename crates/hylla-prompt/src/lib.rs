@@ -716,6 +716,30 @@ async fn declared_group(
     }
 }
 
+/// The body at one coordinate of `group`: its stored row, else the shipped
+/// body standing beneath the store. `Ok(None)` when neither layer holds one.
+///
+/// # Errors
+/// [`ProfileResolveError::Settings`] for a store fault, and
+/// [`ProfileResolveError::Shipped`] when the compiled-in definitions do not
+/// parse.
+pub async fn stored_or_shipped_body(
+    settings: &SettingsDb,
+    group: &ProfileName,
+    node_type: &str,
+    action: &str,
+) -> Result<Option<String>, ProfileResolveError> {
+    match settings.prompt_get(group, node_type, action).await {
+        Ok(row) => Ok(Some(row.template)),
+        // Read only on a miss: a stored body never needs the shipped one.
+        Err(SettingsError::PromptNotFound { .. }) => Ok(shipped_layer(settings)
+            .await?
+            .body(group, node_type, action)
+            .map(str::to_owned)),
+        Err(other) => Err(ProfileResolveError::Settings(other)),
+    }
+}
+
 /// The body ONE node needs, read at that node's own coordinate alone.
 ///
 /// The per-node counterpart of [`IngestPromptGate`], which already proved
@@ -748,24 +772,12 @@ pub async fn resolve_node_body(
         return Ok(None);
     };
     let missed = || MissingBodies(vec![MissingBody::bare(&node_type, &action)]);
-    let template = match settings.prompt_get(&group, &node_type, &action).await {
-        Ok(row) => row.template,
-        Err(SettingsError::PromptNotFound { .. }) => {
-            // Read only on a miss: a stored body never needs the shipped one.
-            match shipped_layer(settings)
-                .await?
-                .body(&group, &node_type, &action)
-            {
-                Some(body) => body.to_owned(),
-                None => {
-                    return Err(ProfileResolveError::MissingTemplate {
-                        group,
-                        missing: missed(),
-                    });
-                }
-            }
-        }
-        Err(other) => return Err(ProfileResolveError::Settings(other)),
+    let Some(template) = stored_or_shipped_body(settings, &group, &node_type, &action).await?
+    else {
+        return Err(ProfileResolveError::MissingTemplate {
+            group,
+            missing: missed(),
+        });
     };
     match servable(&template) {
         Ok(()) => Ok(Some((node_type, template))),

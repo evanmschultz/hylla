@@ -220,7 +220,7 @@ pub(crate) fn fill_sql(layout: Layout, vectors: bool, bounded: bool) -> String {
            AND (n.node_id, n.snapshot_start) > (?4, ?5){upper}
            AND {qualifies}{no_vector}
          ON CONFLICT DO NOTHING",
-        qualifies = crate::board_embed_queue::qualifies("n")
+        qualifies = crate::board_embed_queue::qualifies(layout, "n")
     )
 }
 
@@ -239,7 +239,7 @@ fn fill_page(
     }
     // Text written during the fill reaches the queue only through its
     // triggers, so a fill without them could miss a row behind the cursor.
-    if !crate::board_embed_queue::triggers_current(tx)? {
+    if !crate::board_embed_queue::triggers_current(tx, layout)? {
         return Ok(Err(BoardEmbedRefused::QueueTriggersMissing));
     }
     crate::board_embed_guard::ensure_guard(tx, layout)?;

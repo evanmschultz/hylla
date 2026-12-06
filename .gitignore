@@ -31,6 +31,7 @@ playwright-report/
 # thing is named back in below.
 /.hylla/*
 !/.hylla/constitutions.json
+!/.hylla/ingest-ignore
 !/.hylla/launcher/
 !/.hylla/explain-kit/
 **/.hylla/runtime/

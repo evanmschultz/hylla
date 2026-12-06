@@ -131,12 +131,14 @@ pub(crate) enum EnrichToolError {
     /// The selected body interpolates the node's content outside its own fence.
     /// Refused, never repaired: a fence the editor cannot see is one they will
     /// contradict.
-    #[error("prompt template ({group}, {node_type}, summarize) is refused: {source}")]
+    #[error("prompt template ({group}, {node_type}, {action}) is refused: {source}")]
     UnfencedTemplate {
         /// The profile the body belongs to.
         group: String,
         /// The registry key the body is filed under.
         node_type: String,
+        /// The action the body was read for.
+        action: &'static str,
         /// Where the fence failed.
         source: hylla_llm::prompts::PromptError,
     },
@@ -949,6 +951,7 @@ impl HyllaServer {
                         |source| EnrichToolError::UnfencedTemplate {
                             group: group.as_str().to_owned(),
                             node_type: key.clone(),
+                            action: SUMMARIZE_ACTION,
                             source,
                         },
                     )?,

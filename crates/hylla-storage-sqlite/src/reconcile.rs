@@ -345,7 +345,7 @@ impl SqliteStorage {
                 // above instead of being silently resurrected.
                 let committed_nodes_reopened = returned_rows(
                     &tx,
-                    REOPEN_GUARDED_SQL,
+                    REOPEN_GUARDED_SQL.get(layout),
                     (scope_kind, artifact_id, branch, scale),
                 )?;
                 // RE-OPEN committed EDGES closed INTO a working band: the
@@ -357,7 +357,7 @@ impl SqliteStorage {
                 // never matches that delete regardless of order.
                 let committed_edges_reopened = returned_rows(
                     &tx,
-                    REOPEN_EDGE_GUARDED_SQL,
+                    REOPEN_EDGE_GUARDED_SQL.get(layout),
                     (scope_kind, artifact_id, branch, scale),
                 )?;
 
@@ -494,7 +494,7 @@ impl SqliteStorage {
                 }
                 let committed_nodes_reopened = returned_rows(
                     &tx,
-                    REOPEN_GUARDED_SQL,
+                    REOPEN_GUARDED_SQL.get(layout),
                     (scope_kind, artifact_id, branch, scale),
                 )?;
                 // Mirror the reconcile edge-reopen leg: restore a committed
@@ -502,7 +502,7 @@ impl SqliteStorage {
                 // committed-deleted edge is never resurrected.
                 let committed_edges_reopened = returned_rows(
                     &tx,
-                    REOPEN_EDGE_GUARDED_SQL,
+                    REOPEN_EDGE_GUARDED_SQL.get(layout),
                     (scope_kind, artifact_id, branch, scale),
                 )?;
 
