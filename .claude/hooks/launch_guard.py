@@ -45,6 +45,9 @@ comes from what the command does:
   read from the hook's working directory, an earlier `cd` or `pushd` on the same line, and
   `--dir`, `-C` or `--prefix`. `pnpm --version`, `-v`, `--help`, `-h` and `pnpm help` only
   print, and pass.
+- a subagent (a helper) uses read-only git: for a call that carries `agent_id`,
+  `helper_git_refusal` refuses a plain git write, a `gh pr` that changes a pull request, and
+  `lane` beyond its reads and help. It reads only plain spellings; see its docstring.
 
 A word is judged where the shell runs it: in command position, behind launchers (`env`, `exec`,
 `nohup`, `timeout`, `caffeinate`, `arch`, `xargs` and the like), inside `( )`, `$(...)`,
@@ -474,7 +477,9 @@ def _git_worktree_refusal(args: list[str], fed: bool) -> str | None:
 GIT_WRITES = frozenset({"checkout", "switch", "restore", "reset", "revert", "clean", "commit",
                         "merge", "rebase", "cherry-pick", "am", "apply", "pull", "push", "fetch",
                         "rm", "mv", "add", "gc", "prune", "update-ref", "update-index", "notes",
-                        "filter-branch", "replace", "bisect", "read-tree", "checkout-index"})
+                        "filter-branch", "replace", "bisect", "read-tree", "checkout-index",
+                        "init", "maintenance", "pack-refs", "repack", "rerere", "commit-tree",
+                        "mktag", "mktree", "write-tree", "fast-import", "unpack-objects"})
 # Subcommands that write unless their first operand is one of these reads ("" for none).
 GIT_READ_FIRST = {"stash": {"list", "show"}, "remote": {"", "show", "get-url"},
                   "submodule": {"", "status", "summary"}, "sparse-checkout": {"list"}}
@@ -491,14 +496,15 @@ BRANCH_READ_VALUES = frozenset({"--contains", "--no-contains", "--merged", "--no
                                 "--points-at", "--format", "--sort"})
 CONFIG_READS = frozenset({"--get", "--get-all", "--get-regexp", "--list", "-l"})
 GH_PR_WRITES = frozenset({"create", "merge", "close", "update-branch", "checkout"})
-LANE_READS = ([], ["status"], ["help"], ["--help"], ["-h"], ["--version"])
-REFUSED_HELPER_GIT = ("Refused: `{command}` changes git state, and a workflow helper uses "
+LANE_READS = ([], ["status"], ["help"], ["--help"], ["-h"], ["--version"], ["-V"])
+REFUSED_HELPER_GIT = ("Refused: `{command}` changes git state, and a subagent (a helper) uses "
                       "read-only git (shared rule: non-orch agents use read-only git). Leave the "
                       "change in the work tree, or name it in your report; your parent session "
                       "commits through the lane tool.")
-REFUSED_HELPER_UNSPLIT = ("Refused: this command names git but cannot be split into words, so a "
-                          "workflow helper's git use cannot be read (shared rule: non-orch agents "
-                          "use read-only git). Write it plainly, with every quote closed.")
+REFUSED_HELPER_UNSPLIT = ("Refused: this command names git, gh or lane but cannot be split into "
+                          "words, so a subagent's (a helper's) use of them cannot be read (shared "
+                          "rule: non-orch agents use read-only git). Write it plainly, with every "
+                          "quote closed.")
 
 
 def _git_writes(sub: str, rest: list[str]) -> bool:
@@ -510,6 +516,8 @@ def _git_writes(sub: str, rest: list[str]) -> bool:
         return True
     if sub in GIT_READ_FIRST:
         return (operands[0] if operands else "") not in GIT_READ_FIRST[sub]
+    if sub == "hash-object":
+        return "-w" in rest
     if sub == "reflog":
         return operands[:1] in (["expire"], ["delete"])
     if sub == "symbolic-ref":
@@ -531,19 +539,28 @@ def _git_writes(sub: str, rest: list[str]) -> bool:
 
 
 def helper_git_refusal(command: str) -> str | None:
-    """Why a workflow helper may not run `command`: a plain git write, `gh pr` that changes a
-    pull request, or `lane` beyond its reads. The caller asks only for a helper's call.
+    """Why a subagent (a helper) may not run `command`: a plain git write, `gh pr` that changes a
+    pull request, or `lane` beyond its reads and help. The caller asks only for a subagent's call.
 
     This catches a helper's honest slip, such as `git checkout -- <file>` to undo its own edit. It
     is no sandbox: it reads only the plain spellings, `git [global options] <sub>` at the start of
-    a command, after `cd <dir> &&`, `;` or inside `( )`. The real wall is a Rust guard or the OS
-    sandbox (card "Tooling: remove five Python guards; keep three until a small Rust guard
-    replaces them")."""
+    a command, after `cd <dir> &&`, `;` or inside `( )`. Redirections and a `#` comment are
+    dropped first. The real wall is a Rust guard or the OS sandbox (card "Tooling: remove five
+    Python guards; keep three until a small Rust guard replaces them")."""
     for segment in split_segments(_cut_heredocs(command, {})):
         tokens = _segment_tokens(segment.strip())
-        if tokens is None and re.search(r"(?<![\w-])git(?![\w-])", segment):
+        if tokens is None and re.search(r"(?<![\w-])(?:git|gh|lane)(?![\w-])", segment):
             return REFUSED_HELPER_UNSPLIT
-        for words in _groups(tokens or []):
+        tokens = tokens or []
+        if re.search(r"(?:^|\s)#", segment):
+            tokens = tokens[:next((j for j, t in enumerate(tokens) if t.startswith("#")),
+                                  len(tokens))]
+        for group in _groups(tokens):
+            words, j = [], 0
+            while j < len(group):
+                span = _redirection_span(group, j)
+                words += [group[j]] if span is None else []
+                j = j + 1 if span is None else span
             while words and (ASSIGNMENT.match(words[0]) or words[0] in KEYWORDS):
                 words = words[1:]
             if not words:
@@ -554,14 +571,16 @@ def helper_git_refusal(command: str) -> str | None:
                 while i < len(args) and args[i].startswith("-"):
                     i += 2 if args[i] in GIT_VALUES else 1
                 rest = args[i + 1:]
-                if i < len(args) and not _help_form(rest) and _git_writes(args[i], rest):
+                if i < len(args) and not (_help_form(rest) or HELP & set(args[:i])) \
+                        and _git_writes(args[i], rest):
                     return REFUSED_HELPER_GIT.format(command=f"git {args[i]}")
             elif name == "gh":
-                while args[:1] and args[0].startswith(("-R", "--repo")):
-                    args = args[2 if args[0] in ("-R", "--repo") else 1:]
+                # `-R`/`--repo` may stand before `pr` and between `pr` and its subcommand.
+                args = [a for j, a in enumerate(args) if not a.startswith(("-R", "--repo"))
+                        and (j == 0 or args[j - 1] not in ("-R", "--repo"))]
                 if args[:1] == ["pr"] and args[1:2] and args[1] in GH_PR_WRITES:
                     return REFUSED_HELPER_GIT.format(command=f"gh pr {args[1]}")
-            elif name == "lane" and args[:1] not in LANE_READS:
+            elif name == "lane" and args[:1] not in LANE_READS and not _help_form(args):
                 return REFUSED_HELPER_GIT.format(command=f"lane {args[0]}")
     return None
 

@@ -55,7 +55,7 @@ def bash(command: str, cwd: Path = REPO, env: dict | None = None) -> str:
 
 def reason(command: str, guard: Path = GUARD, cwd: Path = REPO, agent_id: str = "") -> str:
     """The deny reason for a Bash command, or "" when it is allowed. `agent_id` makes it a
-    workflow helper's call."""
+    subagent's (a helper's) call."""
     event = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
     if agent_id:
         event["agent_id"] = agent_id
@@ -391,6 +391,25 @@ HELPER_DENIED = [
     "lane land --hosted x",
     # A segment that names git but cannot be split into words.
     "git checkout -- a.rs # it's mine",
+    "git init",
+    "git maintenance run",
+    "git pack-refs --all",
+    "git repack -a",
+    "git rerere forget a",
+    "git hash-object -w a",
+    "git commit-tree HEAD^{tree}",
+    "git mktag",
+    "git mktree",
+    "git write-tree",
+    "git fast-import",
+    "git unpack-objects",
+    "gh pr --repo o/r merge 12",
+    "gh pr -R o/r merge 12",
+    "gh pr --repo=o/r merge 12",
+    "gh pr merge 12 # it's ready",
+    "lane land x # it's ready",
+    "git push 2>&1",
+    "git branch new-one 2>/dev/null",
 ]
 # A helper's reads, which pass.
 HELPER_ALLOWED = [
@@ -432,6 +451,20 @@ HELPER_ALLOWED = [
     "echo 'it''s plain'",
     # A here-document's body is input, not commands.
     "cat <<'EOF'\ngit push\nEOF",
+    "git branch --show-current 2>/dev/null",
+    "git branch 2>&1",
+    "git branch >/tmp/b",
+    "git branch > /tmp/b",
+    "git branch # show them",
+    "git tag 2>/dev/null",
+    "git config user.name 2>/dev/null",
+    "git remote 2>/dev/null",
+    "git symbolic-ref --short HEAD 2>/dev/null",
+    "git hash-object a",
+    "git --help push",
+    "lane commit --help",
+    "lane land -h",
+    "lane -V",
 ]
 
 
