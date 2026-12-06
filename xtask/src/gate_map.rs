@@ -5361,8 +5361,15 @@ mod tests {
             .filter_map(|s| s.split([' ', ';']).next())
             .map(str::to_owned)
             .collect();
+        // A tier the recipe leaves to the hosted gate is named, never asked and never run.
+        let hosted: BTreeSet<String> = recipe[0]
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("hosted_only "))
+            .map(str::to_owned)
+            .collect();
+        assert!(asked.is_disjoint(&hosted), "{asked:?} {hosted:?}");
         let named: BTreeSet<String> = Tier::ALL.iter().map(|t| t.name().to_owned()).collect();
-        assert_eq!(asked, named);
+        assert_eq!(&asked | &hosted, named);
         assert!(recipe[0].contains("cargo xtask gate-plan --shell"));
     }
 
@@ -9182,17 +9189,6 @@ GATE_FLAKES=/owned/flakes
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("cargo.log");
         let fake = dir.path().join("cargo");
-        // The xtask the recipe's `step()` reads the load through; `FAKE_XTASK_FAIL` makes it fail.
-        let xtask = dir.path().join("xtask");
-        std::fs::write(
-            &xtask,
-            "#!/bin/sh\nif [ -n \"$FAKE_XTASK_FAIL\" ]; then exit 1; fi\n\
-             echo \"gate-load: $3: load1 1.00 load5 2.00\"\n",
-        )
-        .unwrap();
-        let mut perms = std::fs::metadata(&xtask).unwrap().permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
-        std::fs::set_permissions(&xtask, perms).unwrap();
         std::fs::write(
             &fake,
             format!(
@@ -9219,8 +9215,6 @@ GATE_FLAKES=/owned/flakes
             .env_remove("GATE_HEAVY")
             .env_remove("GATE_BASE")
             .env_remove("FAKE_CARGO_FAIL_ON")
-            .env_remove("FAKE_XTASK_FAIL")
-            .env("GATE_XTASK", &xtask)
             .envs(env.iter().copied())
             .output()
             .expect("bash runs");
@@ -9279,23 +9273,6 @@ GATE_FLAKES=/owned/flakes
             "a passing run reads its flakes, then records its pass once"
         );
         assert!(out.contains("GATE_RESULT: PASS\n"), "{out}");
-        // Each step logs the load at its start and its end, around its own output.
-        let start = out.find("gate-load: stamp: start: load1 1.00 load5 2.00\n");
-        let end = out.find("gate-load: stamp: end: load1 1.00 load5 2.00\n");
-        assert!(
-            start.is_some_and(|s| end.is_some_and(|e| s < e)),
-            "the stamp step does not log its load: {out}"
-        );
-        // A load that cannot be read fails the gate, and records nothing.
-        let mut load_fails = passing.clone();
-        load_fails.push(("FAKE_XTASK_FAIL", "1"));
-        let (out, _) = with_fake_cargo(&script, &load_fails, "", 0);
-        assert!(
-            out.contains("GATE_RESULT: FAIL")
-                && out.contains("FAILED: the load at stamp's start")
-                && out.contains("FAILED: the load at stamp's end"),
-            "a load that cannot be read passed the gate: {out}"
-        );
         // The flake ledger's note is the verdict's suffix, word for word.
         let flaked = " (1 flakes re-run: e2e: playwright.config.ts [p] › a.spec.ts › t)";
         let (out, _) = with_fake_cargo(&script, &passing, flaked, 0);
@@ -9325,11 +9302,11 @@ GATE_FLAKES=/owned/flakes
         );
     }
 
-    /// Vitest and e2e run through `gate-flakes` with this run's
-    /// ledger, so no step reaches the verdict without the re-run rule, and `step()` reads the load
-    /// through the xtask the plan built, at the path cargo's alias builds it to.
+    /// E2e runs through `gate-flakes` with this run's ledger, so no step reaches the verdict
+    /// without the re-run rule, and the vitest tiers are left to the hosted gate, never run here;
+    /// `GATE_XTASK` is the xtask the plan built, at the path cargo's alias builds it to.
     #[test]
-    fn the_recipe_runs_vitest_and_e2e_under_the_load_flake_rule() {
+    fn the_recipe_runs_e2e_under_the_load_flake_rule() {
         let r = recipe();
         let flakes = "GATE_FLAKES=\"$GATE_TARGET/gate-flakes/";
         let defined = r.find(flakes).expect("the recipe names its flake ledger");
@@ -9337,58 +9314,16 @@ GATE_FLAKES=/owned/flakes
             defined < r.find("step() {").unwrap(),
             "GATE_FLAKES is set after step()"
         );
-        // step() reads the load through the xtask the plan builds.
+        // The real-app tier runs its job through the xtask the plan builds.
         assert!(
             r.find("GATE_XTASK=\"$GATE_TARGET/debug/xtask\"\n")
                 .is_some_and(|at| at < r.find("step() {").unwrap()),
             "GATE_XTASK is not set before step()"
         );
         let keep = "--run \"$GATE_FLAKES\" --keep-in \"$GATE_ROOT\"";
-        // The app's two vitest steps sit in its tier's block, each run only when the plan gave
-        // it arguments: vitest with none would watch.
-        let app = r
-            .split_once("if runs vitest-app; then\n")
-            .expect("the vitest-app tier is gated")
-            .1
-            .split_once("\nfi\n")
-            .expect("the vitest-app tier ends")
-            .0;
-        // Each step has its own suite name, so its inventory and work files are its own; the
-        // real-programs run comes after the unit run.
-        let mut at = Vec::new();
-        for (step, var, env) in [
-            ("vitest-app", "GATE_VITEST_APP", String::new()),
-            (
-                "vitest-real-programs",
-                "GATE_VITEST_REAL_PROGRAMS",
-                format!("{REAL_PROGRAMS_ENV}=1 "),
-            ),
-        ] {
-            let want = format!(
-                "[ ${{#{var}[@]}} -eq 0 ] || step {step} env {env}CARGO_TARGET_DIR=\"$GATE_TARGET\" \
-                 cargo xtask gate-flakes {step} {keep} -- \"${{{var}[@]}}\""
-            );
-            let line = app.lines().position(|l| l.trim() == want);
-            assert!(
-                line.is_some(),
-                "no `{want}` in the vitest-app block:\n{app}"
-            );
-            at.extend(line);
+        for want in ["hosted_only vitest-app", "hosted_only vitest-mobile"] {
+            assert!(r.lines().any(|l| l == want), "no `{want}` line");
         }
-        assert!(
-            at[0] < at[1],
-            "the real-programs run is not after the unit run:\n{app}"
-        );
-        let mobile = r
-            .lines()
-            .find(|l| l.starts_with("runs vitest-mobile && step vitest-mobile "))
-            .expect("no vitest-mobile step");
-        assert!(
-            mobile.ends_with(&format!(
-                "cargo xtask gate-flakes vitest-mobile {keep} -- \"${{GATE_VITEST_MOBILE[@]}}\""
-            )),
-            "{mobile}"
-        );
         let joined = r.replace("\\\n", " ");
         let open = "if runs e2e; then\n";
         let block = joined[joined.find(open).unwrap()..]
@@ -9413,7 +9348,7 @@ GATE_FLAKES=/owned/flakes
         assert!(
             code.iter()
                 .all(|l| !l.contains("pnpm test:e2e") && !l.contains("node_modules/.bin/vitest")),
-            "a step runs vitest or e2e outside the load-flake rule"
+            "a step runs vitest or e2e outside the recipe's rules"
         );
         // `cargo xtask` builds xtask's dev profile into CARGO_TARGET_DIR/debug, so GATE_XTASK is
         // the binary the plan just ran.

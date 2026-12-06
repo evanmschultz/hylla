@@ -100,17 +100,14 @@
 //!              (gate_map.rs); `--shell` skips a tier a passing
 //!              gate ran on the same clean tree (`--no-stamps` runs it), and `--record` is how
 //!              the recipe records such a pass (gate_stamp.rs)
-//!   gate-flakes <vitest-app|vitest-mobile|e2e> --run <dir> --keep-in <dir> [-- <vitest args>]
+//!   gate-flakes e2e --run <dir> --keep-in <dir> [--shard <i>/<n>]
 //!              | real-app --run <dir> --keep-in <dir> --filter <set> --junit <path> -- <nextest>
-//!              | note --run <dir> | load <label>: one recipe step under the load-flake
+//!              | note --run <dir>: one step under the load-flake
 //!              rule — failed tests from the tool's reports, each timeout (or its whole serial
 //!              group) re-run alone twice, anything else real; `note` prints the verdict's
-//!              `(N flakes re-run: ...)`; `load` prints the machine's load (gate_flakes.rs)
-//!   gate-run record ... | fix-plan --after <digest> | accept --run <digest>: the schema-3 gate-run
-//!              payload; `record` writes one per run, `fix-plan` says what a fix run on top of one
-//!              must re-run, `accept` checks a run and its whole chain cover this tree;
-//!              `prune [--dry-run]` removes the payloads and stamps no live commit reaches
-//!              (gate_run.rs)
+//!              `(N flakes re-run: ...)` (gate_flakes.rs)
+//!   gate-run prune [--dry-run]: removes the gate stamps no live commit reaches, and the old
+//!              payload store (gate_run.rs)
 //!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
 //!              skills from .hylla/constitutions.json; `install` writes only on a typed `yes`, and
 //!              `hook` loads the role HYLLA_AGENT_TYPE names (XTASK_ROLE only when absent)
@@ -349,13 +346,10 @@ fn main() -> Result<()> {
                  |build-trim <build folder> [--delete]|build-empty <folder>... [--delete] [--skip-busy] [--main-build]\
                  |board-db-report <path>|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
                  | --github-output [--event <e>] [--carry <pull request head> | --since-green]] | --backend [--path <p>...]\
-                 |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>] \
+                 |gate-flakes <e2e|note> --run <dir> [--keep-in <dir>] [--shard <i>/<n>] \
                  | gate-flakes real-app --run <dir> --keep-in <dir> --filter <set> --junit <path> \
-                 -- <nextest command> | gate-flakes load <label>\
-                 |gate-run <record --run <dir> --gate <name> --tree <id> --passed <tiers> --failed <tiers> \
-                 [--after <digest>] [--heavy <tiers|all>] [--base <rev>] | fix-plan --after <digest> \
-                 [--heavy <tiers|all>] [--base <rev>] | accept --run <digest> [--base <rev>] \
-                 [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]\
+                 -- <nextest command>\
+                 |gate-run prune [--dry-run]|constitution <check|seal|install|hook> [--root <dir>]\
                  |gate-proof [--docs-only|--install-script|--tooling|--classify] <commit> | gate-proof --hosted <host/owner/name> <commit>\
                  |gate-overlap --main <path>... --branch <path>...\
                  |explain-serve [--port 8765] [--lan] [--root <folder>]\
