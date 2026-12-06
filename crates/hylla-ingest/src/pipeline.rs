@@ -2929,7 +2929,6 @@ where
             candidate: version,
             publication_mapping: publication_mapping.as_ref(),
             changes: &cs,
-            retained_summary_invalidations: &[],
             embedding: match (self.content_embedding.as_ref(), prepared.as_ref()) {
                 (None, None) => EmbeddingRequest::Vectorless {
                     nodes_seen: cs.nodes.len(),
@@ -3178,7 +3177,6 @@ where
                 request_digest: request.clone(),
                 write_digest: write,
                 changes: cs,
-                retained_summary_invalidations: Vec::new(),
                 embeddings: writes,
                 payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
                 receipt_seed,
@@ -15832,7 +15830,9 @@ mod tests {
     /// Which prior rows a branch ingest closes as packages no lock file
     /// states: open `deps.Package` rows only, matched by kind, less the
     /// packages any lock file states now and every package of an ecosystem
-    /// whose lock file the reader refused.
+    /// whose lock file the reader refused. A row whose id has the ecosystem
+    /// form a registry pin no longer gets is closed when the pin is stated
+    /// under its registry identity: a store holds one form after a re-ingest.
     #[test]
     fn vanished_packages_names_open_unstated_packages_of_read_ecosystems() {
         let art = ArtifactRef::new("example/pkgs", "main").expect("artifact");
@@ -15861,10 +15861,28 @@ mod tests {
             }
         };
         let package = |eco: &str, name: &str, version: &str, open: bool| {
+            let pin = hylla_deps::LockedDep {
+                package: name.to_owned(),
+                version: version.to_owned(),
+                source: hylla_deps::LockSource::Registry(hylla_deps::RegistryId::Assumed),
+                checksums: Vec::new(),
+            };
             row(
-                hylla_deps::dep_package_id(&art, eco, name, version),
+                hylla_deps::dep_package_id(&art, eco, &pin),
                 format!("{}.{eco}", hylla_deps::DEP_PACKAGE_KIND),
                 open,
+            )
+        };
+        let ecosystem_form = |eco: &str, name: &str, version: &str| {
+            row(
+                hylla_model::NodeIdBuilder::new(&art)
+                    .segment(hylla_deps::DEP_PACKAGE_SEGMENT)
+                    .segment(eco)
+                    .segment(name)
+                    .segment(version)
+                    .build(),
+                format!("{}.{eco}", hylla_deps::DEP_PACKAGE_KIND),
+                true,
             )
         };
         let serde = || package("cargo", "serde", "1.0.1", true);
@@ -15889,7 +15907,7 @@ mod tests {
             &'static [&'static str],
             &'static [&'static str],
         );
-        let cases: [Case; 6] = [
+        let cases: [Case; 8] = [
             (
                 "a package stated again",
                 vec![serde()],
@@ -15902,7 +15920,7 @@ mod tests {
                 vec![itoa()],
                 vec![],
                 &[],
-                &["deps-package/cargo/itoa/1.0.0"],
+                &["deps-package/crates.io/itoa@1.0.0"],
             ),
             (
                 "a closed prior row",
@@ -15923,14 +15941,28 @@ mod tests {
                 vec![serde(), tokio(), left_pad()],
                 vec![serde(), left_pad()],
                 &[],
-                &["deps-package/cargo/tokio/1.0.0"],
+                &["deps-package/crates.io/tokio@1.0.0"],
             ),
             (
                 "an ecosystem whose lock file the reader refused",
                 vec![itoa(), left_pad()],
                 vec![],
                 &["cargo"],
-                &["deps-package/npm/left-pad/1.3.0"],
+                &["deps-package/npmjs.org/left-pad@1.3.0"],
+            ),
+            (
+                "an ecosystem-form row of a pin now stated by its registry identity",
+                vec![ecosystem_form("cargo", "itoa", "1.0.0")],
+                vec![itoa()],
+                &[],
+                &["deps-package/cargo/itoa/1.0.0"],
+            ),
+            (
+                "both forms of one pin, the registry identity stated",
+                vec![ecosystem_form("cargo", "serde", "1.0.1"), serde()],
+                vec![serde()],
+                &[],
+                &["deps-package/cargo/serde/1.0.1"],
             ),
         ];
         let mut got = Vec::new();
