@@ -1248,8 +1248,7 @@ async fn preview_shows_every_word_with_its_component_and_saves_nothing() {
          started.",
         "start profile claude-code, the type's own",
         rows.as_str(),
-        "before: \"CLAUDE_CONFIG_DIR=$HOME/.claude-hylla CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 \
-         CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000\"",
+        "before: \"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000\"",
         "claude-program: \"claude\"",
         "claude-board-connection: \"--mcp-config\"",
         "claude-board-connection: \"{board_config}\"",
@@ -1389,8 +1388,7 @@ async fn preview_with_changes_tags_each_changed_word_and_a_misfit_is_refused() {
     let shown = String::from_utf8(previewed.stdout).expect("utf8");
     assert_eq!(previewed.status.code(), Some(0), "{shown}");
     for line in [
-        "\nbefore (changed for this launch): \"CLAUDE_CONFIG_DIR=$HOME/.claude-hylla \
-         CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1\"\n",
+        "\nbefore (changed for this launch): \"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1\"\n",
         "\nclaude-model (changed for this launch): \"claude-made-up-1\"\n",
         "\nclaude-permission-mode (changed for this launch): \"plan\"\n",
         "\nclaude-permission-mode: \"--permission-mode\"\n",
