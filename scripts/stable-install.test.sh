@@ -2900,6 +2900,35 @@ t_live_rows_compare_every_table_of_the_copy() (
   test "$LF_DAMAGE" = 1 || fail 'a gone table proved no damage'
 )
 
+# Only the settings migration through version 82 drops the three empty command tables.
+t_live_command_table_drop() (
+  setup
+  local d="$CASE/live" c="$CASE/copy" db t before after rows expected
+  mkdir "$d" "$c" || fail mkdir
+  live_unit
+  while read -r db t before after rows expected; do
+    rm -f -- "$d/$db"* "$c/$db"*
+    wal_db "$c/$db" "CREATE TABLE keep(x); CREATE TABLE $t(x); PRAGMA user_version=$before;"
+    if test "$rows" = 1; then sqlite3 "$c/$db" "INSERT INTO $t VALUES(1)" || fail insert; fi
+    wal_db "$d/$db" "CREATE TABLE keep(x); PRAGMA user_version=$after;"
+    LF_DAMAGE=''
+    if live_check_db "$db" "$d/$db" "$c/$db"; then
+      test "$expected" = pass || fail "unexpected pass: $db $t $before $after $rows"
+    else
+      test "$expected:$LF_DAMAGE:$LF_WHY" = "hold:1:table $t is gone" || fail "$db $t $before $after: $LF_WHY"
+    fi
+  done <<'CASES'
+settings.db command_continuations 81 82 0 pass
+settings.db command_outbox 80 83 0 pass
+settings.db command_reattach_operations 81 82 0 pass
+settings.db command_outbox 81 82 1 hold
+settings.db unknown_table 81 82 0 hold
+work.db command_outbox 81 82 0 hold
+settings.db command_outbox 82 83 0 hold
+settings.db command_outbox 80 81 0 hold
+CASES
+)
+
 # Each table the check lets shrink is a table the storage crates make: a renamed table makes this
 # fail, so the list is changed with it.
 t_live_shrink_lists_name_real_tables() (
@@ -3191,6 +3220,8 @@ held_size() {
 t_k_failed_live_check_backup_is_held_through_the_next_install() (
   setup
   install_fixture
+  # A new install has not run clean-up and inherits no walk device from it.
+  unset BACKUPS_DEV
   signed_release 12
   live_sqlite "$DATA/settings.db" 'PRAGMA user_version = 3;' || fail fixture
   lower() { live_sqlite "$DATA/settings.db" 'PRAGMA user_version = 2;' || fail fault; }
