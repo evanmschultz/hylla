@@ -207,14 +207,14 @@ pub struct ParsedFile {
 }
 
 /// One file's cross-file linkage FACTS (bage `extract_facts`): the
-/// structured import/re-export/export constructs the corpus-level XH2 pass
+/// structured import/re-export/export constructs the corpus-level imports pass
 /// joins into real `imports` edges. A SEPARATE surface from [`ParsedBlock`]
 /// (tier-1 outline) and [`ParsedSite`] (tier-2 substrate) so the anchored node
 /// contract stays byte-identical; facts are DISPOSABLE (re-derived per parse,
 /// never anchored) so this carries no locator/identity.
 ///
 /// `file_path` is root-relative (the same string [`ParsedFile::file_path`] and
-/// the code builder's file-node id key on), which is also the space the XH2
+/// the code builder's file-node id key on), which is also the space the imports
 /// resolver works in. `lang` is retained so the pass can pick the resolver's
 /// per-language rules without re-routing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,8 +232,8 @@ pub struct FileLinkage {
 }
 
 /// One file's cross-file extraction bundle: the import/export [`FileLinkage`]
-/// FACTS the XH2 `imports` pass joins into edges, PLUS the lexical
-/// [`ScopeTree`] (occurrences + typed resolutions) the XH3 `references` pass
+/// FACTS the `imports` pass joins into edges, PLUS the lexical
+/// [`ScopeTree`] (occurrences + typed resolutions) the `references` pass
 /// joins into decl→decl edges. Both are DISPOSABLE bage surfaces re-derived per
 /// parse (never anchored), read off the same tree as the file's [`ParsedFile`]
 /// by [`FileParser::parse_with_facts`]. `scopes`

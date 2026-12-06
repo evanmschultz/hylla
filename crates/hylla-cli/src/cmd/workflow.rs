@@ -221,12 +221,11 @@ pub async fn run(env: &common::HostEnv, args: WorkflowArgs) -> anyhow::Result<Wo
     for row in &seeded.edited_kept {
         tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
     }
-    let agent_types = db
-        .seed_default_agent_types()
+    let ready = hylla_runtime::settings_ready(&db)
         .await
-        .context("seed the shipped agent types")?;
-    for row in &agent_types.edited_kept {
-        tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
+        .context("make the settings store ready")?;
+    for line in ready.warnings() {
+        tracing::warn!("{line}");
     }
     let definition = WorkflowDefinition::load_stored(&db, &id)
         .await

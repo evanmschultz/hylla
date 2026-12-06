@@ -2,17 +2,17 @@
 //!
 //! That test, `SHAPE_SOURCE`, ingests a scratch repository that holds one
 //! small file at each path its lists name, under the repository's own
-//! `.ignore`. It reads nothing else of the tree, so it proves what the
+//! `.hylla/ingest-ignore`. It reads nothing else of the tree, so it proves what the
 //! declaration does to those paths only. This check proves the rest on the real
 //! tree: each listed path is still tracked as the kind it names (a trailing `/`
 //! names a folder), apart from the ones the test calls local only, and no
-//! tracked Rust file of the app crates is left out of a self-ingest: by an
-//! `.ignore`, by a skip-list folder above it, by a dot-named part or by an SSH
-//! key name. Git answers the first with `ls-files --ignored
-//! --exclude-per-directory=.ignore`, the same gitignore rules the ingest
-//! applies to its branch. Git reads each `.ignore` from the working tree,
-//! where the ingest reads the committed one, so an uncommitted edit to an
-//! `.ignore` is judged here as if it were committed.
+//! tracked Rust file of the app crates is left out of a self-ingest: by the
+//! `.hylla/ingest-ignore`, by a skip-list folder above it, by a dot-named part
+//! or by an SSH key name. Git answers the first with `ls-files --ignored
+//! --exclude-from=.hylla/ingest-ignore`, the same gitignore rules, relative to
+//! the root, that the ingest applies to its branch. Git reads the file from the
+//! working tree, where the ingest reads the committed one, so an uncommitted
+//! edit to it is judged here as if it were committed.
 //!
 //! The lists are parsed out of the test file, so there is one copy of them;
 //! the test holds `SKIPPED_DIRS` to the shipped skip list.
@@ -29,8 +29,8 @@ use anyhow::{Context, Result, bail};
 /// The self-ingest test, which declares the shape.
 const SHAPE_SOURCE: &str = "crates/hylla-ingest/tests/it/self_ingest_declaration.rs";
 
-/// The ignore file the ingest honours in every folder.
-const IGNORE_FILE: &str = ".ignore";
+/// The ingest ignore, the one file the ingest honours, at the root only.
+const IGNORE_FILE: &str = ".hylla/ingest-ignore";
 
 /// The test's six lists.
 #[derive(Debug, PartialEq, Eq)]
@@ -59,8 +59,8 @@ pub fn check(root: &Path) -> Result<()> {
     let problems = problems(root, &shape)?;
     if problems.is_empty() {
         println!(
-            "self-ingest-shape: the tree holds the {} paths {SHAPE_SOURCE} names, and no {IGNORE_FILE}, \
-             skip-list folder, dot-named part or SSH key name leaves out Rust of {}",
+            "self-ingest-shape: the tree holds the {} paths {SHAPE_SOURCE} names, and no {IGNORE_FILE} \
+             pattern, skip-list folder, dot-named part or SSH key name leaves out Rust of {}",
             shape
                 .excluded
                 .iter()
@@ -182,21 +182,25 @@ fn problems(root: &Path, shape: &Shape) -> Result<Vec<String>> {
             out.push(format!("`{path}` is no tracked {kind}"));
         }
     }
-    let per_directory = format!("--exclude-per-directory={IGNORE_FILE}");
-    let mut args = vec![
-        "ls-files",
-        "-z",
-        "--cached",
-        "--ignored",
-        per_directory.as_str(),
-        "--",
-    ];
-    args.extend(shape.app_crates.iter().map(String::as_str));
-    for path in git_paths(root, &args)? {
-        if path.ends_with(".rs") {
-            out.push(format!(
-                "`{path}` is Rust of an app crate, yet an {IGNORE_FILE} leaves it out of a self-ingest"
-            ));
+    // Git refuses an exclude file that is not there; with none, nothing is
+    // left out.
+    if root.join(IGNORE_FILE).is_file() {
+        let exclude_from = format!("--exclude-from={IGNORE_FILE}");
+        let mut args = vec![
+            "ls-files",
+            "-z",
+            "--cached",
+            "--ignored",
+            exclude_from.as_str(),
+            "--",
+        ];
+        args.extend(shape.app_crates.iter().map(String::as_str));
+        for path in git_paths(root, &args)? {
+            if path.ends_with(".rs") {
+                out.push(format!(
+                    "`{path}` is Rust of an app crate, yet the {IGNORE_FILE} leaves it out of a self-ingest"
+                ));
+            }
         }
     }
     let app_rust = tracked.iter().filter(|t| {
@@ -386,7 +390,9 @@ const KEY_NAMES: &[&str] = &["id_rsa"];
             ("data.json", "{}"),
             ("app/src/lib.rs", ""),
             ("app/build.rs", ""),
-            (".ignore", "gen/\ndata.json\n"),
+            (IGNORE_FILE, "gen/\ndata.json\n"),
+            // A general-purpose `.ignore` leaves nothing out of an ingest.
+            ("app/src/.ignore", "lib.rs\n"),
         ]);
         assert_eq!(
             problems(dir.path(), &shape()).unwrap(),
@@ -420,7 +426,8 @@ const KEY_NAMES: &[&str] = &["id_rsa"];
         );
     }
 
-    /// An ignore file anywhere that leaves out Rust of an app crate fails, naming the file.
+    /// An ingest ignore pattern that leaves out Rust of an app crate fails,
+    /// naming the file; patterns are relative to the root.
     #[test]
     fn an_ignored_app_rust_file_fails_naming_it() {
         let dir = repo(&[
@@ -428,12 +435,13 @@ const KEY_NAMES: &[&str] = &["id_rsa"];
             ("app/src/lib.rs", ""),
             ("app/build.rs", ""),
             ("app/src/extra.rs", ""),
-            ("app/src/.ignore", "extra.rs\n"),
+            ("app/src/extra_two.rs", ""),
+            (IGNORE_FILE, "app/src/extra.rs\n/extra_two.rs\n"),
         ]);
         assert_eq!(
             problems(dir.path(), &shape()).unwrap(),
             [
-                "`app/src/extra.rs` is Rust of an app crate, yet an .ignore leaves it out of a self-ingest"
+                "`app/src/extra.rs` is Rust of an app crate, yet the .hylla/ingest-ignore leaves it out of a self-ingest"
             ]
         );
     }
