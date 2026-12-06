@@ -309,6 +309,15 @@ impl RouterState {
         self
     }
 
+    /// The lock this state's settings writes take.
+    ///
+    /// Public so a HOST can prove it is the SAME lock its api holds: [`Self::new`]
+    /// makes a private one, and a host that never shares it fails no other test.
+    #[must_use]
+    pub fn settings_write_lock(&self) -> &Arc<Mutex<()>> {
+        &self.settings_write
+    }
+
     /// Serves `POST /card_answer` through `runner`. Without it the route answers 501.
     #[must_use]
     pub fn with_card_answer(mut self, runner: CardAnswerRunner) -> Self {

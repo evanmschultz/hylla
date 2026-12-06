@@ -66,8 +66,13 @@ pub enum ReExportError {
     /// answer, within the declared query bound; see [`ServerNotReady`].
     #[error(transparent)]
     NotReady(Box<ServerNotReady>),
-    /// A position is outside the bytes the tree holds for its file.
-    #[error("`{language}` position {path}:{line}:{character} is outside the file: {cause}")]
+    /// A position, or a byte, is on a line bage could not read as UTF-8 text.
+    /// A position past the end of the file is no error: bage clamps it to the
+    /// end. For a byte that could not be placed, `line` and
+    /// `character` are 0 and `cause` names the byte.
+    #[error(
+        "`{language}` position {path}:{line}:{character} is on a line that is not UTF-8 text: {cause}"
+    )]
     Position {
         /// Parser language name.
         language: String,
@@ -152,7 +157,7 @@ pub(crate) struct ReExportsPlan {
 ///
 /// # Errors
 /// [`ReExportError`] when the declarations cannot be gathered or a position
-/// is outside its file.
+/// is on a line that is not UTF-8 text.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan(
     served: &HashSet<String>,
@@ -276,8 +281,8 @@ impl ReExportsPlan {
 /// the first failed session, in the order given, fails the pass.
 ///
 /// # Errors
-/// [`ReExportError`] naming the server that failed, or a position outside its
-/// file.
+/// [`ReExportError`] naming the server that failed, or a position on a line
+/// that is not UTF-8 text.
 pub(crate) fn fold(
     plan: &ReExportsPlan,
     answers: Vec<SessionOutput<Result<Asked, PassFailure>>>,
