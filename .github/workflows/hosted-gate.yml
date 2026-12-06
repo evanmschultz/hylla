@@ -26,7 +26,8 @@
 #               rustdoc-packages` over the plan's `test_packages`, the rustdoc check of the
 #               packages the change reaches, under lint's flags. Main's push run and the nightly
 #               build every package's docs.
-#   rust-build  The gate's test build (`TEST_BUILD` in ci_job.rs), made once as a nextest archive.
+#   rust-build  One nextest archive: the selected packages plus helper programs, or the whole
+#               workspace for a full plan or a push to main.
 #   rust-tests  Hashed partitions of that archive side by side, each with nextest's whole
 #               20-minute run ceiling: one when the plan selects at most
 #               `gate_map::ONE_PART_MAX_PACKAGES` packages, else six (`gate_map::hosted_test_parts`).
@@ -369,7 +370,9 @@ jobs:
                       for job in lint test tauri_suites frontend_static frontend_unit deps_security mac_crates; do
                           grep -qx "$job=true" "$RUNNER_TEMP/plan" || { echo "::error::the plan of every job left out $job"; exit 1; }
                       done
-                      # The docs job documents exactly test_packages, so the full plan names every package.
+                      # Docs, the archive and the shards each consume a different plan output.
+                      grep -Fqx 'archive_packages=--workspace' "$RUNNER_TEMP/plan" || { echo '::error::full plan narrowed the archive'; exit 1; }
+                      grep -Fqx 'test_filter=not group(=timing)' "$RUNNER_TEMP/plan" || { echo '::error::full plan narrowed the test filter'; exit 1; }
                       grep -qx 'test_packages=--workspace' "$RUNNER_TEMP/plan" || { echo "::error::the plan of every job left out a package's docs"; exit 1; }
                       if [[ "$(grep '^frontend_selection=' "$RUNNER_TEMP/plan")" != 'frontend_selection={"app":"full","mobile":"full","real_programs":true}' ]]; then
                           echo "::error::the full plan must run both frontend suites and real-programs"

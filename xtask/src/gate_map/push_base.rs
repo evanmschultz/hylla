@@ -656,6 +656,29 @@ mod tests {
         let written = at("cat \"$RUNNER_TEMP/plan\" >> \"$GITHUB_OUTPUT\"");
         assert!(at("plan_code='") < read && read < unread && unread < every);
         assert!(every < check && check < carry && carry < written);
+        let guards: Vec<_> = step[check..carry]
+            .lines()
+            .filter_map(|line| {
+                line.trim()
+                    .strip_prefix("grep -Fqx '")?
+                    .split_once("' \"$RUNNER_TEMP/plan\" ||")
+                    .map(|(value, _)| value)
+            })
+            .collect();
+        for (archive, filter, accept) in [
+            ("--workspace", "not group(=timing)", true),
+            ("--workspace", "package(=xtask)", false),
+            ("xtask", "not group(=timing)", false),
+        ] {
+            let plan = format!(
+                "archive_packages={archive}\ntest_filter={filter}\ntest_packages=--workspace"
+            );
+            assert_eq!(
+                guards.iter().all(|g| plan.lines().any(|l| l == *g)),
+                accept,
+                "{plan}"
+            );
+        }
         let re = |path: &str| grep_finds(&pattern, path);
         for path in [
             ".github/workflows/hosted-gate.yml",
