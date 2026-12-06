@@ -232,12 +232,6 @@ fn statements(layout: Layout) -> Vec<(&'static str, String)> {
                 .to_owned(),
         ),
         (
-            "ingest_checkpoint::RETAINED_SUMMARY_ROW_SQL",
-            crate::ingest_checkpoint::RETAINED_SUMMARY_ROW_SQL
-                .get(layout)
-                .to_owned(),
-        ),
-        (
             "ingest_checkpoint::CLOSED_EDGE_OPEN_AT_BASE_SQL",
             crate::ingest_checkpoint::CLOSED_EDGE_OPEN_AT_BASE_SQL
                 .get(layout)
@@ -1261,10 +1255,6 @@ CREATE INDEX IF NOT EXISTS idx_nodes_open
                  )"#,
     ),
     (
-        "ingest_checkpoint::RETAINED_SUMMARY_ROW_SQL",
-        r#"SELECT kind, name, content, locator_json, uuid, enrichment_json FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND snapshot_start=?4 AND snapshot_end IS NULL"#,
-    ),
-    (
         "ingest_checkpoint::CLOSED_EDGE_OPEN_AT_BASE_SQL",
         r#"SELECT 1 FROM edges
          WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
@@ -1649,7 +1639,9 @@ END"#,
         "node_rows::ADVANCE_IN_PLACE_SQL",
         r#"UPDATE nodes
                     SET snapshot_start = ?1, kind = ?2, name = ?3, file_path = ?4,
-                        locator_json = ?5, content = ?6
+                        locator_json = ?5, content = ?6,
+                        enrichment_json = COALESCE(?12, enrichment_json),
+                        review_due = COALESCE(json_extract(?12, '$.review_due'), review_due)
                  WHERE scope_kind = ?7 AND artifact_id = ?8 AND branch = ?9 AND node_id = ?10
                    AND snapshot_start = ?11 AND snapshot_end IS NULL"#,
     ),

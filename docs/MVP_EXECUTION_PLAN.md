@@ -36,7 +36,7 @@ re-summarised up to the artifact (item 3; interim until the summary checker desi
 checkout has checked out (item 5); per-language embedding units — functions embed content, containers only a summary
 (item 6); content stored once and reproducible (item 7); exact search by default (item 8);
 benchmarks against known-good baselines including graphify (item 9). U-DOC's check is
-`cargo xtask doc-foundation`, run inside `cargo xtask ci`.
+`cargo xtask doc-foundation`, run by the hosted `lint` job.
 
 ### Track S — static-analysis substrate (REQUIRED)
 
@@ -104,7 +104,7 @@ Each unit is one surgical quality change:
 
 ```toon
 q_units[6]{id,unit,wave,detail}:
-  Q1,"dead deps removal",0,"cargo remove: petgraph(hylla-search) rayon(hylla-ingest) uuid(hylla-model) camino(test-support); async-trait→[dev-dependencies](test-support); verify xtask ci"
+  Q1,"dead deps removal",0,"cargo remove: petgraph(hylla-search) rayon(hylla-ingest) uuid(hylla-model) camino(test-support); async-trait→[dev-dependencies](test-support); verify the gate"
   Q2,"[profile.release] tuning",0,"a [profile.release] with strip=symbols lto=thin codegen-units=1 panic=abort(release only); keep opt-level=3 (fast>small)"
   Q3,"xtask size regression tripwire",1,"build release and measure after nextest; a miss forces explicit review/rebaseline but never vetoes required capability or MVP acceptance; size goals are owned by docs/constitution/quality.md and the comparator is xtask/src/size.rs, pdfium dylib external; honest bundled-SQLite+rustls floor, no vanity"
   Q4,"feature matrix",1,"features llm(reqwest/rustls/aws-lc) doc(image/pdfium-render) serve(rmcp) gdd; default=all; payoff = purpose-built slim Tauri sidecar (storage+fe-api), NOT the CLI; compile-time: reqwest ring provider or llm-gate kills aws-lc-sys cmake hog"

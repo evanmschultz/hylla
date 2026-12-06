@@ -36,10 +36,11 @@ Pre-1.0: only the latest release receives security fixes.
 
 ## What we do to keep things safe
 
-- `cargo xtask ci` merge gate: clippy `-D warnings`, full test suite against real storage.
-  The 70% coverage floor is NOT a hard gate locally: when `cargo-llvm-cov` is absent it degrades
-  to a reported SKIP (`coverage()` in `xtask/src/main.rs`). The nightly `.github/workflows/coverage.yml`
-  IS blocking where it runs.
+- The hosted merge gate (`.github/workflows/hosted-gate.yml`): clippy `-D warnings`, the tests a
+  change reaches, against real storage. The 70% coverage floor is NOT a hard gate locally:
+  `cargo xtask coverage` runs it, and when `cargo-llvm-cov` is absent it degrades to a reported
+  SKIP (`coverage()` in `xtask/src/main.rs`). The nightly `.github/workflows/coverage.yml` IS
+  blocking where it runs.
 - No behavioral mocks in storage tests — real embedded SQLite, real parsing.
 - Workflow hooks run in a capability-scoped, no-JIT JS sandbox (no fs/net/env; ops, memory, and
   time limits).
@@ -208,6 +209,12 @@ the listen address to this machine's Tailscale address** (Tailscale assigns addr
 **To use the phone away from home, Tailscale is required.** Never forward the port on your router.
 Our encryption stays on top of Tailscale's, so a compromised tailnet peer still cannot read or
 inject anything.
+
+**Known gap: a VPN on this machine.** While another VPN tunnel is up on the desktop, Pairing may
+not start on the home network address, and says "Can't listen on … It isn't this computer's home
+network or Tailscale address now" although the address is this machine's. Turn the VPN off, then
+switch Pairing on. A Tailscale listen address is the other thing to try; it is not tested with a
+VPN up.
 
 **The link listens on one specific address.** An address meaning every network — `0.0.0.0`, `::`,
 or `::ffff:0.0.0.0` — is refused wherever the setting is written (the desktop app and MCP) and
