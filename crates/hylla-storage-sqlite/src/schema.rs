@@ -463,9 +463,10 @@ macro_rules! ingest_checkpoints_columns {
 ///
 /// A file stamped lower, or one that holds tables and no stamp, was written by
 /// an older build and is refused at open: this build keeps no step that brings
-/// it up, so it is ingested again. A file stamped higher was written by a newer
-/// build and is refused at open too, because this build would read it through
-/// column assumptions it predates.
+/// it up, and the file stays as it is. A refused graph database is ingested
+/// again; a refused board database cannot be. A file stamped higher was written
+/// by a newer build and is refused at open too, because this build would read
+/// it through column assumptions it predates.
 pub const CORPUS_SCHEMA_VERSION: i64 = 4;
 
 // A Compact board file must read as newer than every corpus version, so each
