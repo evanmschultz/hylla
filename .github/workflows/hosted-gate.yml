@@ -628,6 +628,19 @@ jobs:
                       cargo xtask ci-job lint
                   fi
 
+            # Cargo judges a crate's rustdoc by one value, its newest source file's time and path,
+            # not file by file as it judges a build. "Source times" gives the files this run
+            # changed the current time, so their crates' docs would be saved with it, and the next
+            # run, which gives those unchanged files the old time, would document them again. Here
+            # every tracked file gets the old time back and the changed crates are documented once
+            # more, so the cache holds docs that a later run finds fresh.
+            - name: Rustdoc at the old times
+              if: ${{ steps.lint.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              run: |
+                  set -euo pipefail
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
+                  cargo xtask ci-job rustdoc-packages --workspace
+
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
             - name: Trim before the save
               if: ${{ steps.lint.outcome == 'success' && env.SAVE_CACHE == 'true' }}
