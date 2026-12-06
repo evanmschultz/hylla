@@ -542,6 +542,45 @@ jobs:
                   cargo xtask build-trim target --delete
                   if [ -d target/stand-ins ]; then cargo xtask build-trim target/stand-ins --delete; fi
 
+            # What the cache this night saves holds: the package list it built with, and the
+            # fingerprint entries per crate name for PROBES (the probes of hosted-gate.yml's "Why
+            # cargo rebuilds" step) and for each package it built. It prints counts and names only.
+            # It changes no coverage, and it never fails the job.
+            - name: Cache contents
+              if: ${{ !cancelled() }}
+              continue-on-error: true
+              env:
+                  PACKAGES: ${{ steps.plan.outputs.mac_packages }}
+                  PROBES: aws-lc-sys libsqlite3-sys tokio
+              run: |
+                  set -uo pipefail
+                  # A crate's fingerprint entries, by its exact name, in every profile folder.
+                  entries() {
+                      local n=0 dir found
+                      for dir in target/*/.fingerprint; do
+                          [ -d "$dir" ] || continue
+                          # shellcheck disable=SC2010
+                          found="$(ls "$dir" | grep -Ec "^$1-[0-9a-f]{16}\$" || true)"
+                          n=$((n + found))
+                      done
+                      echo "$n"
+                  }
+                  {
+                      echo "### Cache contents"
+                      echo
+                      # shellcheck disable=SC2086
+                      echo "built with: --all-features $(printf -- '-p %s ' $PACKAGES)"
+                      for dir in target/*/.fingerprint; do
+                          [ -d "$dir" ] && echo "$dir: $(find "$dir" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ') entries"
+                      done
+                      echo
+                      echo "| crate | fingerprint entries |"
+                      echo "| --- | --- |"
+                      for crate in $PROBES $PACKAGES; do
+                          echo "| $crate | $(entries "$crate") |"
+                      done
+                  } | tee -a "$GITHUB_STEP_SUMMARY"
+
             - name: Record the built commit
               if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.trim.outcome != 'failure' && env.SAVE_CACHE == 'true' }}
               run: git rev-parse HEAD > target/.ci-cache-marker
