@@ -552,6 +552,11 @@ pub const RULES: &[Rule] = &[
         effects: &[PackageAt("xtask/"), LocalTool],
         why: "`cargo xtask size`, the release-time size report",
     },
+    Rule {
+        pat: Pat::File("xtask/src/version_set.rs"),
+        effects: &[PackageAt("xtask/"), LocalTool],
+        why: "`cargo xtask version-set`, which orch runs by hand to bump versions",
+    },
     // These two plan or run only here, so the local plan still judges a change to them by
     // everything; the hosted plan gives them xtask alone.
     Rule {
