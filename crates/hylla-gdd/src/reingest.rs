@@ -1681,6 +1681,93 @@ mod tests {
         );
     }
 
+    /// A Markdown file's text above its first heading is a plain-text chunk
+    /// under the file. An edit of the section below it slides nothing and
+    /// keeps the chunk open over its own bytes; an edit of the chunk itself
+    /// refreshes it and slides the section after it.
+    #[test]
+    fn a_markdown_chunk_above_the_first_heading_folds_with_its_file() {
+        let before = "Intro.\n\n# A\nBody.\n";
+        let nodes: Vec<Node> = hylla_ingest::builder::DocBuilder::new(
+            hylla_ingest::SplitSize::declared(std::num::NonZeroUsize::new(4000).expect("positive")),
+        )
+        .build_bytes(
+            &artifact(),
+            Snapshot::new(1),
+            camino::Utf8Path::new("notes.md"),
+            before.as_bytes(),
+        )
+        .expect("build markdown")
+        .nodes
+        .into_iter()
+        .filter(|n| n.core.locator.is_some())
+        .collect();
+        let of_kind = |kind: &str| {
+            nodes
+                .iter()
+                .find(|n| n.core.kind.as_str() == kind)
+                .unwrap_or_else(|| panic!("a {kind} node"))
+                .core
+                .id
+                .clone()
+        };
+        let (chunk, section) = (
+            of_kind(hylla_ingest::builder::plain::PLAIN_TEXT_CHUNK_KIND),
+            of_kind(MARKDOWN_SECTION_KIND),
+        );
+        let rows = [
+            (
+                "the section edited",
+                &section,
+                "Intro.\n\n# A\nOther body.\n",
+                (0usize, "Intro.\n\n".len()),
+                ("Intro.\n\n".len(), "Intro.\n\n# A\nOther body.\n".len()),
+            ),
+            (
+                "the chunk edited",
+                &chunk,
+                "Changed intro.\n\n# A\nBody.\n",
+                (0, "Changed intro.\n\n".len()),
+                (
+                    "Changed intro.\n\n".len(),
+                    "Changed intro.\n\n# A\nBody.\n".len(),
+                ),
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (case, edited, post, chunk_span, section_span) in rows {
+            let (start, end) = if edited == &chunk {
+                chunk_span
+            } else {
+                section_span
+            };
+            let cs = reingest_intersection_changeset(
+                Scope::Artifact(artifact()),
+                edited,
+                &nodes,
+                &edit_in("notes.md", post, start, end),
+                post.as_bytes(),
+                &attaching(),
+                Snapshot::new(2),
+            )
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+            for (id, (s, e)) in [(&chunk, chunk_span), (&section, section_span)] {
+                let folded = cs.nodes.iter().find(|n| &n.core.id == id).expect("folded");
+                let at = folded.core.locator.as_ref().expect("located");
+                if !folded.version.is_open() || (at.start_byte, at.end_byte) != (s as u64, e as u64)
+                {
+                    wrong.push(format!(
+                        "{case}: {id} open {} at {}..{}",
+                        folded.version.is_open(),
+                        at.start_byte,
+                        at.end_byte
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// An edit result for `post`, whose bytes `start..end` the edit wrote.
     fn edit_over(post: &str, start: usize, end: usize) -> EditResult {
         edit_in("lib.rs", post, start, end)
