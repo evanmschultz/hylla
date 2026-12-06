@@ -17,6 +17,7 @@ use crate::{
     SqliteError, SqliteStorage,
     apply::is_gdd_working_band,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
+    window::{PerLayout, per_layout},
 };
 
 impl SqliteStorage {
@@ -323,16 +324,16 @@ const NEWEST_RECORDED_SQL: &str = "SELECT MAX(
 
 /// The newest snapshot any vector row of `r` opened or closed at. An end
 /// that is the open end names no snapshot.
-const NEWEST_VECTOR_SQL: &str = concat!(
+const NEWEST_VECTOR_SQL: PerLayout = per_layout!(|w| concat!(
     "SELECT MAX(
          COALESCE((SELECT MAX(snapshot_start) FROM node_embeddings
                     WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2), 0),
          COALESCE((SELECT MAX(snapshot_end) FROM node_embeddings
                     WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                       AND ",
-    crate::window::not_open_end!(),
+    w::not_open_end!(),
     "), 0))"
-);
+));
 
 /// Closes every open node, edge and vector row of `r` at the committed
 /// snapshot after the newest one its rows, its head or its mappings name, so
@@ -346,22 +347,32 @@ fn close_open_content(
     format: BoardFormat,
     r: &ArtifactRef,
 ) -> Result<(), SqliteError> {
+    let layout = crate::schema::layout_of(format);
     let key = (r.artifact_id.as_str(), r.branch.as_str());
     let rows = crate::reads::scope_high_water(tx, "artifact", key.0, key.1, format, None)?;
     let recorded: i64 = tx.query_row(NEWEST_RECORDED_SQL, key, |row| row.get(0))?;
     let vectors = crate::vector::node_embeddings_table_present(tx)?;
     let vector_rows: i64 = if vectors {
-        tx.query_row(NEWEST_VECTOR_SQL, key, |row| row.get(0))?
+        tx.query_row(NEWEST_VECTOR_SQL.get(layout), key, |row| row.get(0))?
     } else {
         0
     };
     let newest = rows.value().max(recorded).max(vector_rows);
     let close_at = Snapshot::new(newest).next_committed()?.value();
     let bound = (close_at, key.0, key.1);
-    tx.execute(crate::node_rows::CLOSE_OPEN_OF_ARTIFACT_SQL, bound)?;
-    tx.execute(crate::edge_rows::CLOSE_OPEN_OF_ARTIFACT_SQL, bound)?;
+    tx.execute(
+        crate::node_rows::CLOSE_OPEN_OF_ARTIFACT_SQL.get(layout),
+        bound,
+    )?;
+    tx.execute(
+        crate::edge_rows::CLOSE_OPEN_OF_ARTIFACT_SQL.get(layout),
+        bound,
+    )?;
     if vectors {
-        tx.execute(crate::embedding_rows::CLOSE_OPEN_OF_ARTIFACT_SQL, bound)?;
+        tx.execute(
+            crate::embedding_rows::CLOSE_OPEN_OF_ARTIFACT_SQL.get(layout),
+            bound,
+        )?;
     }
     close_foreign_incident_edges(tx, format, r)
 }
@@ -374,9 +385,11 @@ fn close_foreign_incident_edges(
     format: BoardFormat,
     r: &ArtifactRef,
 ) -> Result<(), SqliteError> {
+    let layout = crate::schema::layout_of(format);
     let key = (r.artifact_id.as_str(), r.branch.as_str());
     let scopes: Vec<(String, String, String)> = {
-        let mut stmt = tx.prepare(crate::edge_rows::OPEN_FOREIGN_INCIDENT_SCOPES_SQL)?;
+        let mut stmt =
+            tx.prepare(crate::edge_rows::OPEN_FOREIGN_INCIDENT_SCOPES_SQL.get(layout))?;
         let rows = stmt.query_map(key, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         rows.collect::<Result<_, _>>()?
     };
@@ -391,7 +404,7 @@ fn close_foreign_incident_edges(
             .next_committed()?
             .value();
         tx.execute(
-            crate::edge_rows::CLOSE_OPEN_INCIDENT_IN_SCOPE_SQL,
+            crate::edge_rows::CLOSE_OPEN_INCIDENT_IN_SCOPE_SQL.get(layout),
             (close_at, kind, artifact_id, branch, key.0, key.1),
         )?;
     }

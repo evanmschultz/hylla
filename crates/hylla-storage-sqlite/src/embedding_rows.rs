@@ -69,11 +69,11 @@ pub(crate) const CLOSE_OPEN_FACET_SQL: PerLayout = per_layout!(|w| concat!(
 ///
 /// `artifact`'s `delete_artifact` runs it with `tx.execute` when the file holds
 /// the vector table; the count is unused.
-pub(crate) const CLOSE_OPEN_OF_ARTIFACT_SQL: &str = concat!(
+pub(crate) const CLOSE_OPEN_OF_ARTIFACT_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE node_embeddings SET snapshot_end = ?1
                  WHERE scope_kind = 'artifact' AND artifact_id = ?2 AND branch = ?3 AND ",
-    window_open!()
-);
+    w::open!()
+));
 
 /// Deletes the open row of a facet that starts at `?6`, and returns one row
 /// for it.

@@ -78,11 +78,11 @@ pub(crate) static FULL_FRESH_NODE_SQL: std::sync::LazyLock<String> =
 
 /// Closes every open row of artifact `?2` on branch `?3` at `?1`.
 /// `artifact`'s `delete_artifact` runs it uncached; the count is unused.
-pub(crate) const CLOSE_OPEN_OF_ARTIFACT_SQL: &str = concat!(
+pub(crate) const CLOSE_OPEN_OF_ARTIFACT_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE nodes SET snapshot_end = ?1
                  WHERE scope_kind = 'artifact' AND artifact_id = ?2 AND branch = ?3 AND ",
-    window_open!()
-);
+    w::open!()
+));
 
 /// Closes the open window of a node whose path is evicted, at the batch's
 /// close point. `apply`'s `evict_paths` runs it cached and counts the close
