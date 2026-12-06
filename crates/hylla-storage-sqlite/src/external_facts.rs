@@ -318,6 +318,7 @@ mod tests {
             )
             .await
             .expect("legacy facts");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
 
         storage.ensure_schema().await.expect("upgrade");
 
@@ -365,6 +366,7 @@ mod tests {
             )
             .await
             .expect("legacy facts");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
         let err = storage
             .ensure_schema()
             .await

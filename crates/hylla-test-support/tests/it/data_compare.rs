@@ -313,12 +313,10 @@ fn changed_indexed_text_is_named_and_so_is_every_answer_it_moved() {
     let old = data_dir();
     let new = data_dir();
     let path = new.path().join("hylla.db");
-    // The committed store predates the snapshot column names, and this raw
-    // write runs on it unopened, so it names the window end as that store does.
     mutate_one_row(
         &path,
         "UPDATE nodes SET content = replace(content, 'ledger', 'journal')
-          WHERE node_id LIKE '%/write_ledger_entry' AND version_end IS NULL",
+          WHERE node_id LIKE '%/write_ledger_entry' AND snapshot_end IS NULL",
         (),
     );
     let report =
@@ -915,22 +913,23 @@ fn a_dropped_or_gained_tables_rows_are_counted_in_the_totals() {
 }
 
 /// Spells every snapshot window column of the corpus and board files under
-/// `dir` by its new name, as the schema step that renamed them does.
-fn rename_snapshot_columns(dir: &Path) {
+/// `dir` by its old name, `version_start` and `version_end`, as an older
+/// build wrote them.
+fn spell_snapshot_columns_old(dir: &Path) {
     for file in ["hylla.db", "work.db"] {
         let path = dir.join(file);
         let columns = read_names(
             &path,
             "SELECT m.name || '.' || p.name FROM sqlite_master AS m, pragma_table_info(m.name) AS p
-              WHERE m.type = 'table' AND p.name IN ('version_start', 'version_end')",
+              WHERE m.type = 'table' AND p.name IN ('snapshot_start', 'snapshot_end')",
         );
-        assert!(!columns.is_empty(), "control: {file} holds the old names");
+        assert!(!columns.is_empty(), "control: {file} holds the new names");
         for column in columns {
-            let (table, old) = column.split_once('.').expect("table.column");
-            let new = old.replacen("version_", "snapshot_", 1);
+            let (table, new) = column.split_once('.').expect("table.column");
+            let old = new.replacen("snapshot_", "version_", 1);
             execute_batch(
                 &path,
-                &format!("ALTER TABLE {table} RENAME COLUMN {old} TO {new}"),
+                &format!("ALTER TABLE {table} RENAME COLUMN {new} TO {old}"),
             );
         }
     }
@@ -943,7 +942,7 @@ fn rename_snapshot_columns(dir: &Path) {
 fn a_renamed_snapshot_column_is_compared_under_its_new_name() {
     let old = data_dir();
     let new = data_dir();
-    rename_snapshot_columns(new.path());
+    spell_snapshot_columns_old(old.path());
     let comparison = compare_data_dirs(old.path(), new.path()).expect("compare");
     assert!(comparison.is_identical(), "{comparison}");
     let nodes = comparison.databases[0]
@@ -959,9 +958,11 @@ fn a_renamed_snapshot_column_is_compared_under_its_new_name() {
     );
 
     let path = new.path().join("hylla.db");
+    // Closed at a snapshot the store already dates, so its dating trigger
+    // adds no `snapshots` row and the one change stays the only one.
     mutate_one_row(
         &path,
-        "UPDATE node_embeddings SET snapshot_end = coalesce(snapshot_end, 0) + 1
+        "UPDATE node_embeddings SET snapshot_end = (SELECT max(snapshot) FROM snapshots)
           WHERE rowid = (SELECT min(rowid) FROM node_embeddings)",
         (),
     );

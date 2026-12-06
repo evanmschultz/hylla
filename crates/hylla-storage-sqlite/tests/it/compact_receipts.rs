@@ -64,13 +64,6 @@ fn names(path: &Path) -> BTreeSet<String> {
     master(path).into_iter().map(|(_, name, _)| name).collect()
 }
 
-fn set_stamp(path: &Path, version: i64) {
-    rusqlite::Connection::open(path)
-        .expect("raw")
-        .execute_batch(&format!("PRAGMA user_version = {version}"))
-        .expect("stamp");
-}
-
 fn raw(path: &Path, sql: &str) -> Result<usize, rusqlite::Error> {
     rusqlite::Connection::open(path)?.execute(sql, [])
 }
@@ -262,22 +255,19 @@ async fn compact_board_gets_work_receipts_and_floor_and_legacy_and_corpus_never_
     assert_eq!(master(&path), before);
     drop(again);
 
-    // A Legacy board file at each stamp, and a corpus file, hold none.
-    for found in 0..=hylla_storage_sqlite::schema::CORPUS_SCHEMA_VERSION {
-        let legacy = dir.path().join(format!("legacy-{found}.db"));
-        let first = open(&legacy, StoreRole::Work).await;
-        Storage::ensure_schema(&first).await.expect("first open");
-        drop(first);
-        set_stamp(&legacy, found);
-        let store = open(&legacy, StoreRole::Work).await;
-        Storage::ensure_schema(&store).await.expect("legacy open");
-        Storage::ensure_work_receipt_schema(&store)
-            .await
-            .expect("legacy work schema");
-        let held = names(&legacy);
-        for object in RECEIPT_OBJECTS {
-            assert!(!held.contains(object), "stamp {found} holds {object}");
-        }
+    // A Legacy board file, opened twice, and a corpus file hold none.
+    let legacy = dir.path().join("legacy.db");
+    let first = open(&legacy, StoreRole::Work).await;
+    Storage::ensure_schema(&first).await.expect("first open");
+    drop(first);
+    let store = open(&legacy, StoreRole::Work).await;
+    Storage::ensure_schema(&store).await.expect("legacy open");
+    Storage::ensure_work_receipt_schema(&store)
+        .await
+        .expect("legacy work schema");
+    let held = names(&legacy);
+    for object in RECEIPT_OBJECTS {
+        assert!(!held.contains(object), "the Legacy board holds {object}");
     }
     let corpus = dir.path().join("hylla.db");
     let store = SqliteStorage::open_local(&corpus).await.expect("corpus");

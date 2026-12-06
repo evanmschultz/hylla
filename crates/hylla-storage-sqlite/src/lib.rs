@@ -669,6 +669,22 @@ pub enum SqliteError {
         supported: i64,
     },
 
+    /// The file's schema version is older than this build reads, or the file
+    /// holds tables and no version: an older build wrote it, and this build
+    /// keeps no step that brings it up. Nothing was read or written. Mirrors
+    /// [`hylla_storage::StorageError::SchemaTooOld`].
+    #[error(
+        "the graph database is at schema version {found}, older than this build reads (the \
+         oldest it reads is {supported}); nothing was read or written — ingest it again"
+    )]
+    SchemaTooOld {
+        /// The version stamped on the file; 0 for a file that holds tables
+        /// and no version.
+        found: i64,
+        /// The oldest version this build reads.
+        supported: i64,
+    },
+
     /// `feature` has no Compact-format storage yet and this board file is
     /// Compact. Nothing was read or written. Mirrors
     /// [`hylla_storage::StorageError::NotBuiltForCompact`].
@@ -1334,6 +1350,9 @@ impl From<SqliteError> for hylla_storage::StorageError {
             }
             SqliteError::SchemaTooNew { found, supported } => {
                 hylla_storage::StorageError::SchemaTooNew { found, supported }
+            }
+            SqliteError::SchemaTooOld { found, supported } => {
+                hylla_storage::StorageError::SchemaTooOld { found, supported }
             }
             SqliteError::NotBuiltForCompact { feature } => {
                 hylla_storage::StorageError::NotBuiltForCompact { feature }

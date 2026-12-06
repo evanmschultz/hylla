@@ -200,20 +200,28 @@ async fn refused_then_repaired(undo: &str) -> (std::path::PathBuf, tempfile::Tem
     (path, dir)
 }
 
-/// A Legacy file below its schema version takes the lock to stamp it.
+/// A Legacy file below its schema version is refused as too old while a
+/// rival holds the write lock: the refusal only reads, so it never meets the
+/// lock, and the stamp is left as it was.
 #[tokio::test]
-async fn a_board_file_below_its_version_takes_the_lock_and_is_stamped() {
-    let (path, _dir) = refused_then_repaired("PRAGMA user_version = 1").await;
-    assert_eq!(user_version(&path), 1);
+async fn a_board_file_below_its_version_is_refused_without_the_lock() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("work.db");
+    current_board_file(&path, BoardFormat::Legacy).await;
+    rusqlite::Connection::open(&path)
+        .expect("raw")
+        .execute_batch("PRAGMA user_version = 1")
+        .expect("lower the stamp");
 
+    let lock = HeldWriteLock::take(&path);
     let store = handle(&path, no_wait()).await;
-    ensure_board_steps(&store, BoardFormat::Legacy)
-        .await
-        .expect("a free lock stamps the file");
-    assert_eq!(
-        user_version(&path),
-        hylla_storage_sqlite::schema::CORPUS_SCHEMA_VERSION
+    let refused = ensure_board_steps(&store, BoardFormat::Legacy).await;
+    lock.release();
+    assert!(
+        matches!(refused, Err(SqliteError::SchemaTooOld { found: 1, .. })),
+        "{refused:?}"
     );
+    assert_eq!(user_version(&path), 1);
 }
 
 /// A Legacy file missing its keyword update trigger takes the lock to make it.
