@@ -91,9 +91,13 @@ pub enum ImportEdgeError {
     /// answer, within the declared query bound; see [`ServerNotReady`].
     #[error(transparent)]
     NotReady(Box<ServerNotReady>),
-    /// A server named a definition position that does not exist in the bytes
-    /// the tree holds for that file.
-    #[error("`{language}` server named {path}:{line}:{character}, outside the file: {cause}")]
+    /// A server named a definition position on a line bage could not read as
+    /// UTF-8 text.
+    /// A position past the end of the file is no error: bage clamps it to the
+    /// end.
+    #[error(
+        "`{language}` server named {path}:{line}:{character}, on a line that is not UTF-8 text: {cause}"
+    )]
     Position {
         /// Parser language name.
         language: String,
@@ -399,8 +403,8 @@ pub(crate) type Asked = (Vec<Definition>, Vec<UnresolvedImport>);
 /// failed session, in the order given, fails the pass.
 ///
 /// # Errors
-/// [`ImportEdgeError`] naming the server that failed, or a position outside
-/// its file.
+/// [`ImportEdgeError`] naming the server that failed, or a position on a line
+/// that is not UTF-8 text.
 pub(crate) fn fold(
     plan: &ImportsPlan,
     answers: Vec<SessionOutput<Result<Asked, PassFailure>>>,
