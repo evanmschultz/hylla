@@ -108,7 +108,10 @@ impl Target {
                 let Version([x, y, z]) = Version::parse(current).ok_or_else(|| {
                     format!("the {which} version {current} is not x.y.z, so it has no next")
                 })?;
-                Version([x, y, z + 1])
+                let patch = z.checked_add(1).ok_or_else(|| {
+                    format!("the {which} version {current} has no larger patch number")
+                })?;
+                Version([x, y, patch])
             }
         }
         .to_string();
@@ -447,11 +450,12 @@ fn write(root: &Path, edits: &[Edit]) -> Result<(), String> {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let tmp = target.with_file_name(format!(".{name}.version-set"));
-        let stage = std::fs::write(&tmp, &e.new).and_then(|()| {
-            let permissions = std::fs::metadata(&target)?.permissions();
-            std::fs::set_permissions(&tmp, permissions)
+        let stage = std::fs::File::create_new(&tmp).and_then(|mut file| {
+            use std::io::Write;
+            staged.push((tmp, target.clone()));
+            file.write_all(e.new.as_bytes())?;
+            file.set_permissions(std::fs::metadata(target)?.permissions())
         });
-        staged.push((tmp, target));
         if let Err(err) = stage {
             unstage(&staged);
             return Err(format!(
@@ -1022,6 +1026,43 @@ mod tests {
                 .collect();
             assert!(left.is_empty(), "{what}: {left:?}");
         }
+    }
+
+    #[test]
+    fn phone_updates_preserve_unrelated_sibling_files() {
+        let dir = fixture();
+        let sibling = dir
+            .path()
+            .join("mobile/src-tauri/.tauri.conf.json.version-set");
+        std::fs::write(&sibling, "unrelated").unwrap();
+        let before = snapshot(dir.path());
+        let err = run(dir.path(), &["--phone".into(), "next".into()]).unwrap_err();
+        assert!(err.to_string().contains("mobile/src-tauri/tauri.conf.json"));
+        assert_eq!(std::fs::read_to_string(sibling).unwrap(), "unrelated");
+        assert_eq!(snapshot(dir.path()), before);
+        assert!(!dir.path().join("mobile/.package.json.version-set").exists());
+    }
+
+    #[test]
+    fn unreadable_glob_member_prevents_shared_bump() {
+        let dir = fixture();
+        let before = snapshot(dir.path());
+        let member = dir.path().join("crates/extra");
+        std::fs::create_dir(&member).unwrap();
+        std::fs::write(member.join("Cargo.toml"), [0xff]).unwrap();
+        let err = run(dir.path(), &["--shared".into(), "next".into()]).unwrap_err();
+        assert!(err.to_string().contains("crates/extra/Cargo.toml"));
+        assert_eq!(snapshot(dir.path()), before);
+    }
+
+    #[test]
+    fn next_refuses_patch_overflow_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        lay_out(dir.path(), &files(SHARED, "0.0.18446744073709551615"));
+        let before = snapshot(dir.path());
+        let err = run(dir.path(), &["--phone".into(), "next".into()]).unwrap_err();
+        assert!(err.to_string().contains("0.0.18446744073709551615"));
+        assert_eq!(snapshot(dir.path()), before);
     }
 
     /// A member that the root lists twice, or under a glob and by name in another spelling, is

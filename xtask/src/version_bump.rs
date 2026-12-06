@@ -96,7 +96,8 @@ pub(crate) struct Member {
 }
 
 /// The packages of the workspace members in the tree at `root`, by manifest path. A member folder
-/// with no readable manifest, or a manifest with no named package, is passed over.
+/// matched by a glob that has no manifest, or a manifest with no named package, is passed over.
+/// An unreadable manifest stops the scan: it may contain a pin that must move.
 pub(crate) fn member_packages(root: &Path) -> Result<Vec<Member>, String> {
     let text = std::fs::read_to_string(root.join(ROOT_MANIFEST))
         .map_err(|e| format!("the root {ROOT_MANIFEST} cannot be read in the tree: {e}"))?;
@@ -110,11 +111,25 @@ pub(crate) fn member_packages(root: &Path) -> Result<Vec<Member>, String> {
             Some(parent) => {
                 let entries = std::fs::read_dir(root.join(parent))
                     .map_err(|e| format!("{parent} cannot be listed: {e}"))?;
-                manifests.extend(
-                    entries.flatten().map(|e| {
-                        format!("{parent}/{}/Cargo.toml", e.file_name().to_string_lossy())
-                    }),
-                );
+                for entry in entries {
+                    let entry = entry.map_err(|e| format!("{parent} cannot be listed: {e}"))?;
+                    let manifest = format!(
+                        "{parent}/{}/Cargo.toml",
+                        entry.file_name().to_string_lossy()
+                    );
+                    match std::fs::symlink_metadata(root.join(&manifest)) {
+                        Ok(_) => manifests.push(manifest),
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                            ) =>
+                        {
+                            ()
+                        }
+                        Err(e) => return Err(format!("{manifest} cannot be inspected: {e}")),
+                    }
+                }
             }
             None => manifests.push(format!("{member}/Cargo.toml")),
         }
@@ -123,9 +138,8 @@ pub(crate) fn member_packages(root: &Path) -> Result<Vec<Member>, String> {
     manifests.dedup();
     let mut out = Vec::new();
     for manifest in manifests {
-        let Ok(text) = std::fs::read_to_string(root.join(&manifest)) else {
-            continue;
-        };
+        let text = std::fs::read_to_string(root.join(&manifest))
+            .map_err(|e| format!("{manifest} cannot be read: {e}"))?;
         out.extend(package_of(manifest, &text)?);
     }
     Ok(out)
