@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The corpus databases, explained</title>
+<style>
+:root{--bg:#fbfaf7;--fg:#1d1f22;--mut:#5b6068;--card:#fff;--line:#e2ded6;--acc:#2f5fa8;--np:#9a3b12;--npbg:#fbe9df;
+--t1:#dbe8fb;--t1f:#1d3f73;--t2:#e3f1e0;--t2f:#2a5a22;--t3:#f6ead0;--t3f:#6b4a0a;--t4:#efe2f6;--t4f:#5a2a73;--code:#f1efe9}
+@media (prefers-color-scheme:dark){:root{--bg:#15171a;--fg:#e6e4df;--mut:#a3a8b0;--card:#1d2024;--line:#33373d;--acc:#8fb4ee;--np:#ffb38a;--npbg:#3a2418;
+--t1:#1f2e45;--t1f:#b9d2f7;--t2:#203522;--t2f:#bfe3b6;--t3:#3a301b;--t3f:#f0d79e;--t4:#33243d;--t4f:#e1c4f0;--code:#262a30}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+main{max-width:46rem;margin:0 auto;padding:2rem 1.1rem 4rem}
+.wide{width:min(64rem,calc(100vw - 2rem));margin-left:calc(50% - min(32rem,50vw - 1rem))}
+h1{font-size:1.7rem;line-height:1.2;margin:.2rem 0 .4rem}
+h2{font-size:1.2rem;margin:0 0 .4rem}
+h3{font-size:1rem;margin:1rem 0 .3rem}
+p{margin:.4rem 0}
+.sub{color:var(--mut);font-size:.9rem}
+.breath{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:8px;padding:.7rem 1rem;margin:1rem 0}
+.breath ol{margin:.2rem 0;padding-left:1.3rem}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem 1.1rem;margin:1rem 0}
+details{margin-top:.6rem;border-top:1px dashed var(--line);padding-top:.5rem}
+summary{cursor:pointer;color:var(--acc);font-weight:600;font-size:.92rem}
+summary:focus-visible,button:focus-visible{outline:3px solid var(--acc);outline-offset:2px;border-radius:4px}
+table{border-collapse:collapse;width:100%;font-size:.86rem;margin:.5rem 0}
+th,td{border-bottom:1px solid var(--line);padding:.3rem .4rem;text-align:left;vertical-align:top}
+th{font-weight:600;color:var(--mut)}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.82rem}
+code{background:var(--code);padding:0 .25rem;border-radius:3px}
+pre{background:var(--code);padding:.6rem .7rem;border-radius:6px;overflow-x:auto;line-height:1.4}
+.ref{font-size:.76rem;color:var(--mut)}
+.np{display:inline-block;font-size:.72rem;font-weight:700;color:var(--np);background:var(--npbg);border-radius:4px;padding:0 .35rem;white-space:nowrap}
+.tag{display:inline-block;font-size:.72rem;font-weight:600;border-radius:999px;padding:0 .5rem;margin-right:.2rem}
+.k-graph{background:var(--t1);color:var(--t1f)}.k-axis{background:var(--t2);color:var(--t2f)}.k-ctl{background:var(--t3);color:var(--t3f)}.k-idx{background:var(--t4);color:var(--t4f)}
+.toolbar{display:flex;gap:.5rem;margin:.6rem 0}
+button{font:inherit;font-size:.85rem;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:.25rem .7rem;cursor:pointer}
+svg{width:100%;height:auto;display:block}
+svg text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;fill:var(--fg)}
+.box{stroke:var(--line);stroke-width:1.5}
+.bx-graph{fill:var(--t1)}.bx-axis{fill:var(--t2)}.bx-ctl{fill:var(--t3)}.bx-idx{fill:var(--t4)}
+.arr{stroke:var(--mut);stroke-width:1.4;fill:none}
+.al{font-size:12.5px;fill:var(--mut)!important}
+.st{font-size:12.5px}
+.row-new{background:var(--t2)}.row-closed{background:var(--npbg)}
+ul.diff li{margin:.5rem 0}
+blockquote{margin:.3rem 0;padding:.2rem .7rem;border-left:3px solid var(--acc);color:var(--fg);font-style:italic}
+nav.pages{display:flex;flex-wrap:wrap;gap:.3rem 1rem;font-size:.85rem;margin:0 0 1rem;padding:.4rem .75rem;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+nav.pages a{color:var(--accent,var(--acc))}
+nav.pages a[aria-current="page"]{color:var(--ink,var(--fg));font-weight:600;text-decoration:none}
+main a{color:var(--accent,var(--acc))}
+a:focus-visible{outline:3px solid var(--accent,var(--acc));outline-offset:2px;border-radius:3px}
+</style></head>
+<body><main>
+<nav class="pages" aria-label="The four pages"><a href="hylla-overview.html">Overview</a> <a href="board-database-explained.html">Board database</a> <a href="corpus-databases-explained.html" aria-current="page">Corpus databases</a> <a href="concept-mapping-explained.html">Concept mapping</a></nav>
+<h1>The corpus databases, explained</h1>
+<p class="sub">What <code>hylla.db</code> stores, what each action writes, and where the code differs from the design. Read from the code of the main checkout; no database file was opened. Tags: <span class="np">not proven</span> marks a claim the code reading did not settle. Written by a helper running on Claude Opus 5.5.</p>
+
+<div class="breath" id="one-breath" role="note" aria-label="The whole thing in one breath">
+<strong>The whole thing in one breath</strong>
+<ol>
+<li>The corpus is one SQLite file, <code>hylla.db</code>, plus a <code>blobs/</code> folder of raw document bytes; settings, audit and <a href="board-database-explained.html#same-schema">the board</a> each have their own SQLite file beside it.</li>
+<li>A <em>node</em> (a file, a function, a section) and an <em>edge</em> (contains, imports, calls) are rows; every <em>version</em> of one is its own row with a window <code>[version_start, version_end)</code>.</li>
+<li>An ingest gets the next snapshot number (1 000 000, 2 000 000, ...), closes the rows that changed by setting <code>version_end</code>, and inserts new rows; unchanged files are left alone.</li>
+<li>A normal ingest deletes nothing: it closes old rows and adds new ones, and old rows keep their text and vectors. Only a rollback and draft (working-band) clean-up delete rows. Nothing shrinks the file: no <code>VACUUM</code> runs on the corpus.</li>
+<li>Of your three axes, snapshot is stored on every row, version (the release) is a side table per snapshot, and git commit time is not stored at all.</li>
+</ol>
+</div>
+<div class="toolbar" id="toolbar" hidden><button type="button" id="openall">Open every deeper dive</button><button type="button" id="closeall">Close every deeper dive</button></div>
+
+<!-- 1 -->
+<section id="files" aria-labelledby="s1"><h2 id="s1">1. Which files exist</h2>
+<p>Hylla keeps four SQLite files under one data folder, each with its <code>-wal</code> and <code>-shm</code> files beside it, plus a <code>blobs/</code> folder of files named by their SHA-256. Only the corpus can be moved elsewhere by a setting. <a href="board-database-explained.html#same-schema">The board's graph uses the same table code as the corpus, but in its own file</a>, so a corpus search can never return a card.</p>
+<table><thead><tr><th>File</th><th>Holds</th><th>Moved by <code>storage.db_path</code>?</th></tr></thead><tbody>
+<tr><td><code>hylla.db</code></td><td>The corpus: the ingested graph of code and documents</td><td>Yes</td></tr>
+<tr><td><code>work.db</code></td><td><a href="board-database-explained.html#tables">The board</a>: cards as nodes, plus its receipt and embedding-queue tables</td><td>No</td></tr>
+<tr><td><code>settings.db</code></td><td>Settings, profiles, prompts, workflows, agents</td><td>No</td></tr>
+<tr><td><code>audit.db</code></td><td>Per-agent tool-call audit</td><td>No</td></tr>
+<tr><td><code>blobs/</code> (a folder, not SQLite)</td><td>Raw bytes of ingested documents, one file per SHA-256; same bytes, one file</td><td>No</td></tr>
+</tbody></table>
+<details><summary>Deeper dive</summary>
+<ul>
+<li><code>hylla.db</code> is <code>CORPUS_DB_FILE</code>; <code>settings.db</code> is <code>SETTINGS_DB_FILE</code>. <span class="ref">hylla-config/src/data_dir.rs:370, 373</span></li>
+<li><code>audit.db</code> is "Hylla's THIRD db", always under the root; the corpus override does not move it. <span class="ref">data_dir.rs:191-204; test <code>audit_db_is_under_root_and_ignores_corpus_db_override</code></span></li>
+<li><code>work.db</code> is under the root too. <span class="ref">data_dir.rs:209-220; test <code>work_db_is_under_root_and_ignores_corpus_db_override</code></span></li>
+<li>The same storage crate opens both the corpus and the board, with a role (<code>StoreRole::Corpus</code> or <code>Work</code>). A board file may carry a newer "Compact" format stamp that the corpus role refuses. <span class="ref">hylla-storage-sqlite/src/schema.rs:390-394, 1229-1255</span></li>
+<li>The <code>work_receipts</code>, <code>work_receipt_routes</code> and related tables are made by <code>ensure_work_receipt_schema</code>, which the board crate calls. <span class="ref">schema.rs:883, 1053-1200; hylla-work/src/lib.rs:3353</span>. That no corpus code path also calls it on <code>hylla.db</code> is <span class="np">not proven</span>.</li>
+<li><code>settings.db</code> tables: settings, harness profiles, prompt templates, workflow definitions and events, trusted paths, LSP servers, agent records and types, start components and profiles. <span class="ref">hylla-settings/src/migrate.rs:712-821 (from a scout; not re-read)</span></li>
+<li><code>audit.db</code> tables: <code>runs</code>, <code>tool_calls</code>, <code>contributions</code>, <code>gc_log</code>, <code>workflow_admissions</code>, <code>workflow_audits</code>, <a href="concept-mapping-explained.html#question-1"><code>model_calls</code>, <code>model_call_bodies</code></a>, with a retention window. <span class="ref">hylla-audit/src/migrate.rs (from a scout; not re-read)</span></li>
+<li><strong>WAL files.</strong> The corpus opens in <code>PRAGMA journal_mode = WAL</code>, so <code>hylla.db-wal</code> and <code>hylla.db-shm</code> sit beside it; the WAL grows between checkpoints. A passive checkpoint is used in the storage code. <span class="ref">hylla-storage-sqlite/src/conn.rs:693, 1104</span></li>
+<li><strong>Blob folder.</strong> <code>blobs/</code> is under the root and stays there when the corpus moves. The store has <code>put</code>, <code>get</code> and <code>has</code>, and no delete. The document loader stores a document's original bytes there. <span class="ref">hylla-config/src/data_dir.rs:23-25, 186-187, 376; hylla-blob-fs/src/store.rs:100-229; hylla-ingest/src/builder/docload.rs:102-112, 150</span>. Which ingests write blobs beside documents is <span class="np">not proven</span>.</li>
+<li><code>graph.db</code> appears in <code>hylla-search/src/analytics/graph_view.rs:675</code> in a test path only; whether a real install has one is <span class="np">not proven</span>.</li>
+</ul></details>
+</section>
+
+<!-- 2 -->
+<section id="node-edge-rows" aria-labelledby="s2"><h2 id="s2">2. A node and an edge, as rows</h2>
+<p>A node is one row in <code>nodes</code>: an id, a kind, a name, its text, and a window of snapshots in which it was true. An edge is one row in <code>edges</code>: from, to, a family and a kind, and the same kind of window. The id stays the same across ingests; the window tells versions apart.</p>
+<table><caption class="sub" style="text-align:left">One node row (simplified). A small file <code>lib.rs</code> in repo <code>github.com/me/x</code>, branch <code>main</code>.</caption>
+<thead><tr><th>column</th><th>value</th></tr></thead><tbody>
+<tr><td>scope_kind, artifact_id, branch</td><td><code>artifact</code>, <code>github.com/me/x</code>, <code>main</code></td></tr>
+<tr><td>node_id</td><td><code>github.com/me/x@main/lib.rs</code></td></tr>
+<tr><td>kind, name</td><td><code>file.Source</code>, <code>lib.rs</code></td></tr>
+<tr><td>content</td><td>the file's text</td></tr>
+<tr><td>version_start, version_end</td><td><code>1000000</code> (= ingest 1), <code>NULL</code> (open = current)</td></tr>
+<tr><td>enrichment_json</td><td>the summary and review state, later</td></tr>
+<tr><td>uuid</td><td>a random id for this one version row</td></tr>
+</tbody></table>
+<details><summary>Deeper dive</summary>
+<h3 id="nodes-columns">nodes</h3>
+<pre>PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+kind, name, file_path, locator_json, version_start, version_end,
+enrichment_json, enrichment_status, review_due, review_pass,   -- last three pulled out of the JSON, indexed
+content, veracity, embedding_rejected, external_calls_json,
+split_label_json, structural_only, uuid UNIQUE</pre>
+<p class="ref">schema.rs:123-154 (nodes_columns!). The uuid names one version row: a new window is a new row and a new uuid; an in-place rewrite keeps its uuid (doc comment at schema.rs:119-121).</p>
+<h3 id="edges-columns">edges</h3>
+<pre>PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id,
+             edge_family, relation_kind, version_start)
+algo_provenance, confidence, confidence_tier, veracity,
+version_start, version_end, span_ordinal, span_start, span_end, uuid UNIQUE
+CHECK: the three span columns are all set or all NULL</pre>
+<p class="ref">schema.rs:80-116</p>
+<ul>
+<li><strong>scope_kind</strong>: <code>artifact</code> (one repo or document set) or <code>corpus</code> (<a href="concept-mapping-explained.html#where-concepts-sit">cross-repo concept nodes</a>). <span class="ref">hylla-model/src/scope.rs:26 (scout)</span></li>
+<li><strong>Node id</strong>: <code>&lt;artifact&gt;@&lt;branch&gt;/&lt;file-path&gt;/&lt;slug-chain&gt;/&lt;index&gt;</code>, e.g. <code>github.com/me/foo@main/README.md/installation/quick-start/0</code>. A <code>/</code> in a name is written <code>%2F</code>. <span class="ref">hylla-model ids.rs:3-5, 104-139 (scout)</span>. The exact slug for a Rust function is <span class="np">not proven</span>.</li>
+<li><strong>Kinds</strong> are free text, e.g. <code>container.artifact</code>, <code>code.*</code>, <code>doc.Section</code>, <code>plain-text.Chunk</code>, <code>file.Source</code>, <code>build.Lockfile.Cargo</code>, <code>work.card</code> (<a href="board-database-explained.html#card-on-disk">board only</a>).</li>
+<li><strong>Edge families</strong>: <code>contains</code>, <code>depends_on</code>, <code>defines_value_of</code>. <code>relation_kind</code> is set on <code>depends_on</code> (<code>imports</code>, <code>calls</code>, <code>cites</code>, ...) and is <code>''</code> otherwise. <span class="ref">hylla-model/src/edge.rs:32 (scout)</span></li>
+<li>Every table except the keyword index carries a <code>uuid</code> column. <span class="ref">schema.rs:380-385</span></li>
+</ul></details>
+</section>
+
+<!-- 3 map -->
+<section id="tables" aria-labelledby="s3" class="wide"><h2 id="s3">3. Map of the corpus tables</h2>
+<p>Three kinds of table. <span class="tag k-graph">graph</span> rows that carry a snapshot window. <span class="tag k-axis">axis</span> tables that say what a snapshot number means. <span class="tag k-ctl">control</span> bookkeeping for ingest and enrichment. <span class="tag k-idx">index</span> the keyword index, which has no rows of its own.</p>
+<svg viewBox="0 0 980 430" role="img" aria-labelledby="mapt mapd">
+<title id="mapt">Map of the tables in hylla.db</title>
+<desc id="mapd">nodes is in the centre. edges point from and to nodes by node id. node_embeddings holds vectors for a node version. nodes_fts indexes node name and content. snapshots dates each snapshot number named by a window. snapshot_versions maps a snapshot to a release and a git hash. artifacts holds the head snapshot of each repo and branch. ingest_checkpoints records the last ingest. summary_replacements_due lists summaries owed.</desc>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" style="fill:var(--mut)"/></marker></defs>
+<!-- nodes -->
+<rect class="box bx-graph" x="370" y="150" width="220" height="90" rx="8"/>
+<text x="480" y="175" text-anchor="middle" font-weight="700">nodes</text>
+<text x="480" y="195" text-anchor="middle" class="st">one row per version of a node</text>
+<text x="480" y="213" text-anchor="middle" class="st">node_id, kind, content,</text>
+<text x="480" y="229" text-anchor="middle" class="st">version_start / version_end</text>
+<!-- edges -->
+<rect class="box bx-graph" x="20" y="150" width="220" height="90" rx="8"/>
+<text x="130" y="175" text-anchor="middle" font-weight="700">edges</text>
+<text x="130" y="195" text-anchor="middle" class="st">one row per version of an edge</text>
+<text x="130" y="213" text-anchor="middle" class="st">from_id, to_id, family, kind,</text>
+<text x="130" y="229" text-anchor="middle" class="st">version_start / version_end</text>
+<path class="arr" d="M240,185 L368,185" marker-end="url(#ah)"/><path class="arr" d="M240,205 L368,205" marker-end="url(#ah)"/>
+<text x="304" y="178" text-anchor="middle" class="al">from_id</text><text x="304" y="221" text-anchor="middle" class="al">to_id</text>
+<!-- embeddings -->
+<rect class="box bx-graph" x="740" y="150" width="220" height="90" rx="8"/>
+<text x="850" y="175" text-anchor="middle" font-weight="700">node_embeddings</text>
+<text x="850" y="195" text-anchor="middle" class="st">vectors, 4 × dim bytes each</text>
+<text x="850" y="213" text-anchor="middle" class="st">facet = content | summary</text>
+<text x="850" y="229" text-anchor="middle" class="st">own version window</text>
+<path class="arr" d="M738,195 L592,195" marker-end="url(#ah)"/><text x="665" y="188" text-anchor="middle" class="al">node_id</text>
+<!-- fts -->
+<rect class="box bx-idx" x="370" y="20" width="220" height="70" rx="8"/>
+<text x="480" y="45" text-anchor="middle" font-weight="700">nodes_fts</text>
+<text x="480" y="65" text-anchor="middle" class="st">FTS5 keyword index over</text>
+<text x="480" y="80" text-anchor="middle" class="st">name + content (no copy of text)</text>
+<path class="arr" d="M480,92 L480,148" marker-end="url(#ah)"/><text x="488" y="124" class="al">rowid, kept in step by triggers</text>
+<!-- snapshots -->
+<rect class="box bx-axis" x="250" y="315" width="200" height="80" rx="8"/>
+<text x="350" y="340" text-anchor="middle" font-weight="700">snapshots</text>
+<text x="350" y="360" text-anchor="middle" class="st">snapshot → created_at</text>
+<text x="350" y="377" text-anchor="middle" class="st">(ingest wall time)</text>
+<path class="arr" d="M420,313 L455,242" marker-end="url(#ah)"/><text x="330" y="282" class="al">a trigger adds a row the first time</text><text x="330" y="296" class="al">a window names a snapshot</text>
+<!-- snapshot_versions -->
+<rect class="box bx-axis" x="20" y="315" width="210" height="80" rx="8"/>
+<text x="125" y="340" text-anchor="middle" font-weight="700">snapshot_versions</text>
+<text x="125" y="360" text-anchor="middle" class="st">snapshot → release number,</text>
+<text x="125" y="377" text-anchor="middle" class="st">scheme, label, git_hash</text>
+<path class="arr" d="M232,355 L248,355" marker-end="url(#ah)"/>
+<!-- artifacts -->
+<rect class="box bx-axis" x="480" y="315" width="200" height="80" rx="8"/>
+<text x="580" y="340" text-anchor="middle" font-weight="700">artifacts</text>
+<text x="580" y="360" text-anchor="middle" class="st">(repo, branch) →</text>
+<text x="580" y="377" text-anchor="middle" class="st">latest_version = head snapshot</text>
+<!-- control -->
+<rect class="box bx-ctl" x="710" y="300" width="250" height="50" rx="8"/>
+<text x="835" y="322" text-anchor="middle" font-weight="700">ingest_checkpoints</text>
+<text x="835" y="340" text-anchor="middle" class="st">last ingest per (repo, branch)</text>
+<rect class="box bx-ctl" x="710" y="360" width="250" height="50" rx="8"/>
+<text x="835" y="382" text-anchor="middle" font-weight="700">summary_replacements_due</text>
+<text x="835" y="400" text-anchor="middle" class="st">summaries owed after a change</text>
+<path class="arr" d="M708,325 L682,340" marker-end="url(#ah)"/><text x="640" y="300" class="al">moves head</text>
+</svg>
+<details><summary>Deeper dive</summary>
+<table><thead><tr><th>Table</th><th>Kind</th><th>Key</th><th>Where</th></tr></thead><tbody>
+<tr><td>nodes</td><td><span class="tag k-graph">graph</span></td><td>scope + node_id + version_start</td><td class="ref">schema.rs:123-154</td></tr>
+<tr><td>edges</td><td><span class="tag k-graph">graph</span></td><td>scope + from + to + family + kind + version_start</td><td class="ref">schema.rs:86-116</td></tr>
+<tr><td>node_embeddings</td><td><span class="tag k-graph">graph</span></td><td>scope + node_id + facet + version_start</td><td class="ref">vector.rs:118-135</td></tr>
+<tr><td>nodes_fts</td><td><span class="tag k-idx">index</span></td><td>rowid of nodes</td><td class="ref">search.rs:94</td></tr>
+<tr><td>snapshots</td><td><span class="tag k-axis">axis</span></td><td>scope + snapshot</td><td class="ref">schema.rs:553-564 (in SCHEMA_SQL)</td></tr>
+<tr><td>snapshot_versions</td><td><span class="tag k-axis">axis</span></td><td>artifact + branch + snapshot; git_hash unique when set</td><td class="ref">schema.rs:213-231, idx at SCHEMA_SQL</td></tr>
+<tr><td>artifacts</td><td><span class="tag k-axis">axis</span></td><td>artifact + branch</td><td class="ref">schema.rs:178-195</td></tr>
+<tr><td>artifact_mutation_epochs</td><td><span class="tag k-ctl">control</span></td><td>artifact + branch; a counter against races</td><td class="ref">schema.rs:197-211</td></tr>
+<tr><td>ingest_checkpoints</td><td><span class="tag k-ctl">control</span></td><td>artifact + branch</td><td class="ref">schema.rs:266-370</td></tr>
+<tr><td>summary_replacements_due</td><td><span class="tag k-ctl">control</span></td><td>scope + node_id + version_start + invalidated_at</td><td class="ref">SCHEMA_SQL, end</td></tr>
+<tr><td>external_facts, doi_nodes, activation</td><td><span class="tag k-ctl">control</span></td><td>DOI facts for papers; use counts</td><td class="ref">schema.rs:158-173 and after</td></tr>
+</tbody></table>
+<p><strong>Indexes</strong> (each led by scope): on nodes <code>idx_nodes_open</code>, <code>idx_nodes_open_by_file</code>, <code>idx_nodes_opened</code>, <code>idx_nodes_closed</code>, <code>idx_nodes_high_water</code>, <code>idx_nodes_enrichment_status</code>, <code>idx_nodes_review_due</code>; on edges <code>idx_edges_open_by_to</code>, <code>idx_edges_into</code>, <code>idx_edges_opened</code>, <code>idx_edges_closed</code>, <code>idx_edges_high_water</code>. The separate identity indexes were dropped: the primary key serves them. <span class="ref">schema.rs SCHEMA_SQL "DROP INDEX IF EXISTS idx_nodes_identity"; index list from the schema scout, not each re-read</span></p>
+<p>The schema version stamped in <code>PRAGMA user_version</code> is 3. A file stamped higher is refused at open. <span class="ref">schema.rs:390</span></p>
+</details>
+</section>
+
+<!-- 4 axes -->
+<section id="three-axes" aria-labelledby="s4"><h2 id="s4">4. Your three axes, as stored today</h2>
+<p>Snapshot is the only axis on every row. Version (the release) is a side table: one row per snapshot that had a release. Git is stored only as a commit hash on that side table; the commit's time is computed in code but written nowhere.</p>
+<table><thead><tr><th>Axis</th><th>Stored where</th><th>Example value</th></tr></thead><tbody>
+<tr><td><strong>Snapshot</strong> (ingest order)</td><td><code>version_start</code>/<code>version_end</code> on every node, edge, vector row; <code>snapshots</code> dates it</td><td>3rd ingest = <code>3000000</code></td></tr>
+<tr><td><strong>Version</strong> (release)</td><td><code>snapshot_versions.version</code>, per snapshot, may be empty</td><td>1.2.3 = <code>1000002000000003</code></td></tr>
+<tr><td><strong>Git</strong> (commit time)</td><td>only <code>snapshot_versions.git_hash</code>; no time column</td><td><span class="np">time not stored</span></td></tr>
+</tbody></table>
+<p class="sub">Note the naming trap: the column called <code>version_start</code> holds a <em>snapshot</em>, not a release.</p>
+<details><summary>Deeper dive</summary>
+<ul>
+<li><strong>Snapshot numbers.</strong> <code>Snapshot::SCALE = 1_000_000</code>. Committed ingest N is <code>N × 1 000 000</code>. Values in between (e.g. <code>3000002</code>) are uncommitted GDD edits in a "working band". <span class="ref">hylla-model/src/snapshot.rs:16-18, 49</span>. A checkpoint row refuses a candidate that is not a multiple of 1 000 000. <span class="ref">schema.rs:270-273</span></li>
+<li><strong>Next snapshot</strong> = head's next committed band, or band 1 for a new artifact. <span class="ref">hylla-ingest/src/release.rs:41-54 (scout)</span></li>
+<li><strong>Wall time.</strong> Rows carry no time. Triggers on <code>nodes</code>, <code>edges</code> and <code>node_embeddings</code> (<code>*_snapshot_ai/au</code>) insert a <code>snapshots</code> row with <code>created_at = now</code> the first time any window names a snapshot. A <code>snapshots</code> row made by the schema upgrade for an older snapshot has <code>backfilled = 1</code>: its time is only an upper bound. <span class="ref">schema.rs:452-482, 548-560, 777; vector.rs:394</span> Measured cost: about +20% on a 160 000-row apply. <span class="ref">schema.rs <code>snapshot_trigger_sql</code>, doc comment; test <code>measure_the_cost_of_dating_snapshots_on_apply</code></span></li>
+<li><strong>Release.</strong> <code>snapshot_versions(artifact_id, branch, snapshot, version, scheme, label, git_hash)</code>. A semver packs as <code>major×10¹⁵ + minor×10⁹ + patch</code>. Schemes allowed: <code>semver_decimal</code>, <code>git_ordinal</code>. Written only when the ingest is given a publication mapping. <span class="ref">schema.rs:213-231; hylla-model/src/release.rs:106-151; ingest_checkpoint.rs finalize (scout)</span></li>
+<li><strong>Git.</strong> A partial unique index lets one commit hash map to at most one snapshot per branch; the pipeline refuses a commit already ingested. <span class="ref">SCHEMA_SQL <code>idx_snapshot_versions_git_hash</code>; pipeline.rs ~1645-1660 (scout)</span>. Ancestry checks walk the branch's first-parent line and refuse a side, rewritten or older commit ("slide-in ... is not built yet"). <span class="ref">hylla-ingest/src/release.rs:153-223 (scout)</span></li>
+<li><strong>Commit time</strong>: <code>corrected_commit_date</code> and <code>first_parent_dates</code> exist <span class="ref">hylla-ingest/src/git.rs:429, 589-600</span>. Ingest reads commit dates to check where a commit sits on the branch's first-parent line. <span class="ref">hylla-ingest/src/release.rs:207</span>. No column stores them. (One scout said these were uncommitted changes; this checkout's <code>git status</code> is clean, so they are committed.)</li>
+</ul></details>
+</section>
+
+<!-- 5 worked example -->
+<section id="three-ingests" aria-labelledby="s5"><h2 id="s5">5. Worked example: one file, three ingests</h2>
+<p>Repo <code>github.com/me/x</code>, branch <code>main</code>, one file <code>lib.rs</code> containing <code>fn kept() -&gt; i32 { 1 }</code> (23 bytes). We ingest, change <code>1</code> to <code>2</code>, ingest again, then ingest a third time with no change.</p>
+<table><thead><tr><th>row</th><th>after ingest 1</th><th>after ingest 2 (1→2)</th><th>after ingest 3 (no change)</th></tr></thead><tbody>
+<tr><td>node <code>lib.rs</code></td><td>[1M, open)</td><td class="row-closed">closed: [1M, 2M)</td><td>same</td></tr>
+<tr><td>node <code>lib.rs</code>, new</td><td>—</td><td class="row-new">new: [2M, open)</td><td>same</td></tr>
+<tr><td>node <code>kept</code></td><td>[1M, open) “…{ 1 }”</td><td class="row-closed">closed: [1M, 2M), text kept</td><td>same</td></tr>
+<tr><td>node <code>kept</code>, new</td><td>—</td><td class="row-new">new: [2M, open) “…{ 2 }”</td><td>same</td></tr>
+<tr><td>edge lib.rs → kept (contains)</td><td>[1M, open)</td><td class="row-closed">closed at 2M</td><td>same</td></tr>
+<tr><td>edge, new</td><td>—</td><td class="row-new">new: [2M, open)</td><td>same</td></tr>
+<tr><td>content vector of <code>kept</code></td><td>[1M, open), 4×dim bytes</td><td class="row-closed">closed at 2M</td><td>same</td></tr>
+<tr><td>vector, new</td><td>—</td><td class="row-new">new: [2M, open)</td><td>same</td></tr>
+<tr><td><code>artifacts.latest_version</code></td><td>1 000 000</td><td>2 000 000</td><td>3 000 000</td></tr>
+<tr><td><code>snapshots</code> rows</td><td>1M</td><td>1M, 2M</td><td>1M, 2M (no 3M row; inferred from code, no test)</td></tr>
+</tbody></table>
+<p class="sub">1M = 1 000 000. Green, marked "new" = inserted. Orange, marked "closed" = closed (still in the file). The head (<code>artifacts.latest_version</code>) moves even when no row changes. The whole file is restated when any node in it changed, so the unchanged file node and edge are also rewritten.</p>
+<details><summary>Deeper dive</summary>
+<h3 id="ingest-1">Ingest 1 (empty store)</h3>
+<ol>
+<li>Pre-checks: clean git tree unless <code>allow_dirty</code>; files read from git objects, not disk; the new snapshot must be after the head. Nothing written yet. <span class="ref">hylla-ingest/src/pipeline.rs ~1560-1660 (scout)</span></li>
+<li>Walk, parse, build per file in parallel → a <code>ChangeSet</code> of nodes, edges and file paths to evict.</li>
+<li>Empty scope: a plain multi-row <code>INSERT</code>, 500 rows per statement. <span class="ref">apply.rs:2392, node_rows.rs:57 (scout)</span></li>
+<li>Transaction 1 (<code>IMMEDIATE</code>): structure, vectors, and a checkpoint row with <code>state='applied'</code>. Transaction 2: the <code>snapshot_versions</code> row if a release was given, checkpoint <code>finalized</code> with a receipt, then the head moves: <code>UPDATE artifacts SET latest_version=… WHERE latest_version=base</code> (or insert). <span class="ref">ingest_checkpoint.rs:118-450 (scout)</span></li>
+<li>Whether a decl node <code>kept</code> exists depends on the Rust builder; its exact id is <span class="np">not proven</span>. The vector dimension depends on the embedding model; 1024 gives 4 096 bytes per vector (<span class="np">dim not proven</span>).</li>
+</ol>
+<h3 id="ingest-2">Ingest 2 (1 → 2)</h3>
+<ol>
+<li>Prior open rows are read at the base snapshot.</li>
+<li>Summary carry-over copies unchanged summaries onto new rows; a node whose dependency changed has its summary invalidated. <span class="ref">pipeline.rs ~2786 (scout)</span></li>
+<li><code>keep_unchanged</code> drops whole files whose nodes and outbound edges are identical to their open rows. A file is kept or restated <em>whole</em>. <span class="ref">hylla-ingest/src/unchanged.rs:36, 129-156</span>. It runs only if the old vectors were made under the same embedding declaration; otherwise every row is restated. <span class="ref">pipeline.rs ~2835 (scout)</span></li>
+<li><code>evict_paths</code> selects the open nodes of each restated file and closes those the batch does not write again:
+<pre>UPDATE nodes SET version_end = :close_at
+ WHERE … AND version_end IS NULL AND file_path = ?</pre>
+<span class="ref">apply.rs:2550-2758</span></li>
+<li>Each node: close the open window, then upsert the new row (<code>ON CONFLICT (…, version_start) DO UPDATE</code>). Edges likewise. <span class="ref">apply.rs apply_node, apply_edge ~5455 (scout)</span></li>
+<li>Edges no longer emitted are closed by <code>close_incident_edges</code>; for a node written again only ingest-owned kinds are closed (<code>contains</code>; <code>depends_on</code> with imports, references, calls, implements, re-exports, depends_on). Edges from other writers survive. <span class="ref">apply.rs:2845, 2920</span></li>
+<li>Vectors of retired nodes are closed; orphans swept. <span class="ref">apply.rs ~2292-2311 (scout)</span></li>
+<li>A file gone from the branch is closed too. <span class="ref">test <code>a_file_deleted_from_the_branch_is_closed_by_the_next_ingest</code>, pipeline.rs:4538</span></li>
+</ol>
+<h3 id="ingest-3">Ingest 3 (no change)</h3>
+<p>Every row stays open; no file is evicted. Written: the checkpoint, the mutation epoch bump, and the head. <span class="ref">test <code>an_identical_candidate_keeps_every_row_and_evicts_no_file</code>, unchanged.rs:283</span>. No <code>snapshots</code> row for 3M is made: only the triggers on <code>nodes</code>, <code>edges</code> and <code>node_embeddings</code> and the schema-upgrade backfill insert into <code>snapshots</code>, and here no window names 3M. <span class="ref">schema.rs:463, 1548</span>. This is read from the code; no test shows it (<span class="np">not proven by a test</span>). A byte-identical re-ingest is not refused. <span class="ref">docs/DEFERRED.md RM27 (scout)</span></p>
+<h3 id="enrichment-summary">Later: enrichment writes a summary</h3>
+<p><a href="concept-mapping-explained.html#what-a-concept-is">The summary</a> goes into <code>enrichment_json</code> of the <em>open</em> row, in place: no new row, same <code>version_start</code>. In the same transaction its vector is written as a <code>node_embeddings</code> row with <code>facet='summary'</code>. <span class="ref">apply.rs:220-363 (doc: "writes enrichment IN PLACE"); hylla-model/src/enrichment.rs:56-77 (<code>pub summary: String</code>)</span></p>
+</details>
+</section>
+
+<!-- 6 growth -->
+<section id="kept-forever" aria-labelledby="s6"><h2 id="s6">6. What is kept forever, and what makes the file grow</h2>
+<p>A normal ingest deletes nothing: it closes the old row and adds a new one. The old row keeps its full text and its vectors. Only a rollback and draft (working-band) clean-up delete rows; their space becomes free pages inside the file. No code path vacuums the corpus, so the file never shrinks. The <code>blobs/</code> folder and the WAL file grow too.</p>
+<table><thead><tr><th>Per changed node version</th><th>Adds</th></tr></thead><tbody>
+<tr><td>node row</td><td>full <code>content</code> text + <code>enrichment_json</code> (summary copied forward)</td></tr>
+<tr><td>vectors</td><td>4 × dim bytes per facet: 8 KiB for content + summary at dim 1024 <span class="np">dim not proven</span></td></tr>
+<tr><td>keyword index</td><td>terms of name + content (closed rows stay indexed)</td></tr>
+<tr><td>secondary indexes</td><td>about 7 entries on nodes</td></tr>
+<tr><td>unchanged siblings in the same file</td><td>restated too: a file is kept or rewritten whole</td></tr>
+<tr><td>a second branch</td><td>all rows and vectors again; nothing shared between branches</td></tr>
+<tr><td>a new or changed document</td><td>its raw bytes as a file in <code>blobs/</code> (same bytes share one file); no delete exists</td></tr>
+</tbody></table>
+<details><summary>Deeper dive</summary>
+<p><strong>What is deleted (checked or scout-checked):</strong></p>
+<ul>
+<li>An unpublished candidate rolled back: its rows (nodes, edges, vectors), its <code>summary_replacements_due</code> rows and its <code>snapshots</code> row are deleted; rows it closed are reopened. <span class="ref">ingest_checkpoint.rs:611-642 <code>invert_applied_candidate</code>; node_rows.rs:195; edge_rows.rs:175</span></li>
+<li>Working-band (GDD edit) residue on promote; orphan working-band snapshot rows. <span class="ref">node_rows.rs:145, 187; edge_rows.rs:125, 167; snapshot_time.rs:216</span></li>
+<li>An open vector made redundant at the same start. <span class="ref">embedding_rows.rs ~74-99 (scout)</span></li>
+<li><code>delete_artifact</code> deletes only the <code>artifacts</code> row and bumps the epoch; it does <em>not</em> delete the artifact's nodes, edges or vectors. It refuses while an applied, unfinalized ingest is pending. <span class="ref">artifact.rs:232-254 (<code>reject_applied_checkpoint</code>)</span>. Whether another path removes them is <span class="np">not proven</span>.</li>
+</ul>
+<p><strong>Not a corpus delete:</strong> <code>board_embed_generation.rs:93</code> deletes open <code>node_embeddings</code> rows, but only in <a href="board-database-explained.html#kept-forever">the board's file</a> (<code>work.db</code>).</p>
+<p><strong>Free pages, WAL, blobs:</strong> deleted rows leave free pages that SQLite reuses but never returns to the disk without <code>VACUUM</code>. The WAL file grows between checkpoints (<code>conn.rs:693, 1104</code>). <code>FsBlobStore</code> has no delete, so <code>blobs/</code> only grows (<code>hylla-blob-fs/src/store.rs:170-229</code>); a clean-up elsewhere is <span class="np">not proven</span> absent. How large either gets is not measured.</p>
+<p><strong>No compaction:</strong> a search of <code>crates/</code> for <code>VACUUM</code>, <code>auto_vacuum</code>, <code>incremental_vacuum</code> finds only <a href="board-database-explained.html#kept-forever">board-file code</a> and tests (<code>board_text.rs:17</code>, <code>hylla-test-support/src/board_format.rs:46</code>), and a <code>VACUUM INTO</code> in a CLI test. None on the corpus path. A bounded search; no other prune path is <span class="np">not proven</span> absent.</p>
+<p><strong>Not measured:</strong> which table dominates bytes. No byte-per-table measure exists in code or docs read (the planned baseline measure is unbuilt). The interning of the repeated <code>(scope_kind, artifact_id, branch)</code> text in every key is deferred; the developer ruled lookup speed over size. <span class="ref">docs/DEFERRED.md ~936-946 (scout)</span></p>
+<p><strong>Branches:</strong> <code>branch</code> is in every key; the pipeline has no fork-from-base copy; <code>keep_unchanged</code> compares only with the same branch's open rows. <span class="ref">unchanged.rs:36-66; scout</span></p>
+</details>
+</section>
+
+<!-- 7 readers -->
+<section id="reader" aria-labelledby="s7"><h2 id="s7">7. What a reader does</h2>
+<p>"Now" is every row whose window is still open. "As of snapshot N" is every row whose window contains N. Search and graph walks apply one of these two filters to whatever they read; closed rows are always present but filtered out.</p>
+<pre>now:      version_end IS NULL
+as of N:  version_start &lt;= N AND (version_end IS NULL OR version_end &gt; N)</pre>
+<details><summary>Deeper dive</summary>
+<ul>
+<li>The predicates are built in one place. The short form above is exact for a draft (working) N. For a committed N it is longer: a row closed only by a draft edit still counts as open at N, unless a committed newer row of the same identity replaces it; rows starting in a working band are left out.
+<pre>version_start &lt;= N AND (
+  version_end IS NULL
+  OR (version_end &gt; N AND version_end % 1000000 = 0)
+  OR (version_end &gt;= 1000000 AND version_end % 1000000 &lt;&gt; 0
+      AND NOT &lt;committed successor exists at or before N&gt;))
+AND NOT &lt;starts in a working band&gt;</pre>
+<span class="ref">hylla-storage-sqlite/src/window.rs:131-147, 189-225</span></li>
+<li>Open rows have partial indexes (<code>WHERE version_end IS NULL</code>), so "now" reads do not scan history. <span class="ref">schema.rs OPEN_NODE_INDEX_SQL; idx_nodes_open_by_file in SCHEMA_SQL</span></li>
+<li><strong>Keyword search</strong>: FTS drives the join, the window filters.
+<pre>SELECT … -bm25(nodes_fts) FROM nodes_fts
+ CROSS JOIN nodes n ON n.rowid = nodes_fts.rowid
+ WHERE nodes_fts MATCH ? AND &lt;window&gt; ORDER BY relevance DESC LIMIT ?</pre>
+<span class="ref">search.rs ~577 (scout)</span>. Closing a window does not re-index: the update trigger fires only on <code>node_id, name, content</code>. <span class="ref">search.rs:111 (scout)</span></li>
+<li><strong>Vector search</strong> is an exact scan: <code>cos_distance(embedding, ?)</code> over open vector rows in scope, best facet per node, then <code>LIMIT</code>. No approximate index. <span class="ref">vector.rs ~1799-1824 (scout)</span></li>
+<li><strong>Neighbours</strong>: outgoing edges via the primary key on <code>from_id</code>; incoming via <code>INDEXED BY idx_edges_into</code>. <span class="ref">reads.rs ~2644-2651 (scout)</span></li>
+<li><strong>Which head</strong>: <code>artifacts.latest_version</code> says the newest finalized snapshot for the repo and branch.</li>
+</ul></details>
+</section>
+
+<!-- 8 diffs -->
+<section id="design-gaps" aria-labelledby="s8"><h2 id="s8">8. Where the code is not yet what the design says</h2>
+<p>Your words beside what the code does. Nothing here is decided; each item ends with at most one sentence on what the alternative would look like.</p>
+<ul class="diff">
+<li><blockquote>"corpus with the 3 axes"</blockquote>
+Code: only the snapshot axis is on each row. Release and git hash are one side row per snapshot; a row's release is found by joining its window ends to <code>snapshot_versions</code>.<br><em>Alternative:</em> each node and edge row carries its own git and version start (planned as ticket 10, not built).</li>
+<li><blockquote>"Version is NOT ... snapshot"</blockquote>
+Code: the snapshot columns are still named <code>version_start</code> / <code>version_end</code>. <span class="ref">vector.rs:64 says the rename is not done</span><br><em>Alternative:</em> rename them to <code>snapshot_start</code> / <code>snapshot_end</code> (ticket 06).</li>
+<li><blockquote>git, by commit time</blockquote>
+Code: commit time is computed (<code>git.rs:429, 589</code>) but stored nowhere; only the hash is kept. Ordering is by ingest order.<br><em>Alternative:</em> a <code>branch_commits</code> table with hash and corrected commit time (ticket 12).</li>
+<li><blockquote>"We copy ONLY what changed!"</blockquote>
+Code: a file is kept or restated <em>whole</em>, so unchanged nodes and edges in a changed file get new rows; a change of embedding declaration restates every row; a second branch writes every row and vector again.<br><em>Alternative:</em> restate per node (and share rows across branches by content hash; no content hash is stored today: a <code>content_fingerprint</code> is computed on write for conflict checks, not stored; <code>apply.rs:3632, 4739-4748</code>; ticket 11).</li>
+<li><blockquote>lock files and packages get no summaries or embeddings</blockquote>
+Code: lockfile packages are never summarized (<code>hylla-enrich/src/policy.rs:42</code>, test at 579-590; <code>plan.rs:13</code>). Whether their nodes get a <em>content</em> vector is <span class="np">not proven</span>; the <code>structural_only</code> flag that means "no embedding, no summary" is set by a declared structural-only ingest, not by kind (<code>hylla-model/src/node.rs:416-423</code>).<br><em>Alternative:</em> mark lockfile and package kinds embedding-ineligible by kind, as bookkeeping kinds already are.</li>
+<li>Also seen: closed history is never pruned and <code>delete_artifact</code> leaves the rows behind (section 6).<br><em>Alternative:</em> a stated retention rule plus a delete that removes an artifact's rows.</li>
+</ul>
+<details><summary>Deeper dive: source of the ticket numbers</summary>
+<p>Ticket numbers come from <code>.hylla/attachments/axes-tickets.md</code>, read by a scout, not re-read here. That file still says schema version 2 and bit-packing for ticket 02, which the code has since built as decimal (schema version 3). Other planned tickets named there: 08 (open end as <code>i64::MAX</code>), 03 (pre-release rank), 19/20/22 (slide-in of older commits). Which are partly started is <span class="np">not proven</span>.</p>
+</details>
+</section>
+<p class="sub">Every file and line reference is under <code>crates/</code> unless it names another folder. "(scout)" marks a reference taken from a scout's reading that this page did not re-read; the claims marked so were consistent with the code read here.</p>
+</main>
+<script>
+document.getElementById('toolbar').hidden=false;
+document.getElementById('openall').addEventListener('click',()=>document.querySelectorAll('details').forEach(d=>d.open=true));
+document.getElementById('closeall').addEventListener('click',()=>document.querySelectorAll('details').forEach(d=>d.open=false));
+</script>
+</body></html>

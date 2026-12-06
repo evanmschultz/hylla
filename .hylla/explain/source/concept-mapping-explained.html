@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Concept mapping, explained</title>
+<style>
+:root{--bg:#fbfaf7;--fg:#1d1f22;--mut:#5b6068;--card:#fff;--line:#e2ded6;--acc:#2f5fa8;--np:#9a3b12;--npbg:#fbe9df;
+--t1:#dbe8fb;--t1f:#1d3f73;--t2:#e3f1e0;--t2f:#2a5a22;--t3:#f6ead0;--t3f:#6b4a0a;--t4:#efe2f6;--t4f:#5a2a73;--code:#f1efe9}
+@media (prefers-color-scheme:dark){:root{--bg:#15171a;--fg:#e6e4df;--mut:#a3a8b0;--card:#1d2024;--line:#33373d;--acc:#8fb4ee;--np:#ffb38a;--npbg:#3a2418;
+--t1:#1f2e45;--t1f:#b9d2f7;--t2:#203522;--t2f:#bfe3b6;--t3:#3a301b;--t3f:#f0d79e;--t4:#33243d;--t4f:#e1c4f0;--code:#262a30}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+main{max-width:46rem;margin:0 auto;padding:2rem 1.1rem 4rem}
+.wide{width:min(64rem,calc(100vw - 2rem));margin-left:calc(50% - min(32rem,50vw - 1rem))}
+h1{font-size:1.7rem;line-height:1.2;margin:.2rem 0 .4rem}
+h2{font-size:1.2rem;margin:0 0 .4rem}
+h3{font-size:1rem;margin:1rem 0 .3rem}
+p{margin:.4rem 0}
+.sub{color:var(--mut);font-size:.9rem}
+.breath{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:8px;padding:.7rem 1rem;margin:1rem 0}
+.breath ol{margin:.2rem 0;padding-left:1.3rem}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem 1.1rem;margin:1rem 0}
+details{margin-top:.6rem;border-top:1px dashed var(--line);padding-top:.5rem}
+summary{cursor:pointer;color:var(--acc);font-weight:600;font-size:.92rem}
+summary:focus-visible,button:focus-visible{outline:3px solid var(--acc);outline-offset:2px;border-radius:4px}
+table{border-collapse:collapse;width:100%;font-size:.86rem;margin:.5rem 0}
+th,td{border-bottom:1px solid var(--line);padding:.3rem .4rem;text-align:left;vertical-align:top}
+th{font-weight:600;color:var(--mut)}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.82rem}
+code{background:var(--code);padding:0 .25rem;border-radius:3px}
+pre{background:var(--code);padding:.6rem .7rem;border-radius:6px;overflow-x:auto;line-height:1.4}
+.ref{font-size:.76rem;color:var(--mut)}
+.np{display:inline-block;font-size:.72rem;font-weight:700;color:var(--np);background:var(--npbg);border-radius:4px;padding:0 .35rem;white-space:nowrap}
+.tag{display:inline-block;font-size:.72rem;font-weight:600;border-radius:999px;padding:0 .5rem;margin-right:.2rem}
+.k-graph{background:var(--t1);color:var(--t1f)}.k-axis{background:var(--t2);color:var(--t2f)}.k-ctl{background:var(--t3);color:var(--t3f)}.k-idx{background:var(--t4);color:var(--t4f)}
+.toolbar{display:flex;gap:.5rem;margin:.6rem 0}
+button{font:inherit;font-size:.85rem;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:.25rem .7rem;cursor:pointer}
+svg{width:100%;height:auto;display:block}
+svg text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;fill:var(--fg)}
+.box{stroke:var(--line);stroke-width:1.5}
+.bx-graph{fill:var(--t1)}.bx-axis{fill:var(--t2)}.bx-ctl{fill:var(--t3)}.bx-idx{fill:var(--t4)}
+.arr{stroke:var(--mut);stroke-width:1.4;fill:none}
+.al{font-size:12.5px;fill:var(--mut)!important}
+.st{font-size:12.5px}
+ul.diff li{margin:.5rem 0}
+.est{display:inline-block;font-size:.72rem;font-weight:700;color:var(--t3f);background:var(--t3);border-radius:4px;padding:0 .35rem;white-space:nowrap}
+.ck{display:inline-block;font-size:.72rem;font-weight:700;color:var(--t2f);background:var(--t2);border-radius:4px;padding:0 .35rem;white-space:nowrap}
+.q{border:1px solid var(--line);border-radius:8px;padding:.5rem .8rem;margin:.6rem 0}
+.q h3{margin:.2rem 0}
+blockquote{margin:.3rem 0;padding:.2rem .7rem;border-left:3px solid var(--acc);color:var(--fg);font-style:italic}
+nav.pages{display:flex;flex-wrap:wrap;gap:.3rem 1rem;font-size:.85rem;margin:0 0 1rem;padding:.4rem .75rem;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+nav.pages a{color:var(--accent,var(--acc))}
+nav.pages a[aria-current="page"]{color:var(--ink,var(--fg));font-weight:600;text-decoration:none}
+main a{color:var(--accent,var(--acc))}
+a:focus-visible{outline:3px solid var(--accent,var(--acc));outline-offset:2px;border-radius:3px}
+</style></head>
+<body><main>
+<nav class="pages" aria-label="The four pages"><a href="hylla-overview.html">Overview</a> <a href="board-database-explained.html">Board database</a> <a href="corpus-databases-explained.html">Corpus databases</a> <a href="concept-mapping-explained.html" aria-current="page">Concept mapping</a></nav>
+<h1>Concept mapping, explained</h1>
+<p class="sub">What a concept is, what runs today, the routes the research compared, and three questions for you. Read from the code of the main checkout and from the research; no database file was opened. Tags: <span class="ck">code</span> checked in code by this page, <span class="est">estimate</span> a number from the research, never measured, <span class="np">not proven</span> not settled. Written by a helper running on Claude Opus 5.5. Third page of the set, after <a href="board-database-explained.html#one-breath"><code>board-database-explained.html</code></a> and <a href="corpus-databases-explained.html#one-breath"><code>corpus-databases-explained.html</code></a>.</p>
+
+<div class="breath" id="one-breath" role="note" aria-label="The whole thing in one breath">
+<strong>The whole thing in one breath</strong>
+<ol>
+<li>A <em>concept</em> is an idea that code expresses ("money in minor units"), stored as one more node, of kind <code>concept.Concept</code>, with a short grounded summary as its text.</li>
+<li>Concept nodes are not tied to one repo: they sit in a corpus-wide space (<code>__corpus__@concepts</code>), and an <code>expresses</code> edge links each file or function to its concept.</li>
+<li>Concepts are made from summaries: a model reads one container's summary and its children's summaries and names the concepts; nothing starts until every summary is in.</li>
+<li>Today the shipped workflow runs this through a harness (agent sessions), and a second, direct-API route exists only for judging analogies between concepts; no starter for either one was found (only the shipped definitions test names the workflow; <span class="np">not proven</span> that nothing starts it).</li>
+<li>The research recommends direct API calls from the core daemon as the default, harness as a choice; three questions for you decide the call record, four card drops and one paid probe.</li>
+</ol>
+</div>
+<div class="toolbar" id="toolbar" hidden><button type="button" id="openall">Open every deeper dive</button><button type="button" id="closeall">Close every deeper dive</button></div>
+
+<!-- 1 -->
+<section id="what-a-concept-is" aria-labelledby="s1"><h2 id="s1">1. What a concept is: one file, followed to its concept</h2>
+<p>A concept is a named idea with a one or two sentence summary and a one-word domain. It is a normal row in <a href="corpus-databases-explained.html#node-edge-rows">the <code>nodes</code> table</a>; what makes it a concept is its kind and its scope. Files and functions point to it with an <code>expresses</code> edge, so a concept is a hub: "these places all do this one idea".</p>
+<table><caption class="ref">Example from the test seed <code>fixtures/e2e-seed-concepts.json</code> (hand-written, not model output)</caption>
+<thead><tr><th>Step</th><th>What is there</th></tr></thead><tbody>
+<tr><td>The file</td><td><code>src/pricing.rs</code> in artifact <code>hylla-fixture/e2e-seed@main</code>, with functions <code>line_cents</code>, <code>discounted_total</code></td></tr>
+<tr><td>Its summary</td><td><a href="corpus-databases-explained.html#three-ingests">Written by enrichment first</a>; concept mapping reads only summaries, never the code</td></tr>
+<tr><td>The concept</td><td>name "Money in minor units", domain <code>commerce</code>, summary "Money is carried as whole minor units so an amount never depends on float formatting. Every member takes or returns a count of cents."</td></tr>
+<tr><td>Its node</td><td>id <code>__corpus__@concepts/money-in-minor-units</code>, kind <code>concept.Concept</code>, scope corpus, no locator, summary in <code>content</code></td></tr>
+<tr><td>Its edges</td><td>5 <code>expresses</code> edges, from <code>line_cents</code>, <code>discounted_total</code>, <code>extended_cents</code>, <code>total_cents</code>, <code>format_cents</code> (3 files)</td></tr>
+</tbody></table>
+<details><summary>Deeper dive</summary>
+<ul>
+<li><strong>Id.</strong> The first sense of a name gets <code>__corpus__@concepts/&lt;slug&gt;</code>; the slug comes from the name (<code>"Binary Search"</code> → <code>binary-search</code>). A second sense with the same name gets an opaque id the caller keeps stable. <span class="ref">hylla-model/src/scope.rs:34-55; hylla-concept/src/handlers/submit.rs:71-77</span> <span class="ck">code</span> The slug of the example (<code>money-in-minor-units</code>) follows that rule; I did not run it. <span class="np">not proven</span></li>
+<li><strong>Where the row lives.</strong> Same <code>nodes</code> and <code>edges</code> tables as code (<a href="corpus-databases-explained.html#node-edge-rows">page 2, section 2</a>), told apart by <code>scope_kind='corpus'</code> with empty <code>artifact_id</code> and <code>branch</code>. <span class="ref">hylla-storage-sqlite/src/lib.rs:2646-2650 (scout)</span>. The MCP tools write through the server's one store, the store that also holds the code nodes, and an <code>expresses</code> source must be a live node of that store; so concepts sit in <code>hylla.db</code> by inference. <span class="ref">hylla-mcp/src/lib.rs:1267; submit.rs:455-470</span> The runtime file was not traced. <span class="np">not proven</span></li>
+<li><strong>The <code>expresses</code> edge.</strong> From the member, to the concept; family <code>DependsOn</code>, <code>relation_kind = "expresses"</code>, scope the submitting artifact, provenance human-curated, confidence 1.0, tier Extracted. <span class="ref">submit.rs:513-528</span> <span class="ck">code</span></li>
+<li><strong>Who is a member.</strong> In the seed, functions. In the shipped workflow, the container itself: the extract prompt binds to one container and tells the agent to submit empty <code>node_ids</code>, "each concept is recorded on it". <span class="ref">hylla-workflow/definitions/prompts/workflow.json:90</span> <span class="ck">code</span> Containers are modules, packages, files and up. <span class="ref">hylla-mcp/src/tools/concept_flow.rs:338</span>. Whether a board card can be a member: <span class="np">not proven</span>.</li>
+<li><strong>The gate.</strong> A candidate is refused with an empty name, a symbol-only name, an empty summary, a summary equal to the name, or an empty domain. <span class="ref">hylla-concept candidate.rs <code>gate</code> (scout)</span></li>
+<li><strong>Other concept rows.</strong> <code>concept.ConceptAlias</code> (with an <code>alias-of</code> edge, from refine), <code>concept.AnalogyVerdict</code>, and done markers <code>concept.ExtractDone</code> / <code>concept.ContainerExtractDone</code>. Between concepts: <code>analogous-to</code> (an accepted pair), <code>analogous-to-candidate</code> (a model edge kept below a human-curated one, lowered by 0.01). <span class="ref">mint.rs:44-48,182,222,250-266; verdict.rs:36-48; extract_ready.rs:51,118 (scout)</span></li>
+<li><strong><a href="corpus-databases-explained.html#three-axes">Snapshot bands</a>.</strong> Submit writes at snapshot 1 (<code>CONCEPT_VERSION = Snapshot::SCALE</code>), refine at 2. <span class="ref">submit.rs:59 <span class="ck">code</span>; mint.rs:44 (scout)</span></li>
+<li><strong>In the app.</strong> <code>app/src/features/graph/ConceptPane.tsx</code> lists each concept with its members; data rides <code>graph_view</code> with <code>include_concept_groups</code>, so the phone gets it too. A concept with no grounded summary makes <code>graph_view</code> fail. Thresholds and pair budget are set in <code>ConceptThresholdsPanel.tsx</code>. <span class="ref">hylla-fe-api dto.rs:447-453; api.rs:1306, 3200-3243 (scout)</span></li>
+</ul></details>
+</section>
+
+<!-- 2 -->
+<section id="where-concepts-sit" aria-labelledby="s2"><h2 id="s2">2. Where concepts sit</h2>
+<p>Code nodes come from ingest. Summaries are written onto them by enrichment. Concepts are made from the summaries, stored in their own corpus-wide space, and linked back by edges. That they sit in the same corpus file as the code (<code>hylla.db</code>) is an inference from the store the tools share <span class="np">not proven</span>; section 1's deeper dive gives the evidence. <a href="board-database-explained.html#same-schema">The board is a different file</a>: it holds the cards about this work, not concepts.</p>
+<div class="wide">
+<svg viewBox="0 0 980 360" role="img" aria-labelledby="ct cd">
+<title id="ct">Where concepts sit</title>
+<desc id="cd">Inside the corpus file, by inference hylla.db (not proven): code nodes of one artifact, each with a summary written by enrichment. An extract step reads the summaries and writes concept nodes in the corpus-wide space __corpus__@concepts. expresses edges point from code nodes to concepts. analogous-to edges join two concepts. Settings.db holds the analogy policy row and the prompts; the judge reads that row as its rules, and no data moves from it into the concept nodes. The board, work.db, is a separate file and holds no concepts.</desc>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" style="fill:var(--mut)"/></marker></defs>
+<rect x="10" y="10" width="700" height="335" rx="10" fill="none" class="box" stroke-dasharray="5 4"/>
+<text x="24" y="32" font-weight="700">hylla.db (the corpus; by inference, not proven)</text>
+<rect class="box bx-graph" x="30" y="55" width="250" height="110" rx="8"/>
+<text x="155" y="80" text-anchor="middle" font-weight="700">code nodes</text>
+<text x="155" y="100" text-anchor="middle" class="st">artifact e2e-seed@main</text>
+<text x="155" y="118" text-anchor="middle" class="st">src/pricing.rs, line_cents, …</text>
+<text x="155" y="136" text-anchor="middle" class="st">written by ingest</text>
+<rect class="box bx-axis" x="30" y="215" width="250" height="100" rx="8"/>
+<text x="155" y="240" text-anchor="middle" font-weight="700">summaries</text>
+<text x="155" y="260" text-anchor="middle" class="st">on each code node</text>
+<text x="155" y="278" text-anchor="middle" class="st">written by enrichment</text>
+<path class="arr" d="M155,167 L155,213" marker-end="url(#ah)"/>
+<rect class="box bx-idx" x="420" y="55" width="270" height="110" rx="8"/>
+<text x="555" y="80" text-anchor="middle" font-weight="700">concept nodes</text>
+<text x="555" y="100" text-anchor="middle" class="st">__corpus__@concepts/…</text>
+<text x="555" y="118" text-anchor="middle" class="st">kind concept.Concept</text>
+<text x="555" y="136" text-anchor="middle" class="st">one space for every repo</text>
+<path class="arr" d="M282,95 L418,95" marker-end="url(#ah)"/><text x="350" y="88" text-anchor="middle" class="al">expresses</text>
+<path class="arr" d="M282,260 C360,260 380,170 430,167" marker-end="url(#ah)"/><text x="345" y="225" text-anchor="middle" class="al">extract reads</text><text x="345" y="240" text-anchor="middle" class="al">summaries, writes</text>
+<path class="arr" d="M640,167 C660,230 470,230 480,170" marker-end="url(#ah)"/><text x="565" y="250" text-anchor="middle" class="al">analogous-to (judge)</text>
+<rect class="box bx-ctl" x="740" y="40" width="225" height="95" rx="8"/>
+<text x="852" y="65" text-anchor="middle" font-weight="700">settings.db</text>
+<text x="852" y="85" text-anchor="middle" class="st">prompts, analogy policy row</text>
+<text x="852" y="103" text-anchor="middle" class="st">(no default row shipped)</text>
+<path class="arr" d="M738,95 L692,95" stroke-dasharray="4 3" marker-end="url(#ah)"/><text x="852" y="160" text-anchor="middle" class="al">dashed: rules the judge reads,</text><text x="852" y="176" text-anchor="middle" class="al">no data flows into concepts</text>
+<rect class="box" x="740" y="215" width="225" height="100" rx="8" style="fill:var(--card)"/>
+<text x="852" y="240" text-anchor="middle" font-weight="700">work.db (the board)</text>
+<text x="852" y="260" text-anchor="middle" class="st">cards about this work</text>
+<text x="852" y="278" text-anchor="middle" class="st">no concept rows</text>
+</svg></div>
+<details><summary>Deeper dive</summary>
+<ul>
+<li>Corpus scope is the only production use of corpus-scoped nodes: "Concept nodes — the ONLY production corpus-scoped NODES". <span class="ref">hylla-model/src/scope.rs:35-36</span> <span class="ck">code</span></li>
+<li>The <code>expresses</code> edges carry the <em>artifact's</em> scope, not the corpus scope, so a repo's links to a concept travel with that repo while the concept is shared. <span class="ref">submit.rs:521</span> <span class="ck">code</span></li>
+<li>The analogy thresholds and pair budget are one <a href="corpus-databases-explained.html#files"><code>settings.db</code></a> row, key <code>CONCEPT_ANALOGY_POLICY_KEY</code>; Hylla ships no default, and the judge refuses without it (<code>SettingsRowMissing</code>, <code>AnalogyPolicyUndeclared</code>). <span class="ref">hylla-settings/src/concept_analogy.rs (scout)</span></li>
+<li>That concept rows are in <code>hylla.db</code> and not <code>work.db</code> is an inference from the store the tools share. <span class="np">not proven</span></li>
+</ul></details>
+</section>
+
+<!-- 3 -->
+<section id="what-runs-today" aria-labelledby="s3"><h2 id="s3">3. What runs today, step by step</h2>
+<p>There are two routes in the code. The shipped workflow <code>concepts</code> runs agents through a harness for both naming concepts and judging pairs. A separate tool, <code>hylla_link_corpus</code>, calls a model API directly, but only for the analogy judge. Nothing found starts either route on its own.</p>
+<table><thead><tr><th>#</th><th>Step</th><th>Where</th></tr></thead><tbody>
+<tr><td class="n">1</td><td><code>hylla ingest repo</code> (default mode Full) writes code nodes, then summaries</td><td class="ref">hylla-cli/src/cmd/ingest.rs:145-160 (scout)</td></tr>
+<tr><td class="n">2</td><td>Extract feed lists containers; empty until every summary is in</td><td class="ref">concept_flow.rs:335-345; registry.rs:1384</td></tr>
+<tr><td class="n">3</td><td>Per container: render prompt (container summary + children's summaries, fenced as untrusted), one agent of type <code>concept-extract</code> calls <code>hylla_submit_concepts</code> once</td><td class="ref">concepts.json; workflow.json:90; concept_flow.rs:515-560</td></tr>
+<tr><td class="n">4</td><td>Submit writes the concept node and <code>expresses</code> edges; a done marker per container</td><td class="ref">submit.rs:505-530</td></tr>
+<tr><td class="n">5</td><td>Per queued analogy pair: one <code>concept-judge</code> agent calls <code>hylla_submit_concept_verdict</code></td><td class="ref">concepts.json; workflow.json:96</td></tr>
+<tr><td class="n">6</td><td>Retry: 2, then the step fails. Items are not leased</td><td class="ref">concepts.json; concept_flow.rs:12-15</td></tr>
+</tbody></table>
+<details><summary>Deeper dive</summary>
+<ul>
+<li><strong>What starts the workflow.</strong> I found no call that starts <code>concepts</code> from the app or the CLI; the id appears in the shipped definitions test. <span class="ref">hylla-workflow/tests/shipped_defaults.rs:21</span> <span class="np">not proven</span> that nothing starts it.</li>
+<li><strong>Harness defaults.</strong> The runner spawns 4 harness runs at once (<code>spawn_concurrency: 4</code>). <span class="ref">hylla-config/src/components.rs:256</span> <span class="ck">code</span> The shipped claude profile is subscription (OAuth) auth, and <code>--bare</code> is not in it; <code>--bare</code> appears in a test helper only. <span class="ref">hylla-harness/src/adapters/claude.rs:66-67, 340-344</span> <span class="ck">code</span></li>
+<li><strong>The direct route.</strong> <code>hylla_link_corpus</code>: embeddings prefilter, then a pairwise judge (<code>ChatAnalogyJudge</code>, generic over a chat model; its test uses an OpenAI-compatible client), then <code>analogous-to</code> edges. Models and providers come from what the user declared; reasoning effort must match the judge model's entry or it refuses (<code>JudgeModelMismatch</code>). <span class="ref">registry.rs:1349-1355 <span class="ck">code</span>; analogy/verdict.rs:157,244; concepts.rs ~1500-1560 (scout)</span></li>
+<li><strong>Two judge prompts.</strong> The workflow step's task text is <code>workflow / concept / judge</code>. The judge context the tool renders looks up action <code>analogy_judge</code> in the artifact's enrichment prompt group; a body with that action ships in group <code>default</code>. <span class="ref">concept_flow.rs:36, 645-667; prompts/rendered.json:3-6</span> <span class="ck">code</span> Whether every group a user may pick has an <code>analogy_judge</code> body: <span class="np">not proven</span>. The enrichment prompt file's group <code>default</code> ships <code>concept</code> actions <code>extract</code>, <code>refine</code>, <code>cross_judge</code>, <code>embed_input</code>. <span class="ref">prompts/enrichment.json:239-257</span></li>
+<li><strong>Refine</strong> (merge, split, repoint, prune) is a corpus-admin tool, <code>hylla_concept_refine</code>, committed in one transaction. No loop drives it. <span class="ref">concept_flow.rs:1-5; lib.rs:2038 (scout)</span></li>
+<li><strong>Which route is the main one</strong>: <span class="np">not proven</span>. Where the workflow drive runs (CLI or daemon): <span class="np">not proven</span>.</li>
+</ul></details>
+</section>
+
+<!-- 4 -->
+<section id="routes-compared" aria-labelledby="s4"><h2 id="s4">4. The routes the research compared</h2>
+<p>For a repo of about 12,000 nodes (about 10,500–11,000 summaries, 1,000–1,800 containers, 5,000–9,000 judge pairs) the research sized three ways to run concept mapping. Every number is an estimate; nothing was measured.</p>
+<table><thead><tr><th>Criterion</th><th>A: direct API from the core</th><th>B: harness for everything</th><th>Mixed: A, plus harness for refine</th></tr></thead><tbody>
+<tr><td>Tokens</td><td>27–32M in, 4–5M out <span class="est">estimate</span></td><td>~240M in, 4.5M out; too low, see F1 <span class="est">estimate</span></td><td>A + 8–30M <span class="est">estimate</span></td></tr>
+<tr><td>Cost</td><td>$1.40–1.60 (Sail), $3.00–3.60 (Wafer) <span class="est">estimate</span></td><td>~$525 at Sonnet prices, no caching; a subscription's limits apply instead <span class="est">estimate</span></td><td>A + $0.5–6 <span class="est">estimate</span></td></tr>
+<tr><td>Time</td><td>25–40 min at 32 at once <span class="est">estimate</span></td><td>~13 h (19,000 × 10 s ÷ 4) <span class="est">estimate</span></td><td>About A's time plus the refine sessions (not estimated)</td></tr>
+<tr><td>Resume</td><td>Shares today's markers; save-reply-first and one driver still to build. Where the replies are stored conflicts with the <code>audit.db</code> ruling (question 1)</td><td>Ships today; no lease, so a duplicate may pay twice</td><td>both, plus a marker per refine unit</td></tr>
+<tr><td>Refine (broad to narrow)</td><td>Not built: a loop in the core that stops at a fixed point</td><td>Not built: a new <code>for_each</code> step</td><td>Not built: a harness for refine. All three wait on the open hierarchical question</td></tr>
+<tr><td>Build</td><td>80–134 h <span class="est">estimate</span></td><td>70–95 h <span class="est">estimate</span></td><td>90–130 h+ <span class="est">estimate</span></td></tr>
+<tr><td>User setup</td><td>OpenRouter key name, preset, spend cap, a price only when the provider sends no cost, the analogy policy row, an embedding route</td><td>Claude Code or Codex login, the analogy policy row, an embedding route, and a spend cap still to build</td><td>everything from both columns</td></tr>
+<tr><td>Bad answers</td><td>JSON schema, typed parse, 2 retries; <code>Retry-After</code> to build</td><td>Works today</td><td>both</td></tr>
+<tr><td>Where logic lives</td><td>Core, after moving rendering out of <code>hylla-mcp</code></td><td>Rendering in <code>hylla-mcp</code>, a client crate</td><td>both moves</td></tr>
+<tr><td>Refuter's winner</td><td colspan="3">A: tokens, time, bad answers, where logic lives. B: build size. Resume: tie (B ships today). Refine: none (not built anywhere). Setup is mixed.</td></tr>
+</tbody></table>
+<details><summary>Deeper dive</summary>
+<ul>
+<li>Route A uses <code>OpenAiCompat</code> with your preset <code>@preset/hylla-b-d</code>, model <code>deepseek/deepseek-v4.1-flash-1017</code>. Prices are orch1's reading, unchecked. The provider's rate limit is unknown and no cap in the code supports 32 at once. A crash after payment loses the reply (refuter F11). <code>hylla-llm</code> already has a recorder trait, <code>ModelCallRecorder</code>, that <code>OpenAiCompat</code> calls before the send and after it. <span class="ref">hylla-llm/src/call_record.rs:110-129; openai_compat.rs:24, 702-716</span> <span class="ck">code</span> No implementation of it was found in <code>crates/</code> outside <code>hylla-llm</code> or in <code>app/src-tauri</code> (an <code>rg</code> search). Whether a pending record is enough to replay a reply without paying again is <span class="np">not proven</span>.</li>
+<li>Recommendation of the research: A as the default, harness as a route the user picks; refine designed only after you answer card <code>q-concept-mapping-does-a-broad-concept-guide-the-finer-pass-2026-11-17</code>.</li>
+<li>Tickets (sizes are estimates): T1 move context rendering out of <code>hylla-mcp</code> (6–10 h); T2 finish the <code>api</code> route kind (4–8 h); T3 core driver (16–24 h); T4 retry, <code>Retry-After</code>, parallel cap (6–10 h); T5 per-call record (6–10 h, needs question 1); T6 spend cap and pause (8–12 h); T7 your settings (2–4 h); T8 measure the provider (2–4 h, needs question 3); T9 switch the default to API (4–6 h); T10 refine loop, held (16–30 h); T11 proof run (8–12 h).</li>
+<li>Other open questions in the linked cards, not on this page: Q-C2 concept steps inside <code>enrich</code> or a new workflow; Q-C3 draw concept nodes in the graph or count the side panel; Q-C4 run-token minting on the CLI or only in the app.</li>
+</ul></details>
+</section>
+
+<!-- 5 -->
+<section id="refuter" aria-labelledby="s5"><h2 id="s5">5. What the refuter overturned</h2>
+<p>A second reader tried to break the research. It knocked out B's main savings and its cost figure, and found that both routes leave work in client crates and need a policy row nobody ships.</p>
+<table><thead><tr><th>#</th><th>Finding</th><th>Check</th></tr></thead><tbody>
+<tr><td>F1</td><td>B's <code>--bare</code> saving is false: <code>--bare</code> is test code; shipped is subscription auth</td><td><span class="ck">code</span> claude.rs:66-67, 344</td></tr>
+<tr><td>F2</td><td>Harness parallelism is 4, not 8 or 32</td><td><span class="ck">code</span> components.rs:256</td></tr>
+<tr><td>F3</td><td>B's $170 does not follow from its tokens; ~$525 without caching</td><td><span class="est">estimate</span></td></tr>
+<tr><td>F4</td><td>Prompt rendering is in <code>hylla-mcp</code>, a client crate; both routes must move it</td><td><span class="ck">code</span> concept_flow.rs:474-560</td></tr>
+<tr><td>F5</td><td>Neither route proves the drive runs in the core daemon</td><td><span class="np">not proven</span></td></tr>
+<tr><td>F6</td><td>A's raw replies in the artifact database conflict with the rule that keeps full call bodies in <code>audit.db</code></td><td>rule wording <span class="np">not proven</span></td></tr>
+<tr><td>F7</td><td>Batching 10 pairs per call saves only 1–2M tokens; dropped until measured</td><td><span class="est">estimate</span></td></tr>
+<tr><td>F10</td><td>B's build is about 70–95 h once its missing pieces are added</td><td><span class="est">estimate</span></td></tr>
+<tr><td>F11</td><td>"A crash after paying loses the reply" is a gap of the direct route only; the harness does not have it today. <code>hylla-llm</code>'s <code>ModelCallRecorder</code> writes a row before the send, which may shrink this gap</td><td>research; recorder <span class="ck">code</span> call_record.rs:110-129</td></tr>
+<tr><td>F9</td><td>No route ships an analogy policy row; both need an embedding route</td><td>research; scout read the refusal</td></tr>
+<tr><td>Mixed</td><td>A harness as refine default goes against your newer words (cards 4e0803f8, fa1452ff over node 0c526bf4)</td><td>a reading <span class="np">not proven</span></td></tr>
+</tbody></table>
+<details><summary>Deeper dive</summary>
+<p>The shipped claude argv per the research is <code>claude -p --output-format=stream-json --verbose --model={model}</code> with <code>api_auth_mode: subscription</code>; the adapter's module doc confirms <code>-p --output-format=stream-json --verbose</code> and says <code>--bare</code> "forces API-key auth, and the shipped claude profile is OAuth/subscription". <span class="ref">hylla-harness/src/adapters/claude.rs:4-5, 66-67</span>. Neither the research nor the refuter measured anything. orch1 did not re-read the sources, apart from F1 and F2.</p>
+</details>
+</section>
+
+<!-- 6 -->
+<section id="drop-14" aria-labelledby="s6"><h2 id="s6">6. The fourteen DROP 14 cards</h2>
+<p>Fourteen older cards touch concepts. The research proposes: build one now, bring four to you to drop, keep nine as later cards. Fates are proposals, not done. Only you drop a card.</p>
+<details><summary>The fourteen cards, one row each</summary>
+<table><thead><tr><th>#</th><th>Card</th><th>One line</th><th>Proposed fate</th></tr></thead><tbody>
+<tr><td class="n">1</td><td><code>19453c31</code></td><td>MVP BIG-3 Concepts end to end: mostly built</td><td>Check E7c, E8 and OAuth, move any gap onto <code>82fd8a93</code>, then ask you to drop it as replaced</td></tr>
+<tr><td class="n">2</td><td><code>1efac43d</code></td><td>Paper delve</td><td>Later; ask if post-MVP</td></tr>
+<tr><td class="n">3</td><td><code>237a0646</code></td><td>Measure denoising as the corpus grows</td><td>Later, after concepts work. Ask you for a post-MVP ruling</td></tr>
+<tr><td class="n">4</td><td><code>6f4f6d30</code></td><td>Community override labels refused across scopes; fault still in <code>communities.rs:95-100</code></td><td>Later. Fix before overrides get a settings or MCP surface</td></tr>
+<tr><td class="n">5</td><td><code>721e3685</code></td><td>Plan concept communities</td><td>Later, prerelease list, never dropped</td></tr>
+<tr><td class="n">6</td><td><code>7d0ae907</code></td><td>Community edge weights: built (<code>community_projection.rs:160</code>)</td><td>Drop; benchmark becomes a line on #4</td></tr>
+<tr><td class="n">7</td><td><code>3a51ff85</code></td><td>Corpus-wide concept index</td><td>Later, prerelease, linked to C11</td></tr>
+<tr><td class="n">8</td><td><code>44d54739</code></td><td>Measure what the prefilter throws away</td><td><strong>Build now</strong>: show <code>pairs_cut</code> in the C10 proof</td></tr>
+<tr><td class="n">9</td><td><code>d0926-owed-fact-check-…-prior-art-doc</code></td><td>Duplicate of #10</td><td>Drop as duplicate</td></tr>
+<tr><td class="n">10</td><td><code>research-fact-check-orgs-prior-art-2026-11-01</code></td><td>Fact-check prior art, read-only research</td><td>Later</td></tr>
+<tr><td class="n">11</td><td><code>a784fdc5</code></td><td>Settle vocabulary semantics</td><td>Later, guard on release docs, or ask you to drop it (only you drop)</td></tr>
+<tr><td class="n">12</td><td><code>planning-owed-audit-graph-2026-10-31</code></td><td>Audit graph</td><td>Fold into T5 and T6; its open question back to you</td></tr>
+<tr><td class="n">13</td><td><code>requirement-concepts-carried-dl-carried</code></td><td>Carried requirement: built (<code>extract_ready.rs:108</code>, <code>verdict.rs:85-86</code>)</td><td>Drop</td></tr>
+<tr><td class="n">14</td><td><code>older-diminishing-returns-paper-2026-11-17</code></td><td>Diminishing-returns paper</td><td>Later, for release docs. Ask you then</td></tr>
+</tbody></table>
+</details>
+<details><summary>Deeper dive</summary>
+<p>The table is from the research; this page did not open the cards or re-read the code lines they cite. Not checked by anyone yet: E7c, E8, OAuth (for #1), the community-weight benchmark (#6), the audit question (#12). <span class="np">not proven</span></p>
+</details>
+</section>
+
+<!-- 7 -->
+<section id="three-questions" aria-labelledby="s7"><h2 id="s7">7. Three questions for you</h2>
+<p>Each question stands alone. Reply forms are given; the recommendation follows each.</p>
+<div class="q"><h3 id="question-1">Question 1. Where is the record of each model call kept?</h3>
+<p>With direct API calls, the core must write down each call before it uses the reply: the model, the tokens, the cost, the time, and the reply itself, so that a crash after paying does not pay twice. Two of your earlier answers point to two places. On the ingest design you said the ledger of done work lives in the</p><blockquote>"Same database file, inside the artifact, next to the head nodes stuff."</blockquote><p>An older ruling keeps "Full call bodies … in <code>audit.db</code>". That second wording comes from a helper's read of the card and was not checked against your original answer.</p>
+<p>Context from the code: today concept work leaves only "done" marks in the artifact's file. <a href="corpus-databases-explained.html#files"><code>audit.db</code></a> already has <code>model_calls</code> and <code>model_call_bodies</code> tables, whose row is written before the send so "a call that never finished still has a record". <span class="ref">hylla-audit/src/migrate.rs:665, 678, 715</span> <span class="ck">code</span> <code>hylla-llm</code> has a recorder hook for it, but no implementation was found outside <code>hylla-llm</code>. Ticket T5 builds the record and waits on this answer.</p>
+<ul>
+<li><strong>A</strong>: in the artifact's own database, beside the ledger. One file holds the work and its replies; a resume reads one place. The artifact's file grows by the size of every reply.</li>
+<li><strong>B</strong>: the small facts (model, tokens, cost, time, which item) in the artifact's ledger, and the full bodies in <code>audit.db</code>. The artifact stays small; a replay after a crash reads the body from <code>audit.db</code> by its id. Two files must agree.</li>
+<li><strong>C</strong>: everything in <code>audit.db</code>. The artifact's file holds only "done" marks, as today.</li>
+</ul>
+<p><strong>Recommendation: B.</strong> It keeps both of your rulings as they stand. Reply "A", "B" or "C".</p></div>
+<div class="q"><h3 id="question-2">Question 2. May four of the fourteen DROP 14 cards be dropped as built or duplicate?</h3>
+<p>The four: <code>19453c31</code> (Concepts end to end, mostly built and replaced by the new tickets), <code>7d0ae907</code> (community edge weights, built), <code>d0926-owed-fact-check-organisations-prior-art-doc</code> (a duplicate of <code>research-fact-check-orgs-prior-art-2026-11-01</code>), <code>requirement-concepts-carried-dl-carried</code> (built). Three points of <code>19453c31</code> were not checked in the code (its parts E7c and E8, and the OAuth proof); any gap moves onto the new concept tickets first.</p>
+<ul>
+<li><strong>Yes</strong>: orch archives the four as Done or as a duplicate, each linked to what replaces it. Nothing is deleted, and an archived card can be opened again.</li>
+<li><strong>No</strong>: they stay. You can also name the ones to keep.</li>
+</ul>
+<p><strong>Recommendation: yes.</strong> Each is built or said twice; keeping them hides the real open work. Reply "yes", "no", or the ones to keep.</p></div>
+<div class="q"><h3 id="question-3">Question 3. May one paid probe of your OpenRouter preset run, to measure before we claim times?</h3>
+<p>Every time on this page is an estimate. Two facts decide whether the direct route does a full concept mapping in about half an hour or in hours: how many calls at once your providers accept (Wafer, Sail Research, Together, behind your preset), and whether each of them honours a JSON schema for the reply on the DeepSeek model you chose. Neither is in their documentation as far as the reader found.</p>
+<ul>
+<li><strong>Yes</strong>: one small helper sends a few hundred short calls through your preset in rising parallel steps. It reads your key by name from your settings and never prints or stores it. It writes the measured limits and the JSON-schema result on the card. The cost is well under one dollar by the listed prices (estimate). It can run only when the direct route's first piece exists, so not tonight.</li>
+<li><strong>No</strong>: the direct route is built on the estimates with a low parallel cap, and the first real run is the measure.</li>
+</ul>
+<p><strong>Recommendation: yes.</strong> It replaces guesses with numbers for well under a dollar. Reply "yes" or "no".</p></div>
+<details><summary>Deeper dive</summary>
+<p>Choices and reasons now follow the research's question text closely, lightly reworded; the context line on <code>audit.db</code> tables and the recorder is this page's. Not settled: the exact wording of the audit-body rule the research cites, and the providers' limits. <span class="np">not proven</span></p>
+</details>
+</section>
+
+<!-- 8 -->
+<section id="your-words" aria-labelledby="s8"><h2 id="s8">8. Your words beside the code</h2>
+<p>Your words, as quoted by the research (this page did not re-read them on the board), beside what the code does. Nothing here is decided.</p>
+<ul class="diff">
+<li><blockquote>"we want default to be raw api, and default will be openrouter deepseek v4 flash."</blockquote>
+Code: the shipped <code>concepts</code> workflow runs agents through a harness for both steps. <span class="ref">hylla-workflow/definitions/workflows/concepts.json</span> The direct route covers only the analogy judge, and ships no default model or provider. <span class="ref">registry.rs:1349-1355</span></li>
+<li><blockquote>"we don't want harnesses as the default for summaries and graphs. we want straight api with our own tooling for it."</blockquote>
+Code: the harness is the only route that names concepts; the shipped harness profile is a Claude subscription at 4 runs at once. <span class="ref">claude.rs:66-67; components.rs:256</span> Whether "graphs" covers concept mapping is a reading. <span class="np">not proven</span></li>
+<li><blockquote>"Users can do it with harnesses if they want , but default needs to be api!"</blockquote>
+Code: the harness route exists and works; making it a choice instead of the default is T9.</li>
+<li><blockquote>"ingest pauses until they respond, if the provider isn't reporting the cost."</blockquote>
+Code: no spend cap or pause for concept calls, per the research (T6 builds it). This page did not search for one. <span class="np">not proven</span></li>
+<li><blockquote>"of course this all happens after we get structural done, so it is queued for right after structural work."</blockquote>
+Code: the extract feed waits for every summary. That is order inside one run, a different matter from your words, which are about queue order: concepts work is queued after structural work. <span class="ref">concept_flow.rs:338</span> But nothing found starts the concepts workflow after ingest. <span class="np">not proven</span></li>
+<li>Also seen: the analogy judge refuses without a <code>settings.db</code> policy row, and none ships, so the direct route cannot run on a fresh install (F9).</li>
+</ul>
+<details><summary>Deeper dive</summary>
+<p>Context rendering lives in a client crate (<code>hylla-mcp</code>), against the rule that clients hold no core logic; T1 moves it. <span class="ref">concept_flow.rs:474-560</span> <span class="ck">code</span></p>
+</details>
+</section>
+<p class="sub">File and line references are under <code>crates/</code> unless they name another folder. "(scout)" marks a reference taken from a scout's reading that this page did not re-read.</p>
+</main>
+<script>
+document.getElementById('toolbar').hidden=false;
+document.getElementById('openall').addEventListener('click',()=>document.querySelectorAll('details').forEach(d=>d.open=true));
+document.getElementById('closeall').addEventListener('click',()=>document.querySelectorAll('details').forEach(d=>d.open=false));
+</script>
+</body></html>
