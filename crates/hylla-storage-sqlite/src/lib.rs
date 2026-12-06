@@ -674,11 +674,13 @@ pub enum SqliteError {
     /// keeps no step that brings it up. Nothing was read or written. Mirrors
     /// [`hylla_storage::StorageError::SchemaTooOld`].
     #[error(
-        "the graph database is at schema version {found}, older than this build reads (the \
+        "the {kind} database is at schema version {found}, older than this build reads (the \
          oldest it reads is {supported}), and this build keeps no step that brings it up; \
          nothing was read or written"
     )]
     SchemaTooOld {
+        /// The file's role: board or corpus.
+        kind: &'static str,
         /// The version stamped on the file; 0 for a file that holds tables
         /// and no version.
         found: i64,
@@ -1352,9 +1354,15 @@ impl From<SqliteError> for hylla_storage::StorageError {
             SqliteError::SchemaTooNew { found, supported } => {
                 hylla_storage::StorageError::SchemaTooNew { found, supported }
             }
-            SqliteError::SchemaTooOld { found, supported } => {
-                hylla_storage::StorageError::SchemaTooOld { found, supported }
-            }
+            SqliteError::SchemaTooOld {
+                kind,
+                found,
+                supported,
+            } => hylla_storage::StorageError::SchemaTooOld {
+                kind,
+                found,
+                supported,
+            },
             SqliteError::NotBuiltForCompact { feature } => {
                 hylla_storage::StorageError::NotBuiltForCompact { feature }
             }

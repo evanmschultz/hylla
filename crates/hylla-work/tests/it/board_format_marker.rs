@@ -109,6 +109,7 @@ async fn a_legacy_board_below_the_corpus_version_is_refused_and_keeps_its_stamp(
         let text = match refused {
             Err(WorkError::Storage(
                 ref error @ StorageError::SchemaTooOld {
+                    kind: "board",
                     found: f,
                     supported,
                 },

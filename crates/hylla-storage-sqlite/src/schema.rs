@@ -1999,17 +1999,20 @@ pub(crate) fn read_open_format(
     conn: &Connection,
     role: StoreRole,
 ) -> Result<BoardFormat, SqliteError> {
-    let found: i64 = conn.query_row("PRAGMA user_version", (), |row| row.get(0))?;
+    // A creator can stamp the file and publish its tables between statements.
+    let read = conn.unchecked_transaction()?;
+    let found: i64 = read.query_row("PRAGMA user_version", (), |row| row.get(0))?;
     let format = format_of_stamp(found, role)?;
     if found == 0 {
-        refuse_unstamped_tables(conn)?;
+        refuse_unstamped_tables(&read, role)?;
     }
+    read.rollback()?;
     Ok(format)
 }
 
 /// [`SqliteError::SchemaTooOld`] for a file stamped 0 that holds a table of
 /// its own; a file with none is fresh.
-fn refuse_unstamped_tables(conn: &Connection) -> Result<(), SqliteError> {
+fn refuse_unstamped_tables(conn: &Connection, role: StoreRole) -> Result<(), SqliteError> {
     let holds_a_table: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_master
                         WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\')",
@@ -2017,10 +2020,7 @@ fn refuse_unstamped_tables(conn: &Connection) -> Result<(), SqliteError> {
         |row| row.get(0),
     )?;
     if holds_a_table {
-        return Err(SqliteError::SchemaTooOld {
-            found: 0,
-            supported: CORPUS_SCHEMA_VERSION,
-        });
+        return Err(old_format(0, role));
     }
     Ok(())
 }
@@ -2037,15 +2037,23 @@ pub(crate) async fn stamp_seeded_shape_current(storage: &SqliteStorage) {
         .expect("stamp the seeded shape current");
 }
 
+fn old_format(found: i64, role: StoreRole) -> SqliteError {
+    SqliteError::SchemaTooOld {
+        kind: match role {
+            StoreRole::Work => "board",
+            StoreRole::Corpus => "corpus",
+        },
+        found,
+        supported: CORPUS_SCHEMA_VERSION,
+    }
+}
+
 fn format_of_stamp(found: i64, role: StoreRole) -> Result<BoardFormat, SqliteError> {
     if found == 0 || found == CORPUS_SCHEMA_VERSION {
         return Ok(BoardFormat::Legacy);
     }
     if found < CORPUS_SCHEMA_VERSION {
-        return Err(SqliteError::SchemaTooOld {
-            found,
-            supported: CORPUS_SCHEMA_VERSION,
-        });
+        return Err(old_format(found, role));
     }
     match role {
         StoreRole::Work if found == WORK_FORMAT_COMPACT => Ok(BoardFormat::Compact),
@@ -2087,7 +2095,7 @@ fn stamp_fresh_file(conn: &mut Connection, role: StoreRole) -> Result<(), Sqlite
     if read_schema_version(&tx, role)? != 0 {
         return Ok(tx.commit()?);
     }
-    refuse_unstamped_tables(&tx)?;
+    refuse_unstamped_tables(&tx, role)?;
     // `PRAGMA user_version` takes no bound parameter; the value is this
     // crate's own constant.
     tx.execute_batch(&format!("PRAGMA user_version = {CORPUS_SCHEMA_VERSION}"))?;
@@ -4841,9 +4849,9 @@ END;"
                 Err(SqliteError::SchemaTooNew { found, supported }) => {
                     Err(("too new", found, supported))
                 }
-                Err(SqliteError::SchemaTooOld { found, supported }) => {
-                    Err(("too old", found, supported))
-                }
+                Err(SqliteError::SchemaTooOld {
+                    found, supported, ..
+                }) => Err(("too old", found, supported)),
                 Err(other) => panic!("{name}: {other:?}"),
             };
             assert_eq!(got, want, "{name}");
@@ -4908,6 +4916,68 @@ END;"
         }
     }
 
+    #[tokio::test]
+    async fn opening_a_board_while_its_first_tables_commit_sees_one_format() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("work.db");
+        let creator = rusqlite::Connection::open(&path).expect("creator");
+        creator
+            .execute_batch("PRAGMA journal_mode=WAL")
+            .expect("WAL fixture");
+        let opener = SqliteStorage::open_local_as(&path, crate::StoreRole::Work)
+            .await
+            .expect("opener");
+        let (sent, committed) = std::sync::mpsc::channel();
+        opener.conn.with_conn_once(move |conn| {
+            let once = std::sync::Mutex::new(Some((creator, sent)));
+            conn.authorizer(Some(move |ctx: AuthContext<'_>| {
+                if matches!(ctx.action, AuthAction::Read { table_name: "sqlite_master", .. })
+                    && let Some((writer, sent)) = once.lock().expect("commit hook").take()
+                {
+                    let result = writer.execute_batch(&format!("BEGIN; CREATE TABLE first_table(id INTEGER); PRAGMA user_version={CORPUS_SCHEMA_VERSION}; COMMIT"));
+                    sent.send(result).expect("test receiver");
+                }
+                Authorization::Allow
+            }))?;
+            Ok(())
+        }).await.expect("install commit hook");
+        let result = opener.use_write_ahead_log().await;
+        committed
+            .try_recv()
+            .expect("table lookup ran")
+            .expect("creator committed");
+        result.expect("a file created by this build opens");
+    }
+
+    #[tokio::test]
+    async fn index_doors_refuse_an_unstamped_store_by_kind() {
+        for (role, kind) in [(StoreRole::Work, "board"), (StoreRole::Corpus, "corpus")] {
+            for door in ["search", "vector"] {
+                let dir = tempfile::tempdir().expect("dir");
+                let path = dir.path().join("store.db");
+                rusqlite::Connection::open(&path)
+                    .expect("fixture")
+                    .execute_batch("CREATE TABLE old_data(id INTEGER)")
+                    .expect("old table");
+                let store = SqliteStorage::open_local_as(&path, role)
+                    .await
+                    .expect("open");
+                let result = match door {
+                    "search" => store.ensure_search_schema().await,
+                    _ => store.ensure_vector_schema().await,
+                };
+                let error = result.expect_err("unstamped tables must be refused");
+                assert!(
+                    matches!(error, SqliteError::SchemaTooOld { found: 0, .. }),
+                    "{door}: {error}"
+                );
+                assert!(error.to_string().contains(kind), "{door}: {error}");
+            }
+        }
+    }
+
     /// A fresh file is stamped at the current version on its first open.
     #[tokio::test]
     async fn a_fresh_file_is_stamped_at_the_current_version() {
@@ -4949,7 +5019,7 @@ END;"
                     .expect("open");
                 let refused = storage.ensure_schema().await;
                 assert!(
-                    matches!(refused, Err(SqliteError::SchemaTooOld { found, supported })
+                    matches!(refused, Err(SqliteError::SchemaTooOld { found, supported, .. })
                         if found == stamp && supported == CORPUS_SCHEMA_VERSION),
                     "{role:?} {case}: {refused:?}"
                 );
@@ -5162,7 +5232,7 @@ END;"
         let storage = SqliteStorage::open_local(&path).await.expect("open");
         let refused = storage.ensure_schema().await;
         assert!(
-            matches!(refused, Err(SqliteError::SchemaTooOld { found: 0, supported })
+            matches!(refused, Err(SqliteError::SchemaTooOld { found: 0, supported, .. })
                 if supported == CORPUS_SCHEMA_VERSION),
             "{refused:?}"
         );

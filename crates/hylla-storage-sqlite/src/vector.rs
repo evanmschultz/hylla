@@ -316,8 +316,8 @@ impl SqliteStorage {
     ///   present but its `embedding` width is unparseable.
     /// - [`SqliteError::Backend`] if an underlying query/`execute_batch` fails.
     /// - [`SqliteError::NotBuiltForLean`] on a Lean board file, and
-    ///   [`SqliteError::SchemaTooNew`] for a stamp this build does not know,
-    ///   each before anything is written.
+    ///   [`SqliteError::SchemaTooNew`] or [`SqliteError::SchemaTooOld`] for a
+    ///   file this build cannot read, each before anything is written.
     pub async fn ensure_vector_schema(&self) -> Result<(), SqliteError> {
         let this = self.clone();
         self.conn
@@ -325,7 +325,7 @@ impl SqliteStorage {
                 // The set-up and the sweep are shaped for Legacy and Compact
                 // tables, so a Lean file, or a stamp this build does not
                 // know, is refused before either runs.
-                let format = crate::schema::read_board_format(conn, this.role)?;
+                let format = crate::schema::read_open_format(conn, this.role)?;
                 crate::schema::refuse_lean(format, "the vector index")?;
                 let layout = crate::schema::layout_of(format);
                 this.vector_schema_door(conn, layout, &crate::schema::UpgradeGuard)?;

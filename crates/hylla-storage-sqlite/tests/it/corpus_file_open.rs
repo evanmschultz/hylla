@@ -214,7 +214,13 @@ async fn a_corpus_file_this_build_cannot_read_is_refused_with_its_bytes_and_fold
             Err(SqliteError::SchemaTooNew { found, .. }) if stamp > current => {
                 assert_eq!(found, stamp, "{case}");
             }
-            Err(ref error @ SqliteError::SchemaTooOld { found, supported }) if stamp < current => {
+            Err(
+                ref error @ SqliteError::SchemaTooOld {
+                    found,
+                    supported,
+                    kind: "corpus",
+                },
+            ) if stamp < current => {
                 assert_eq!((found, supported), (stamp, current), "{case}");
                 let text = error.to_string();
                 assert!(!text.contains("ingest"), "{case}: {text}");

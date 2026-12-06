@@ -194,15 +194,15 @@ impl SqliteStorage {
     /// an already-initialized database.
     ///
     /// # Errors
-    /// Returns [`SqliteError::Backend`] if the underlying `execute_batch`
-    /// call fails.
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an
+    /// unsupported file, before index setup; [`SqliteError::Backend`] if a statement fails.
     pub async fn ensure_search_schema(&self) -> Result<(), SqliteError> {
         let role = self.role();
         self.conn
             .with_conn(move |conn| {
                 // The stamp decides which index the file keeps, so a Compact
                 // file never gets the Legacy one from this door either.
-                let format = crate::schema::read_board_format(conn, role)?;
+                let format = crate::schema::read_open_format(conn, role)?;
                 let layout = crate::schema::layout_of(format);
                 crate::schema::ensure_search_schema_for(conn, layout, format)
             })
