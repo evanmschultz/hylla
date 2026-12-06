@@ -12,12 +12,6 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// Default retention window: 30 days (OQ7 resolved). Settable per [`AuditDb::gc`]
-/// call; [`Retention::default`] returns this.
-///
-/// [`AuditDb::gc`]: crate::AuditDb::gc
-pub const DEFAULT_RETENTION_DAYS: u64 = 30;
-
 /// A completed agent run's metadata — one row of the `runs` table.
 ///
 /// The identity (`run_id`) and every timestamp are caller-supplied: promotion
@@ -537,8 +531,9 @@ pub enum AdmissionLineage {
     },
 }
 
-/// The retention policy handed to [`AuditDb::gc`]. Default = a 30-day window
-/// ([`DEFAULT_RETENTION_DAYS`]); `Forever` disables pruning entirely.
+/// The retention policy handed to [`AuditDb::gc`]. It has no default: the
+/// caller passes the window its declaration names; `Forever` disables pruning
+/// entirely.
 ///
 /// [`AuditDb::gc`]: crate::AuditDb::gc
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -551,12 +546,6 @@ pub enum Retention {
     ///
     /// [`AuditDb::gc`]: crate::AuditDb::gc
     Forever,
-}
-
-impl Default for Retention {
-    fn default() -> Self {
-        Retention::Window(Duration::from_secs(DEFAULT_RETENTION_DAYS * 24 * 60 * 60))
-    }
 }
 
 /// What a [`AuditDb::gc`] pass pruned — NEVER a silent cap. The same counts are
@@ -573,6 +562,30 @@ pub struct GcReport {
     /// Number of `workflow_audits` rows deleted: reports written before the
     /// cutoff.
     pub pruned_workflow_audits: u64,
+}
+
+/// One retention pass as `gc_log` journals it: a pass of [`AuditDb::gc`] or of
+/// [`AuditDb::gc_model_calls`], whose counters the other kind leaves at zero.
+///
+/// [`AuditDb::gc`]: crate::AuditDb::gc
+/// [`AuditDb::gc_model_calls`]: crate::AuditDb::gc_model_calls
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GcPass {
+    /// The `now_ms` the pass was given, epoch millis.
+    pub at_ms: i64,
+    /// The retention the pass applied, as journalled: `window_ms:<n>`,
+    /// `forever`, or a model-call label.
+    pub retention: String,
+    /// `runs` rows deleted.
+    pub pruned_runs: u64,
+    /// `tool_calls` rows deleted.
+    pub pruned_calls: u64,
+    /// `workflow_audits` rows deleted.
+    pub pruned_workflow_audits: u64,
+    /// Model calls whose bodies were removed.
+    pub compacted_model_calls: u64,
+    /// Model calls removed whole.
+    pub pruned_model_calls: u64,
 }
 
 /// The retention policy handed to [`AuditDb::gc_model_calls`]. Each window is

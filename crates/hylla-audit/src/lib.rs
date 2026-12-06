@@ -18,14 +18,16 @@
 //!   stream + contributions in ONE transaction (row count == input length).
 //! - Query reads are cursor-drained ([`Listing`], no silent caps):
 //!   limit-less reads drain fully, an explicit `limit` reports truncation.
-//! - [`AuditDb::gc`] prunes by retention window and REPORTS what it removed
-//!   ([`GcReport`]), journaling every pass to `gc_log` — never a silent cap.
+//! - [`AuditDb::gc`] prunes by retention window in bounded batches and REPORTS
+//!   what it removed ([`GcReport`]), journaling each batch to `gc_log` — never
+//!   a silent cap.
+//!   [`AuditDb::gc_log`] reads the journal back.
 //! - [`AuditDb::begin_model_call`] records one model call and its request body
 //!   before the send; [`AuditDb::finish_model_call`] adds the outcome and the
 //!   response body after it.
 //! - [`AuditDb::gc_model_calls`] removes old model calls whole, then the
-//!   bodies of the remaining old calls, by [`ModelCallRetention`], journaling
-//!   each pass to `gc_log` like [`AuditDb::gc`].
+//!   bodies of the remaining old calls, by [`ModelCallRetention`], in bounded
+//!   batches journalled to `gc_log` like [`AuditDb::gc`].
 //! - This crate reads no clock: all timestamps (`*_ms`, `now_ms`) are
 //!   caller-supplied, keeping tests deterministic and time policy external.
 
@@ -40,12 +42,11 @@ pub use error::{AuditError, BackendError};
 use error::SealDriverError;
 pub use migrate::SCHEMA_VERSION;
 pub use model::{
-    AdmissionLineage, AdmissionRecord, Contribution, DEFAULT_RETENTION_DAYS, GcReport,
-    LifecycleRun, LifecycleToolCall, Listing, LiveRunFinish, LiveRunStart, LiveToolCallFinish,
-    LiveToolCallStart, ModelCallBodies, ModelCallBodiesRead, ModelCallEnd, ModelCallGcReport,
-    ModelCallOutcome, ModelCallRecord, ModelCallRetention, ModelCallStart, ModelCallWrite,
-    PromoteReport, Retention, RunLifecycle, RunMeta, ToolCallLifecycle, ToolCallRecord,
-    WorkflowAudit,
+    AdmissionLineage, AdmissionRecord, Contribution, GcPass, GcReport, LifecycleRun,
+    LifecycleToolCall, Listing, LiveRunFinish, LiveRunStart, LiveToolCallFinish, LiveToolCallStart,
+    ModelCallBodies, ModelCallBodiesRead, ModelCallEnd, ModelCallGcReport, ModelCallOutcome,
+    ModelCallRecord, ModelCallRetention, ModelCallStart, ModelCallWrite, PromoteReport, Retention,
+    RunLifecycle, RunMeta, ToolCallLifecycle, ToolCallRecord, WorkflowAudit,
 };
 
 use std::sync::Arc;
@@ -840,107 +841,101 @@ impl AuditDb {
     /// NO SILENT CAP. [`Retention::Forever`] prunes nothing but
     /// still writes a zero-count `gc_log` row (an auditable "kept all").
     ///
-    /// Age anchor is `COALESCE(ended_at, started_at)`: a run with no recorded
-    /// end ages from its start, so an in-flight-that-crashed run cannot linger
-    /// forever. Stored times compare as text, which is time order.
+    /// A closed run ages from its end. An open run ages from its newest tool
+    /// call, or from its start when it has none: a live run that works keeps
+    /// recording, and a run whose server was killed goes once its last call is
+    /// older than the window. Stored times compare as text, which is time order.
+    ///
+    /// The pass deletes in batches of at most [`GC_BATCH`] runs and
+    /// [`GC_BATCH`] reports, each batch one `IMMEDIATE` transaction that also
+    /// writes its own `gc_log` row, so a writer waits behind one batch, never
+    /// the whole backlog, and every row removed is journalled with its batch. A
+    /// pass whose backlog fits one batch writes one row.
     ///
     /// # Errors
     /// [`AuditError::Time`] for a `now_ms` outside the years 0000 to 9999;
-    /// driver failures (rolled back — the prune + journal are one transaction).
+    /// driver failures, which roll back the failing batch and leave the batches
+    /// before it, each with its journal row.
     pub async fn gc(&self, retention: Retention, now_ms: i64) -> Result<GcReport, AuditError> {
+        self.gc_in_batches(retention, now_ms, GC_BATCH).await
+    }
+
+    /// [`Self::gc`] in batches of at most `batch` runs and `batch` reports.
+    async fn gc_in_batches(
+        &self,
+        retention: Retention,
+        now_ms: i64,
+        batch: usize,
+    ) -> Result<GcReport, AuditError> {
         let now_at = stored_at(now_ms)?;
         let (label, cutoff) = match &retention {
-            // Saturate an implausibly-huge window to i64::MAX rather than panic;
-            // still bounded, still deterministic.
             Retention::Window(w) => {
-                let window_ms = i64::try_from(w.as_millis()).unwrap_or(i64::MAX);
-                // No stored time is older than the earliest storable one, so a
-                // cutoff before it prunes exactly what the true cutoff would:
-                // nothing.
-                let cutoff_ms = now_ms
-                    .saturating_sub(window_ms)
-                    .max(hylla_sqlite::utc::MIN_MS);
+                let window_ms = window_ms(*w);
                 (
                     format!("window_ms:{window_ms}"),
-                    Some(stored_at(cutoff_ms)?),
+                    Some(cutoff_at(now_ms, window_ms)?),
                 )
             }
             Retention::Forever => ("forever".to_owned(), None),
         };
-
-        self.write(move |tx| {
-            let report = match &cutoff {
-                None => GcReport {
-                    pruned_runs: 0,
-                    pruned_calls: 0,
-                    pruned_workflow_audits: 0,
-                },
-                Some(cutoff) => {
-                    let cutoff = cutoff.as_str();
-                    // Count children BEFORE deleting so the report is exact, then
-                    // delete children first (contributions are not journaled —
-                    // gc_log records runs, calls and reports), parent last.
-                    let pruned_calls = count_text(
-                        tx,
-                        "SELECT COUNT(*) FROM tool_calls WHERE run_id IN \
-                         (SELECT run_id FROM runs WHERE COALESCE(ended_at, started_at) < ?1)",
-                        cutoff,
-                    )?;
-                    let pruned_runs = count_text(
-                        tx,
-                        "SELECT COUNT(*) FROM runs WHERE COALESCE(ended_at, started_at) < ?1",
-                        cutoff,
-                    )?;
-
-                    let expired = "run_id IN (SELECT run_id FROM runs WHERE \
-                                   COALESCE(ended_at, started_at) < ?1)";
-                    tx.execute(&format!("DELETE FROM tool_calls WHERE {expired}"), [cutoff])
-                        .seal()?;
+        let limit = i64::try_from(batch).unwrap_or(i64::MAX);
+        let mut total = GcReport {
+            pruned_runs: 0,
+            pruned_calls: 0,
+            pruned_workflow_audits: 0,
+        };
+        loop {
+            let (now_at, label, cutoff) = (now_at.clone(), label.clone(), cutoff.clone());
+            let report = self
+                .write(move |tx| {
+                    let report = match &cutoff {
+                        None => GcReport {
+                            pruned_runs: 0,
+                            pruned_calls: 0,
+                            pruned_workflow_audits: 0,
+                        },
+                        Some(cutoff) => gc_batch(tx, cutoff, limit)?,
+                    };
                     tx.execute(
-                        &format!("DELETE FROM contributions WHERE {expired}"),
-                        [cutoff],
+                        "INSERT INTO gc_log \
+                         (at, retention, pruned_runs, pruned_calls, pruned_workflow_audits) \
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![
+                            now_at,
+                            label,
+                            report.pruned_runs as i64,
+                            report.pruned_calls as i64,
+                            report.pruned_workflow_audits as i64,
+                        ],
                     )
                     .seal()?;
-                    tx.execute(
-                        "DELETE FROM runs WHERE COALESCE(ended_at, started_at) < ?1",
-                        [cutoff],
-                    )
-                    .seal()?;
-                    // A report ages from when it was written: the runs it was computed from are
-                    // older still, so they are already past the window with it.
-                    let pruned_workflow_audits = count_text(
-                        tx,
-                        "SELECT COUNT(*) FROM workflow_audits WHERE created_at < ?1",
-                        cutoff,
-                    )?;
-                    tx.execute(
-                        "DELETE FROM workflow_audits WHERE created_at < ?1",
-                        [cutoff],
-                    )
-                    .seal()?;
+                    Ok(report)
+                })
+                .await?;
+            total.pruned_runs += report.pruned_runs;
+            total.pruned_calls += report.pruned_calls;
+            total.pruned_workflow_audits += report.pruned_workflow_audits;
+            let full = |n: u64| usize::try_from(n).is_ok_and(|n| n >= batch);
+            if !full(report.pruned_runs) && !full(report.pruned_workflow_audits) {
+                return Ok(total);
+            }
+        }
+    }
 
-                    GcReport {
-                        pruned_runs,
-                        pruned_calls,
-                        pruned_workflow_audits,
-                    }
-                }
-            };
-
-            tx.execute(
-                "INSERT INTO gc_log \
-                 (at, retention, pruned_runs, pruned_calls, pruned_workflow_audits) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    now_at,
-                    label,
-                    report.pruned_runs as i64,
-                    report.pruned_calls as i64,
-                    report.pruned_workflow_audits as i64,
-                ],
+    /// Lists every retention pass `gc_log` journals, oldest first, cursor-drained.
+    ///
+    /// # Errors
+    /// Reconstruction or driver failures.
+    pub async fn gc_log(&self, limit: Option<usize>) -> Result<Listing<GcPass>, AuditError> {
+        self.with_conn(move |conn| {
+            list_drained(
+                conn,
+                "SELECT at, retention, pruned_runs, pruned_calls, pruned_workflow_audits, \
+                 compacted_model_calls, pruned_model_calls FROM gc_log ORDER BY gc_id",
+                Vec::new(),
+                limit,
+                gc_pass_from_row,
             )
-            .seal()?;
-            Ok(report)
         })
         .await
     }
@@ -1485,21 +1480,37 @@ impl AuditDb {
     /// bodies and are marked compacted at `now_ms`. A call started exactly
     /// at a cutoff is kept. A pending call ages by its start like any other.
     ///
-    /// One `IMMEDIATE` transaction holds both steps and one `gc_log` row with
-    /// their exact counts, written also when nothing went. Runs, tool calls,
-    /// workflow audits and admissions are not touched.
+    /// The pass runs in batches of at most [`GC_BATCH`] calls removed and
+    /// [`GC_BATCH`] calls compacted, each batch one `IMMEDIATE` transaction
+    /// that also writes its own `gc_log` row with its exact counts, so a writer
+    /// waits behind one batch, never the whole backlog. Compaction starts once
+    /// no call is left to remove, so no call is counted both ways. A pass whose
+    /// backlog fits one batch writes one row, also when nothing went. Runs, tool
+    /// calls, workflow audits and admissions are not touched.
     ///
     /// # Errors
     /// [`AuditError::InvalidModelCallRetention`] or [`AuditError::Time`] before
     /// any write. The windows are compared in whole milliseconds, each held
     /// at `i64::MAX`, so two windows that both reach that bound are refused
     /// as equal. [`AuditError::CorruptRow`] when the body rows removed do not
-    /// match the calls compacted; backend failures otherwise. Every failure
-    /// rolls back the whole pass.
+    /// match the calls compacted; backend failures otherwise. A failure rolls
+    /// back its batch and leaves the batches before it, each with its journal
+    /// row.
     pub async fn gc_model_calls(
         &self,
         retention: ModelCallRetention,
         now_ms: i64,
+    ) -> Result<ModelCallGcReport, AuditError> {
+        self.gc_model_calls_in_batches(retention, now_ms, GC_BATCH)
+            .await
+    }
+
+    /// [`Self::gc_model_calls`] in batches of at most `batch` calls each way.
+    async fn gc_model_calls_in_batches(
+        &self,
+        retention: ModelCallRetention,
+        now_ms: i64,
+        batch: usize,
     ) -> Result<ModelCallGcReport, AuditError> {
         let compact_ms = window_ms(retention.compact_after);
         let delete_ms = retention.delete_after.map(window_ms);
@@ -1528,66 +1539,70 @@ impl AuditDb {
             None => "delete:never".to_owned(),
         };
         let label = format!("model_calls compact_ms:{compact_ms} {delete_label}");
+        let limit = i64::try_from(batch).unwrap_or(i64::MAX);
+        let full = move |n: u64| usize::try_from(n).is_ok_and(|n| n >= batch);
 
-        self.write(move |tx| {
-            let pruned_model_calls = match &delete_cutoff {
-                None => 0,
-                Some(cutoff) => {
+        let mut total = ModelCallGcReport {
+            compacted_model_calls: 0,
+            pruned_model_calls: 0,
+        };
+        loop {
+            let (now_at, label) = (now_at.clone(), label.clone());
+            let (compact_cutoff, delete_cutoff) = (compact_cutoff.clone(), delete_cutoff.clone());
+            let report = self
+                .write(move |tx| {
+                    let pruned_model_calls = match &delete_cutoff {
+                        None => 0,
+                        Some(cutoff) => {
+                            let gone: Vec<String> = query_all(
+                                tx,
+                                "SELECT call_id FROM model_calls WHERE started_at < ?1 \
+                                 ORDER BY started_at, call_id LIMIT ?2",
+                                params![cutoff, limit],
+                                |row| row.get(0),
+                            )?;
+                            for call_id in &gone {
+                                tx.execute(
+                                    "DELETE FROM model_call_bodies WHERE call_id = ?1",
+                                    [call_id],
+                                )
+                                .seal()?;
+                                tx.execute("DELETE FROM model_calls WHERE call_id = ?1", [call_id])
+                                    .seal()?;
+                            }
+                            gone.len() as u64
+                        }
+                    };
+                    let compacted_model_calls = if full(pruned_model_calls) {
+                        0
+                    } else {
+                        compact_model_calls(tx, &compact_cutoff, &now_at, limit)?
+                    };
                     tx.execute(
-                        "DELETE FROM model_call_bodies WHERE call_id IN \
-                         (SELECT call_id FROM model_calls WHERE started_at < ?1)",
-                        [cutoff],
+                        "INSERT INTO gc_log \
+                         (at, retention, pruned_runs, pruned_calls, pruned_workflow_audits, \
+                          compacted_model_calls, pruned_model_calls) \
+                         VALUES (?1, ?2, 0, 0, 0, ?3, ?4)",
+                        params![
+                            now_at,
+                            label,
+                            compacted_model_calls as i64,
+                            pruned_model_calls as i64,
+                        ],
                     )
                     .seal()?;
-                    tx.execute("DELETE FROM model_calls WHERE started_at < ?1", [cutoff])
-                        .seal()? as u64
-                }
-            };
-
-            // Only a call that still holds a body row is compacted, so a call
-            // missing its bodies by fault stays visible as a fault.
-            let compacted_model_calls = tx
-                .execute(
-                    "UPDATE model_calls SET compacted_at = ?2 \
-                     WHERE started_at < ?1 AND compacted_at IS NULL \
-                     AND call_id IN (SELECT call_id FROM model_call_bodies)",
-                    params![compact_cutoff, now_at],
-                )
-                .seal()? as u64;
-            let removed_bodies = tx
-                .execute(
-                    "DELETE FROM model_call_bodies WHERE call_id IN \
-                     (SELECT call_id FROM model_calls \
-                      WHERE started_at < ?1 AND compacted_at IS NOT NULL)",
-                    [&compact_cutoff],
-                )
-                .seal()? as u64;
-            if removed_bodies != compacted_model_calls {
-                return Err(AuditError::corrupt(format!(
-                    "model call retention marked {compacted_model_calls} calls compacted \
-                     but removed {removed_bodies} body rows"
-                )));
+                    Ok(ModelCallGcReport {
+                        compacted_model_calls,
+                        pruned_model_calls,
+                    })
+                })
+                .await?;
+            total.compacted_model_calls += report.compacted_model_calls;
+            total.pruned_model_calls += report.pruned_model_calls;
+            if !full(report.pruned_model_calls) && !full(report.compacted_model_calls) {
+                return Ok(total);
             }
-
-            tx.execute(
-                "INSERT INTO gc_log \
-                 (at, retention, pruned_runs, pruned_calls, pruned_workflow_audits, \
-                  compacted_model_calls, pruned_model_calls) \
-                 VALUES (?1, ?2, 0, 0, 0, ?3, ?4)",
-                params![
-                    now_at,
-                    label,
-                    compacted_model_calls as i64,
-                    pruned_model_calls as i64,
-                ],
-            )
-            .seal()?;
-            Ok(ModelCallGcReport {
-                compacted_model_calls,
-                pruned_model_calls,
-            })
-        })
-        .await
+        }
     }
 
     /// One list read keyed on a single text value, on its own turn.
@@ -1630,6 +1645,30 @@ fn admission_from_row(row: &Row<'_>) -> rusqlite::Result<AdmissionRecord> {
         artifact_id: row.get(8)?,
         branch: row.get(9)?,
         snapshot: row.get(10)?,
+    })
+}
+
+/// Decodes one [`AuditDb::gc_log`] row. A negative count is a conversion
+/// failure naming its column.
+fn gc_pass_from_row(row: &Row<'_>) -> rusqlite::Result<GcPass> {
+    let count = |idx: usize| -> rusqlite::Result<u64> {
+        let stored: i64 = row.get(idx)?;
+        u64::try_from(stored).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(
+                idx,
+                rusqlite::types::Type::Integer,
+                Box::new(e),
+            )
+        })
+    };
+    Ok(GcPass {
+        at_ms: ms_at(row, 0)?,
+        retention: row.get(1)?,
+        pruned_runs: count(2)?,
+        pruned_calls: count(3)?,
+        pruned_workflow_audits: count(4)?,
+        compacted_model_calls: count(5)?,
+        pruned_model_calls: count(6)?,
     })
 }
 
@@ -2331,6 +2370,89 @@ fn ms_at_opt(row: &Row<'_>, idx: usize) -> rusqlite::Result<Option<i64>> {
         })
     })
     .transpose()
+}
+
+/// The most runs, workflow audit reports or model calls one retention
+/// transaction removes or compacts. Small enough that one transaction stays
+/// short, so a writer waits behind one batch of a large backlog, never all of
+/// it; large enough that a daily pass over an ordinary day takes one.
+pub const GC_BATCH: usize = 500;
+
+/// One batch of [`AuditDb::gc`]: at most `limit` runs past `cutoff`, each with
+/// its tool calls and contributions, and at most `limit` reports written before
+/// it. The runs are chosen before any is deleted, so a run's age is read from
+/// calls that are all still there.
+fn gc_batch(tx: &Transaction<'_>, cutoff: &str, limit: i64) -> Result<GcReport, AuditError> {
+    let expired: Vec<String> = query_all(
+        tx,
+        "SELECT run_id FROM runs WHERE COALESCE(ended_at, \
+         (SELECT MAX(at) FROM tool_calls WHERE tool_calls.run_id = runs.run_id), started_at) < ?1 \
+         ORDER BY run_id LIMIT ?2",
+        params![cutoff, limit],
+        |row| row.get(0),
+    )?;
+    let mut pruned_calls = 0;
+    for run_id in &expired {
+        pruned_calls += tx
+            .execute("DELETE FROM tool_calls WHERE run_id = ?1", [run_id])
+            .seal()? as u64;
+        tx.execute("DELETE FROM contributions WHERE run_id = ?1", [run_id])
+            .seal()?;
+        tx.execute("DELETE FROM runs WHERE run_id = ?1", [run_id])
+            .seal()?;
+    }
+    // A report ages from when it was written: the runs it was computed from are
+    // older still, so they are already past the window with it.
+    let pruned_workflow_audits = tx
+        .execute(
+            "DELETE FROM workflow_audits WHERE workflow_run_id IN \
+             (SELECT workflow_run_id FROM workflow_audits WHERE created_at < ?1 LIMIT ?2)",
+            params![cutoff, limit],
+        )
+        .seal()? as u64;
+    Ok(GcReport {
+        pruned_runs: expired.len() as u64,
+        pruned_calls,
+        pruned_workflow_audits,
+    })
+}
+
+/// One compaction batch of [`AuditDb::gc_model_calls`]: at most `limit` calls
+/// started before `cutoff` lose their bodies and are marked compacted at
+/// `now_at`. Only a call that still holds a body row is compacted, so a call
+/// missing its bodies by fault stays visible as a fault; a compacted call that
+/// still holds a body is one too, and fails the batch.
+fn compact_model_calls(
+    tx: &Transaction<'_>,
+    cutoff: &str,
+    now_at: &str,
+    limit: i64,
+) -> Result<u64, AuditError> {
+    let compacted = tx
+        .execute(
+            "UPDATE model_calls SET compacted_at = ?2 WHERE call_id IN \
+             (SELECT call_id FROM model_calls \
+              WHERE started_at < ?1 AND compacted_at IS NULL \
+              AND call_id IN (SELECT call_id FROM model_call_bodies) \
+              ORDER BY started_at, call_id LIMIT ?3)",
+            params![cutoff, now_at, limit],
+        )
+        .seal()? as u64;
+    let removed_bodies = tx
+        .execute(
+            "DELETE FROM model_call_bodies WHERE call_id IN \
+             (SELECT call_id FROM model_calls \
+              WHERE started_at < ?1 AND compacted_at IS NOT NULL)",
+            [cutoff],
+        )
+        .seal()? as u64;
+    if removed_bodies != compacted {
+        return Err(AuditError::corrupt(format!(
+            "model call retention marked {compacted} calls compacted \
+             but removed {removed_bodies} body rows"
+        )));
+    }
+    Ok(compacted)
 }
 
 /// Runs a scalar `COUNT(*)` with a single TEXT `?1` parameter (e.g. a `run_id`
@@ -3814,6 +3936,277 @@ mod tests {
         assert_eq!(passes, [2]);
     }
 
+    /// The journal reads back each pass in the order it ran, with the time it was given, its
+    /// retention and its exact counts; a limit cuts the list and says so.
+    #[tokio::test]
+    async fn gc_log_reads_back_each_pass_in_order() {
+        use std::time::Duration;
+        let db = AuditDb::open_in_memory().await.expect("open");
+        db.promote(&run("old", None, "a", 1_000), &[call(0), call(1)], &[])
+            .await
+            .expect("old");
+        db.gc(Retention::Window(Duration::from_millis(2_000)), 10_000)
+            .await
+            .expect("window");
+        db.gc(Retention::Forever, 20_000).await.expect("forever");
+
+        let all = db.gc_log(None).await.expect("journal");
+        assert!(!all.truncated);
+        assert_eq!(
+            all.items,
+            [
+                GcPass {
+                    at_ms: 10_000,
+                    retention: "window_ms:2000".to_owned(),
+                    pruned_runs: 1,
+                    pruned_calls: 2,
+                    pruned_workflow_audits: 0,
+                    compacted_model_calls: 0,
+                    pruned_model_calls: 0,
+                },
+                GcPass {
+                    at_ms: 20_000,
+                    retention: "forever".to_owned(),
+                    pruned_runs: 0,
+                    pruned_calls: 0,
+                    pruned_workflow_audits: 0,
+                    compacted_model_calls: 0,
+                    pruned_model_calls: 0,
+                },
+            ]
+        );
+        let first = db.gc_log(Some(1)).await.expect("journal");
+        assert!(first.truncated);
+        assert_eq!(first.items, all.items[..1]);
+    }
+
+    /// A backlog larger than one batch goes in several transactions, each with its own
+    /// `gc_log` row and counts, and the pass reports their sum; a young run stays.
+    #[tokio::test]
+    async fn gc_takes_a_backlog_larger_than_one_batch_in_several_journalled_transactions() {
+        let db = AuditDb::open_in_memory().await.expect("open");
+        for i in 0..5 {
+            db.promote(&run(&format!("old-{i}"), None, "a", 1_000), &[call(0)], &[])
+                .await
+                .expect("old");
+        }
+        for i in 0..3 {
+            db.record_workflow_audit(&WorkflowAudit {
+                created_ms: 1_000,
+                ..workflow_audit(&format!("wr-{i}"), "{}")
+            })
+            .await
+            .expect("report");
+        }
+        db.promote(&run("young", None, "a", 9_000), &[call(0)], &[])
+            .await
+            .expect("young");
+
+        let report = db
+            .gc_in_batches(Retention::Window(Duration::from_millis(2_000)), 10_000, 2)
+            .await
+            .expect("gc");
+
+        assert_eq!(
+            report,
+            GcReport {
+                pruned_runs: 5,
+                pruned_calls: 5,
+                pruned_workflow_audits: 3,
+            }
+        );
+        let batches: Vec<(u64, u64, u64)> = db
+            .gc_log(None)
+            .await
+            .expect("journal")
+            .items
+            .iter()
+            .map(|pass| {
+                (
+                    pass.pruned_runs,
+                    pass.pruned_calls,
+                    pass.pruned_workflow_audits,
+                )
+            })
+            .collect();
+        assert_eq!(batches, [(2, 2, 2), (2, 2, 1), (1, 1, 0)]);
+        assert!(db.run("young").await.expect("read").is_some());
+    }
+
+    fn model_start(call_id: &str, started_ms: i64) -> ModelCallStart {
+        ModelCallStart {
+            call_id: call_id.to_owned(),
+            label: "api".to_owned(),
+            run_id: None,
+            workflow_run_id: None,
+            step_key: None,
+            item_id: None,
+            attempt: None,
+            round: None,
+            provider: "local".to_owned(),
+            model: "m".to_owned(),
+            endpoint: "chat/completions".to_owned(),
+            started_ms,
+            request_body: "{}".to_owned(),
+            request_xxh64: "00aa".to_owned(),
+        }
+    }
+
+    /// A model call backlog larger than one batch goes in several transactions, each with its
+    /// own `gc_log` row: calls are removed first, and compaction starts once none is left to
+    /// remove, so no call is counted both ways.
+    #[tokio::test]
+    async fn gc_model_calls_takes_a_backlog_larger_than_one_batch_in_several_transactions() {
+        let db = AuditDb::open_in_memory().await.expect("open");
+        for (prefix, started_ms) in [("gone", 1_000), ("compacted", 5_000), ("kept", 9_000)] {
+            for i in 0..3 {
+                db.begin_model_call(&model_start(&format!("{prefix}-{i}"), started_ms))
+                    .await
+                    .expect("call");
+            }
+        }
+        let retention = ModelCallRetention {
+            compact_after: Duration::from_millis(4_000),
+            delete_after: Some(Duration::from_millis(8_000)),
+        };
+
+        let report = db
+            .gc_model_calls_in_batches(retention, 10_000, 2)
+            .await
+            .expect("gc");
+
+        assert_eq!(
+            report,
+            ModelCallGcReport {
+                compacted_model_calls: 3,
+                pruned_model_calls: 3,
+            }
+        );
+        let batches: Vec<(u64, u64)> = db
+            .gc_log(None)
+            .await
+            .expect("journal")
+            .items
+            .iter()
+            .map(|pass| (pass.pruned_model_calls, pass.compacted_model_calls))
+            .collect();
+        assert_eq!(batches, [(2, 0), (1, 2), (0, 1)]);
+        for i in 0..3 {
+            for (prefix, kept_bodies) in [("compacted", false), ("kept", true)] {
+                let read = db
+                    .model_call_bodies(&format!("{prefix}-{i}"))
+                    .await
+                    .expect("read");
+                assert_eq!(
+                    matches!(read, ModelCallBodiesRead::Stored(_)),
+                    kept_bodies,
+                    "{prefix}-{i}: {read:?}"
+                );
+            }
+        }
+    }
+
+    /// An open run ages from its newest tool call, or from its start when it has none; a closed
+    /// run ages from its end. So a live run that works is kept and goes on recording, and a run
+    /// whose server was killed goes once its last call is older than the window.
+    #[tokio::test]
+    async fn gc_ages_an_open_run_from_its_newest_call_else_its_start_and_a_closed_run_from_its_end()
+    {
+        // The cutoff is 49_000.
+        const NOW: i64 = 51_000;
+        let window = Retention::Window(Duration::from_millis(2_000));
+        for (case, started_ms, calls_at, ended_ms, kept) in [
+            (
+                "open, newest call in the window",
+                10_000,
+                vec![12_000, 50_000],
+                None,
+                true,
+            ),
+            (
+                "open, newest call before the window",
+                10_000,
+                vec![12_000, 13_000],
+                None,
+                false,
+            ),
+            (
+                "open, no call, started in the window",
+                50_000,
+                vec![],
+                None,
+                true,
+            ),
+            (
+                "open, no call, started before the window",
+                10_000,
+                vec![],
+                None,
+                false,
+            ),
+            (
+                "closed in the window, its call before it",
+                10_000,
+                vec![12_000],
+                Some(50_000),
+                true,
+            ),
+            (
+                "closed before the window",
+                10_000,
+                vec![12_000],
+                Some(20_000),
+                false,
+            ),
+        ] {
+            let db = AuditDb::open_in_memory().await.expect("open");
+            db.start_live_run(&LiveRunStart {
+                started_ms,
+                ..live_run("r")
+            })
+            .await
+            .expect("start");
+            for ts_ms in &calls_at {
+                let started = db
+                    .start_live_tool_call(
+                        "r",
+                        &LiveToolCallStart {
+                            ts_ms: *ts_ms,
+                            ..live_call("t")
+                        },
+                    )
+                    .await
+                    .expect("call");
+                db.finish_live_tool_call("r", started.record.seq, &live_call_finish("d"))
+                    .await
+                    .expect("finish call");
+            }
+            if let Some(ended_ms) = ended_ms {
+                db.finish_live_run(
+                    "r",
+                    &LiveRunFinish {
+                        ended_ms,
+                        ..live_run_finish()
+                    },
+                )
+                .await
+                .expect("finish run");
+            }
+
+            let report = db.gc(window.clone(), NOW).await.expect("gc");
+
+            let calls = u64::try_from(calls_at.len()).expect("small");
+            let want = if kept { (0, 0) } else { (1, calls) };
+            assert_eq!((report.pruned_runs, report.pruned_calls), want, "{case}");
+            assert_eq!(db.run("r").await.expect("read").is_some(), kept, "{case}");
+            if kept && ended_ms.is_none() {
+                db.start_live_tool_call("r", &live_call("after"))
+                    .await
+                    .unwrap_or_else(|e| panic!("{case}: the kept live run takes a call: {e}"));
+            }
+        }
+    }
+
     /// Migration is idempotent across re-opens and a future version is rejected.
     #[tokio::test]
     async fn migration_idempotent_and_future_version_rejected() {
@@ -4281,16 +4674,6 @@ mod tests {
                 workflow_run_ids: vec!["wf-a".to_owned(), "wf-b".to_owned()],
             },
             "both identities reported, no arbitrary winner"
-        );
-    }
-
-    /// The default retention is a 30-day window ([`DEFAULT_RETENTION_DAYS`]).
-    #[test]
-    fn default_retention_is_thirty_days() {
-        use std::time::Duration;
-        assert_eq!(
-            Retention::default(),
-            Retention::Window(Duration::from_secs(30 * 24 * 60 * 60))
         );
     }
 
