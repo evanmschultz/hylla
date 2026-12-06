@@ -1,4 +1,4 @@
-# Constitution detail — §3 quality bar
+# Constitution detail — quality bar
 
 > Detail tier of the constitution, same authority.
 > "this file" below means the constitution. Read this before judging a numeric target, planning
@@ -6,7 +6,7 @@
 
 Every change judged against ALL of these, not just "it works":
 
-**Product-priority + optimization rule (DL-111; shared single source):** make intended
+**Product-priority + optimization rule:** make intended
 functionality work end to end; make it correct, data-safe, secure; make it usable, visually
 sound, professionally finished; preserve useful bounded parallelism; THEN optimize exact
 latency, frame rate, artifact size. Performance stays first-class: this rule does NOT excuse
@@ -15,7 +15,7 @@ startup/load, camera/paint, FPS values = measured goals + regression telemetry, 
 immutable MVP needs, fixed-value merge/capability vetoes, or automatic stop triggers.
 Existing tripwire commands MAY hold a checkpoint red until the miss is reviewed and either
 corrected or explicitly rebaselined; they do NOT make the old number permanent. Binary size is the
-exception: it is reported and never fails a gate (DL-401). Honest measured
+exception: it is reported and never fails a gate. Honest measured
 rebaseline is valid when justified by required functionality, correctness, security, UX, or
 useful parallelism. Marginal Cosmos load/render misses acceptable at MVP under that process.
 NEVER delete capability, weaken correctness/security, degrade UX, or serialize useful work
@@ -30,7 +30,7 @@ paragraph.
   model behavior is the subject. Supporting tests may use faithful port doubles locked by the shared
   contract suite, deterministic fault injection, protocol fixture servers, observation-only
   recorders; NONE may be sole evidence for real-adapter/model semantics.
-  **TESTS FOLLOW EACH ECOSYSTEM'S ESTABLISHED PRACTICE (DL-435):**
+  **TESTS FOLLOW EACH ECOSYSTEM'S ESTABLISHED PRACTICE:**
   - Each tier follows its ecosystem's documented practice, cited from that ecosystem's own docs at
     the pinned version: Rust (unit tests beside the code, integration tests through the public
     interface), the TypeScript testing library in use, and Tauri (its documented boundary mock for
@@ -39,8 +39,7 @@ paragraph.
     outside Hylla, and it sits at the true boundary.
   - A test that cannot run reports SKIP. It never reports a pass.
   - A tier against the real external thing exists for each stand-in, and a gate RUNS it.
-  - Each lane converts the tests of every package it touches, whole (DL-566, strengthening DL-436
-    item 1). How often the real tier runs is open.
+  - Each lane converts the tests of every package it touches, whole. How often the real tier runs is open.
   *Broken if: a new test mocks a Hylla module that could be run for real; a skipped test counts as a
   pass; a real tier exists that no gate runs.*
 - **G12 fresh-dogfood acceptance**: mandatory G12 milestone allocates a NEW dedicated
@@ -70,22 +69,21 @@ paragraph.
   mutations + the complete successful GDD-MCP call stream.
 - **Performance + parallelism**: bounded concurrency (limiter/JoinSet), cursor-drained reads, no
   unbounded fire-and-forget; pursue responsive behavior + preserve useful parallelism, applying
-  the DL-111 product-priority rule to exact numeric targets.
+  the product-priority rule above to exact numeric targets.
 - **Hardening**: reduced attack surface; capability-scoped sandbox for hooks; fenced untrusted
   content; typed input validation at every parse boundary (SARIF/PDF/MCP/config); no secrets in
   config (env overrides); see `SECURITY.md`. Known host-crash bands = safety constraints, not
   optimization targets: QJS1 must fail-loud reject quickjs-ng's proven `memory_bytes` crash band
   until an audited upstream fix removes it.
-- **Size**: a small, fast binary is a CONSEQUENCE of good YAGNI code — never a gate (DL-401,
-  DL-111).
-  - Binary size is REPORTED on every gate run — the size and the biggest growth — and never fails
-    one. The number is information, not a veto.
-  - What MUST fail (DL-401 item 2): a dependency declared but unused, and two versions of the same
+- **Size**: a small, fast binary is a CONSEQUENCE of good YAGNI code — never a gate.
+  - Binary size is REPORTED by `cargo xtask size` — the size and the biggest growth — and never
+    fails anything. The number is information, not a veto.
+  - What MUST fail: a dependency declared but unused, and two versions of the same
     crate in one build, each unless a `WHY` beside the entry records the reason.
   - Nothing is cut for size without the developer.
-  - The JS bundle has no size limit (DL-446).
-  - Which gate runs each of these checks is state: read `ci_steps()` in `xtask/src/main.rs` and
-    `steps()` in `xtask/src/ci_job.rs`.
+  - The JS bundle has no size limit.
+  - Which gate runs each of these checks is state: read the `ci-job` steps in
+    `xtask/src/ci_job.rs`.
 - **SEEK THE SIMPLEST SOLUTION, AND TEST THE EDGE INSTEAD OF DESIGNING AROUND IT (dev-ruled
   2026-09-10).** Before proposing a mechanism, ask: **would the simple thing work, and is the real
   answer a TEST rather than a design?** Most "we must make this unreachable" instincts are a missing
@@ -101,7 +99,7 @@ paragraph.
   firing end to end; a design proposed where a test would have settled the question.*
   **THE ORDER IS FIXED, AND THE ESCALATION IS THE DEVELOPER'S (dev-ruled 2026-09-23):**
   **1. THE SIMPLE, OBVIOUS THING FIRST** — including a tool, flag or setting that already exists;
-  a disabled feature is a setting to change, never a reason to write code (DL-366).
+  a disabled feature is a setting to change, never a reason to write code.
   **2. TEST IT AND PROVE IT.** Run it, watch it work or watch it fail; a claim is not a proof.
   **3. ONLY IF IT DOES NOT WORK, BRING THE DEVELOPER THE CREATIVE OPTIONS** — state what you tried,
   what it did, and the options with a recommendation. **Do not reach for the clever mechanism on your
@@ -109,7 +107,7 @@ paragraph.
   failure shown; a creative redesign adopted without the developer being asked.*
 - **Architecture**: smallest concrete design; YAGNI restrains speculation, NOT the spec —
   fully-planned spec'd features get their designed structure completely; traits-as-ports ONLY at
-  real seams (≥2 impls existing or SPEC-planned: storage, LLM, parser); fail-loud ALWAYS (no
+  real seams (≥2 impls existing or planned: storage, LLM, parser); fail-loud ALWAYS (no
   silent precedence/shadowing/default-coercion); always lean clean + consistent end-states.
 - **A THROWAWAY CLAUDE CODE SESSION STARTED TO TEST HYLLA IS ENDED, AND ITS TRANSCRIPT DELETED,
   WHEN THE TEST ENDS.** Such sessions show in the developer's claude.ai and can hold secrets.

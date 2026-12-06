@@ -13,7 +13,7 @@
 # Prints `<identifier>: <pid>` (simctl launch's own line). Exits 0 only if
 # `kill -0 <pid>` still succeeds 10 s after launch — a shell that panics in
 # run() still gets a pid from launchd, so the pid line alone proves nothing.
-# Exists because `cargo xtask ci` never builds an iOS target or drives a sim.
+# Exists because no xtask gate job drives a sim.
 #
 # Rebuild note: `tauri ios build` fails with os error 66 while the previous
 # gen/apple/build/arm64-sim/<product>.app exists; ios-clear-sim-output.sh
