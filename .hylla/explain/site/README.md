@@ -11,11 +11,14 @@ One folder that holds the five options and a shared menu.
 
 ## Serve it
 
+From the main checkout:
+
 ```sh
-python3 -m http.server 8765 --directory /Users/evanschultz/Developer/hylla/hylla/main/.hylla/explain/site
+bun tools/explain/serve.ts
 ```
 
-Then open http://localhost:8765/. Opening `index.html` from a `file://` address works too.
+Then open http://127.0.0.1:8765/index.html. Opening `index.html` from a `file://` address works
+too.
 
 ## Rebuild one option and copy it in
 
