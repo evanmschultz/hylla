@@ -119,8 +119,8 @@
 # THE BUILD CACHE. Each Rust job restores a cache of ~/.cargo's downloads and its build folders
 # (target/, and each Tauri crate's own target/ in mac-tauri), keyed by the
 # toolchain, the lock files and the commit, falling back to the newest entry of the same lock files,
-# then of any. Only a push to main (`SAVE_CACHE`) and nightly.yml's mac-crates and mac-tauri jobs
-# save one, so a pull request always starts from main's newest build and never writes. A push run saves only for the jobs it runs; a job it skips
+# then of any. Only a push to main (`SAVE_CACHE`), mac-cache.yml and nightly.yml's mac-crates and
+# mac-tauri jobs save one, so a pull request always starts from main's newest build and never writes. A push run saves only for the jobs it runs; a job it skips
 # keeps its newest entry, which the fallback key finds. A push skips mac-tauri when the merged pull
 # request's run passed it (THE MERGED PULL REQUEST), so nightly.yml's mac-tauri, which saves every
 # night, is that cache's main saver. A job saves only when its own build or
@@ -131,7 +131,10 @@
 # (the whole workspace), rust-build (the whole workspace archive) and mac-tauri (both Tauri
 # crates whole). mac-crates tests only the packages a change reaches, so it never saves: a commit
 # recorded over a build of some packages would give old times to another package's newer change.
-# Only nightly.yml's mac-crates job, which tests every package, saves that cache.
+# Two writers build every package and save that cache: mac-cache.yml after each push to main that
+# changes a file the build reads, and nightly.yml's mac-crates job once a night. mac-cache.yml is a
+# workflow of its own, so its long build never holds back this workflow's push runs, which
+# wait for each other, and its result never decides which push run is green (THE PUSH).
 # "Source times": a checkout gives every file a new modified
 # time, and cargo rebuilds a crate whose sources are newer than its build, so every tracked file gets
 # one old time, and only the files that differ from the commit the cache was built on (kept in
@@ -1393,7 +1396,7 @@ jobs:
             # The stand-in programs some tests start (`STAND_INS` in
             # crates/hylla-test-support/src/lib.rs), built with the very command a test asks cargo
             # for, so no test compiles one inside its time limit (xtask/src/stand_ins.rs). The
-            # nightly's mac-crates builds them too, so this cache holds them.
+            # writers of this cache build them too (THE BUILD CACHE), so it holds them.
             - name: Stand-in programs
               run: cargo xtask stand-ins
 
@@ -1435,7 +1438,8 @@ jobs:
                   done
                   exit "$failed"
 
-            # No save: this job tests only the packages the change reached (THE BUILD CACHE).
+            # No save: this job tests only the packages the change reached. mac-cache.yml and the
+            # nightly save this cache (THE BUILD CACHE).
 
     mac-tauri:
         name: mac tauri
