@@ -83,8 +83,21 @@ async fn a_compact_board_opens_compact_and_holds_no_legacy_search_or_projection(
 }
 
 #[tokio::test]
-async fn a_legacy_board_at_each_stamp_opens_legacy_and_ends_at_the_corpus_version() {
-    for found in 0..=CORPUS_SCHEMA_VERSION {
+async fn a_legacy_board_opens_legacy_at_the_corpus_version() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = board_path(&dir);
+    drop(WorkGraph::open_at(&path, &cascade()).await.expect("first"));
+    let work = WorkGraph::open_at(&path, &cascade()).await.expect("reopen");
+    assert_eq!(work.format(), BoardFormat::Legacy);
+    assert_eq!(stamp(&path), CORPUS_SCHEMA_VERSION);
+    assert!(names(&path).iter().any(|name| name == "nodes_fts"));
+}
+
+/// A Legacy board stamped below the corpus version was written by an older
+/// build: its open is refused as too old, and the file keeps its stamp.
+#[tokio::test]
+async fn a_legacy_board_below_the_corpus_version_is_refused_and_keeps_its_stamp() {
+    for found in 1..CORPUS_SCHEMA_VERSION {
         let dir = tempfile::tempdir().expect("dir");
         let path = board_path(&dir);
         drop(WorkGraph::open_at(&path, &cascade()).await.expect("first"));
@@ -92,10 +105,19 @@ async fn a_legacy_board_at_each_stamp_opens_legacy_and_ends_at_the_corpus_versio
             .expect("raw")
             .execute_batch(&format!("PRAGMA user_version = {found}"))
             .expect("stamp");
-        let work = WorkGraph::open_at(&path, &cascade()).await.expect("reopen");
-        assert_eq!(work.format(), BoardFormat::Legacy, "stamp {found}");
-        assert_eq!(stamp(&path), CORPUS_SCHEMA_VERSION, "stamp {found}");
-        assert!(names(&path).iter().any(|name| name == "nodes_fts"));
+        let refused = WorkGraph::open_at(&path, &cascade()).await;
+        let text = match refused {
+            Err(WorkError::Storage(
+                ref error @ StorageError::SchemaTooOld {
+                    found: f,
+                    supported,
+                },
+            )) if f == found && supported == CORPUS_SCHEMA_VERSION => error.to_string(),
+            other => panic!("stamp {found}: {:?}", other.err()),
+        };
+        // A board file cannot be ingested again.
+        assert!(!text.contains("ingest"), "stamp {found}: {text}");
+        assert_eq!(stamp(&path), found, "stamp {found}");
     }
 }
 

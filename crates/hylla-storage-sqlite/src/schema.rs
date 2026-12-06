@@ -454,18 +454,18 @@ macro_rules! ingest_checkpoints_columns {
 
 /// The schema version this build writes into `PRAGMA user_version`.
 ///
-/// 1: every node and edge version row carries a uuid, every snapshot a
-/// creation time, and every stored time the one form in [`hylla_sqlite::utc`].
-/// 2: every row of every other table carries a uuid too; the
-/// keyword index, an index over `nodes` rather than rows of its own, is the
-/// one table without.
-/// 3: a semver release number is stored as the decimal number
-/// ([`hylla_model::VersionScheme::SemverDecimal`]); a stored number the
-/// decimal form cannot hold keeps its bit-packed form, and reading it refuses.
-/// 4: the snapshot window columns are named `snapshot_start` and
-/// `snapshot_end` ([`ensure_snapshot_column_names`]).
-/// A file stamped higher was written by a newer build and is refused at open,
-/// because this build would read it through column assumptions it predates.
+/// At this version every row carries a uuid (the keyword index, an index over
+/// `nodes` rather than rows of its own, is the one table without), every
+/// snapshot a creation time, every stored time the one form in
+/// [`hylla_sqlite::utc`], a semver release number the decimal number
+/// ([`hylla_model::VersionScheme::SemverDecimal`]), and the snapshot window
+/// columns are named `snapshot_start` and `snapshot_end`.
+///
+/// A file stamped lower, or one that holds tables and no stamp, was written by
+/// an older build and is refused at open: this build keeps no step that brings
+/// it up, so it is ingested again. A file stamped higher was written by a newer
+/// build and is refused at open too, because this build would read it through
+/// column assumptions it predates.
 pub const CORPUS_SCHEMA_VERSION: i64 = 4;
 
 // A Compact board file must read as newer than every corpus version, so each
@@ -481,42 +481,11 @@ const FORMAT_LEGACY: u8 = 1;
 const FORMAT_COMPACT: u8 = 2;
 const FORMAT_LEAN: u8 = 3;
 
-/// The tables version 2 gives a uuid per row, each with its rebuild scratch
-/// name and full shape.
-const UUID_TABLES: [(&str, &str, &str); 6] = [
-    ("artifacts", "artifacts_uuid_rebuild", artifacts_columns!()),
-    (
-        "artifact_mutation_epochs",
-        "artifact_mutation_epochs_uuid_rebuild",
-        artifact_mutation_epochs_columns!(),
-    ),
-    (
-        "snapshot_versions",
-        "snapshot_versions_uuid_rebuild",
-        snapshot_versions_columns!(),
-    ),
-    ("doi_nodes", "doi_nodes_uuid_rebuild", doi_nodes_columns!()),
-    (
-        "activation",
-        "activation_uuid_rebuild",
-        activation_columns!(),
-    ),
-    (
-        "ingest_checkpoints",
-        "ingest_checkpoints_uuid_rebuild",
-        ingest_checkpoints_columns!(),
-    ),
-];
-
 /// The rebuild scratch name for `nodes`.
 const NODE_REBUILD_TABLE: &str = "nodes_uuid_rebuild";
 
 /// The rebuild scratch name for `external_facts`.
 const EXTERNAL_FACTS_REBUILD_TABLE: &str = "external_facts_time_rebuild";
-
-/// The tables whose rows hold a snapshot window, and so date themselves
-/// through the `snapshots` row of each end.
-const WINDOWED_TABLES: [&str; 3] = ["nodes", "edges", "node_embeddings"];
 
 /// The two triggers that give every snapshot a window of `table` names its
 /// `snapshots` row, the first time any row names it.
@@ -818,17 +787,18 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, or a
-    /// Compact or Lean file outside the board role, before anything is
-    /// written; a
-    /// vector width the file cannot serve; [`SqliteError::Backend`] if a
-    /// statement fails.
+    /// Compact or Lean file outside the board role, and
+    /// [`SqliteError::SchemaTooOld`] for a file an older build wrote, each
+    /// before anything is written; a vector width the file cannot serve;
+    /// [`SqliteError::Backend`] if a statement fails.
     pub async fn ensure_schema(&self) -> Result<(), SqliteError> {
         let this = self.clone();
         self.conn
             .with_conn(move |conn| {
-                // Before any other look: a newer build's file, or a Compact
-                // or Lean file outside the board role, is refused untouched.
-                let found = read_board_format(conn, this.role)?;
+                // Before any other look: a newer or older build's file, or a
+                // Compact or Lean file outside the board role, is refused
+                // untouched.
+                let found = read_open_format(conn, this.role)?;
                 if found == BoardFormat::Lean {
                     // A Lean file gets its own tables and nothing below: no
                     // Legacy table, rebuild, snapshot trigger, vector set-up,
@@ -853,12 +823,11 @@ impl SqliteStorage {
                 this.check_schema_probe(conn, steps_would_write, stepped.is_some())?;
                 this.record_board_format(stepped.unwrap_or(found));
                 // A write sweeps only what it closed, so an orphan an older
-                // build left is retired here, once per open. After the stamp,
-                // so its closes never take an upgrade's backfill time. It
-                // repairs rows, not the format, so it runs at every open and
-                // takes the write lock only when it has a row to retire. A row
-                // it cannot repair, or any error that stops it, does not stop
-                // the open; it is held as a warning.
+                // build left is retired here, once per open. It repairs rows,
+                // not the format, so it runs at every open and takes the write
+                // lock only when it has a row to retire. A row it cannot
+                // repair, or any error that stops it, does not stop the open;
+                // it is held as a warning.
                 this.record_embedding_sweep_warning(crate::vector::embedding_sweep_at_open(
                     conn,
                     this.layout(),
@@ -881,9 +850,8 @@ impl SqliteStorage {
         // A file stamped Lean since the open's first read gets no Legacy
         // object: the steps stop before their first statement.
         refuse_lean(format, "the Legacy schema steps")?;
-        // This build's indexes and triggers name the snapshot columns by
-        // their current names, so an older file is renamed first.
-        ensure_snapshot_column_names(conn)?;
+        // Stamped before any DDL, so a file with tables is always stamped.
+        stamp_fresh_file(conn, self.role)?;
         conn.execute_batch(SCHEMA_SQL.get(layout))?;
         ensure_enrichment_columns(conn)?;
         ensure_snapshot_version_scheme_column(conn)?;
@@ -909,11 +877,6 @@ impl SqliteStorage {
         for table in ["nodes", "edges"] {
             conn.execute_batch(&snapshot_trigger_sql(layout, table))?;
         }
-        // A Compact file keeps its stamp; only a Legacy file is brought up
-        // to the corpus version.
-        if format == BoardFormat::Legacy {
-            stamp_schema_version(conn, layout, self.role)?;
-        }
         Ok(format)
     }
 
@@ -923,9 +886,9 @@ impl SqliteStorage {
     /// one committed state and none takes the write lock.
     ///
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a stamp this build cannot read; a
-    /// vector width the steps would refuse, refused here the same way;
-    /// [`SqliteError::Backend`] if a read fails.
+    /// [`SqliteError::SchemaTooNew`] or [`SqliteError::SchemaTooOld`] for a
+    /// stamp this build cannot read; a vector width the steps would refuse,
+    /// refused here the same way; [`SqliteError::Backend`] if a read fails.
     pub(crate) fn schema_probe(
         &self,
         conn: &Connection,
@@ -943,8 +906,8 @@ impl SqliteStorage {
         let layout = layout_of(format);
         vec![
             (
-                "snapshot column names",
-                look(|conn| Ok(snapshot_column_renames(conn)?.is_empty())),
+                "schema stamp",
+                look(move |conn| Ok(read_schema_version(conn, role)? != 0)),
             ),
             (
                 "core tables",
@@ -1046,13 +1009,6 @@ impl SqliteStorage {
                         objects_current(conn, &snapshot_trigger_sql(layout, "nodes"))?
                             && objects_current(conn, &snapshot_trigger_sql(layout, "edges"))?,
                     )
-                }),
-            ),
-            (
-                "schema stamp",
-                look(move |conn| {
-                    Ok(format != BoardFormat::Legacy
-                        || read_schema_version(conn, role)? == CORPUS_SCHEMA_VERSION)
                 }),
             ),
         ]
@@ -2011,12 +1967,14 @@ pub(crate) fn refuse_lean(
 /// Reads `PRAGMA user_version` and decides the file's format, refusing a
 /// stamp this build cannot read before any DDL.
 ///
-/// At or below [`CORPUS_SCHEMA_VERSION`]: Legacy, in either role. Exactly
-/// [`WORK_FORMAT_COMPACT`] in the work role: Compact. Exactly
-/// [`WORK_FORMAT_LEAN`] in the work role: Lean. Anything else, and Compact or
-/// Lean in the corpus role, is [`SqliteError::SchemaTooNew`], naming the
-/// newest stamp the role reads: [`WORK_FORMAT_LEAN`] in the work role,
-/// [`CORPUS_SCHEMA_VERSION`] in the corpus role.
+/// 0, a fresh file, or [`CORPUS_SCHEMA_VERSION`]: Legacy, in either role.
+/// Exactly [`WORK_FORMAT_COMPACT`] in the work role: Compact. Exactly
+/// [`WORK_FORMAT_LEAN`] in the work role: Lean. Any other stamp below
+/// [`CORPUS_SCHEMA_VERSION`] is [`SqliteError::SchemaTooOld`]. Anything
+/// else, and Compact or Lean in the corpus role, is
+/// [`SqliteError::SchemaTooNew`], naming the newest stamp the role reads:
+/// [`WORK_FORMAT_LEAN`] in the work role, [`CORPUS_SCHEMA_VERSION`] in the
+/// corpus role.
 pub(crate) fn read_board_format(
     conn: &Connection,
     role: StoreRole,
@@ -2033,9 +1991,60 @@ pub(crate) fn layout_of(format: BoardFormat) -> Layout {
     }
 }
 
+/// [`read_board_format`] for the open's first read: a file stamped 0 that
+/// already holds a table was written by an older build before stamps, and is
+/// [`SqliteError::SchemaTooOld`] too. Only a stamp of 0 reads `sqlite_master`.
+pub(crate) fn read_open_format(
+    conn: &Connection,
+    role: StoreRole,
+) -> Result<BoardFormat, SqliteError> {
+    let found: i64 = conn.query_row("PRAGMA user_version", (), |row| row.get(0))?;
+    let format = format_of_stamp(found, role)?;
+    if found == 0 {
+        refuse_unstamped_tables(conn)?;
+    }
+    Ok(format)
+}
+
+/// [`SqliteError::SchemaTooOld`] for a file stamped 0 that holds a table of
+/// its own; a file with none is fresh.
+fn refuse_unstamped_tables(conn: &Connection) -> Result<(), SqliteError> {
+    let holds_a_table: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master
+                        WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\')",
+        (),
+        |row| row.get(0),
+    )?;
+    if holds_a_table {
+        return Err(SqliteError::SchemaTooOld {
+            found: 0,
+            supported: CORPUS_SCHEMA_VERSION,
+        });
+    }
+    Ok(())
+}
+
+/// Stamps a test's hand-made older table shape at [`CORPUS_SCHEMA_VERSION`],
+/// the stamp a file of that shape carries: a file with tables and no stamp is
+/// refused at open.
+#[cfg(test)]
+pub(crate) async fn stamp_seeded_shape_current(storage: &SqliteStorage) {
+    storage
+        .conn
+        .execute_batch(&format!("PRAGMA user_version = {CORPUS_SCHEMA_VERSION}"))
+        .await
+        .expect("stamp the seeded shape current");
+}
+
 fn format_of_stamp(found: i64, role: StoreRole) -> Result<BoardFormat, SqliteError> {
-    if found <= CORPUS_SCHEMA_VERSION {
+    if found == 0 || found == CORPUS_SCHEMA_VERSION {
         return Ok(BoardFormat::Legacy);
+    }
+    if found < CORPUS_SCHEMA_VERSION {
+        return Err(SqliteError::SchemaTooOld {
+            found,
+            supported: CORPUS_SCHEMA_VERSION,
+        });
     }
     match role {
         StoreRole::Work if found == WORK_FORMAT_COMPACT => Ok(BoardFormat::Compact),
@@ -2059,112 +2068,39 @@ fn read_schema_version(conn: &Connection, role: StoreRole) -> Result<i64, Sqlite
     Ok(found)
 }
 
-/// Runs the one-time steps a file below [`CORPUS_SCHEMA_VERSION`] still owes
-/// and stamps it, all in one transaction, so a crash before the commit leaves
-/// the file unstamped and the next open repeats the whole step.
+/// Stamps a fresh file at [`CORPUS_SCHEMA_VERSION`] before the open's first
+/// DDL, so every file that holds a table carries a stamp. A file already
+/// stamped, at the corpus version or a board format's, takes no lock and keeps
+/// its stamp. Otherwise the stamp is read again under the write lock, so two
+/// handles opening one fresh file cannot both stamp it, and a file that gained
+/// a table without a stamp meanwhile is refused rather than stamped.
 ///
-/// The steps, each run only by a file below its version:
-/// 1. every snapshot a window already names gets its `snapshots` row, marked
-///    `backfilled` because when it was made was never recorded;
-/// 2. every table in [`UUID_TABLES`] still without a `uuid` column is rebuilt
-///    to its full shape, minting one per existing row and keeping each rowid;
-/// 3. every semver release number stored bit-packed that the decimal form
-///    holds becomes the decimal number ([`convert_semver_bitpack`]); one it
-///    cannot hold is left, and the open prints one warning line naming how
-///    many and in which table. It runs before step 2's rebuilds: the full
-///    shape of `ingest_checkpoints` refuses the bit-packed token unless this
-///    step left a checkpoint.
-///
-/// Version 4's step, the rename of the snapshot columns, runs before the open's
-/// other DDL ([`ensure_snapshot_column_names`]), which stamps a file at
-/// version 3 itself; here a file below 3 is stamped after its other steps.
-///
-/// A file already at its version takes no lock. Otherwise the version is read
-/// again under the write lock, so two handles opening one legacy file cannot
-/// both run them.
-///
-/// A file another handle stamped Compact or Lean meanwhile keeps that stamp:
-/// every stamp this build reads above the corpus version is a board format's,
-/// and is never lowered.
-fn stamp_schema_version(
-    conn: &mut Connection,
-    layout: Layout,
-    role: StoreRole,
-) -> Result<(), SqliteError> {
-    let found = read_schema_version(conn, role)?;
-    if found >= CORPUS_SCHEMA_VERSION {
+/// # Errors
+/// [`SqliteError::SchemaTooOld`] for a file stamped 0 that holds a table;
+/// [`SqliteError::Backend`] if the lock or a statement fails.
+fn stamp_fresh_file(conn: &mut Connection, role: StoreRole) -> Result<(), SqliteError> {
+    if read_schema_version(conn, role)? != 0 {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let found = read_schema_version(&tx, role)?;
-    if found >= CORPUS_SCHEMA_VERSION {
+    if read_schema_version(&tx, role)? != 0 {
         return Ok(tx.commit()?);
     }
-    if found < 1 {
-        backfill_snapshot_times(&tx, layout, &hylla_sqlite::utc::now()?)?;
-    }
-    let left_warning = if found < 3 {
-        semver_left_warning(&convert_semver_bitpack(&tx)?)
-    } else {
-        None
-    };
-    if found < 2 {
-        for (table, scratch, columns_ddl) in UUID_TABLES {
-            if !has_column(&tx, table, "uuid")? {
-                rebuild_table(&tx, table, scratch, columns_ddl, &[])?;
-            }
-        }
-    }
+    refuse_unstamped_tables(&tx)?;
     // `PRAGMA user_version` takes no bound parameter; the value is this
     // crate's own constant.
     tx.execute_batch(&format!("PRAGMA user_version = {CORPUS_SCHEMA_VERSION}"))?;
-    tx.commit()?;
-    if let Some(warning) = left_warning {
-        eprintln!("{warning}");
-    }
-    Ok(())
+    Ok(tx.commit()?)
 }
 
 /// The scheme token a semver release number was stored under while it was
-/// bit-packed: `major << 42 | minor << 21 | patch`, 21 bits each. A row the
-/// version 3 step left keeps it; no write path binds it.
+/// bit-packed: `major << 42 | minor << 21 | patch`, 21 bits each. A row an
+/// older build's upgrade left, because the decimal form cannot hold it, keeps
+/// it; no write path binds it.
 pub(crate) const SEMVER_BITPACK_TOKEN: &str = "semver_bitpack";
 
 /// The width of one bit-packed semver part.
 const BITPACK_FIELD_BITS: u32 = 21;
-
-/// The SQL that reads part `shift` (0 for the patch) of the bit-packed
-/// number in `column`.
-fn bitpack_part_sql(column: &str, shift: u32) -> String {
-    let mask = (1_i64 << BITPACK_FIELD_BITS) - 1;
-    format!("(({column} >> {}) & {mask})", shift * BITPACK_FIELD_BITS)
-}
-
-/// The SQL that turns the bit-packed number in `column` into the decimal
-/// number [`hylla_model::Version::from_semver`] makes.
-fn bitpack_to_decimal_sql(column: &str) -> String {
-    format!(
-        "({} * {} + {} * {} + {})",
-        bitpack_part_sql(column, 2),
-        hylla_model::Version::MAJOR_SCALE,
-        bitpack_part_sql(column, 1),
-        hylla_model::Version::MINOR_SCALE,
-        bitpack_part_sql(column, 0),
-    )
-}
-
-/// The SQL that is true when the bit-packed number in `column` has no
-/// decimal number: below zero, or a major or a minor over its limit. A
-/// bit-packed patch is always below its limit.
-fn bitpack_unconvertible_sql(column: &str) -> String {
-    format!(
-        "({column} IS NOT NULL AND ({column} < 0 OR {} > {} OR {} > {}))",
-        bitpack_part_sql(column, 2),
-        hylla_model::Version::MAX_MAJOR,
-        bitpack_part_sql(column, 1),
-        hylla_model::Version::MAX_MINOR,
-    )
-}
 
 /// The release `major.minor.patch` the bit-packed number `packed` holds.
 fn bitpack_dotted(packed: i64) -> String {
@@ -2174,8 +2110,8 @@ fn bitpack_dotted(packed: i64) -> String {
 }
 
 /// What a reader says of a `table` row that still holds the bit-packed
-/// number `packed`: the version 3 step left it because the decimal form
-/// cannot hold it, and this build reads only the decimal form.
+/// number `packed`: the decimal form cannot hold it, and this build reads
+/// only the decimal form.
 pub(crate) fn unreadable_bitpack_detail(
     table: &str,
     artifact: &hylla_model::ArtifactRef,
@@ -2193,287 +2129,6 @@ pub(crate) fn unreadable_bitpack_detail(
         hylla_model::Version::MAX_MAJOR,
         hylla_model::Version::MAX_MINOR,
     )
-}
-
-/// How many rows of each table the version 3 step left bit-packed.
-type SemverLeft = [(&'static str, i64); 2];
-
-/// The one warning line an open prints when the version 3 step left rows
-/// bit-packed, naming how many and in which table; `None` when it left none.
-fn semver_left_warning(left: &SemverLeft) -> Option<String> {
-    let total: i64 = left.iter().map(|(_, count)| count).sum();
-    if total == 0 {
-        return None;
-    }
-    let tables = left
-        .iter()
-        .filter(|(_, count)| *count > 0)
-        .map(|(table, count)| format!("{count} in {table}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    Some(format!(
-        "hylla: WARNING: the store's upgrade to version 3 left {total} stored semver release \
-         numbers bit-packed ({tables}): the decimal release number holds a major up to {} and \
-         a minor up to {}; every other row was converted, and reading a left row refuses, \
-         naming its artifact, branch, snapshot and release",
-        hylla_model::Version::MAX_MAJOR,
-        hylla_model::Version::MAX_MINOR,
-    ))
-}
-
-/// `ingest_checkpoints`' full shape with a CHECK that also admits
-/// [`SEMVER_BITPACK_TOKEN`], for a file whose version 3 step left a
-/// checkpoint bit-packed: the rebuild must keep that row as it is.
-fn ingest_checkpoints_columns_keeping_bitpack() -> String {
-    ingest_checkpoints_columns!().replacen(
-        "IN ('semver_decimal', 'git_ordinal')",
-        &format!("IN ('semver_decimal', 'git_ordinal', '{SEMVER_BITPACK_TOKEN}')"),
-        1,
-    )
-}
-
-/// Converts every bit-packed semver release number in `snapshot_versions`
-/// and `ingest_checkpoints` that the decimal form can hold to the decimal
-/// number, inside the caller's transaction, and rebuilds `ingest_checkpoints`
-/// to the CHECK that names `semver_decimal` when its stored CHECK does not.
-///
-/// The conversion keeps every part, so nothing is lost. A number the decimal
-/// form cannot hold is left as it is, number and token, so one such row never
-/// stops the open; the readers refuse it when it is read
-/// ([`unreadable_bitpack_detail`]). When a checkpoint is left, the rebuilt
-/// CHECK admits its token too ([`ingest_checkpoints_columns_keeping_bitpack`]).
-///
-/// Returns how many rows of each table were left.
-///
-/// # Errors
-/// As [`rebuild_table`], or [`SqliteError::Backend`] on a driver failure.
-fn convert_semver_bitpack(tx: &Connection) -> Result<SemverLeft, SqliteError> {
-    let left_sql = |version: &str, scheme: &str| {
-        format!(
-            "{scheme} = '{SEMVER_BITPACK_TOKEN}' AND {}",
-            bitpack_unconvertible_sql(version)
-        )
-    };
-    let convertible_sql = |version: &str, scheme: &str| {
-        format!(
-            "{scheme} = '{SEMVER_BITPACK_TOKEN}' AND NOT {}",
-            bitpack_unconvertible_sql(version)
-        )
-    };
-    let count_left = |table: &str, version: &str, scheme: &str| -> Result<i64, SqliteError> {
-        Ok(tx.query_row(
-            &format!(
-                "SELECT count(*) FROM {table} WHERE {}",
-                left_sql(version, scheme)
-            ),
-            (),
-            |row| row.get(0),
-        )?)
-    };
-    let left = [
-        (
-            "snapshot_versions",
-            count_left("snapshot_versions", "version", "scheme")?,
-        ),
-        (
-            "ingest_checkpoints",
-            count_left(
-                "ingest_checkpoints",
-                "publication_mapping_version",
-                "publication_mapping_scheme",
-            )?,
-        ),
-    ];
-    let decimal = hylla_model::VersionScheme::SemverDecimal.as_str();
-    tx.execute(
-        &format!(
-            "UPDATE snapshot_versions SET version = {}, scheme = ?1 WHERE {}",
-            bitpack_to_decimal_sql("version"),
-            convertible_sql("version", "scheme"),
-        ),
-        [decimal],
-    )?;
-    let checks_decimal: bool = tx.query_row(
-        "SELECT instr(sql, ?1) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'ingest_checkpoints'",
-        [format!("'{decimal}'")],
-        |row| row.get(0),
-    )?;
-    let checkpoint_convertible =
-        convertible_sql("publication_mapping_version", "publication_mapping_scheme");
-    if checks_decimal {
-        tx.execute(
-            &format!(
-                "UPDATE ingest_checkpoints SET publication_mapping_version = {},
-                     publication_mapping_scheme = ?1
-                 WHERE {checkpoint_convertible}",
-                bitpack_to_decimal_sql("publication_mapping_version"),
-            ),
-            [decimal],
-        )?;
-        return Ok(left);
-    }
-    let version = format!(
-        "CASE WHEN {checkpoint_convertible} THEN {} ELSE publication_mapping_version END",
-        bitpack_to_decimal_sql("publication_mapping_version"),
-    );
-    let scheme = format!(
-        "CASE WHEN {checkpoint_convertible} THEN '{decimal}' ELSE publication_mapping_scheme END",
-    );
-    let columns_ddl = if left[1].1 > 0 {
-        ingest_checkpoints_columns_keeping_bitpack()
-    } else {
-        ingest_checkpoints_columns!().to_owned()
-    };
-    rebuild_table(
-        tx,
-        "ingest_checkpoints",
-        "ingest_checkpoints_semver_rebuild",
-        &columns_ddl,
-        &[
-            ("publication_mapping_version", version.as_str()),
-            ("publication_mapping_scheme", scheme.as_str()),
-        ],
-    )?;
-    Ok(left)
-}
-
-/// Dates every snapshot a window already names, as `backfilled`, at
-/// [`backfilled_time`] of the upgrade running at `upgraded_at`.
-fn backfill_snapshot_times(
-    tx: &Connection,
-    layout: Layout,
-    upgraded_at: &str,
-) -> Result<(), SqliteError> {
-    let seen = backfilled_time(upgraded_at)?;
-    for table in WINDOWED_TABLES {
-        let present: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
-            [table],
-            |row| row.get(0),
-        )?;
-        if !present {
-            continue;
-        }
-        tx.execute(&backfill_snapshot_times_sql(layout, table), [seen.as_str()])?;
-    }
-    Ok(())
-}
-
-/// Dates, at `?1`, every snapshot a window of `table` names and
-/// `snapshots` lacks: each start, and each end of a closed window.
-pub(crate) fn backfill_snapshot_times_sql(layout: Layout, table: &str) -> String {
-    format!(
-        concat!(
-            "INSERT INTO snapshots
-                     (scope_kind, artifact_id, branch, snapshot, created_at, backfilled)
-                 SELECT scope_kind, artifact_id, branch, snapshot, ?1, 1 FROM (
-                     SELECT scope_kind, artifact_id, branch, snapshot_start AS snapshot
-                         FROM {table}
-                     UNION
-                     SELECT scope_kind, artifact_id, branch, snapshot_end
-                         FROM {table} WHERE ",
-            "{closed}",
-            "
-                 ) AS named
-                 WHERE NOT EXISTS (
-                     SELECT 1 FROM snapshots AS s
-                     WHERE s.scope_kind = named.scope_kind AND s.artifact_id = named.artifact_id
-                       AND s.branch = named.branch AND s.snapshot = named.snapshot)"
-        ),
-        table = table,
-        closed = in_layout!(layout, |w| w::closed!())
-    )
-}
-
-/// The time given a snapshot made before times were recorded: one second
-/// before the upgrade that found it, so it sorts before every
-/// snapshot the upgraded file goes on to make, never level with one.
-///
-/// # Errors
-/// [`SqliteError::Time`] when `upgraded_at` is not the stored form, or lies
-/// within a second of the earliest storable instant.
-fn backfilled_time(upgraded_at: &str) -> Result<String, SqliteError> {
-    let upgraded_ms = hylla_sqlite::utc::parse_ms(upgraded_at)?;
-    Ok(hylla_sqlite::utc::format_ms(upgraded_ms - 1_000)?)
-}
-
-/// The tables whose rows name a snapshot window by its start, and by its end
-/// where the table holds one.
-const SNAPSHOT_COLUMN_TABLES: [&str; 9] = [
-    "nodes",
-    "edges",
-    "node_embeddings",
-    "summary_replacements_due",
-    "work_receipt_routes",
-    "work_addressed_versions",
-    "work_addressed_routes",
-    "board_embed_queue",
-    "work_embedding_coverage",
-];
-
-/// Each snapshot window column's name before version 4, and its name now.
-const SNAPSHOT_COLUMN_RENAMES: [(&str, &str); 2] = [
-    ("version_start", "snapshot_start"),
-    ("version_end", "snapshot_end"),
-];
-
-/// Renames the snapshot window columns of a file written before version 4,
-/// `version_start` and `version_end`, to `snapshot_start` and `snapshot_end`,
-/// in every table of [`SNAPSHOT_COLUMN_TABLES`] the file holds.
-///
-/// `ALTER TABLE … RENAME COLUMN` rewrites each key, index and trigger that
-/// names the column in place, so the stored text reads as this build writes it
-/// and no row is copied. A column is renamed only while its table holds no
-/// column of the new name, so a current file finds nothing to do.
-///
-/// It runs before any other DDL of the open, because this build's indexes and
-/// triggers name the new columns, and outside [`stamp_schema_version`], whose
-/// steps run after them. A file stamped version 3 owes no other step, so the
-/// same transaction stamps it version 4: a build that knows only version 3
-/// then refuses the renamed file, even when the rest of this open fails. A file
-/// below 3 keeps its stamp, so [`stamp_schema_version`] still runs its owed
-/// steps; a Compact file is never below 4. A file with nothing to rename takes
-/// no lock; one with something is read again under the write lock, so two
-/// handles cannot both rename it.
-///
-/// # Errors
-/// [`SqliteError::Backend`] on any SQL failure; the file is left unchanged.
-pub(crate) fn ensure_snapshot_column_names(conn: &mut Connection) -> Result<(), SqliteError> {
-    if snapshot_column_renames(conn)?.is_empty() {
-        return Ok(());
-    }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    for (table, old, new) in snapshot_column_renames(&tx)? {
-        tx.execute(
-            &format!("ALTER TABLE {table} RENAME COLUMN {old} TO {new}"),
-            (),
-        )?;
-    }
-    let found: i64 = tx.query_row("PRAGMA user_version", (), |row| row.get(0))?;
-    if found == CORPUS_SCHEMA_VERSION - 1 {
-        // `PRAGMA user_version` takes no bound parameter; the value is this
-        // crate's own constant.
-        tx.execute_batch(&format!("PRAGMA user_version = {CORPUS_SCHEMA_VERSION}"))?;
-    }
-    Ok(tx.commit()?)
-}
-
-/// Each `(table, old name, new name)` rename [`ensure_snapshot_column_names`]
-/// still owes this file.
-pub(crate) fn snapshot_column_renames(
-    conn: &Connection,
-) -> Result<Vec<(&'static str, &'static str, &'static str)>, SqliteError> {
-    let mut renames = Vec::new();
-    for table in SNAPSHOT_COLUMN_TABLES {
-        // An absent table has no columns, and so owes nothing.
-        let columns = table_columns(conn, table)?;
-        for (old, new) in SNAPSHOT_COLUMN_RENAMES {
-            if columns.iter().any(|c| c == old) && !columns.iter().any(|c| c == new) {
-                renames.push((table, old, new));
-            }
-        }
-    }
-    Ok(renames)
 }
 
 /// Rebuilds a `nodes` table that predates its `uuid` column, so every
@@ -3105,7 +2760,7 @@ impl SqliteStorage {
 
 #[cfg(test)]
 mod tests {
-    use hylla_test_support::rows::{NodeRow, ScopeKey, Window, open_sql};
+    use hylla_test_support::rows::{NodeRow, ScopeKey, Window};
 
     use super::*;
 
@@ -3148,35 +2803,15 @@ END;"
         )
     }
 
-    /// The dating triggers and the backfill take the closed test from the
-    /// window home and keep their text, so an existing file sees no changed
-    /// trigger.
+    /// The dating triggers take the closed test from the window home and keep
+    /// their text, so an existing file sees no changed trigger.
     #[test]
     fn the_snapshot_dating_text_is_unchanged() {
         let layout = crate::window::Layout::NullOpen;
-        for table in WINDOWED_TABLES {
+        for table in ["nodes", "edges", "node_embeddings"] {
             assert_eq!(
                 snapshot_trigger_sql(layout, table),
                 snapshot_trigger_sql_as_written(table),
-                "{table}"
-            );
-            assert_eq!(
-                backfill_snapshot_times_sql(layout, table),
-                format!(
-                    "INSERT INTO snapshots
-                     (scope_kind, artifact_id, branch, snapshot, created_at, backfilled)
-                 SELECT scope_kind, artifact_id, branch, snapshot, ?1, 1 FROM (
-                     SELECT scope_kind, artifact_id, branch, snapshot_start AS snapshot
-                         FROM {table}
-                     UNION
-                     SELECT scope_kind, artifact_id, branch, snapshot_end
-                         FROM {table} WHERE snapshot_end IS NOT NULL
-                 ) AS named
-                 WHERE NOT EXISTS (
-                     SELECT 1 FROM snapshots AS s
-                     WHERE s.scope_kind = named.scope_kind AND s.artifact_id = named.artifact_id
-                       AND s.branch = named.branch AND s.snapshot = named.snapshot)"
-                ),
                 "{table}"
             );
         }
@@ -3955,6 +3590,7 @@ END;"
             )
             .await
             .expect("legacy artifacts table");
+        stamp_seeded_shape_current(&storage).await;
 
         storage.ensure_schema().await.expect("upgrade schema");
         storage
@@ -4259,6 +3895,7 @@ END;"
             )
             .await
             .expect("seed pre-upgrade nodes table");
+        stamp_seeded_shape_current(&storage).await;
 
         // A blob-enriched row, serialized exactly as `apply` writes
         // `enrichment_json`, so the backfill's `json_extract` projection is
@@ -4369,6 +4006,7 @@ END;"
             )
             .await
             .expect("seed pre-veracity table shapes");
+        stamp_seeded_shape_current(&storage).await;
 
         // Bound-param inserts with the adapter's real tokens (lowercase
         // scope_kind; corpus row = empty artifact_id/branch).
@@ -4520,6 +4158,7 @@ END;"
             )
             .await
             .expect("seed pre-embedding_rejected nodes table");
+        stamp_seeded_shape_current(&storage).await;
 
         // A legacy row with the adapter's real tokens (lowercase scope_kind).
         storage
@@ -4622,6 +4261,7 @@ END;"
             )
             .await
             .expect("seed pre-label tables");
+        stamp_seeded_shape_current(&storage).await;
         storage
             .conn
             .execute(
@@ -4723,6 +4363,7 @@ END;"
             .execute_batch(PRE_SPAN_EDGES_SQL)
             .await
             .expect("seed pre-span edges");
+        stamp_seeded_shape_current(storage).await;
         if with_span_columns {
             storage
                 .conn
@@ -5073,36 +4714,6 @@ END;"
         assert!(insert_partial_span(&storage, &edge).await.is_err());
     }
 
-    /// The `nodes` shape every database had before node rows carried a uuid.
-    const PRE_UUID_NODES_SQL: &str = r#"
-        CREATE TABLE nodes (
-            scope_kind TEXT NOT NULL,
-            artifact_id TEXT NOT NULL,
-            branch TEXT NOT NULL,
-            node_id TEXT NOT NULL,
-            kind TEXT NOT NULL,
-            name TEXT NOT NULL,
-            file_path TEXT,
-            locator_json TEXT,
-            snapshot_start INTEGER NOT NULL,
-            snapshot_end INTEGER,
-            enrichment_json TEXT,
-            enrichment_status TEXT,
-            review_due INTEGER,
-            review_pass INTEGER,
-            content TEXT,
-            veracity REAL,
-            embedding_rejected INTEGER NOT NULL DEFAULT 0,
-            external_calls_json TEXT,
-            split_label_json TEXT,
-            structural_only INTEGER NOT NULL DEFAULT 0 CHECK (structural_only IN (0, 1)),
-            PRIMARY KEY (scope_kind, artifact_id, branch, node_id, snapshot_start)
-        );
-        CREATE INDEX idx_nodes_open_by_file
-            ON nodes (scope_kind, artifact_id, branch, file_path)
-            WHERE snapshot_end IS NULL;
-    "#;
-
     /// One integer a statement answers.
     async fn scalar(storage: &SqliteStorage, sql: &str) -> i64 {
         storage
@@ -5116,299 +4727,6 @@ END;"
             .expect("one row")
             .get(0)
             .expect("integer")
-    }
-
-    /// `(rowid, node_id, uuid)` of every node row, by rowid.
-    async fn node_rows(storage: &SqliteStorage) -> Vec<(i64, String, Option<String>)> {
-        let has_uuid = scalar(
-            storage,
-            "SELECT count(*) FROM pragma_table_info('nodes') WHERE name = 'uuid'",
-        )
-        .await
-            == 1;
-        let uuid = if has_uuid { "uuid" } else { "NULL" };
-        let mut rows = storage
-            .conn
-            .query(
-                &format!("SELECT rowid, node_id, {uuid} FROM nodes ORDER BY rowid"),
-                (),
-            )
-            .await
-            .expect("node rows");
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().await.expect("row") {
-            out.push((
-                row.get(0).expect("rowid"),
-                row.get(1).expect("node_id"),
-                row.get(2).expect("uuid"),
-            ));
-        }
-        out
-    }
-
-    /// The node ids the keyword index finds for `word`, through the rowid
-    /// join every keyword read uses.
-    async fn keyword_node_ids(storage: &SqliteStorage, word: &str) -> Vec<String> {
-        let mut rows = storage
-            .conn
-            .query(
-                "SELECT n.node_id FROM nodes_fts JOIN nodes n ON n.rowid = nodes_fts.rowid
-                 WHERE nodes_fts MATCH ?1 ORDER BY n.node_id",
-                [word],
-            )
-            .await
-            .expect("keyword query");
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().await.expect("row") {
-            out.push(row.get(0).expect("node_id"));
-        }
-        out
-    }
-
-    /// A legacy graph: pre-uuid nodes with a live keyword index, rowids with a
-    /// gap so a renumbering copy would be caught, two snapshots named, and a
-    /// pre-uuid edge.
-    async fn seed_legacy_graph(storage: &SqliteStorage) {
-        storage
-            .conn
-            .execute_batch(PRE_UUID_NODES_SQL)
-            .await
-            .expect("legacy nodes");
-        storage
-            .ensure_search_schema()
-            .await
-            .expect("keyword index over the legacy table");
-        let insert = |id: &'static str, start: i64, end: Option<i64>, body: &'static str| {
-            storage.conn.execute(
-                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
-                     snapshot_start, snapshot_end, content)
-                 VALUES ('artifact', 'github.com/me/foo', 'main', ?1, 'code.Function', ?1,
-                     ?2, ?3, ?4)",
-                (id, start, end, body),
-            )
-        };
-        insert(
-            "github.com/me/foo@main/a",
-            1_000_000,
-            Some(2_000_000),
-            "qzvalpha",
-        )
-        .await
-        .expect("a@1");
-        insert("github.com/me/foo@main/gone", 1_000_000, None, "qzvgone")
-            .await
-            .expect("gone");
-        insert("github.com/me/foo@main/a", 2_000_000, None, "qzvbeta")
-            .await
-            .expect("a@2");
-        storage
-            .conn
-            .execute(
-                "DELETE FROM nodes WHERE node_id = 'github.com/me/foo@main/gone'",
-                (),
-            )
-            .await
-            .expect("leave a rowid gap");
-        storage
-            .conn
-            .execute_batch(PRE_SPAN_EDGES_SQL)
-            .await
-            .expect("legacy edges");
-        storage
-            .conn
-            .execute(
-                "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
-                    relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start)
-                 VALUES ('artifact', 'github.com/me/foo', 'main', 'github.com/me/foo@main/a',
-                    'github.com/me/foo@main/b', 'depends_on', 'calls', 'lsp@0.1.0', 0.9,
-                    'EXTRACTED', 2000000)",
-                (),
-            )
-            .await
-            .expect("legacy edge");
-    }
-
-    /// A never-recorded time is exactly one second before the upgrade, so it
-    /// neither equals nor follows it, across a day boundary too.
-    #[test]
-    fn a_backfilled_time_is_one_second_before_the_upgrade() {
-        for (upgraded, expected) in [
-            ("2026-10-09T23:12:40.503Z", "2026-10-09T23:12:39.503Z"),
-            ("2026-10-10T00:00:00.500Z", "2026-10-09T23:59:59.500Z"),
-        ] {
-            let backfilled = backfilled_time(upgraded).expect("in range");
-            assert_eq!(backfilled, expected);
-            let (b, u) = (
-                hylla_sqlite::utc::parse_ms(&backfilled).expect("ms"),
-                hylla_sqlite::utc::parse_ms(upgraded).expect("ms"),
-            );
-            assert!(
-                b < u,
-                "{backfilled} equals or follows the upgrade {upgraded}"
-            );
-        }
-        assert!(
-            matches!(
-                backfilled_time("0000-01-01T00:00:00.999Z"),
-                Err(SqliteError::Time(_))
-            ),
-            "a second before the earliest storable instant is refused, not wrapped"
-        );
-    }
-
-    /// A legacy file gains a uuid on every node and edge row exactly once,
-    /// keeps every rowid so the keyword index still finds the right rows,
-    /// dates every snapshot its windows name as backfilled, and is stamped;
-    /// reopening changes nothing.
-    #[tokio::test]
-    async fn a_legacy_graph_gains_uuids_dated_snapshots_and_a_schema_version_once() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("hylla.db");
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
-        seed_legacy_graph(&storage).await;
-        let before = node_rows(&storage).await;
-        assert_eq!(
-            before
-                .iter()
-                .map(|(rowid, _, _)| *rowid)
-                .collect::<Vec<_>>(),
-            [1, 3],
-            "the fixture has a rowid gap"
-        );
-        assert_eq!(storage.schema_version().await.expect("version"), 0);
-
-        let upgrade_began =
-            hylla_sqlite::utc::parse_ms(&hylla_sqlite::utc::now().expect("now")).expect("ms");
-        storage.ensure_schema().await.expect("upgrade");
-        assert_high_water_indexes(&storage).await;
-        let upgrade_ended =
-            hylla_sqlite::utc::parse_ms(&hylla_sqlite::utc::now().expect("now")).expect("ms");
-
-        // The upgrade ran somewhere in [began, ended]; a backfilled time is one
-        // second before it, so one that equals or follows it lands outside.
-        let mut rows = storage
-            .conn
-            .query(
-                "SELECT created_at FROM snapshots WHERE backfilled = 1 ORDER BY snapshot",
-                (),
-            )
-            .await
-            .expect("backfilled times");
-        let mut backfilled: Vec<String> = Vec::new();
-        while let Some(row) = rows.next().await.expect("row") {
-            backfilled.push(row.get(0).expect("created_at"));
-        }
-        assert_eq!(backfilled.len(), 2);
-        for created_at in &backfilled {
-            let ms = hylla_sqlite::utc::parse_ms(created_at).expect("stored form");
-            assert!(
-                (upgrade_began..=upgrade_ended).contains(&(ms + 1_000)),
-                "backfilled {created_at} is not one second before an upgrade in \
-                 [{upgrade_began}, {upgrade_ended}] ms"
-            );
-        }
-
-        let after = node_rows(&storage).await;
-        assert_eq!(after.len(), 2);
-        for ((rowid, id, _), (new_rowid, new_id, uuid)) in before.iter().zip(&after) {
-            assert_eq!((rowid, id), (new_rowid, new_id), "rowid carried over");
-            assert_eq!(uuid.as_deref().map(str::len), Some(36), "{id} has a uuid");
-        }
-        assert_ne!(after[0].2, after[1].2, "each version row its own uuid");
-        assert_eq!(
-            keyword_node_ids(&storage, "qzvbeta").await,
-            ["github.com/me/foo@main/a"]
-        );
-        assert!(keyword_node_ids(&storage, "qzvgone").await.is_empty());
-        assert_eq!(
-            scalar(
-                &storage,
-                "SELECT count(*) FROM edges WHERE length(uuid) = 36"
-            )
-            .await,
-            1
-        );
-        assert_eq!(
-            scalar(
-                &storage,
-                "SELECT count(*) FROM snapshots WHERE backfilled = 1
-                 AND snapshot IN (1000000, 2000000) AND length(created_at) = 24"
-            )
-            .await,
-            2,
-            "both named snapshots dated, marked backfilled"
-        );
-        assert_eq!(scalar(&storage, "SELECT count(*) FROM snapshots").await, 2);
-        assert_eq!(
-            storage.schema_version().await.expect("version"),
-            CORPUS_SCHEMA_VERSION
-        );
-
-        let snapshots_before = scalar(&storage, "SELECT count(*) FROM snapshots").await;
-        drop(storage);
-        let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
-        reopened.ensure_schema().await.expect("reopen is a no-op");
-        assert_eq!(node_rows(&reopened).await, after, "uuids minted once");
-        assert_eq!(
-            scalar(&reopened, "SELECT count(*) FROM snapshots").await,
-            snapshots_before
-        );
-    }
-
-    /// A fault after the legacy `nodes` table is dropped rolls the whole
-    /// rebuild back, unstamped, and the next open completes it.
-    #[tokio::test]
-    async fn the_nodes_uuid_rebuild_survives_a_fault_mid_rebuild() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("hylla.db");
-        {
-            let storage = SqliteStorage::open_local(&path).await.expect("open");
-            seed_legacy_graph(&storage).await;
-            // RENAME re-parses every view, so one naming a missing table fails
-            // the rebuild after DROP TABLE has already run.
-            storage
-                .conn
-                .execute(
-                    "CREATE VIEW rebuild_fault AS SELECT * FROM no_such_table",
-                    (),
-                )
-                .await
-                .expect("plant fault");
-            let before = node_rows(&storage).await;
-            let err = storage
-                .ensure_schema()
-                .await
-                .expect_err("planted fault must fail the rebuild");
-            assert!(err.to_string().contains("rebuild_fault"), "{err:?}");
-            assert_eq!(node_rows(&storage).await, before, "rows untouched");
-            assert_eq!(
-                scalar(
-                    &storage,
-                    "SELECT count(*) FROM sqlite_master WHERE name = 'nodes_uuid_rebuild'"
-                )
-                .await,
-                0,
-                "no scratch table left"
-            );
-            assert_eq!(storage.schema_version().await.expect("version"), 0);
-            storage
-                .conn
-                .execute("DROP VIEW rebuild_fault", ())
-                .await
-                .expect("clear fault");
-        }
-        let storage = SqliteStorage::open_local(&path).await.expect("reopen");
-        storage.ensure_schema().await.expect("next open completes");
-        assert!(
-            node_rows(&storage)
-                .await
-                .iter()
-                .all(|(_, _, u)| u.is_some())
-        );
-        assert_eq!(
-            storage.schema_version().await.expect("version"),
-            CORPUS_SCHEMA_VERSION
-        );
     }
 
     /// A file stamped by a newer build is refused before any DDL runs: no
@@ -5450,13 +4768,21 @@ END;"
     }
 
     /// Each stamp read in each role: the format it opens as, or the refusal
-    /// naming the newest stamp the role reads.
+    /// naming the newest stamp the role reads, or the oldest.
     #[test]
     fn each_stamp_opens_as_its_format_or_is_refused() {
         use crate::StoreRole::{Corpus, Work};
-        let too_new = |found, supported| Err((found, supported));
-        type Opens = Result<BoardFormat, (i64, i64)>;
-        let cases: [(&str, i64, crate::StoreRole, Opens); 10] = [
+        let too_new = |found, supported| Err(("too new", found, supported));
+        let too_old = |found| Err(("too old", found, CORPUS_SCHEMA_VERSION));
+        type Opens = Result<BoardFormat, (&'static str, i64, i64)>;
+        let cases: [(&str, i64, crate::StoreRole, Opens); 17] = [
+            ("fresh corpus", 0, Corpus, Ok(BoardFormat::Legacy)),
+            ("stamp 1 board", 1, Work, too_old(1)),
+            ("stamp 3 board", 3, Work, too_old(3)),
+            ("stamp 1 corpus", 1, Corpus, too_old(1)),
+            ("stamp 2 corpus", 2, Corpus, too_old(2)),
+            ("stamp 3 corpus", 3, Corpus, too_old(3)),
+            ("below zero", -1, Corpus, too_old(-1)),
             ("fresh board", 0, Work, Ok(BoardFormat::Legacy)),
             (
                 "legacy board",
@@ -5511,7 +4837,12 @@ END;"
         for (name, found, role, want) in cases {
             let got = match format_of_stamp(found, role) {
                 Ok(format) => Ok(format),
-                Err(SqliteError::SchemaTooNew { found, supported }) => Err((found, supported)),
+                Err(SqliteError::SchemaTooNew { found, supported }) => {
+                    Err(("too new", found, supported))
+                }
+                Err(SqliteError::SchemaTooOld { found, supported }) => {
+                    Err(("too old", found, supported))
+                }
                 Err(other) => panic!("{name}: {other:?}"),
             };
             assert_eq!(got, want, "{name}");
@@ -5561,12 +4892,11 @@ END;"
     /// file keeps its stamp and gets no table.
     #[test]
     fn the_stamp_step_keeps_each_board_format_stamp() {
-        let layout = crate::window::Layout::NullOpen;
         for stamp in [WORK_FORMAT_COMPACT, WORK_FORMAT_LEAN] {
             let mut conn = rusqlite::Connection::open_in_memory().expect("conn");
             conn.pragma_update(None, "user_version", stamp)
                 .expect("stamp");
-            stamp_schema_version(&mut conn, layout, crate::StoreRole::Work).expect("stamp step");
+            stamp_fresh_file(&mut conn, crate::StoreRole::Work).expect("stamp step");
             let after: i64 = conn
                 .query_row("PRAGMA user_version", [], |row| row.get(0))
                 .expect("read");
@@ -5588,103 +4918,47 @@ END;"
         );
     }
 
-    /// `ddl` without its `uuid` column: the table's shape before version 2.
-    fn without_uuid(ddl: &str) -> String {
-        let clause = concat!(
-            "uuid TEXT NOT NULL UNIQUE ",
-            hylla_sqlite::uuid_v4_default!()
-        );
-        let at = ddl.find(clause).expect("a uuid column");
-        let (head, tail) = (&ddl[..at], &ddl[at + clause.len()..]);
-        match tail.strip_prefix(',') {
-            Some(tail) => format!("{head}{tail}"),
-            None => {
-                let comma = head.rfind(',').expect("a column before uuid");
-                format!("{}{}{tail}", &head[..comma], &head[comma + 1..])
+    /// A file stamped below the current version, or one that holds tables
+    /// and no stamp, is refused at open in either role, and its bytes are
+    /// left as they were.
+    #[tokio::test]
+    async fn a_file_below_the_current_version_is_refused_untouched() {
+        for role in [crate::StoreRole::Corpus, crate::StoreRole::Work] {
+            for (case, stamp) in [
+                ("stamp 1", 1),
+                ("stamp 2", 2),
+                ("stamp 3", 3),
+                ("stamp 0 with tables", 0),
+            ] {
+                let dir = tempfile::tempdir().expect("tempdir");
+                let path = dir.path().join("store.db");
+                let first = SqliteStorage::open_local_as(&path, role)
+                    .await
+                    .expect("open");
+                first.ensure_schema().await.expect("first open");
+                drop(first);
+                rusqlite::Connection::open(&path)
+                    .expect("raw")
+                    .execute_batch(&format!("PRAGMA user_version = {stamp}"))
+                    .expect("restamp");
+                let bytes = std::fs::read(&path).expect("bytes before");
+
+                let storage = SqliteStorage::open_local_as(&path, role)
+                    .await
+                    .expect("open");
+                let refused = storage.ensure_schema().await;
+                assert!(
+                    matches!(refused, Err(SqliteError::SchemaTooOld { found, supported })
+                        if found == stamp && supported == CORPUS_SCHEMA_VERSION),
+                    "{role:?} {case}: {refused:?}"
+                );
+                drop(storage);
+                assert!(
+                    std::fs::read(&path).expect("bytes after") == bytes,
+                    "{role:?} {case}: the refused file changed"
+                );
             }
         }
-    }
-
-    /// Rows in every table version 2 gives a uuid, with rowid gaps, and the
-    /// two indexes those tables carry.
-    const VERSION_1_ROWS_SQL: &str = "
-        INSERT INTO artifacts (rowid, artifact_id, branch, display_name, latest_version)
-            VALUES (3, 'github.com/me/foo', 'main', 'foo', 2000000);
-        INSERT INTO artifact_mutation_epochs (artifact_id, branch, epoch)
-            VALUES ('github.com/me/foo', 'main', 3);
-        INSERT INTO snapshot_versions (rowid, artifact_id, branch, snapshot, label, git_hash)
-            VALUES (2, 'github.com/me/foo', 'main', 1000000, 'v1', 'abc123'),
-                   (7, 'github.com/me/foo', 'main', 2000000, NULL, NULL);
-        INSERT INTO doi_nodes (doi, scope_kind, artifact_id, branch, node_id)
-            VALUES ('10.1/x', 'artifact', 'github.com/me/foo', 'main', 'github.com/me/foo@main/a');
-        INSERT INTO activation (node_id, usage_count, last_used_snapshot)
-            VALUES ('github.com/me/foo@main/a', 2, 1000000);
-        CREATE INDEX idx_doi_nodes_doi ON doi_nodes (doi);
-        CREATE UNIQUE INDEX idx_snapshot_versions_git_hash
-            ON snapshot_versions (artifact_id, branch, git_hash)
-            WHERE git_hash IS NOT NULL;
-    ";
-
-    /// A file as version 1 left it: the six tables without their uuid, a row
-    /// or more in each, stamped 1.
-    fn seed_version_1_file(path: &std::path::Path) {
-        let conn = rusqlite::Connection::open(path).expect("plain open");
-        for (table, _, columns_ddl) in UUID_TABLES {
-            conn.execute_batch(&format!(
-                "CREATE TABLE {table} {}",
-                without_uuid(columns_ddl)
-            ))
-            .unwrap_or_else(|error| panic!("{table}: {error}"));
-        }
-        conn.execute_batch(VERSION_1_ROWS_SQL)
-            .expect("version 1 rows");
-        conn.execute_batch(&naming_checkpoint_columns(
-            "INSERT INTO ingest_checkpoints VALUES (
-                'github.com/me/foo', 'main', 2000000, 1000000,
-                0, NULL, NULL, NULL, NULL, NULL,
-                'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-                'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-                'applied', 1, x'01', 0, 0, 0, 0, 0, 0, NULL
-            )",
-        ))
-        .expect("version 1 checkpoint");
-        conn.execute_batch("PRAGMA user_version = 1")
-            .expect("stamp 1");
-    }
-
-    /// Every row of `table`, by rowid, each value quoted, the uuid left out.
-    fn rows_without_uuid(conn: &rusqlite::Connection, table: &str) -> Vec<String> {
-        let columns: Vec<String> = table_columns(conn, table)
-            .expect("columns")
-            .into_iter()
-            .filter(|column| column != "uuid")
-            .map(|column| format!("quote({column})"))
-            .collect();
-        let mut stmt = conn
-            .prepare(&format!(
-                "SELECT rowid || ':' || {} FROM {table} ORDER BY rowid",
-                columns.join(" || ',' || ")
-            ))
-            .expect("prepare");
-        stmt.query_map((), |row| row.get(0))
-            .expect("rows")
-            .collect::<Result<_, _>>()
-            .expect("row")
-    }
-
-    /// The indexes and triggers `table` declares, by name.
-    fn dependents(conn: &rusqlite::Connection, table: &str) -> Vec<(String, String)> {
-        let mut stmt = conn
-            .prepare(
-                "SELECT name, sql FROM sqlite_master
-                 WHERE tbl_name = ?1 AND type IN ('index', 'trigger') AND sql IS NOT NULL
-                 ORDER BY name",
-            )
-            .expect("prepare");
-        stmt.query_map([table], |row| Ok((row.get(0)?, row.get(1)?)))
-            .expect("rows")
-            .collect::<Result<_, _>>()
-            .expect("row")
     }
 
     /// Ranges over every table on disk, not over a list of the ones expected:
@@ -5730,538 +5004,6 @@ END;"
         (tables.len(), rows)
     }
 
-    /// A version 1 file gains a uuid on every row of every table in one step:
-    /// each row and rowid kept, each index kept, stamped 2, and a second open
-    /// mints nothing new.
-    #[tokio::test]
-    async fn a_version_1_file_gains_a_uuid_on_every_row_once() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("hylla.db");
-        seed_version_1_file(&path);
-        let (before_rows, before_dependents): (Vec<_>, Vec<_>) = {
-            let conn = rusqlite::Connection::open(&path).expect("plain open");
-            UUID_TABLES
-                .iter()
-                .map(|(table, ..)| (rows_without_uuid(&conn, table), dependents(&conn, table)))
-                .unzip()
-        };
-        assert!(
-            before_rows.iter().all(|rows| !rows.is_empty()),
-            "every table seeded"
-        );
-
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
-        storage
-            .configure_embedding_dim(std::num::NonZeroU32::new(8).expect("dim"))
-            .expect("configure");
-        storage.ensure_schema().await.expect("upgrade");
-        assert_eq!(
-            storage.schema_version().await.expect("version"),
-            CORPUS_SCHEMA_VERSION
-        );
-        drop(storage);
-
-        let conn = rusqlite::Connection::open(&path).expect("plain open");
-        let (tables, rows) = every_row_has_its_own_uuid(&conn);
-        assert!(
-            tables >= 10 && rows >= 7,
-            "read {tables} tables, {rows} rows"
-        );
-        for (index, (table, ..)) in UUID_TABLES.iter().enumerate() {
-            assert_eq!(
-                rows_without_uuid(&conn, table),
-                before_rows[index],
-                "{table}"
-            );
-            assert_eq!(
-                dependents(&conn, table),
-                before_dependents[index],
-                "{table}"
-            );
-        }
-        let uuids = |conn: &rusqlite::Connection| -> Vec<String> {
-            UUID_TABLES
-                .iter()
-                .flat_map(|(table, ..)| {
-                    conn.prepare(&format!("SELECT uuid FROM {table} ORDER BY rowid"))
-                        .expect("prepare")
-                        .query_map((), |row| row.get::<_, String>(0))
-                        .expect("rows")
-                        .collect::<Result<Vec<_>, _>>()
-                        .expect("uuid")
-                })
-                .collect()
-        };
-        let minted = uuids(&conn);
-        drop(conn);
-
-        let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
-        reopened.ensure_schema().await.expect("reopen is a no-op");
-        drop(reopened);
-        let conn = rusqlite::Connection::open(&path).expect("plain open");
-        assert_eq!(uuids(&conn), minted, "uuids minted once");
-    }
-
-    /// The step is one transaction: a refusal at its LAST table leaves every
-    /// earlier table without its uuid and the file at version 1, and the next
-    /// open completes the whole step.
-    #[tokio::test]
-    async fn the_version_2_step_is_all_or_nothing() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("hylla.db");
-        seed_version_1_file(&path);
-        let (last, ..) = UUID_TABLES[UUID_TABLES.len() - 1];
-        rusqlite::Connection::open(&path)
-            .expect("plain open")
-            .execute_batch(&format!("ALTER TABLE {last} ADD COLUMN stray_note TEXT"))
-            .expect("a column the full shape has no place for");
-
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
-        let error = storage
-            .ensure_schema()
-            .await
-            .expect_err("the stray column refuses the step");
-        assert!(
-            matches!(&error, SqliteError::CorruptRow(detail) if detail.contains("stray_note")),
-            "{error:?}"
-        );
-        assert_eq!(storage.schema_version().await.expect("version"), 1);
-        drop(storage);
-        {
-            let conn = rusqlite::Connection::open(&path).expect("plain open");
-            for (table, scratch, _) in UUID_TABLES {
-                assert!(
-                    !has_column(&conn, table, "uuid").expect("columns"),
-                    "{table}"
-                );
-                let leaked: i64 = conn
-                    .query_row(
-                        "SELECT count(*) FROM sqlite_master WHERE name = ?1",
-                        [scratch],
-                        |row| row.get(0),
-                    )
-                    .expect("scratch");
-                assert_eq!(leaked, 0, "{scratch}");
-            }
-            conn.execute_batch(&format!("ALTER TABLE {last} DROP COLUMN stray_note"))
-                .expect("clear the stray column");
-        }
-
-        let storage = SqliteStorage::open_local(&path).await.expect("reopen");
-        storage.ensure_schema().await.expect("next open completes");
-        assert_eq!(
-            storage.schema_version().await.expect("version"),
-            CORPUS_SCHEMA_VERSION
-        );
-        drop(storage);
-        let (tables, rows) =
-            every_row_has_its_own_uuid(&rusqlite::Connection::open(&path).expect("plain open"));
-        assert!(
-            tables >= 10 && rows >= 7,
-            "read {tables} tables, {rows} rows"
-        );
-    }
-
-    /// A stored row the declared shape refuses (here a checkpoint in a state
-    /// no writer makes, stored past its CHECK) refuses the whole step loudly:
-    /// nothing rebuilt, the file left at version 1, never a row dropped.
-    #[tokio::test]
-    async fn a_row_the_declared_shape_refuses_stops_the_version_2_step() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("hylla.db");
-        seed_version_1_file(&path);
-        rusqlite::Connection::open(&path)
-            .expect("plain open")
-            .execute_batch(
-                "PRAGMA ignore_check_constraints = ON;
-                 UPDATE ingest_checkpoints SET state = 'reserved';",
-            )
-            .expect("a row past its CHECK");
-
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
-        let error = storage
-            .ensure_schema()
-            .await
-            .expect_err("the refused row stops the step");
-        assert!(
-            error.to_string().contains("CHECK constraint failed"),
-            "{error:?}"
-        );
-        assert_eq!(storage.schema_version().await.expect("version"), 1);
-        drop(storage);
-        let conn = rusqlite::Connection::open(&path).expect("plain open");
-        for (table, ..) in UUID_TABLES {
-            assert!(
-                !has_column(&conn, table, "uuid").expect("columns"),
-                "{table}"
-            );
-        }
-        assert_eq!(
-            rows_without_uuid(&conn, "ingest_checkpoints").len(),
-            1,
-            "the refused row is still there"
-        );
-    }
-
-    /// The bit-packed number `major << 42 | minor << 21 | patch` an older
-    /// build stored for a semver release.
-    fn bitpack(major: i64, minor: i64, patch: i64) -> i64 {
-        (major << 42) | (minor << 21) | patch
-    }
-
-    /// One `snapshot_versions` row a version 2 file holds: branch, snapshot,
-    /// stored number and scheme token.
-    type SeedMapping = (&'static str, i64, i64, &'static str);
-
-    /// A file as version 2 left its two semver tables: `ingest_checkpoints`
-    /// under the CHECK that names `semver_bitpack`, `mappings` in
-    /// `snapshot_versions`, and one checkpoint of artifact
-    /// `github.com/me/foo` branch `main` at candidate 4000000 whose
-    /// publication mapping holds the bit-packed `checkpoint`. Stamped 2.
-    fn seed_version_2_bitpack_file(
-        path: &std::path::Path,
-        mappings: &[SeedMapping],
-        checkpoint: i64,
-    ) {
-        let conn = rusqlite::Connection::open(path).expect("plain open");
-        conn.execute_batch(&format!(
-            "CREATE TABLE snapshot_versions {};
-             CREATE TABLE ingest_checkpoints {};",
-            snapshot_versions_columns!(),
-            ingest_checkpoints_columns!().replace("'semver_decimal'", "'semver_bitpack'"),
-        ))
-        .expect("version 2 tables");
-        for (branch, snapshot, version, scheme) in mappings {
-            conn.execute(
-                "INSERT INTO snapshot_versions (artifact_id, branch, snapshot, version, scheme)
-                     VALUES ('github.com/me/foo', ?1, ?2, ?3, ?4)",
-                (branch, snapshot, version, scheme),
-            )
-            .expect("version 2 mapping");
-        }
-        conn.execute_batch(&naming_checkpoint_columns(&format!(
-            "INSERT INTO ingest_checkpoints VALUES (
-                'github.com/me/foo', 'main', 4000000, 3000000,
-                1, 4000000, {checkpoint}, 'semver_bitpack', 'v1', NULL,
-                'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-                'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-                'applied', {}, x'01', 0, 0, 0, 0, 0, 0, NULL
-            )",
-            hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
-        )))
-        .expect("version 2 checkpoint");
-        conn.execute_batch("PRAGMA user_version = 2")
-            .expect("stamp 2");
-    }
-
-    /// The stored SQL of `ingest_checkpoints`, its CHECK included.
-    fn checkpoint_table_sql(conn: &rusqlite::Connection) -> String {
-        conn.query_row(
-            "SELECT sql FROM sqlite_master WHERE name = 'ingest_checkpoints'",
-            (),
-            |row| row.get(0),
-        )
-        .expect("checkpoint sql")
-    }
-
-    /// Each `(version, scheme)` of `table`, ordered by `order`.
-    fn stored_semver(
-        conn: &rusqlite::Connection,
-        table: &str,
-        version: &str,
-        scheme: &str,
-        order: &str,
-    ) -> Vec<(i64, String)> {
-        conn.prepare(&format!(
-            "SELECT {version}, {scheme} FROM {table} ORDER BY {order}"
-        ))
-        .expect("prepare")
-        .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))
-        .expect("rows")
-        .collect::<Result<_, _>>()
-        .expect("row")
-    }
-
-    /// A version 2 file's bit-packed semver numbers become the decimal number
-    /// without loss, the largest bit-packed minor and patch the decimal form
-    /// holds included; a git ordinal is left alone; `ingest_checkpoints` gets
-    /// the CHECK that names `semver_decimal`; the file is stamped current.
-    #[tokio::test]
-    async fn a_version_2_file_converts_bitpacked_semver_to_the_decimal_number() {
-        use hylla_model::Version;
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("hylla.db");
-        seed_version_2_bitpack_file(
-            &path,
-            &[
-                ("main", 1_000_000, bitpack(1, 2, 3), "semver_bitpack"),
-                (
-                    "main",
-                    2_000_000,
-                    bitpack(9222, 999_999, 2_097_151),
-                    "semver_bitpack",
-                ),
-                ("main", 3_000_000, 7, "git_ordinal"),
-            ],
-            bitpack(1, 2, 3),
-        );
-        let checkpoint_uuid: String = rusqlite::Connection::open(&path)
-            .expect("plain open")
-            .query_row("SELECT uuid FROM ingest_checkpoints", (), |row| row.get(0))
-            .expect("uuid");
-
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
-        storage.ensure_schema().await.expect("upgrade");
-        assert_eq!(
-            storage.schema_version().await.expect("version"),
-            CORPUS_SCHEMA_VERSION
-        );
-        drop(storage);
-
-        let conn = rusqlite::Connection::open(&path).expect("plain open");
-        let decimal = |a, b, c| Version::from_semver(a, b, c).expect("semver").value();
-        assert_eq!(decimal(1, 2, 3), 1_000_002_000_000_003);
-        assert_eq!(
-            stored_semver(&conn, "snapshot_versions", "version", "scheme", "snapshot"),
-            vec![
-                (decimal(1, 2, 3), "semver_decimal".to_owned()),
-                (
-                    decimal(9222, 999_999, 2_097_151),
-                    "semver_decimal".to_owned()
-                ),
-                (7, "git_ordinal".to_owned()),
-            ]
-        );
-        assert_eq!(
-            stored_semver(
-                &conn,
-                "ingest_checkpoints",
-                "publication_mapping_version",
-                "publication_mapping_scheme",
-                "artifact_id",
-            ),
-            vec![(decimal(1, 2, 3), "semver_decimal".to_owned())]
-        );
-        let check: String = conn
-            .query_row(
-                "SELECT sql FROM sqlite_master WHERE name = 'ingest_checkpoints'",
-                (),
-                |row| row.get(0),
-            )
-            .expect("checkpoint sql");
-        assert!(check.contains("'semver_decimal'"), "{check}");
-        assert!(!check.contains("'semver_bitpack'"), "{check}");
-        let kept: String = conn
-            .query_row("SELECT uuid FROM ingest_checkpoints", (), |row| row.get(0))
-            .expect("uuid");
-        assert_eq!(kept, checkpoint_uuid, "the rebuild keeps the row's uuid");
-        drop(conn);
-
-        let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
-        reopened.ensure_schema().await.expect("reopen is a no-op");
-        drop(reopened);
-        let conn = rusqlite::Connection::open(&path).expect("plain open");
-        assert_eq!(
-            stored_semver(&conn, "snapshot_versions", "version", "scheme", "snapshot")[0],
-            (decimal(1, 2, 3), "semver_decimal".to_owned()),
-            "a second open converts nothing again"
-        );
-    }
-
-    /// A version 2 file with one bit-packed number the decimal form cannot
-    /// hold (major 202411) and two that fit opens and is stamped current: the two
-    /// are converted, the one keeps its number and its token, reading it
-    /// refuses with a message that names it, reading the others works, and a
-    /// second open changes nothing.
-    #[tokio::test]
-    async fn a_bitpacked_number_with_no_decimal_form_is_left_and_the_rest_converted() {
-        use hylla_model::{ArtifactRef, ReleaseStamp, Version};
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("hylla.db");
-        let over = bitpack(202_411, 0, 0);
-        seed_version_2_bitpack_file(
-            &path,
-            &[
-                ("main", 1_000_000, bitpack(1, 2, 3), "semver_bitpack"),
-                ("dev", 2_000_000, over, "semver_bitpack"),
-                ("main", 3_000_000, 7, "git_ordinal"),
-            ],
-            bitpack(4, 5, 6),
-        );
-        let decimal = |a, b, c| Version::from_semver(a, b, c).expect("semver").value();
-        let expected_mappings = vec![
-            (decimal(1, 2, 3), "semver_decimal".to_owned()),
-            (over, "semver_bitpack".to_owned()),
-            (7, "git_ordinal".to_owned()),
-        ];
-
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
-        storage
-            .ensure_schema()
-            .await
-            .expect("one row over the limit opens");
-        assert_eq!(
-            storage.schema_version().await.expect("version"),
-            CORPUS_SCHEMA_VERSION
-        );
-
-        let main = ArtifactRef::new("github.com/me/foo", "main").expect("main");
-        let dev = ArtifactRef::new("github.com/me/foo", "dev").expect("dev");
-        let mappings = storage.snapshot_versions(&main).await.expect("main reads");
-        assert_eq!(
-            mappings
-                .iter()
-                .map(|mapping| mapping.version)
-                .collect::<Vec<_>>(),
-            vec![
-                Some(ReleaseStamp::semver_decimal(decimal(1, 2, 3))),
-                Some(ReleaseStamp::git_ordinal(7)),
-            ]
-        );
-        let checkpoint = storage
-            .ingest_checkpoint(&main)
-            .await
-            .expect("checkpoint reads")
-            .expect("checkpoint");
-        assert_eq!(
-            checkpoint
-                .publication_mapping
-                .and_then(|mapping| mapping.version),
-            Some(ReleaseStamp::semver_decimal(decimal(4, 5, 6)))
-        );
-        let error = storage
-            .snapshot_versions(&dev)
-            .await
-            .expect_err("the left row refuses when read");
-        assert!(
-            matches!(&error, SqliteError::CorruptRow(detail)
-                if detail.contains("artifact github.com/me/foo")
-                    && detail.contains("branch dev")
-                    && detail.contains("snapshot 2000000")
-                    && detail.contains("202411.0.0")
-                    && detail.contains("9222")
-                    && detail.contains("999999")),
-            "{error:?}"
-        );
-        drop(storage);
-
-        let conn = rusqlite::Connection::open(&path).expect("plain open");
-        assert_eq!(
-            stored_semver(&conn, "snapshot_versions", "version", "scheme", "snapshot"),
-            expected_mappings
-        );
-        let check = checkpoint_table_sql(&conn);
-        assert!(!check.contains("'semver_bitpack'"), "{check}");
-        drop(conn);
-
-        let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
-        reopened.ensure_schema().await.expect("reopen is a no-op");
-        drop(reopened);
-        let conn = rusqlite::Connection::open(&path).expect("plain open");
-        assert_eq!(
-            stored_semver(&conn, "snapshot_versions", "version", "scheme", "snapshot"),
-            expected_mappings,
-            "a second open changes nothing"
-        );
-        assert_eq!(checkpoint_table_sql(&conn), check);
-    }
-
-    /// A checkpoint whose bit-packed minor (1000000) the decimal form cannot
-    /// hold is left as it was, under a CHECK that still admits its token; the
-    /// fitting mapping beside it is converted; reading the checkpoint refuses
-    /// with a message that names it; a second open changes nothing.
-    #[tokio::test]
-    async fn a_checkpoint_with_no_decimal_form_is_left_under_a_check_that_admits_it() {
-        use hylla_model::{ArtifactRef, ReleaseStamp, Version};
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("hylla.db");
-        let over = bitpack(1, 1_000_000, 0);
-        seed_version_2_bitpack_file(
-            &path,
-            &[("main", 1_000_000, bitpack(1, 2, 3), "semver_bitpack")],
-            over,
-        );
-        let checkpoint_uuid: String = rusqlite::Connection::open(&path)
-            .expect("plain open")
-            .query_row("SELECT uuid FROM ingest_checkpoints", (), |row| row.get(0))
-            .expect("uuid");
-
-        let storage = SqliteStorage::open_local(&path).await.expect("open");
-        storage
-            .ensure_schema()
-            .await
-            .expect("a left checkpoint opens");
-        assert_eq!(
-            storage.schema_version().await.expect("version"),
-            CORPUS_SCHEMA_VERSION
-        );
-        let main = ArtifactRef::new("github.com/me/foo", "main").expect("main");
-        assert_eq!(
-            storage
-                .snapshot_versions(&main)
-                .await
-                .expect("the mapping reads")
-                .into_iter()
-                .map(|mapping| mapping.version)
-                .collect::<Vec<_>>(),
-            vec![Some(ReleaseStamp::semver_decimal(
-                Version::from_semver(1, 2, 3).expect("semver").value()
-            ))]
-        );
-        let error = storage
-            .ingest_checkpoint(&main)
-            .await
-            .expect_err("the left checkpoint refuses when read");
-        assert!(
-            matches!(&error, SqliteError::IngestCheckpointCorrupt { artifact, detail }
-                if artifact == &main
-                    && detail.contains("branch main")
-                    && detail.contains("snapshot 4000000")
-                    && detail.contains("1.1000000.0")
-                    && detail.contains("999999")),
-            "{error:?}"
-        );
-        drop(storage);
-
-        let conn = rusqlite::Connection::open(&path).expect("plain open");
-        let stored = stored_semver(
-            &conn,
-            "ingest_checkpoints",
-            "publication_mapping_version",
-            "publication_mapping_scheme",
-            "artifact_id",
-        );
-        assert_eq!(stored, vec![(over, "semver_bitpack".to_owned())]);
-        let check = checkpoint_table_sql(&conn);
-        assert!(check.contains("'semver_decimal'"), "{check}");
-        assert!(check.contains("'semver_bitpack'"), "{check}");
-        let kept: String = conn
-            .query_row("SELECT uuid FROM ingest_checkpoints", (), |row| row.get(0))
-            .expect("uuid");
-        assert_eq!(kept, checkpoint_uuid, "the rebuild keeps the row's uuid");
-        drop(conn);
-
-        let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
-        reopened.ensure_schema().await.expect("reopen is a no-op");
-        drop(reopened);
-        let conn = rusqlite::Connection::open(&path).expect("plain open");
-        assert_eq!(
-            stored_semver(
-                &conn,
-                "ingest_checkpoints",
-                "publication_mapping_version",
-                "publication_mapping_scheme",
-                "artifact_id",
-            ),
-            stored,
-            "a second open changes nothing"
-        );
-        assert_eq!(checkpoint_table_sql(&conn), check);
-    }
-
     /// The bit-packed token has no way into a write: every write binds the
     /// token of a [`hylla_model::VersionScheme`], and no scheme, stamp or
     /// mapping a caller can build or send carries that token. A CHECK that
@@ -6281,48 +5023,6 @@ END;"
             ReleaseStamp::semver_decimal(1)
         );
         assert!(stamp("semver_bitpack").is_err());
-    }
-
-    /// The version 3 step counts the rows it leaves, per table.
-    #[test]
-    fn the_version_3_step_counts_the_rows_it_leaves() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("hylla.db");
-        seed_version_2_bitpack_file(
-            &path,
-            &[
-                ("main", 1_000_000, bitpack(1, 2, 3), "semver_bitpack"),
-                ("main", 2_000_000, bitpack(9223, 0, 0), "semver_bitpack"),
-                ("dev", 2_000_000, bitpack(0, 1_000_000, 0), "semver_bitpack"),
-            ],
-            bitpack(2_097_151, 0, 0),
-        );
-        let mut conn = rusqlite::Connection::open(&path).expect("plain open");
-        let tx = conn.transaction().expect("transaction");
-        assert_eq!(
-            convert_semver_bitpack(&tx).expect("the step"),
-            [("snapshot_versions", 2), ("ingest_checkpoints", 1)]
-        );
-    }
-
-    /// The open's warning is one line naming how many rows were left and in
-    /// which table, and there is none when nothing was left.
-    #[test]
-    fn the_left_warning_names_each_table_that_kept_rows() {
-        assert_eq!(
-            semver_left_warning(&[("snapshot_versions", 0), ("ingest_checkpoints", 0)]),
-            None
-        );
-        let line = semver_left_warning(&[("snapshot_versions", 2), ("ingest_checkpoints", 1)])
-            .expect("a warning");
-        assert!(line.contains("WARNING"), "{line}");
-        assert!(line.contains("left 3 stored"), "{line}");
-        assert!(line.contains("2 in snapshot_versions"), "{line}");
-        assert!(line.contains("1 in ingest_checkpoints"), "{line}");
-        assert!(!line.contains('\n'), "{line}");
-        let line = semver_left_warning(&[("snapshot_versions", 0), ("ingest_checkpoints", 1)])
-            .expect("a warning");
-        assert!(!line.contains("snapshot_versions"), "{line}");
     }
 
     /// A fresh store, written through each table's own write path, holds a
@@ -6399,220 +5099,11 @@ END;"
         );
     }
 
-    /// Every schema object as `(type, name, table, stored text)`, in name order.
-    fn schema_objects(
-        conn: &rusqlite::Connection,
-    ) -> Vec<(String, String, String, Option<String>)> {
-        conn.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
-            .expect("prepare")
-            .query_map((), |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })
-            .expect("objects")
-            .collect::<Result<_, _>>()
-            .expect("object")
-    }
-
-    /// Every row of each table in [`SNAPSHOT_COLUMN_TABLES`] the file holds,
-    /// each as its values in column order, sorted within its table.
-    fn snapshot_table_rows(
-        conn: &rusqlite::Connection,
-    ) -> Vec<(&'static str, Vec<Vec<rusqlite::types::Value>>)> {
-        let mut tables = Vec::new();
-        for table in SNAPSHOT_COLUMN_TABLES {
-            let width = table_columns(conn, table).expect("columns").len();
-            if width == 0 {
-                continue;
-            }
-            let mut rows: Vec<Vec<rusqlite::types::Value>> = conn
-                .prepare(&format!("SELECT * FROM {table}"))
-                .expect("prepare")
-                .query_map((), |row| (0..width).map(|i| row.get(i)).collect())
-                .expect("rows")
-                .collect::<Result<_, _>>()
-                .expect("row");
-            rows.sort_by_key(|row| format!("{row:?}"));
-            tables.push((table, rows));
-        }
-        tables
-    }
-
-    /// A file written before version 4 names its snapshot columns
-    /// `version_start` and `version_end`. It opens with `snapshot_start` and
-    /// `snapshot_end` in every table, its rows unchanged, each key, index and
-    /// trigger stored as a fresh file stores it, and the file stamped current.
-    ///
-    /// The old file is this build's own schema with the two columns renamed
-    /// back, which is the shape an older build wrote: the rename changed only
-    /// the names.
-    #[tokio::test]
-    async fn a_file_with_the_old_snapshot_column_names_opens_with_the_new_ones() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("hylla.db");
-        let dim = std::num::NonZeroU32::new(8).expect("dim");
-        let open = || async {
-            let storage = SqliteStorage::open_local(&path).await.expect("open");
-            storage.configure_embedding_dim(dim).expect("dim");
-            storage.ensure_schema().await.expect("schema");
-            storage
-                .ensure_work_receipt_schema()
-                .await
-                .expect("work schema");
-            storage.ensure_vector_schema().await.expect("vector schema");
-            storage
-        };
-        drop(open().await);
-        let conn = rusqlite::Connection::open(&path).expect("plain open");
-        conn.execute_batch(
-            "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
-                 snapshot_start, snapshot_end, content)
-             VALUES ('artifact', 'github.com/me/foo', 'main', 'a', 'code.Function', 'a',
-                     1000000, 2000000, 'old body');
-             INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
-                 snapshot_start, content)
-             VALUES ('artifact', 'github.com/me/foo', 'main', 'a', 'code.Function', 'a',
-                     2000000, 'new body');
-             INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
-                 relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start)
-             VALUES ('artifact', 'github.com/me/foo', 'main', 'a', 'b', 'calls', '',
-                     'fixture', 1, 'extracted', 1000000);
-             INSERT INTO node_embeddings (scope_kind, artifact_id, branch, node_id, facet,
-                 embedding, snapshot_start, snapshot_end)
-             VALUES ('artifact', 'github.com/me/foo', 'main', 'a', 'content', zeroblob(32),
-                     1000000, 2000000);
-             INSERT INTO summary_replacements_due (scope_kind, artifact_id, branch, node_id,
-                 snapshot_start, generation_uuid, invalidated_at)
-             VALUES ('artifact', 'github.com/me/foo', 'main', 'a', 1000000, 'g', 2000000);",
-        )
-        .expect("rows");
-        let fresh_objects = schema_objects(&conn);
-        let fresh_rows = snapshot_table_rows(&conn);
-        assert!(
-            fresh_rows.len() == SNAPSHOT_COLUMN_TABLES.len(),
-            "every table is present: {fresh_rows:?}"
-        );
-
-        for table in SNAPSHOT_COLUMN_TABLES {
-            for (old, new) in SNAPSHOT_COLUMN_RENAMES {
-                if has_column(&conn, table, new).expect("column") {
-                    conn.execute(
-                        &format!("ALTER TABLE {table} RENAME COLUMN {new} TO {old}"),
-                        (),
-                    )
-                    .expect("rename back");
-                }
-            }
-        }
-        conn.execute_batch("PRAGMA user_version = 3")
-            .expect("stamp 3");
-        let old_text: Vec<String> = schema_objects(&conn)
-            .into_iter()
-            .filter_map(|(_, _, _, sql)| sql)
-            .collect();
-        assert!(
-            old_text.iter().any(|sql| sql.contains("version_start"))
-                && !old_text
-                    .iter()
-                    .any(|sql| sql.contains("snapshot_start") || sql.contains("snapshot_end")),
-            "the seeded file holds only the old names"
-        );
-        drop(conn);
-
-        let storage = open().await;
-        assert_eq!(
-            storage.schema_version().await.expect("version"),
-            CORPUS_SCHEMA_VERSION
-        );
-        drop(storage);
-        let conn = rusqlite::Connection::open(&path).expect("plain open");
-        for table in SNAPSHOT_COLUMN_TABLES {
-            let columns = table_columns(&conn, table).expect("columns");
-            assert!(
-                !columns
-                    .iter()
-                    .any(|c| c == "version_start" || c == "version_end"),
-                "{table}: {columns:?}"
-            );
-        }
-        assert_eq!(schema_objects(&conn), fresh_objects);
-        assert_eq!(snapshot_table_rows(&conn), fresh_rows);
-        drop(conn);
-
-        drop(open().await);
-        let conn = rusqlite::Connection::open(&path).expect("plain open");
-        assert_eq!(
-            schema_objects(&conn),
-            fresh_objects,
-            "a second open changes nothing"
-        );
-    }
-
-    /// A file at version 3 whose open fails after the rename, here on a vector
-    /// width the file does not hold, is still stamped version 4, so a build
-    /// that knows only version 3 refuses it rather than failing at its first
-    /// query on a renamed column.
-    #[tokio::test]
-    async fn a_renamed_file_is_stamped_4_even_when_the_open_fails_after_the_rename() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("hylla.db");
-        let open_at = |dim: u32| {
-            let path = path.clone();
-            async move {
-                let storage = SqliteStorage::open_local(&path).await.expect("open");
-                storage
-                    .configure_embedding_dim(std::num::NonZeroU32::new(dim).expect("dim"))
-                    .expect("dim");
-                let opened = storage.ensure_schema().await;
-                (storage, opened)
-            }
-        };
-        let (storage, opened) = open_at(8).await;
-        opened.expect("schema");
-        storage.ensure_vector_schema().await.expect("vector schema");
-        drop(storage);
-        let conn = rusqlite::Connection::open(&path).expect("plain open");
-        for table in SNAPSHOT_COLUMN_TABLES {
-            for (old, new) in SNAPSHOT_COLUMN_RENAMES {
-                if has_column(&conn, table, new).expect("column") {
-                    conn.execute(
-                        &format!("ALTER TABLE {table} RENAME COLUMN {new} TO {old}"),
-                        (),
-                    )
-                    .expect("rename back");
-                }
-            }
-        }
-        conn.execute_batch("PRAGMA user_version = 3")
-            .expect("stamp 3");
-        drop(conn);
-
-        let (storage, opened) = open_at(16).await;
-        let err = opened.expect_err("a width the file does not hold fails the open");
-        assert!(
-            matches!(err, SqliteError::VectorDimMismatch { .. }),
-            "{err:?}"
-        );
-        drop(storage);
-        let conn = rusqlite::Connection::open(&path).expect("plain open");
-        let stamp: i64 = conn
-            .query_row("PRAGMA user_version", (), |row| row.get(0))
-            .expect("stamp");
-        assert_eq!(stamp, CORPUS_SCHEMA_VERSION);
-        assert!(
-            !table_columns(&conn, "nodes")
-                .expect("columns")
-                .iter()
-                .any(|c| c == "version_start" || c == "version_end"),
-            "control: the rename ran before the failure"
-        );
-    }
-
     /// The legacy store the stable-install test seeds, a `nodes` table with
-    /// `version_start` and `version_end` and its keyword index, opens: the
-    /// columns are renamed, the rows are kept and the keyword index still finds
-    /// them.
+    /// `version_start` and `version_end` and its keyword index and no stamp,
+    /// is refused at open as too old, and its bytes are left as they were.
     #[tokio::test]
-    async fn the_stable_install_legacy_seed_opens_with_the_new_names() {
+    async fn the_stable_install_legacy_seed_is_refused_untouched() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("hylla.db");
         rusqlite::Connection::open(&path)
@@ -6665,48 +5156,65 @@ END;"
                         ('board', 'a', 'main', 'n3', 'card', 'third card', 1, 'zeta eta theta');",
             )
             .expect("legacy seed");
+        let bytes = std::fs::read(&path).expect("bytes before");
 
         let storage = SqliteStorage::open_local(&path).await.expect("open");
-        storage.ensure_schema().await.expect("schema");
-        drop(storage);
-
-        let conn = rusqlite::Connection::open(&path).expect("plain open");
-        let columns = table_columns(&conn, "nodes").expect("columns");
+        let refused = storage.ensure_schema().await;
         assert!(
-            columns.iter().any(|c| c == "snapshot_start")
-                && columns.iter().any(|c| c == "snapshot_end")
-                && !columns
-                    .iter()
-                    .any(|c| c == "version_start" || c == "version_end"),
-            "{columns:?}"
+            matches!(refused, Err(SqliteError::SchemaTooOld { found: 0, supported })
+                if supported == CORPUS_SCHEMA_VERSION),
+            "{refused:?}"
         );
-        let kept: Vec<(String, i64)> = conn
-            .prepare(&format!(
-                "SELECT node_id, snapshot_start FROM nodes WHERE {open} ORDER BY node_id",
-                open = open_sql("")
+        drop(storage);
+        assert!(
+            std::fs::read(&path).expect("bytes after") == bytes,
+            "the refused file changed"
+        );
+    }
+
+    /// A row an older build's upgrade left in the bit-packed form, because the
+    /// decimal form cannot hold it, refuses when read, naming its artifact,
+    /// branch, snapshot and release; a decimal row beside it reads.
+    #[tokio::test]
+    async fn a_left_bitpacked_release_refuses_when_read_and_names_it() {
+        use hylla_model::{ArtifactRef, ReleaseStamp};
+
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let over = 202_411_i64 << 42;
+        storage
+            .conn
+            .execute_batch(&format!(
+                "INSERT INTO snapshot_versions (artifact_id, branch, snapshot, version, scheme)
+                 VALUES ('github.com/me/foo', 'dev', 2000000, {over}, '{SEMVER_BITPACK_TOKEN}'),
+                        ('github.com/me/foo', 'main', 1000000, 7, 'git_ordinal');"
             ))
-            .expect("prepare")
-            .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))
-            .expect("rows")
-            .collect::<Result<_, _>>()
-            .expect("row");
+            .await
+            .expect("seed");
+        let main = ArtifactRef::new("github.com/me/foo", "main").expect("main");
+        let dev = ArtifactRef::new("github.com/me/foo", "dev").expect("dev");
         assert_eq!(
-            kept,
-            vec![
-                ("n1".to_owned(), 1),
-                ("n2".to_owned(), 1),
-                ("n3".to_owned(), 1)
-            ]
+            storage
+                .snapshot_versions(&main)
+                .await
+                .expect("main reads")
+                .iter()
+                .map(|mapping| mapping.version)
+                .collect::<Vec<_>>(),
+            vec![Some(ReleaseStamp::git_ordinal(7))]
         );
-        let found: String = conn
-            .query_row(
-                "SELECT n.node_id FROM nodes_fts JOIN nodes AS n ON n.rowid = nodes_fts.rowid
-                 WHERE nodes_fts MATCH 'epsilon'",
-                (),
-                |row| row.get(0),
-            )
-            .expect("keyword hit");
-        assert_eq!(found, "n2");
+        let error = storage
+            .snapshot_versions(&dev)
+            .await
+            .expect_err("the left row refuses when read");
+        assert!(
+            matches!(&error, SqliteError::CorruptRow(detail)
+                if detail.contains("artifact github.com/me/foo")
+                    && detail.contains("branch dev")
+                    && detail.contains("snapshot 2000000")
+                    && detail.contains("202411.0.0")),
+            "{error:?}"
+        );
     }
 
     /// `LEAN_OWN_OBJECTS` names every object a fresh Lean open makes, less

@@ -1455,13 +1455,8 @@ const OPENERS_WITHOUT_THE_FORMAT_CHECK: &[(&str, &str, &str)] = &[
     ),
     (
         "schema.rs",
-        "stamp_schema_version",
-        "the open's upgrade; it reads the stamp under its own lock",
-    ),
-    (
-        "schema.rs",
-        "ensure_snapshot_column_names",
-        "the open's upgrade; it reads the stamp under its own lock",
+        "stamp_fresh_file",
+        "the open's stamp of a fresh file; it reads the stamp under its own lock",
     ),
     (
         "schema.rs",

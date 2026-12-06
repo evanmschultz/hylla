@@ -897,6 +897,7 @@ mod tests {
             )
             .await
             .expect("seed pre-scheme table");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
 
         storage
             .ensure_schema()
@@ -1065,6 +1066,7 @@ mod tests {
             )
             .await
             .expect("seed pre-existing nodes table");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
 
         // The upgrade.
         storage
