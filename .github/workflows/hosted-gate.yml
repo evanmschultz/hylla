@@ -308,7 +308,7 @@ jobs:
                   set -euo pipefail
                   plan_code='^(\.github/|\.cargo/config\.toml$|xtask/Cargo\.toml$|xtask/src/main\.rs$'
                   plan_code+='|xtask/src/lib\.rs$|xtask/src/advisory_ignores\.rs$'
-                  plan_code+='|xtask/src/board_open_sites\.rs$'
+                  plan_code+='|xtask/src/board_open_sites\.rs$|xtask/src/size\.rs$'
                   plan_code+='|xtask/src/build_trim\.rs$|xtask/src/cargo_delta\.rs$'
                   plan_code+='|xtask/src/case_guard\.rs$|xtask/src/ci_job\.rs$'
                   plan_code+='|xtask/src/ci_job/reruns\.rs$|xtask/src/constitution\.rs$'

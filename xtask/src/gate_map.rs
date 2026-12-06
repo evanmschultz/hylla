@@ -539,11 +539,6 @@ pub const RULES: &[Rule] = &[
         effects: &[PackageAt("xtask/"), LocalTool],
         why: "the local scratch root's check, which no hosted job runs",
     },
-    Rule {
-        pat: Pat::File("xtask/src/size.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask size`, the release-time size report",
-    },
     // These two plan or run only here, so the local plan still judges a change to them by
     // everything; the hosted plan gives them xtask alone.
     Rule {

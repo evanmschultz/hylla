@@ -758,6 +758,8 @@ fi
 # the workspace when every tier runs.
 runs gate-tests && step gate-tests env CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run "${GATE_NEXTEST_PROFILE[@]}" -p xtask --no-fail-fast
 
+# This is the local recipe exercised by xtask's tests, not the hosted pull-request workflow.
+# The hosted nightly runs workspace doctests without the local recipe's package filter.
 # NEXTEST DOES NOT RUN DOCTESTS, so a `compile_fail` seal proving an API cannot be
 # misused from outside the crate never executes in the partitions above. Doctests
 # compile as EXTERNAL crates, which is exactly why they are the right instrument
@@ -771,8 +773,8 @@ if runs doctests; then
 fi
 # The plan always skips coverage: `cargo xtask coverage` runs it by hand; the schedule is owed.
 runs coverage && step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
-# No size step: the release-mode LTO build of hylla-cli only reports its size and never fails.
-# A person runs its own command by hand when a stable or a release is built (Check commands above).
+# No size step in this recipe. The hosted nightly reports the release CLI's size in its summary;
+# a person also runs the command when building stable or a release. Size is not a pass/fail limit.
 runs feature-checks && step feature-checks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask feature-checks
 # The partitions above skip crates/hylla-foundation (nextest default-filter): it is red BY DESIGN
 # until the founding behaviours exist. This step is its gate — a listed test that
