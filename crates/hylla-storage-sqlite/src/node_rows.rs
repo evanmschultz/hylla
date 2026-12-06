@@ -106,12 +106,16 @@ pub(crate) const CLOSE_AT_ADVANCE_SQL: PerLayout = per_layout!(|w| concat!(
 ));
 
 /// Moves the start of a node's open working row to a later working snapshot
-/// and rewrites its content columns, with no new row. `advance`'s
-/// `execute_plan` runs it uncached and reports no close.
+/// and rewrites its content columns, with no new row. A non-NULL `?12` is the
+/// row's enrichment blob marked `review_due`, written with its column; NULL
+/// leaves the enrichment columns as they are. `advance`'s `execute_plan` runs
+/// it uncached and reports no close.
 pub(crate) const ADVANCE_IN_PLACE_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE nodes
                     SET snapshot_start = ?1, kind = ?2, name = ?3, file_path = ?4,
-                        locator_json = ?5, content = ?6
+                        locator_json = ?5, content = ?6,
+                        enrichment_json = COALESCE(?12, enrichment_json),
+                        review_due = COALESCE(json_extract(?12, '$.review_due'), review_due)
                  WHERE scope_kind = ?7 AND artifact_id = ?8 AND branch = ?9 AND node_id = ?10
                    AND snapshot_start = ?11 AND ",
     w::open!()

@@ -25,9 +25,11 @@
 //! with the review-pass counter.
 //!
 //! A version holds one summary: a submit for a node whose open row already
-//! holds an accepted summary is refused
-//! ([`HandlerError::VersionAlreadySummarized`]), so the prior is none or an
-//! ineligible record, and a written `review_pass` is 1, or one past that
+//! holds a summary written for that version is refused
+//! ([`HandlerError::VersionAlreadySummarized`]). A summary carried onto the
+//! version and marked `review_due` is a placeholder: exactly one submit
+//! replaces it and clears the flag. So the prior is none, an ineligible record
+//! or a carried summary, and a written `review_pass` is 1, or one past that
 //! record's pass.
 
 use std::collections::BTreeMap;
@@ -148,14 +150,15 @@ pub async fn submit_summary<S: EnrichmentSubmitStore>(
     }
 
     // A version holds one summary: a new summary comes only with a new
-    // version, which ingest opens when the node or what it rests on changes.
-    // This also refuses a row a refutation marked `review_due`. Checked ahead
-    // of the child gate, so a permanent refusal never reads as a gate answer.
+    // version. A summary carried onto this version is marked `review_due` and
+    // is a placeholder, so it takes one submit; the submit clears the flag, and
+    // a further one is refused here. Checked ahead of the child gate, so a
+    // permanent refusal never reads as a gate answer.
     if context
         .node
         .enrichment
         .as_ref()
-        .is_some_and(|prior| prior.status == EnrichmentStatus::Enriched)
+        .is_some_and(|prior| prior.status == EnrichmentStatus::Enriched && !prior.review_due)
     {
         return Err(HandlerError::VersionAlreadySummarized { id: item.node_id });
     }
@@ -553,6 +556,97 @@ mod tests {
         let enrichment = stored.enrichment.expect("the first summary survives");
         assert_eq!(enrichment.summary, "a grounded summary of this node");
         assert_eq!(enrichment.review_pass, 1);
+    }
+
+    /// The developer's ruling: a summary carried onto a new version is a
+    /// placeholder. The new version takes exactly one new summary, which
+    /// replaces the carried one and clears "review due"; a second is refused,
+    /// and the old version keeps the summary written for it.
+    #[tokio::test]
+    async fn a_carried_summary_takes_one_new_summary_and_the_old_version_keeps_its_own() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = fixture_policy();
+
+        let mut old = node(&artifact, "leaf", "code.Function", 1);
+        old.enrichment = Some(Enrichment {
+            review_pass: 1,
+            summary: "the old version's summary".to_string(),
+            ..submission(old.core.id.clone()).enrichment
+        });
+        let mut carried = node(&artifact, "leaf", "code.Function", 2);
+        carried.enrichment = Some(Enrichment {
+            review_due: true,
+            ..old.enrichment.clone().expect("old enrichment")
+        });
+        for version in [old.clone(), carried.clone()] {
+            storage
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![version],
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("apply fixture");
+        }
+
+        let outcomes = submit_summaries(
+            &storage,
+            &policy,
+            &embedder(),
+            &scope,
+            vec![
+                {
+                    let mut new = submission(carried.core.id.clone());
+                    new.enrichment.summary = "the new version's summary".to_string();
+                    new
+                },
+                {
+                    let mut second = submission(carried.core.id.clone());
+                    second.enrichment.summary = "a second summary of the new version".to_string();
+                    second
+                },
+            ],
+        )
+        .await;
+        assert!(
+            matches!(outcomes[0], SubmitOutcome::Accepted { .. }),
+            "a carried summary takes one new summary: {outcomes:?}"
+        );
+        match &outcomes[1] {
+            SubmitOutcome::Rejected { error, .. } => assert!(
+                matches!(
+                    error,
+                    HandlerError::VersionAlreadySummarized { id } if *id == carried.core.id
+                ),
+                "expected VersionAlreadySummarized, got {error:?}"
+            ),
+            SubmitOutcome::Accepted { .. } => panic!("a second summary must be refused"),
+        }
+
+        let head = storage
+            .get_node(&scope, &carried.core.id)
+            .await
+            .expect("get_node");
+        assert_eq!(
+            head.version.snapshot_start, carried.version.snapshot_start,
+            "the new summary lands in place on the new version"
+        );
+        let enrichment = head.enrichment.expect("the new summary");
+        assert_eq!(enrichment.summary, "the new version's summary");
+        assert!(!enrichment.review_due, "the new summary is not due");
+        assert_eq!(enrichment.review_pass, 2);
+
+        let old_row =
+            hylla_storage::Storage::get_node_at(&storage, &scope, &old.core.id, Snapshot::new(1))
+                .await
+                .expect("the old version");
+        assert_eq!(
+            old_row.enrichment, old.enrichment,
+            "the old version keeps its own summary"
+        );
     }
 
     /// A summarized target is refused for what it is, even when a child no

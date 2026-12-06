@@ -568,7 +568,8 @@ pub enum CasIntent {
         /// The EXACT enrichment the target's open row must still carry — `None`
         /// for a never-enriched node. Typed (not a hash/pass counter) so a
         /// competing submit that landed first is drift. An accepted
-        /// (`Enriched`) prior is refused outright: a version holds one summary.
+        /// (`Enriched`) prior is refused outright unless it is a carried
+        /// summary marked `review_due`: a version holds one summary of its own.
         expected_prior_enrichment: Option<Enrichment>,
         /// The exact live `contains` child frontier the caller grounded this
         /// summary in, keyed by child [`NodeId`]. The gate requires the live
@@ -2524,9 +2525,11 @@ pub trait Storage: Send + Sync {
     ///   hash, and prior enrichment. The caller's enrichment must be
     ///   `Some(Enriched)` with `review_due == false` and `review_pass` exactly
     ///   one past the prior pass (overflow is a reject). A version holds one
-    ///   summary, so a prior that is an accepted summary is a reject whatever
-    ///   the pass. The prior is therefore none or an ineligible record, and a
-    ///   landed pass is 1, or one past that record's pass. ONLY that enrichment is
+    ///   summary of its own, so an accepted prior that is not `review_due` is a
+    ///   reject whatever the pass. A `review_due` prior is a summary carried
+    ///   onto the version, and one submit replaces it. The prior is therefore
+    ///   none, an ineligible record or a carried summary, and a landed pass is
+    ///   1, or one past that record's pass. ONLY that enrichment is
     ///   authoritative: every other field of the target is grafted from the
     ///   in-transaction open row, so a same-version structural/veracity/embed
     ///   change is never clobbered by the submitter's stale read.
@@ -2566,8 +2569,9 @@ pub trait Storage: Send + Sync {
     ///
     /// Enrichment channel: `hylla_submit_summary` production wiring follows in
     /// Unit B. Its `EnrichmentSubmit` CAS writes enrichment IN PLACE at an
-    /// unchanged `snapshot_start`, onto a row with no accepted summary yet; it
-    /// therefore carries exact target/content/prior and child-frontier anchors. The submitted enrichment is authoritative;
+    /// unchanged `snapshot_start`, onto a row with no summary of its own yet; it
+    /// therefore carries exact target/content/prior and child-frontier anchors.
+    /// The submitted enrichment is authoritative;
     /// every other target field is re-read from the currently-open row inside the
     /// SAME transaction, so stale state cannot revert a concurrent write.
     ///
