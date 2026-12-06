@@ -2949,12 +2949,17 @@ fn ensure_structural_only_columns(conn: &Connection) -> Result<(), SqliteError> 
 /// that already existed carries live upsert-written values that must not be
 /// clobbered.
 ///
+/// The added columns and their fill commit together, in one savepoint: the
+/// step's look sees only whether the columns exist, so columns that outlived
+/// a failed fill would stay empty for good.
+///
 /// # Errors
 /// Returns [`SqliteError::Backend`] if the `pragma_table_info` query, any
-/// `ALTER TABLE`, or the backfill `UPDATE` fails.
-fn ensure_enrichment_columns(conn: &Connection) -> Result<(), SqliteError> {
+/// `ALTER TABLE`, or the backfill `UPDATE` fails; then no column is added.
+fn ensure_enrichment_columns(conn: &mut Connection) -> Result<(), SqliteError> {
+    let conn = conn.savepoint()?;
     let existing: std::collections::HashSet<String> =
-        table_columns(conn, "nodes")?.into_iter().collect();
+        table_columns(&conn, "nodes")?.into_iter().collect();
     let mut added: Vec<(&str, &str)> = Vec::new();
     for (name, sql_type, json_path) in ENRICHMENT_COLUMNS {
         if !existing.contains(*name) {
@@ -2979,6 +2984,7 @@ fn ensure_enrichment_columns(conn: &Connection) -> Result<(), SqliteError> {
             (),
         )?;
     }
+    conn.commit()?;
     Ok(())
 }
 
@@ -4308,6 +4314,113 @@ END;"
             .await
             .expect("row fetch")
             .expect("backfilled row must be visible to enrichment_status filter");
+        assert_eq!(row.get::<String>(0).expect("status"), "enriched");
+        assert_eq!(row.get::<i64>(1).expect("review_due"), 1);
+        assert_eq!(row.get::<i64>(2).expect("review_pass"), 7);
+    }
+
+    /// A fill that fails after its columns were added leaves no column
+    /// behind: the next open adds the columns again and fills them. The
+    /// look sees only whether the columns exist, so columns that outlived
+    /// their fill would stay empty for good.
+    #[tokio::test]
+    async fn a_failed_fill_leaves_no_enrichment_column_behind() {
+        use hylla_model::{Enrichment, EnrichmentStatus};
+
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage
+            .conn
+            .execute_batch(
+                r#"
+                CREATE TABLE nodes (
+                    scope_kind TEXT NOT NULL,
+                    artifact_id TEXT NOT NULL,
+                    branch TEXT NOT NULL,
+                    node_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    file_path TEXT,
+                    locator_json TEXT,
+                    snapshot_start INTEGER NOT NULL,
+                    snapshot_end INTEGER,
+                    enrichment_json TEXT,
+                    content TEXT,
+                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, snapshot_start)
+                );
+                "#,
+            )
+            .await
+            .expect("seed pre-upgrade nodes table");
+        let enrichment = Enrichment {
+            algo_provenance: "llm-summary@v1".into(),
+            algo_version: "v1".into(),
+            review_due: true,
+            last_reviewed_at: None,
+            review_pass: 7,
+            status: EnrichmentStatus::Enriched,
+            summary: "grounded".into(),
+        };
+        let blob = serde_json::to_string(&enrichment).expect("serialize enrichment");
+        storage
+            .conn
+            .execute(
+                "INSERT INTO nodes
+                    (scope_kind, artifact_id, branch, node_id, kind, name,
+                     snapshot_start, enrichment_json)
+                 VALUES ('CORPUS', 'a', 'main', 'n1', 'code.Function', 'f',
+                     1, ?1)",
+                [blob],
+            )
+            .await
+            .expect("insert blob-enriched row");
+
+        // The fill fails between the added columns and their values, as a
+        // crash there would stop it.
+        storage
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER fail_the_fill BEFORE UPDATE ON nodes
+                 BEGIN SELECT RAISE(ABORT, 'the fill stops'); END;",
+            )
+            .await
+            .expect("seed the failing fill");
+        storage
+            .ensure_schema()
+            .await
+            .expect_err("the open whose fill fails fails");
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT count(*) FROM pragma_table_info('nodes')
+                 WHERE name IN ('enrichment_status', 'review_due', 'review_pass')",
+                (),
+            )
+            .await
+            .expect("column query");
+        let left = rows.next().await.expect("row fetch").expect("count row");
+        assert_eq!(
+            left.get::<i64>(0).expect("count"),
+            0,
+            "a failed fill must take its added columns back"
+        );
+        drop(rows);
+
+        storage
+            .conn
+            .execute_batch("DROP TRIGGER fail_the_fill;")
+            .await
+            .expect("drop the failing fill");
+        storage.ensure_schema().await.expect("the next open");
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT enrichment_status, review_due, review_pass FROM nodes
+                 WHERE node_id = 'n1'",
+                (),
+            )
+            .await
+            .expect("filled query");
+        let row = rows.next().await.expect("row fetch").expect("the row");
         assert_eq!(row.get::<String>(0).expect("status"), "enriched");
         assert_eq!(row.get::<i64>(1).expect("review_due"), 1);
         assert_eq!(row.get::<i64>(2).expect("review_pass"), 7);
