@@ -75,6 +75,54 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Sqli
         .any(|name| name == column))
 }
 
+/// The endpoint lookup is independent of the edge's scope. In particular an
+/// artifact member can express a corpus sense. Keep the point lookup indexed
+/// in both fresh batches and single-row writes.
+fn endpoint_row_sql() -> String {
+    let row = |end| {
+        format!(
+            "(SELECT uuid FROM nodes WHERE node_id = NEW.{end}_id
+        AND snapshot_start <= NEW.snapshot_start
+        AND (snapshot_end IS NULL OR NEW.snapshot_start < snapshot_end)
+        ORDER BY snapshot_start DESC LIMIT 1)"
+        )
+    };
+    let fill = format!(
+        "UPDATE edges SET from_row = {}, to_row = {} WHERE uuid = NEW.uuid;",
+        row("from"),
+        row("to")
+    );
+    // Restating an edge at the same start is an upsert, even when only its
+    // provenance changes. The fill itself touches none of the triggering fields.
+    format!(
+        "CREATE INDEX IF NOT EXISTS idx_edges_to_row ON edges(to_row);
+        CREATE INDEX IF NOT EXISTS idx_nodes_endpoint_window ON nodes(node_id, snapshot_start);
+        CREATE TRIGGER IF NOT EXISTS edge_endpoint_insert AFTER INSERT ON edges
+        BEGIN {fill} END;
+        CREATE TRIGGER IF NOT EXISTS edge_endpoint_restate AFTER UPDATE OF
+        from_id, to_id, snapshot_start, algo_provenance ON edges BEGIN {fill} END;"
+    )
+}
+
+fn endpoint_rows_current(conn: &Connection) -> Result<bool, SqliteError> {
+    Ok(columns_present(conn, "edges", ["from_row", "to_row"])?
+        && objects_current(conn, &endpoint_row_sql())?)
+}
+
+fn ensure_endpoint_rows(conn: &mut Connection) -> Result<(), SqliteError> {
+    if endpoint_rows_current(conn)? {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for column in ["from_row", "to_row"] {
+        if !has_column(&tx, "edges", column)? {
+            tx.execute(&format!("ALTER TABLE edges ADD COLUMN {column} TEXT"), ())?;
+        }
+    }
+    tx.execute_batch(&endpoint_row_sql())?;
+    Ok(tx.commit()?)
+}
+
 /// One look of [`SqliteStorage::schema_looks`]: `true` when its step would
 /// write nothing on this file.
 pub(crate) type SchemaLook<'a> = Box<dyn Fn(&Connection) -> Result<bool, SqliteError> + 'a>;
@@ -914,6 +962,9 @@ impl SqliteStorage {
         if format == BoardFormat::Legacy {
             stamp_schema_version(conn, layout, self.role)?;
         }
+        if self.role == StoreRole::Corpus {
+            ensure_endpoint_rows(conn)?;
+        }
         Ok(format)
     }
 
@@ -1054,6 +1105,10 @@ impl SqliteStorage {
                     Ok(format != BoardFormat::Legacy
                         || read_schema_version(conn, role)? == CORPUS_SCHEMA_VERSION)
                 }),
+            ),
+            (
+                "corpus edge endpoints",
+                look(move |conn| Ok(role != StoreRole::Corpus || endpoint_rows_current(conn)?)),
             ),
         ]
     }

@@ -68,6 +68,29 @@ impl SqliteStorage {
             .await
     }
 
+    /// The stored endpoint node-row UUIDs for one corpus edge-row UUID.
+    /// A missing edge has no pair; a missing endpoint has no UUID in its pair.
+    ///
+    /// # Errors
+    /// Returns a backend error if the corpus edge table cannot be read.
+    pub async fn edge_endpoint_rows(
+        &self,
+        uuid: &str,
+    ) -> Result<Option<(Option<String>, Option<String>)>, SqliteError> {
+        let uuid = uuid.to_owned();
+        self.conn
+            .with_read(move |conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT from_row, to_row FROM edges WHERE uuid = ?1",
+                        [uuid.as_str()],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?)
+            })
+            .await
+    }
+
     /// Every generation of one edge identity, oldest window first, with the
     /// UUID that distinguishes otherwise identical restatements.
     pub async fn edge_windows(

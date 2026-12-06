@@ -224,6 +224,75 @@ async fn edges_all(store: &std::sync::Arc<dyn Storage>, scope: &Scope) -> Vec<Ed
     out
 }
 
+#[tokio::test]
+async fn edge_endpoints_name_the_rows_at_the_edge_start() {
+    let store = SqliteStorage::open_in_memory().await.unwrap();
+    store.ensure_schema().await.unwrap();
+    let artifact = ArtifactRef::new("example/endpoint-rows", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    let band = |n| Snapshot::committed(n).unwrap();
+    let source = make_node(&artifact, "source", band(1).value());
+    let other = ArtifactRef::new("example/other", "main").unwrap();
+    let other_scope = Scope::Artifact(other.clone());
+    let target = make_node(&other, "target", band(1).value());
+    let missing = make_node(&artifact, "absent", band(1).value()).core.id;
+    store
+        .apply(make_changeset(other_scope.clone(), vec![target.clone()]))
+        .await
+        .unwrap();
+    store
+        .apply(make_changeset(scope.clone(), vec![source.clone()]))
+        .await
+        .unwrap();
+    let mut newer = source.clone();
+    newer.version = hylla_model::SnapshotWindow::open(band(2));
+    store
+        .apply(make_changeset(scope.clone(), vec![newer]))
+        .await
+        .unwrap();
+    let mut batch = make_changeset(scope.clone(), vec![]);
+    for to in [target.core.id.clone(), missing.clone()] {
+        batch.edges.push(Edge {
+            from: source.core.id.clone(),
+            to,
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
+            scope: scope.clone(),
+            algo_provenance: "human-curated".into(),
+            confidence: 1.0,
+            confidence_tier: hylla_model::ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: hylla_model::SnapshotWindow::open(band(1)),
+        });
+    }
+    store.apply(batch).await.unwrap();
+    let sources = store.node_windows(&scope, &source.core.id).await.unwrap();
+    let targets = store
+        .node_windows(&other_scope, &target.core.id)
+        .await
+        .unwrap();
+    assert_eq!(sources.len(), 2);
+    assert_eq!(targets.len(), 1);
+    for id in [&target.core.id, &missing] {
+        let edges = store
+            .edge_windows(&scope, &source.core.id, id, "contains", None)
+            .await
+            .unwrap();
+        assert_eq!(edges.len(), 1);
+        let (from_row, to_row) = store
+            .edge_endpoint_rows(&edges[0].uuid)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(from_row.as_deref(), Some(sources[0].uuid.as_str()));
+        assert_eq!(
+            to_row.as_deref(),
+            (id != &missing).then_some(targets[0].uuid.as_str())
+        );
+    }
+}
+
 /// Activation is NON-VERSIONED — writing
 /// activations must NOT perturb a temporal read. A snapshot/`as_of` read
 /// returns byte-identical rows before and after `record_activation`, proving
