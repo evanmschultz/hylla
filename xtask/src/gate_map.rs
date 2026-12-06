@@ -477,6 +477,12 @@ pub const RULES: &[Rule] = &[
         why: "the mutant watchdog, which no hosted job runs",
     },
     Rule {
+        pat: Pat::File("xtask/src/nightly_timer.rs"),
+        effects: &[PackageAt("xtask/"), LocalTool],
+        why: "the launchd timer that hands the nightly job to the run service, which no hosted job \
+              runs",
+    },
+    Rule {
         pat: Pat::File("xtask/src/gate_proof.rs"),
         effects: &[PackageAt("xtask/"), LocalTool],
         why: "`cargo xtask gate-proof`, the landing check orch runs",
@@ -2116,6 +2122,30 @@ pub fn test_packages(pkgs: &Packages, p: &Plan) -> String {
     names.into_iter().collect::<Vec<_>>().join(" ")
 }
 
+/// The hosted gate's `rust-tests` parts for a wide selection: hashed partitions side by side.
+pub const HOSTED_TEST_PARTS: u32 = 6;
+
+/// The most packages a selection holds and still runs its hosted tests as one part. Each part
+/// pays about six minutes of runner set-up before its first test. xtask's own tests, the most
+/// common narrow selection, take under a minute in one part; fifteen packages take about ten
+/// minutes and the whole workspace about twelve, too near nextest's 20-minute run ceiling.
+pub const ONE_PART_MAX_PACKAGES: usize = 4;
+
+/// The hosted `rust-tests` matrix for `packages` (as [`test_packages`] names them): `[1]` for a
+/// selection of one to [`ONE_PART_MAX_PACKAGES`] packages, every part up to [`HOSTED_TEST_PARTS`]
+/// for a wider one, `--workspace` or a blank list (the workflow's Tests step runs the whole
+/// workspace for a blank list).
+pub fn hosted_test_parts(packages: &str) -> String {
+    let count = packages.split_whitespace().count();
+    let parts = if count == 0 || packages.trim() == "--workspace" || count > ONE_PART_MAX_PACKAGES {
+        HOSTED_TEST_PARTS
+    } else {
+        1
+    };
+    let list: Vec<String> = (1..=parts).map(|k| k.to_string()).collect();
+    format!("[{}]", list.join(","))
+}
+
 /// The workspace packages whose sources or manifest hold a platform gate that sets macOS apart
 /// from Linux (`MAC_GATES`). The hosted gate's Linux partitions run only the Linux side of such a
 /// gate, so its `mac-crates` job runs these packages' tests on macOS.
@@ -2665,7 +2695,8 @@ fn commit_of(root: &Path, rev: &str) -> Result<Option<String>> {
 }
 
 /// `gate-plan --github-output`: `<job>=true|false` per mapped job, with hyphens replaced by
-/// underscores, then `test_packages`, `frontend_selection`, `mac_crates`, `mac_packages` and `mac_in_nightly`
+/// underscores, then `test_parts` (the `rust-tests` matrix, [`hosted_test_parts`]), `test_packages`,
+/// `frontend_selection`, `mac_crates`, `mac_packages` and `mac_in_nightly`
 /// for the `mac-crates` job, then that job's hand-over scope in checkout `root`
 /// ([`mac_scope::github_output`]). `mac_in_nightly` is true when `rule` leaves reached macOS
 /// packages to the nightly.
@@ -2676,7 +2707,9 @@ pub fn github_output(root: &Path, pkgs: &Packages, p: &Plan, rule: &MacRule) -> 
         .into_iter()
         .map(|(job, r)| format!("{}={}", job.replace('-', "_"), r.is_ok()))
         .collect();
-    out.push(format!("test_packages={}", test_packages(pkgs, p)));
+    let tests = test_packages(pkgs, p);
+    out.push(format!("test_parts={}", hosted_test_parts(&tests)));
+    out.push(format!("test_packages={tests}"));
     out.push(format!(
         "frontend_selection={}",
         FrontendSelection::from(p).hosted_json()
@@ -7312,6 +7345,44 @@ GATE_FLAKES=/owned/flakes
             "{names:?}"
         );
         assert!(!names.contains("hylla-model"), "{names:?}");
+        // A blank package list is the wide split; the `rust-tests` job is skipped when `test` is false.
+        assert_eq!(docs["test"], "false", "{docs:?}");
+        assert_eq!(docs["test_parts"], all_parts(), "{docs:?}");
+        assert_eq!(tool["test_parts"], "[1]", "{tool:?}");
+        assert_eq!(unknown["test_parts"], all_parts(), "{unknown:?}");
+    }
+
+    /// The matrix list of every hosted test part, `[1,...,HOSTED_TEST_PARTS]`.
+    fn all_parts() -> String {
+        let list: Vec<String> = (1..=HOSTED_TEST_PARTS).map(|k| k.to_string()).collect();
+        format!("[{}]", list.join(","))
+    }
+
+    /// A narrow selection runs its hosted tests as one part; a wide one, every package or a blank
+    /// list as `HOSTED_TEST_PARTS`.
+    #[test]
+    fn the_hosted_test_parts_follow_the_selection_size() {
+        let six = all_parts();
+        let six = six.as_str();
+        let cases: &[(&str, &str, &str)] = &[
+            ("nothing selected", "", six),
+            ("xtask alone", "xtask", "[1]"),
+            ("two packages", "mapeq xtask", "[1]"),
+            (
+                "the most for one part",
+                "hylla-cli hylla-core hylla-mcp xtask",
+                "[1]",
+            ),
+            (
+                "one more than one part holds",
+                "hylla-cli hylla-core hylla-ingest hylla-mcp xtask",
+                six,
+            ),
+            ("every package", "--workspace", six),
+        ];
+        for (name, packages, want) in cases {
+            assert_eq!(hosted_test_parts(packages), *want, "{name}");
+        }
     }
 
     /// The macOS job runs exactly the reached packages that hold a macOS gate, and nothing when

@@ -284,6 +284,7 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   `lane --help` shows the rest. With no paths, `lane commit` refuses when untracked files exist:
   name the paths.
   The name you pass is your honest claim; the tool cannot check it.
+  One exception: a local tools change is committed with plain `git` (bullet "Local tools").
   (card q-orch-auto-mode-was-right-about-commits-and-should-git-go-through-the-one-tool-2026-11-29)
 - Orch starts a branch with `lane cut`, records a lane's owner with `lane own`, merges main into
   lanes with `lane sync` and removes a lane with `lane release`, and gives an existing worktree that
@@ -353,14 +354,33 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   on the rules change's card the list of checkouts whose start hook loads the new rules. (cards
   order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24,
   rules-owed-the-rule-texts-he-said-yes-to-that-are-in-no-rules-file-2026-11-24)
-- A tooling change needs no `gate` check and never waits for one: `xtask/`, `.claude/hooks/`, the
-  tools under `.hylla/`, and `scripts/` other than the install script. Orch lands it at once by
+- A tooling change needs no `gate` check and never waits for one: `xtask/`, `.claude/hooks/`,
+  `.hylla/explain-kit/`, and `scripts/` other than the install script. Orch lands it at once by
   its own pull request when `cargo xtask ci-job lint` and the tool's own tests pass on the exact
   commit, names both results on the card, and merges main into every worktree as for a docs
   change. `lane land --tooling` refuses when main gained commits since the branch's head under
   `xtask/` or under a tool folder the change also changes; then orch merges main into the lane
   and runs the lint job and the tool's tests again. A pull request that also changes app or core
-  code needs the green `gate` check.
+  code needs the green `gate` check. A change in `tools/` is not a tooling change: see "Local
+  tools".
+- Local tools: `lane` and `hylla-build` live in the main checkout's `tools/`, a git repository
+  of its own that the main repository ignores, so GitHub never sees it. Lanes run the installed
+  programs. Each tool has its own version, apart from the app's. `tools/README.md` holds the
+  shared facts and the install. A tools change:
+  1. The builder clones `tools/` into its session scratchpad, commits on a branch there, and
+     names the clone's path and branch on the card.
+  2. A verifier reads the branch with `/code-review`. A change that signals processes or
+     changes a stored format waits for that read before step 3.
+  3. The orch that owns the standing tooling duty row fetches the branch into `tools/` and
+     merges it with `--ff-only`.
+  4. That orch runs, from the main checkout,
+     `cargo xtask heavy-run --holder <its name> --wait -- sh tools/install.sh` (route 2: the run
+     service takes no checkout of another repository, and `tools/` is one), and posts the install's last lines on
+     the card.
+  5. After a good install the builder removes its clone. After a failed one nothing is
+     installed; `tools/` keeps the merged commit, and the builder fixes forward on a new branch. That orch puts a bad install back
+     with `sh tools/install.sh --rollback`.
+  (card fc97ba5c-5998-4e83-a8dc-2d6f55bddb7e)
 - When the developer says "update AGENTS.md" or "update the constitutions", orch does the steps
   here without asking him again. The edit is surgical: it changes only what the order names.
   Before it lands, a new helper with no context of the edit reads each changed file whole and
@@ -400,6 +420,8 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
   `target/` on the boot disk: never make one. One that exists gets its settings with
   `lane prepare --as <orch> <its absolute path>`.
 - The main checkout builds in `hylla-build-main` and has no `jobs` cap.
+- `tools/` and every clone of it build in `/Volumes/Theseus/hylla-build-tools`, set in
+  `tools/.cargo/config.toml`. (card fc97ba5c-5998-4e83-a8dc-2d6f55bddb7e)
 - Never copy or clone a build folder. Cargo decides by file time, so a clone rebuilds every crate of
   ours anyway, and test programs keep the donor's paths.
 - A run in a lane is capped by config, with no flags. Cargo compiles by `jobs = 6` in the
@@ -491,8 +513,12 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
   asking the developer: the contents of build folders, test apps, saved compile state, old run logs.
   Before a removal, check that the path is inside one of the two volumes and that no run is
   live in it (`lsof +D <folder>`). Never the folders under "Never touch" while in use, never the run
-  service's own files, never a path outside the two volumes. Any other agent asks the developer on
+  service's own files, never a path outside the two volumes but as the next bullet says. Any other agent asks the developer on
   its own Q card before such a removal.
+- On `/Volumes/Theseus`, the orch that owns the standing tooling duty row may empty
+  `hylla-build-tools` when `lsof +D /Volumes/Theseus/hylla-build-tools` shows nothing. The tools'
+  history mirror there, `hylla-tools.git`, is never removed. (card
+  fc97ba5c-5998-4e83-a8dc-2d6f55bddb7e)
 - Incremental compilation is off in every checkout (`[build] incremental = false` in
   `.cargo/config.toml`): no build writes saved compile state, and our own crates come from the
   shared compile cache (sccache, this Mac's rustc wrapper) in every lane. A second lane built the
@@ -627,7 +653,7 @@ Use memory only for short-lived notes. Each note names its replacement card with
 
 ## shared: non-orch agents use read-only git
 
-Orch alone pushes, opens and merges pull requests, merges main into branches, cuts branches, and makes and removes worktrees. A builder commits on its own branch in the worktree orch gave it: one lowercase conventional subject, no body. It never pushes, merges, switches a branch or touches another worktree. Every other agent (verifier, researcher, planner, helper) uses read-only git, even if a brief asks for a write. A saved component keeps its caller's limit.
+Orch alone pushes, opens and merges pull requests, merges main into branches, cuts branches, and makes and removes worktrees. A builder commits on its own branch in the worktree orch gave it, or on a branch it makes in its own clone of `tools/` (AGENTS.md "Local tools"): one lowercase conventional subject, no body. It never pushes, merges, switches a branch (making its branch in its clone of `tools/` aside) or touches another worktree. Every other agent (verifier, researcher, planner, helper) uses read-only git, even if a brief asks for a write. A saved component keeps its caller's limit.
 
 ## shared: user-facing renames need developer approval
 

@@ -3599,10 +3599,11 @@ mod tests {
             .await
             .expect("apply");
         let wire = serde_json::json!({ "scope": scope, "id": located.core.id });
+        let checkout = TempDir::new().expect("tempdir");
+        let root = Utf8PathBuf::from_path_buf(checkout.path().to_path_buf()).expect("UTF-8");
 
-        let api = LiveFeApi::new(storage.clone()).with_artifact_root_source(Arc::new(FixedRoot(
-            Some(Utf8PathBuf::from("/work/checkout")),
-        )));
+        let api = LiveFeApi::new(storage.clone())
+            .with_artifact_root_source(Arc::new(FixedRoot(Some(root.clone()))));
         let answer = api
             .node_source(serde_json::from_value(wire.clone()).expect("the app's request parses"))
             .await
@@ -3611,7 +3612,7 @@ mod tests {
             serde_json::to_value(answer).expect("serialize"),
             serde_json::json!({
                 "kind": "found",
-                "absolute_path": "/work/checkout/src/a.rs",
+                "absolute_path": root.join("src/a.rs").as_str(),
                 "start_line": 4,
                 "end_line": 9,
             })

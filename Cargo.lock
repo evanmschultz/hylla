@@ -2573,7 +2573,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-agent-launch"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "anyhow",
  "camino",
@@ -2588,11 +2588,11 @@ dependencies = [
 
 [[package]]
 name = "hylla-agent-skill"
-version = "0.0.21"
+version = "0.0.22"
 
 [[package]]
 name = "hylla-audit"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "camino",
  "hylla-sqlite",
@@ -2606,7 +2606,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-blob-fs"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "async-trait",
  "camino",
@@ -2621,7 +2621,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-board-embed"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "async-trait",
  "hylla-model",
@@ -2632,7 +2632,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-chat-client"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "hylla-config",
  "hylla-llm",
@@ -2644,7 +2644,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-checks"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "async-trait",
  "futures",
@@ -2660,7 +2660,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-cli"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "anyhow",
  "camino",
@@ -2713,7 +2713,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-concept"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "async-trait",
  "futures",
@@ -2738,7 +2738,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-config"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "camino",
  "dirs",
@@ -2755,7 +2755,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-core"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "camino",
  "hylla-config",
@@ -2775,7 +2775,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-deps"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "bage",
  "camino",
@@ -2794,7 +2794,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-doc"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "camino",
  "hylla-blob-fs",
@@ -2813,7 +2813,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-enrich"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "async-trait",
  "camino",
@@ -2836,7 +2836,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-fe-api"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "async-trait",
  "axum",
@@ -2871,7 +2871,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-findings"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "camino",
  "pretty_assertions",
@@ -2883,7 +2883,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-foundation"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2912,7 +2912,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-gdd"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "bage",
  "camino",
@@ -2929,7 +2929,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-harness"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "camino",
  "hylla-agent-skill",
@@ -2958,7 +2958,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-ingest"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "async-trait",
  "bage",
@@ -2995,7 +2995,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-ingest-host"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "camino",
  "hylla-config",
@@ -3013,7 +3013,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-llm"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "async-trait",
  "hylla-llm",
@@ -3029,7 +3029,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-log"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "hylla-config",
  "log",
@@ -3040,7 +3040,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-mcp"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "async-trait",
  "camino",
@@ -3090,7 +3090,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-model"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "camino",
  "pretty_assertions",
@@ -3104,7 +3104,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-prompt"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "camino",
  "futures",
@@ -3154,7 +3154,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-runtime"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "futures",
  "hylla-agent-skill",
@@ -3184,7 +3184,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-search"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "futures",
  "hylla-checks",
@@ -3204,7 +3204,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-sessions"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "anyhow",
  "clap",
@@ -3221,7 +3221,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-settings"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "bage",
  "camino",
@@ -3246,7 +3246,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-skill"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "futures",
  "hylla-model",
@@ -3262,7 +3262,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-sqlite"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "libc",
  "rusqlite",
@@ -3275,7 +3275,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-stand-ins"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -3283,7 +3283,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-storage"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "async-trait",
  "futures",
@@ -3298,7 +3298,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-storage-sqlite"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "async-trait",
  "futures",
@@ -3319,7 +3319,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-test-support"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "futures",
  "h2",
@@ -3340,7 +3340,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-work"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "async-trait",
  "camino",
@@ -3369,7 +3369,7 @@ dependencies = [
 
 [[package]]
 name = "hylla-workflow"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "camino",
  "hylla-llm",

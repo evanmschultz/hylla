@@ -4,9 +4,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use futures::StreamExt;
 use hylla_deps::{CargoManifestParser, DriftKind, ManifestParser};
 use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId,
+    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, Node, NodeCore, NodeId,
     NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage_sqlite::SqliteStorage;
@@ -190,6 +191,201 @@ async fn cross_surface_join_spans_deps_ci_and_docker_findings_on_one_graph() {
             "deps".to_string(),
             "build".to_string(),
             "docker".to_string()
+        ])
+    );
+}
+
+/// The stamp an older `hylla-deps` release wrote on its edges.
+const OLD_STAMP: &str = "hylla-deps@0.0.1";
+
+/// The stamp this build of `hylla-deps` writes, taken from the crate itself
+/// so a version bump never breaks the test.
+const OWN_STAMP: &str = concat!("hylla-deps@", env!("CARGO_PKG_VERSION"));
+
+/// Reads, through the normal HEAD edge read, the one edge of `kind` from
+/// `from` to `to`, and returns its stored stamp.
+async fn stamp_of_the_one_edge(
+    store: &dyn hylla_storage::Storage,
+    artifact: &ArtifactRef,
+    kind: &str,
+    from: &NodeId,
+    to: &NodeId,
+) -> String {
+    let rows: Vec<Edge> = store
+        .edges(EdgeQuery {
+            scope: Some(Scope::Artifact(artifact.clone())),
+            kinds: vec![kind.into()],
+            from: Some(from.clone()),
+            to: Some(to.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("edge read"))
+        .collect()
+        .await;
+    assert_eq!(rows.len(), 1, "exactly one {kind} row from {from} to {to}");
+    rows[0].algo_provenance.to_string()
+}
+
+/// A store holding edges an older `hylla-deps` stamped still reads under
+/// this build, each with its original stamp; edges this build writes carry
+/// the crate's own version. Old and new edges have distinct identities, so a
+/// new write never overwrites an old row.
+#[tokio::test]
+async fn old_stamped_edges_still_read_and_new_edges_carry_the_crates_version() {
+    let storage = SqliteStorage::open_in_memory()
+        .await
+        .expect("open in-memory SQLite database");
+    storage
+        .ensure_schema()
+        .await
+        .expect("ensure_schema against a fresh database");
+    let artifact = artifact();
+    let scope = Scope::Artifact(artifact.clone());
+
+    // Old dependency edges: the real producer's output, stamped as an older
+    // release wrote it.
+    let old_lock = "[[package]]\nname = \"old-a\"\nversion = \"1.0.0\"\ndependencies = [\"old-b\"]\n\n[[package]]\nname = \"old-b\"\nversion = \"1.0.0\"\n";
+    let mut old_graph = hylla_deps::build_dependency_graph(
+        &artifact,
+        Snapshot::new(1),
+        "cargo",
+        &CargoManifestParser.parse_lock(old_lock).unwrap(),
+        &CargoManifestParser.parse_lock_edges(old_lock).unwrap(),
+    );
+    assert_eq!(old_graph.edges.len(), 1);
+    for edge in &mut old_graph.edges {
+        edge.algo_provenance = OLD_STAMP.into();
+    }
+
+    // Old `flags` edge: a finding an older release landed on `serde`.
+    let serde_module = seed_node("serde", "deps.Module");
+    let tokio_module = seed_node("tokio", "deps.Module");
+    let old_finding = seed_node("old drift finding", "deps.Finding");
+    let mut old_flags = flags_edge(&old_finding.core.id, &serde_module.core.id, &artifact);
+    old_flags.algo_provenance = OLD_STAMP.into();
+
+    let mut nodes = old_graph.nodes.clone();
+    nodes.extend([
+        serde_module.clone(),
+        tokio_module.clone(),
+        old_finding.clone(),
+    ]);
+    let mut edges = old_graph.edges.clone();
+    edges.push(old_flags.clone());
+    storage
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes,
+            edges,
+        })
+        .await
+        .expect("seed the old-stamped fixture");
+
+    // New edges, written by this build's real producers.
+    let new_lock = "[[package]]\nname = \"new-a\"\nversion = \"1.0.0\"\ndependencies = [\"new-b\"]\n\n[[package]]\nname = \"new-b\"\nversion = \"1.0.0\"\n";
+    let new_graph = hylla_deps::build_dependency_graph(
+        &artifact,
+        Snapshot::new(2),
+        "cargo",
+        &CargoManifestParser.parse_lock(new_lock).unwrap(),
+        &CargoManifestParser.parse_lock_edges(new_lock).unwrap(),
+    );
+    assert_eq!(new_graph.edges.len(), 1);
+    storage
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: new_graph.nodes.clone(),
+            edges: new_graph.edges.clone(),
+        })
+        .await
+        .expect("land the new dependency graph");
+
+    let drifts = hylla_deps::DriftChecker::check(
+        "cargo",
+        &CargoManifestParser
+            .parse_manifest("[dependencies]\ntokio = \"1.99.0\"\n")
+            .unwrap(),
+        &CargoManifestParser
+            .parse_lock("[[package]]\nname = \"tokio\"\nversion = \"1.40.0\"\n")
+            .unwrap(),
+    );
+    let targets = HashMap::from([("tokio".to_string(), tokio_module.core.id.clone())]);
+    let report = hylla_deps::land_drift_findings(
+        &storage,
+        &artifact,
+        Snapshot::new(2),
+        &"Cargo.toml".into(),
+        &drifts,
+        &targets,
+    )
+    .await
+    .expect("land the new drift finding");
+    assert_eq!(report.findings_edged, 1);
+
+    let new_flags_from = storage
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            kinds: vec![hylla_deps::join::FLAGS_EDGE_KIND.into()],
+            to: Some(tokio_module.core.id.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("edge read").from)
+        .collect::<Vec<_>>()
+        .await;
+    assert_eq!(new_flags_from.len(), 1, "one new flags edge on tokio");
+
+    let old_dep = &old_graph.edges[0];
+    let new_dep = &new_graph.edges[0];
+    let cases: [(&str, &str, &NodeId, &NodeId, &str); 4] = [
+        (
+            "old depends_on edge",
+            hylla_deps::nav::DEPENDS_ON_KIND,
+            &old_dep.from,
+            &old_dep.to,
+            OLD_STAMP,
+        ),
+        (
+            "old flags edge",
+            hylla_deps::join::FLAGS_EDGE_KIND,
+            &old_finding.core.id,
+            &serde_module.core.id,
+            OLD_STAMP,
+        ),
+        (
+            "new depends_on edge",
+            hylla_deps::nav::DEPENDS_ON_KIND,
+            &new_dep.from,
+            &new_dep.to,
+            OWN_STAMP,
+        ),
+        (
+            "new flags edge",
+            hylla_deps::join::FLAGS_EDGE_KIND,
+            &new_flags_from[0],
+            &tokio_module.core.id,
+            OWN_STAMP,
+        ),
+    ];
+    for (name, kind, from, to, want) in cases {
+        let got = stamp_of_the_one_edge(&storage, &artifact, kind, from, to).await;
+        assert_eq!(got, want, "{name}");
+    }
+
+    // The old finding is still part of the normal cross-surface read.
+    let joined = hylla_deps::cross_surface_findings(&storage, &artifact)
+        .await
+        .expect("run the cross-surface JOIN");
+    let flagged: BTreeSet<(NodeId, NodeId)> = joined
+        .into_iter()
+        .map(|f| (f.finding_id, f.target_id))
+        .collect();
+    assert_eq!(
+        flagged,
+        BTreeSet::from([
+            (old_finding.core.id.clone(), serde_module.core.id.clone()),
+            (new_flags_from[0].clone(), tokio_module.core.id.clone()),
         ])
     );
 }

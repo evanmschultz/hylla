@@ -10,8 +10,8 @@
 use crate::support;
 
 use hylla_model::{
-    ArtifactRef, ChangeSet, HashHex, Locator, Node, NodeCore, NodeIdBuilder, Scope, Snapshot,
-    SnapshotWindow,
+    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, HashHex, Locator, Node,
+    NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage::Storage;
 use pretty_assertions::assert_eq;
@@ -396,4 +396,90 @@ async fn empty_findings_batch_is_a_no_op() {
         .await
         .expect("empty batch");
     assert_eq!(report, hylla_checks::LandReport::default());
+}
+
+/// A `flags` edge an older SARIF ingest stamped still reads under this build
+/// with its original stamp; a finding this build lands carries the crate's
+/// own version. The two edges have distinct identities, so the new write
+/// never overwrites the old row.
+#[tokio::test]
+async fn old_stamped_flags_edge_still_reads_and_a_new_one_carries_the_crates_version() {
+    const OLD_STAMP: &str = "sarif-ingest@0.0.1";
+    const OWN_STAMP: &str = concat!("sarif-ingest@", env!("CARGO_PKG_VERSION"));
+
+    let store = TestStore::open().await;
+    let artifact = artifact();
+    let scope = Scope::Artifact(artifact.clone());
+
+    let ci_node = code_node("ci.yml", locator("ci.yml", 1, 200));
+    // No locator, so the new landing never resolves a finding onto it.
+    let mut old_finding = code_node("old finding", locator("ci.yml", 1, 1));
+    old_finding.core.kind = "checks.Finding".into();
+    old_finding.core.locator = None;
+    let old_flags = Edge {
+        from: old_finding.core.id.clone(),
+        to: ci_node.core.id.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some(hylla_checks::sarif_ingest::FLAGS_EDGE_KIND.into()),
+        scope: scope.clone(),
+        algo_provenance: OLD_STAMP.into(),
+        confidence: 0.7,
+        confidence_tier: ConfidenceTier::Inferred,
+        veracity: None,
+        span: None,
+        version: SnapshotWindow::open(Snapshot::new(1)),
+    };
+    store
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: vec![ci_node.clone(), old_finding.clone()],
+            edges: vec![old_flags],
+        })
+        .await
+        .expect("seed the old-stamped fixture");
+
+    let findings = load_findings("zizmor_real.sarif.json");
+    let report = hylla_checks::land_findings(&store, &artifact, Snapshot::new(2), &findings[..1])
+        .await
+        .expect("land one new finding");
+    assert_eq!(report.findings_edged, 1);
+
+    use futures::StreamExt;
+    let flags_on_ci: Vec<Edge> = store
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            kinds: vec![hylla_checks::sarif_ingest::FLAGS_EDGE_KIND.into()],
+            to: Some(ci_node.core.id.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("edge read"))
+        .collect()
+        .await;
+    assert_eq!(flags_on_ci.len(), 2, "the old flags edge and the new one");
+    let new_from = flags_on_ci
+        .iter()
+        .map(|e| e.from.clone())
+        .find(|from| *from != old_finding.core.id)
+        .expect("a new finding flags ci.yml");
+
+    let cases = [
+        ("old flags edge", old_finding.core.id.clone(), OLD_STAMP),
+        ("new flags edge", new_from, OWN_STAMP),
+    ];
+    for (name, from, want) in cases {
+        let rows: Vec<Edge> = store
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                kinds: vec![hylla_checks::sarif_ingest::FLAGS_EDGE_KIND.into()],
+                from: Some(from),
+                to: Some(ci_node.core.id.clone()),
+                ..Default::default()
+            })
+            .map(|r| r.expect("edge read"))
+            .collect()
+            .await;
+        assert_eq!(rows.len(), 1, "{name}: exactly one row");
+        assert_eq!(rows[0].algo_provenance.as_str(), want, "{name}");
+    }
 }

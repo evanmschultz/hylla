@@ -2,7 +2,7 @@
  * The search box's deeper answer, from the board search the MCP runs too: one
  * call over every card's text and its comments, questions and answers, and
  * by meaning while board embeddings are on. The cards whose own text holds
- * the words show at once without it (DL-560); this adds the rest after the
+ * the words show at once without it; this adds the rest after the
  * pause, so what is already on screen never waits.
  *
  * It asks again when the words, the mode or the board read change, so a card
@@ -83,8 +83,8 @@ export function useBoardSearch(
 ): BoardSearchState {
   const [modes, setModes] = useState<BoardSearchMode[]>(KEYWORD_ONLY);
   const asking: BoardSearchMode = modes.includes(mode) ? mode : "keyword";
-  // Untrimmed at the end: a space after the last word says it is whole
-  // (DL-560). Marks alone hold no word to search for.
+  // Untrimmed at the end: a space after a lone word says it is whole.
+  // Marks alone hold no word to search for.
   const words = searchWords(text).length === 0 ? "" : text.trimStart();
   // What the last answer was for. "Searching" is read off it in the same
   // render the words change, so no frame shows an answer for other words.

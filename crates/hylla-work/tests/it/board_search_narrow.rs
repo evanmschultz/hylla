@@ -245,7 +245,7 @@ fn set<T: Ord + Clone>(items: &[T]) -> Option<BTreeSet<T>> {
 }
 
 /// The fixed list of searches: each place text lives, one word and several,
-/// any word and every word, a last word typed in part, a word only in
+/// any word and every word, a word typed in part, a word only in
 /// metadata, no hit, no query, and every filter.
 fn searches() -> Vec<(&'static str, BoardSearch)> {
     let q = |text: &str| BoardSearch {
@@ -273,6 +273,7 @@ fn searches() -> Vec<(&'static str, BoardSearch)> {
             },
         ),
         ("last word typed in part", q("shared lyn")),
+        ("one word typed in part", q("lyn")),
         (
             "last word typed in part, every word",
             BoardSearch {
@@ -469,7 +470,7 @@ async fn every_search_answers_as_the_whole_board_read_does_on(format: BoardForma
             .1
     };
     let typed = work
-        .search_board(&by_name("last word typed in part"), None)
+        .search_board(&by_name("one word typed in part"), None)
         .await
         .expect("typed");
     let terms: BTreeSet<&str> = typed
@@ -536,9 +537,9 @@ async fn a_word_only_a_withheld_card_holds_never_moves_an_agents_search() {
         let dir = tempfile::tempdir().expect("tempdir");
         let files = tempfile::tempdir().expect("files");
         let work = seeded_as(&dir, &files, format).await;
-        card(&work, "mz", "mine", "zygote", "zymurgy").await;
+        card(&work, "mz", "mine", "quorum", "quotient").await;
         let agent = BoardSearch {
-            query: keyword("quokka zy"),
+            query: keyword("quo"),
             withheld: BTreeSet::from(["mine".to_owned()]),
             // Two cards match, "a" and "d": a page each.
             limit: NonZeroUsize::new(1),
@@ -597,7 +598,7 @@ async fn a_word_only_a_withheld_card_holds_never_moves_an_agents_search() {
             .flat_map(|r| r.terms.iter().map(String::as_str))
             .collect();
         assert!(
-            terms.contains("zygote") && terms.contains("zymurgy"),
+            terms.contains("quorum") && terms.contains("quotient"),
             "{format}: control: the beginning stands for the card's words: {terms:?}"
         );
         assert!(

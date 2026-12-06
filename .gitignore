@@ -17,6 +17,9 @@ dist/
 # Tauri build output
 /app/src-tauri/target/
 /app/dist/
+# pnpm writes this at the root when run there; the root package.json only pins pnpm, whose
+# hash in `packageManager` is the pin. The lock files that matter are app/ and mobile/.
+/pnpm-lock.yaml
 
 # --- Playwright / e2e ---
 test-results/

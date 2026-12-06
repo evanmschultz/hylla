@@ -17,8 +17,9 @@
 //! the names of files attached to any of them. That index also holds each
 //! row's stored metadata (author, ids), so a hit counts only when a query word
 //! is in the text itself. A hit on metadata alone is counted in the report and
-//! never returned. The last word, while nothing follows it, matches any word
-//! it begins, so a search typed a letter at a time finds as it goes.
+//! never returned. A query of one word, while nothing follows it, matches any
+//! word it begins, so a search typed a letter at a time finds as it goes; in a
+//! query of several words every word matches whole.
 //!
 //! VECTOR ranks every card by its nearest piece of text, each piece its own
 //! embedded unit, and returns only cards at or above the similarity threshold
@@ -327,6 +328,11 @@ pub struct BoardSearchReport {
     /// Keyword index hits read, across every page drained.
     #[serde(default)]
     pub keyword_hits_read: usize,
+    /// A paged search could not read its keyword hits best first, since the
+    /// store named a page of them it had read already, so it read every hit
+    /// instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub narrow_fell_back: bool,
     /// How far past its budget a search's own write ended, in milliseconds:
     /// always `None`, since a search writes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -497,6 +503,34 @@ enum Read {
     Whole,
 }
 
+/// Where a run of keyword reads goes after one read, by the cursor it
+/// returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NextRead {
+    /// Read on from this cursor.
+    From(Cursor),
+    /// Every hit is read.
+    Done,
+    /// The cursor names a page this run read already: reading on would never
+    /// end, and stopping would leave the list short.
+    Repeats,
+}
+
+/// The cursors one run of keyword reads has followed, so a page's cursor
+/// always advances: one that would repeat ends the paging.
+#[derive(Debug, Default)]
+struct Followed(HashSet<Cursor>);
+
+impl Followed {
+    fn next(&mut self, next: Option<Cursor>) -> NextRead {
+        match next {
+            None => NextRead::Done,
+            Some(cursor) if self.0.insert(cursor.clone()) => NextRead::From(cursor),
+            Some(_) => NextRead::Repeats,
+        }
+    }
+}
+
 /// Where the page that starts at `offset` ends, out of `matched`.
 fn page_end(limit: Option<NonZeroUsize>, offset: usize, matched: usize) -> usize {
     limit.map_or(matched, |l| offset.saturating_add(l.get()).min(matched))
@@ -665,9 +699,10 @@ fn word_list(text: &str) -> Vec<String> {
 }
 
 /// What a keyword query asks of the text. A person searches as they type, so
-/// the last word, while nothing follows it, may be only the start of the word
-/// they mean: it matches any word that begins with it. Every other word, and a
-/// last word followed by a space or a mark, matches whole.
+/// a query of one word, while nothing follows it, may be only the start of
+/// the word they mean: it matches any word that begins with it. A word
+/// followed by a space or a mark, and every word of a query of several words,
+/// matches whole, so a long query never reads the words its last one begins.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Asked {
     whole: BTreeSet<String>,
@@ -676,12 +711,25 @@ struct Asked {
 
 impl Asked {
     fn of(text: &str) -> Self {
+        Self::read(text, false)
+    }
+
+    /// As [`Self::of`], but the last word, while nothing follows it, is a
+    /// beginning however many words come before it, as a picker reads what
+    /// is typed.
+    fn last_typed(text: &str) -> Self {
+        Self::read(text, true)
+    }
+
+    fn read(text: &str, last_of_several: bool) -> Self {
         let mut list = word_list(text);
-        // Typing when the text ends inside a word that holds a letter or digit.
-        let typing = text
-            .rsplit(|c: char| !fold::in_word(c))
-            .next()
-            .is_some_and(|last| !fold::fold(last).is_empty());
+        // Typing when the text ends inside a word that holds a letter or
+        // digit, and that word is the only one unless `last_of_several`.
+        let typing = (last_of_several || list.len() == 1)
+            && text
+                .rsplit(|c: char| !fold::in_word(c))
+                .next()
+                .is_some_and(|last| !fold::fold(last).is_empty());
         let prefix = if typing { list.pop() } else { None };
         Self {
             whole: list.into_iter().collect(),
@@ -1201,6 +1249,7 @@ impl WorkGraph {
             .join(" ");
         let mut found = Vec::new();
         let mut after = None;
+        let mut followed = Followed::default();
         loop {
             let page = hylla_search::search(
                 self.storage.as_ref(),
@@ -1209,9 +1258,10 @@ impl WorkGraph {
             .await?;
             report.keyword_hits_read += page.items.len();
             found.extend(page.items);
-            match page.next_cursor {
-                Some(next) => after = Some(next),
-                None => return Ok(found),
+            match followed.next(page.next_cursor) {
+                NextRead::From(next) => after = Some(next),
+                NextRead::Done => return Ok(found),
+                NextRead::Repeats => return Err(WorkError::KeywordCursorRepeats),
             }
         }
     }
@@ -1470,28 +1520,7 @@ fn fuse(
     vector: Ranked,
     weights: &MixedWeights,
 ) -> Result<Ranked, WorkError> {
-    let staged = |ranked: &Ranked| -> Vec<SearchHit> {
-        ranked
-            .by_card
-            .iter()
-            .map(|(&card, (score, _))| card_hit(board, card, *score))
-            .collect()
-    };
-    let legs = vec![
-        (
-            Normalized::from_relevance(
-                staged(&keyword),
-                weights.relevance_half_saturation,
-                weights.base_scale,
-            ),
-            weights.keyword,
-        ),
-        (
-            Normalized::from_cosine(staged(&vector), weights.base_scale),
-            weights.vector,
-        ),
-    ];
-    let fused = hylla_search::fuse(legs).ok_or(WorkError::NoWeightedSearchLeg)?;
+    let fused = fused_scores(board, &keyword, &vector, weights)?;
     let by_id: HashMap<&NodeId, usize> = board
         .cards
         .iter()
@@ -1510,6 +1539,38 @@ fn fuse(
         out.by_card.insert(card, (f64::from(hit.score), reasons));
     }
     Ok(out)
+}
+
+/// The fused score of each card either leg ranks, in no set order, as
+/// [`fuse`] scores them: the reasons are not read.
+fn fused_scores(
+    board: &Board,
+    keyword: &Ranked,
+    vector: &Ranked,
+    weights: &MixedWeights,
+) -> Result<Normalized, WorkError> {
+    let staged = |ranked: &Ranked| -> Vec<SearchHit> {
+        ranked
+            .by_card
+            .iter()
+            .map(|(&card, (score, _))| card_hit(board, card, *score))
+            .collect()
+    };
+    let legs = vec![
+        (
+            Normalized::from_relevance(
+                staged(keyword),
+                weights.relevance_half_saturation,
+                weights.base_scale,
+            ),
+            weights.keyword,
+        ),
+        (
+            Normalized::from_cosine(staged(vector), weights.base_scale),
+            weights.vector,
+        ),
+    ];
+    hylla_search::fuse(legs).ok_or(WorkError::NoWeightedSearchLeg)
 }
 
 /// One card as a fusion-stage hit carrying `score`.
@@ -1548,6 +1609,49 @@ fn hit(card: &Card, score: Option<f64>, reasons: Vec<MatchReason>) -> CardHit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_keyword_cursor_always_advances_and_one_that_repeats_ends_the_paging() {
+        let c = |s: &str| Some(Cursor::new(s));
+        // Each case: its name, the cursors the reads return, what each says.
+        type Case = (&'static str, Vec<Option<Cursor>>, Vec<NextRead>);
+        let cases: [Case; 5] = [
+            ("one page", vec![None], vec![NextRead::Done]),
+            (
+                "pages that advance",
+                vec![c("a"), c("b"), None],
+                vec![
+                    NextRead::From(Cursor::new("a")),
+                    NextRead::From(Cursor::new("b")),
+                    NextRead::Done,
+                ],
+            ),
+            (
+                "the cursor sent comes back",
+                vec![c("a"), c("a")],
+                vec![NextRead::From(Cursor::new("a")), NextRead::Repeats],
+            ),
+            (
+                "a cycle to the first cursor",
+                vec![c("a"), c("b"), c("a")],
+                vec![
+                    NextRead::From(Cursor::new("a")),
+                    NextRead::From(Cursor::new("b")),
+                    NextRead::Repeats,
+                ],
+            ),
+            (
+                "an empty cursor is a cursor",
+                vec![c(""), c("")],
+                vec![NextRead::From(Cursor::new("")), NextRead::Repeats],
+            ),
+        ];
+        for (name, returned, wanted) in cases {
+            let mut followed = Followed::default();
+            let got: Vec<NextRead> = returned.into_iter().map(|n| followed.next(n)).collect();
+            assert_eq!(got, wanted, "{name}");
+        }
+    }
 
     #[test]
     fn words_split_on_anything_but_letters_and_digits_and_fold_case_and_accents() {

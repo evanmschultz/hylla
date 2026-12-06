@@ -185,6 +185,7 @@ fn close_tree(mode: &str, daemon_backed: bool) {
     let into = output.clone();
     let host = SessionHost {
         on_agent: Box::new(|_| {}),
+        on_standing: Box::new(|_| {}),
         on_reaped: Box::new(|| {}),
         on_lost: Box::new(|_| {}),
         on_exited: Box::new(|| {}),

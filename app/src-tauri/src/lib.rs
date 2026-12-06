@@ -2755,6 +2755,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         pty::pty_service_notice,
         pty::pty_reattach,
         pty::pty_idle,
+        pty::pty_agent_standings,
         pty::pty_has_foreground_process,
         pty::pty_has_foreground_job,
         pty::pty_cwd,

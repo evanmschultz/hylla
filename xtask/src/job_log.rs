@@ -193,7 +193,7 @@ fn day_of_file(name: &str) -> Option<i64> {
     let y: i64 = date[0..4].parse().ok()?;
     let m: u32 = date[5..7].parse().ok()?;
     let d: u32 = date[8..10].parse().ok()?;
-    let day = crate::nightly_timer::days_from_civil(y, m, d);
+    let day = crate::gate_stamp::days_from_civil(y, m, d);
     let secs = u64::try_from(day).ok()?.checked_mul(86_400)?;
     (day_file(secs) == name).then_some(day)
 }
