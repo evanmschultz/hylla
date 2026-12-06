@@ -70,9 +70,11 @@ doesn't fit the roadmap.
 - Branch prefixes: `feat/` `fix/` `refactor/` `test/` `chore/` `docs/` `perf/` `security/`.
 - Commits and PR titles: conventional `type(scope): message`, subject line only, ≤72 chars,
   lowercase except proper nouns/acronyms. The PR title becomes the squash commit.
-- Merge gate: `cargo xtask ci` — fmt, clippy `-D warnings`, nextest and the storage contract
-  suite are blocking. **The 70% coverage floor is NOT one of them locally**: with `cargo-llvm-cov`
-  absent it degrades to a reported SKIP (`coverage()` in `xtask/src/main.rs`). The weekly
+- Merge gate: the hosted gate (`.github/workflows/hosted-gate.yml`); `cargo xtask check-mine`
+  runs the checks a change reaches before that. fmt, clippy `-D warnings`, nextest and the storage
+  contract suite are blocking. **The 70% coverage floor is NOT one of them locally**:
+  `cargo xtask coverage` runs it, and with `cargo-llvm-cov` absent it degrades to a reported SKIP
+  (`coverage()` in `xtask/src/main.rs`). The weekly
   `.github/workflows/coverage.yml` IS blocking where it runs. Size is a measured
   regression tripwire: its command may be red until the result is diagnosed and either fixed
   or explicitly rebaselined. Never silently skip it, and never treat an old numeric goal as a
