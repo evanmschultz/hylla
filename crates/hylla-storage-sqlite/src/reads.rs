@@ -524,13 +524,7 @@ impl SqliteStorage {
     /// [`SqliteError::Backend`] on a driver/transport failure;
     /// [`SqliteError::CorruptRow`] for a stored family or tier no writer makes.
     pub async fn edge_counts(&self, q: EdgeQuery) -> Result<Vec<EdgeLabelCount>, SqliteError> {
-        let layout = self.layout();
-        let (clauses, params) = edge_predicates(layout, &q);
-        let sql = format!(
-            "SELECT edge_family, relation_kind, confidence_tier, COUNT(*) FROM edges {} \
-             GROUP BY edge_family, relation_kind, confidence_tier",
-            where_clause(&clauses)
-        );
+        let (sql, params) = edge_count_sql(self.layout(), &q);
         self.conn
             .with_read(move |conn| {
                 let mut stmt = conn.prepare(&sql)?;
@@ -2773,6 +2767,25 @@ fn id_prefix_read(layout: Layout, scope: &Scope, prefix: &str) -> KeysetRead {
         read.params.push(Value::Text(end));
     }
     read
+}
+
+/// The statement [`SqliteStorage::edge_counts`] runs for `q`, and its bound
+/// params.
+fn edge_count_sql(layout: Layout, q: &EdgeQuery) -> (String, Vec<Value>) {
+    let (mut clauses, params) = edge_predicates(layout, q);
+    if q.scope.is_some() && q.from.is_some() {
+        // As in [`edge_keyset_read`]: a usable pin bound draws the planner to a
+        // range over every edge opened before the pin, not the seek on `from_id`.
+        for clause in &mut clauses {
+            *clause = without_start_seek(std::mem::take(clause));
+        }
+    }
+    let sql = format!(
+        "SELECT edge_family, relation_kind, confidence_tier, COUNT(*) FROM edges {} \
+         GROUP BY edge_family, relation_kind, confidence_tier",
+        where_clause(&clauses)
+    );
+    (sql, params)
 }
 
 /// The stream read over `edges` for `q`; see [`node_keyset_read`].
@@ -5743,6 +5756,7 @@ mod tests {
     /// on the endpoint and no scan; any sort holds that endpoint's edges alone.
     /// A read costs a small share of the VM steps of a read no index serves:
     /// one edge kind that no row carries, which visits every row of the scope.
+    /// The count of one endpoint's edges by label meets the same bounds.
     #[tokio::test]
     async fn each_single_endpoint_edge_read_seeks_in_a_large_scope() {
         const NODES: i64 = 50_000;
@@ -5867,17 +5881,74 @@ mod tests {
                     .expect("plan");
                 plans.push(plan);
             }
-            eprintln!(
-                "EDGE_READ {shape}: {each} steps a read; the unindexed control {control}; plans {plans:?}"
+            // `edge_counts` runs outside the counted stream reads, so its
+            // statement's VM steps are read off the statement itself.
+            let count = |q: EdgeQuery| {
+                let (sql, params) = edge_count_sql(Layout::NullOpen, &q);
+                storage.conn.with_read(move |conn| {
+                    let mut statement = conn.prepare(&sql)?;
+                    let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                    let mut edges = 0;
+                    while let Some(row) = rows.next()? {
+                        edges += row.get::<_, i64>(3)?;
+                    }
+                    drop(rows);
+                    let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
+                    Ok::<_, SqliteError>((edges, u64::try_from(steps).unwrap_or(0)))
+                })
+            };
+            let (none, count_control) = count(EdgeQuery {
+                kinds: vec!["no_such_kind".into()],
+                ..query(None)
+            })
+            .await
+            .expect("control count");
+            assert_eq!(none, 0, "{shape}");
+            let mut counted = 0;
+            let mut count_steps = 0;
+            for probe in 0..PROBES {
+                let (edges, steps) = count(query(Some(id(probe * (NODES / PROBES)))))
+                    .await
+                    .expect("count");
+                counted += edges;
+                count_steps += steps;
+            }
+            let count_each = count_steps / PROBES as u64;
+            assert_eq!(
+                usize::try_from(counted).expect("count"),
+                rows,
+                "{shape}: counts and reads differ"
             );
-            let seeks = plans.iter().all(|plan| {
+            let (sql, params) = edge_count_sql(Layout::NullOpen, &query(Some(id(0))));
+            let count_plan = storage
+                .conn
+                .with_read(move |conn| {
+                    conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                            row.get::<_, String>(3)
+                        })?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(SqliteError::from)
+                })
+                .await
+                .expect("count plan");
+            eprintln!(
+                "EDGE_READ {shape}: {each} steps a read; the unindexed control {control}; plans {plans:?}; \
+                 {count_each} steps a count; its control {count_control}; plan {count_plan:?}"
+            );
+            let seeks = |plan: &Vec<String>| {
                 plan.iter()
                     .any(|step| step.starts_with("SEARCH edges USING") && step.contains(endpoint))
                     && !plan.iter().any(|step| step.starts_with("SCAN"))
-            });
-            if !seeks || each * CONTROL_RATIO >= control {
+            };
+            if !plans.iter().all(&seeks) || each * CONTROL_RATIO >= control {
                 faults.push(format!(
                     "{shape}: {each} steps a read, the unindexed control {control}, plans {plans:?}"
+                ));
+            }
+            if !seeks(&count_plan) || count_each * CONTROL_RATIO >= count_control {
+                faults.push(format!(
+                    "{shape} count: {count_each} steps a count, the unindexed control {count_control}, plan {count_plan:?}"
                 ));
             }
         }
