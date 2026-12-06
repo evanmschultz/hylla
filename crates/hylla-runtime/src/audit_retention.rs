@@ -20,6 +20,10 @@
 //! that fails is reported by the host once and tried again after [`RETRY_AFTER`]; the day
 //! counts from the last pass that succeeded.
 
+//!
+//! [`MODEL_CALL_COMPACT_AFTER`]: crate::audit_retention::MODEL_CALL_COMPACT_AFTER
+//! [`model_call_retention`]: crate::audit_retention::model_call_retention
+//! [`RETRY_AFTER`]: crate::audit_retention::RETRY_AFTER
 use std::fmt;
 use std::io;
 use std::num::NonZeroU64;
