@@ -264,13 +264,18 @@ const WRITES_OFF_ID = "kanban-writes-off";
 const CARD_LINE_ROOM = "px-4 py-1.5 @min-[48rem]:px-6";
 
 /**
- * A header button in a panel under 20rem, such as the narrowest sidebar: its
- * icon alone in a 28 px square, so the board's name keeps its whole width on
- * the header's one line. A phone keeps its 44 pt finger targets.
+ * A header button where the board's own controls have under 18rem, as in a
+ * panel under 20rem (the narrowest sidebar) or beside the app's own buttons:
+ * its icon alone in a 28 px square, so the board's name keeps its whole width
+ * on the header's one line. A phone keeps its 44 pt finger targets.
+ *
+ * The header's width steps measure the board's own controls, not the panel:
+ * a panel 20rem wide leaves them 18rem after the header's side room, 24rem
+ * leaves 22rem and 30rem leaves 28rem.
  */
 const NARROW_ICON_BUTTON = isPhoneBuild()
   ? ""
-  : "@max-[20rem]:size-7 @max-[20rem]:px-0";
+  : "@max-[18rem]:size-7 @max-[18rem]:px-0";
 
 /** When a saved board last matched the computer, in the reader's own words. */
 function savedLabel(savedAt: string | null): string {
@@ -1062,7 +1067,7 @@ export default function KanbanPage({
         <HugeiconsIcon icon={Add01Icon} aria-hidden="true" />
         {/* The header is one line on every width: on the narrowest board
             the button keeps its name and shows only its icon. */}
-        <span className="sr-only @min-[20rem]:not-sr-only">New card</span>
+        <span className="sr-only @min-[18rem]:not-sr-only">New card</span>
       </Button>
     ) : null;
   // Which columns are hidden is said in the Columns list itself, so the
@@ -1090,12 +1095,12 @@ export default function KanbanPage({
         size={isPhoneBuild() ? "touch" : "sm"}
         data-testid="kanban-columns-open"
         aria-label="Columns"
-        className={`@max-[24rem]:px-2 ${NARROW_ICON_BUTTON}`}
+        className={`@max-[22rem]:px-2 ${NARROW_ICON_BUTTON}`}
         ref={columnsButtonRef}
         onClick={(e) => openColumns(e.currentTarget)}
       >
         <HugeiconsIcon icon={LayoutTwoColumnIcon} aria-hidden="true" />
-        <span className="sr-only @min-[24rem]:not-sr-only">Columns</span>
+        <span className="sr-only @min-[22rem]:not-sr-only">Columns</span>
       </Button>
     ) : null;
   const layoutChoice =
@@ -1201,38 +1206,51 @@ export default function KanbanPage({
                   />
                 </div>
               ) : (
-                <div className="flex min-h-11 min-w-0 flex-nowrap items-center gap-x-2 @max-[20rem]:gap-x-1">
-                  {/* The panel's title, the size of every panel's. */}
-                  <h1
-                    data-panel-title=""
-                    className="min-w-0 truncate text-panel tracking-tight"
-                  >
-                    {VIEW_NAME.kanban}
-                  </h1>
-                  {newCard}
+                // The board's own controls are a container of their own, so
+                // their width steps count the app's buttons beside them: the
+                // room the sidebar's Expand or the main area's More leaves is
+                // the room they lay out by.
+                <div
+                  data-board-header-own=""
+                  className="@container flex min-h-11 min-w-0 flex-1 flex-nowrap items-center gap-x-2 @max-[20rem]:gap-x-1"
+                >
+                  <div className="flex min-h-11 min-w-0 flex-nowrap items-center gap-x-2 @max-[18rem]:gap-x-1">
+                    {/* The panel's title, the size of every panel's. */}
+                    <h1
+                      data-panel-title=""
+                      className="min-w-0 truncate text-panel tracking-tight"
+                    >
+                      {VIEW_NAME.kanban}
+                    </h1>
+                    {newCard}
+                  </div>
+                  <div className="ml-auto flex min-h-11 shrink-0 flex-nowrap items-center justify-end gap-1">
+                    {layoutChoice}
+                    {columnsButton}
+                    {canSearch ? (
+                      <Button
+                        ref={searchButton}
+                        variant="ghost"
+                        size="icon-touch"
+                        aria-label="Search cards"
+                        className={NARROW_ICON_BUTTON}
+                        aria-expanded={false}
+                        data-testid="kanban-search-open"
+                        onClick={() => setSearchOpen(true)}
+                      >
+                        <HugeiconsIcon icon={Search01Icon} aria-hidden="true" />
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
               )}
-              {/* Drawn only when it holds a button: an empty one would still
-                take the row's gap from the open search, and the narrowest
-                finder needs every pixel of the one line. */}
-              {(!searching || actions != null) && (
-                <div className="ml-auto flex min-h-11 shrink-0 flex-nowrap items-center justify-end gap-1">
-                  {searching ? null : layoutChoice}
-                  {searching ? null : columnsButton}
-                  {canSearch && !searching ? (
-                    <Button
-                      ref={searchButton}
-                      variant="ghost"
-                      size="icon-touch"
-                      aria-label="Search cards"
-                      className={NARROW_ICON_BUTTON}
-                      aria-expanded={false}
-                      data-testid="kanban-search-open"
-                      onClick={() => setSearchOpen(true)}
-                    >
-                      <HugeiconsIcon icon={Search01Icon} aria-hidden="true" />
-                    </Button>
-                  ) : null}
+              {/* The app's own buttons. Drawn only when there are some: an
+                empty box would still take the row's gap from the open
+                search, and the narrowest finder needs every pixel of the one
+                line. In a panel under 20rem their words give way, so the
+                board's name keeps its room. */}
+              {actions != null && (
+                <div className="ml-auto flex min-h-11 shrink-0 flex-nowrap items-center justify-end gap-1 @max-[20rem]:[&_[data-frame-word]]:hidden">
                   {actions}
                 </div>
               )}
