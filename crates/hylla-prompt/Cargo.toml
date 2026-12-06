@@ -17,7 +17,7 @@ hylla-settings = { path = "../hylla-settings" }
 hylla-llm = { path = "../hylla-llm" }
 # The gate runs inside the ingest pipeline on the plan the walk produces.
 hylla-ingest = { path = "../hylla-ingest" }
-# The shipped prompt definitions resolve beneath the stored rows (DL-390 item 2).
+# The shipped prompt definitions resolve beneath the stored rows.
 hylla-workflow = { path = "../hylla-workflow" }
 # The pipeline's own bounds, named where a declaration installs itself on it.
 hylla-storage = { path = "../hylla-storage" }
