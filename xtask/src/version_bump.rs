@@ -123,10 +123,7 @@ pub(crate) fn member_packages(root: &Path) -> Result<Vec<Member>, String> {
                             if matches!(
                                 e.kind(),
                                 std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                            ) =>
-                        {
-                            ()
-                        }
+                            ) => {}
                         Err(e) => return Err(format!("{manifest} cannot be inspected: {e}")),
                     }
                 }
