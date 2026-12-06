@@ -976,7 +976,7 @@ pub(crate) fn close_retired_embedding_windows(
             let changed = if open_start == close_at {
                 returned_rows(
                     tx,
-                    crate::embedding_rows::DELETE_RETIRED_AT_START_SQL,
+                    crate::embedding_rows::DELETE_RETIRED_AT_START_SQL.get(layout),
                     (
                         scope_kind,
                         artifact_id,
@@ -989,7 +989,7 @@ pub(crate) fn close_retired_embedding_windows(
             } else {
                 returned_rows(
                     tx,
-                    crate::embedding_rows::CLOSE_RETIRED_SQL,
+                    crate::embedding_rows::CLOSE_RETIRED_SQL.get(layout),
                     (
                         scope_kind,
                         artifact_id,
@@ -1924,7 +1924,7 @@ fn sweep_embedding_windows(
 
         let changed = returned_rows(
             tx,
-            crate::embedding_rows::CLOSE_SWEPT_SQL,
+            crate::embedding_rows::CLOSE_SWEPT_SQL.get(layout),
             (
                 scope_kind,
                 artifact_id,
@@ -2635,7 +2635,7 @@ impl SqliteStorage {
                     match vector_head {
                         Some(prior) if prior < write.expected_snapshot_start.value() => {
                             tx.execute(
-                                crate::embedding_rows::CLOSE_OPEN_FACET_SQL,
+                                crate::embedding_rows::CLOSE_OPEN_FACET_SQL.get(layout),
                                 (
                                     scope_kind,
                                     artifact_id,
@@ -2714,7 +2714,7 @@ impl SqliteStorage {
                     match vector_head {
                         Some(prior) if prior < write.expected_snapshot_start.value() => {
                             tx.execute(
-                                crate::embedding_rows::CLOSE_OPEN_FACET_SQL,
+                                crate::embedding_rows::CLOSE_OPEN_FACET_SQL.get(layout),
                                 (
                                     scope_kind,
                                     artifact_id,
@@ -2727,7 +2727,7 @@ impl SqliteStorage {
                         }
                         Some(_) => {
                             tx.execute(
-                                crate::embedding_rows::DELETE_OPEN_AT_START_SQL,
+                                crate::embedding_rows::DELETE_OPEN_AT_START_SQL.get(layout),
                                 (
                                     scope_kind,
                                     artifact_id,

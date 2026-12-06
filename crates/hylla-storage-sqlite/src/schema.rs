@@ -1857,7 +1857,7 @@ pub(crate) fn ensure_lean_schema(
         crate::work_notices::ensure_schema(&tx)?;
         tx.commit()?;
     }
-    crate::board_text::ensure_board_text(conn)?;
+    crate::board_text::ensure_board_text(conn, layout)?;
     crate::board_embed_queue::ensure_board_embed_queue(conn, layout)
 }
 
@@ -1884,7 +1884,7 @@ pub(crate) fn ensure_search_schema_for(
     match format {
         BoardFormat::Legacy => SqliteStorage::ensure_search_schema_ungated(conn),
         BoardFormat::Compact => {
-            crate::board_text::ensure_board_text(conn)?;
+            crate::board_text::ensure_board_text(conn, layout)?;
             crate::board_embed_queue::ensure_board_embed_queue(conn, layout)
         }
         BoardFormat::Lean => lean_door(conn, &UpgradeGuard),
@@ -1900,12 +1900,10 @@ fn keyword_index_current(
 ) -> Result<bool, SqliteError> {
     match format {
         BoardFormat::Legacy => crate::search::search_schema_current(conn),
-        BoardFormat::Compact => {
-            Ok(crate::board_text::current(conn)?
-                && crate::board_embed_queue::current(conn, layout)?)
-        }
+        BoardFormat::Compact => Ok(crate::board_text::current(conn, layout)?
+            && crate::board_embed_queue::current(conn, layout)?),
         BoardFormat::Lean => Ok(lean_objects_present(conn)?
-            && crate::board_text::current(conn)?
+            && crate::board_text::current(conn, layout)?
             && crate::board_embed_queue::current(conn, layout)?),
     }
 }
@@ -2999,7 +2997,7 @@ END;"
                     ddl,
                     "CREATE INDEX idx_nodes_open\n    ON nodes (scope_kind, artifact_id, branch, node_id) WHERE snapshot_end IS NULL"
                 );
-                let get_node = crate::reads::get_node_sql();
+                let get_node = crate::reads::get_node_sql(layout);
                 for (name, sql) in [
                     ("open_cas_row", crate::apply::OPEN_CAS_ROW_SQL.get(layout)),
                     ("graft_open_carryforward", crate::apply::GRAFT_CARRYFORWARD_SQL.get(layout)),
