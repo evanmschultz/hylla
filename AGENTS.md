@@ -548,8 +548,8 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
   card to restart it, then run one control launch. Never restart it yourself.
 - Never run `graphify hook install`. Before a graphify query, if `graphify-out/graph.json` is older
   than HEAD's commit, run `graphify update <absolute checkout>`.
-- This Mac's own notes, outside Hylla, are in `AGENTS.local.md`. Git ignores it; a checkout
-  without it loads nothing from this line. (card d55f9a45-1e4e-4538-9771-434febcd1952)
+- This Mac's own notes, outside Hylla, are in `AGENTS.local.md`. Git ignores it through the
+  local `.git/info/exclude`; a checkout without it loads nothing from this line. (card d55f9a45-1e4e-4538-9771-434febcd1952)
 
 @AGENTS.local.md
 
