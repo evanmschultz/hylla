@@ -1163,7 +1163,8 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   write warns that Hylla could not check who holds a name (`crates/hylla-work/src/queue_holder.rs`),
   and the board specs fail. Each
   job but `docs`, `mac-crates` and `browser-build` calls `cargo xtask ci-job <job>`, the entry
-  point a local run uses; `docs` calls `cargo doc` directly. `browser-build` builds the three
+  point a local run uses; `docs` calls `cargo doc` directly, runs workspace examples with
+  `cargo xtask doctests`, and writes the release CLI's size to the run summary with `cargo xtask size`. `browser-build` builds the three
   programs the browser suite starts (`E2E_BINARY_BUILDS` in `xtask/src/ci_job.rs`, the config's own
   build arguments, which a test holds to that step) once, as an artifact. `browser` runs
   `ci-job e2e-full` as six Playwright shards (`fail-fast: false`, 120 minutes each, the suite
@@ -1406,8 +1407,8 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
 **THERE IS NO PRE-PUSH HOOK:** `.githooks/` holds only `pre-commit`. Main is reached only by
 merging a pull request.
 Process records live on the board, not in the tree; do not add a records tier.
-**The hosted gate covers doctests and `owned-pins`; the real-app tier runs nightly and by hand, not
-per merge.** The size report is not push proof: `cargo xtask size` runs it at release time.
+**The hosted gate covers `owned-pins`. Workspace doctests and the real-app tier run nightly and
+by hand, not per merge.** The nightly size report is not push proof and has no size threshold.
 Coverage remains in `cargo xtask ci`, outside the push recipe.
 **PDFIUM MUST BE REQUIRED WHERE REAL-PDFIUM TESTS SUPPLY PROOF.** The recipe exports
 `PDFIUM_TEST_LIB_DIR` and `PDFIUM_TEST_REQUIRED`; missing setup must not become a green skip.
