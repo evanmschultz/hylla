@@ -1,3 +1,6 @@
+# This Mac's own agent notes (AGENTS.md loads it when present).
+/AGENTS.local.md
+
 # --- Rust ---
 /target/
 **/target/
