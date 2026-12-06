@@ -11,14 +11,18 @@ use std::process::Command;
 use camino::{Utf8Path, Utf8PathBuf};
 use futures::TryStreamExt;
 use hylla_blob_fs::FsBlobStore;
-use hylla_deps::{DepDrift, DriftKind, dep_package_id, land_drift_findings};
+use hylla_deps::{
+    DEP_PACKAGE_SEGMENT, DepDrift, DriftKind, LockSource, LockedDep, dep_package_id,
+    land_drift_findings,
+};
 use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::IngestReport;
 use hylla_ingest::pipeline::IngestPipeline;
 use hylla_ingest::testing;
 use hylla_model::{
-    ArtifactRef, EdgeQuery, NodeId, NodeQuery, PACKAGE_KIND_PREFIX, Scope, Snapshot,
-    SnapshotPredicate,
+    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, Node, NodeCore, NodeId,
+    NodeIdBuilder, NodeQuery, PACKAGE_KIND_PREFIX, Scope, Snapshot, SnapshotPredicate,
+    SnapshotWindow,
 };
 use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
@@ -213,6 +217,23 @@ impl Repo {
             })
             .collect()
     }
+
+    /// The open `depends_on` edges, as (from, to) ids, at `at` or at HEAD.
+    async fn package_edge_ids(&self, at: Option<i64>) -> BTreeSet<(String, String)> {
+        self.storage
+            .edges(EdgeQuery {
+                scope: Some(self.scope()),
+                kinds: vec!["depends_on".into()],
+                snapshot: at.map(|n| SnapshotPredicate::at(Snapshot::committed(n).expect("n"))),
+                ..Default::default()
+            })
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("edges")
+            .into_iter()
+            .map(|e| (e.from.to_string(), e.to.to_string()))
+            .collect()
+    }
 }
 
 fn names(items: &[&str]) -> BTreeSet<String> {
@@ -313,7 +334,14 @@ async fn a_finding_that_flags_a_closed_package_loses_its_edge_at_head() {
     let repo = Repo::new("lock-finding").await;
     repo.write("Cargo.lock", LOCK_V1);
     repo.commit_and_ingest(1).await;
-    let itoa = dep_package_id(&repo.artifact, "cargo", "itoa", "1.0.0");
+    // `LOCK_V1` writes no source, so `itoa` is a path pin.
+    let pin = LockedDep {
+        package: "itoa".into(),
+        version: "1.0.0".into(),
+        source: LockSource::Path(None),
+        checksums: Vec::new(),
+    };
+    let itoa = dep_package_id(&repo.artifact, "cargo", &pin);
     land_drift_findings(
         &repo.storage,
         &repo.artifact,
@@ -506,5 +534,124 @@ async fn a_lock_file_the_reader_refuses_closes_none_of_its_packages() {
             edges(&[("app 0.1.0", "serde 1.0.1")]),
         ),
         "a readable lock again closes exactly the package it dropped"
+    );
+}
+
+/// `LOCK_V1` with `itoa` and `serde` from crates.io.
+const LOCK_FROM_CRATES_IO: &str = r#"
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = ["itoa", "serde"]
+
+[[package]]
+name = "itoa"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "serde"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+
+/// A store written before registry pins were named by their registry
+/// identity holds their ids in the ecosystem form. A re-ingest closes those
+/// rows and their edges and opens the new form in the same apply, so HEAD
+/// holds one form and the first snapshot keeps the old one.
+#[tokio::test]
+async fn a_re_ingest_replaces_ecosystem_form_package_ids_with_registry_identities() {
+    let repo = Repo::new("id-forms").await;
+    let first = Snapshot::committed(1).expect("first");
+    let ecosystem_form = |name: &str, version: &str| {
+        NodeIdBuilder::new(&repo.artifact)
+            .segment(DEP_PACKAGE_SEGMENT)
+            .segment("cargo")
+            .segment(name)
+            .segment(version)
+            .build()
+    };
+    let package = |id: NodeId, name: &str| Node {
+        core: NodeCore {
+            id,
+            scope: repo.scope(),
+            kind: "deps.Package.cargo".into(),
+            name: name.into(),
+            locator: None,
+            content: None,
+            veracity: None,
+            embedding_rejected: false,
+            external_calls: Vec::new(),
+            split_label: None,
+            structural_only: false,
+        },
+        version: SnapshotWindow::open(first),
+        enrichment: None,
+    };
+    let depends_on = |from: &NodeId, to: &NodeId| Edge {
+        from: from.clone(),
+        to: to.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("depends_on".into()),
+        scope: repo.scope(),
+        algo_provenance: "hylla-deps@0.0.0".into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        span: None,
+        version: SnapshotWindow::open(first),
+    };
+    let app = ecosystem_form("app", "0.1.0");
+    let old_itoa = ecosystem_form("itoa", "1.0.0");
+    let old_serde = ecosystem_form("serde", "1.0.1");
+    // The store publishes the first snapshot by an ingest; the old rows are
+    // written into it as that snapshot held them.
+    repo.commit_and_ingest(1).await;
+    repo.storage
+        .apply(ChangeSet {
+            scope: repo.scope(),
+            evict_file_paths: Vec::new(),
+            nodes: vec![
+                package(app.clone(), "app 0.1.0"),
+                package(old_itoa.clone(), "itoa 1.0.0"),
+                package(old_serde.clone(), "serde 1.0.1"),
+            ],
+            edges: vec![depends_on(&app, &old_itoa), depends_on(&app, &old_serde)],
+        })
+        .await
+        .expect("plant the ecosystem-form rows");
+
+    repo.write("Cargo.lock", LOCK_FROM_CRATES_IO);
+    repo.commit_and_ingest(2).await;
+
+    let new_itoa = format!("{}/deps-package/crates.io/itoa@1.0.0", repo.artifact);
+    let new_serde = format!("{}/deps-package/crates.io/serde@1.0.1", repo.artifact);
+    let ids = |rows: BTreeMap<NodeId, String>| -> BTreeSet<String> {
+        rows.into_keys().map(|id| id.to_string()).collect()
+    };
+    assert_eq!(
+        (
+            ids(repo.packages(None).await),
+            repo.package_edge_ids(None).await
+        ),
+        (
+            BTreeSet::from([app.to_string(), new_itoa.clone(), new_serde.clone()]),
+            BTreeSet::from([(app.to_string(), new_itoa), (app.to_string(), new_serde)]),
+        ),
+        "HEAD holds only the registry-identity form"
+    );
+    assert_eq!(
+        (
+            ids(repo.packages(Some(1)).await),
+            repo.package_edge_ids(Some(1)).await
+        ),
+        (
+            BTreeSet::from([app.to_string(), old_itoa.to_string(), old_serde.to_string()]),
+            BTreeSet::from([
+                (app.to_string(), old_itoa.to_string()),
+                (app.to_string(), old_serde.to_string()),
+            ]),
+        ),
+        "the first snapshot keeps the ecosystem form"
     );
 }
