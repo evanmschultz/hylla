@@ -9,7 +9,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hylla_config::account_from_passwd;
+use hylla_config::{DataDirs, account_from_passwd};
+use hylla_runtime::audit_retention::AuditRetention;
 use hylla_runtime::core_host::{
     CallKind, CoreHost, CoreRegistry, ForkLock, HostConfig, HostLimits, HostReport, StartGate,
     SystemClock,
@@ -117,9 +118,12 @@ pub fn app_entry(argv: &[OsString]) -> Option<ExitCode> {
 ///
 /// The starter keeps the socket the daemon serves, as the hook's context names it, and each try's
 /// started line names it. A daemon that took over has an empty environment, so a piece that needs
-/// the core's files must find them from this path, never from the environment. The host itself
-/// holds no copy, and no piece takes it yet: the first one that needs it gets it where the pieces
-/// are registered.
+/// the core's files finds them from this path, never from the environment: the pieces are given
+/// the data root the socket sits in where they are registered. The host itself holds no copy.
+///
+/// The host runs the audit retention ([`AuditRetention`]): at its start and once a day it prunes
+/// the data root's `audit.db` by the declared `audit.retention_days`. A socket that is not a data
+/// root's registers no retention; one line says so.
 ///
 /// A start that fails is one line in the daemon's log and is tried again after a wait. The wait
 /// is 1 s at first, doubles after each try, and is at most 60 s. There are at most 8 tries, about
@@ -205,6 +209,12 @@ pub fn core_hook_with_account(limits: HostLimits, account: AccountFn) -> ServeHo
                 terminal_end::unwritable(why, context.log_sink()),
                 context.log_sink(),
             ),
+        }
+        if let Err(why) = DataDirs::of_terminal_sessions_socket(context.socket()) {
+            (context.log_sink())(&format!(
+                "hylla-core: audit retention does not run: no data root: {}",
+                OneLine::cut_at(&why.to_string(), LINE_CAP)
+            ));
         }
         let ingest = ingest_host::in_daemon(context.socket(), context.log_sink());
         if let Some(host) = &ingest {
@@ -549,7 +559,7 @@ struct Starter {
     shared: Arc<Shared>,
     start: Start,
     /// The socket the daemon serves: the core's one home of the path. Each try's started line
-    /// names it. A piece that needs it gets it from here when it is registered; none does yet.
+    /// names it. A piece that needs the data root gets it from here when it is registered.
     socket: PathBuf,
     fork_lock: &'static Mutex<()>,
     sink: fn(&str),
@@ -571,7 +581,8 @@ impl Starter {
             }
             let (config, gate) = (self.config(), self.gate());
             let spawn = &mut self.spawn;
-            let started = panic::catch_unwind(AssertUnwindSafe(|| spawn(registry(), config, gate)));
+            let pieces = registry(&self.socket);
+            let started = panic::catch_unwind(AssertUnwindSafe(|| spawn(pieces, config, gate)));
             let error = match started {
                 Ok(Ok(host)) => {
                     if !self.shared.keep(host) && !self.shared.dropped() {
@@ -651,14 +662,21 @@ impl Starter {
     }
 }
 
-/// The pieces the core's host runs. None yet: each piece of the core registers here.
-fn registry() -> CoreRegistry {
-    CoreRegistry::new()
+/// The pieces the core's host runs, for the daemon that serves `socket`. Each piece of the core
+/// registers here. The audit retention needs the data root the socket sits in; a socket that is
+/// not a data root's gets none, and the hook has already said so.
+fn registry(socket: &Path) -> CoreRegistry {
+    let mut registry = CoreRegistry::new();
+    if let Ok(dirs) = DataDirs::of_terminal_sessions_socket(socket) {
+        Arc::new(AuditRetention::in_data_root(&dirs)).register(&mut registry);
+    }
+    registry
 }
 
 /// The one line the daemon's log gets for `report`, from a daemon that came in by `start` and
-/// serves `socket`, or none for a wake, which each call's own line already dates. The started
-/// line names the socket last, so a path with spaces stays whole at the end of the line.
+/// serves `socket`, or none for a wake, which each call's own line already dates, and none for a
+/// tick that ran, which says what it found by its note. The started line names the socket last,
+/// so a path with spaces stays whole at the end of the line.
 fn report_line(start: Start, socket: &Path, report: &HostReport) -> Option<String> {
     let said = match report {
         HostReport::Started { at } => {
@@ -670,6 +688,11 @@ fn report_line(start: Start, socket: &Path, report: &HostReport) -> Option<Strin
             )
         }
         HostReport::Woke { .. } => return None,
+        // A tick that ran says what it found by its note; its wake time is scheduling.
+        HostReport::Ran {
+            call: CallKind::Tick,
+            ..
+        } => return None,
         HostReport::Ran {
             piece,
             call,
@@ -927,6 +950,39 @@ mod tests {
             report_line(Start::Serve, Path::new(SOCKET), &HostReport::Woke { at }),
             None
         );
+    }
+
+    /// A tick that ran writes no line of its own: what it found is its note's line, so a tick
+    /// that did nothing writes nothing. A start that ran still writes its line, the one record
+    /// that the start returned.
+    #[test]
+    fn a_tick_that_ran_writes_no_line_and_a_start_that_ran_does() {
+        let at = UNIX_EPOCH + Duration::from_millis(1_234);
+        for (call, wake_at, line) in [
+            (CallKind::Tick, Some(at), None),
+            (CallKind::Tick, None, None),
+            (
+                CallKind::Start,
+                Some(at),
+                Some("hylla-core: host scan start ran; wake at_ms=1234"),
+            ),
+            (
+                CallKind::Start,
+                None,
+                Some("hylla-core: host scan start ran; no wake asked"),
+            ),
+        ] {
+            let report = HostReport::Ran {
+                piece: "scan",
+                call,
+                wake_at,
+            };
+            assert_eq!(
+                report_line(Start::Serve, Path::new(SOCKET), &report).as_deref(),
+                line,
+                "{call:?} {wake_at:?}"
+            );
+        }
     }
 
     #[test]

@@ -191,7 +191,7 @@ impl DataDirs {
     /// The audit database (`audit.db` under [`DataDirs::root`]) — Hylla's THIRD
     /// db, distinct from the corpus `hylla.db` and `settings.db`: the
     /// per-agent tool-call audit stream, never the corpus, with its own
-    /// settable retention window. Always
+    /// retention window, declared by `audit.retention_days`. Always
     /// resolves under the root, NEVER affected by a `storage.db_path` override
     /// (that key moves the CORPUS db only), mirroring [`DataDirs::settings_db`].
     ///

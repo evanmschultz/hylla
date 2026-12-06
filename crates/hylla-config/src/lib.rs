@@ -24,6 +24,7 @@ pub use board_search::{
     BOARD_SEARCH_KEY, BoardSearchChange, BoardSearchError, BoardSearchSettings,
 };
 pub mod account;
+pub mod audit_retention;
 pub mod batch_budget;
 pub mod board_channel;
 pub mod cascade;
@@ -68,6 +69,10 @@ pub use account::{
     Account, AccountError, AccountField, HYLLA_COMMAND, HYLLA_LINK_DIR, HyllaLinkError,
     account_from_passwd, hylla_link, installed_hylla,
 };
+pub use audit_retention::{
+    AUDIT_RETENTION_DAYS_KEY, AUDIT_RETENTION_DEFAULTS_TOML, AUDIT_ROW, AuditRetentionDays,
+    AuditRetentionValue, AuditRetentionWord, resolve_audit_retention_days,
+};
 pub use batch_budget::{
     EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens, validate_batch_definition,
 };
@@ -79,14 +84,15 @@ pub use board_channel::{
 };
 pub use cascade::Cascade;
 pub use components::{
-    BoardChannelRow, COMPONENTS, Component, ComponentOwner, DOC_ROW, DocRow, EMBED_BATCH_ROW,
-    EXPLORER_ROW, EXPLORER_SHIPPED_JSON, EmbedBatchRow, ExplorerRow, GDD_ROW, GddRow,
-    INGEST_WAIT_SHIPPED_JSON, IngestWaitRow, NOTIFY_ROW, NOTIFY_SHIPPED_JSON, NotifyRow,
-    PDF_GATE_ROW, PDF_GATE_SHIPPED_JSON, PdfGateRow, ResolvedField, SPLIT_ROW,
-    STORAGE_ADMISSION_ROW, STORAGE_ADMISSION_SHIPPED_JSON, STORAGE_ROW, STORAGE_WRITE_ROW,
-    SplitRow, StorageAdmissionRow, StorageRow, StorageWriteRow, VECTOR_SEARCH_ROW, VectorSearchRow,
-    WEIGHTS_ROW, WORK_LIMITS_ROW, WORKFLOW_RUN_ROW, WeightsRow, WorkLimitsRow, WorkflowRunRow,
-    component, component_layer, merge_row, resolve_components, resolve_keys,
+    AUDIT_RETENTION_SHIPPED_JSON, AuditRow, BoardChannelRow, COMPONENTS, Component, ComponentOwner,
+    DOC_ROW, DocRow, EMBED_BATCH_ROW, EXPLORER_ROW, EXPLORER_SHIPPED_JSON, EmbedBatchRow,
+    ExplorerRow, GDD_ROW, GddRow, INGEST_WAIT_SHIPPED_JSON, IngestWaitRow, NOTIFY_ROW,
+    NOTIFY_SHIPPED_JSON, NotifyRow, PDF_GATE_ROW, PDF_GATE_SHIPPED_JSON, PdfGateRow, ResolvedField,
+    SPLIT_ROW, STORAGE_ADMISSION_ROW, STORAGE_ADMISSION_SHIPPED_JSON, STORAGE_ROW,
+    STORAGE_WRITE_ROW, SplitRow, StorageAdmissionRow, StorageRow, StorageWriteRow,
+    VECTOR_SEARCH_ROW, VectorSearchRow, WEIGHTS_ROW, WORK_LIMITS_ROW, WORKFLOW_RUN_ROW, WeightsRow,
+    WorkLimitsRow, WorkflowRunRow, component, component_layer, merge_row, resolve_components,
+    resolve_keys,
 };
 pub use data_dir::{
     DATA_DIR_VAR, DataDirs, DataFlavor, GDD_WAL_DIR_KEY, GivenRootError, HYLLA_APP_ID,
