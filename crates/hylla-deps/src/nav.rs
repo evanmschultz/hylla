@@ -153,6 +153,7 @@ pub fn build_dependency_graph(
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
+            position: None,
         });
     }
 

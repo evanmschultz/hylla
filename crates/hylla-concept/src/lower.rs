@@ -349,6 +349,7 @@ mod tests {
             },
             version: SnapshotWindow::open(LIVE),
             enrichment: None,
+            position: None,
         }
     }
 

@@ -85,6 +85,7 @@ fn node_named(
         },
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
         enrichment: None,
+        position: None,
     }
 }
 

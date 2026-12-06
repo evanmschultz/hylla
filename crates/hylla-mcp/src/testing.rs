@@ -1304,6 +1304,7 @@ pub(crate) async fn assert_work_embedding_job_round_trip(store: &dyn Storage) {
         },
         version: hylla_model::SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         enrichment: None,
+        position: None,
     };
     store
         .apply(ChangeSet {

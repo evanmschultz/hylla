@@ -175,5 +175,6 @@ fn container_node(id: &NodeId, scope: &Scope, kind: &str, name: &str, version: S
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
+        position: None,
     }
 }

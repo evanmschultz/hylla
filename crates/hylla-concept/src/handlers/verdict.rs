@@ -969,6 +969,7 @@ pub async fn record_verdict(
                     },
                     version: SnapshotWindow::open(ANALOGY_VERSION),
                     enrichment: None,
+                    position: None,
                 }],
                 edges: Vec::new(),
             },

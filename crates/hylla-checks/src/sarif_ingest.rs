@@ -46,9 +46,8 @@ pub enum IngestError {
 }
 
 /// What [`land_findings`] actually did — every count is real, never a
-/// placeholder (no silent caps: a caller must be able to tell
-/// "some findings could not be anchored to a node" from the report, not
-/// discover it by noticing missing edges later).
+/// placeholder, so a caller can tell "some findings could not be anchored to
+/// a node" from the report, not discover it by noticing missing edges later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LandReport {
     /// Number of finding nodes written.
@@ -165,6 +164,7 @@ pub async fn land_findings(
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
+            position: None,
         });
 
         if let Some(target) = resolve_node(&candidates, location) {
@@ -280,6 +280,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         }
     }
 

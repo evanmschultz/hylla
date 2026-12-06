@@ -750,6 +750,7 @@ where
                     },
                     version: SnapshotWindow::open(effective),
                     enrichment: None,
+                    position: None,
                 });
             report.notices_minted += 1;
         }
@@ -1228,6 +1229,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
+            position: None,
         };
         let cs = ChangeSet {
             scope: scope.clone(),
@@ -2332,6 +2334,7 @@ mod tests {
                 },
                 version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                 enrichment: None,
+                position: None,
             };
             Storage::apply(
                 &store,
@@ -2457,6 +2460,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
             enrichment: None,
+            position: None,
         };
 
         // Well-formed: exactly the anchored root, no edges/eviction.
@@ -2511,6 +2515,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
             enrichment: None,
+            position: None,
         });
         assert!(matches!(
             guard_veracity_batch(&with_extra_node, &anchors, &root),
@@ -2882,6 +2887,7 @@ mod tests {
                         },
                         version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
                         enrichment: None,
+                        position: None,
                     }],
                     edges: Vec::new(),
                 },
@@ -3118,6 +3124,7 @@ mod tests {
                     },
                     version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                     enrichment: None,
+                    position: None,
                 }],
                 edges: Vec::new(),
             },
@@ -3188,6 +3195,7 @@ mod tests {
                         },
                         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                         enrichment: None,
+                        position: None,
                     }],
                     edges: Vec::new(),
                 },
@@ -3481,6 +3489,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
+            position: None,
         };
         // Seed committed(1) WITH a locator, then first-edit it into working(1,1).
         Storage::apply(
@@ -3569,6 +3578,7 @@ mod tests {
                     },
                     version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                     enrichment: None,
+                    position: None,
                 }],
                 edges: Vec::new(),
             },
@@ -3677,6 +3687,7 @@ mod tests {
                         },
                         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                         enrichment: None,
+                        position: None,
                     }],
                     edges: Vec::new(),
                 },

@@ -467,6 +467,7 @@ pub async fn mark_container_extracted(
                 },
                 version: SnapshotWindow::open(CONCEPT_VERSION),
                 enrichment: None,
+                position: None,
             }],
             edges: Vec::new(),
         })
@@ -663,6 +664,7 @@ pub async fn mark_extract_done(
         },
         version: SnapshotWindow::open(CONCEPT_VERSION),
         enrichment: None,
+        position: None,
     };
     store
         .apply(ChangeSet {
@@ -746,6 +748,7 @@ mod tests {
                 status: EnrichmentStatus::Enriched,
                 summary: "a grounded summary".to_string(),
             }),
+            position: None,
         }
     }
 

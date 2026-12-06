@@ -264,6 +264,7 @@ mod tests {
             // snapshot-bounded ready stream now skips.
             version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
             enrichment: None,
+            position: None,
         }
     }
 

@@ -587,6 +587,7 @@ async fn a_re_ingest_replaces_ecosystem_form_package_ids_with_registry_identitie
         },
         version: SnapshotWindow::open(first),
         enrichment: None,
+        position: None,
     };
     let depends_on = |from: &NodeId, to: &NodeId| Edge {
         from: from.clone(),
