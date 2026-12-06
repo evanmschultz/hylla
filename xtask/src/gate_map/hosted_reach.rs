@@ -20,7 +20,7 @@ use super::{
 const HOSTED_COMMANDS: [(&str, &str, &str); 6] = [
     ("build-trim", "build_trim", "build_trim::run"),
     ("ci-job", "ci_job", "ci_job::run"),
-    ("doctests", "main", "doctests"),
+    ("doctests", "doctests", "doctests::run"),
     ("gate-plan", "gate_map", "gate_map::run"),
     ("size", "size", "size::size"),
     ("stand-ins", "stand_ins", "stand_ins::run"),

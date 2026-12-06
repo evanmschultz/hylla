@@ -147,6 +147,7 @@ mod coverage;
 mod dep_hygiene;
 mod doc_counts;
 mod doc_foundation;
+mod doctests;
 mod doctor;
 mod env_guard;
 mod exact_pins;
@@ -215,7 +216,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Some("coverage") => coverage(),
-        Some("doctests") => doctests(),
+        Some("doctests") => doctests::run(),
         Some("size") => size::size(&workspace_root()?),
         Some("feature-checks") => feature_checks::check(&workspace_root()?),
         Some("env-guard") => env_guard::check(&workspace_root()?),
@@ -404,12 +405,6 @@ fn test() -> Result<bool> {
         )?;
         Ok(false)
     }
-}
-
-/// Run doctests. `cargo nextest` cannot execute them, so `compile_fail` seams — which prove an API
-/// is unusable from an EXTERNAL crate — are invisible to every other tier of this gate.
-fn doctests() -> Result<()> {
-    run("cargo", &["test", "--doc", "--workspace"])
 }
 
 /// Enforce the line-coverage floor via `cargo-llvm-cov`. If it is not installed, run the
