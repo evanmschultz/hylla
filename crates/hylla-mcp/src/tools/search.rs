@@ -9,7 +9,8 @@
 //! retrieval; vector mode selects [`hylla_search::meaning_search`] and mixed
 //! mode [`hylla_search::mixed_page`], whose index is HEAD-only and unpaged —
 //! hence the guard that refuses rather than silently widens. A meaning search
-//! that cannot run answers with keyword hits marked [`SearchOutput::limited`].
+//! that cannot run answers with keyword hits marked
+//! [`SearchOutput::limited`](crate::tools::search::SearchOutput::limited).
 //!
 //! This module also defines [`ToolError`](crate::tools::search::ToolError) and
 //! [`parse_node_id`](crate::tools::search::parse_node_id), shared by
