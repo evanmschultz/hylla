@@ -446,8 +446,9 @@ export interface IngestRequest {
   repo: string;
   /**
    * The artifact id to store under. Left out, the core reads the
-   * repository's id from the checkout. The branch is always the one the
-   * checkout has checked out; no field names it.
+   * repository's id from the checkout's git origin, and refuses a folder
+   * with no usable git origin. The branch is always the one the checkout
+   * has checked out; no field names it.
    */
   artifact?: { artifact_id?: string };
   version: string;

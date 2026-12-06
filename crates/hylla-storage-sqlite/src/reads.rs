@@ -3470,7 +3470,7 @@ mod tests {
         storage
     }
 
-    /// A repository with no remote has its local path as its id, and a path
+    /// An id stored by an earlier ingest may hold a local path, and a path
     /// may hold an `@`; each stored id still reads back as written.
     #[test]
     fn a_stored_node_id_reads_back_whole_when_its_artifact_path_holds_an_at() {

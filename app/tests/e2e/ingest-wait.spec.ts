@@ -17,9 +17,9 @@ import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
  * `/ingest` forever, so no request reaches the corpus. That a stored
  * `ingest.wait` row reaches `/ingest_choices` is proven in `hylla-fe-api`.
  *
- * PROVISIONS ITS OWN tree per test: the core names the artifact of a folder
- * that is not a git repository after the folder, so every real ingest here
- * adds a new artifact and touches none another spec reads.
+ * PROVISIONS ITS OWN tree per test. The tree has no git origin, so the core
+ * refuses it unnamed; the form gives it a name no other tree has, so every
+ * real ingest here adds a new artifact and touches none another spec reads.
  */
 
 /** Pinned to the seeded fixture, so the page never waits on a large corpus. */
@@ -74,11 +74,12 @@ async function axeClean(page: Page, ...selectors: string[]): Promise<void> {
   ).toEqual([]);
 }
 
-async function fillForm(page: Page, path: string): Promise<void> {
+async function fillForm(page: Page, made: StandaloneRepo): Promise<void> {
   await openIngest(page);
   const type = page.getByRole("combobox", { name: "Type", exact: true });
   await expect(type).toBeEnabled({ timeout: 30_000 });
-  await page.getByTestId("ingest-repo-input").fill(path);
+  await page.getByTestId("ingest-repo-input").fill(made.path);
+  await page.getByTestId("ingest-name").fill(made.name);
   await type.selectOption("code");
   await page.getByTestId("ingest-prompt-set").selectOption("default");
 }
@@ -115,7 +116,7 @@ test.describe("an ingest waits the declared time", () => {
     });
 
     await page.goto(GRAPH_URL);
-    await fillForm(page, repo.path);
+    await fillForm(page, repo);
     await page.getByTestId("ingest-submit").click();
 
     const progress = page.getByTestId("ingest-progress");
@@ -173,7 +174,7 @@ test.describe("an ingest waits the declared time", () => {
     });
 
     await page.goto(GRAPH_URL);
-    await fillForm(page, repo.path);
+    await fillForm(page, repo);
     await page.getByTestId("ingest-submit").click();
 
     const warning = page.getByTestId("ingest-no-ready-signal");
@@ -232,7 +233,7 @@ test.describe("an ingest waits the declared time", () => {
     });
 
     await page.goto(GRAPH_URL);
-    await fillForm(page, repo.path);
+    await fillForm(page, repo);
     await page.getByTestId("ingest-submit").click();
     await expect(page.getByTestId("ingest-progress")).toContainText(
       "Waits up to 2 s.",

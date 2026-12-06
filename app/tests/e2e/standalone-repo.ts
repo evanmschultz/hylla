@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { type APIRequestContext, expect, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
 
@@ -36,6 +36,11 @@ export const CODE_DECLARATION = {
 export interface StandaloneRepo {
   /** Absolute path to pass as an ingest `repo`. */
   readonly path: string;
+  /**
+   * A name no other tree has, to give the ingest: the tree is no git
+   * repository, so the core refuses it without one.
+   */
+  readonly name: string;
   /**
    * Rewrites `twice`'s body with a value no earlier call wrote. An ingest of
    * an unchanged tree keeps every row and writes none, so a spec that must see
@@ -196,6 +201,7 @@ export function makeStandaloneRepo(tag: string): StandaloneRepo {
   let changes = 0;
   return {
     path: dir,
+    name: `hylla-e2e/${basename(dir)}`,
     change: () => {
       changes += 1;
       writeFileSync(lib, libSource(Date.now() * 1000 + changes));

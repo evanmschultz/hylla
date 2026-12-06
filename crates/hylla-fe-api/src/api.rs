@@ -196,13 +196,11 @@ impl IntoResponse for FeError {
             FeError::CheckoutArtifact(
                 hylla_ingest::CheckoutArtifactError::DetachedHead { .. }
                 | hylla_ingest::CheckoutArtifactError::NotOnABranch { .. }
-                | hylla_ingest::CheckoutArtifactError::NoFolderName { .. }
+                | hylla_ingest::CheckoutArtifactError::NoName { .. }
                 | hylla_ingest::CheckoutArtifactError::SentBranchDiffers { .. }
                 | hylla_ingest::CheckoutArtifactError::Invalid(_)
                 | hylla_ingest::CheckoutArtifactError::Repository {
-                    source:
-                        hylla_ingest::RepositoryIdError::UnreadableRemote { .. }
-                        | hylla_ingest::RepositoryIdError::NoMainCheckout { .. },
+                    source: hylla_ingest::RepositoryIdError::UnreadableRemote { .. },
                     ..
                 },
             ) => StatusCode::BAD_REQUEST,
@@ -3934,6 +3932,37 @@ mod tests {
         assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
     }
 
+    /// A folder with no git origin and no name is refused before anything is
+    /// stored, as the caller's to fix: a typed 400 that names the folder and
+    /// says to give a name. A place on this disk is never an id.
+    #[tokio::test]
+    async fn ingest_start_refuses_a_folder_with_no_git_origin_and_no_name() {
+        let dir = TempDir::new().expect("tempdir");
+        let plain =
+            Utf8PathBuf::from_path_buf(dir.path().join("plain-folder")).expect("utf8 folder");
+        std::fs::create_dir_all(&plain).expect("the plain folder");
+        std::fs::write(plain.join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n").expect("a file");
+        let error = LiveFeApi::new(store().await)
+            .ingest_start(naming(plain.clone(), crate::dto::IngestArtifact::default()))
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(
+                error,
+                FeError::CheckoutArtifact(hylla_ingest::CheckoutArtifactError::NoName {
+                    cause: hylla_ingest::NoOriginCause::NotAGitRepo,
+                    ..
+                })
+            ),
+            "{error:?}"
+        );
+        let shown = error.to_string();
+        for want in [plain.as_str(), "give the ingest a name"] {
+            assert!(shown.contains(want), "{want:?} not in {shown}");
+        }
+        assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+    }
+
     /// An older client may still send a branch. The one the checkout has is
     /// ignored; any other is refused as the caller's to fix, and nothing is
     /// stored under it.
@@ -3947,39 +3976,48 @@ mod tests {
             Utf8PathBuf::from_path_buf(dir.path().join("plain-folder")).expect("utf8 folder");
         std::fs::create_dir_all(&plain).expect("the plain folder");
         std::fs::write(plain.join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n").expect("a file");
-        // A folder outside git is stored under its real path, the home
-        // folder written as `~`.
-        let plain_id = hylla_ingest::CheckoutReader::local_path(&hylla_ingest::GitCheckout, &plain)
-            .expect("the plain folder's id");
-        // (name, folder, the id it stores under, the branch sent, whether it is stored)
+        // A folder outside git has no origin, so it is named.
+        let plain_id = "github.com/hylla-io/plain-folder";
+        // (name, folder, the id named, the id it stores under, the branch sent,
+        // whether it is stored)
         let cases = [
             (
                 "the checkout's branch",
                 &checkout,
+                None,
                 "github.com/a/b",
                 "feature-x",
                 true,
             ),
-            ("another branch", &checkout, "github.com/a/b", "main", false),
+            (
+                "another branch",
+                &checkout,
+                None,
+                "github.com/a/b",
+                "main",
+                false,
+            ),
             (
                 "a plain folder, main",
                 &plain,
-                plain_id.as_str(),
+                Some(plain_id),
+                plain_id,
                 "main",
                 true,
             ),
             (
                 "a plain folder, another",
                 &plain,
-                plain_id.as_str(),
+                Some(plain_id),
+                plain_id,
                 "dev",
                 false,
             ),
         ];
-        for (name, folder, id, sent, stored) in cases {
+        for (name, folder, named, id, sent, stored) in cases {
             let request: IngestRequest = serde_json::from_value(serde_json::json!({
                 "repo": folder,
-                "artifact": {"branch": sent},
+                "artifact": {"artifact_id": named, "branch": sent},
                 "version": "0.0.1",
                 "artifact_type": "code",
                 "prompt_profile": "default",

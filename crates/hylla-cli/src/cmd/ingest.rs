@@ -225,9 +225,9 @@ pub struct IngestArgs {
     pub mode: IngestMode,
     /// Stable artifact identifier (e.g. a repo URL) — part of the
     /// identity-triple foundation key every node/edge is scoped to. Left out,
-    /// the core names it: the repository's id from its origin address, else
-    /// the real path of its main checkout (the same from every worktree), or
-    /// the folder's real path outside git; the home folder is written as `~`.
+    /// the core names it: the repository's id from its origin address, the
+    /// same from every worktree. A folder with no git origin, in git or not,
+    /// is refused without it: a place on this disk is never an id.
     /// The branch is never named: it is the one the checkout has checked out.
     #[arg(long)]
     pub artifact_id: Option<String>,

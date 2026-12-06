@@ -1,10 +1,9 @@
-//! The id of a repository: the address of its `origin` remote made uniform,
-//! or, when it has no `origin` that names a host, the real path of its main
-//! checkout, with the home folder written as `~`.
+//! The id of a repository: the address of its `origin` remote made uniform.
+//! A repository with no `origin` that names a host has no id: a place on this
+//! disk is never one.
 //!
-//! The remote is read from the config file of the shared git folder, and the
-//! main checkout is the parent of that folder, so every worktree of one
-//! repository gives the same id. Reading that folder is the slow edge: it
+//! The remote is read from the config file of the shared git folder, so every
+//! worktree of one repository gives the same id. Reading that folder is the slow edge: it
 //! sits behind [`OriginSource`], and the logic is tested with a small fake of
 //! it. The config file is only parsed, without its includes; no git process
 //! runs and no config value is acted on.
@@ -13,8 +12,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use thiserror::Error;
 
 /// The id of a repository, the same from every worktree of it: its `origin`
-/// made uniform, else the real path of its main checkout, with the home
-/// folder written as `~`.
+/// made uniform.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RepositoryId(String);
 
@@ -68,18 +66,14 @@ pub enum RepositoryIdError {
         /// The address as the config holds it, redacted.
         address: String,
     },
-    /// The shared git folder is not a folder named `.git` (a bare repository
-    /// or a separate git folder), so it has no main checkout whose path could
-    /// be the id of a repository with no `origin`.
-    #[error("the shared git folder {common} has no main checkout folder")]
-    NoMainCheckout {
-        /// The shared git folder.
-        common: Utf8PathBuf,
-    },
+    /// The repository has no `origin` remote, or one that names no host (a
+    /// local path or a `file://` address). A place on this disk is never an
+    /// id, so none is given.
+    #[error("the repository has no `origin` remote that names a host")]
+    NoOrigin,
 }
 
-/// Where a repository's `origin` address and its main checkout's real path
-/// are read.
+/// Where a repository's `origin` address is read.
 /// [`GitFolder`] reads the real git folder; a logic test hands in a fake.
 pub trait OriginSource {
     /// The address of the `origin` remote as the config holds it, or `None`
@@ -88,36 +82,23 @@ pub trait OriginSource {
     /// # Errors
     /// Whatever reading the config fails with.
     fn origin(&self) -> Result<Option<String>, RepositoryIdError>;
-
-    /// The real path of the repository's main checkout, the same from every
-    /// worktree of it: absolute, with every `.`, `..` and symbolic link
-    /// resolved, so two spellings of one folder give one id, and the home
-    /// folder written as `~` ([`path_id`]).
-    ///
-    /// # Errors
-    /// [`RepositoryIdError::NoMainCheckout`] when the repository has none;
-    /// [`RepositoryIdError::GitFolder`] when the path cannot be read.
-    fn main_checkout_path(&self) -> Result<String, RepositoryIdError>;
 }
 
 /// The id of the repository `source` reads: its `origin` address made
-/// uniform by [`normalize_remote`], or the main checkout's real path when it
-/// has no `origin` or an `origin` that names no host (a local path or a
-/// `file://` address). So every worktree of a repository gives one id.
+/// uniform by [`normalize_remote`]. So every worktree of a repository gives
+/// one id.
 ///
 /// # Errors
-/// Whatever `source` fails with, and [`RepositoryIdError::UnreadableRemote`]
-/// for an `origin` address with a host of a form [`normalize_remote`]
-/// refuses.
+/// Whatever `source` fails with; [`RepositoryIdError::NoOrigin`] when it has
+/// no `origin` or an `origin` that names no host (a local path or a
+/// `file://` address); and [`RepositoryIdError::UnreadableRemote`] for an
+/// `origin` address with a host of a form [`normalize_remote`] refuses.
 pub fn repository_id(source: &impl OriginSource) -> Result<RepositoryId, RepositoryIdError> {
     let from_origin = match source.origin()? {
         Some(address) => read_remote(&address)?,
         None => None,
     };
-    match from_origin {
-        Some(id) => Ok(id),
-        None => Ok(RepositoryId(source.main_checkout_path()?)),
-    }
+    from_origin.ok_or(RepositoryIdError::NoOrigin)
 }
 
 /// An `origin` address made uniform: the host in lower case, then the path,
@@ -292,34 +273,6 @@ impl GitFolder {
     }
 }
 
-/// The id text of a checkout at the real path `real`: under the real home
-/// folder `home` it is written from `~` (`~/<rest>`, the home itself `~`);
-/// anywhere else, or with no home known, it is the whole path.
-pub(crate) fn path_id(real: &Utf8Path, home: Option<&Utf8Path>) -> String {
-    match home.and_then(|home| real.strip_prefix(home).ok()) {
-        Some(rest) if rest.as_str().is_empty() => "~".to_owned(),
-        Some(rest) => format!("~/{rest}"),
-        None => real.as_str().to_owned(),
-    }
-}
-
-/// The real path of the account's home folder, when it can be learnt. It is
-/// read from the account database, never from `HOME`, so a changed `HOME`
-/// gives the same checkout the same id.
-pub(crate) fn real_home() -> Option<Utf8PathBuf> {
-    let home = std::fs::canonicalize(hylla_config::account_database_home()?).ok()?;
-    Utf8PathBuf::from_path_buf(home).ok()
-}
-
-/// The id text of the checkout at `root`: its real path (absolute, with
-/// every `.`, `..` and symbolic link resolved), written by [`path_id`]
-/// against the real home folder. The error is the cause, for the operator.
-pub(crate) fn local_id(root: &Utf8Path) -> Result<String, String> {
-    let real = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
-    let real = Utf8PathBuf::from_path_buf(real).map_err(|_| "is not a UTF-8 path".to_owned())?;
-    Ok(path_id(&real, real_home().as_deref()))
-}
-
 fn folder_fault(path: &Utf8Path, cause: impl std::fmt::Display) -> RepositoryIdError {
     RepositoryIdError::GitFolder {
         path: path.to_owned(),
@@ -354,19 +307,6 @@ impl OriginSource for GitFolder {
             .map(Some)
             .map_err(|e| config_fault(&e))
     }
-
-    /// The parent of the shared git folder when that folder is named `.git`:
-    /// the main checkout, whichever worktree the folder was found from.
-    fn main_checkout_path(&self) -> Result<String, RepositoryIdError> {
-        let main = self
-            .common
-            .parent()
-            .filter(|_| self.common.file_name() == Some(".git"))
-            .ok_or_else(|| RepositoryIdError::NoMainCheckout {
-                common: self.common.clone(),
-            })?;
-        local_id(main).map_err(|cause| folder_fault(main, cause))
-    }
 }
 
 #[cfg(test)]
@@ -376,70 +316,17 @@ mod tests {
     /// A hand-written [`OriginSource`] that answers from memory.
     struct Fake {
         origin: Option<&'static str>,
-        path: Option<&'static str>,
     }
 
     impl OriginSource for Fake {
         fn origin(&self) -> Result<Option<String>, RepositoryIdError> {
             Ok(self.origin.map(str::to_owned))
         }
-
-        fn main_checkout_path(&self) -> Result<String, RepositoryIdError> {
-            self.path
-                .map(str::to_owned)
-                .ok_or_else(|| RepositoryIdError::NoMainCheckout {
-                    common: Utf8PathBuf::from("/bare.git"),
-                })
-        }
-    }
-
-    #[test]
-    fn a_path_under_the_home_folder_is_written_from_a_tilde() {
-        // (name, real path, real home, the id)
-        let cases = [
-            (
-                "under home",
-                "/Users/me/work/repo",
-                Some("/Users/me"),
-                "~/work/repo",
-            ),
-            ("home itself", "/Users/me", Some("/Users/me"), "~"),
-            ("outside home", "/srv/repo", Some("/Users/me"), "/srv/repo"),
-            (
-                "a sibling whose name starts like home",
-                "/Users/me2/repo",
-                Some("/Users/me"),
-                "/Users/me2/repo",
-            ),
-            (
-                "home unknown",
-                "/Users/me/work/repo",
-                None,
-                "/Users/me/work/repo",
-            ),
-            (
-                "an @ under home",
-                "/Users/me/Drive-me@mail.com/repo",
-                Some("/Users/me"),
-                "~/Drive-me@mail.com/repo",
-            ),
-            (
-                "an @ outside home",
-                "/Volumes/a@b/repo",
-                Some("/Users/me"),
-                "/Volumes/a@b/repo",
-            ),
-        ];
-        for (name, real, home, want) in cases {
-            let got = path_id(Utf8Path::new(real), home.map(Utf8Path::new));
-            assert_eq!(got, want, "{name}");
-        }
     }
 
     fn from_origin(origin: &'static str) -> Result<RepositoryId, RepositoryIdError> {
         repository_id(&Fake {
             origin: Some(origin),
-            path: Some("/work/checkout"),
         })
     }
 
@@ -629,7 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn no_origin_or_one_with_no_host_gives_the_main_checkouts_real_path() {
+    fn no_origin_or_one_with_no_host_is_refused_never_named_by_a_path() {
         let cases = [
             ("no origin", None),
             ("local absolute path", Some("/srv/git/b.git")),
@@ -639,16 +526,10 @@ mod tests {
             ("file url in upper case", Some("FILE:///srv/git/b.git")),
         ];
         for (name, origin) in cases {
-            let id = repository_id(&Fake {
-                origin,
-                path: Some("/work/hylla"),
-            })
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert_eq!(id.as_str(), "/work/hylla", "{name}");
-            let got = repository_id(&Fake { origin, path: None });
+            let got = repository_id(&Fake { origin });
             assert!(
-                matches!(got, Err(RepositoryIdError::NoMainCheckout { .. })),
-                "{name}, no main checkout: {got:?}"
+                matches!(got, Err(RepositoryIdError::NoOrigin)),
+                "{name}: {got:?}"
             );
         }
     }
@@ -694,34 +575,11 @@ mod tests {
         assert_eq!(id_at(&lane).as_str(), "github.com/a/b");
     }
 
-    /// The real path of `path`, the home folder written as `~`, as the id
-    /// of a checkout with no remote holds it.
-    fn real(path: &Utf8Path) -> String {
-        let real = std::fs::canonicalize(path).expect("the real path");
-        let real = Utf8PathBuf::from_path_buf(real).expect("a UTF-8 path");
-        path_id(&real, real_home().as_deref())
-    }
-
-    /// A path through a symbolic link gives the id of the folder it leads to.
-    #[cfg(unix)]
-    #[test]
-    fn a_symbolic_link_in_the_path_is_resolved() {
-        let (_dir, temp) = temp();
-        let folder = temp.join("real-folder");
-        std::fs::create_dir_all(&folder).expect("the real folder");
-        let link = temp.join("link");
-        std::os::unix::fs::symlink(&folder, &link).expect("the link");
-        assert_eq!(
-            local_id(&link).expect("the id through the link"),
-            local_id(&folder).expect("the id of the real folder")
-        );
-    }
-
     /// Each case: its name and the remote section the config gets. With no
-    /// remote that names a host, every worktree's id is the main checkout's
-    /// real path.
+    /// remote that names a host, every worktree, and a checkout of a separate
+    /// git folder, is refused: a place on this disk is never an id.
     #[test]
-    fn a_repository_with_no_remote_gives_the_main_checkouts_real_path_from_every_worktree() {
+    fn a_repository_with_no_remote_is_refused_from_every_worktree() {
         let cases = [
             ("no remote", String::new()),
             (
@@ -739,31 +597,31 @@ mod tests {
         ];
         for (name, remote) in cases {
             let (_dir, temp) = temp();
-            let (main, lane) = repository_with_a_worktree(&temp, "my-project");
+            let (main, _lane) = repository_with_a_worktree(&temp, "my-project");
             let config = main.join(".git/config");
             let mut text = std::fs::read_to_string(&config).expect("the config");
             text.push_str(&remote);
             std::fs::write(&config, text).expect("write the config");
-            assert_eq!(
-                id_at(&main).as_str(),
-                real(&main),
-                "{name}: the main checkout"
-            );
-            assert_eq!(id_at(&lane).as_str(), real(&main), "{name}: the worktree");
-            for spelled in ["lane/../my-project", "my-project/../lane"] {
-                assert_eq!(
-                    id_at(&temp.join(spelled)).as_str(),
-                    real(&main),
-                    "{name}: {spelled}"
+            for spelled in [
+                "my-project",
+                "lane",
+                "lane/../my-project",
+                "my-project/../lane",
+            ] {
+                let got =
+                    repository_id(&GitFolder::find(&temp.join(spelled)).expect("the git folder"));
+                assert!(
+                    matches!(got, Err(RepositoryIdError::NoOrigin)),
+                    "{name}: {spelled}: {got:?}"
                 );
             }
         }
     }
 
-    /// A checkout whose `.git` file names a git folder not called `.git`
-    /// has no main checkout to take the id of a repository with no remote from.
+    /// A checkout whose `.git` file names a git folder not called `.git`,
+    /// with no remote, is refused the same way.
     #[test]
-    fn a_separate_git_folder_with_no_remote_has_no_main_checkout() {
+    fn a_separate_git_folder_with_no_remote_is_refused() {
         let (_dir, temp) = temp();
         let separate = temp.join("store/repo.git");
         std::fs::create_dir_all(&separate).expect("the separate git folder");
@@ -773,10 +631,7 @@ mod tests {
         std::fs::write(checkout.join(".git"), format!("gitdir: {separate}\n"))
             .expect("the checkout's .git file");
         let got = repository_id(&GitFolder::find(&checkout).expect("the git folder"));
-        assert!(
-            matches!(got, Err(RepositoryIdError::NoMainCheckout { .. })),
-            "{got:?}"
-        );
+        assert!(matches!(got, Err(RepositoryIdError::NoOrigin)), "{got:?}");
     }
 
     #[test]

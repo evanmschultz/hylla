@@ -619,7 +619,8 @@ pub struct IngestRequest {
     /// limitation this covers).
     pub repo: Utf8PathBuf,
     /// The artifact id to ingest this repo state under; left out, the core
-    /// reads it from the checkout. The branch is always the one the checkout
+    /// reads it from the checkout's git origin, and refuses a folder with no
+    /// git origin. The branch is always the one the checkout
     /// has checked out: [`hylla_ingest::checkout_artifact()`]. `null` reads as
     /// left out.
     #[serde(default, deserialize_with = "null_as_default")]
