@@ -189,7 +189,6 @@ async fn apply_candidate(
                 nodes: fixture.nodes,
                 edges: Vec::new(),
             },
-            retained_summary_invalidations: Vec::new(),
             embeddings: fixture.embeddings,
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
             receipt_seed: vec![1, 2, 3],

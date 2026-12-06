@@ -232,12 +232,6 @@ fn statements(layout: Layout) -> Vec<(&'static str, String)> {
                 .to_owned(),
         ),
         (
-            "ingest_checkpoint::RETAINED_SUMMARY_ROW_SQL",
-            crate::ingest_checkpoint::RETAINED_SUMMARY_ROW_SQL
-                .get(layout)
-                .to_owned(),
-        ),
-        (
             "ingest_checkpoint::CLOSED_EDGE_OPEN_AT_BASE_SQL",
             crate::ingest_checkpoint::CLOSED_EDGE_OPEN_AT_BASE_SQL
                 .get(layout)
@@ -1251,10 +1245,6 @@ CREATE INDEX IF NOT EXISTS idx_nodes_open
                         AND snapshot_end IS NOT NULL AND snapshot_end < 9223372036854775807
                         AND (snapshot_end < ?3 OR snapshot_end % ?3 = 0)
                  )"#,
-    ),
-    (
-        "ingest_checkpoint::RETAINED_SUMMARY_ROW_SQL",
-        r#"SELECT kind, name, content, locator_json, uuid, enrichment_json FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND snapshot_start=?4 AND snapshot_end IS NULL"#,
     ),
     (
         "ingest_checkpoint::CLOSED_EDGE_OPEN_AT_BASE_SQL",
