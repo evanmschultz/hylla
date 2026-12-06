@@ -48,8 +48,8 @@ pub mod launch;
 #[cfg(unix)]
 pub use launch::{
     AGENT_NAME_VAR, AGENT_TYPE_VAR, BOARD_SERVER, ChildEnd, ChildSpec, LaunchAsk, LaunchCalls,
-    LaunchError, LaunchFault, LaunchPreview, LaunchStep, LaunchType, LaunchWho, Launched,
-    PreviewProgram, PromptFileError, PromptFileFault, PromptFrom, RecordState, Starting,
+    LaunchError, LaunchFault, LaunchListError, LaunchPreview, LaunchStep, LaunchType, LaunchWho,
+    Launched, PreviewProgram, PromptFileError, PromptFileFault, PromptFrom, RecordState, Starting,
     StopSignal, TerminalSignals, TookOver, child_spec, launch_agent, launch_preview, launch_types,
     save_call, start_scope,
 };
@@ -59,6 +59,10 @@ pub use launch::{
 pub mod launch_rows;
 #[cfg(unix)]
 pub use launch_rows::{LaunchRows, RowComponent, RowProfile, launch_rows};
+
+/// Settings ready: the shipped agent types and start rows seeded before a host reads one.
+pub mod settings_ready;
+pub use settings_ready::{ReadyError, SettingsReady, settings_ready};
 pub mod one_line;
 
 /// Core host: the functions the core calls at its start and on each tick, the real host that calls them, and a host for tests.

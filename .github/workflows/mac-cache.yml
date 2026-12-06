@@ -1,0 +1,196 @@
+# Mac cache: the build cache of hosted-gate.yml's mac-crates job, saved after each push to main.
+#
+# A pull request's mac-crates job restores the newest cache under that job's key and rebuilds what
+# changed since the commit the cache was built on. This workflow builds every package of
+# `gate_map::MAC_PACKAGES` on main's new head and saves it, so that cache is at most a few merges
+# old. nightly.yml's mac-crates job saves the same cache once a night. The two build and save it
+# with the same steps; a test in xtask/src/gate_map/push_base.rs holds them equal.
+#
+# Its job builds and runs no test: the nightly runs the tests. It builds the same set in every
+# run, the tests of every macOS package with `--all-features` and the stand-in programs, since a
+# commit recorded over a build of some packages would give old times to another package's newer
+# change (hosted-gate.yml, THE BUILD CACHE).
+#
+# WHY A WORKFLOW OF ITS OWN, not a job in hosted-gate.yml: that workflow's push runs wait for each
+# other, a push plans from the newest push run that completed with the conclusion `success`, and
+# this build is long from a cold cache. As a job there it would hold back every later push run,
+# and a failed or cancelled save would hide a green gate from the next push's plan.
+#
+# IT RUNS ON A PUSH TO MAIN THAT CHANGES A FILE THE BUILD READS, AND BY HAND. A push the filter
+# skips loses nothing: the next save records its own commit, and "Source times" marks every file
+# that differs from it.
+#
+# FREE ONLY WHILE THE REPOSITORY IS PUBLIC. Every job carries the guard nightly.yml explains. Never
+# name a larger runner: larger runners are billed, also for a public repository. macos-26 has 3
+# Apple M1 cores and 7 GB.
+#
+# EVERY PINNED THING IS EXACT: each action by full commit SHA with its release beside it, each
+# tool by exact version. `fallback: none` on install-action: a tool with no manifest fails instead
+# of being built by cargo-binstall.
+#   actions/checkout v7.0.1 · dtolnay/rust-toolchain master (2026-09-12) ·
+#   taiki-e/install-action v2.87.18 · actions/cache v6.1.0 · cargo-nextest 0.9.146.
+
+name: mac cache
+
+on:
+    push:
+        branches: [main]
+        # The inputs of the mac-crates build. A file outside them changes no unit of that build.
+        paths:
+            - "crates/**"
+            - "xtask/**"
+            - "Cargo.toml"
+            - "Cargo.lock"
+            - "rust-toolchain.toml"
+            - ".cargo/**"
+            # xtask's tests compile these two in with `include_str!`.
+            - "app/tests/fixture-bound-protocol.json"
+            - "app/src-tauri/.config/nextest.toml"
+            - ".github/workflows/mac-cache.yml"
+    workflow_dispatch:
+
+# No job writes to the repository; each job names the one read it needs.
+permissions: {}
+
+# One build at a time. A newer push does not cancel a running build: merges come faster than a
+# cold build ends, so cancelling could leave no build that ever saves. GitHub keeps one waiting
+# run per group and replaces it with a newer one, so the next build is of main's newest head.
+concurrency:
+    group: mac-cache
+    cancel-in-progress: false
+
+# hosted-gate.yml's own, which cargo reads: a different value would rebuild every unit.
+env:
+    CARGO_TERM_COLOR: always
+    RUST_BACKTRACE: 1
+    # A cached build gains nothing from incremental state, and debuginfo fills the runner's disk
+    # and its memory at link time. No test reads it.
+    CARGO_INCREMENTAL: "0"
+    CARGO_PROFILE_DEV_DEBUG: "0"
+    CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+    # The Build step of nightly.yml's mac-crates job, and its trim, record and save.
+    mac-crates:
+        name: mac crates cache
+        # Off while the repository is private: then every runner minute is billed.
+        if: github.event.repository.private == false && github.event.repository.visibility == 'public'
+        runs-on: macos-26
+        timeout-minutes: 150
+        permissions:
+            contents: read
+        env:
+            # As the jobs that read this cache set them.
+            PDFIUM_TEST_REQUIRED: "1"
+            FILE_MODES_TEST_REQUIRED: "1"
+            # Only main saves the cache: a run by hand on another branch would save where no pull
+            # request reads it.
+            SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+                  # The plan reads origin/main's history, as the nightly's does.
+                  fetch-depth: 0
+
+            - name: Disk space
+              run: df -h /
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+              with:
+                  toolchain: 1.99.0
+                  components: rust-analyzer, rust-src
+
+            - name: Install cargo-nextest
+              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
+              with:
+                  tool: cargo-nextest@0.9.146
+                  fallback: none
+
+            # hosted-gate.yml's mac-crates key scheme, which that job restores from.
+            - name: Restore the build cache
+              id: cache
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                  key: rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  restore-keys: |
+                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+
+            # "Source times" in hosted-gate.yml's header: every tracked file gets one old time, and
+            # only the files that differ from the cached build's commit get the current one.
+            - name: Source times
+              run: |
+                  set -euo pipefail
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
+                  base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
+                  if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
+                      && git cat-file -e "$base^{commit}"; then
+                      git diff -z --name-only --no-renames --diff-filter=d "$base" HEAD \
+                          | xargs -0 -r touch -h -m --
+                      echo "files marked changed since the cached build's commit $base: $(git diff --name-only --no-renames --diff-filter=d "$base" HEAD | wc -l)"
+                  else
+                      git ls-files -z | xargs -0 touch -h -m --
+                      echo "no usable cached build: every file marked changed"
+                  fi
+
+            # Every package of `gate_map::MAC_PACKAGES`, as a run by hand plans it. The map's report
+            # goes to stderr, into this log.
+            - name: Plan
+              id: plan
+              run: |
+                  set -euo pipefail
+                  cargo xtask gate-plan --github-output --event workflow_dispatch > "$RUNNER_TEMP/plan"
+                  cat "$RUNNER_TEMP/plan"
+                  cat "$RUNNER_TEMP/plan" >> "$GITHUB_OUTPUT"
+
+            # The nightly's Build step: the test programs with the Tests step's packages, features
+            # and lock flag, then the stand-in programs the tests start (`STAND_INS` in
+            # crates/hylla-test-support/src/lib.rs), with the very command a test asks cargo for
+            # (xtask/src/stand_ins.rs). A pull request builds only the packages it reaches; where
+            # cargo unifies features differently over those, it rebuilds the units that differ.
+            - name: Build
+              id: build
+              env:
+                  PACKAGES: ${{ steps.plan.outputs.mac_packages }}
+              run: |
+                  set -euo pipefail
+                  if [ -z "$PACKAGES" ]; then
+                      echo "::error::the gate map named no macOS package"
+                      exit 1
+                  fi
+                  # shellcheck disable=SC2046,SC2086
+                  cargo nextest run --locked --all-features $(printf -- '-p %s ' $PACKAGES) --no-run
+                  cargo xtask stand-ins
+
+            # What the cache keeps stays inside its size limit: xtask's own trim of old build output,
+            # in the build folder and in the stand-ins' own build folder inside it, which a trim of
+            # the outer folder skips.
+            - name: Trim before the save
+              id: trim
+              if: ${{ steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              run: |
+                  cargo xtask build-trim target --delete
+                  if [ -d target/stand-ins ]; then cargo xtask build-trim target/stand-ins --delete; fi
+
+            - name: Record the built commit
+              if: ${{ steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              run: git rev-parse HEAD > target/.ci-cache-marker
+
+            - name: Save the build cache
+              if: ${{ steps.build.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                  key: ${{ steps.cache.outputs.cache-primary-key }}

@@ -390,6 +390,12 @@ type AgentStoreState = {
    * every repeat until its state changes: one wait is one notice.
    */
   claimAttention: (leafId: number) => boolean;
+  /**
+   * True the first time a waiting session's replayed wait asks for its bell
+   * row, and false for every repeat or a wait already told. It leaves the
+   * wait unclaimed: the agent's first live ask is still told.
+   */
+  claimReplayedBell: (leafId: number) => boolean;
   /** The wait ended without a status change (a turn finished). */
   releaseAttention: (leafId: number) => void;
   /** `read`: the person was already looking at what it is about. */
@@ -459,6 +465,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
             lastActivityAt: now,
             attentionSince: status === "waiting" ? now : null,
             attentionNoticed: false,
+            attentionBelled: false,
           },
         },
       };
@@ -468,6 +475,20 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     const s = get().sessions[leafId];
     if (s?.status !== "waiting" || s.attentionNoticed) return false;
     set((st) => ({ sessions: withAttention(st.sessions, leafId, true) }));
+    return true;
+  },
+
+  claimReplayedBell: (leafId) => {
+    const s = get().sessions[leafId];
+    if (s?.status !== "waiting" || s.attentionNoticed || s.attentionBelled) {
+      return false;
+    }
+    set((st) => ({
+      sessions: {
+        ...st.sessions,
+        [leafId]: { ...st.sessions[leafId], attentionBelled: true },
+      },
+    }));
     return true;
   },
 

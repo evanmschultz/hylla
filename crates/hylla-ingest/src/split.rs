@@ -1632,8 +1632,8 @@ mod tests {
     /// A call names the whole function, and a split function is all of its
     /// pieces: an incoming dependency lands on EVERY piece, so a change in any
     /// piece reaches its callers. An `annotates` edge stays on the one piece
-    /// whose bytes its site marks. Any other verb (a link, a rename alias) is
-    /// no dependency and stays on the head, so it is counted once.
+    /// whose bytes its site marks. Any other verb (a link) is no dependency
+    /// and stays on the head, so it is counted once.
     ///
     /// A unit test of `repoint_edges` on hand-built edges: the language-server
     /// passes make their edges after the split, and `tests/it/split_callers.rs`
@@ -1649,7 +1649,6 @@ mod tests {
             "imports",
             hylla_model::edge::ANNOTATES_VERB,
             hylla_model::edge::LINKS_TO_VERB,
-            "renamed-to",
         ] {
             let mut nodes = vec![
                 node(wide.clone(), Some(big), 0),
@@ -1688,7 +1687,7 @@ mod tests {
                     vec![wide.piece(1)],
                     "{verb}: the site at byte 25 marks the second piece only"
                 );
-            } else if verb == hylla_model::edge::LINKS_TO_VERB || verb == "renamed-to" {
+            } else if verb == hylla_model::edge::LINKS_TO_VERB {
                 assert_eq!(
                     targets,
                     vec![wide.piece(0)],

@@ -9,6 +9,11 @@
 //! The center is deprecated in favour of `UserNotifications`; it is what the
 //! pinned plugin itself uses, and moving both is its own change.
 //!
+//! The old center has no word on whether the person lets Hylla's notices show,
+//! and posts into nothing when they do not. `UserNotifications` holds the same
+//! per-app setting, so each post first reads it there, asks the person once if
+//! they were never asked, and fails loudly when notices are off.
+//!
 //! Presence reads Quartz: seconds since the last input event, and whether the
 //! session's screen is locked.
 
@@ -18,19 +23,24 @@
 use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::mpsc;
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
+use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{AnyClass, AnyObject, Bool, ProtocolObject};
 use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
 use objc2_foundation::{
-    NSObject, NSObjectProtocol, NSString, NSUserNotification, NSUserNotificationCenter,
+    NSBundle, NSObject, NSObjectProtocol, NSString, NSUserNotification, NSUserNotificationCenter,
     NSUserNotificationCenterDelegate,
 };
 use tauri::{Emitter, Manager};
 
 use super::{
-    launch, notice_id, why_no_target, LostReason, NoticeTarget, Targets, NOTICE_LOST_EVENT,
+    handed_answer, launch, notice_id, post_verdict, why_no_target, AskAnswer, Authorization,
+    Handover, LostReason, NoticeTarget, OneAsk, PostError, Targets, NOTICE_LOST_EVENT,
     NOTICE_OPEN_EVENT,
 };
 
@@ -194,63 +204,218 @@ fn open(app: tauri::AppHandle, opened: Result<Option<NoticeTarget>, LostReason>)
     });
 }
 
+/// How long macOS has to say whether Hylla may show notices.
+const SETTINGS_WAIT: Duration = Duration::from_secs(5);
+/// How long a post waits for the person's answer to macOS's first ask.
+const ASK_WAIT: Duration = Duration::from_secs(60);
+/// How long an ask macOS has not answered holds later posts; past it the
+/// next post asks again.
+const ASK_STALE: Duration = Duration::from_secs(5 * 60);
+
+/// The one ask of the person this run has out, if any.
+static ASKING: LazyLock<OneAsk> = LazyLock::new(OneAsk::default);
+/// How long the main thread has to hand the notice to macOS.
+const MAIN_WAIT: Duration = Duration::from_secs(5);
+
+/// `UNAuthorizationOptionSound | UNAuthorizationOptionAlert`.
+const ALERT_AND_SOUND: usize = (1 << 1) | (1 << 2);
+
+// The class that reads and asks for the person's notice setting.
+#[link(name = "UserNotifications", kind = "framework")]
+extern "C" {}
+
 /// Posts one notice; a click opens `target`, or with none brings the app
-/// forward.
+/// forward. It waits for macOS's answers, so it runs on a thread kept for
+/// blocking work, never the main thread or an async worker.
 ///
 /// # Errors
-/// The main thread could not be reached.
+/// Called on the main thread; macOS does not let Hylla show notices, could
+/// not be asked, or the person did not answer its ask in time; the process has no notification center; the main thread did
+/// not take the notice in time, and it was cancelled.
 pub fn post(
     app: &tauri::AppHandle,
     title: &str,
     body: &str,
     target: Option<NoticeTarget>,
-) -> Result<(), String> {
+) -> Result<(), PostError> {
+    if MainThreadMarker::new().is_some() {
+        return Err(PostError::Failed(
+            "a system notice waits for macOS's answer, so it is never posted from the main thread"
+                .to_owned(),
+        ));
+    }
     let _ = APP.set(app.clone()); // WHY: the handle is the same for every post and for install; the first one set wins.
+    let center = authorization_center()?;
+    post_verdict(read_authorization(&center), || {
+        ASKING.answer(
+            |answer| ask_authorization(&center, answer),
+            ASK_WAIT,
+            ASK_STALE,
+        )
+    })?;
     let id = notice_id(launch());
     let (title, body) = (title.to_owned(), body.to_owned());
+    let (done, handed) = mpsc::channel();
+    let handover = Handover::default();
+    let main = handover.clone();
     app.run_on_main_thread(move || {
-        let Some(mtm) = MainThreadMarker::new() else {
-            log::error!("notices: posting ran off the main thread; nothing was shown");
+        if !main.take() {
+            log::info!("notices: a notice its poster stopped waiting for was not shown");
             return;
-        };
-        let Some(center) = default_center() else {
-            log::error!("notices: macOS gives this process no notification center (it is not an app bundle); nothing was shown");
-            return;
-        };
-        // Pruned and inserted here, on the main thread, so no post can forget
-        // another's target before macOS has delivered it.
-        let shown: HashSet<String> = center
-            .deliveredNotifications()
-            .iter()
-            .filter_map(|n| n.identifier().map(|i| i.to_string()))
-            .collect();
-        {
-            let mut targets = targets();
-            let pruned = targets.prune(&shown);
-            let evicted = targets.insert(id.clone(), target);
-            if evicted > 0 {
-                log::warn!(
-                    "notices: {evicted} older notices can no longer open their target; over {MAX_TARGETS} were never dismissed"
-                );
-            }
-            log::info!(
-                "notices: {pruned} dismissed forgotten, {} can be clicked",
-                targets.len()
+        }
+        // WHY ignored: the poster waits for every notice the main thread took.
+        let _ = done.send(hand_to_macos(&id, &title, &body, target));
+    })
+    .map_err(|e| PostError::Failed(format!("the notice could not reach the main thread: {e}")))?;
+    handed_answer(&handed, &handover, MAIN_WAIT)
+}
+
+/// Hands one notice to the old center. Main thread only.
+fn hand_to_macos(
+    id: &str,
+    title: &str,
+    body: &str,
+    target: Option<NoticeTarget>,
+) -> Result<(), PostError> {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return Err(PostError::Failed(
+            "posting ran off the main thread; nothing was shown".to_owned(),
+        ));
+    };
+    let Some(center) = default_center() else {
+        return Err(PostError::NoCentre);
+    };
+    // Pruned and inserted here, on the main thread, so no post can forget
+    // another's target before macOS has delivered it.
+    let shown: HashSet<String> = center
+        .deliveredNotifications()
+        .iter()
+        .filter_map(|n| n.identifier().map(|i| i.to_string()))
+        .collect();
+    {
+        let mut targets = targets();
+        let pruned = targets.prune(&shown);
+        let evicted = targets.insert(id.to_owned(), target);
+        if evicted > 0 {
+            log::warn!(
+                "notices: {evicted} older notices can no longer open their target; over {MAX_TARGETS} were never dismissed"
             );
         }
-        // Again here: the center holds one delegate, so ours is put back should
-        // anything have replaced it since launch.
-        hear_clicks(mtm, &center);
-        let notice = NSUserNotification::new();
-        notice.setIdentifier(Some(&NSString::from_str(&id)));
-        notice.setTitle(Some(&NSString::from_str(&title)));
-        if !body.is_empty() {
-            notice.setInformativeText(Some(&NSString::from_str(&body)));
+        log::info!(
+            "notices: {pruned} dismissed forgotten, {} can be clicked",
+            targets.len()
+        );
+    }
+    // Again here: the center holds one delegate, so ours is put back should
+    // anything have replaced it since launch.
+    hear_clicks(mtm, &center);
+    let notice = NSUserNotification::new();
+    notice.setIdentifier(Some(&NSString::from_str(id)));
+    notice.setTitle(Some(&NSString::from_str(title)));
+    if !body.is_empty() {
+        notice.setInformativeText(Some(&NSString::from_str(body)));
+    }
+    center.deliverNotification(&notice);
+    log::info!("notices: handed one to macOS");
+    Ok(())
+}
+
+/// The `UNUserNotificationCenter` that holds the person's notice setting for
+/// Hylla. Outside an app bundle macOS raises an Objective-C exception there,
+/// which would abort the app, so the bundle is checked first.
+fn authorization_center() -> Result<Retained<AnyObject>, PostError> {
+    if !NSBundle::mainBundle()
+        .bundlePath()
+        .to_string()
+        .ends_with(".app")
+    {
+        return Err(PostError::NoCentre);
+    }
+    let Some(class) = AnyClass::get(c"UNUserNotificationCenter") else {
+        return Err(PostError::Failed(
+            "macOS's UserNotifications is not loaded, so Hylla cannot tell whether its notices may show"
+                .to_owned(),
+        ));
+    };
+    // SAFETY: a class method that takes no arguments and returns an object or
+    // nil, called inside an app bundle; the `Option` takes the nil.
+    let center: Option<Retained<AnyObject>> =
+        unsafe { msg_send![class, currentNotificationCenter] };
+    center.ok_or(PostError::NoCentre)
+}
+
+/// What the person's notice setting for Hylla says, read off this thread's
+/// wait on macOS's answer.
+fn read_authorization(center: &AnyObject) -> Result<Authorization, PostError> {
+    let (tx, rx) = mpsc::channel();
+    let answer = RcBlock::new(move |settings: *mut AnyObject| {
+        let status = catch_unwind(AssertUnwindSafe(|| {
+            // SAFETY: macOS passes a live UNNotificationSettings or nil;
+            // `authorizationStatus` takes nothing and returns an NSInteger.
+            unsafe { settings.as_ref() }
+                .map(|s| -> isize { unsafe { msg_send![s, authorizationStatus] } })
+        }))
+        .ok()
+        .flatten();
+        // WHY ignored: past SETTINGS_WAIT the caller stopped waiting and said so.
+        let _ = tx.send(status);
+    });
+    // SAFETY: the block takes the one settings object the method passes, and
+    // the center copies the block before returning.
+    unsafe {
+        let _: () = msg_send![center, getNotificationSettingsWithCompletionHandler: &*answer];
+    }
+    match rx.recv_timeout(SETTINGS_WAIT) {
+        Ok(Some(raw)) => Ok(Authorization::from_raw(raw)),
+        Ok(None) => Err(PostError::Failed(
+            "macOS gave no notice settings for Hylla".to_owned(),
+        )),
+        Err(_) => Err(PostError::Failed(
+            "macOS did not say in time whether Hylla may show notices".to_owned(),
+        )),
+    }
+}
+
+/// Asks the person whether Hylla may show notices, with alerts and sound;
+/// macOS hands their answer to `answer` when they give it.
+fn ask_authorization(center: &AnyObject, answer: AskAnswer) {
+    let answer = Mutex::new(Some(answer));
+    let heard = RcBlock::new(move |granted: Bool, error: *mut AnyObject| {
+        let said = catch_unwind(AssertUnwindSafe(|| {
+            if granted.as_bool() {
+                return Ok(true);
+            }
+            if error.is_null() {
+                return Ok(false);
+            }
+            // SAFETY: `error` is a live NSError; `localizedDescription`
+            // returns an NSString or nil.
+            let why: Option<Retained<NSString>> = unsafe { msg_send![error, localizedDescription] };
+            Err(PostError::Failed(format!(
+                "macOS could not ask whether Hylla may show notices: {}",
+                why.map_or_else(|| "no reason given".to_owned(), |w| w.to_string())
+            )))
+        }))
+        .unwrap_or_else(|_| {
+            Err(PostError::Failed(
+                "Hylla failed while reading macOS's answer about notices".to_owned(),
+            ))
+        });
+        let taken = answer.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(answer) = taken {
+            answer(said);
         }
-        center.deliverNotification(&notice);
-        log::info!("notices: handed one to macOS");
-    })
-    .map_err(|e| format!("the notice could not reach the main thread: {e}"))
+    });
+    log::info!("notices: asking the person whether Hylla may show notices");
+    // SAFETY: the options are an NSUInteger, and the block takes the BOOL and
+    // NSError the method passes; the center copies the block before returning.
+    unsafe {
+        let _: () = msg_send![
+            center,
+            requestAuthorizationWithOptions: ALERT_AND_SOUND,
+            completionHandler: &*heard
+        ];
+    }
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]

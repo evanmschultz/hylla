@@ -2,6 +2,7 @@ import type { NotificationKind } from "@/modules/agents/lib/types";
 import { useAgentStore } from "@/modules/agents/store/agentStore";
 import { toast } from "sonner";
 import { type NoticeOutcome, type NoticeRequest, noticePost } from "./api";
+import { sayPostFailure } from "./postFailure";
 
 /** How the notice shows inside the app. */
 export type InApp = {
@@ -81,11 +82,7 @@ export async function sendNotice(
       duration: 6000,
     });
   }
-  if (outcome.desktopError) {
-    toast.error("This computer's notice did not show.", {
-      description: outcome.desktopError,
-    });
-  }
+  if (outcome.desktopError) sayPostFailure(outcome.desktopError);
   if (outcome.phone === "failed") {
     toast.error("Your device was not told.", {
       description: outcome.phoneError ?? undefined,

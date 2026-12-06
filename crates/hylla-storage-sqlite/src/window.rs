@@ -4,7 +4,7 @@
 //! window `[snapshot_start, snapshot_end)`; a NULL `snapshot_end` means it is
 //! still open. An end equal to [`OPEN`] means open too: every decode reads it
 //! as no end ([`end_from_stored`]), and every statement about closed rows or
-//! the high water leaves it out ([`open_end`], [`not_open_end`]). The tests
+//! the high water leaves it out ([`open_end`], [`null_open::not_open_end`]). The tests
 //! "this row is open", "this row is closed" and a reader's snapshot predicate
 //! are spelled here, once, with the working-band test. A statement that
 //! compares a window with a bound or with another row's window in its own way
@@ -197,25 +197,7 @@ pub(crate) mod max_open {
     pub(crate) use not_open_end;
 }
 
-/// "This row is open" in the [`Layout::NullOpen`] text, for a statement that
-/// does not take a layout yet.
-macro_rules! window_open {
-    ($($qualifier:literal)?) => {
-        $crate::window::null_open::open!($($qualifier)?)
-    };
-}
-pub(crate) use window_open;
-
-/// "This row is closed" in the [`Layout::NullOpen`] text, as
-/// [`window_open`].
-macro_rules! window_closed {
-    ($($qualifier:literal)?) => {
-        $crate::window::null_open::closed!($($qualifier)?)
-    };
-}
-pub(crate) use window_closed;
-
-/// The open end, as [`window_open`].
+/// The open end, for a statement that does not take a layout yet.
 macro_rules! open_end {
     () => {
         $crate::window::null_open::open_end!()
@@ -223,25 +205,21 @@ macro_rules! open_end {
 }
 pub(crate) use open_end;
 
-/// "This row's end is not the open end" in the [`Layout::NullOpen`] text, as
-/// [`window_open`].
-macro_rules! not_open_end {
-    ($($qualifier:literal)?) => {
-        $crate::window::null_open::not_open_end!($($qualifier)?)
-    };
-}
-pub(crate) use not_open_end;
-
 /// A stored end as the end of its window: NULL and [`OPEN`] both mean the
 /// window is open, so both read as `None`.
 pub(crate) fn end_from_stored(end: Option<i64>) -> Option<i64> {
     end.filter(|&value| value != OPEN)
 }
 
-/// [`window_open`] for a qualifier known only at run time, such as `NEW.` in a
-/// trigger. `qualifier` is `""` or ends in a dot.
-pub(crate) fn open(qualifier: &str) -> String {
-    format!("{qualifier}{END} IS NULL")
+/// "This row is open" in `layout`, for a qualifier known only at run time,
+/// such as `NEW.` in a trigger. `qualifier` is `""` or ends in a dot.
+pub(crate) fn open(layout: Layout, qualifier: &str) -> String {
+    format!("{qualifier}{}", in_layout!(layout, |w| w::open!()))
+}
+
+/// "This row is closed" in `layout`, as [`open`].
+fn closed(layout: Layout, qualifier: &str) -> String {
+    format!("{qualifier}{}", in_layout!(layout, |w| w::closed!()))
 }
 
 /// `true` when `s` lands in a GDD working band: at or above band 1
@@ -371,14 +349,16 @@ fn committed_successor_exists_sql(id: SnapshotIdentity) -> String {
 /// Every bound is a bound parameter, never text. The `match` is exhaustive, so
 /// a new comparator cannot fall through to HEAD.
 pub(crate) fn push_snapshot_predicate(
+    layout: Layout,
     clauses: &mut Vec<String>,
     params: &mut Vec<Value>,
     pred: Option<SnapshotPredicate>,
     id: SnapshotIdentity,
 ) {
     let q = id.qualifier;
+    let open = open(layout, q);
     match pred {
-        None => clauses.push(open(q)),
+        None => clauses.push(open),
         Some(SnapshotPredicate::At(v)) => {
             clauses.push(format!("{q}{START} <= ?"));
             params.push(Value::Integer(v.value()));
@@ -390,7 +370,7 @@ pub(crate) fn push_snapshot_predicate(
                 // successor at a same-band boundary.
                 let successor_exists = committed_successor_exists_sql(id);
                 clauses.push(format!(
-                    "({q}{END} IS NULL OR ({q}{END} > ? AND {q}{END} % ? = 0) \
+                    "({open} OR ({q}{END} > ? AND {q}{END} % ? = 0) \
                        OR ({q}{END} >= ? AND {q}{END} % ? <> 0 \
                             AND NOT {successor_exists}))"
                 ));
@@ -402,7 +382,7 @@ pub(crate) fn push_snapshot_predicate(
                 params.push(Value::Integer(v.value())); // succ start <= ?
                 push_exclude_working_band(clauses, params, q);
             } else {
-                clauses.push(format!("({q}{END} IS NULL OR {q}{END} > ?)"));
+                clauses.push(format!("({open} OR {q}{END} > ?)"));
                 params.push(Value::Integer(v.value()));
             }
         }
@@ -428,7 +408,8 @@ pub(crate) fn push_snapshot_predicate(
         }
         Some(SnapshotPredicate::ClosedAfter(v)) => {
             clauses.push(format!(
-                "{q}{END} IS NOT NULL AND {q}{END} > ? AND {q}{END} % ? = 0"
+                "{} AND {q}{END} > ? AND {q}{END} % ? = 0",
+                closed(layout, q)
             ));
             params.push(Value::Integer(v.value()));
             params.push(Value::Integer(Snapshot::SCALE));
@@ -481,15 +462,22 @@ pub(crate) fn without_start_seek(clause: String) -> String {
 mod tests {
     use super::*;
 
-    /// The predicate and its bounds for `pred` against `id`.
+    /// The predicate and its bounds for `pred` against `id`, which every
+    /// layout writes the same.
     fn predicate(
         pred: Option<SnapshotPredicate>,
         id: SnapshotIdentity,
     ) -> (Vec<String>, Vec<Value>) {
-        let mut clauses = Vec::new();
-        let mut params = Vec::new();
-        push_snapshot_predicate(&mut clauses, &mut params, pred, id);
-        (clauses, params)
+        let [first, rest @ ..] = Layout::ALL.map(|layout| {
+            let mut clauses = Vec::new();
+            let mut params = Vec::new();
+            push_snapshot_predicate(layout, &mut clauses, &mut params, pred, id);
+            (clauses, params)
+        });
+        for other in rest {
+            assert_eq!(other, first, "{pred:?} is written the same in each layout");
+        }
+        first
     }
 
     fn ints(values: &[i64]) -> Vec<Value> {
@@ -497,13 +485,26 @@ mod tests {
     }
 
     #[test]
-    fn the_open_and_closed_fragments_keep_their_text() {
-        assert_eq!(window_open!(), "snapshot_end IS NULL");
-        assert_eq!(window_open!("n."), "n.snapshot_end IS NULL");
-        assert_eq!(window_closed!(), "snapshot_end IS NOT NULL");
-        assert_eq!(window_closed!("later."), "later.snapshot_end IS NOT NULL");
-        assert_eq!(open(""), window_open!());
-        assert_eq!(open("NEW."), "NEW.snapshot_end IS NULL");
+    fn the_open_and_closed_tests_keep_their_text_in_each_layout() {
+        for layout in Layout::ALL {
+            let cases = [
+                ("open", open(layout, ""), "snapshot_end IS NULL"),
+                (
+                    "qualified open",
+                    open(layout, "NEW."),
+                    "NEW.snapshot_end IS NULL",
+                ),
+                ("closed", closed(layout, ""), "snapshot_end IS NOT NULL"),
+                (
+                    "qualified closed",
+                    closed(layout, "n."),
+                    "n.snapshot_end IS NOT NULL",
+                ),
+            ];
+            for (name, rendered, today) in cases {
+                assert_eq!(rendered, today, "{name} in {layout:?}");
+            }
+        }
     }
 
     /// The ids of the rows of `t` that `predicate` selects, in id order.
@@ -534,9 +535,11 @@ mod tests {
         // Production's own tests, on the stored shapes of today: the NULL
         // row (1) and the closed row (3).
         let today = |predicate: &str| selected(&conn, &format!("id <> 2 AND {predicate}"));
-        assert_eq!(today(window_open!()), [1]);
-        assert_eq!(today(window_closed!()), [3]);
-        assert_eq!(today(&open("t.")), [1]);
+        for layout in Layout::ALL {
+            assert_eq!(today(&open(layout, "")), [1], "{layout:?}");
+            assert_eq!(today(&closed(layout, "")), [3], "{layout:?}");
+            assert_eq!(today(&open(layout, "t.")), [1], "{layout:?}");
+        }
         for stored in [None, Some(OPEN), Some(OPEN - 1), Some(0)] {
             let test_support = hylla_test_support::rows::end_from_stored(stored);
             assert_eq!(test_support, end_from_stored(stored), "{stored:?}");
@@ -593,9 +596,12 @@ mod tests {
     #[test]
     fn the_open_end_literal_is_the_open_end() {
         assert_eq!(open_end!().parse::<i64>(), Ok(OPEN));
-        assert_eq!(not_open_end!(), "snapshot_end < 9223372036854775807");
         assert_eq!(
-            not_open_end!("later."),
+            null_open::not_open_end!(),
+            "snapshot_end < 9223372036854775807"
+        );
+        assert_eq!(
+            null_open::not_open_end!("later."),
             "later.snapshot_end < 9223372036854775807"
         );
     }

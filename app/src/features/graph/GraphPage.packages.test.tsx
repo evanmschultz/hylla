@@ -100,7 +100,7 @@ vi.mock("./GraphCanvas", async (importOriginal) => {
 });
 
 import GraphPage from "./GraphPage";
-import { PACKAGES_NAME } from "./PackagesSwitch";
+import { GRAPH_PACKAGES_LABEL } from "./PackagesSwitch";
 import { useGraphStore } from "./store";
 
 /** A view of 1200 by 800 px. */
@@ -202,7 +202,9 @@ describe("the graph page's packages switch", () => {
       );
       await settle();
       expect(
-        screen.queryByRole("switch", { name: PACKAGES_NAME }) !== null,
+        screen.queryByRole("switch", {
+          name: GRAPH_PACKAGES_LABEL.hidden,
+        }) !== null,
         layout,
       ).toBe(shown);
       unmount();

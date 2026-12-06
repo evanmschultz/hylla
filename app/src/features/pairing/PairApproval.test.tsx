@@ -12,7 +12,7 @@ import {
   phoneLinkRow,
 } from "./desktop.test-support";
 import type { AnsweredIn } from "./PairApproval";
-import { PairApproval } from "./PairApproval";
+import { PairApproval, tauriPairApprovalClient } from "./PairApproval";
 import type { PairRequest } from "./PairingPanel";
 import type {
   PhoneLinkSettings,
@@ -142,8 +142,6 @@ let front = true;
 beforeEach(() => {
   front = true;
   vi.spyOn(document, "hasFocus").mockImplementation(() => front);
-  // Not yet asked: the notification plugin reads the answer from the desktop.
-  vi.stubGlobal("Notification", { permission: "default" });
 });
 
 afterEach(async () => {
@@ -489,13 +487,10 @@ describe("one question in one place", () => {
 });
 
 describe("the desktop's way to reach the owner", () => {
+  // The desktop asks macOS itself, so the notification plugin is never asked.
   it("posts the notice and bounces the dock only through the desktop, which holds a test build back", async () => {
-    // A fresh module graph: the notice helper keeps a granted answer for the
-    // session, and this test is about the first ask.
-    vi.resetModules();
-    const fresh = await import("./PairApproval");
     const d = desktop();
-    await fresh.tauriPairApprovalClient.alert(ASKING);
+    await tauriPairApprovalClient.alert(ASKING);
     expect(
       [
         "plugin:notification|is_permission_granted",
@@ -503,7 +498,7 @@ describe("the desktop's way to reach the owner", () => {
         "call_attention_to_window",
       ].map((cmd) => ({ cmd, args: d.calls(cmd) })),
     ).toEqual([
-      { cmd: "plugin:notification|is_permission_granted", args: [{}] },
+      { cmd: "plugin:notification|is_permission_granted", args: [] },
       {
         cmd: "hylla_system_notice",
         args: [

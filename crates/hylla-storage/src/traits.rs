@@ -568,7 +568,8 @@ pub enum CasIntent {
         /// The EXACT enrichment the target's open row must still carry — `None`
         /// for a never-enriched node. Typed (not a hash/pass counter) so a
         /// competing submit that landed first is drift. An accepted
-        /// (`Enriched`) prior is refused outright: a version holds one summary.
+        /// (`Enriched`) prior is refused outright unless it is a carried
+        /// summary marked `review_due`: a version holds one summary of its own.
         expected_prior_enrichment: Option<Enrichment>,
         /// The exact live `contains` child frontier the caller grounded this
         /// summary in, keyed by child [`NodeId`]. The gate requires the live
@@ -1738,15 +1739,6 @@ pub struct IngestCheckpoint {
     pub result_receipt: Option<Vec<u8>>,
 }
 
-/// Exact retained generation whose accepted summary needs replacement.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RetainedSummaryInvalidation {
-    pub node_id: NodeId,
-    pub expected_uuid: String,
-    pub expected_snapshot_start: Snapshot,
-    pub expected_content_fingerprint: hylla_model::HashHex,
-}
-
 /// Complete candidate payload for the atomic structural+embedding transaction.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IngestCandidateApply {
@@ -1774,8 +1766,6 @@ pub struct IngestCandidateApply {
     pub write_digest: IngestDigest,
     /// Complete structural graph mutation.
     pub changes: ChangeSet,
-    /// Durable replacement obligations; accepted prose and vectors stay intact.
-    pub retained_summary_invalidations: Vec<RetainedSummaryInvalidation>,
     /// Complete terminal embedding fanout; empty is explicitly vectorless.
     pub embeddings: Vec<EmbeddingWrite>,
     /// Opaque receipt encoding version.
@@ -2535,9 +2525,11 @@ pub trait Storage: Send + Sync {
     ///   hash, and prior enrichment. The caller's enrichment must be
     ///   `Some(Enriched)` with `review_due == false` and `review_pass` exactly
     ///   one past the prior pass (overflow is a reject). A version holds one
-    ///   summary, so a prior that is an accepted summary is a reject whatever
-    ///   the pass. The prior is therefore none or an ineligible record, and a
-    ///   landed pass is 1, or one past that record's pass. ONLY that enrichment is
+    ///   summary of its own, so an accepted prior that is not `review_due` is a
+    ///   reject whatever the pass. A `review_due` prior is a summary carried
+    ///   onto the version, and one submit replaces it. The prior is therefore
+    ///   none, an ineligible record or a carried summary, and a landed pass is
+    ///   1, or one past that record's pass. ONLY that enrichment is
     ///   authoritative: every other field of the target is grafted from the
     ///   in-transaction open row, so a same-version structural/veracity/embed
     ///   change is never clobbered by the submitter's stale read.
@@ -2577,8 +2569,9 @@ pub trait Storage: Send + Sync {
     ///
     /// Enrichment channel: `hylla_submit_summary` production wiring follows in
     /// Unit B. Its `EnrichmentSubmit` CAS writes enrichment IN PLACE at an
-    /// unchanged `snapshot_start`, onto a row with no accepted summary yet; it
-    /// therefore carries exact target/content/prior and child-frontier anchors. The submitted enrichment is authoritative;
+    /// unchanged `snapshot_start`, onto a row with no summary of its own yet; it
+    /// therefore carries exact target/content/prior and child-frontier anchors.
+    /// The submitted enrichment is authoritative;
     /// every other target field is re-read from the currently-open row inside the
     /// SAME transaction, so stale state cannot revert a concurrent write.
     ///
@@ -3921,6 +3914,19 @@ pub struct EmbeddingWrite {
     pub outcome: EmbeddingOutcome,
 }
 
+/// One open vector of one facet, as [`VectorIndex::open_vectors_at`] reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenVector {
+    /// The node the vector belongs to.
+    pub node_id: NodeId,
+    /// The start of the vector's window: the start of the node row it was
+    /// made for.
+    pub snapshot_start: Snapshot,
+    /// The stored components, in order; `None` when the stored bytes are not
+    /// whole `f32` components, so the vector cannot be read.
+    pub embedding: Option<Vec<f32>>,
+}
+
 /// Counted result of one atomic embedding-completion batch.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbeddingApplyReport {
@@ -4005,6 +4011,25 @@ pub trait VectorIndex: Send + Sync {
         ids: &[NodeId],
         at: Snapshot,
     ) -> Result<Vec<NodeId>, StorageError>;
+
+    /// The `facet` vector each of `ids` held open in `scope` at snapshot
+    /// `at`, with its window's start, in no set order. An id with none is
+    /// left out; one whose stored vector cannot be read comes back with no
+    /// components, and the read goes on.
+    ///
+    /// Reads only the rows of the ids named, one key lookup each, as
+    /// [`VectorIndex::vectors_open_at`] does. A store with no vector table
+    /// holds none.
+    ///
+    /// # Errors
+    /// [`StorageError::Backend`] on a backend failure.
+    async fn open_vectors_at(
+        &self,
+        scope: &Scope,
+        facet: EmbeddingFacet,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<OpenVector>, StorageError>;
 
     /// Atomically persists one ingest fanout's exact terminal outcomes.
     ///
@@ -4544,7 +4569,6 @@ mod tests {
                     request_digest: digest.clone(),
                     write_digest: digest.clone(),
                     changes,
-                    retained_summary_invalidations: Vec::new(),
                     embeddings: Vec::new(),
                     payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
                     receipt_seed: vec![1],

@@ -17,10 +17,13 @@
 //!   touching edge in the same atomic `ChangeSet` so none is left orphaned.
 //! - [`wal_home`] — one process's own locked write-ahead-log directory under
 //!   a root many processes share, so recovery replays only dead writers' logs.
+//! - [`edit_path`] — where an edit's file really is on disk, every link
+//!   followed, refused when it leaves the artifact's checkout.
 //! - [`text_units`] — the edit blocks of Markdown text held in memory, with the
 //!   same kinds, spans and region hashes a Markdown file's edits anchor by.
 
 pub mod coordinator;
+pub mod edit_path;
 pub mod reingest;
 pub mod rename;
 pub mod resolve;
@@ -28,6 +31,7 @@ pub mod text_units;
 pub mod wal_home;
 
 pub use coordinator::{AppliedEdit, Coordinator, CoordinatorError, Recovery};
+pub use edit_path::{EditPathError, resolve_edit_path};
 pub use reingest::{
     ReingestError, cas_expectation, reingest_changeset, reingest_intersection_changeset,
     reingest_node,

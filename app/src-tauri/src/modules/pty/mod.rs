@@ -762,7 +762,8 @@ fn adopt_listed(
             ring_bytes: listed.ring_bytes,
         })?,
     };
-    sessions.write_map().insert(id, session);
+    sessions.write_map().insert(id, session.clone());
+    session.tell_replayed(id);
     // Control is the terminal's, kept by the daemon: a launch starts from
     // it rather than handing every terminal back to this computer.
     if let Some(owner) = &listed.owner {
@@ -1602,6 +1603,24 @@ pub fn pty_idle(state: tauri::State<PtyState>) -> bool {
     idle(&state.sessions)
 }
 
+/// Where the agent stands in every live terminal, by id: a page that mounts
+/// after a standing was told reads it here. One the attached history left
+/// and no live signal has moved since says `replayed`.
+#[tauri::command]
+pub fn pty_agent_standings(state: tauri::State<PtyState>) -> Vec<AgentNowSignal> {
+    standings(&state.sessions)
+}
+
+fn standings(sessions: &Sessions) -> Vec<AgentNowSignal> {
+    let mut live: Vec<(u32, Arc<Session>)> = sessions
+        .read_map()
+        .iter()
+        .map(|(&id, s)| (id, s.clone()))
+        .collect();
+    live.sort_unstable_by_key(|(id, _)| *id);
+    live.iter().map(|(id, s)| s.standing(*id)).collect()
+}
+
 fn idle(sessions: &Sessions) -> bool {
     let live: Vec<Arc<Session>> = sessions.read_map().values().cloned().collect();
     !live.iter().any(|s| foreground_job(s))
@@ -2214,6 +2233,7 @@ pub(crate) mod test_support {
         let reaped = map.clone();
         let host = SessionHost {
             on_agent: Box::new(|_| {}),
+            on_standing: Box::new(|_| {}),
             on_reaped: Box::new(move || {
                 reaped.write().unwrap().remove(&id);
             }),
@@ -2577,6 +2597,31 @@ mod tests {
         write_by_id(map, id, text.as_bytes()).expect("write");
     }
 
+    /// Every live terminal's standing, by id: a page that mounts late reads a
+    /// wait it missed, and a terminal with no agent reads as none. A shell
+    /// this process started has no history, so none is replayed.
+    #[cfg(unix)]
+    #[test]
+    fn the_standings_name_every_live_terminal_by_id() {
+        let map = Sessions::default();
+        let (page, data) = recording();
+        let (_, exit) = quiet();
+        let _waiting = spawn_in(map.clone(), 46, sh(), data, exit);
+        let (_, data) = recording();
+        let (_, exit) = quiet();
+        let _plain = spawn_in(map.clone(), 45, sh(), data, exit);
+        type_into(
+            &map,
+            46,
+            "printf '\\033]777;notify;Hylla;attention\\007'; echo as$((1+1))ked\n",
+        );
+        wait_for("the wait's mark", || has(&page, "as2ked"));
+
+        let mut waiting = AgentNowSignal::of(46, None);
+        (waiting.agent, waiting.state) = (Some("claude".into()), Some("attention"));
+        assert_eq!(standings(&map), vec![AgentNowSignal::of(45, None), waiting]);
+    }
+
     /// A shell this process holds itself, as on Windows: the reset goes out
     /// as its output does, to the page and into what a reload replays.
     #[test]
@@ -2793,6 +2838,7 @@ mod tests {
         for bytes in [0, 1, min - 1] {
             let host = session::SessionHost {
                 on_agent: Box::new(|_| {}),
+                on_standing: Box::new(|_| {}),
                 on_reaped: Box::new(|| {}),
                 on_lost: Box::new(|_| {}),
                 on_exited: Box::new(|| {}),
@@ -2836,6 +2882,7 @@ mod tests {
         let (changed, exited) = (changes.clone(), exits.clone());
         let host = session::SessionHost {
             on_agent: Box::new(|_| {}),
+            on_standing: Box::new(|_| {}),
             on_reaped: Box::new(|| {}),
             on_lost: Box::new(|_| {}),
             on_exited: Box::new(move || {
@@ -3267,6 +3314,7 @@ mod tests {
             let reaped = map.clone();
             session::SessionHost {
                 on_agent: Box::new(|_| {}),
+                on_standing: Box::new(|_| {}),
                 on_reaped: Box::new(move || {
                     reaped.write().unwrap().remove(&id);
                 }),
@@ -4558,6 +4606,61 @@ mod tests {
             });
             assert!(live, "the phone never saw live output");
             map.read().unwrap()[&11].kill().expect("end the shell");
+        }
+
+        /// A wait that began before this launch attached is in the history
+        /// the daemon hands back: the adopted terminal tells it once, as
+        /// replayed, only once it is in the map, so a page that asks as it is
+        /// told reads it too; the phone hears it, and a page that mounts
+        /// later reads it, replayed, in the standings.
+        #[test]
+        fn an_adopted_terminal_tells_a_wait_that_began_before_it_attached() {
+            let _fresh = crate::modules::remote::testing::fresh();
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            let session = open_in(link, &map, 12, data, exit);
+            type_into(
+                &map,
+                12,
+                "printf '\\033]777;notify;Hylla;attention\\007'; echo as$((1+1))ked\n",
+            );
+            wait_for("the wait's mark", || has(&page, "as2ked"));
+            drop(session);
+            quit(&map);
+
+            let map = Sessions::default();
+            let next = AtomicU32::new(1);
+            let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+            adopt_from(link, &map, &next, |found| {
+                let id = found.id;
+                let into = told.clone();
+                let listed = map.clone();
+                let mut host = host(&map, id);
+                host.on_standing = Box::new(move |now| {
+                    let in_map = listed.read().unwrap().contains_key(&id);
+                    into.lock().unwrap().push((now, in_map));
+                });
+                session::adopt_with(link, found, None, host)
+            })
+            .expect("adoption");
+            wait_for("the replayed standing", || !told.lock().unwrap().is_empty());
+            let mut phone = Vec::new();
+            map.read().unwrap()[&12].tell_agent(12, |now| phone.push(now));
+            let listed = standings(&map);
+            map.read().unwrap()[&12].kill().expect("end the shell");
+
+            let mut want = AgentNowSignal::of(12, None);
+            (want.agent, want.state) = (Some("claude".into()), Some("attention"));
+            let replayed = AgentNowSignal {
+                replayed: true,
+                ..want.clone()
+            };
+            assert_eq!(
+                (told.lock().unwrap().clone(), phone, listed),
+                (vec![(replayed.clone(), true)], vec![want], vec![replayed])
+            );
         }
 
         /// A relaunch reads which terminals a person closed from the

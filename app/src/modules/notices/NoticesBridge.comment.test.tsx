@@ -138,6 +138,7 @@ describe("a comment someone else writes", () => {
       <NoticesBridge
         tabs={[]}
         activeId={1}
+        activeSpaceId="default"
         onActivate={vi.fn()}
         onShowTab={vi.fn()}
         loadBoard={loadNoticeBoard}
@@ -178,8 +179,7 @@ describe("a comment someone else writes", () => {
   });
 
   // A card in the person's own column is a draft: nothing about it leaves
-  // the desktop, so no notice can carry its title to a phone's lock screen
-  // (DL-574 item 3, DL-648).
+  // the desktop, so no notice can carry its title to a phone's lock screen.
   it("raises no notice for a card that is in Drafts when the comment is read", async () => {
     // A new mark, so this bridge's first read happens here.
     write(board([EARLIER]));
@@ -187,6 +187,7 @@ describe("a comment someone else writes", () => {
       <NoticesBridge
         tabs={[]}
         activeId={1}
+        activeSpaceId="default"
         onActivate={vi.fn()}
         onShowTab={vi.fn()}
         loadBoard={loadNoticeBoard}
@@ -246,6 +247,7 @@ describe("a comment someone else writes", () => {
       <NoticesBridge
         tabs={[]}
         activeId={1}
+        activeSpaceId="default"
         onActivate={vi.fn()}
         onShowTab={vi.fn()}
         loadBoard={loadNoticeBoard}
@@ -335,6 +337,7 @@ describe("being added to a card", () => {
       <NoticesBridge
         tabs={[]}
         activeId={1}
+        activeSpaceId="default"
         onActivate={vi.fn()}
         onShowTab={vi.fn()}
         loadBoard={loadNoticeBoard}
@@ -413,6 +416,7 @@ describe("being added to a card", () => {
       <NoticesBridge
         tabs={[]}
         activeId={1}
+        activeSpaceId="default"
         onActivate={vi.fn()}
         onShowTab={vi.fn()}
         loadBoard={loadNoticeBoard}
@@ -483,6 +487,7 @@ describe("a card archived and restored", () => {
       <NoticesBridge
         tabs={[]}
         activeId={1}
+        activeSpaceId="default"
         onActivate={vi.fn()}
         onShowTab={vi.fn()}
         loadBoard={loadNoticeBoard}

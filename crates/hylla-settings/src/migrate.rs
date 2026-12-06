@@ -130,7 +130,8 @@
 //! earlier release shipped it to the idle time this release ships, then
 //! [`CONDITIONAL_EVALUATING_STEP`] seeds the `conditional_evaluating` event name, then
 //! [`AGENT_RECORD_EXIT_STEP`] `agent_records.exit_code` and `.exit_signal`, how an agent's
-//! program ended. Each future change
+//! program ended, then [`COMMAND_TABLES_DROP_STEP`] drops the three command tables nothing
+//! reads or writes. Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
 //! are new steps, never edits to an old block.
@@ -148,7 +149,10 @@ use hylla_sqlite::upgrade::{self, Probe, UpgradeLeave};
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = AGENT_RECORD_EXIT_STEP;
+pub const SCHEMA_VERSION: i64 = COMMAND_TABLES_DROP_STEP;
+
+/// The version the step dropping the three command tables stamps.
+pub(crate) const COMMAND_TABLES_DROP_STEP: i64 = AGENT_RECORD_EXIT_STEP + 1;
 
 /// Each agent record keeps how its agent's program ended, so a notice of its end can say it.
 pub(crate) const AGENT_RECORD_EXIT_STEP: i64 = CONDITIONAL_EVALUATING_STEP + 1;
@@ -1843,6 +1847,18 @@ const LSP_POOL_IDLE_MS: i64 = 7_200_000;
 const DDL_CONDITIONAL_EVALUATING: &str = r#"
 INSERT OR IGNORE INTO workflow_event_names (name, scope, board_column) VALUES
     ('conditional_evaluating', 'gate', NULL);
+"#;
+
+/// The [`COMMAND_TABLES_DROP_STEP`] step: the three tables the
+/// [`COMMAND_CONTINUATION_STEP`] step made, which nothing reads or writes.
+/// The two that reference `command_continuations` go first, so a row in them
+/// never holds up the drop of the one they reference; the
+/// `command_outbox_request` index goes with its table. Self-idempotent.
+/// FROZEN once shipped.
+const DDL_DROP_COMMAND_TABLES: &str = r#"
+DROP TABLE IF EXISTS command_reattach_operations;
+DROP TABLE IF EXISTS command_outbox;
+DROP TABLE IF EXISTS command_continuations;
 "#;
 
 /// The [`TERMINAL_SESSIONS_STEP`] step, once per field: a `terminal.sessions`
@@ -3683,6 +3699,11 @@ fn apply_step_on(
                 }
             }
         }
+        from if from == COMMAND_TABLES_DROP_STEP - 1 => {
+            // A fresh file makes the tables at the command step and drops them
+            // here, so no `fresh` guard; `IF EXISTS` makes a replay a no-op.
+            tx.execute_batch(DDL_DROP_COMMAND_TABLES).seal()?;
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -3709,18 +3730,13 @@ pub(crate) async fn migrate_to(conn: &Connection, version: i64) -> Result<(), Se
     Ok(())
 }
 
-/// Legacy fixtures must omit command tables as well as their version stamp.
+/// A fixture with no command tables, stamped as the file before the command
+/// step: the current schema, which has dropped them, under that older stamp.
 #[cfg(test)]
 pub(crate) async fn before_command_step(conn: &Connection) -> Result<(), SettingsError> {
     migrate(conn).await?;
     conn.with_conn(|conn| {
         let tx = begin_migration_tx(conn)?;
-        tx.execute_batch(
-            "DROP TABLE command_reattach_operations;
-             DROP TABLE command_outbox;
-             DROP TABLE command_continuations;",
-        )
-        .seal()?;
         tx.execute_batch(&stamp_sql(COMMAND_CONTINUATION_STEP - 1))
             .seal()?;
         commit_migration_tx(tx)
@@ -4265,7 +4281,10 @@ mod tests {
             "command_outbox",
             "command_reattach_operations",
         ] {
-            assert!(table_present(&conn, table).await, "missing {table}");
+            assert!(
+                !table_present(&conn, table).await,
+                "the drop step leaves {table}"
+            );
         }
         migrate(&conn).await.expect("current reopen");
         let mut rows = conn
@@ -8817,11 +8836,12 @@ mod tests {
                 LSP_POOL_IDLE_STEP,
                 CONDITIONAL_EVALUATING_STEP,
                 AGENT_RECORD_EXIT_STEP,
+                COMMAND_TABLES_DROP_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
                 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
-                77, 78, 79, 80, 81
+                77, 78, 79, 80, 81, 82
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -9065,7 +9085,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, AGENT_RECORD_EXIT_STEP);
+        assert_eq!(SCHEMA_VERSION, COMMAND_TABLES_DROP_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await
@@ -9439,6 +9459,93 @@ mod tests {
         let db = crate::SettingsDb::open(&path).await.expect("migrate");
         assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
         assert_eq!(event_name_rows(db.conn()).await, before);
+    }
+
+    /// The three command tables a file made at [`COMMAND_CONTINUATION_STEP`]
+    /// go at the drop step, empty or holding rows, with their index; every
+    /// other row stays, and a replay of the step changes nothing.
+    #[tokio::test]
+    async fn the_command_tables_drop_step_drops_the_three_tables_empty_or_not() {
+        const TABLES: [&str; 3] = [
+            "command_continuations",
+            "command_outbox",
+            "command_reattach_operations",
+        ];
+        let cases: [(&str, Option<&str>); 2] = [
+            ("empty", None),
+            (
+                "with rows",
+                Some(
+                    "INSERT INTO command_continuations (request_id, body) VALUES ('r1', '{}');
+                     INSERT INTO command_outbox (request_id, cause, body)
+                         VALUES ('r1', 'sent', '{}');
+                     INSERT INTO command_reattach_operations
+                         (request_id, operation_id, controller_id, epoch, body)
+                         VALUES ('r1', 'op1', 'c1', 1, '{}');",
+                ),
+            ),
+        ];
+        for (case, rows) in cases {
+            let conn = Connection::open_in_memory().await.expect("open");
+            enable_foreign_keys(&conn).await.expect("foreign keys");
+            for from in 0..COMMAND_TABLES_DROP_STEP - 1 {
+                advance(&conn, from).await.expect("earlier step");
+            }
+            conn.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('legacy', 'true', 'then')",
+                (),
+            )
+            .await
+            .expect("legacy row");
+            if let Some(rows) = rows {
+                conn.execute_batch(rows).await.expect("command rows");
+            }
+            for table in TABLES {
+                assert!(
+                    table_present(&conn, table).await,
+                    "{case}: the prior-version file must hold {table}, or this test proves nothing"
+                );
+            }
+
+            advance(&conn, COMMAND_TABLES_DROP_STEP - 1)
+                .await
+                .unwrap_or_else(|e| panic!("{case}: the step: {e}"));
+            for table in TABLES {
+                assert!(!table_present(&conn, table).await, "{case}: {table} stays");
+            }
+            let mut index = conn
+                .query(
+                    "SELECT name FROM sqlite_schema WHERE name = 'command_outbox_request'",
+                    (),
+                )
+                .await
+                .expect("query schema");
+            assert!(index.next().is_none(), "{case}: the index stays");
+            assert_eq!(
+                user_version(&conn).await.expect("version"),
+                COMMAND_TABLES_DROP_STEP,
+                "{case}"
+            );
+            let mut legacy = conn
+                .query("SELECT value FROM settings WHERE key = 'legacy'", ())
+                .await
+                .expect("query");
+            assert_eq!(
+                legacy.next().expect("row").get::<String>(0).expect("value"),
+                "true",
+                "{case}: the legacy row is kept"
+            );
+            let after = schema_text(&conn).await;
+
+            run_step(&conn, COMMAND_TABLES_DROP_STEP - 1)
+                .await
+                .unwrap_or_else(|e| panic!("{case}: second run: {e}"));
+            assert_eq!(
+                schema_text(&conn).await,
+                after,
+                "{case}: a replay changes nothing"
+            );
+        }
     }
 
     /// A file a released build left at the lsp-status step gains `trust_requests`,

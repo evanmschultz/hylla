@@ -24,7 +24,7 @@ hylla-enrich = { path = "../hylla-enrich" }
 # start ingests too, and a rule parked in one host is a rule the other two copy.
 hylla-prompt = { path = "../hylla-prompt" }
 hylla-concept = { path = "../hylla-concept" }
-hylla-ingest = { path = "../hylla-ingest", features = ["settings-translation"] }
+hylla-ingest = { path = "../hylla-ingest" }
 hylla-ingest-host = { path = "../hylla-ingest-host" }
 hylla-doc = { path = "../hylla-doc" }
 hylla-blob-fs = { path = "../hylla-blob-fs" }
@@ -74,7 +74,9 @@ hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 hylla-workflow = { path = "../hylla-workflow" }
 # Dev-only gate on `hylla_ingest::testing`: the link suite commits real git
 # repositories through its `GitRepo`, so a link's pinned commit is checked.
-hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
+# The launched-server tests read the declaration translation, which production
+# reaches only through hylla-ingest-host.
+hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles", "settings-translation"] }
 # a terminal tool's test holds an agent record whose state this build cannot read.
 hylla-settings = { path = "../hylla-settings", features = ["test-support"] }
 tempfile = { workspace = true }

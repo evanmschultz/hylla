@@ -124,6 +124,26 @@ impl TraceSender {
         }
     }
 
+    /// Waits until the channel is empty: every line sent so far has reached
+    /// the writer.
+    async fn wait_until_drained(&self) {
+        let sender = self
+            .sender
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let drained = match sender {
+            Some(sender) => sender.reserve_many(sender.max_capacity()).await.is_ok(),
+            None => false,
+        };
+        if !drained {
+            self.fail(
+                TraceFailureKind::ChannelClosed,
+                "trace writer is closed".to_owned(),
+            );
+        }
+    }
+
     fn close(&self) {
         self.sender
             .lock()
@@ -209,7 +229,7 @@ impl RunTrace {
 
     #[cfg(test)]
     pub(crate) fn saturated(path: Utf8PathBuf) -> Self {
-        let (sender, receiver) = mpsc::channel(1);
+        let (sender, mut receiver) = mpsc::channel(1);
         let failure = Arc::new(Mutex::new(None));
         let sender = TraceSender {
             sender: Arc::new(Mutex::new(Some(sender))),
@@ -219,8 +239,9 @@ impl RunTrace {
         sender.send(tests::line());
         sender.send(tests::line());
         let writer_path = path.clone();
-        let task =
-            tokio::task::spawn_blocking(move || write_lines(Vec::new(), receiver, &writer_path));
+        let task = tokio::task::spawn_blocking(move || {
+            write_lines(Vec::new(), &mut receiver, &writer_path)
+        });
         Self {
             sender: Some(sender.clone()),
             writer: Some(TraceWriter {
@@ -230,6 +251,25 @@ impl RunTrace {
                 failure,
             }),
         }
+    }
+
+    /// A trace with no writer: the test reads its lines from the
+    /// [`TraceTap`] it returns, when it chooses to.
+    #[cfg(test)]
+    pub(crate) fn held_open(capacity: usize) -> (Self, TraceTap) {
+        let (sender, receiver) = mpsc::channel(capacity);
+        let sender = TraceSender {
+            sender: Arc::new(Mutex::new(Some(sender))),
+            failure: Arc::default(),
+            path: Utf8PathBuf::from("held-open.jsonl"),
+        };
+        (
+            Self {
+                sender: Some(sender),
+                writer: None,
+            },
+            TraceTap(receiver),
+        )
     }
 
     pub(crate) fn sink(&self, phase: &'static str) -> Option<Arc<dyn RequestTraceSink>> {
@@ -248,6 +288,14 @@ impl RunTrace {
             for event in events {
                 sender.send_waiting(trace_line(phase, event)).await;
             }
+        }
+    }
+
+    /// Waits until every line sent so far has reached the writer, so the
+    /// channel again holds as many lines as it was declared for.
+    pub(crate) async fn wait_until_drained(&self) {
+        if let Some(sender) = &self.sender {
+            sender.wait_until_drained().await;
         }
     }
 
@@ -270,6 +318,21 @@ impl Drop for RunTrace {
         if let Some(sender) = &self.sender {
             sender.close();
         }
+    }
+}
+
+/// The reading end of a [`RunTrace::held_open`] trace.
+#[cfg(test)]
+pub(crate) struct TraceTap(mpsc::Receiver<TraceLine>);
+
+#[cfg(test)]
+impl TraceTap {
+    /// The next line's method and request id.
+    pub(crate) async fn next(&mut self) -> Option<(String, Option<u64>)> {
+        self.0
+            .recv()
+            .await
+            .map(|line| (line.method, line.request_id))
     }
 }
 
@@ -316,7 +379,8 @@ impl TraceWriter {
         let writer_path = path.clone();
         let writer_failure = Arc::clone(&failure);
         let task = tokio::task::spawn_blocking(move || {
-            let result = write_lines(&file, receiver, &writer_path).and_then(|()| {
+            let mut receiver = receiver;
+            let result = write_lines(&file, &mut receiver, &writer_path).and_then(|()| {
                 file.sync_all().map_err(|error| TraceError {
                     path: writer_path.clone(),
                     kind: TraceFailureKind::Sync,
@@ -324,11 +388,11 @@ impl TraceWriter {
                 })
             });
             if let Err(error) = &result {
-                writer_failure
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get_or_insert_with(|| error.clone());
+                record_writer_failure(&writer_failure, error);
             }
+            // A send finds the channel closed only after this, so it never
+            // reports a closed channel before the error that closed it.
+            drop(receiver);
             result
         });
         let sender = Arc::new(Mutex::new(Some(sender)));
@@ -378,9 +442,20 @@ impl Drop for TraceWriter {
     }
 }
 
+/// Records the writer's own error for [`TraceSender::check`]. It replaces a
+/// closed channel a send saw first: the writer's stop closed the channel, so
+/// its error is the cause.
+fn record_writer_failure(failure: &Mutex<Option<TraceError>>, error: &TraceError) {
+    let mut failure = failure.lock().unwrap_or_else(PoisonError::into_inner);
+    match &*failure {
+        Some(seen) if seen.kind != TraceFailureKind::ChannelClosed => {}
+        _ => *failure = Some(error.clone()),
+    }
+}
+
 fn write_lines(
     file: impl Write,
-    mut receiver: mpsc::Receiver<TraceLine>,
+    receiver: &mut mpsc::Receiver<TraceLine>,
     path: &camino::Utf8Path,
 ) -> Result<(), TraceError> {
     let mut file = std::io::BufWriter::new(file);
@@ -464,7 +539,7 @@ mod tests {
                 Ok(())
             }
         }
-        let (sender, receiver) = mpsc::channel(4);
+        let (sender, mut receiver) = mpsc::channel(4);
         for _ in 0..4 {
             sender.try_send(line()).expect("fits");
         }
@@ -472,7 +547,7 @@ mod tests {
         let mut output = CountWrites::default();
         write_lines(
             &mut output,
-            receiver,
+            &mut receiver,
             camino::Utf8Path::new("counted.jsonl"),
         )
         .expect("write");
@@ -646,7 +721,7 @@ mod tests {
 
     #[tokio::test]
     async fn request_trace_finish_retains_saturation_after_the_writer_drains() {
-        let (sender, receiver) = mpsc::channel(1);
+        let (sender, mut receiver) = mpsc::channel(1);
         let path = Utf8PathBuf::from("saturated-run.jsonl");
         let failure = Arc::new(Mutex::new(None));
         let sender = TraceSender {
@@ -657,8 +732,9 @@ mod tests {
         sender.send(line());
         sender.send(line());
         let writer_path = path.clone();
-        let task =
-            tokio::task::spawn_blocking(move || write_lines(Vec::new(), receiver, &writer_path));
+        let task = tokio::task::spawn_blocking(move || {
+            write_lines(Vec::new(), &mut receiver, &writer_path)
+        });
         let mut run = RunTrace {
             sender: Some(sender.clone()),
             writer: Some(TraceWriter {
@@ -705,11 +781,11 @@ mod tests {
             }
         }
 
-        let (sender, receiver) = mpsc::channel(1);
+        let (sender, mut receiver) = mpsc::channel(1);
         sender.try_send(line()).expect("fits");
         drop(sender);
         let path = camino::Utf8Path::new("refusing-trace.jsonl");
-        let error = write_lines(RefusingWriter, receiver, path).expect_err("write must fail");
+        let error = write_lines(RefusingWriter, &mut receiver, path).expect_err("write must fail");
         assert_eq!(error.path, path);
         assert_eq!(error.cause, "declared destination refused write");
     }
@@ -728,10 +804,10 @@ mod tests {
             }
         }
 
-        let (sender, receiver) = mpsc::channel(1);
+        let (sender, mut receiver) = mpsc::channel(1);
         drop(sender);
         let path = camino::Utf8Path::new("unflushed-trace.jsonl");
-        let error = write_lines(RefusingFlush, receiver, path).expect_err("flush must fail");
+        let error = write_lines(RefusingFlush, &mut receiver, path).expect_err("flush must fail");
         assert_eq!(error.path, path);
         assert_eq!(error.cause, "declared destination refused flush");
     }
@@ -815,6 +891,36 @@ mod tests {
         drop(sender);
         writer.finish().await.expect("boundary trace drains");
         assert_eq!(std::fs::read_to_string(path).unwrap().lines().count(), 1);
+    }
+
+    /// A send that found the channel closed records that before the writer
+    /// records why it stopped; the writer's error is the one reported.
+    #[test]
+    fn a_write_error_is_reported_over_the_closed_channel_it_caused() {
+        let path = Utf8PathBuf::from("declared.jsonl");
+        let (sender, receiver) = mpsc::channel(1);
+        let failure = Arc::new(Mutex::new(None));
+        let trace = TraceSender {
+            sender: Arc::new(Mutex::new(Some(sender))),
+            failure: Arc::clone(&failure),
+            path: path.clone(),
+        };
+        drop(receiver);
+        trace.send(line());
+        assert_eq!(
+            trace.check().map_err(|error| error.kind),
+            Err(TraceFailureKind::ChannelClosed)
+        );
+        record_writer_failure(
+            &failure,
+            &TraceError {
+                path,
+                kind: TraceFailureKind::Write,
+                cause: "no space left on device".to_owned(),
+            },
+        );
+        let error = trace.check().expect_err("the writer failed");
+        assert_eq!(error.kind, TraceFailureKind::Write, "{error}");
     }
 
     #[tokio::test]
