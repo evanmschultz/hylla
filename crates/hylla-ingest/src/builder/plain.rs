@@ -408,6 +408,61 @@ fn utf8<'a>(path: &Utf8Path, src: &'a [u8]) -> Result<&'a str, TextRouteError> {
     })
 }
 
+/// The plain-text chunks of the stretches `ranges` of `src`, a file whose
+/// own structure holds the rest of its bytes. Each stretch is cut as a
+/// plain-text file is, at `size`; its pieces are named `chunk-N`, numbered
+/// on from 0 across the stretches, and each carries the plain-text label and
+/// a `contains` edge from the file node. No file node is built: the file's
+/// own builder makes it.
+///
+/// # Errors
+/// As [`plain_text_pieces`] over a stretch's bytes, with each offset counted
+/// from the start of the file.
+pub(crate) fn plain_text_chunks_of(
+    artifact: &ArtifactRef,
+    version: Snapshot,
+    path: &Utf8Path,
+    src: &[u8],
+    ranges: &[std::ops::Range<usize>],
+    size: SplitSize,
+) -> Result<BuildOutput, TextRouteError> {
+    let frame = FileFrame::of(artifact, version, path, src);
+    let provenance = plain_text_provenance(size);
+    let mut out = BuildOutput::default();
+    let mut next = 0usize;
+    for range in ranges {
+        let from = range.start;
+        let pieces = plain_text_pieces(path, &src[range.clone()], size).map_err(|e| match e {
+            TextRouteError::NotText { path, valid_up_to } => TextRouteError::NotText {
+                path,
+                valid_up_to: valid_up_to + from,
+            },
+            TextRouteError::ClusterOverSize { path, mut source } => {
+                source.at_byte += from;
+                TextRouteError::ClusterOverSize { path, source }
+            }
+            other => other,
+        })?;
+        let first = next;
+        next += pieces.len();
+        frame.push_pieces(
+            &mut out,
+            from,
+            pieces.iter().enumerate().map(|(n, piece)| {
+                let name = format!("chunk-{}", first + n);
+                (name.clone(), name, piece.as_str())
+            }),
+            PLAIN_TEXT_CHUNK_KIND,
+            &provenance,
+        );
+    }
+    let label = plain_text_label(size);
+    for node in &mut out.nodes {
+        node.core.split_label = Some(label.clone());
+    }
+    Ok(out)
+}
+
 /// One file node plus one located node per piece, in order. `pieces` yields
 /// `(id segment, name, text)` and must partition `src`.
 #[allow(clippy::too_many_arguments)]
@@ -421,75 +476,115 @@ fn build_pieces<'a>(
     piece_kind: &str,
     provenance: &str,
 ) -> BuildOutput {
-    let hasher = XxHasher;
-    let file_raw_hash = HashHex::parse(raw_hash(&hasher, src))
-        .expect("bage XxHasher always emits a well-formed 16-char hex digest");
-    let file_norm_hash = HashHex::parse(norm_hash(&hasher, src))
-        .expect("bage XxHasher always emits a well-formed 16-char hex digest");
-    let scope = Scope::Artifact(artifact.clone());
-    let file_segment = path.as_str().to_owned();
-    let file_id = ids::build_id(artifact, std::slice::from_ref(&file_segment));
-
+    let frame = FileFrame::of(artifact, version, path, src);
     let mut out = BuildOutput::default();
     out.nodes.push(node(
-        &file_id,
-        &scope,
+        &frame.file_id,
+        &frame.scope,
         file_kind,
-        &file_segment,
+        &frame.file_segment,
         None,
         None,
         version,
     ));
-
-    let (mut start, mut line, mut col) = (0usize, 1u32, 0u32);
-    for (segment, name, text) in pieces {
-        let end = start + text.len();
-        let (end_line, end_col) = advance(line, col, text);
-        let locator = Locator {
-            file_path: path.to_owned(),
-            start_byte: start as u64,
-            end_byte: end as u64,
-            start_line: line,
-            start_col: col,
-            end_line,
-            end_col,
-            region_hash: HashHex::parse(hash_region(src, start, end))
-                .expect("bage region_hash is always a well-formed 16-char hex digest"),
-            file_raw_hash: file_raw_hash.clone(),
-            file_norm_hash: file_norm_hash.clone(),
-        };
-        let id = ids::build_id(artifact, &[file_segment.clone(), segment]);
-        out.nodes.push(node(
-            &id,
-            &scope,
-            piece_kind,
-            &name,
-            Some(locator),
-            Some(text.to_owned()),
-            version,
-        ));
-        out.edges.push(Edge {
-            from: file_id.clone(),
-            to: id,
-            edge_family: EdgeFamily::Contains,
-            relation_kind: None,
-            scope: scope.clone(),
-            algo_provenance: provenance.into(),
-            confidence: 1.0,
-            confidence_tier: ConfidenceTier::Extracted,
-            veracity: None,
-            span: None,
-            version: SnapshotWindow::open(version),
-        });
-        (start, line, col) = (end, end_line, end_col);
-    }
+    frame.push_pieces(&mut out, 0, pieces, piece_kind, provenance);
     out
 }
 
+/// What every piece of one file shares: the file, its node's id and the
+/// hashes of its bytes.
+struct FileFrame<'f> {
+    artifact: &'f ArtifactRef,
+    version: Snapshot,
+    path: &'f Utf8Path,
+    src: &'f [u8],
+    scope: Scope,
+    file_segment: String,
+    file_id: NodeId,
+    file_raw_hash: HashHex,
+    file_norm_hash: HashHex,
+}
+
+impl<'f> FileFrame<'f> {
+    fn of(artifact: &'f ArtifactRef, version: Snapshot, path: &'f Utf8Path, src: &'f [u8]) -> Self {
+        let hasher = XxHasher;
+        let file_segment = path.as_str().to_owned();
+        Self {
+            artifact,
+            version,
+            path,
+            src,
+            scope: Scope::Artifact(artifact.clone()),
+            file_id: ids::build_id(artifact, std::slice::from_ref(&file_segment)),
+            file_segment,
+            file_raw_hash: HashHex::parse(raw_hash(&hasher, src))
+                .expect("bage XxHasher always emits a well-formed 16-char hex digest"),
+            file_norm_hash: HashHex::parse(norm_hash(&hasher, src))
+                .expect("bage XxHasher always emits a well-formed 16-char hex digest"),
+        }
+    }
+
+    /// One located node per piece, laid end to end from byte `from`, each
+    /// with a `contains` edge from the file node. `pieces` yields `(id
+    /// segment, name, text)`.
+    fn push_pieces<'a>(
+        &self,
+        out: &mut BuildOutput,
+        from: usize,
+        pieces: impl Iterator<Item = (String, String, &'a str)>,
+        piece_kind: &str,
+        provenance: &str,
+    ) {
+        let (mut line, mut col) = advance(1, 0, &self.src[..from]);
+        let mut start = from;
+        for (segment, name, text) in pieces {
+            let end = start + text.len();
+            let (end_line, end_col) = advance(line, col, text.as_bytes());
+            let locator = Locator {
+                file_path: self.path.to_owned(),
+                start_byte: start as u64,
+                end_byte: end as u64,
+                start_line: line,
+                start_col: col,
+                end_line,
+                end_col,
+                region_hash: HashHex::parse(hash_region(self.src, start, end))
+                    .expect("bage region_hash is always a well-formed 16-char hex digest"),
+                file_raw_hash: self.file_raw_hash.clone(),
+                file_norm_hash: self.file_norm_hash.clone(),
+            };
+            let id = ids::build_id(self.artifact, &[self.file_segment.clone(), segment]);
+            out.nodes.push(node(
+                &id,
+                &self.scope,
+                piece_kind,
+                &name,
+                Some(locator),
+                Some(text.to_owned()),
+                self.version,
+            ));
+            out.edges.push(Edge {
+                from: self.file_id.clone(),
+                to: id,
+                edge_family: EdgeFamily::Contains,
+                relation_kind: None,
+                scope: self.scope.clone(),
+                algo_provenance: provenance.into(),
+                confidence: 1.0,
+                confidence_tier: ConfidenceTier::Extracted,
+                veracity: None,
+                span: None,
+                version: SnapshotWindow::open(self.version),
+            });
+            (start, line, col) = (end, end_line, end_col);
+        }
+    }
+}
+
 /// Line and byte column reached after reading `text` from `(line, col)`.
-fn advance(line: u32, col: u32, text: &str) -> (u32, u32) {
-    let breaks = u32::try_from(text.matches('\n').count()).unwrap_or(u32::MAX);
-    match text.rfind('\n') {
+fn advance(line: u32, col: u32, text: &[u8]) -> (u32, u32) {
+    let breaks = u32::try_from(text.iter().filter(|&&b| b == b'\n').count()).unwrap_or(u32::MAX);
+    match text.iter().rposition(|&b| b == b'\n') {
         Some(at) => (
             line.saturating_add(breaks),
             u32::try_from(text.len() - at - 1).unwrap_or(u32::MAX),
