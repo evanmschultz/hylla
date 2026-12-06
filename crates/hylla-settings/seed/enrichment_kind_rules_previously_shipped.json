@@ -67,5 +67,30 @@
     "why": {
       "not_summarized": "Surface nodes ingest mints from lockfiles, CI workflows and Dockerfiles, and the retraction notices a retraction sync binds to a paper. Their facts are graph structure (packages, pins, depends_on and flags edges, and a paper's veracity) and their bytes stay searchable; a prose summary of one costs an agent run and grounds nothing a dependant needs."
     }
+  },
+  {
+    "summarized": [],
+    "not_summarized": [
+      "build.Lockfile.Bun",
+      "build.Lockfile.Cargo",
+      "build.Lockfile.Go",
+      "build.Lockfile.Npm",
+      "build.Lockfile.Pdm",
+      "build.Lockfile.Pipenv",
+      "build.Lockfile.Pnpm",
+      "build.Lockfile.Poetry",
+      "build.Lockfile.Uv",
+      "build.Lockfile.Yarn",
+      "ci.Workflow",
+      "deps.Finding",
+      "deps.Package.cargo",
+      "deps.Package.go",
+      "deps.Package.npm",
+      "deps.Package.pypi",
+      "external.RetractionNotice"
+    ],
+    "why": {
+      "not_summarized": "Surface nodes ingest mints from lockfiles and CI workflows, and the retraction notices a retraction sync binds to a paper. Their facts are graph structure (packages, pins, depends_on and flags edges, and a paper's veracity) and their bytes stay searchable; a prose summary of one costs an agent run and grounds nothing a dependant needs."
+    }
   }
 ]

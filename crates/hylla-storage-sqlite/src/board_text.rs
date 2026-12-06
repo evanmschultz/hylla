@@ -25,7 +25,7 @@ use hylla_model::{Scope, SnapshotPredicate};
 use rusqlite::{Connection, TransactionBehavior};
 
 use crate::conn::ReadSteps;
-use crate::window::{not_open_end, window_closed};
+use crate::window::{Layout, PerLayout, per_layout};
 use crate::{SqliteError, scope_columns};
 
 /// The index's name. It does not begin `nodes_fts`, the Legacy index's
@@ -85,11 +85,11 @@ fn kind_list() -> String {
 /// Whether row `r` belongs in the index: open, of a card-text kind, valid
 /// JSON, and no board-change line. Bad JSON is guarded first, so a row of it
 /// stays writable and is left out.
-pub(crate) fn qualifies(r: &str) -> String {
+pub(crate) fn qualifies(layout: Layout, r: &str) -> String {
     format!(
         "{open} AND {r}.kind IN ({}) AND CASE WHEN json_valid({r}.content) THEN json_type({r}.content, '$.change') IS NULL ELSE 0 END",
         kind_list(),
-        open = crate::window::open(&format!("{r}."))
+        open = crate::window::open(layout, &format!("{r}."))
     )
 }
 
@@ -114,8 +114,8 @@ fn text_of(r: &str) -> String {
 /// `sqlite_master` stores, so an up-to-date file compares equal and the open
 /// writes nothing. The update trigger fires only on the columns it reads; a
 /// close, a reopen and an in-place rewrite all pass through it.
-fn triggers() -> [(&'static str, String); 3] {
-    let (new, old) = (qualifies("NEW"), qualifies("OLD"));
+fn triggers(layout: Layout) -> [(&'static str, String); 3] {
+    let (new, old) = (qualifies(layout, "NEW"), qualifies(layout, "OLD"));
     [
         (
             "board_text_ai",
@@ -151,12 +151,12 @@ END",
 
 /// Indexes every row of `nodes` that qualifies, for a file that has rows
 /// before the index exists.
-fn fill_sql() -> String {
+fn fill_sql(layout: Layout) -> String {
     format!(
         "INSERT INTO board_text(rowid, key, text) SELECT rowid, {}, {} FROM nodes WHERE {}",
         key_of("nodes"),
         text_of("nodes"),
-        qualifies("nodes")
+        qualifies(layout, "nodes")
     )
 }
 
@@ -168,8 +168,8 @@ fn table_present(conn: &Connection) -> Result<bool, SqliteError> {
     )?)
 }
 
-fn triggers_current(conn: &Connection) -> Result<bool, SqliteError> {
-    for (name, wanted) in triggers() {
+fn triggers_current(conn: &Connection, layout: Layout) -> Result<bool, SqliteError> {
+    for (name, wanted) in triggers(layout) {
         if crate::schema::trigger_sql(conn, name)?.as_deref() != Some(wanted.as_str()) {
             return Ok(false);
         }
@@ -179,8 +179,8 @@ fn triggers_current(conn: &Connection) -> Result<bool, SqliteError> {
 
 /// Whether [`ensure_board_text`] would write nothing: the table, its word
 /// list and every trigger as written are in place.
-pub(crate) fn current(conn: &Connection) -> Result<bool, SqliteError> {
-    Ok(table_present(conn)? && vocab_present(conn)? && triggers_current(conn)?)
+pub(crate) fn current(conn: &Connection, layout: Layout) -> Result<bool, SqliteError> {
+    Ok(table_present(conn)? && vocab_present(conn)? && triggers_current(conn, layout)?)
 }
 
 /// Makes the index, and its word list ([`VOCAB`]), on a Compact file. A file
@@ -188,8 +188,8 @@ pub(crate) fn current(conn: &Connection) -> Result<bool, SqliteError> {
 /// Otherwise one immediate transaction creates what is missing and fills the
 /// index only when it made the table, so two handles opening one fresh file
 /// fill it once.
-pub(crate) fn ensure_board_text(conn: &mut Connection) -> Result<(), SqliteError> {
-    if current(conn)? {
+pub(crate) fn ensure_board_text(conn: &mut Connection, layout: Layout) -> Result<(), SqliteError> {
+    if current(conn, layout)? {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -200,13 +200,13 @@ pub(crate) fn ensure_board_text(conn: &mut Connection) -> Result<(), SqliteError
     if !vocab_present(&tx)? {
         tx.execute_batch(VOCAB_SQL)?;
     }
-    for (name, wanted) in triggers() {
+    for (name, wanted) in triggers(layout) {
         if crate::schema::trigger_sql(&tx, name)?.as_deref() != Some(wanted.as_str()) {
             tx.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}; {wanted};"))?;
         }
     }
     if created {
-        tx.execute(&fill_sql(), [])?;
+        tx.execute(&fill_sql(layout), [])?;
     }
     tx.commit()?;
     Ok(())
@@ -218,17 +218,18 @@ pub(crate) fn ensure_board_text(conn: &mut Connection) -> Result<(), SqliteError
 ///
 /// Only a closed row can have closed after the pin, so the check names the
 /// closed test itself, and leaves out a row whose end is the open end.
-pub(crate) const OUTRUN_SQL: &str = concat!(
+pub(crate) const OUTRUN_SQL: PerLayout = per_layout!(|w| concat!(
     "SELECT EXISTS(SELECT 1 FROM nodes WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND ",
-    window_closed!(),
+    w::closed!(),
     " AND ",
-    not_open_end!(),
+    w::not_open_end!(),
     " AND snapshot_end > ?4 AND kind IN ('work.card','work.comment','work.question','work.answer','work.outcome','work.attachment'))"
-);
+));
 
 /// What a pinned read of the Compact index must prove before it answers.
 #[derive(Debug, Clone)]
 pub(crate) struct PinCheck {
+    layout: Layout,
     scope_kind: &'static str,
     artifact_id: String,
     branch: String,
@@ -236,13 +237,15 @@ pub(crate) struct PinCheck {
 }
 
 impl PinCheck {
-    /// The check a read at `snapshot` in `scope` needs: none at HEAD, which
-    /// the open rows answer exactly; one for a point in one scope.
+    /// The check a read at `snapshot` in `scope` of a file in `layout`
+    /// needs: none at HEAD, which the open rows answer exactly; one for a
+    /// point in one scope.
     ///
     /// # Errors
     /// [`SqliteError::KeywordHistoryUnsupported`] for a point in no scope or
     /// any range: the index keeps no closed version to answer them from.
     pub(crate) fn of(
+        layout: Layout,
         scope: Option<&Scope>,
         snapshot: Option<SnapshotPredicate>,
     ) -> Result<Option<Self>, SqliteError> {
@@ -251,6 +254,7 @@ impl PinCheck {
             (Some(SnapshotPredicate::At(at)), Some(scope)) => {
                 let (scope_kind, artifact_id, branch) = scope_columns(scope);
                 Ok(Some(Self {
+                    layout,
                     scope_kind,
                     artifact_id: artifact_id.to_owned(),
                     branch: branch.to_owned(),
@@ -271,7 +275,7 @@ impl PinCheck {
     /// [`SqliteError::KeywordPinOutrun`] when a row the pin saw has closed;
     /// [`SqliteError::Backend`] on a query failure.
     pub(crate) fn run(&self, conn: &Connection, steps: &ReadSteps) -> Result<(), SqliteError> {
-        let mut stmt = conn.prepare(OUTRUN_SQL)?;
+        let mut stmt = conn.prepare(OUTRUN_SQL.get(self.layout))?;
         let outrun: bool = stmt.query_row(
             rusqlite::params![self.scope_kind, self.artifact_id, self.branch, self.pin],
             |row| row.get(0),
@@ -290,7 +294,13 @@ mod tests {
 
     #[test]
     fn the_outrun_check_names_every_kind_the_index_holds() {
-        assert!(OUTRUN_SQL.contains(&format!("kind IN ({})", kind_list())));
+        for layout in Layout::ALL {
+            let outrun = OUTRUN_SQL.get(layout);
+            assert!(
+                outrun.contains(&format!("kind IN ({})", kind_list())),
+                "{layout:?}"
+            );
+        }
     }
 
     /// An open card never counts as closed after a pin, whatever value its
@@ -326,16 +336,17 @@ mod tests {
             .await
             .expect("apply");
 
+        let outrun_sql = OUTRUN_SQL.get(store.layout());
         let (outrun, plan) = store
             .conn
-            .with_read(|conn| {
+            .with_read(move |conn| {
                 let mut outrun = Vec::new();
                 for pin in [0, Snapshot::SCALE, 2 * Snapshot::SCALE] {
                     let params = rusqlite::params!["artifact", "hylla.work", "main", pin];
-                    outrun.push(conn.query_row(OUTRUN_SQL, params, |row| row.get::<_, bool>(0))?);
+                    outrun.push(conn.query_row(outrun_sql, params, |row| row.get::<_, bool>(0))?);
                 }
                 let plan = conn
-                    .prepare(&format!("EXPLAIN QUERY PLAN {OUTRUN_SQL}"))?
+                    .prepare(&format!("EXPLAIN QUERY PLAN {outrun_sql}"))?
                     .query_map(
                         rusqlite::params!["artifact", "hylla.work", "main", 0],
                         |row| row.get::<_, String>(3),
@@ -356,7 +367,7 @@ mod tests {
     fn the_index_name_is_not_a_legacy_name() {
         assert!(!TABLE.starts_with("nodes_fts"));
         assert!(TABLE_SQL.contains(&format!("EXISTS {TABLE} USING")));
-        for (name, sql) in triggers() {
+        for (name, sql) in Layout::ALL.into_iter().flat_map(triggers) {
             assert!(name.starts_with(TABLE), "{name}");
             assert!(
                 sql.starts_with(&format!("CREATE TRIGGER {name} ")),

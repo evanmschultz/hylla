@@ -2139,9 +2139,9 @@ mod tests {
     /// Two launches of one name at once, on two connections to one store, both read the record
     /// of an earlier boot and try its lock before either writes: exactly one takes the name
     /// over, and the other is refused as held, by the first launch's record, which is of this
-    /// boot. Red: in `agent_record_save_taking_over_with`, drop `AND holds_name = 1` and the
-    /// state guard from the end write, and change `(changed == 1).then_some(short_id)` to
-    /// `Some(short_id)`, with `first_clash` skipped: both save.
+    /// boot. The store's unique index on a held name refuses the second insert on its own, so
+    /// this test does not prove the end write's guards;
+    /// [`a_holder_ended_after_the_probe_is_not_taken_over`] does.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn two_launches_at_once_take_a_name_over_once() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2224,6 +2224,54 @@ mod tests {
             .expect("kept");
         assert_eq!(ended.state, AgentState::Ended);
         drop((host_a, host_b));
+    }
+
+    /// A holder of an earlier boot that its person ends after the probe and before the write is
+    /// not taken over: the launch saves, names no record it took the name over from, and the
+    /// holder keeps the end its person gave it. Red: in `agent_record_save_taking_over_with`,
+    /// change `(changed == 1).then_some(short_id)` to `Some(short_id)`, or drop both
+    /// `AND holds_name = 1` and the state guard from the end write.
+    #[tokio::test]
+    async fn a_holder_ended_after_the_probe_is_not_taken_over() {
+        let (db, type_id) = store_with_type().await;
+        let hosts = tempfile::tempdir().expect("tempdir");
+        let old_host = AgentHost::claim_in_boot(hosts.path(), &EARLIER).expect("claim");
+        let old = save(&db, &type_id, "aaaaaa", "orch1", mark(&old_host), None).await;
+        db.agent_record_mark_living(&old).await.expect("living");
+        drop(old_host);
+        let own = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("claim");
+        let new = launch_record(&type_id, "bbbbbb", "orch1", &own);
+        let person_ended_at = OffsetDateTime::from_unix_timestamp(1_800_000_400).expect("a time");
+
+        let (db_ref, old_ref) = (&db, &old);
+        let saved = db
+            .agent_record_save_taking_over_with(&new, hosts.path(), &NOW, || async move {
+                db_ref
+                    .agent_record_mark_ended(old_ref, person_ended_at)
+                    .await
+                    .expect("ended");
+            })
+            .await
+            .expect("saved");
+        let why = format!("{saved:?}");
+        let NameSave::Saved {
+            record,
+            took_over_from,
+        } = saved
+        else {
+            panic!("{why}");
+        };
+        assert_eq!(took_over_from, None, "{why}");
+        assert_eq!(record.agent, new);
+        let ended = db
+            .agent_record_get(&old)
+            .await
+            .expect("read")
+            .expect("the old row is kept");
+        assert_eq!(ended.state, AgentState::Ended);
+        assert!(!ended.holds_name);
+        assert_eq!(ended.ended_at, Some(person_ended_at));
+        drop(own);
     }
 
     const CHILD_ENV: &str = "HYLLA_AGENT_HOST_CHILD";

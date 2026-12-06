@@ -451,18 +451,6 @@ pub(crate) fn fold(
                 *external.entry(definition.path.clone()).or_default() += 1;
                 continue;
             };
-            // A definition in the file that asked is no `imports` edge: the
-            // file holds what it names. A unit it names is a `references` edge.
-            if target.file_id == definition.from_file {
-                let declared = plan
-                    .plans
-                    .get(&answer.language)
-                    .and_then(|language| language.declared.get(path));
-                for to in same_file_target(target, declared, &definition) {
-                    same_file.insert((definition.from.clone(), to));
-                }
-                continue;
-            }
             let byte = target
                 .document
                 .byte_offset(definition.line, definition.character)
@@ -473,6 +461,18 @@ pub(crate) fn fold(
                     character: definition.character,
                     cause: e.to_string(),
                 })? as u64;
+            // A definition in the file that asked is no `imports` edge: the
+            // file holds what it names. A unit it names is a `references` edge.
+            if target.file_id == definition.from_file {
+                let declared = plan
+                    .plans
+                    .get(&answer.language)
+                    .and_then(|language| language.declared.get(path));
+                for to in same_file_target(target, declared, &definition.from, byte) {
+                    same_file.insert((definition.from.clone(), to));
+                }
+                continue;
+            }
             pairs.insert((definition.from_file.clone(), target.file_id.clone()));
             match bound_or_innermost(&target.units, byte) {
                 Some(to) => pairs.extend(
@@ -505,35 +505,26 @@ pub(crate) fn fold(
     })
 }
 
-/// Every piece of the unit a definition inside the asking file names, when
-/// that is an edge of its own: the answer stands on one of the file's
-/// `declared` names, the use sits in a unit, and the named unit is neither
+/// Every piece of the unit that a use in unit `from` names at `byte` of its
+/// own file, when that is an edge of its own: the answer stands on one of the
+/// file's `declared` names, the use sits in a unit, and the named unit is neither
 /// that unit nor one holding it. A piece holding the use is left out; a
 /// later piece of the named unit reaches the named piece only.
 ///
 /// A unit holding the use already holds it by containment, and a dependency on
 /// it would make the container wait on its own member's summary. An answer on
-/// no declaration's name is the import itself, and a position past the
-/// file's end, which bage clamps to the end, names nothing: neither is an
-/// edge.
+/// no declaration's name is the import itself: no edge.
 fn same_file_target(
     file: &FileIndex,
     declared: Option<&HashSet<u64>>,
-    definition: &Definition,
+    from: &NodeId,
+    byte: u64,
 ) -> Vec<NodeId> {
-    let Some(byte) = file
-        .document
-        .byte_offset(definition.line, definition.character)
-        .ok()
-        .map(|byte| byte as u64)
-    else {
-        return Vec::new();
-    };
     if !declared.is_some_and(|names| names.contains(&byte)) {
         return Vec::new();
     }
     let (Some(from), Some(to)) = (
-        file.units.iter().find(|u| u.id == definition.from),
+        file.units.iter().find(|u| &u.id == from),
         bound_or_innermost(&file.units, byte),
     ) else {
         return Vec::new();
@@ -1469,7 +1460,7 @@ mod tests {
         );
     }
 
-    /// One file of `len` bytes on a single line, so a byte is its character,
+    /// One file of 400 bytes on a single line, so a byte is its character,
     /// and a second file `src/b.rs` holding the unit `g` named at byte 3.
     ///
     /// `src/lib.rs` holds `Foo` (named at 11), `outer` (named at 103) with
@@ -1616,7 +1607,7 @@ mod tests {
                 answered("src/lib.rs/tests/builds", "src/lib.rs", 0, 243),
             ),
             (
-                "a position past the file's end",
+                "a line past the file's end, placed at its end",
                 answered("src/lib.rs/tests/builds", "src/lib.rs", 3, 0),
             ),
         ];
@@ -1662,15 +1653,8 @@ mod tests {
                 ids(&["lib.rs/wide_0", "lib.rs/wide_1"]),
             ),
         ] {
-            let definition = Definition {
-                from: id_of(from),
-                from_file: id_of("lib.rs"),
-                path: "/root/lib.rs".to_owned(),
-                line: 0,
-                character: 3,
-            };
             assert_eq!(
-                same_file_target(&file, Some(&declared), &definition),
+                same_file_target(&file, Some(&declared), &id_of(from), 3),
                 expected,
                 "{case}"
             );

@@ -15,8 +15,8 @@
 
 use anyhow::Context;
 use hylla_settings::{
-    LspCandidate, LspDeclaration, LspMissingExecutablePattern, LspQueryBounds, LspReadyFailure,
-    LspReadySignal, LspWorkspace, SettingsDb,
+    LspCandidate, LspDeclaration, LspDeclareOutcome, LspMissingExecutablePattern, LspQueryBounds,
+    LspReadyFailure, LspReadySignal, LspWorkspace, SettingsDb,
 };
 use serde::Serialize;
 
@@ -42,7 +42,8 @@ pub enum LspAction {
         #[arg(long)]
         limit: Option<usize>,
     },
-    /// Registers (upsert) the launch declaration for a language.
+    /// Registers (upsert) the launch declaration for a language. Refused, with
+    /// nothing written, over a language that has fallback servers.
     Add {
         /// Language key, canonicalized to lowercase by the registry.
         language: String,
@@ -164,6 +165,9 @@ pub struct LspEntry {
     pub query_bounds: Option<LspQueryBounds>,
     /// Declared missing-tool delimiters; empty disables classification.
     pub missing_executable_patterns: Vec<LspMissingExecutablePattern>,
+    /// The servers tried in order when the primary does not start, each with
+    /// its own members; empty when none is declared.
+    pub fallbacks: Vec<LspCandidate>,
 }
 
 /// `hylla lsp`'s typed result, tagged by `action` so `--json` self-describes.
@@ -315,9 +319,20 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
                 }],
                 Some(root_markers),
             )?;
-            db.lsp_declare(&decl)
+            let language = decl.language();
+            if let LspDeclareOutcome::WouldDropFallbacks { fallbacks } = db
+                .lsp_declare_refusing_fallback_loss(&decl)
                 .await
-                .with_context(|| format!("lsp_declare {}", decl.language()))?;
+                .with_context(|| format!("lsp_declare {language}"))?
+            {
+                anyhow::bail!(
+                    "lsp add {language} declares one server, and {language} also has the \
+                     fallback servers {}; adding would drop them, so nothing was written. To \
+                     replace them all with this one server, run `hylla lsp remove {language}` \
+                     first",
+                    fallbacks.join(", ")
+                );
+            }
             Ok(LspReport::Registered(Box::new(to_entry(
                 &db.lsp_declaration(decl.language())
                     .await
@@ -344,14 +359,12 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
     }
 }
 
-/// Flattens a declaration's PRIMARY candidate into the serializable
-/// [`LspEntry`]. This surface writes exactly one candidate, so a row carrying
-/// fallbacks was written elsewhere and only its primary is reported.
+/// Flattens a declaration into the serializable [`LspEntry`]: the primary
+/// candidate's members at the top, each fallback whole after it.
 fn to_entry(decl: &LspDeclaration) -> LspEntry {
-    let primary = decl
-        .candidates()
-        .first()
-        .expect("LspDeclaration::new refuses an empty candidate list");
+    let [primary, fallbacks @ ..] = decl.candidates() else {
+        unreachable!("LspDeclaration::new refuses an empty candidate list");
+    };
     LspEntry {
         language: decl.language().to_owned(),
         command: primary.command.clone(),
@@ -367,6 +380,7 @@ fn to_entry(decl: &LspDeclaration) -> LspEntry {
         workspace: primary.workspace.clone(),
         query_bounds: primary.query_bounds.clone(),
         missing_executable_patterns: primary.missing_executable_patterns.clone(),
+        fallbacks: fallbacks.to_vec(),
     }
 }
 
@@ -487,6 +501,80 @@ mod tests {
             .expect("remove2"),
             LspReport::Removed { removed: false, .. }
         ));
+    }
+
+    /// A seeded language with fallbacks lists each of them after its primary,
+    /// with the members a user needs to install and judge it.
+    #[tokio::test]
+    async fn list_shows_each_fallback_candidate() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_ingest_declarations().await.expect("seed");
+        let stored = db.lsp_declaration("python").await.expect("python");
+        let [_, fallbacks @ ..] = stored.candidates() else {
+            panic!("python declares no candidate");
+        };
+        assert!(
+            !fallbacks.is_empty(),
+            "python ships no fallback: {stored:?}"
+        );
+        let LspReport::List { entries, .. } = dispatch(&db, LspAction::List { limit: None })
+            .await
+            .expect("list")
+        else {
+            panic!("expected List");
+        };
+        let python = entries
+            .iter()
+            .find(|e| e.language == "python")
+            .expect("python listed");
+        let listed = serde_json::to_value(python).expect("json");
+        assert_eq!(
+            listed["fallbacks"],
+            serde_json::to_value(fallbacks).expect("json"),
+            "{listed}"
+        );
+        assert_eq!(listed["fallbacks"][0]["command"], "pyright-langserver");
+        assert!(
+            listed["fallbacks"][0]["install_hint"].is_string(),
+            "{listed}"
+        );
+    }
+
+    /// `lsp add` declares one server. Over a language whose stored row holds
+    /// fallbacks it refuses, names them, and leaves the row as it was.
+    #[tokio::test]
+    async fn add_refuses_to_drop_a_languages_fallbacks() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_ingest_declarations().await.expect("seed");
+        let before = db.lsp_declaration("python").await.expect("python");
+        assert!(before.candidates().len() > 1, "{before:?}");
+        let err = dispatch(
+            &db,
+            LspAction::Add {
+                language: "python".into(),
+                command: "x".into(),
+                args: vec![],
+                root_markers: vec![],
+                install_hint: None,
+                initialization_options: None,
+                send_process_id: None,
+                experimental_capabilities: None,
+                ready_signals: vec![],
+                ready_failures: vec![],
+                private_home: false,
+                workspace: None,
+                query_bounds: None,
+                missing_executable_patterns: Vec::new(),
+            },
+        )
+        .await
+        .expect_err("an add that drops fallbacks is refused");
+        let said = format!("{err:#}");
+        assert!(
+            said.contains("pyright-langserver") && said.contains("hylla lsp remove python"),
+            "{said}"
+        );
+        assert_eq!(db.lsp_declaration("python").await.expect("python"), before);
     }
 
     /// The developer's own state: a hand-added rust row the seed keeps as an edit. `lsp reset`
