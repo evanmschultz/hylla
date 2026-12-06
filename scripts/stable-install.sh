@@ -43,10 +43,12 @@
 # set it must be an absolute path to an existing real folder that is not a link; anything else is
 # refused before any step.
 #
-# Exit codes: 0 done; 2 nothing done (bad input, backups folder, log folder or install id); 3 the
-# app did not quit, came back, or was opened again before the swap; nothing swapped, old app
-# opened again; 4 backup failed, or a check of it could not be trusted, old app reopened; 5
-# the new parts could not be staged, nothing swapped, old app reopened; at each stop after the
+# Exit codes: 0 done; 2 nothing done (bad input, backups folder, log folder or install id, or the
+# process list cannot be read before the ask); 3 the app did not quit, came back, or was opened
+# again before the swap; nothing swapped, old app opened again, but not at a give-up while the
+# app's old process may still run; 4 backup failed, or a check of it could not be trusted, old app
+# reopened; 5 the new parts could not be staged, nothing swapped, old app reopened; at each stop
+# after the
 # ask and before the swap that would end 2, 3, 4, 5 or 7, a reopen of the old app that fails ends
 # with 8 instead, nothing swapped; 6 the swap failed and the
 # old parts were put back, or an earlier install is unfinished (run --recover), or --recover could
@@ -70,8 +72,9 @@
 #     running".
 #   - The app is the process Launch Services lists for its bundle (`lsappinfo`, read only). When
 #     that read fails, or names a pid that is not a process of the app's file, the app is a process
-#     of the app's file whose parent is launchd. When the read works and lists nothing, no process
-#     is the app. Other processes of that file (the `hylla` command through the link the app
+#     of the app's file whose parent is launchd or is not found. When the read works and lists
+#     nothing, no process is the app. A process's file is the program name `ps -o comm` reports,
+#     which is its argv[0]. Other processes of that file (the `hylla` command through the link the app
 #     installs, and the board servers it starts) are not the app.
 #   - The quit is seen only when the app is not found as above AND each pid the app had when it was
 #     asked to quit no longer runs the app's file (`ps -p`, read only): Launch Services may drop
@@ -83,7 +86,10 @@
 #     check and, when it has the text index `nodes_fts`, that index's own check.
 #   - On any stop after the ask and before the swap (a give-up, an unknown state that does not
 #     clear, an app seen again, any failed step) it changes nothing and opens the old app again
-#     with `open -g`, which changes nothing for an app that runs, and its log says so. After a
+#     with `open -g`, which changes nothing for an app that runs, and its log says so. One
+#     exception: a give-up while the app is not listed but its old pid may still run the app's
+#     file opens nothing, so that no second app starts on the databases that process may still
+#     close; the log says so. After a
 #     short wait the log says whether the old app runs. When `open` fails, the install ends 8.
 #   - The backup never copies a per-launch secret or a dead handle: the control token and the
 #     sockets are left out. It does copy `remote-link.json` (the key the paired phones use),
@@ -408,13 +414,15 @@ tell() {
   if test -n "$LOG"; then say "$*"; else printf '%s\n' "$*"; fi
 }
 
-# The running processes as "pid elapsed-time program" lines. LC_ALL=C keeps the time's form.
+# The running processes as "pid elapsed-time program" lines. LC_ALL=C keeps the time's form. The
+# program is what `ps -o comm` reports: the process's argv[0].
 app_proc_lines() { LC_ALL=C ps -axo pid=,etime=,comm=; }
 
 # The running processes as "pid parent-pid" lines. The app's file also runs as programs that are
 # not the app and do not end when it quits: the `hylla` command through its link, and an agent's
 # board server and gate that command starts. Each of those is a child of the program that started
-# it; the app, opened through Launch Services, is a child of launchd (pid 1). No process's
+# it; the app, opened through Launch Services, is a child of launchd (pid 1). A process whose parent
+# is not found in this list counts as the app. No process's
 # arguments are read: they may hold secrets.
 app_proc_parents() { LC_ALL=C ps -axo pid=,ppid=; }
 
@@ -2123,8 +2131,15 @@ install_main() {
   if test "$plan" != cli; then
   local limit=$WAIT_LIMIT_S line
   # The app's own pids, so its quit is seen only when they no longer run.
+  local listed
+  # Without these pids the quit could be taken from Launch Services alone; read once more, then stop
+  # before the ask, while nothing has changed.
+  listed="$(app_lines 2>/dev/null)" || listed="$(app_lines 2>/dev/null)" || {
+    say "ABORT: the process list cannot be read, so the app's quit could not be seen; nothing done"
+    exit 2
+  }
   APP_PIDS=''
-  while read -r line; do APP_PIDS+="${line%% *} "; done < <(app_lines 2>/dev/null || :)
+  while read -r line; do test -z "$line" || APP_PIDS+="${line%% *} "; done <<< "$listed"
   if ! ask_app; then
     say 'Automatic update request unavailable; waiting for a hand quit'
     limit=$HAND_QUIT_LIMIT_S
@@ -2136,6 +2151,11 @@ install_main() {
     waited=$((waited + 2))
     if test "$waited" -ge "$limit"; then
       say "GAVE UP after ${limit}s; nothing done"
+      # A second app must not start on the databases the old process may still be closing.
+      if { app_state; test "$?" = 1; } && old_app_pid_runs; then
+        say "The app is not listed, but the old app's process may still run; it is not opened again"
+        exit 3
+      fi
       reopen || exit 8
       exit 3
     fi
@@ -2150,12 +2170,14 @@ install_main() {
     fi
   done
   say "APP QUIT seen after ${waited}s"
+  # Another process of the app's file may take one of these pids now.
+  APP_PIDS=''
   old_bundle_count
   fi
 
   # Refuse a replaced backup destination after the quit wait; it does not own the lock.
   if ! backups_dir_resolve install; then
-    say "ABORT: $WHY; old app reopened, nothing changed"
+    say "ABORT: $WHY; nothing changed"
     reopen || exit 8
     exit 2
   fi
@@ -2169,7 +2191,7 @@ install_main() {
   STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
   # A folder without a whole stamp in its name is one no later run reads as this script's own.
   if ! [[ $STAMP =~ $STAMP_RE ]]; then
-    say "ABORT: cannot make a backup stamp; old app reopened, nothing changed"
+    say "ABORT: cannot make a backup stamp; nothing changed"
     reopen || exit 8
     exit 4
   fi
@@ -2179,7 +2201,7 @@ install_main() {
   OWN_B_ID="$(stat_id "$B")" || OWN_B_ID=''
   # The partner word is the fixed name the marker format asks for; no such folder is made.
   if ! marker_write "$B" backup "$STAMP" "$INSTALL_ID" "prev-$STAMP" "${DBS// /,}"; then
-    say "ABORT: cannot write the backup marker; old app reopened, nothing changed"
+    say "ABORT: cannot write the backup marker; nothing changed"
     reopen || exit 8
     exit 4
   fi
@@ -2224,13 +2246,13 @@ install_main() {
       "$DATA/" "$B/" || { say "BACKUP FAILED: rsync"; ok=0; }
   fi
   if test "$ok" != 1; then
-    say "ABORT before swap: old app reopened, nothing changed"
+    say "ABORT before swap: nothing changed"
     reopen || exit 8
     exit 4
   fi
   # Every copy passed its check: only now is the backup published as complete.
   if ! publish_complete "$B" "$INSTALL_ID"; then
-    say "ABORT before swap: cannot mark the backup complete; old app reopened, nothing changed"
+    say "ABORT before swap: cannot mark the backup complete; nothing changed"
     reopen || exit 8
     exit 4
   fi
@@ -2245,15 +2267,16 @@ install_main() {
   local had=0 stage_app=$APP stage_cli=$CLI
   if present "$installed"; then had=1; fi
   transaction_paths
-  mkdir -m 700 -- "$TX_RECORD" "$TX_APP" "$TX_CLI" || { reopen || exit 8; exit 5; }
-  if test "$plan" != cli; then stage_app="$TX_APP/new.app"; ditto "$NEW_APP" "$stage_app" || { discard_transaction_dirs; reopen || exit 8; exit 5; }; fi
-  if test "$plan" != app; then stage_cli="$TX_CLI/new"; cp -p "$NEW_CLI" "$stage_cli" || { discard_transaction_dirs; reopen || exit 8; exit 5; }; fi
-  verify_incoming "$4" "$stage_cli" "$stage_app" && test "$(receipt_parts "$4")" = "$incoming" || { discard_transaction_dirs; reopen || exit 8; exit 5; }
+  local stage_failed='ABORT: cannot stage the new parts; nothing changed'
+  mkdir -m 700 -- "$TX_RECORD" "$TX_APP" "$TX_CLI" || { say "$stage_failed"; reopen || exit 8; exit 5; }
+  if test "$plan" != cli; then stage_app="$TX_APP/new.app"; ditto "$NEW_APP" "$stage_app" || { say "$stage_failed"; discard_transaction_dirs; reopen || exit 8; exit 5; }; fi
+  if test "$plan" != app; then stage_cli="$TX_CLI/new"; cp -p "$NEW_CLI" "$stage_cli" || { say "$stage_failed"; discard_transaction_dirs; reopen || exit 8; exit 5; }; fi
+  verify_incoming "$4" "$stage_cli" "$stage_app" && test "$(receipt_parts "$4")" = "$incoming" || { say "$stage_failed"; discard_transaction_dirs; reopen || exit 8; exit 5; }
   test "$plan" = app || old_cli_src=$src
   test "$plan" = cli || old_mac_src=$src
-  printf '{"format":1,"hylla_source_commit":"%s","mac_source_commit":"%s","hylla_sha256":"%s","mac_program_sha256":"%s","mac_bundle_sha256":"%s","ios_build_number":"%s"}\n' "$old_cli_src" "$old_mac_src" "$cli_hash" "$mac_hash" "$bundle_hash" "$ios" > "$TX_RECORD/new" || { discard_transaction_dirs; reopen || exit 8; exit 5; }
+  printf '{"format":1,"hylla_source_commit":"%s","mac_source_commit":"%s","hylla_sha256":"%s","mac_program_sha256":"%s","mac_bundle_sha256":"%s","ios_build_number":"%s"}\n' "$old_cli_src" "$old_mac_src" "$cli_hash" "$mac_hash" "$bundle_hash" "$ios" > "$TX_RECORD/new" || { say "$stage_failed"; discard_transaction_dirs; reopen || exit 8; exit 5; }
   local aid cid rid
-  aid=$(stage_id "$TX_APP") && cid=$(stage_id "$TX_CLI") && rid=$(stage_id "$TX_RECORD") || { reopen || exit 8; exit 5; }
+  aid=$(stage_id "$TX_APP") && cid=$(stage_id "$TX_CLI") && rid=$(stage_id "$TX_RECORD") || { say "$stage_failed"; reopen || exit 8; exit 5; }
   # Staging takes time. An app opened meanwhile must not have its bundle moved, and must not be
   # taken for the new app after the swap.
   if test "$plan" != cli && app_or_its_pid_runs; then
@@ -2262,7 +2285,7 @@ install_main() {
     reopen || exit 8
     exit 3
   fi
-  printf '%s %s %s %s %s %s\n' "$INSTALL_ID" "$plan" "$had" "$aid" "$cid" "$rid" > "$TX_RECORD/journal" && ln "$TX_RECORD/journal" "$JOURNAL" || { discard_transaction_dirs; reopen || exit 8; exit 5; }
+  printf '%s %s %s %s %s %s\n' "$INSTALL_ID" "$plan" "$had" "$aid" "$cid" "$rid" > "$TX_RECORD/journal" && ln "$TX_RECORD/journal" "$JOURNAL" || { say "$stage_failed"; discard_transaction_dirs; reopen || exit 8; exit 5; }
   # What the live check compares with: the control socket and the refusal file before the new app
   # can start, and the moment of the swap.
   LIVE_SOCKET_BEFORE="$(socket_mark)"
