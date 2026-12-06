@@ -2777,6 +2777,18 @@ where
             }
             cs.edges.extend(bodies.edges);
         }
+        // Before the carry-over keeps unchanged rows out of `cs.nodes`, so each
+        // gap's declaration is still there to place. With no server nothing
+        // was asked, so no record is kept and the next ingest asks every file.
+        let gap_files = lease.as_ref().and_then(|_| {
+            checkpoint_receipt::gap_files(
+                &cs.nodes,
+                &unresolved_imports,
+                &re_export_gaps,
+                &call_hierarchy_gaps,
+                &declared_body_gaps,
+            )
+        });
 
         if let Some(mut finished) = lease.take() {
             finished.sessions().set_trace(trace.sink("lsp.close"));
@@ -2820,22 +2832,15 @@ where
             },
             rules: embedding_rules.clone(),
         };
-        let kept_against = match (same_candidate_checkpoint, checkpoint.as_ref()) {
-            (Some(retried), _) => checkpoint_receipt::decode_seed(&retried.receipt_seed)
+        let kept_against = match same_candidate_checkpoint {
+            Some(retried) => checkpoint_receipt::decode_seed(&retried.receipt_seed)
                 .ok()
                 .and_then(|seed| seed.kept_against),
-            (None, Some(base))
-                if Some(base.candidate_snapshot) == head
-                    && base.state == IngestCheckpointState::Finalized =>
-            {
-                checkpoint_receipt::decode_seed(&base.receipt_seed)
-                    .ok()
-                    .map(|seed| seed.declaration())
-                    .filter(|declared| {
-                        declared.embedding != checkpoint_receipt::EmbeddingDeclaration::Unrecorded
-                    })
-            }
-            _ => None,
+            None => checkpoint_receipt::finalized_base_seed(checkpoint.as_ref(), head)
+                .map(|seed| seed.declaration())
+                .filter(|declared| {
+                    declared.embedding != checkpoint_receipt::EmbeddingDeclaration::Unrecorded
+                }),
         };
         // On the carry-over's rows, so every node that changed, and every one
         // whose summary is owed, gets a new generation. A node owing a first
@@ -3148,6 +3153,7 @@ where
             doc_links,
             embedding_declaration: declaration.embedding,
             kept_against,
+            gap_files,
         };
         let receipt_seed = encode_seed(&seed).map_err(|source| IngestError::CheckpointReceipt {
             detail: source.to_string(),
@@ -8912,6 +8918,45 @@ mod tests {
         );
     }
 
+    /// A declaration the ready server placed no callable at is stored by its
+    /// declaration's file.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_hierarchy_gap_stores_its_declarations_file_as_a_gap_file() {
+        let artifact = ArtifactRef::new("github.com/me/gap-file-call", "main").unwrap();
+        let lib = format!("{LOADING_LIB}\npub fn hidden () -> i32 {{\n    2\n}}\n");
+        let (storage, outcome) = ingest_lib_with_server(
+            &lib,
+            loading_server(std::time::Duration::ZERO, ""),
+            session_bounds(std::time::Duration::from_secs(30)),
+            &artifact,
+        )
+        .await;
+        let report = outcome.expect("ingest");
+        assert_eq!(report.call_hierarchy_gaps.len(), 1, "{report:?}");
+        assert!(report.unresolved_imports.is_empty(), "{report:?}");
+        assert_eq!(
+            stored_gap_files(&storage, &artifact).await,
+            Some(BTreeSet::from([Utf8PathBuf::from("lib.rs")]))
+        );
+    }
+
+    /// An ingest no language server served asked nothing, so it stores no
+    /// record of gap files and the next ingest asks every file.
+    #[tokio::test]
+    async fn an_ingest_with_no_server_stores_no_gap_file_record() {
+        let dir = eligible_rust_repo();
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/gap-file-serverless", "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let report = embedding_pipeline(storage.clone(), blobs)
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("ingest");
+        assert!(report.unresolved_imports.is_empty(), "{report:?}");
+        assert_eq!(stored_gap_files(&storage, &artifact).await, None);
+    }
+
     /// Commits `files` on `main` on top of its head, checking them out too.
     fn commit_next(root: &Utf8Path, files: &[(&str, &str)]) {
         let repo = gix::open(root.as_std_path()).expect("open");
@@ -9525,6 +9570,45 @@ mod tests {
         assert!(
             Storage::get_artifact(&storage, &artifact).await.is_ok(),
             "the ingest did not publish the artifact"
+        );
+    }
+
+    /// What the next ingest reads of the base's stored gap files: the
+    /// finalized seed of the ingest that published the head.
+    async fn stored_gap_files(
+        storage: &SqliteStorage,
+        artifact: &ArtifactRef,
+    ) -> Option<BTreeSet<Utf8PathBuf>> {
+        let head = Storage::get_artifact(storage, artifact)
+            .await
+            .expect("the ingest published the artifact")
+            .latest_version;
+        let checkpoint = Storage::ingest_checkpoint(storage, artifact)
+            .await
+            .expect("checkpoint read")
+            .expect("the ingest's checkpoint");
+        checkpoint_receipt::finalized_base_seed(Some(&checkpoint), Some(head))
+            .expect("the published ingest's seed decodes")
+            .gap_files
+    }
+
+    /// An import the server could not follow is stored by its file with the
+    /// graph, so the next ingest can ask that file again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unresolved_import_stores_its_file_as_a_gap_file() {
+        let artifact = ArtifactRef::new("github.com/me/gap-file-import", "main").unwrap();
+        let (storage, outcome) = ingest_lib_with_server(
+            PACKAGE_ONLY_LIB,
+            loading_server_declared(std::time::Duration::ZERO, "", |candidate| candidate),
+            session_bounds(std::time::Duration::from_secs(30)),
+            &artifact,
+        )
+        .await;
+        let report = outcome.expect("package-only imports are never a refusal");
+        assert_eq!(report.unresolved_imports.len(), 1, "{report:?}");
+        assert_eq!(
+            stored_gap_files(&storage, &artifact).await,
+            Some(BTreeSet::from([Utf8PathBuf::from("lib.rs")]))
         );
     }
 
