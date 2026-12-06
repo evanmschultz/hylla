@@ -95,7 +95,7 @@ v_units[7]{id,unit,detail}:
   V4,"typed query predicates","as_of_version→comparison predicates (snapshot =/<=/>=/</>, version ranges, git-hash-range→ordinal range); as_of = sugar; consumer scenario: time-travel deps context (query dep version project actually uses, replaces context7-style lookups)"
   V5,"contained-arm ambiguity","contained-arm ambiguity = typed fail-loud error. GDD edits act only on the paired copy; a live-graph edit leg is a conformance defect, not an interim design"
   V6,"CLI snapshot default","ingest-count semantics; snapshots are never wall-clock"
-  V7,"ingest reconcile + dirty-tree guard","ingest never cleans GDD working state: working rows → fail-loud REFUSAL, read-and-report only, NO auto-clean; cleanup only under an explicit recorded override committing inside the candidate-apply txn; dirty-git-tree ingest = typed reject default + explicit allow_dirty override; external-commit DETECTION = roadmap only"
+  V7,"ingest reconcile + dirty-tree guard","ingest never cleans GDD working state: working rows → fail-loud REFUSAL, read-and-report only, NO auto-clean; cleanup only under an explicit recorded override committing inside the candidate-apply txn; dirty-git-tree ingest = typed reject, no override; external-commit DETECTION = roadmap only"
 ```
 
 ### Track Q — quality/refactor (audit-sourced 2026-07-12; full reports in workflow journal)

@@ -11,8 +11,7 @@
 //! after the artifact's current max; first ingest = band 1) — the KILLED
 //! unix-timestamp default is gone. Release identity is a SEPARATE axis:
 //! optional `--release-version`/`--release-label` is recorded write-once in the
-//! snapshot↔version mapping, except for `--allow-dirty` ingests (F11), which
-//! claim none. A git ingest records the raw commit `git_hash` AND — when no
+//! snapshot↔version mapping. A git ingest records the raw commit `git_hash` AND — when no
 //! explicit `--release-version` is given — the HEAD first-parent `ordinal` as a
 //! scheme-tagged `GitOrdinal` release value (reversing the
 //! `version=NULL` interim). An explicit `--release-version` takes
@@ -248,12 +247,6 @@ pub struct IngestArgs {
     /// release number.
     #[arg(long)]
     pub release_label: Option<String>,
-    /// Ingest without recording any snapshot↔version mapping row (F11): a
-    /// dirty work tree matches no commit, so claiming a release identity for
-    /// it would be a lie. Suppresses the row even when `--release-version` is
-    /// given; no effect on non-git ingests (which already record no row).
-    #[arg(long)]
-    pub allow_dirty: bool,
     /// Bind this DOI to the ingested paper's `doc.Doc` root, so a later
     /// `hylla ingest retractions` run can match a retraction to that paper.
     ///
@@ -296,11 +289,7 @@ pub struct IngestArgs {
     #[arg(long = "ignore")]
     pub ignore: Vec<String>,
     /// Write LSP request events to this new JSONL file. No path disables the file.
-    #[arg(
-        long,
-        requires = "request_trace_capacity",
-        conflicts_with = "allow_dirty"
-    )]
+    #[arg(long, requires = "request_trace_capacity")]
     pub request_trace_path: Option<Utf8PathBuf>,
     /// Maximum queued trace events. Required with the trace path.
     #[arg(long, requires = "request_trace_path")]
@@ -348,16 +337,12 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     // Matched exhaustively so a fourth tier fails to COMPILE rather than
     // silently inheriting whichever behaviour a wildcard named.
     let request_trace = match (&args.request_trace_path, args.request_trace_capacity) {
-        (Some(path), Some(capacity)) if !args.allow_dirty => {
-            Some(hylla_ingest::lsp::trace::TraceDeclaration {
-                path: path.clone(),
-                capacity,
-            })
-        }
+        (Some(path), Some(capacity)) => Some(hylla_ingest::lsp::trace::TraceDeclaration {
+            path: path.clone(),
+            capacity,
+        }),
         (None, None) => None,
-        _ => anyhow::bail!(
-            "request trace requires a path and capacity, and cannot use --allow-dirty"
-        ),
+        _ => anyhow::bail!("request trace requires a path and capacity"),
     };
     let embed_content = match args.mode {
         IngestMode::Full => return Err(EnrichmentUnavailable.into()),
@@ -511,32 +496,25 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     };
     // The mapping publishes in the SAME transaction as the graph head, so a
     // mapping the store would refuse — this commit already ingested — refuses
-    // the whole ingest before any write instead of after it. A dirty tree
-    // matches no commit, so `--allow-dirty` claims no release identity (F11).
+    // the whole ingest before any write instead of after it.
     // The refusal is lifted out of `IngestError`: its transparent variant
     // forwards `source()`, so left wrapped the typed refusal is never a chain
     // element and `--json` could not report it as data.
-    let ingested = if args.allow_dirty {
-        pipeline
-            .ingest_allow_dirty(&args.repo, artifact.clone(), snapshot, true)
-            .await
-    } else {
-        let mapping = release_mapping(
-            snapshot,
+    let mapping = release_mapping(
+        snapshot,
+        &args.repo,
+        release_version,
+        args.release_label.clone(),
+    )?;
+    let ingested = pipeline
+        .ingest_with_publication_and_trace(
             &args.repo,
-            release_version,
-            args.release_label.clone(),
-        )?;
-        pipeline
-            .ingest_with_publication_and_trace(
-                &args.repo,
-                artifact.clone(),
-                snapshot,
-                mapping,
-                request_trace.as_ref(),
-            )
-            .await
-    };
+            artifact.clone(),
+            snapshot,
+            mapping,
+            request_trace.as_ref(),
+        )
+        .await;
     let report = ingested
         .map_err(|err| match err {
             IngestError::LanguageServerMissing(missing) => anyhow::Error::new(missing),
@@ -810,7 +788,6 @@ mod tests {
                 artifact_id: Some("github.com/hylla-io/cli-ingest-fixture".to_string()),
                 release_version: None,
                 release_label: None,
-                allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
                 request_trace_path: None,
@@ -869,7 +846,6 @@ mod tests {
             artifact_id: Some(artifact_id.to_string()),
             release_version: None,
             release_label: None,
-            allow_dirty: false,
             doi: None,
             split_max_chars: None,
             request_trace_path: None,
@@ -1043,7 +1019,6 @@ mod tests {
                 artifact_id: Some("github.com/hylla-io/pdf-wiring-fixture".to_string()),
                 release_version: None,
                 release_label: None,
-                allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
                 request_trace_path: None,
@@ -1122,7 +1097,6 @@ mod tests {
                 artifact_id: Some("github.com/hylla-io/pdf-gate-row".to_string()),
                 release_version: None,
                 release_label: None,
-                allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
                 request_trace_path: None,
@@ -1166,7 +1140,6 @@ mod tests {
                 artifact_id: Some(String::new()),
                 release_version: None,
                 release_label: None,
-                allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
                 request_trace_path: None,
@@ -1217,9 +1190,9 @@ mod tests {
 
     // Each child needs its own test budget and post-exit cleanup check.
     #[test]
-    fn file_db_config_leaves_nothing_behind_after_allow_dirty() {
+    fn file_db_config_leaves_nothing_behind_after_dirty_tree_refusal() {
         assert_file_db_config_leaves_nothing_behind(
-            "allow_dirty_records_no_mapping_row_even_with_release_version",
+            "a_dirty_tree_is_refused_naming_its_files_and_writes_nothing",
         );
     }
 
@@ -1366,7 +1339,6 @@ mod tests {
             artifact_id: Some("github.com/hylla-io/monotonic".to_string()),
             release_version: None,
             release_label: None,
-            allow_dirty: false,
             doi: None,
             split_max_chars: None,
             request_trace_path: None,
@@ -1419,7 +1391,6 @@ mod tests {
                 artifact_id: Some("github.com/hylla-io/release".to_string()),
                 release_version: Some("1.2.3".to_string()),
                 release_label: None,
-                allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
                 request_trace_path: None,
@@ -1466,7 +1437,6 @@ mod tests {
                 artifact_id: Some("github.com/hylla-io/labelled".to_string()),
                 release_version: None,
                 release_label: Some("rc.1".to_string()),
-                allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
                 request_trace_path: None,
@@ -1490,25 +1460,33 @@ mod tests {
         assert_eq!(rows[0].git_hash, None);
     }
 
-    /// F11: `allow_dirty` records NO mapping row even when `--release-version`
-    /// is supplied — a dirty tree matches no commit, so it claims no release
-    /// identity. `snapshot_versions` stays empty.
+    /// Ingest refuses a dirty git tree before any write, and the refusal
+    /// names every dirty file: an edited tracked file and an untracked one
+    /// alike. No flag lets a dirty tree through.
     #[tokio::test]
-    async fn allow_dirty_records_no_mapping_row_even_with_release_version() {
-        let (_repo_dir, repo) = tiny_repo();
+    async fn a_dirty_tree_is_refused_naming_its_files_and_writes_nothing() {
+        use hylla_fe_api::testing::git_repo::GitRepo;
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        let git = GitRepo::init(repo_dir.path());
+        let committed: &[(&str, &[u8])] = &[("NOTES.md", b"# Notes\n\nOne paragraph.\n")];
+        git.commit("main", None, committed);
+        git.checkout("main", committed);
+        git.write_file("NOTES.md", b"# Notes\n\nEdited, not committed.\n");
+        git.write_file("EXTRA.md", b"# Extra\n\nNever committed.\n");
+        let repo = camino::Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).unwrap();
         let data_dir = tempfile::tempdir().unwrap();
         let (_config_dir, config_path) =
             write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
-        run(
+        let err = run(
             &config_path,
             IngestArgs {
                 repo,
                 mode: IngestMode::Embeddings,
                 artifact_id: Some("github.com/hylla-io/dirty".to_string()),
                 release_version: Some("9.9.9".to_string()),
-                release_label: Some("rc.1".to_string()),
-                allow_dirty: true,
+                release_label: None,
                 doi: None,
                 split_max_chars: None,
                 request_trace_path: None,
@@ -1519,14 +1497,26 @@ mod tests {
             },
         )
         .await
-        .expect("ingest with allow_dirty");
+        .expect_err("a dirty tree must be refused");
+        let refusal = format!("{err:#}");
+        for name in ["EXTRA.md", "NOTES.md"] {
+            assert!(refusal.contains(name), "{name} not named: {refusal}");
+        }
+        assert!(refusal.contains("is dirty"), "{refusal}");
 
         let storage = common::open_storage(&config_path).await.unwrap();
         let artifact = ArtifactRef::new("github.com/hylla-io/dirty", "main").unwrap();
+        assert!(
+            matches!(
+                Storage::get_artifact(&storage, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "a refused ingest must write nothing"
+        );
         let rows = Storage::snapshot_versions(&storage, &artifact)
             .await
             .unwrap();
-        assert!(rows.is_empty(), "allow_dirty must record no row: {rows:?}");
+        assert!(rows.is_empty(), "a refused ingest records no row: {rows:?}");
     }
 
     /// REFUTE-1 lock: a malformed/overflowing `--release-version` is rejected
@@ -1550,7 +1540,6 @@ mod tests {
                 artifact_id: Some("github.com/hylla-io/overflow".to_string()),
                 release_version: Some("9223.0.0".to_string()),
                 release_label: None,
-                allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
                 request_trace_path: None,
@@ -1612,7 +1601,6 @@ mod tests {
                 artifact_id: Some("github.com/hylla-io/badver".to_string()),
                 release_version: Some("1.2.x".to_string()),
                 release_label: None,
-                allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
                 request_trace_path: None,
@@ -1866,7 +1854,6 @@ mod tests {
                 artifact_id: Some("github.com/hylla-io/doi-nofatal".to_string()),
                 release_version: None,
                 release_label: None,
-                allow_dirty: false,
                 doi: Some("10.5/z".to_string()),
                 split_max_chars: None,
                 request_trace_path: None,
