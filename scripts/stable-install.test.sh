@@ -2028,7 +2028,7 @@ t_k_every_stop_before_the_swap_opens_the_old_app_again() (
             }
             want=3 line="ABORT: the app was seen again after the quit" ;;
           backups-folder-gone)
-            ask() { rm -- "$CASE/running" && rmdir -- "$BK"; }; want=2 line="old app reopened, nothing changed" ;;
+            ask() { rm -- "$CASE/running" && rmdir -- "$BK"; }; want=2 line="ABORT: the backups folder is missing or not a folder: $BK; nothing changed" ;;
           unusable-stamp) stamp_is ''; want=4 line="cannot make a backup stamp" ;;
           backup-fails)
             text_index_check() { WHY='stand-in: the index does not match its rows'; return 1; }
@@ -2038,7 +2038,7 @@ t_k_every_stop_before_the_swap_opens_the_old_app_again() (
           opened-during-the-backup)
             rsync() { command rsync "$@" && touch "$CASE/running"; }
             want=3 line="ABORT: the app was opened again during the backup" ;;
-          staging-fails) ditto() { return 1; }; want=5 line="WAITING for the app to quit" ;;
+          staging-fails) ditto() { return 1; }; want=5 line="ABORT: cannot stage the new parts; nothing changed" ;;
           opened-while-staging)
             ditto() { command ditto "$@" && touch "$CASE/running"; }
             want=3 line="opened again while the new parts were staged" ;;
@@ -2052,6 +2052,7 @@ t_k_every_stop_before_the_swap_opens_the_old_app_again() (
         (ask_app() { ask; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null > "$OUT" 2>&1 || RC=$?
         test "$RC" = "$want" || fail "$name, open $opens: exit code $RC, wanted $want: $(<"$CASE/install.log")"
         grep -qF "$line" "$CASE/install.log" || fail "$name, open $opens: the log lacks: $line"
+        ! grep -qF "old app reopened" "$CASE/install.log" || fail "$name, open $opens: the log says the old app was reopened before the reopen ran"
         if test "$opens" = works; then
           want_opened_again "$look"
         else
@@ -2094,7 +2095,9 @@ t_k_wait_limits() (
 # asked no longer runs the app's file. That pid is read with `ps -p`, which ends 1 with nothing
 # printed when no process has it; any other failed read is an unknown state and reads as
 # "running". Each case names what `ps -p 4242` prints and how it ends, read by read once the app
-# is no longer listed, and the exit code and the line the log must hold.
+# is no longer listed, and the exit code and the line the log must hold. At the give-up the old app
+# is not opened again while only its old pid holds the wait, running or unknown: that process may
+# still close its databases, and a second app must not start on them.
 t_k_quit_is_seen_only_when_the_app_pid_is_gone() (
   local name want line
   for name in pid-gone-after-two-reads pid-never-goes pid-read-fails pid-taken-by-another-program; do
@@ -2126,10 +2129,53 @@ t_k_quit_is_seen_only_when_the_app_pid_is_gone() (
       test "$(sort -u "$CASE/pid-reads" 2>/dev/null)" = 4242 || fail "$name: ps -p read [$(tr '\n' ' ' < "$CASE/pid-reads" 2>/dev/null)], wanted only the app's pid 4242"
       if test "$want" = 3; then
         test "$(<"$APP_BIN")" = old-app || fail "$name: the old app was moved"
-        test "$(grep -c . "$CASE/opened" 2>/dev/null)" = 1 || fail "$name: the old app was not opened again"
+        test "$(grep -c . "$CASE/opened" 2>/dev/null || echo 0)" = 0 || fail "$name: the old app was opened again while its old process may still run"
+        grep -qF "the old app's process may still run; it is not opened again" "$CASE/install.log" || fail "$name: the log does not say why the old app is not opened again: $(<"$CASE/install.log")"
       fi
     ) || fail "$name"
   done
+)
+
+# The app's own pids are read before the ask, so that its quit is seen only when they no longer
+# run. A process list that cannot be read is read once more; when it still fails, the install stops
+# before the ask with 2 and a log line: without those pids the pid guard would be off.
+t_k_unreadable_process_list_stops_before_the_ask() (
+  setup
+  install_fixture
+  signed_release 12
+  stamp_is "$S1"
+  app_lines() { printf 'read\n' >> "$CASE/list-reads"; return 1; }
+  guard
+  RC=0
+  (ask_app() { touch "$CASE/asked"; rm -- "$CASE/running"; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null > "$OUT" 2>&1 || RC=$?
+  want_rc "$RC" 2
+  grep -qF "ABORT: the process list cannot be read, so the app's quit could not be seen; nothing done" "$CASE/install.log" || fail "the log does not say why: $(<"$CASE/install.log")"
+  test "$(grep -c . "$CASE/list-reads" 2>/dev/null || echo 0)" = 2 || fail "the process list was read $(grep -c . "$CASE/list-reads" 2>/dev/null || echo 0) times, wanted 2"
+  want_gone "$CASE/asked"
+  test -f "$CASE/running" || fail 'the app was asked to quit'
+  test "$(grep -c . "$CASE/opened" 2>/dev/null || echo 0)" = 0 || fail 'open was called'
+  want_old_parts_in_place
+)
+
+# Once the quit is seen, the pids the app had are no longer its own: another process of the app's
+# file may take one of them, as a board server started through the `hylla` link does. The
+# "opened again" checks after the quit look only at the app itself.
+t_k_a_reused_pid_after_the_quit_is_not_the_app() (
+  setup
+  install_fixture
+  signed_release 12
+  stamp_is "$S1"
+  app_pid_line() {
+    if test -f "$CASE/running" || grep -qF "APP QUIT seen" "$CASE/install.log" 2>/dev/null; then
+      printf ' %s %s\n' "$1" "$APP_BIN"
+    else
+      return 1
+    fi
+  }
+  run_install
+  want_rc "$RC" 0
+  ! grep -qF "ABORT: the app was opened again" "$CASE/install.log" || fail "a reused pid was taken for the app: $(<"$CASE/install.log")"
+  test "$(<"$APP_BIN")" = "$(<"$new_app/Contents/MacOS/Hylla")" || fail 'the new app was not swapped in'
 )
 
 # No usable stamp for the backup folder: the install stops before it makes one, with the old app
