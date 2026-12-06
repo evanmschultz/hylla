@@ -104,48 +104,32 @@ impl CodeBuilder {
         let (block_ordinals, gap_ordinals) =
             piece_ordinals(&parsed.blocks, &positions, &parsed.gaps);
 
-        let mut resolved_segments: Vec<Vec<String>> = Vec::with_capacity(parsed.blocks.len());
-        let mut resolved_ids: Vec<NodeId> = Vec::with_capacity(parsed.blocks.len());
-        let mut dedup = SlugDeduper::new();
-        // Each parent's dedup scope key, built once, when its first child
-        // asks for it.
-        let mut child_scopes: Vec<Option<String>> = Vec::with_capacity(parsed.blocks.len());
+        let resolved_segments = resolve_block_segments(&file_segment, &parsed.blocks, &positions);
+        let resolved_ids: Vec<NodeId> = resolved_segments
+            .iter()
+            .map(|segments| ids::build_id(artifact, segments))
+            .collect();
 
         for (i, block) in parsed.blocks.iter().enumerate() {
-            let (parent_segments, parent_id): (Vec<String>, NodeId) = match positions[i].parent {
-                Some(p) => (resolved_segments[p].clone(), resolved_ids[p].clone()),
-                None => (vec![file_segment.clone()], file_id.clone()),
+            let parent_id = match positions[i].parent {
+                Some(p) => &resolved_ids[p],
+                None => &file_id,
             };
-
-            // Scoped by parent path ONLY, deliberately NOT also by
-            // `block.kind`: a `NodeId` carries no kind marker, so
-            // `struct Foo` and `impl Foo` under one parent must be deduped
-            // against EACH OTHER or both mint `Foo` and collide.
-            let scope_key: &str = match positions[i].parent {
-                Some(p) => child_scopes[p].get_or_insert_with(|| parent_segments.join("/")),
-                None => &file_segment,
-            };
-            let slug = dedup.next(scope_key, effective_name(&block.name));
-            let own_segments = child_segments(&parent_segments, &slug);
-            let id = ids::build_id(artifact, &own_segments);
+            let id = &resolved_ids[i];
 
             // A grammar reads a name inside the declaration's bytes, or before
             // them where a binding names a function expression.
             if let Some(at) = block.name_start.filter(|at| *at < block.locator.end_byte) {
                 out.name_starts.push((id.clone(), at));
             }
-            out.nodes.push(decl_node(&id, &scope, block, version));
+            out.nodes.push(decl_node(id, &scope, block, version));
             out.edges.push(contains_edge(
-                &parent_id,
-                &id,
+                parent_id,
+                id,
                 &scope,
                 version,
                 Some(span_of(&block.locator, block_ordinals[i])),
             ));
-
-            resolved_segments.push(own_segments);
-            resolved_ids.push(id);
-            child_scopes.push(None);
         }
 
         // Interstitial pieces: the bytes between a container's blocks, so the
@@ -189,7 +173,11 @@ impl CodeBuilder {
         // tier-1 decls only.
         let mut tier2_ordinals: HashMap<(Option<usize>, &'static str), u32> = HashMap::new();
         for site in &parsed.sites {
-            let enclosing = innermost_enclosing_block(&parsed.blocks, site);
+            let enclosing = innermost_enclosing_block(
+                &parsed.blocks,
+                site.locator.start_byte,
+                site.locator.end_byte,
+            );
             let (parent_segments, parent_id): (&[String], &NodeId) = match enclosing {
                 Some(p) => (&resolved_segments[p], &resolved_ids[p]),
                 None => (std::slice::from_ref(&file_segment), &file_id),
@@ -225,6 +213,60 @@ impl CodeBuilder {
 
         Ok(out)
     }
+}
+
+/// The id segments [`CodeBuilder::build_file`] mints for each of `blocks`,
+/// from the file segment down, in `blocks` order. A slug depends on every
+/// earlier sibling under the same parent, so the whole file is resolved in
+/// one pass.
+fn resolve_block_segments(
+    file_segment: &str,
+    blocks: &[ParsedBlock],
+    positions: &[BlockPos],
+) -> Vec<Vec<String>> {
+    let root = [file_segment.to_owned()];
+    let mut resolved: Vec<Vec<String>> = Vec::with_capacity(blocks.len());
+    let mut dedup = SlugDeduper::new();
+    // Each parent's dedup scope key, built once, when its first child asks
+    // for it.
+    let mut child_scopes: Vec<Option<String>> = Vec::with_capacity(blocks.len());
+    for (block, pos) in blocks.iter().zip(positions) {
+        let parent_segments: &[String] = match pos.parent {
+            Some(p) => &resolved[p],
+            None => &root,
+        };
+        // Scoped by parent path ONLY, deliberately NOT also by `block.kind`:
+        // a `NodeId` carries no kind marker, so `struct Foo` and `impl Foo`
+        // under one parent must be deduped against EACH OTHER or both mint
+        // `Foo` and collide.
+        let scope_key: &str = match pos.parent {
+            Some(p) => child_scopes[p].get_or_insert_with(|| parent_segments.join("/")),
+            None => file_segment,
+        };
+        let slug = dedup.next(scope_key, effective_name(&block.name));
+        let own_segments = child_segments(parent_segments, &slug);
+        resolved.push(own_segments);
+        child_scopes.push(None);
+    }
+    resolved
+}
+
+/// The symbol chain at byte `at` of `parsed`: the id segments
+/// [`CodeBuilder::build_file`] mints below the file segment for the innermost
+/// declaration holding `at`, escaped and deduplicated as there. `None` when
+/// no declaration holds `at`.
+///
+/// A piece split from that declaration carries the same chain with its
+/// ordinal on the last segment; the split size is not in `parsed`, so this
+/// answers the declaration.
+pub fn symbol_chain_at(parsed: &ParsedFile, at: u64) -> Option<Vec<String>> {
+    let block = innermost_enclosing_block(&parsed.blocks, at, at.saturating_add(1))?;
+    let positions = ids::nest(&parsed.blocks);
+    let mut segments =
+        resolve_block_segments(parsed.file_path.as_str(), &parsed.blocks, &positions)
+            .swap_remove(block);
+    segments.remove(0);
+    Some(segments)
 }
 
 /// Stable fallback used in place of a block's raw name when bage found none
@@ -376,14 +418,12 @@ fn family_kind(family: Tier2Family) -> &'static str {
 }
 
 /// Index (into `blocks`) of the innermost tier-1 decl whose byte range fully
-/// encloses `site`, or `None` when no decl encloses it (a top-level statement
-/// — then contained by the file node). Blocks are well-nested, so "innermost"
+/// encloses `start..end`, or `None` when no decl encloses it (a top-level
+/// statement — then contained by the file node). Blocks are well-nested, so "innermost"
 /// is the enclosing block with the greatest `start_byte` (deepest); an exact
 /// `start_byte` tie breaks to the smaller `end_byte`. NEVER by source order —
 /// enclosure is a pure byte-range fact, order-independent.
-fn innermost_enclosing_block(blocks: &[ParsedBlock], site: &ParsedSite) -> Option<usize> {
-    let s = site.locator.start_byte;
-    let e = site.locator.end_byte;
+fn innermost_enclosing_block(blocks: &[ParsedBlock], s: u64, e: u64) -> Option<usize> {
     let mut best: Option<usize> = None;
     for (i, b) in blocks.iter().enumerate() {
         if b.locator.start_byte <= s && e <= b.locator.end_byte {
@@ -806,5 +846,173 @@ mod item_identity_tests {
         let decorated = "@dataclass\nclass A:\n    @staticmethod\n    def m():\n        pass\n\n@cache\ndef g():\n    pass\n";
         let (before, after) = ingest_twice(&parse("m.py", plain), &parse("m.py", decorated));
         assert_eq!(after, before);
+    }
+}
+
+#[cfg(test)]
+mod symbol_chain_tests {
+    use std::collections::HashSet;
+
+    use camino::Utf8Path;
+    use hylla_model::{ArtifactRef, Node, Snapshot};
+
+    use super::{CodeBuilder, decl_kind, symbol_chain_at};
+    use crate::builder::ids;
+    use crate::parser::ParsedFile;
+
+    fn parse(path: &str, src: &str) -> ParsedFile {
+        crate::testing::shipped_parser()
+            .parse_bytes(Utf8Path::new(path), src.as_bytes())
+            .expect("parse")
+    }
+
+    fn offset(src: &str, needle: &str) -> u64 {
+        u64::try_from(src.find(needle).expect(needle)).expect("offset fits in u64")
+    }
+
+    /// The declaration node `build_file` minted that holds byte `at` most
+    /// tightly: the latest start, then the earliest end.
+    fn innermost_minted<'a>(decls: &[&'a Node], at: u64) -> Option<&'a Node> {
+        decls
+            .iter()
+            .copied()
+            .filter(|n| {
+                let l = n.core.locator.as_ref().expect("a declaration is located");
+                l.start_byte <= at && at < l.end_byte
+            })
+            .max_by(|a, b| {
+                let (a, b) = (a.core.locator.as_ref(), b.core.locator.as_ref());
+                let (a, b) = (a.expect("located"), b.expect("located"));
+                a.start_byte
+                    .cmp(&b.start_byte)
+                    .then(b.end_byte.cmp(&a.end_byte))
+            })
+    }
+
+    /// At every byte of each file, and past its end, the chain rebuilds the id
+    /// the builder minted for the innermost declaration there, and is `None`
+    /// where the builder minted none.
+    #[test]
+    fn the_chain_at_every_byte_rebuilds_the_id_the_builder_minted_there() {
+        let cases = [
+            (
+                "lib.rs",
+                "mod outer {\n    fn inner() {}\n}\n\nstruct S;\n\nimpl S {\n    fn m(&self) {}\n}\n\nimpl Foo for S {\n    fn m(&self) {}\n}\n\nmod tests {\n    use super::*;\n}\n",
+            ),
+            (
+                "m.py",
+                "# A note.\nclass A:\n    def m(self):\n        pass\n\n    def m(self):\n        pass\n\n\n@cache\ndef g():\n    class Inner:\n        pass\n",
+            ),
+            (
+                "m.ts",
+                "/** C. */\nexport class C {\n  /** m. */\n  m(): void {}\n}\n\nexport function f() {\n  const g = () => 1;\n}\n",
+            ),
+            (
+                "data.json",
+                "{\"a/b\": {\"c\": 1}, \"d\": [1, {\"e\": 2}]}\n",
+            ),
+        ];
+        let artifact = ArtifactRef::new("github.com/me/chains", "main").expect("artifact");
+        for (path, src) in cases {
+            let parsed = parse(path, src);
+            let out = CodeBuilder::new()
+                .build_file(
+                    &artifact,
+                    Snapshot::committed(1).expect("snapshot"),
+                    &parsed,
+                )
+                .expect("build");
+            let block_places: HashSet<(String, u64, u64)> = parsed
+                .blocks
+                .iter()
+                .map(|b| (decl_kind(&b.kind), b.locator.start_byte, b.locator.end_byte))
+                .collect();
+            let decls: Vec<&Node> = out
+                .nodes
+                .iter()
+                .filter(|n| {
+                    n.core.locator.as_ref().is_some_and(|l| {
+                        block_places.contains(&(n.core.kind.to_string(), l.start_byte, l.end_byte))
+                    })
+                })
+                .collect();
+            assert_eq!(
+                decls.len(),
+                parsed.blocks.len(),
+                "{path}: one node per block"
+            );
+
+            let mut hit: HashSet<&str> = HashSet::new();
+            let end = u64::try_from(src.len()).expect("len fits in u64");
+            for at in (0..=end + 2).chain([u64::MAX]) {
+                let chain = symbol_chain_at(&parsed, at);
+                match (innermost_minted(&decls, at), chain) {
+                    (None, None) => {}
+                    (Some(node), Some(chain)) => {
+                        let mut segments = vec![parsed.file_path.as_str().to_owned()];
+                        segments.extend(chain);
+                        assert_eq!(
+                            ids::build_id(&artifact, &segments),
+                            node.core.id,
+                            "{path} at byte {at}"
+                        );
+                        hit.insert(node.core.id.as_str());
+                    }
+                    (expected, got) => panic!(
+                        "{path} at byte {at}: minted {:?}, chain {got:?}",
+                        expected.map(|n| &n.core.id)
+                    ),
+                }
+            }
+            assert!(!hit.is_empty(), "{path}: some byte lies in a declaration");
+        }
+    }
+
+    /// Named places read as the chain a reader expects: nesting, siblings
+    /// deduplicated across kinds, a nameless declaration, a `/` in a name.
+    #[test]
+    fn named_places_give_their_chains() {
+        let rust = "mod outer {\n    fn inner() {}\n}\n\nstruct S;\n\nimpl S {\n    fn m(&self) {}\n}\n\nimpl Foo for S {\n    fn n(&self) {}\n}\n\nmod tests {\n    use super::*;\n}\n";
+        let python = "class A:\n    def m(self):\n        pass\n";
+        let cases: [(&str, &str, u64, Option<&[&str]>); 9] = [
+            (
+                "lib.rs",
+                rust,
+                offset(rust, "inner"),
+                Some(&["outer", "inner"]),
+            ),
+            ("lib.rs", rust, offset(rust, "struct S"), Some(&["S"])),
+            ("lib.rs", rust, offset(rust, "fn m"), Some(&["S-2", "m"])),
+            (
+                "lib.rs",
+                rust,
+                offset(rust, "fn n"),
+                Some(&["<S as Foo>", "n"]),
+            ),
+            (
+                "lib.rs",
+                rust,
+                offset(rust, "use super"),
+                Some(&["tests", "anonymous"]),
+            ),
+            ("lib.rs", rust, offset(rust, "\n\nstruct") + 1, None),
+            (
+                "lib.rs",
+                rust,
+                u64::try_from(rust.len()).expect("len") + 5,
+                None,
+            ),
+            ("m.py", python, offset(python, "pass"), Some(&["A", "m"])),
+            ("empty.rs", "", 0, None),
+        ];
+        for (path, src, at, expected) in cases {
+            let parsed = parse(path, src);
+            let expected = expected.map(|e| e.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+            assert_eq!(
+                symbol_chain_at(&parsed, at),
+                expected,
+                "{path} at byte {at}"
+            );
+        }
     }
 }

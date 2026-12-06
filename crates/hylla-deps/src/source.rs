@@ -58,6 +58,63 @@ const KNOWN_UPSTREAMS: [(&str, &str); 8] = [
 /// repositories, so its host alone does not name it.
 const CRATES_IO_GIT_INDEX: &str = "github.com/rust-lang/crates.io-index";
 
+/// A Python package name in PEP 503 normal form: each run of `-`, `_` and
+/// `.` becomes one `-`, and every letter is lower case. Every Python index
+/// serves a project under this name, so two spellings of one project share it.
+pub fn pep503_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut in_run = false;
+    for c in name.chars() {
+        if matches!(c, '-' | '_' | '.') {
+            if !in_run {
+                out.push('-');
+            }
+            in_run = true;
+        } else {
+            out.extend(c.to_lowercase());
+            in_run = false;
+        }
+    }
+    out
+}
+
+/// The registry identity of one pin, `<registry>/<name>@<version>`: the same
+/// string in every project that locks it. A pin from a named registry is under
+/// that registry's name (`crates.io`, `npmjs.org`, `pypi.org`, or a private
+/// registry's host). A pin whose lock names no registry is under its
+/// ecosystem's default upstream; no package manager setting (`.npmrc` and the
+/// like) is read. A Python name is in PEP 503 normal form. A Go module is
+/// under `go/`, since its path names it and its lock names no registry.
+///
+/// `None` for a pin with no registry identity: a git, path or other source,
+/// and an unnamed registry of an ecosystem with no default upstream.
+pub fn registry_identity(ecosystem: &str, dep: &crate::manifest::LockedDep) -> Option<String> {
+    let LockSource::Registry(registry) = &dep.source else {
+        return None;
+    };
+    let registry = match (ecosystem, registry) {
+        ("go", _) => "go",
+        (_, RegistryId::Named(name)) => name.as_str(),
+        (_, RegistryId::Assumed) => default_upstream(ecosystem)?,
+    };
+    let name = if ecosystem == "pypi" {
+        pep503_name(&dep.package)
+    } else {
+        dep.package.clone()
+    };
+    Some(format!("{registry}/{name}@{}", dep.version))
+}
+
+/// The public registry a package manager uses when nothing names another.
+fn default_upstream(ecosystem: &str) -> Option<&'static str> {
+    match ecosystem {
+        "cargo" => Some("crates.io"),
+        "npm" => Some("npmjs.org"),
+        "pypi" => Some("pypi.org"),
+        _ => None,
+    }
+}
+
 /// The registry a registry or download URL belongs to: a known host's
 /// upstream, else the host itself, without user info. A URL with no host
 /// names none.
@@ -198,6 +255,128 @@ mod tests {
             );
         }
         assert_eq!(registry_id(""), RegistryId::Assumed);
+    }
+
+    #[test]
+    fn a_python_name_is_in_pep_503_normal_form() {
+        let cases = [
+            ("requests", "requests"),
+            ("Foo_Bar", "foo-bar"),
+            ("Foo.Bar", "foo-bar"),
+            ("foo--_.bar", "foo-bar"),
+            ("Django", "django"),
+            ("zope.interface", "zope-interface"),
+        ];
+        for (name, want) in cases {
+            assert_eq!(pep503_name(name), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_pin_is_named_by_its_registry_identity() {
+        let dep = |package: &str, version: &str, source: LockSource| LockedDep {
+            package: package.to_owned(),
+            version: version.to_owned(),
+            source,
+            checksums: Vec::new(),
+        };
+        let cases = [
+            (
+                "cargo crates.io",
+                "cargo",
+                dep("serde", "1.0.228", named("crates.io")),
+                Some("crates.io/serde@1.0.228"),
+            ),
+            (
+                "cargo private registry",
+                "cargo",
+                dep("inhouse", "0.3.0", named("cargo.corp.example")),
+                Some("cargo.corp.example/inhouse@0.3.0"),
+            ),
+            (
+                "npm",
+                "npm",
+                dep("left-pad", "1.3.0", named("npmjs.org")),
+                Some("npmjs.org/left-pad@1.3.0"),
+            ),
+            (
+                "npm scoped",
+                "npm",
+                dep("@types/node", "20.1.0", named("npmjs.org")),
+                Some("npmjs.org/@types/node@20.1.0"),
+            ),
+            (
+                "pypi in PEP 503 form",
+                "pypi",
+                dep("Foo_Bar", "2.0", named("pypi.org")),
+                Some("pypi.org/foo-bar@2.0"),
+            ),
+            (
+                "pypi private index in PEP 503 form",
+                "pypi",
+                dep("Zope.Interface", "6.0", named("pypi.corp.example")),
+                Some("pypi.corp.example/zope-interface@6.0"),
+            ),
+            (
+                "go module",
+                "go",
+                dep("github.com/google/go-cmp", "v0.6.0", LockSource::ASSUMED),
+                Some("go/github.com/google/go-cmp@v0.6.0"),
+            ),
+            (
+                "git",
+                "cargo",
+                dep("forked", "0.1.0", git("https://github.com/u/forked", "abc")),
+                None,
+            ),
+            (
+                "path",
+                "cargo",
+                dep("app", "0.1.0", LockSource::Path(None)),
+                None,
+            ),
+            (
+                "other",
+                "npm",
+                dep(
+                    "t",
+                    "1.0.0",
+                    LockSource::Other("https://x/t.tgz".to_owned()),
+                ),
+                None,
+            ),
+            (
+                "cargo, no registry named",
+                "cargo",
+                dep("serde", "1.0.228", LockSource::ASSUMED),
+                Some("crates.io/serde@1.0.228"),
+            ),
+            (
+                "npm, no registry named",
+                "npm",
+                dep("a", "1.0.0", LockSource::ASSUMED),
+                Some("npmjs.org/a@1.0.0"),
+            ),
+            (
+                "pypi, no registry named, in PEP 503 form",
+                "pypi",
+                dep("Foo_Bar", "2.0", LockSource::ASSUMED),
+                Some("pypi.org/foo-bar@2.0"),
+            ),
+            (
+                "an ecosystem with no default registry",
+                "maven",
+                dep("a", "1.0.0", LockSource::ASSUMED),
+                None,
+            ),
+        ];
+        for (label, ecosystem, pin, want) in cases {
+            assert_eq!(
+                registry_identity(ecosystem, &pin).as_deref(),
+                want,
+                "{label}"
+            );
+        }
     }
 
     #[test]
