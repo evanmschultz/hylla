@@ -44,8 +44,9 @@ browser as the kit's checklist says: hover, tap, go in, go back, close. Read the
 page that fails the checklist is not shown to him.
 
 **vis-explain: serve and link.**
-The developer runs the server himself: `cargo xtask explain-serve` (this Mac only) or
-`cargo xtask explain-serve --lan` (his other devices too). A page needs no restart of it. Start
+The developer starts the server from the main checkout: `bun tools/explain/serve.ts` for this
+Mac only, or `bun tools/explain/serve.ts --lan --tailscale` for other devices too. See
+`tools/explain/README.md` for the flags. New and edited pages need no restart. Start
 no server of your own that stays, and stop none of his. On the page's card, name the page's URL
 path, such as `/branches/`. Name there what the page marks "not proven" and each question it
 asks him; a question he must answer still goes on your Q card.

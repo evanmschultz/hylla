@@ -498,16 +498,6 @@ pub const RULES: &[Rule] = &[
         why: "`cargo xtask board-db-report`, a report a person runs",
     },
     Rule {
-        pat: Pat::File("xtask/src/explain_serve.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask explain-serve`, the explainer pages' server a person runs",
-    },
-    Rule {
-        pat: Pat::Under("xtask/src/explain_serve/"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask explain-serve`, the explainer pages' server a person runs",
-    },
-    Rule {
         pat: Pat::File("xtask/src/coverage.rs"),
         effects: &[PackageAt("xtask/"), LocalTool],
         why: "the coverage floor's judge, which only `cargo xtask ci` runs",
