@@ -448,6 +448,7 @@ impl HyllaServer {
             self.eligibility()?,
             &bounded.artifact_ref,
             bounded.at,
+            &|kind| super::search::visible(self.scope(), kind, None),
         )
         .await?;
         let (max, released) = limit(params.claim.as_ref());
@@ -489,23 +490,36 @@ impl HyllaServer {
         let node_id = super::search::parse_node_id(params.node_id.clone());
         let scope = Scope::Artifact(bounded.artifact_ref.clone());
         let adapter = super::enrich::StorageAdapter(self.storage());
-        let ctx = hylla_enrich::handlers::context::enrichment_context(
+        let visible = |kind: &str| super::search::visible(self.scope(), kind, None);
+        // Visibility is judged on the pinned row before the row is judged as a
+        // target: a hidden node is never offered, and no refusal may say what
+        // its kind is.
+        let target =
+            hylla_enrich::handlers::context::read_node_at(&adapter, &scope, &node_id, bounded.at)
+                .await
+                .map_err(hylla_concept::handlers::ExtractReadyError::from)?;
+        if !visible(target.core.kind.as_str()) {
+            return Err(ConceptToolError::NotOffered {
+                item: params.node_id,
+                feed: "hylla_concept_extract_feed",
+            });
+        }
+        let ctx = hylla_enrich::handlers::context::enrichment_context_from_pinned_target(
             &adapter,
             self.eligibility()?,
             &scope,
-            &node_id,
+            target,
             bounded.at,
         )
         .await
         .map_err(hylla_concept::handlers::ExtractReadyError::from)?;
-        let visible = |kind: &str| super::search::visible(self.scope(), kind, None);
         // The feed offers containers alone; anything else asked for here was
         // never an item.
         let is_container = self
             .eligibility()?
             .is_container(&ctx.node.core)
             .map_err(hylla_concept::handlers::ExtractReadyError::from)?;
-        if !is_container || !visible(ctx.node.core.kind.as_str()) {
+        if !is_container {
             return Err(ConceptToolError::NotOffered {
                 item: params.node_id,
                 feed: "hylla_concept_extract_feed",
@@ -522,14 +536,8 @@ impl HyllaServer {
             });
         };
         let body = self
-            .settings
-            .as_ref()
-            .ok_or(ConceptToolError::SettingsNotConfigured {
-                purpose: "the concept-extract prompt",
-            })?
-            .prompt_get(&group, CONCEPT_NODE_TYPE, EXTRACT_ACTION)
-            .await?
-            .template;
+            .concept_body(&group, EXTRACT_ACTION, "the concept-extract prompt")
+            .await?;
 
         let summary_of = |e: &Option<hylla_model::Enrichment>| {
             e.as_ref()
@@ -559,6 +567,7 @@ impl HyllaServer {
             |source| super::enrich::EnrichToolError::UnfencedTemplate {
                 group: group.as_str().to_owned(),
                 node_type: CONCEPT_NODE_TYPE.to_owned(),
+                action: EXTRACT_ACTION,
                 source,
             },
         )?;
@@ -611,6 +620,31 @@ impl HyllaServer {
         })
     }
 
+    /// The concept body at `action`: the stored row, else the shipped body
+    /// beneath the store. Neither is the loud `PromptNotFound` that names the
+    /// coordinate.
+    async fn concept_body(
+        &self,
+        group: &hylla_settings::ProfileName,
+        action: &str,
+        purpose: &'static str,
+    ) -> Result<String, ConceptToolError> {
+        let settings = self
+            .settings
+            .as_ref()
+            .ok_or(ConceptToolError::SettingsNotConfigured { purpose })?;
+        crate::prompt_profile::stored_or_shipped_body(settings, group, CONCEPT_NODE_TYPE, action)
+            .await?
+            .ok_or_else(|| {
+                hylla_settings::SettingsError::PromptNotFound {
+                    prompt_group: group.clone(),
+                    node_type: CONCEPT_NODE_TYPE.to_owned(),
+                    action: action.to_owned(),
+                }
+                .into()
+            })
+    }
+
     /// The pair `raw` names, checked pending and in the bound artifact's
     /// scope. An unbound caller may name any pending pair.
     async fn scoped_pair(
@@ -652,20 +686,15 @@ impl HyllaServer {
             });
         };
         let body = self
-            .settings
-            .as_ref()
-            .ok_or(ConceptToolError::SettingsNotConfigured {
-                purpose: "the concept judge prompt",
-            })?
-            .prompt_get(&group, CONCEPT_NODE_TYPE, JUDGE_ACTION)
-            .await?
-            .template;
+            .concept_body(&group, JUDGE_ACTION, "the concept judge prompt")
+            .await?;
         let content = format!("{}\n\n{}", card_text("A", &ctx.a), card_text("B", &ctx.b));
         let prompt =
             hylla_llm::prompts::render::render_node_prompt(&body, &content).map_err(|source| {
                 super::enrich::EnrichToolError::UnfencedTemplate {
                     group: group.as_str().to_owned(),
                     node_type: CONCEPT_NODE_TYPE.to_owned(),
+                    action: JUDGE_ACTION,
                     source,
                 }
             })?;
@@ -926,12 +955,19 @@ mod tests {
     }
 
     async fn settings(policy: bool) -> hylla_settings::SettingsDb {
+        settings_seeded(policy, true).await
+    }
+
+    /// A settings store, holding the shipped rows only when `seeded`.
+    async fn settings_seeded(policy: bool, seeded: bool) -> hylla_settings::SettingsDb {
         let db = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
-        hylla_workflow::seed_shipped_defaults(&db)
-            .await
-            .expect("shipped defaults");
+        if seeded {
+            hylla_workflow::seed_shipped_defaults(&db)
+                .await
+                .expect("shipped defaults");
+        }
         if policy {
             db.setting_set(
                 hylla_config::CONCEPT_ANALOGY_POLICY_KEY,
@@ -1326,6 +1362,140 @@ mod tests {
             matches!(err, ConceptToolError::NotOffered { .. }),
             "{err:?}"
         );
+    }
+
+    /// A binding that hides a kind.
+    fn hiding(kind: &str) -> ScopeBinding {
+        let mut binding = ScopeBinding::unrestricted();
+        binding.kinds_deny = std::collections::HashSet::from([kind.to_owned()]);
+        binding
+    }
+
+    /// A container whose kind the caller may not see is neither handed out
+    /// nor counted, and its context is refused as never offered.
+    #[tokio::test]
+    async fn a_hidden_container_is_neither_offered_nor_counted() {
+        let (server, _, paper) = server_with(true, hiding("file.Source")).await;
+        let offered = server
+            .run_concept_extract_feed(feed(&paper, None))
+            .await
+            .expect("feed");
+        assert!(offered.units.is_empty(), "{:?}", items(&offered.units));
+        assert_eq!(offered.totals.containers, 0);
+        assert_eq!(offered.totals.ready, 0);
+
+        let err = server
+            .run_concept_extract_context(context(&paper, &id(&paper, "lib.rs").to_string()))
+            .await
+            .expect_err("a hidden container");
+        assert!(
+            matches!(err, ConceptToolError::NotOffered { .. }),
+            "{err:?}"
+        );
+    }
+
+    /// Visibility is judged before the target is: a hidden node that is no
+    /// summary target is refused as never offered, never by a refusal that
+    /// names why its kind is ineligible.
+    #[tokio::test]
+    async fn a_hidden_target_is_refused_before_its_kind_is_judged() {
+        let anchor_kind = hylla_model::node::SLOT_ANCHOR_KIND;
+        let (server, _, paper) = server_with(true, hiding(anchor_kind)).await;
+        server
+            .storage()
+            .apply(ChangeSet {
+                scope: Scope::Artifact(paper.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![node(&paper, "anchor", anchor_kind)],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed the anchor");
+
+        let err = server
+            .run_concept_extract_context(context(&paper, &id(&paper, "anchor").to_string()))
+            .await
+            .expect_err("a hidden anchor");
+        assert!(
+            matches!(err, ConceptToolError::NotOffered { .. }),
+            "{err:?}"
+        );
+        let wire = rmcp::ErrorData::from(err);
+        assert_eq!(wire.data.expect("tag")["hylla_error"], "item-not-offered");
+        assert!(!wire.message.contains(anchor_kind), "{}", wire.message);
+    }
+
+    /// On a store nothing seeded, both concept contexts serve the shipped body
+    /// beneath the empty store, as the summary context does.
+    #[tokio::test]
+    async fn the_concept_contexts_serve_the_shipped_bodies_on_an_unseeded_store() {
+        let code = artifact("github.com/me/code");
+        let paper = artifact("github.com/me/paper");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        seed_file(&storage, &code).await;
+        seed_file(&storage, &paper).await;
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_settings(settings_seeded(true, false).await)
+            .with_prompt_profile(hylla_settings::DEFAULT_PROFILE.clone());
+
+        let extract = server
+            .run_concept_extract_context(context(&paper, &id(&paper, "lib.rs").to_string()))
+            .await
+            .expect("extract context")
+            .prompt
+            .expect("the shipped body");
+        assert!(
+            extract.contains("extract the distinct concepts"),
+            "{extract}"
+        );
+
+        server
+            .run_submit_concepts(submit(&paper, Some("lib.rs"), "Bisection", Vec::new()))
+            .await
+            .expect("first extract");
+        server
+            .run_submit_concepts(submit(&code, Some("lib.rs"), "Binary Search", Vec::new()))
+            .await
+            .expect("second extract");
+        let pair = items(
+            &server
+                .run_concept_verdict_ready(feed(&code, None))
+                .await
+                .expect("verdict feed")
+                .units,
+        )
+        .remove(0);
+        let judge = server
+            .run_concept_verdict_context(context(&code, &pair))
+            .await
+            .expect("judge context")
+            .prompt
+            .expect("the shipped body");
+        assert!(
+            judge.contains("judge whether Concept A and Concept B"),
+            "{judge}"
+        );
+    }
+
+    /// A body refused at render names the action it was read for.
+    #[test]
+    fn an_unfenced_body_refusal_names_its_action() {
+        for action in ["summarize", EXTRACT_ACTION, JUDGE_ACTION] {
+            let source = hylla_llm::prompts::render::render_node_prompt(
+                &format!("read this: {}", hylla_llm::fence::UNTRUSTED_SLOT),
+                "grounding",
+            )
+            .expect_err("an unfenced slot");
+            let err = super::super::enrich::EnrichToolError::UnfencedTemplate {
+                group: "default".into(),
+                node_type: CONCEPT_NODE_TYPE.into(),
+                action,
+                source,
+            };
+            let text = err.to_string();
+            assert!(text.contains(&format!(", {action})")), "{action}: {text}");
+        }
     }
 
     /// A claim bounds how many items one call returns.
