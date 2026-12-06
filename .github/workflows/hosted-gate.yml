@@ -600,6 +600,72 @@ jobs:
                       echo "no usable cached build: every file marked changed"
                   fi
 
+            # Why rustdoc rebuilds what the restored cache holds. It runs lint's whole-workspace
+            # rustdoc check with cargo's fingerprint log on, then sums the units: fresh, dirty and
+            # new, and each dirty reason's kind with its count and first unit. It prints counts,
+            # reason kinds, crate names and repository paths only: never a command line, a value or
+            # a fingerprint's contents. It changes no coverage, and it never fails the job.
+            - name: Why rustdoc rebuilds
+              continue-on-error: true
+              run: |
+                  set -uo pipefail
+                  log="$RUNNER_TEMP/fingerprint.log"
+                  start=$SECONDS
+                  # cargo 1.99 logs under cargo::compiler::fingerprint; older ones under cargo::core.
+                  # Debug level adds one "fingerprint at" line per unit, which counts the units.
+                  CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::fingerprint=debug \
+                      RUSTDOCFLAGS="-D warnings --document-private-items -A rustdoc::private_intra_doc_links" \
+                      cargo doc --locked --workspace --all-features --no-deps > /dev/null 2> "$log"
+                  built=$?
+                  {
+                      echo "### Why rustdoc rebuilds"
+                      echo
+                      echo "build: exit $built after $((SECONDS - start)) s; $(grep -cE '^ *Documenting ' "$log" || true) crates documented, $(grep -cE '^ *(Checking|Compiling) ' "$log" || true) checked or compiled"
+                      for dir in target/*/.fingerprint; do
+                          [ -d "$dir" ] && echo "$dir: $(find "$dir" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ') entries"
+                      done
+                      [ -d target/doc ] && echo "target/doc: $(find target/doc -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ') folders"
+                      # Only the reason's kind is printed, and for a stale file its repository path.
+                      WS="$GITHUB_WORKSPACE" perl -e '
+                          use strict; use warnings;
+                          my $ws = ($ENV{WS} // "") . "/";
+                          my ($units, $dirty, $new) = (0, 0, 0);
+                          my (%count, %first, $unit);
+                          sub rel { my $p = shift; index($p, $ws) == 0 ? substr($p, length $ws) : "(outside the checkout)" }
+                          sub note {
+                              my ($cat, $where) = @_;
+                              $count{$cat}++;
+                              $first{$cat} //= $unit . ($where ? ", $where" : "");
+                              undef $unit;
+                          }
+                          while (my $line = <>) {
+                              if ($line =~ /fingerprint at: /) { $units++; next; }
+                              if ($line =~ /fingerprint (dirty|error) for ([A-Za-z0-9_.-]+) v/) {
+                                  my ($kind, $name) = ($1, $2);
+                                  my ($mode) = $line =~ m{ for .*?/(RunCustomBuild|Build|Test|Check|Doctest|Docscrape|Doc)\b};
+                                  $unit = "$name (" . ($mode // "unit") . ")";
+                                  if ($kind eq "error") { $new++; note("FreshBuild (no earlier fingerprint)", ""); }
+                                  else { $dirty++; }
+                                  next;
+                              }
+                              next unless defined $unit && $line =~ /:\s+dirty: ([A-Za-z]+)(.*)$/;
+                              my ($cat, $rest) = ($1, $2);
+                              if ($cat eq "FsStatusOutdated" && $rest =~ /^\(StaleItem\(([A-Za-z]+)/) { $cat .= "(StaleItem($1))"; }
+                              elsif ($cat eq "FsStatusOutdated" && $rest =~ /^\(([A-Za-z]+)/) { $cat .= "($1)"; }
+                              my $where = "";
+                              if ($cat =~ /Stale/ && $rest =~ /\b(?:stale|path|source|reference): "([^"]*)"/) { $where = rel($1); }
+                              note($cat, $where);
+                          }
+                          printf "units: %d; fresh: %d; dirty: %d; new, with no earlier fingerprint: %d\n",
+                              $units, $units - $dirty - $new, $dirty, $new;
+                          print "no unit lines in the log: cargo logs its fingerprints under another name\n" unless $units;
+                          print "\n| reason | units | first unit |\n| --- | --- | --- |\n";
+                          for my $cat (sort { $count{$b} <=> $count{$a} || $a cmp $b } keys %count) {
+                              print "| $cat | $count{$cat} | $first{$cat} |\n";
+                          }
+                      ' "$log" || echo "the fingerprint log could not be read"
+                  } | tee -a "$GITHUB_STEP_SUMMARY"
+
             - name: Lint
               id: lint
               run: cargo xtask ci-job lint
