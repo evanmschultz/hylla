@@ -1,19 +1,23 @@
 //! Artifact bookkeeping CRUD — the `artifacts` table.
 //!
 //! Mirrors [`hylla_storage::Storage`]'s `upsert_artifact`/`get_artifact`/
-//! `delete_artifact`/`list_artifacts` quartet. `get_artifact` returns the
+//! `delete_artifact`/`list_artifacts` quartet. A delete also closes the
+//! artifact's open graph and vector rows, so its content stops being current
+//! with its bookkeeping row. `get_artifact` returns the
 //! typed [`SqliteError::ArtifactNotFound`] rather than a zero-value
 //! `ArtifactMeta` — the exact ambiguity the Go MVP's `ArtifactRef` module doc
 //! calls out as a repeated bug source (see `hylla_model::artifact` doc
 //! comment).
 
 use hylla_model::{ArtifactRef, ChangeSetError, NodeError, Snapshot};
-use hylla_storage::ArtifactMeta;
+use hylla_storage::{ArtifactMeta, BoardFormat};
+use rusqlite::Connection;
 
 use crate::{
     SqliteError, SqliteStorage,
     apply::is_gdd_working_band,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
+    window::{PerLayout, per_layout},
 };
 
 impl SqliteStorage {
@@ -222,11 +226,16 @@ impl SqliteStorage {
             .await
     }
 
-    /// Deletes the bookkeeping row for `r`, if any. Idempotent — deleting a
-    /// key that was never inserted (or already deleted) is not an error,
-    /// matching ordinary SQL `DELETE` semantics; this method only removes
-    /// the bookkeeping row, never the graph content under `r` (that is
-    /// evicted via `ChangeSet::evict_file_paths` through [`crate::apply`]).
+    /// Deletes the bookkeeping row for `r`, if any, and closes every open
+    /// node, edge and vector row of `r` in the same transaction. Idempotent —
+    /// deleting a key that was never inserted (or already deleted) is not an
+    /// error, matching ordinary SQL `DELETE` semantics.
+    ///
+    /// The rows are closed, not erased: each window ends at the committed
+    /// snapshot after the newest one `r`'s rows, head or mappings name, so a
+    /// read at an earlier snapshot still finds them and no read from that
+    /// snapshot on does. A store with no vector table closes nodes and edges
+    /// alone.
     ///
     /// # Errors
     /// Returns [`SqliteError::Validation`] (via [`ArtifactRef::validate`]) on an
@@ -236,6 +245,8 @@ impl SqliteStorage {
     /// failure.
     /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
     /// read again under the write lock; nothing is written.
+    /// [`SqliteError::Snapshot`] when no committed snapshot is left after the
+    /// newest one `r` names; the transaction rolls back.
     pub async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), SqliteError> {
         r.validate().map_err(|e| {
             SqliteError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
@@ -245,8 +256,9 @@ impl SqliteStorage {
         self.conn
             .with_conn(move |conn| {
                 let r = &r;
-                let (tx, _) = crate::schema::begin_checked_write(conn, role)?;
+                let (tx, format) = crate::schema::begin_checked_write(conn, role)?;
                 reject_applied_checkpoint(&tx, r, "delete_artifact")?;
+                close_open_content(&tx, format, r)?;
                 tx.execute(
                     "DELETE FROM artifacts WHERE artifact_id = ?1 AND branch = ?2",
                     (r.artifact_id.as_str(), r.branch.as_str()),
@@ -303,8 +315,112 @@ impl SqliteStorage {
     }
 }
 
+/// The newest snapshot `r`'s head or its version mappings name.
+const NEWEST_RECORDED_SQL: &str = "SELECT MAX(
+         COALESCE((SELECT latest_version FROM artifacts
+                    WHERE artifact_id = ?1 AND branch = ?2), 0),
+         COALESCE((SELECT MAX(snapshot) FROM snapshot_versions
+                    WHERE artifact_id = ?1 AND branch = ?2), 0))";
+
+/// The newest snapshot any vector row of `r` opened or closed at. An end
+/// that is the open end names no snapshot.
+const NEWEST_VECTOR_SQL: PerLayout = per_layout!(|w| concat!(
+    "SELECT MAX(
+         COALESCE((SELECT MAX(snapshot_start) FROM node_embeddings
+                    WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2), 0),
+         COALESCE((SELECT MAX(snapshot_end) FROM node_embeddings
+                    WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+                      AND ",
+    w::not_open_end!(),
+    "), 0))"
+));
+
+/// Closes every open node, edge and vector row of `r` at the committed
+/// snapshot after the newest one its rows, its head or its mappings name, so
+/// every closed window ends after it starts and after every snapshot a reader
+/// could have pinned. An open edge another scope holds from or to a node of
+/// `r` closes too, at the same kind of point in its own scope: an edge lives
+/// only as long as both its nodes. Runs inside `tx`, before the bookkeeping
+/// row goes.
+fn close_open_content(
+    tx: &Connection,
+    format: BoardFormat,
+    r: &ArtifactRef,
+) -> Result<(), SqliteError> {
+    let layout = crate::schema::layout_of(format);
+    let key = (r.artifact_id.as_str(), r.branch.as_str());
+    let rows = crate::reads::scope_high_water(tx, "artifact", key.0, key.1, format, None)?;
+    let recorded: i64 = tx.query_row(NEWEST_RECORDED_SQL, key, |row| row.get(0))?;
+    let vectors = crate::vector::node_embeddings_table_present(tx)?;
+    let vector_rows: i64 = if vectors {
+        tx.query_row(NEWEST_VECTOR_SQL.get(layout), key, |row| row.get(0))?
+    } else {
+        0
+    };
+    let newest = rows.value().max(recorded).max(vector_rows);
+    let close_at = Snapshot::new(newest).next_committed()?.value();
+    let bound = (close_at, key.0, key.1);
+    tx.execute(
+        crate::node_rows::CLOSE_OPEN_OF_ARTIFACT_SQL.get(layout),
+        bound,
+    )?;
+    tx.execute(
+        crate::edge_rows::CLOSE_OPEN_OF_ARTIFACT_SQL.get(layout),
+        bound,
+    )?;
+    if vectors {
+        tx.execute(
+            crate::embedding_rows::CLOSE_OPEN_OF_ARTIFACT_SQL.get(layout),
+            bound,
+        )?;
+    }
+    close_foreign_incident_edges(tx, format, r)
+}
+
+/// Closes every open edge a scope other than `r`'s holds from or to a node of
+/// `r`, each at the committed snapshot after the newest one its own scope's
+/// rows name, and for an artifact scope its head and mappings too.
+fn close_foreign_incident_edges(
+    tx: &Connection,
+    format: BoardFormat,
+    r: &ArtifactRef,
+) -> Result<(), SqliteError> {
+    let layout = crate::schema::layout_of(format);
+    let key = (r.artifact_id.as_str(), r.branch.as_str());
+    let scopes: Vec<(String, String, String)> = {
+        let mut stmt =
+            tx.prepare(crate::edge_rows::OPEN_FOREIGN_INCIDENT_SCOPES_SQL.get(layout))?;
+        let rows = stmt.query_map(key, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for (kind, artifact_id, branch) in &scopes {
+        let rows = crate::reads::scope_high_water(tx, kind, artifact_id, branch, format, None)?;
+        let recorded: i64 = if kind == "artifact" {
+            tx.query_row(NEWEST_RECORDED_SQL, (artifact_id, branch), |row| row.get(0))?
+        } else {
+            0
+        };
+        let close_at = Snapshot::new(rows.value().max(recorded))
+            .next_committed()?
+            .value();
+        tx.execute(
+            crate::edge_rows::CLOSE_OPEN_INCIDENT_IN_SCOPE_SQL.get(layout),
+            (close_at, kind, artifact_id, branch, key.0, key.1),
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use futures::TryStreamExt;
+    use hylla_model::{EdgeQuery, NodeIdBuilder, NodeQuery, Scope, SnapshotPredicate};
+    use hylla_test_support::fixtures::{make_changeset, make_node};
+    use hylla_test_support::rows::{
+        EdgeRow, EmbeddingRow, NodeRow, ScopeKey, Window, embedding_le_bytes, end_from_stored,
+    };
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -608,6 +724,399 @@ mod tests {
             final_meta,
             "max head and metadata survive closing every prior handle"
         );
+    }
+
+    /// A store whose file holds the vector table.
+    async fn vector_store() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(std::num::NonZeroU32::new(8).expect("non-zero"))
+            .expect("configure vector dim");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+    }
+
+    /// Two open nodes of `r`, the edge between them and, with `vectors`, the
+    /// first node's open vector, all opening at `at`.
+    async fn seed_content(storage: &SqliteStorage, r: &ArtifactRef, at: Snapshot, vectors: bool) {
+        let r = r.clone();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                let scope = ScopeKey::artifact(r.artifact_id.as_str(), r.branch.as_str());
+                let id = |segment: &str| {
+                    NodeIdBuilder::new(&r)
+                        .segment(segment)
+                        .build()
+                        .as_str()
+                        .to_owned()
+                };
+                let open = Window::open(at.value());
+                for segment in ["thing", "dep"] {
+                    NodeRow::new(scope, &id(segment), open).insert(conn)?;
+                }
+                EdgeRow::new(
+                    scope,
+                    &id("thing"),
+                    &id("dep"),
+                    "depends_on",
+                    "imports",
+                    open,
+                )
+                .insert(conn)?;
+                if vectors {
+                    let bytes = embedding_le_bytes(&[1.0; 8]);
+                    EmbeddingRow::new(scope, &id("thing"), "content", bytes, open).insert(conn)?;
+                }
+                Ok(())
+            })
+            .await
+            .expect("seed content");
+    }
+
+    /// Each distinct window end of `r`'s rows in `table`; `None` is open.
+    async fn row_ends(
+        storage: &SqliteStorage,
+        table: &'static str,
+        r: &ArtifactRef,
+    ) -> BTreeSet<Option<i64>> {
+        let r = r.clone();
+        storage
+            .conn
+            .with_read(move |conn| {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT snapshot_end FROM {table}
+                     WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2"
+                ))?;
+                let mut rows = stmt.query((r.artifact_id.as_str(), r.branch.as_str()))?;
+                let mut ends = BTreeSet::new();
+                while let Some(row) = rows.next()? {
+                    ends.insert(end_from_stored(row.get(0)?));
+                }
+                Ok(ends)
+            })
+            .await
+            .expect("row ends")
+    }
+
+    async fn has_vector_table(storage: &SqliteStorage) -> bool {
+        storage
+            .conn
+            .with_read(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'node_embeddings'",
+                )?;
+                Ok(stmt.exists(())?)
+            })
+            .await
+            .expect("table probe")
+    }
+
+    /// How many nodes and edges of `r` a read at `at` returns.
+    async fn read_at(storage: &SqliteStorage, r: &ArtifactRef, at: Snapshot) -> (usize, usize) {
+        let scope = Some(Scope::Artifact(r.clone()));
+        let snapshot = Some(SnapshotPredicate::At(at));
+        let nodes: Vec<_> = storage
+            .nodes(NodeQuery {
+                scope: scope.clone(),
+                snapshot,
+                ..NodeQuery::default()
+            })
+            .try_collect()
+            .await
+            .expect("node read");
+        let edges: Vec<_> = storage
+            .edges(EdgeQuery {
+                scope,
+                snapshot,
+                ..EdgeQuery::default()
+            })
+            .try_collect()
+            .await
+            .expect("edge read");
+        (nodes.len(), edges.len())
+    }
+
+    /// A delete closes the artifact branch's open nodes, edges and vectors at
+    /// the committed snapshot after its head: none of them reads as current
+    /// after it, a read at an earlier snapshot still finds each, and another
+    /// artifact or the same artifact on another branch keeps its rows open.
+    /// A store with no vector table deletes the same way.
+    #[tokio::test]
+    async fn delete_artifact_closes_its_open_content_and_keeps_its_history() {
+        let opened = Snapshot::committed(1).unwrap();
+        let head = Snapshot::committed(2).unwrap();
+        let closed = Snapshot::committed(3).unwrap();
+        for (case, vectors) in [("with vectors", true), ("without vectors", false)] {
+            let storage = if vectors {
+                vector_store().await
+            } else {
+                store().await
+            };
+            assert_eq!(has_vector_table(&storage).await, vectors, "{case}");
+            let deleted = artifact();
+            let other_artifact = ArtifactRef::new("github.com/me/bar", "main").unwrap();
+            let other_branch = ArtifactRef::new("github.com/me/foo", "dev").unwrap();
+            for r in [&deleted, &other_artifact, &other_branch] {
+                seed_content(&storage, r, opened, vectors).await;
+                storage
+                    .upsert_artifact(r, &meta("x", head.value()))
+                    .await
+                    .unwrap();
+            }
+
+            storage.delete_artifact(&deleted).await.expect("delete");
+
+            let tables: &[&'static str] = if vectors {
+                &["nodes", "edges", "node_embeddings"]
+            } else {
+                &["nodes", "edges"]
+            };
+            for &table in tables {
+                assert_eq!(
+                    row_ends(&storage, table, &deleted).await,
+                    BTreeSet::from([Some(closed.value())]),
+                    "{case}: every {table} row of the deleted artifact is closed after its head"
+                );
+                for kept in [&other_artifact, &other_branch] {
+                    assert_eq!(
+                        row_ends(&storage, table, kept).await,
+                        BTreeSet::from([None]),
+                        "{case}: {table} of {kept} stays open"
+                    );
+                }
+            }
+            for (at, seen) in [(opened, (2, 1)), (head, (2, 1)), (closed, (0, 0))] {
+                assert_eq!(
+                    read_at(&storage, &deleted, at).await,
+                    seen,
+                    "{case}: nodes and edges read at {at:?}"
+                );
+            }
+
+            storage
+                .delete_artifact(&deleted)
+                .await
+                .expect("delete again");
+            for &table in tables {
+                assert_eq!(
+                    row_ends(&storage, table, &deleted).await,
+                    BTreeSet::from([Some(closed.value())]),
+                    "{case}: a second delete moves no {table} close"
+                );
+            }
+        }
+    }
+
+    /// The window end of every edge row `scope` holds from `from` to `to`;
+    /// `None` is open.
+    async fn edge_ends(
+        storage: &SqliteStorage,
+        scope: (&'static str, String, String),
+        from: String,
+        to: String,
+    ) -> Vec<Option<i64>> {
+        storage
+            .conn
+            .with_read(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT snapshot_end FROM edges
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                       AND from_id = ?4 AND to_id = ?5",
+                )?;
+                let mut rows = stmt.query((scope.0, &scope.1, &scope.2, &from, &to))?;
+                let mut ends = Vec::new();
+                while let Some(row) = rows.next()? {
+                    ends.push(end_from_stored(row.get(0)?));
+                }
+                Ok(ends)
+            })
+            .await
+            .expect("edge ends")
+    }
+
+    /// An open edge another scope holds from or to a node of the deleted
+    /// artifact closes too, in both directions, at the committed snapshot
+    /// after its own scope's newest: a cross-artifact edge after the other
+    /// artifact's head, a corpus concept edge after the corpus rows. An edge
+    /// there that touches no node of the deleted artifact stays open, and a
+    /// read before the close still finds each closed edge.
+    #[tokio::test]
+    async fn delete_artifact_closes_edges_other_scopes_hold_at_its_nodes() {
+        let storage = store().await;
+        let opened = Snapshot::committed(1).unwrap();
+        let head = Snapshot::committed(2).unwrap();
+        let deleted = artifact();
+        let other = ArtifactRef::new("github.com/me/bar", "main").unwrap();
+        for r in [&deleted, &other] {
+            seed_content(&storage, r, opened, false).await;
+            storage
+                .upsert_artifact(r, &meta("x", head.value()))
+                .await
+                .unwrap();
+        }
+        let id = |r: &ArtifactRef, segment: &str| {
+            NodeIdBuilder::new(r)
+                .segment(segment)
+                .build()
+                .as_str()
+                .to_owned()
+        };
+        let concept = id(&hylla_model::corpus_concept_namespace(), "idea");
+        let other_scope = || {
+            (
+                "artifact",
+                other.artifact_id.to_string(),
+                other.branch.to_string(),
+            )
+        };
+        let corpus = || ("corpus", String::new(), String::new());
+        // (case, the edge's scope, from, to, the end it must have after the delete)
+        let cases = [
+            (
+                "into it from another artifact",
+                other_scope(),
+                id(&other, "thing"),
+                id(&deleted, "thing"),
+                Some(3),
+            ),
+            (
+                "out of it, held by another artifact",
+                other_scope(),
+                id(&deleted, "dep"),
+                id(&other, "dep"),
+                Some(3),
+            ),
+            (
+                "the other artifact's own edge",
+                other_scope(),
+                id(&other, "thing"),
+                id(&other, "dep"),
+                None,
+            ),
+            (
+                "into it from a concept",
+                corpus(),
+                concept.clone(),
+                id(&deleted, "thing"),
+                Some(2),
+            ),
+            (
+                "out of it to a concept",
+                corpus(),
+                id(&deleted, "dep"),
+                concept.clone(),
+                Some(2),
+            ),
+            (
+                "a concept edge to another artifact",
+                corpus(),
+                concept.clone(),
+                id(&other, "thing"),
+                None,
+            ),
+        ];
+        let seeded = cases.clone();
+        let made = (id(&other, "thing"), id(&other, "dep"));
+        storage
+            .conn
+            .with_conn(move |conn| {
+                NodeRow::new(ScopeKey::corpus(), &concept, Window::open(opened.value()))
+                    .insert(conn)?;
+                for (_, scope, from, to, _) in &seeded {
+                    if scope.0 == "artifact" && (from, to) == (&made.0, &made.1) {
+                        continue; // seed_content made it
+                    }
+                    let key = if scope.0 == "corpus" {
+                        ScopeKey::corpus()
+                    } else {
+                        ScopeKey::artifact(&scope.1, &scope.2)
+                    };
+                    EdgeRow::new(
+                        key,
+                        from,
+                        to,
+                        "depends_on",
+                        "imports",
+                        Window::open(opened.value()),
+                    )
+                    .insert(conn)?;
+                }
+                Ok(())
+            })
+            .await
+            .expect("seed cross-scope edges");
+
+        storage.delete_artifact(&deleted).await.expect("delete");
+
+        for (case, scope, from, to, end) in cases {
+            let end = end.map(|band| Snapshot::committed(band).unwrap().value());
+            assert_eq!(
+                edge_ends(&storage, scope, from, to).await,
+                vec![end],
+                "{case}"
+            );
+        }
+        let edges_at = |scope: Scope, at: Snapshot| {
+            let storage = &storage;
+            async move {
+                let edges: Vec<_> = storage
+                    .edges(EdgeQuery {
+                        scope: Some(scope),
+                        snapshot: Some(SnapshotPredicate::At(at)),
+                        ..EdgeQuery::default()
+                    })
+                    .try_collect()
+                    .await
+                    .expect("edge read");
+                edges.len()
+            }
+        };
+        for (case, scope, at, seen) in [
+            (
+                "other artifact at its head",
+                Scope::Artifact(other.clone()),
+                head,
+                3,
+            ),
+            (
+                "other artifact after the close",
+                Scope::Artifact(other.clone()),
+                Snapshot::committed(3).unwrap(),
+                1,
+            ),
+            ("corpus before the close", Scope::Corpus, opened, 3),
+            ("corpus at the close", Scope::Corpus, head, 1),
+        ] {
+            assert_eq!(edges_at(scope, at).await, seen, "{case}");
+        }
+    }
+
+    /// An artifact applied again after its delete reads as current from the
+    /// new snapshot on, and its closed history stays readable.
+    #[tokio::test]
+    async fn an_artifact_applied_again_after_its_delete_reads_current() {
+        let storage = store().await;
+        let r = artifact();
+        let opened = Snapshot::committed(1).unwrap();
+        let again = Snapshot::committed(2).unwrap();
+        seed_content(&storage, &r, opened, false).await;
+        storage
+            .upsert_artifact(&r, &meta("foo", opened.value()))
+            .await
+            .unwrap();
+        storage.delete_artifact(&r).await.expect("delete");
+
+        storage
+            .apply(make_changeset(
+                Scope::Artifact(r.clone()),
+                vec![make_node(&r, "thing", again.value())],
+            ))
+            .await
+            .expect("apply after the delete");
+
+        assert_eq!(read_at(&storage, &r, again).await, (1, 0), "current");
+        assert_eq!(read_at(&storage, &r, opened).await, (2, 1), "history");
     }
 
     #[tokio::test]
