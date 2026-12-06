@@ -36,7 +36,9 @@
 //! code, so mac-crates also reads `mac_handover` from the change since ([`Group::since_keys`]):
 //! true there, the job runs with the main plan's values, its hand-over tests included. `quick`
 //! is never carried: its dependency scans judge advisories that change with the world, not with
-//! the files, and the job takes about a minute.
+//! the files, and the job takes about a minute. Nor is `docs`: it reads `test_packages`, which a
+//! carry never changes, so it runs whenever the main plan reaches a package and its verdict needs
+//! no earlier run.
 //!
 //! Any doubt carries nothing it touches, and the group runs as the main plan says: no run, a
 //! failed or partial API read, a base that is not an ancestor (a force push), a tree under test
@@ -79,7 +81,7 @@ pub struct Group {
 /// Every carried group. `rust-build` and `lsp-tools` make what the test parts need, so the
 /// three are one group, carried only when both and every part passed. `frontend` runs its static step
 /// and its unit step by two outputs, so each step is a group of its own: a green job may have
-/// run only one of them. `changes`, `quick` and `gate` are never carried.
+/// run only one of them. `changes`, `quick`, `docs` and `gate` are never carried.
 pub const GROUPS: &[Group] = &[
     Group {
         jobs: &["lint"],
@@ -1595,7 +1597,7 @@ mod tests {
     }
 
     /// The groups are the workflow's own jobs and names; a group needs nothing outside itself but
-    /// `changes`; every other job is one of the three never carried; a job is in two groups only
+    /// `changes`; every other job is one of the four never carried; a job is in two groups only
     /// as two steps, each run by its group's one output; and the workflow passes `--carry` with
     /// the read it needs and prints what was carried.
     ///
@@ -1607,7 +1609,7 @@ mod tests {
         let root = crate::workspace_root().unwrap();
         let yml = std::fs::read_to_string(root.join(HOSTED_GATE_WORKFLOW)).unwrap();
         let blocks = job_blocks(&yml);
-        let never = ["changes", "quick", "gate"];
+        let never = ["changes", "quick", "docs", "gate"];
         let gate_needs = needs(&blocks["gate"]);
         let mut grouped: BTreeMap<&str, Vec<&Group>> = BTreeMap::new();
         for g in GROUPS {
