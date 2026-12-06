@@ -193,11 +193,11 @@ pub struct RetractionEvent {
 /// paper keys identically whether a source emits `https://doi.org/10.x/Y`,
 /// `doi:10.x/y`, or `10.X/y`. Empty after stripping = [`RetractionError::EmptyDoi`];
 /// an embedded ASCII control char (`0x00`-`0x1F`, `0x7F`) = fail-loud
-/// [`RetractionError::ControlCharDoi`] (N2) — a hostile source line (embedded
+/// [`RetractionError::ControlCharDoi`] — a hostile source line (embedded
 /// newline / ANSI escape) must NEVER key a node-id segment or leak into a human
 /// report line, so it is rejected here, not carried downstream as a bare key.
 pub fn normalize_doi(raw: &str) -> Result<String, RetractionError> {
-    // Lowercase BEFORE prefix-stripping (M5): the resolver prefixes are
+    // Lowercase BEFORE prefix-stripping: the resolver prefixes are
     // ASCII-literal, so an UPPER/mixed-case resolver (`HTTPS://DOI.ORG/...`,
     // `DOI:...`) would otherwise slip past every `strip_prefix` and key as a
     // distinct DOI from its bare form. DOIs are case-insensitive, so lowering
@@ -216,7 +216,7 @@ pub fn normalize_doi(raw: &str) -> Result<String, RetractionError> {
     if bare.is_empty() {
         return Err(RetractionError::EmptyDoi);
     }
-    // N2: reject an embedded ASCII control char (a trailing/leading one is already
+    // Reject an embedded ASCII control char (a trailing/leading one is already
     // trimmed; this catches a MID-DOI newline or ANSI escape). Left in, it would
     // taint a node-id segment and corrupt a terminal on the unmatched report line.
     // The error carries NO raw payload, so surfacing it can never re-inject the
@@ -264,7 +264,7 @@ pub enum RetractionError {
     /// A DOI was empty after normalization.
     #[error("empty DOI")]
     EmptyDoi,
-    /// A DOI carried an embedded ASCII control char (N2) — rejected so it never
+    /// A DOI carried an embedded ASCII control char — rejected so it never
     /// keys a node-id segment or corrupts a report line. Payload-free by design:
     /// the offending bytes are never echoed back.
     #[error("DOI contains a control character")]
@@ -334,7 +334,7 @@ mod tests {
         ));
     }
 
-    /// N2: a DOI carrying an embedded ASCII control char (newline + ANSI escape)
+    /// A DOI carrying an embedded ASCII control char (newline + ANSI escape)
     /// is rejected typed — never returned as a bare key that could taint a node-id
     /// segment or corrupt a terminal on the unmatched report line. The error is
     /// payload-free, so its Display never re-injects the control bytes.
@@ -359,7 +359,7 @@ mod tests {
         assert!(!rendered.chars().any(|c| c.is_ascii_control()));
     }
 
-    /// M5: an UPPER-case resolver prefix normalizes to the SAME bare key as the
+    /// An UPPER-case resolver prefix normalizes to the SAME bare key as the
     /// lowercase bare DOI — the lowercase-before-strip fix (an event fetched as
     /// `HTTPS://DOI.ORG/10.1/X` must join a binding recorded as `10.1/x`).
     #[test]

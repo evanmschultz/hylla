@@ -43,7 +43,7 @@ struct RwRow {
 /// exists and is intentionally unused, not overlooked.
 pub fn parse_csv<R: std::io::Read>(reader: R) -> Result<Vec<RetractionEvent>, RetractionError> {
     // `#`-comment skipping lets fixtures carry a reviewer-checkable provenance
-    // header (OQ6) inline; the real RW distribution has no `#`-leading rows, so
+    // header inline; the real RW distribution has no `#`-leading rows, so
     // enabling it is inert on production data.
     let mut rdr = csv::ReaderBuilder::new()
         .has_headers(true)
@@ -85,7 +85,7 @@ pub fn parse_csv<R: std::io::Read>(reader: R) -> Result<Vec<RetractionEvent>, Re
 mod tests {
     use super::*;
 
-    // SYNTHETIC fixture: real RW column headers, INVENTED rows (OQ6 — the RW
+    // SYNTHETIC fixture: real RW column headers, INVENTED rows (the RW
     // dataset license is unresolved, so no dataset row is ever copied).
     const RW_SAMPLE: &str = include_str!("../../tests/fixtures/retraction/rw_sample.csv");
     const RW_MALFORMED: &str = include_str!("../../tests/fixtures/retraction/rw_malformed.csv");

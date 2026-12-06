@@ -60,8 +60,12 @@ export function FrameButton({
       className={FRAME_BUTTON_CLASS}
     >
       <HugeiconsIcon icon={icon} size={13} strokeWidth={1.75} />
-      {/* A very narrow view keeps the icon; the tooltip and name still say it. */}
-      <span className="@max-[15rem]:hidden">{text}</span>
+      {/* A very narrow view keeps the icon; the tooltip and name still say it.
+          A view may hide the word sooner, by its mark, where its own header
+          needs the room. */}
+      <span data-frame-word="" className="@max-[15rem]:hidden">
+        {text}
+      </span>
     </button>
   );
 }

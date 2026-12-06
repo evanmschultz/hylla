@@ -1,8 +1,8 @@
 //! Hylla's own repository, ingested as a branch, takes in what its declaration
-//! says: the committed `.ignore` leaves out evidence captures and generated
-//! data, and both apps' Rust is read.
+//! says: the committed `.hylla/ingest-ignore` leaves out evidence captures and
+//! generated data, and both apps' Rust is read.
 //!
-//! The declaration is the repository's own `.ignore`, compiled in. The tree is
+//! The declaration is the repository's own `.hylla/ingest-ignore`, compiled in. The tree is
 //! a scratch repository shaped like the real one: one small file at each path
 //! the lists below name, so the test reads nothing else of the repository.
 //! `cargo xtask self-ingest-shape` holds the real tree to this shape. It parses
@@ -19,7 +19,7 @@ use hylla_ingest::{
 use tempfile::TempDir;
 
 /// The repository's declaration of what an ingest leaves out.
-const DECLARATION: &str = include_str!("../../../../.ignore");
+const DECLARATION: &str = include_str!("../../../../.hylla/ingest-ignore");
 
 /// Paths the declaration leaves out; a trailing `/` names a folder.
 const EXCLUDED: &[&str] = &[
@@ -118,7 +118,7 @@ fn commit_shape() -> (TempDir, Utf8PathBuf) {
         std::fs::create_dir_all(to.parent().expect("parent")).expect("mkdir");
         std::fs::write(&to, body).expect("write");
     };
-    write(".ignore", DECLARATION);
+    write(".hylla/ingest-ignore", DECLARATION);
     for path in EXCLUDED {
         write(&made(path), "{}\n");
     }

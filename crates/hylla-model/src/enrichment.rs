@@ -29,7 +29,8 @@
 //! not exist before enrichment, and is written together with
 //! `review_pass`/`status`. A version holds one summary: a second submit for
 //! the same version is refused, and a new summary comes only with a new
-//! version.
+//! version. A summary carried onto a new version is marked `review_due`; it is
+//! a placeholder, and that version takes exactly one new summary in its place.
 
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
@@ -63,15 +64,17 @@ pub struct Enrichment {
     /// `algo_provenance`'s name component so a prompt bump is visible
     /// without changing the algorithm name.
     pub algo_version: SmolStr,
-    /// Stale flag: true when a refutation marked this node's summary as no
-    /// longer trusted. The flag does not let a new summary land on the same
-    /// version: a version holds one summary.
+    /// Stale flag: true when the summary was carried onto this version from an
+    /// earlier one and was not written for it: a refutation marks it so, and so
+    /// does a GDD edit that changed the node's own bytes. Such a
+    /// summary is a placeholder: exactly one submit replaces it and clears the
+    /// flag, and after that the version holds its own summary.
     pub review_due: bool,
     /// When this node's summary was reviewed, if ever.
     pub last_reviewed_at: Option<OffsetDateTime>,
-    /// How many review passes wrote this record. A version holds one summary,
-    /// so a submit writes one past the prior record's pass: 1 when the row had
-    /// no record, more over an ineligible record. A stored row may hold a
+    /// How many review passes wrote this record. A submit writes one past the
+    /// prior record's pass: 1 when the row had no record, more over an
+    /// ineligible record or a carried, `review_due` summary. A stored row may hold a
     /// larger value from before that rule, and it is read as it is.
     pub review_pass: u32,
     /// Whether this node is enriched or was classified ineligible.

@@ -804,7 +804,7 @@ deferred handling, or a user report of the desktop app failing to launch on a co
 ## AF52 — the fe-api `compile_fail` doctest seal passes VACUOUSLY, and the gate now depends on it
 
 **Found twice, independently, from different directions:** once by an orchestrator read of the pair,
-once by the droplet that wired doctests into `cargo xtask ci`.
+once by the droplet that wired doctests into the gate.
 
 `crates/hylla-fe-api/src/dto.rs` carries a `compile_fail` doctest sealing
 `FeError::UnresolvableContentEmbedding` against construction from outside the crate, plus a control
@@ -815,7 +815,7 @@ block that must compile. **The two blocks do not import the same symbols.** The 
 either way. The seal cannot distinguish "the API is correctly unusable" from "the example no longer
 compiles for an unrelated reason".
 
-**Why this got MORE urgent rather than less.** `cargo xtask ci` now runs doctests, so this seal is
+**Why this got MORE urgent rather than less.** The hosted gate runs doctests, so this seal is
 gated where it previously ran only under an explicit `cargo test --doc`. Gating a check that cannot
 fail for its stated reason buys confidence, not safety — and a gated vacuous check is worse than an
 ungated one, because it is now cited as evidence.
@@ -1116,9 +1116,9 @@ cited as a reason to widen a compiled domain rather than to serve it.
 
 **A user cannot today tell Hylla what NOT to ingest.** `hylla ingest repo <path>` walks the tree and
 takes whatever the `ignore` crate does not exclude. There is no config key, no CLI flag, no
-`.hyllaignore`, and no settings row — **an absence claim, verified by search 2026-09-07.** The only
-lever is the ignore-file family the walker already honours (`.gitignore`, `.ignore`, `.rgignore`),
-which is a repo-wide side effect rather than a declaration Hylla enforces.
+`.hyllaignore`, and no settings row — **an absence claim, verified by search 2026-09-07.** The
+interim lever is Hylla's own file, `.hylla/ingest-ignore` at the root of the artifact, committed
+with it: a file in the tree, not a declaration in settings.db.
 
 **What is owed.** Ingest scope becomes a DECLARATION persisted in settings.db, **per project AND per
 artifact type**, expressive enough for whole directories and for file types, and settable from the FE
@@ -1133,14 +1133,14 @@ material nobody wants indexed; a graph in which a search for how Hylla works sur
 planning records; and an operator with no way to say so. **"Ingest this repo" must not mean "ingest
 whatever happens to be sitting in it."**
 
-**Why deferred.** MVP has one operator who can drop a `.ignore` file, and the declaration vocabulary
+**Why deferred.** MVP has one operator who can commit a `.hylla/ingest-ignore` file, and the declaration vocabulary
 is the hard part — scope interacts with artifact identity, with re-ingest, and with what a stored
 scope means when it changes between runs over an existing corpus. Fixing the vocabulary to one case
 before a second project exists would be the HARDCODES-NOTHING failure in a new place.
 
 **Falsifiable:** an ingest surface that cannot express an exclusion; a scope stored in settings.db
 that a single run cannot override; a per-run override that mutates the persisted declaration; this
-row being cited to defer the interim `.ignore` lever, which is already in place.
+row being cited to defer the interim `.hylla/ingest-ignore` lever, which is already in place.
 
 ## RM34 · SCOPED CREDENTIALS FOR A HARNESS OF HARNESSES (dev-ruled 2026-09-07)
 
