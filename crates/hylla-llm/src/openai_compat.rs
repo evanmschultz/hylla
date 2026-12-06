@@ -64,6 +64,9 @@ pub struct OpenAiCompat {
     /// resolved SECRET VALUE, never serialized (values are spawn-time-only);
     /// the caller resolves it from its key env var.
     api_key: Option<String>,
+    /// A key read at the first embedding request instead, set only through
+    /// [`OpenAiCompat::into_bounded_with_key_later`], so no chat call reaches it.
+    key_later: Option<Arc<dyn crate::traits::ApiKeyLater>>,
     /// `None` = no width declared to this client; downstream storage still
     /// refuses a vector that does not fit its index.
     width: Option<DeclaredWidth>,
@@ -142,6 +145,7 @@ impl OpenAiCompat {
             base_url: base_url.into(),
             model: model.into(),
             api_key,
+            key_later: None,
             width: None,
             response_format: None,
             reasoning_effort: None,
@@ -173,6 +177,19 @@ impl OpenAiCompat {
     #[must_use]
     pub fn into_bounded(self, declared: DeclaredWidth) -> BoundedEmbedder {
         BoundedEmbedder::new(Arc::new(self.with_declared_width(declared)))
+    }
+
+    /// As [`Self::into_bounded`], for a client built with no key whose key is read by `key`
+    /// when an embedding request first needs it. A request with no key sends nothing and fails
+    /// with `key`'s reason.
+    #[must_use]
+    pub fn into_bounded_with_key_later(
+        mut self,
+        declared: DeclaredWidth,
+        key: Arc<dyn crate::traits::ApiKeyLater>,
+    ) -> BoundedEmbedder {
+        self.key_later = Some(key);
+        self.into_bounded(declared)
     }
 
     /// Binds the caller's DECLARED reasoning-effort token, sent verbatim as the
@@ -510,6 +527,11 @@ impl OpenAiCompat {
         inputs: &[&str],
         admission: Option<&dyn crate::traits::RequestAdmission>,
     ) -> Result<Vec<Vec<f32>>, LlmError> {
+        // Before the report: no request is counted when there is no key to send.
+        let later_key = match &self.key_later {
+            Some(later) => Some(later.api_key().await?),
+            None => None,
+        };
         let started = Instant::now();
         let mut report = EmbeddingRequestReport {
             http_requests: 1,
@@ -519,7 +541,9 @@ impl OpenAiCompat {
             usage: None,
             outcome: EmbeddingRequestOutcome::Transport,
         };
-        let result = self.embed_request(inputs, &mut report, admission).await;
+        let result = self
+            .embed_request(inputs, &mut report, admission, later_key.as_deref())
+            .await;
         if matches!(result, Err(LlmError::EmbeddingAdmission(_))) {
             return result;
         }
@@ -550,6 +574,7 @@ impl OpenAiCompat {
         inputs: &[&str],
         report: &mut EmbeddingRequestReport,
         admission: Option<&dyn crate::traits::RequestAdmission>,
+        later_key: Option<&str>,
     ) -> Result<Vec<Vec<f32>>, LlmError> {
         let url = format!("{}/embeddings", self.base_url);
         let body = EmbeddingsRequest {
@@ -580,7 +605,10 @@ impl OpenAiCompat {
         } else {
             &self.client
         };
-        let request = self.authed(client.post(&url).json(&body));
+        let request = match later_key {
+            Some(key) => client.post(&url).json(&body).bearer_auth(key),
+            None => self.authed(client.post(&url).json(&body)),
+        };
         if let Some(permission) = admission {
             permission
                 .admit()
@@ -1292,6 +1320,59 @@ mod tests {
         let body = posted(&seen);
         assert_eq!(body["dimensions"], 3, "body: {body}");
         assert_eq!(body["model"], "openai/text-embedding-3-small");
+    }
+
+    /// A key read at the first request: the answer it reads is sent as the bearer token,
+    /// and a key that is not there fails before any request is sent, with its own reason.
+    #[tokio::test]
+    async fn a_key_read_later_is_sent_when_found_and_nothing_is_sent_without_it() {
+        struct Later(Result<&'static str, &'static str>);
+        #[async_trait::async_trait]
+        impl crate::traits::ApiKeyLater for Later {
+            async fn api_key(&self) -> Result<String, LlmError> {
+                self.0
+                    .map(str::to_owned)
+                    .map_err(|reason| LlmError::ApiKeyUnavailable {
+                        reason: reason.to_owned(),
+                    })
+            }
+        }
+        let declared = DeclaredWidth {
+            width: three(),
+            request: false,
+        };
+        let cases = [
+            ("the key is found", Ok("sk-fake-later"), 1),
+            ("the key is not there", Err("KEY is unset or blank"), 0),
+        ];
+        for (case, key, requests) in cases {
+            let (base_url, seen) =
+                hylla_test_support::fixture_server::spawn_recording_fixture_server(
+                    200,
+                    THREE_WIDE.to_vec(),
+                );
+            let embedder =
+                timed(base_url, "m").into_bounded_with_key_later(declared, Arc::new(Later(key)));
+
+            let got = embedder.as_arc().embed(&["a", "b"]).await;
+
+            let log = seen.lock().expect("fixture log");
+            assert_eq!(log.len(), requests, "{case}");
+            match key {
+                Ok(value) => {
+                    got.expect(case);
+                    assert_eq!(
+                        log[0].header_values("authorization"),
+                        [format!("Bearer {value}").as_str()],
+                        "{case}"
+                    );
+                }
+                Err(reason) => assert!(
+                    matches!(&got, Err(LlmError::ApiKeyUnavailable { reason: r }) if r == reason),
+                    "{case}: {got:?}"
+                ),
+            }
+        }
     }
 
     /// Not asked = not sent: a model without shortening support refuses the

@@ -2414,6 +2414,9 @@ pub fn run() {
     if let Err(refusal) = hylla_fe_api::init_logging(hylla_fe_api::LogBridge::Leave) {
         refuse_launch(&refusal.to_string(), LOG_REFUSAL_FILE);
     }
+    // An embedding key this app lacks is read from a new terminal, found as its terminals find
+    // it (card 82aac4a9-1203-46f7-8272-88dd3d0837ad). It starts no shell here.
+    hylla_fe_api::read_keys_from_terminal(notices::app_then_terminal());
 
     // Before anything reads or writes the data directory: a second app on it
     // would take the first one's terminals and share its databases.
