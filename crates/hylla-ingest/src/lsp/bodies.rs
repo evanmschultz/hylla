@@ -62,8 +62,13 @@ pub enum DeclaredBodyError {
     /// answer, within the declared query bound; see [`ServerNotReady`].
     #[error(transparent)]
     NotReady(Box<ServerNotReady>),
-    /// A server named a definition position outside the bytes the tree holds.
-    #[error("`{language}` server named {path}:{line}:{character}, outside the file: {cause}")]
+    /// A server named a definition position on a line bage could not read as
+    /// UTF-8 text.
+    /// A position past the end of the file is no error: bage clamps it to the
+    /// end.
+    #[error(
+        "`{language}` server named {path}:{line}:{character}, on a line that is not UTF-8 text: {cause}"
+    )]
     Position {
         /// Parser language name.
         language: String,
@@ -199,8 +204,8 @@ impl BodiesPlan {
 /// the first failed session, in the order given, fails the pass.
 ///
 /// # Errors
-/// [`DeclaredBodyError`] naming the server that failed, or a position outside
-/// its file.
+/// [`DeclaredBodyError`] naming the server that failed, or a position on a
+/// line that is not UTF-8 text.
 pub(crate) fn fold(
     plan: &BodiesPlan,
     answers: Vec<SessionOutput<Result<Vec<Answer>, PassFailure>>>,

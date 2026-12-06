@@ -91,9 +91,13 @@ pub enum ImportEdgeError {
     /// answer, within the declared query bound; see [`ServerNotReady`].
     #[error(transparent)]
     NotReady(Box<ServerNotReady>),
-    /// A server named a definition position that does not exist in the bytes
-    /// the tree holds for that file.
-    #[error("`{language}` server named {path}:{line}:{character}, outside the file: {cause}")]
+    /// A server named a definition position on a line bage could not read as
+    /// UTF-8 text.
+    /// A position past the end of the file is no error: bage clamps it to the
+    /// end.
+    #[error(
+        "`{language}` server named {path}:{line}:{character}, on a line that is not UTF-8 text: {cause}"
+    )]
     Position {
         /// Parser language name.
         language: String,
@@ -399,8 +403,8 @@ pub(crate) type Asked = (Vec<Definition>, Vec<UnresolvedImport>);
 /// failed session, in the order given, fails the pass.
 ///
 /// # Errors
-/// [`ImportEdgeError`] naming the server that failed, or a position outside
-/// its file.
+/// [`ImportEdgeError`] naming the server that failed, or a position on a line
+/// that is not UTF-8 text.
 pub(crate) fn fold(
     plan: &ImportsPlan,
     answers: Vec<SessionOutput<Result<Asked, PassFailure>>>,
@@ -509,8 +513,9 @@ pub(crate) fn fold(
 ///
 /// A unit holding the use already holds it by containment, and a dependency on
 /// it would make the container wait on its own member's summary. An answer on
-/// no declaration's name is the import itself, and a position outside the
-/// file's bytes names nothing: neither is an edge.
+/// no declaration's name is the import itself, and a position past the
+/// file's end, which bage clamps to the end, names nothing: neither is an
+/// edge.
 fn same_file_target(
     file: &FileIndex,
     declared: Option<&HashSet<u64>>,
@@ -1611,7 +1616,7 @@ mod tests {
                 answered("src/lib.rs/tests/builds", "src/lib.rs", 0, 243),
             ),
             (
-                "a position outside the file's bytes",
+                "a position past the file's end",
                 answered("src/lib.rs/tests/builds", "src/lib.rs", 3, 0),
             ),
         ];

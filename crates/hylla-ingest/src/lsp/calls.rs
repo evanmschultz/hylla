@@ -379,9 +379,13 @@ pub enum CallEdgeError {
         /// bage's refusal, verbatim.
         cause: String,
     },
-    /// A server named a callee position that does not exist in the bytes it
-    /// was given.
-    #[error("`{language}` server named {path}:{line}:{character}, outside the file: {cause}")]
+    /// A server named a callee position on a line bage could not read as UTF-8
+    /// text.
+    /// A position past the end of the file is no error: bage clamps it to the
+    /// end.
+    #[error(
+        "`{language}` server named {path}:{line}:{character}, on a line that is not UTF-8 text: {cause}"
+    )]
     Position {
         /// Parser language name of the file named.
         language: String,
@@ -587,8 +591,8 @@ impl Gate {
 /// per-request wait, named in a time-bound refusal.
 ///
 /// # Errors
-/// [`CallEdgeError`] naming the server that failed, or a position outside
-/// its file.
+/// [`CallEdgeError`] naming the server that failed, or a position on a line
+/// that is not UTF-8 text.
 pub(crate) fn fold(
     plan: &CallsPlan,
     answers: Vec<SessionOutput<Result<Asked, Failed>>>,
@@ -1163,8 +1167,8 @@ enum Bound {
 /// unit [`callee_unit`] finds at its name.
 ///
 /// # Errors
-/// [`CallEdgeError::Position`] when the server named a position its file does
-/// not have.
+/// [`CallEdgeError::Position`] when the server named a position on a line
+/// that is not UTF-8 text.
 fn bind(
     by_language: &symbols::ByLanguage,
     language: &str,
@@ -1211,8 +1215,8 @@ fn bind(
 /// innermost unit holding the position.
 ///
 /// # Errors
-/// [`CallEdgeError::Position`] when the server named a position its file does
-/// not have, under the language of that file.
+/// [`CallEdgeError::Position`] when the server named a position on a line
+/// that is not UTF-8 text, under the language of that file.
 fn callee_unit<'s>(
     by_language: &'s symbols::ByLanguage,
     root: &Utf8Path,
