@@ -402,9 +402,8 @@ mod tests {
         }
     }
 
-    /// An end told before the host has started reaches the records once the host runs, once
-    /// and before a later end. Fails when the handler is set before the host runs, so the end
-    /// finds no host and only a line is written, or when a kept end is told twice or late.
+    /// Both the end kept before startup and the later end reach the records. The slot hands
+    /// kept ends to its handler in order, but each terminal's record job runs independently.
     #[test]
     fn an_end_before_the_host_runs_reaches_the_records_once_it_runs() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -453,12 +452,16 @@ mod tests {
             "the host runs"
         );
         slot.tell("desktop-8", hang_up, no_line);
-        for terminal in ["desktop-7", "desktop-8"] {
-            let got = asked
+        let mut got = [(); 2].map(|()| {
+            asked
                 .recv_timeout(BOUND)
-                .unwrap_or_else(|e| panic!("{terminal} did not reach the records: {e}"));
-            assert_eq!(got, (terminal.to_owned(), AgentExit::Signalled(1)));
-        }
+                .expect("both ends reach the records")
+        });
+        got.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            got,
+            ["desktop-7", "desktop-8"].map(|id| (id.to_owned(), AgentExit::Signalled(1)))
+        );
     }
 
     /// A daemon whose agent records cannot be found writes one line for each end, naming its
