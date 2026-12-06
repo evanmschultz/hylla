@@ -259,6 +259,7 @@ export function IngestLauncher({
   const [type, setType] = React.useState("");
   const [promptSet, setPromptSet] = React.useState("");
   const [ignore, setIgnore] = React.useState("");
+  const [name, setName] = React.useState("");
   const [ignoreOpen, setIgnoreOpen] = React.useState(false);
   const [setChosen, setSetChosen] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -283,6 +284,8 @@ export function IngestLauncher({
     return () => clearInterval(tick);
   }, [busy]);
   const ignoreId = React.useId();
+  const nameId = React.useId();
+  const nameHintId = React.useId();
   const ignoreHintId = React.useId();
 
   const loadChoices = React.useCallback(
@@ -347,6 +350,7 @@ export function IngestLauncher({
         .split("\n")
         .map((line) => line.trim())
         .filter(Boolean);
+      const named = name.trim();
       const start = Date.now();
       setStartedAt(start);
       setNow(start);
@@ -359,10 +363,13 @@ export function IngestLauncher({
             artifact_type: type,
             prompt_profile: promptSet,
             ignore: patterns,
+            // Left out, the core names the ingest from its git origin.
+            ...(named ? { artifact: { artifact_id: named } } : {}),
           },
           choices.wait_timeout_ms,
         );
         setStatus(`Ingested ${summary.nodes_written} nodes from ${path}.`);
+        setName("");
         setStored(summary.artifact);
         setNotRead(summary.not_read);
         setPlainText(summary.plain_text ?? null);
@@ -381,7 +388,7 @@ export function IngestLauncher({
         setBusy(false);
       }
     },
-    [client, repo, type, promptSet, ignore, choices],
+    [client, repo, type, promptSet, ignore, name, choices],
   );
 
   const layout = useGraphLayout();
@@ -460,7 +467,11 @@ export function IngestLauncher({
           <div className="flex gap-2">
             <Input
               value={repo}
-              onChange={(e) => setRepo(e.target.value)}
+              onChange={(e) => {
+                setRepo(e.target.value);
+                // A name given for one folder never names another.
+                setName("");
+              }}
               placeholder="/path/to/repo"
               aria-label="Repository path to ingest"
               data-testid="ingest-repo-input"
@@ -490,6 +501,21 @@ export function IngestLauncher({
                 Ingest starts language servers, and they run code from the repo.
               </p>
             </Fold>
+            <div className="flex flex-col gap-1 text-label">
+              <label htmlFor={nameId}>Name</label>
+              <span id={nameHintId} className="text-muted-foreground">
+                Needed when the folder has no git origin. When given, it
+                replaces the id read from the git origin.
+              </span>
+              <Input
+                id={nameId}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                aria-describedby={nameHintId}
+                data-testid="ingest-name"
+                disabled={busy}
+              />
+            </div>
             {/* Name above select, and the pair wraps: in a docked pane a name
             beside its select left the select too narrow to show its value. */}
             <div className="flex flex-wrap gap-2">

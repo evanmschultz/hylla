@@ -3,16 +3,17 @@
 //! always the branch the checkout has checked out. No caller names the branch.
 //!
 //! Reading git is the slow edge: it sits behind [`CheckoutReader`], and the
-//! logic is tested with a small fake of it. A folder that is not a git
-//! repository is stored under its real path, the home folder written as `~`,
-//! and the branch [`NON_GIT_BRANCH`].
+//! logic is tested with a small fake of it. A place on this disk is never an
+//! id: a folder with no git origin, in git or not, is refused unless the
+//! caller names the id. A folder that is not a git repository is stored under
+//! the branch [`NON_GIT_BRANCH`].
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{ArtifactRef, ModelError};
 use thiserror::Error;
 
 use crate::git::{CheckedOut, GitError};
-use crate::repository_id::{GitFolder, RepositoryId, RepositoryIdError, local_id, repository_id};
+use crate::repository_id::{GitFolder, RepositoryId, RepositoryIdError, repository_id};
 
 /// The branch a folder that is not a git repository is stored under.
 pub const NON_GIT_BRANCH: &str = "main";
@@ -69,16 +70,17 @@ pub enum CheckoutArtifactError {
         #[source]
         source: GitError,
     },
-    /// The real path of a folder that is not a git repository, its id,
-    /// cannot be read, and the caller named no artifact.
+    /// The caller named no artifact, and the folder has no git origin to
+    /// take its id from. A place on this disk is never an id, so the caller
+    /// gives the name.
     #[error(
-        "ingest refused: cannot read the real path of the folder {root} to store it under ({cause}); name the artifact"
+        "ingest refused: {root} {cause}, and a place on this disk is never an id; give the ingest a name in its artifact id and ingest again"
     )]
-    RealPathUnreadable {
+    NoName {
         /// The folder.
         root: Utf8PathBuf,
-        /// Why, for the operator.
-        cause: String,
+        /// Why it has no origin.
+        cause: NoOriginCause,
     },
     /// The artifact id or branch, named or read, is not a valid one.
     #[error(transparent)]
@@ -97,6 +99,30 @@ pub enum CheckoutArtifactError {
         /// The branch the checkout has checked out.
         checked_out: String,
     },
+}
+
+/// Why a folder has no git origin to take an artifact id from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoOriginCause {
+    /// The folder holds no `.git` of its own; it may still sit inside
+    /// another checkout.
+    NotAGitRepo,
+    /// The folder is in git, but its repository has no `origin` remote that
+    /// names a host.
+    NoOrigin,
+}
+
+impl std::fmt::Display for NoOriginCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotAGitRepo => {
+                "holds no .git of its own, so it has no origin to take an id from"
+            }
+            Self::NoOrigin => {
+                "is in a git repository with no `origin` remote that names a host, so it has no origin to take an id from"
+            }
+        })
+    }
 }
 
 /// Where a checkout's repository id and checked-out branch are read.
@@ -118,13 +144,6 @@ pub trait CheckoutReader {
 
     /// Whether `root` holds a `.git`, a file or a folder.
     fn holds_dot_git(&self, root: &Utf8Path) -> bool;
-
-    /// The real path of `root`: absolute, with every `.`, `..` and symbolic
-    /// link resolved, and the home folder written as `~`.
-    ///
-    /// # Errors
-    /// The cause, for the operator, when the path cannot be read.
-    fn local_path(&self, root: &Utf8Path) -> Result<String, String>;
 }
 
 /// Reads a real checkout: [`GitFolder`] and [`crate::git::checked_out_branch`].
@@ -143,22 +162,18 @@ impl CheckoutReader for GitCheckout {
     fn holds_dot_git(&self, root: &Utf8Path) -> bool {
         std::fs::symlink_metadata(root.join(".git")).is_ok()
     }
-
-    fn local_path(&self, root: &Utf8Path) -> Result<String, String> {
-        local_id(root)
-    }
 }
 
 /// The artifact an ingest of the checkout at `root` stores under. A named
 /// `artifact_id` wins; left out, it is the repository's id from
-/// [`repository_id`]: its `origin` made uniform, else its main checkout's
-/// real path, the same from every worktree. The branch is always what
-/// `HEAD` names, so each worktree is a branch of that one artifact. A folder with
-/// no `.git` gives its real path (the home folder written as `~`) and
+/// [`repository_id`]: its `origin` made uniform, the same from every
+/// worktree. The branch is always what `HEAD` names, so each worktree is a
+/// branch of that one artifact. A folder with no `.git` gets
 /// [`NON_GIT_BRANCH`].
 ///
 /// # Errors
-/// [`CheckoutArtifactError::DetachedHead`] or
+/// [`CheckoutArtifactError::NoName`] when no id is named and the folder has
+/// no git origin to take one from; [`CheckoutArtifactError::DetachedHead`] or
 /// [`CheckoutArtifactError::NotOnABranch`] when `HEAD` names no local
 /// branch; [`CheckoutArtifactError::GitUnopenable`] when the folder holds a
 /// `.git` git will not open; the other variants when a value cannot be read,
@@ -173,12 +188,10 @@ pub fn checkout_artifact(
         None => match reader.repository_id(root) {
             Ok(id) => id.as_str().to_owned(),
             Err(RepositoryIdError::NotAGitRepo { .. }) => {
-                reader.local_path(root).map_err(|cause| {
-                    CheckoutArtifactError::RealPathUnreadable {
-                        root: root.to_owned(),
-                        cause,
-                    }
-                })?
+                return Err(no_name(root, NoOriginCause::NotAGitRepo));
+            }
+            Err(RepositoryIdError::NoOrigin) => {
+                return Err(no_name(root, NoOriginCause::NoOrigin));
             }
             Err(source) => {
                 return Err(CheckoutArtifactError::Repository {
@@ -219,6 +232,13 @@ pub fn checkout_artifact(
         }
     };
     Ok(ArtifactRef::new(artifact_id, branch)?)
+}
+
+fn no_name(root: &Utf8Path, cause: NoOriginCause) -> CheckoutArtifactError {
+    CheckoutArtifactError::NoName {
+        root: root.to_owned(),
+        cause,
+    }
 }
 
 /// The artifact an ingest request for the checkout at `root` stores under:
@@ -264,11 +284,24 @@ fn check_sent_branch(
 mod tests {
     use super::*;
 
-    /// A hand-written [`CheckoutReader`] that answers from memory; `None`
-    /// stands for "not a git repository", and `dot_git` for a `.git` in the
-    /// folder.
+    /// What the fake reads as the repository's id.
+    #[derive(Clone, Copy)]
+    enum Id {
+        /// Not a git repository.
+        NotGit,
+        /// A repository with no `origin` that names a host.
+        NoOrigin,
+        /// An `origin` with this address.
+        Origin(&'static str),
+        /// An `origin` with this address that cannot be read.
+        Unreadable(&'static str),
+    }
+
+    /// A hand-written [`CheckoutReader`] that answers from memory; a `head`
+    /// of `None` stands for "not a git repository", and `dot_git` for a
+    /// `.git` in the folder.
     struct Fake {
-        id: Option<Result<&'static str, &'static str>>,
+        id: Id,
         head: Option<Result<CheckedOut, ()>>,
         dot_git: bool,
     }
@@ -276,11 +309,12 @@ mod tests {
     impl CheckoutReader for Fake {
         fn repository_id(&self, root: &Utf8Path) -> Result<RepositoryId, RepositoryIdError> {
             match self.id {
-                None => Err(RepositoryIdError::NotAGitRepo {
+                Id::NotGit => Err(RepositoryIdError::NotAGitRepo {
                     root: root.to_owned(),
                 }),
-                Some(Ok(address)) => crate::repository_id::normalize_remote(address),
-                Some(Err(address)) => Err(RepositoryIdError::UnreadableRemote {
+                Id::NoOrigin => Err(RepositoryIdError::NoOrigin),
+                Id::Origin(address) => crate::repository_id::normalize_remote(address),
+                Id::Unreadable(address) => Err(RepositoryIdError::UnreadableRemote {
                     address: address.to_owned(),
                 }),
             }
@@ -301,18 +335,9 @@ mod tests {
         fn holds_dot_git(&self, _root: &Utf8Path) -> bool {
             self.dot_git
         }
-
-        /// `/real` before `root`, so a test sees the path came from here;
-        /// a root under `/gone` cannot be read.
-        fn local_path(&self, root: &Utf8Path) -> Result<String, String> {
-            if root.starts_with("/gone") {
-                return Err("no such folder".to_owned());
-            }
-            Ok(format!("/real{root}"))
-        }
     }
 
-    const ORIGIN: Option<Result<&str, &str>> = Some(Ok("git@github.com:a/b.git"));
+    const ORIGIN: Id = Id::Origin("git@github.com:a/b.git");
 
     fn on(branch: &str) -> Option<Result<CheckedOut, ()>> {
         Some(Ok(CheckedOut::Branch(branch.to_owned())))
@@ -334,9 +359,19 @@ mod tests {
         Want,
     );
 
+    /// No id the core reads holds a place on this disk. A named id is the
+    /// caller's, so only a case with the id left out is checked.
+    fn assert_no_disk_path(artifact: &ArtifactRef, name: &str) {
+        let id = artifact.artifact_id.to_string();
+        assert!(
+            !id.starts_with(['~', '/']),
+            "{name}: the id {id:?} is a place on this disk"
+        );
+    }
+
     #[test]
     fn a_named_id_wins_and_the_branch_is_always_read_from_the_checkout() {
-        let cases: [Case; 11] = [
+        let cases: [Case; 14] = [
             (
                 "the id left out",
                 Fake {
@@ -351,7 +386,7 @@ mod tests {
             (
                 "the id named: git is not asked for it",
                 Fake {
-                    id: Some(Err("?")),
+                    id: Id::Unreadable("?"),
                     head: on("feature-x"),
                     dot_git: true,
                 },
@@ -388,20 +423,69 @@ mod tests {
                 ),
             ),
             (
-                "not a git repository",
+                "not a git repository, no name",
                 Fake {
-                    id: None,
+                    id: Id::NotGit,
                     head: None,
                     dot_git: false,
                 },
                 None,
                 None,
-                Want::Artifact("/real/work/plain-folder", NON_GIT_BRANCH),
+                Want::Error(|e| {
+                    matches!(
+                        e,
+                        CheckoutArtifactError::NoName {
+                            cause: NoOriginCause::NotAGitRepo,
+                            ..
+                        }
+                    )
+                }),
+            ),
+            (
+                "git with no origin, no name",
+                Fake {
+                    id: Id::NoOrigin,
+                    head: on("main"),
+                    dot_git: true,
+                },
+                None,
+                None,
+                Want::Error(|e| {
+                    matches!(
+                        e,
+                        CheckoutArtifactError::NoName {
+                            cause: NoOriginCause::NoOrigin,
+                            ..
+                        }
+                    )
+                }),
+            ),
+            (
+                "git with no origin, no name, on a feature branch with a sent branch",
+                Fake {
+                    id: Id::NoOrigin,
+                    head: on("feature-x"),
+                    dot_git: true,
+                },
+                None,
+                Some("other"),
+                Want::Error(|e| matches!(e, CheckoutArtifactError::NoName { .. })),
+            ),
+            (
+                "git with no origin, the id named",
+                Fake {
+                    id: Id::NoOrigin,
+                    head: on("feature-x"),
+                    dot_git: true,
+                },
+                Some("mine"),
+                None,
+                Want::Artifact("mine", "feature-x"),
             ),
             (
                 "not a git repository, the id named",
                 Fake {
-                    id: None,
+                    id: Id::NotGit,
                     head: None,
                     dot_git: false,
                 },
@@ -412,7 +496,7 @@ mod tests {
             (
                 "a .git git will not open, the id named",
                 Fake {
-                    id: Some(Err("?")),
+                    id: Id::Unreadable("?"),
                     head: None,
                     dot_git: true,
                 },
@@ -431,7 +515,7 @@ mod tests {
             (
                 "an origin address that cannot be read",
                 Fake {
-                    id: Some(Err("/srv/b.git")),
+                    id: Id::Unreadable("/srv/b.git"),
                     head: on("main"),
                     dot_git: true,
                 },
@@ -491,6 +575,9 @@ mod tests {
         let root = Utf8Path::new("/work/plain-folder");
         for (name, fake, id, sent, want) in cases {
             let got = artifact_for_ingest(&fake, root, id, sent);
+            if let (None, Ok(got)) = (id, &got) {
+                assert_no_disk_path(got, name);
+            }
             match (want, got) {
                 (Want::Artifact(id, branch), Ok(got)) => {
                     assert_eq!(got, ArtifactRef::new(id, branch).unwrap(), "{name}");
@@ -582,14 +669,16 @@ mod tests {
         for (name, root, (id, branch)) in cases {
             let got = checkout_artifact(&GitCheckout, root, None)
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_no_disk_path(&got, name);
             assert_eq!(got, ArtifactRef::new(id, branch).unwrap(), "{name}");
         }
     }
 
-    /// A repository with no remote is one artifact: every worktree of it
-    /// stores under the main checkout's real path and its own branch.
+    /// A repository with no remote has no id to take: from every worktree
+    /// of it, an ingest with no name is refused, and a named one stores
+    /// under the name and its own branch.
     #[test]
-    fn every_worktree_of_a_repository_with_no_remote_stores_under_the_main_checkouts_path() {
+    fn every_worktree_of_a_repository_with_no_remote_is_refused_unless_named() {
         let (_dir, temp) = temp();
         let main = temp.join("checkout");
         let repo = crate::testing::git_repo::GitRepo::init(main.as_std_path());
@@ -598,7 +687,6 @@ mod tests {
         repo.commit("feature-x", Some("main"), FILES);
         let lane = temp.join("lane");
         repo.add_worktree(lane.as_std_path(), "feature-x", FILES);
-        let id = local_id(&main).expect("the main checkout's real path");
         // (name, the folder the ingest is given, the branch)
         let cases = [
             ("the main checkout", main.clone(), "main"),
@@ -610,13 +698,16 @@ mod tests {
             ),
         ];
         for (name, root, branch) in cases {
-            let got = checkout_artifact(&GitCheckout, &root, None)
+            match checkout_artifact(&GitCheckout, &root, None) {
+                Err(CheckoutArtifactError::NoName {
+                    root: refused,
+                    cause: NoOriginCause::NoOrigin,
+                }) => assert_eq!(refused, root, "{name}"),
+                other => panic!("{name}: expected NoName, got {other:?}"),
+            }
+            let got = checkout_artifact(&GitCheckout, &root, Some("mine"))
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert_eq!(
-                got,
-                ArtifactRef::new(id.as_str(), branch).unwrap(),
-                "{name}"
-            );
+            assert_eq!(got, ArtifactRef::new("mine", branch).unwrap(), "{name}");
         }
     }
 
@@ -668,49 +759,63 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_that_is_not_a_git_repository_stores_under_its_real_path_and_main() {
+    fn a_folder_that_is_not_a_git_repository_is_refused_unless_named_and_stores_under_main() {
         let (_dir, temp) = temp();
         let folder = temp.join("plain-folder");
         std::fs::create_dir_all(&folder).expect("the folder");
-        let real = std::fs::canonicalize(&folder).expect("the real path");
-        let real = Utf8PathBuf::from_path_buf(real).expect("a UTF-8 path");
-        let real =
-            crate::repository_id::path_id(&real, crate::repository_id::real_home().as_deref());
         // (name, the path the ingest is given)
         let cases = [
             ("as given", folder.clone()),
             ("through a ..", temp.join("plain-folder/../plain-folder")),
         ];
         for (name, given) in cases {
-            let got = checkout_artifact(&GitCheckout, &given, None)
+            match checkout_artifact(&GitCheckout, &given, None) {
+                Err(CheckoutArtifactError::NoName {
+                    root,
+                    cause: NoOriginCause::NotAGitRepo,
+                }) => assert_eq!(root, given, "{name}"),
+                other => panic!("{name}: expected NoName, got {other:?}"),
+            }
+            let got = checkout_artifact(&GitCheckout, &given, Some("mine"))
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(
                 got,
-                ArtifactRef::new(real.as_str(), NON_GIT_BRANCH).unwrap(),
+                ArtifactRef::new("mine", NON_GIT_BRANCH).unwrap(),
                 "{name}"
             );
         }
     }
 
     #[test]
-    fn a_folder_whose_real_path_cannot_be_read_is_refused_unless_the_id_is_named() {
-        let fake = Fake {
-            id: None,
-            head: None,
-            dot_git: false,
-        };
-        let root = Utf8Path::new("/gone/plain-folder");
-        match checkout_artifact(&fake, root, None) {
-            Err(error @ CheckoutArtifactError::RealPathUnreadable { .. }) => {
-                let shown = error.to_string();
-                for want in ["/gone/plain-folder", "no such folder", "name the artifact"] {
-                    assert!(shown.contains(want), "{want:?} not in {shown}");
-                }
+    fn a_refusal_for_no_name_names_the_folder_says_why_and_says_to_give_a_name() {
+        // (name, the cause, the words that say why)
+        let cases = [
+            (
+                "no .git of its own",
+                NoOriginCause::NotAGitRepo,
+                "holds no .git of its own",
+            ),
+            (
+                "no origin",
+                NoOriginCause::NoOrigin,
+                "no `origin` remote that names a host",
+            ),
+        ];
+        for (name, cause, why) in cases {
+            let shown = CheckoutArtifactError::NoName {
+                root: Utf8PathBuf::from("/work/plain-folder"),
+                cause,
             }
-            other => panic!("expected RealPathUnreadable, got {other:?}"),
+            .to_string();
+            for want in [
+                "ingest refused: /work/plain-folder ",
+                why,
+                "a place on this disk is never an id",
+                "give the ingest a name in its artifact id",
+            ] {
+                assert!(shown.contains(want), "{name}: {want:?} not in {shown}");
+            }
         }
-        let named = checkout_artifact(&fake, root, Some("mine")).expect("an artifact");
-        assert_eq!(named, ArtifactRef::new("mine", NON_GIT_BRANCH).unwrap());
     }
 
     #[test]
