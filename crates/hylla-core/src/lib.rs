@@ -5,11 +5,12 @@
 //! (`hylla-runtime`), so neither of them depends on the other. `hylla-mcp` uses the terminal
 //! daemon, and it reaches neither the runtime nor this crate.
 //!
-//! Today the hook starts the core's host on an empty registry: no piece is registered, so the host
-//! only says it started, wakes and stops. The hook returns at once and starts the host on a thread
-//! of its own. A start that fails is one line in the daemon's log and is tried again a bounded
-//! number of times, as [`core_hook`] says; then one line says the daemon serves without a core
-//! host until it restarts. Limits the host refuses end the tries at the first.
+//! The hook starts the core's host with one piece: the audit retention, which prunes the data
+//! root's `audit.db` by the declared `audit.retention_days` at the host's start and once a day.
+//! The hook returns at once and starts the host on a thread of its own. A start that fails is
+//! one line in the daemon's log and is tried again a bounded number of times, as [`core_hook`]
+//! says; then one line says the daemon serves without a core host until it restarts. Limits the
+//! host refuses end the tries at the first.
 //!
 //! The crate also holds the one step that needs both sides, the launch of an agent into a tab
 //! ([`launch_in_tab()`]): it saves the agent's record, writes its prompt to a private file, opens

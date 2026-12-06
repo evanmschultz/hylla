@@ -41,7 +41,7 @@ pub const SCHEMA_VERSION: i64 = 10;
 /// - `contributions`: per-agent share of a region anchor, `pct` a FRACTION in
 ///   the closed range `[0.0, 1.0]` (the CHECK added by [`DDL_V2`]), never a
 ///   percent — see [`crate::Contribution::pct`].
-/// - `gc_log`: one row per [`crate::AuditDb::gc`] or
+/// - `gc_log`: one row per batch of a [`crate::AuditDb::gc`] or
 ///   [`crate::AuditDb::gc_model_calls`] pass — the durable NO-SILENT-CAP
 ///   journal of what retention pruned.
 ///
