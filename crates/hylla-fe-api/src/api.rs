@@ -4556,6 +4556,46 @@ mod tests {
         assert!(declared.root_markers("python").is_empty());
     }
 
+    /// The desktop and devserver read of settings.db's language servers is the
+    /// one every ingest host reads, with declared bounds and pool policy and
+    /// with both removed.
+    #[tokio::test]
+    async fn settings_language_servers_are_the_ingest_hosts_declaration() {
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("open settings");
+        settings
+            .seed_default_ingest_declarations()
+            .await
+            .expect("seed");
+        for (case, removed) in [
+            ("declared bounds and pool", &[][..]),
+            (
+                "no bounds or pool",
+                &[
+                    hylla_settings::LSP_SESSION_BOUNDS_KEY,
+                    hylla_settings::LSP_SESSION_POOL_KEY,
+                ][..],
+            ),
+        ] {
+            for key in removed {
+                settings.setting_delete(key).await.expect("remove");
+            }
+            let declared = LanguageServerSource::language_servers(&settings)
+                .await
+                .expect("read");
+            let host = hylla_ingest_host::declared_language_servers(&settings, None)
+                .await
+                .expect("host read");
+            assert_eq!(
+                declared.session_pool_policy().is_some(),
+                removed.is_empty(),
+                "{case}: pool policy"
+            );
+            assert_eq!(declared, host, "{case}");
+        }
+    }
+
     /// settings.db's declared session bounds and pool policy reach the desktop
     /// and devserver ingest declaration, and an undeclared row stays absent.
     #[cfg(feature = "work-board")]
