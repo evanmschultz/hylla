@@ -8,15 +8,15 @@
 //! did not run with no skip declared, or an error outside any test is real. A Playwright serial
 //! group is re-run whole, because its tests after a failure never ran.
 //!
-//! `cargo xtask gate-flakes <vitest-app|vitest-mobile|e2e> --run <dir> --keep-in <dir> [-- <args>]`
-//! runs one gate-plan recipe step this way (`e2e` also takes `--shard <i>/<n>`: each browser
-//! config runs only that part, and Playwright's own retry is always off), and `gate-flakes real-app ... --filter <set> --junit <path>
-//! -- <nextest command>` the real-app tier, reading nextest's JUnit report. Each confirmed flake goes in `<run>/ledger.tsv`, with the
-//! load at its first failure and at each re-run; `gate-flakes note --run <dir>` turns the ledger
-//! into the verdict's suffix, and `gate-plan --record --flakes` writes it into the stamp, so the
-//! pull request can name every flake. Each step that ended red or with a flake lists its cases in
-//! `<run>/<suite>/reds.tsv` ([`REDS`]): what a reader copies onto each test's card. `gate-flakes load <label>` prints the
-//! machine's load for the recipe's log.
+//! `cargo xtask gate-flakes e2e --run <dir> --keep-in <dir> [--shard <i>/<n>]` runs the e2e step
+//! this way (with a shard, each browser config runs only that part; Playwright's own retry is
+//! always off), and `gate-flakes real-app ... --filter <set> --junit <path> -- <nextest command>`
+//! the real-app tier, reading nextest's JUnit report. Each confirmed flake goes in
+//! `<run>/ledger.tsv`, with the load at its first failure and at each re-run; `gate-flakes note
+//! --run <dir>` turns the ledger into the verdict's suffix, and `gate-plan --record --flakes`
+//! writes it into the stamp, so the pull request can name every flake. Each step that ended red
+//! or with a flake lists its cases in `<run>/<suite>/reds.tsv` ([`REDS`]): what a reader copies
+//! onto each test's card.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -29,38 +29,24 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 
-use crate::{ci_job, gate_checkout};
+use crate::ci_job;
 
 /// The ledger of confirmed flakes inside a run dir: suite, id, kept evidence and load,
 /// tab-separated.
 pub const LEDGER: &str = "ledger.tsv";
 
-/// The recipe steps the rule covers.
+/// The steps the rule covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Suite {
-    VitestApp,
-    /// The app's real-programs run, a step of its own inside the vitest-app tier: its inventory
-    /// and work files sit beside the unit run's, never over them.
-    VitestRealPrograms,
-    VitestMobile,
     E2e,
     RealApp,
 }
 
 impl Suite {
-    pub const ALL: [Suite; 5] = [
-        Suite::VitestApp,
-        Suite::VitestRealPrograms,
-        Suite::VitestMobile,
-        Suite::E2e,
-        Suite::RealApp,
-    ];
+    pub const ALL: [Suite; 2] = [Suite::E2e, Suite::RealApp];
 
     pub fn name(self) -> &'static str {
         match self {
-            Suite::VitestApp => "vitest-app",
-            Suite::VitestRealPrograms => "vitest-real-programs",
-            Suite::VitestMobile => "vitest-mobile",
             Suite::E2e => "e2e",
             Suite::RealApp => "real-app",
         }
@@ -68,15 +54,6 @@ impl Suite {
 
     fn parse(s: &str) -> Option<Suite> {
         Suite::ALL.into_iter().find(|x| x.name() == s)
-    }
-
-    /// The package directory the tool runs in.
-    fn dir(self) -> &'static str {
-        match self {
-            Suite::VitestApp | Suite::VitestRealPrograms | Suite::E2e => "app",
-            Suite::VitestMobile => "mobile",
-            Suite::RealApp => "app/src-tauri",
-        }
     }
 }
 
@@ -2027,28 +2004,6 @@ fn status_ok(c: &mut Command, label: &str) -> Result<bool> {
     Ok(s.success())
 }
 
-/// One vitest run with its JSON report at `out` and the gate's own beside it: the exit and both
-/// reports read together. The gate's checkout takes every core; any other keeps the config's cap
-/// ([`gate_checkout::vitest_workers_env`]).
-fn run_vitest(p: &Place, args: &[String], out: &Path) -> Result<(bool, Result<Report>)> {
-    let dir = p.root.join(p.suite.dir());
-    let bin = dir.join("node_modules/.bin/vitest");
-    let reporter = p.work.join("gate-reporter.mjs");
-    std::fs::write(&reporter, VITEST_REPORTER)
-        .with_context(|| format!("writing {}", reporter.display()))?;
-    let extra = out.with_extension("gate.json");
-    let mut c = Command::new(&bin);
-    c.args(args)
-        .args(vitest_report_args(out, &reporter))
-        .env(VITEST_REPORT_VAR, &extra)
-        .current_dir(&dir);
-    if let Some((key, value)) = gate_checkout::vitest_workers_env(&p.root) {
-        c.env(key, value);
-    }
-    let ok = status_ok(&mut c, &format!("{} {}", bin.display(), args.join(" ")))?;
-    Ok((ok, read_vitest_files(out, &extra)))
-}
-
 /// The e2e setting that keeps a failed test's browser protocol capture
 /// (`app/tests/e2e-failure-evidence.ts`). A re-run declares it: a test that fails alone after
 /// timing out under load is the failure the capture exists to explain, and a first run would
@@ -2234,14 +2189,6 @@ fn step(
     let mut extras: Vec<(String, Vec<String>)> = Vec::new();
     let sampler = Sampler::start();
     let judged_all = match suite {
-        Suite::VitestApp | Suite::VitestRealPrograms | Suite::VitestMobile => {
-            let out = p.work.join("first.json");
-            let (ok, report) = run_vitest(&p, args, &out)?;
-            first_reports.push(out.with_extension("gate.json"));
-            first_reports.push(out);
-            keep(&report);
-            judged(suite.name(), ok, report)
-        }
         Suite::E2e => {
             if !args.is_empty() {
                 bail!("gate-flakes e2e runs what `pnpm test:e2e` runs; it takes no arguments");
@@ -2284,8 +2231,8 @@ fn step(
         }
     };
     let samples = sampler.finish()?;
-    // vitest names files by absolute path; the ledger, the stamp and a pull request name them
-    // from the checkout's root, which reads the same on every machine.
+    // The ledger, the stamp and a pull request name a file from the checkout's root, which reads
+    // the same on every machine, never by a report's absolute path.
     let prefix = format!("{}/", root.display());
     let shown = |s: String| s.replacen(&prefix, "", 1);
     println!(
@@ -2368,19 +2315,7 @@ fn step(
                 let alone = nextest_alone_filter(&unit.first.id).context("a nextest id")?;
                 run_nextest(&p, real, &alone, &out)?
             }
-            TestId::Vitest { .. } => {
-                let a = vitest_alone_args(&unit.first.id).context("a vitest id")?;
-                let got = run_vitest(&p, &a, &out)?;
-                if let Some(k) = &p.kept {
-                    // The second report is evidence beside the first; its absence is already
-                    // in the verdict below.
-                    let _ = std::fs::copy(
-                        out.with_extension("gate.json"),
-                        k.join(format!("rerun-{n}.gate.json")),
-                    );
-                }
-                got
-            }
+            TestId::Vitest { .. } => bail!("a vitest id, and no step here runs vitest"),
             TestId::Playwright { config, .. } => {
                 let list = p.work.join(format!("rerun-{n}.list"));
                 let lines: Vec<String> = unit
@@ -2458,7 +2393,7 @@ fn step(
             kept.display()
         );
     }
-    // Written before a clean step's reports go, so the gate-run payload names every test.
+    // Written before a clean step's reports go, so the run's evidence names every test that ran.
     let flaked: Vec<TestId> = settled.flakes.iter().flat_map(|u| u.ids.clone()).collect();
     let evidence = p
         .kept
@@ -2492,18 +2427,11 @@ fn step(
 }
 
 const USAGE: &str = "usage: cargo xtask gate-flakes \
-     <vitest-app|vitest-real-programs|vitest-mobile> --run <dir> \
-     --keep-in <dir> [-- <vitest args>] | e2e --run <dir> --keep-in <dir> [--shard <i>/<n>] | real-app --run <dir> --keep-in <dir> --filter <filterset> \
-     --junit <path> -- <nextest command> | note --run <dir> | load <label>";
+     e2e --run <dir> --keep-in <dir> [--shard <i>/<n>] | real-app --run <dir> --keep-in <dir> --filter <filterset> \
+     --junit <path> -- <nextest command> | note --run <dir>";
 
 /// `cargo xtask gate-flakes`.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
-    if let [what, label] = args
-        && what == "load"
-    {
-        println!("gate-load: {label}: {}", load_now()?);
-        return Ok(());
-    }
     let (head, tail) = match args.iter().position(|a| a == "--") {
         Some(at) => (&args[..at], &args[at + 1..]),
         None => (args, &[][..]),
@@ -3741,10 +3669,10 @@ mod tests {
             load: "first failure load1 9.00 load5 8.00".to_owned(),
         };
         append_ledger(d.path(), &f("e2e", "a")).unwrap();
-        append_ledger(d.path(), &f("vitest-app", "b")).unwrap();
+        append_ledger(d.path(), &f("real-app", "b")).unwrap();
         let read = read_ledger(d.path()).unwrap();
-        assert_eq!(read, vec![f("e2e", "a"), f("vitest-app", "b")]);
-        assert_eq!(note(&read), " (2 flakes re-run: e2e: a, vitest-app: b)");
+        assert_eq!(read, vec![f("e2e", "a"), f("real-app", "b")]);
+        assert_eq!(note(&read), " (2 flakes re-run: e2e: a, real-app: b)");
         assert_eq!(note(&read[..1]), " (1 flakes re-run: e2e: a)");
         assert_eq!(
             read[0].record(),
@@ -4289,7 +4217,7 @@ mod tests {
         );
     }
 
-    /// A checkout whose vitest, Playwright and tsc are scripts that log their arguments and hand
+    /// A checkout whose Playwright, tsc and nextest are scripts that log their arguments and hand
     /// back real captured reports in a planned order, so `step` runs whole on real report bytes.
     struct Fake {
         dir: tempfile::TempDir,
@@ -4300,22 +4228,17 @@ root=$(cd "$(dirname "$0")/../../.." && pwd)
 tool=$(basename "$0")
 printf '%s\n' "$tool $*" >> "$root/calls.log"
 printf '%s\n' "$tool ${E2E_PROTOCOL_CAPTURE-unset}" >> "$root/capture.log"
-printf '%s\n' "$tool ${XTASK_VITEST_WORKERS-unset}" >> "$root/workers.log"
 k=$(grep -c "^$tool " "$root/calls.log")
 plan="$root/plan/$tool-$k"
 if ! test -f "$plan"; then
   test "$tool" = tsc && exit 0
   echo "fake $tool: no plan $plan" >&2; exit 97
 fi
-REPORT=""; EXTRA=""; JUNIT=""; INNER=""; CODE=0
+REPORT=""; JUNIT=""; INNER=""; CODE=0
 . "$plan"
 if test -n "$JUNIT"; then mkdir -p "$(dirname "$JUNIT_OUT")"; cp "$JUNIT" "$JUNIT_OUT"; fi
 if test -n "$INNER"; then cp -R "$INNER"/. "$XTASK_REALAPP_REPORT_DIR"/; fi
-out=""
-for a in "$@"; do case "$a" in --outputFile.json=*) out="${a#--outputFile.json=}";; esac; done
-if test -n "${PLAYWRIGHT_JSON_OUTPUT_FILE:-}"; then out="$PLAYWRIGHT_JSON_OUTPUT_FILE"; fi
-if test -n "$REPORT"; then cp "$REPORT" "$out"; fi
-if test -n "$EXTRA" && test -n "${GATE_FLAKES_VITEST_REPORT:-}"; then cp "$EXTRA" "$GATE_FLAKES_VITEST_REPORT"; fi
+if test -n "$REPORT"; then cp "$REPORT" "$PLAYWRIGHT_JSON_OUTPUT_FILE"; fi
 prev=""
 for a in "$@"; do case "$prev" in --test-list) cp "$a" "$root/plan/$tool-$k.list.seen";; esac; prev="$a"; done
 exit "$CODE"
@@ -4326,17 +4249,12 @@ exit "$CODE"
         fn new(e2e: &str) -> Fake {
             use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().unwrap();
-            for (pkg, tools) in [
-                ("app", &["vitest", "playwright", "tsc", "nextest"][..]),
-                ("mobile", &["vitest"][..]),
-            ] {
-                let bin = dir.path().join(pkg).join("node_modules/.bin");
-                std::fs::create_dir_all(&bin).unwrap();
-                for t in tools {
-                    let p = bin.join(t);
-                    std::fs::write(&p, FAKE_TOOL).unwrap();
-                    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-                }
+            let bin = dir.path().join("app/node_modules/.bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            for t in ["playwright", "tsc", "nextest"] {
+                let p = bin.join(t);
+                std::fs::write(&p, FAKE_TOOL).unwrap();
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
             std::fs::write(
                 dir.path().join("app/package.json"),
@@ -4351,18 +4269,12 @@ exit "$CODE"
             self.dir.path()
         }
 
-        /// The `k`th call of `tool` writes `report` (and `extra`, the gate's second vitest
-        /// report) and exits `code`.
-        fn plan(&self, tool: &str, k: usize, report: &Value, extra: Option<&Value>, code: i32) {
+        /// The `k`th call of `tool` writes `report` and exits `code`.
+        fn plan(&self, tool: &str, k: usize, report: &Value, code: i32) {
             let plan = self.root().join("plan");
             let r = plan.join(format!("{tool}-{k}.report.json"));
             std::fs::write(&r, report.to_string()).unwrap();
-            let mut text = format!("REPORT='{}'\nCODE={code}\n", r.display());
-            if let Some(x) = extra {
-                let e = plan.join(format!("{tool}-{k}.extra.json"));
-                std::fs::write(&e, x.to_string()).unwrap();
-                text.push_str(&format!("EXTRA='{}'\n", e.display()));
-            }
+            let text = format!("REPORT='{}'\nCODE={code}\n", r.display());
             std::fs::write(plan.join(format!("{tool}-{k}")), text).unwrap();
         }
 
@@ -4377,15 +4289,6 @@ exit "$CODE"
 
         fn calls(&self) -> Vec<String> {
             std::fs::read_to_string(self.root().join("calls.log"))
-                .unwrap_or_default()
-                .lines()
-                .map(str::to_owned)
-                .collect()
-        }
-
-        /// Each call's `tool` and the `XTASK_VITEST_WORKERS` it saw, `unset` when none.
-        fn workers(&self) -> Vec<String> {
-            std::fs::read_to_string(self.root().join("workers.log"))
                 .unwrap_or_default()
                 .lines()
                 .map(str::to_owned)
@@ -4509,248 +4412,11 @@ exit "$CODE"
         }
     }
 
-    /// Plans a vitest probe: its first run, then its timed-out test alone, passing, twice.
-    fn vitest_probe(fake: &Fake, tool: &str, name: &str) {
-        let first = probe(VITEST_PROBES, &format!("{name}-first"));
-        let extra = probe(VITEST_PROBES, &format!("{name}-first-extra"));
-        fake.plan(tool, 1, &first, Some(&extra), 1);
-        for k in [2, 3] {
-            let r = probe(VITEST_PROBES, &format!("{name}-rerun"));
-            let x = probe(VITEST_PROBES, &format!("{name}-rerun-extra"));
-            fake.plan(tool, k, &r, Some(&x), 0);
-        }
-    }
-
     const E2E_ONE: &str = "tsc -p x && playwright test";
-
-    /// A failure outside any test beside a timed-out test fails the step, even when the timed-out
-    /// test then passes alone: vitest's JSON report alone cannot show these four.
-    #[test]
-    fn a_vitest_failure_outside_a_test_fails_beside_a_timeout() {
-        let mut passed = Vec::new();
-        for name in [
-            "before-all-timeout",
-            "after-all-timeout",
-            "before-all-value",
-            "unhandled",
-        ] {
-            let fake = Fake::new(E2E_ONE);
-            vitest_probe(&fake, "vitest", name);
-            match fake.step(Suite::VitestApp, &["run"]) {
-                Ok(()) => passed.push(name),
-                Err(e) => assert!(
-                    format!("{e:#}").contains("outside any test")
-                        || format!("{e:#}").contains("an unhandled error"),
-                    "{name}: {e:#}"
-                ),
-            }
-        }
-        assert_eq!(passed, Vec::<&str>::new(), "these steps passed");
-    }
-
-    /// In the gate's marked checkout the first run and each re-run take every core, past the
-    /// config's cap, through the environment: a `--maxWorkers` would lose to each project's own
-    /// config.
-    #[test]
-    fn the_gate_checkouts_vitest_runs_take_every_core() {
-        let fake = Fake::new(E2E_ONE);
-        std::fs::create_dir_all(fake.root().join(".hylla")).unwrap();
-        std::fs::write(fake.root().join(gate_checkout::MARKER), "").unwrap();
-        vitest_probe(&fake, "vitest", "timeout-once");
-        fake.step(Suite::VitestApp, &["run"]).unwrap();
-        let calls = fake.calls();
-        assert_eq!(calls.len(), 3, "{calls:?}");
-        assert!(!calls.iter().any(|c| c.contains("maxWorkers")), "{calls:?}");
-        let every_core = format!("vitest {}", gate_checkout::VITEST_EVERY_CORE);
-        assert_eq!(fake.workers(), vec![every_core; 3]);
-    }
-
-    /// The timeout-once probe through the whole step: it is re-run alone twice, both pass, and
-    /// the ledger, the evidence and the log name it with the load it ran under.
-    #[test]
-    fn a_vitest_timeout_that_passes_alone_twice_is_a_flake() {
-        let fake = Fake::new(E2E_ONE);
-        vitest_probe(&fake, "vitest", "timeout-once");
-        fake.step(Suite::VitestApp, &["run"]).unwrap();
-        let calls = fake.calls();
-        assert_eq!(calls.len(), 3, "{calls:?}");
-        assert!(calls[0].starts_with("vitest run --reporter=default --reporter=json"));
-        // Outside the gate's marked checkout no run sets a worker count: each sees only what its
-        // caller had, so the config's cap holds.
-        assert!(!calls.iter().any(|c| c.contains("maxWorkers")), "{calls:?}");
-        let inherited =
-            std::env::var(gate_checkout::VITEST_WORKERS_ENV).unwrap_or_else(|_| "unset".to_owned());
-        assert_eq!(fake.workers(), vec![format!("vitest {inherited}"); 3]);
-        for c in &calls[1..] {
-            assert!(
-                c.starts_with(
-                    "vitest run --allowOnly=false /checkout/probes/vitest/timeout-once.test.mjs \
-                     --testNamePattern=^probe times out once$ --reporter=default"
-                ),
-                "{c}"
-            );
-            assert!(c.contains("gate-reporter.mjs"), "{c}");
-        }
-        let flakes = read_ledger(&fake.run_dir()).unwrap();
-        assert_eq!(flakes.len(), 1);
-        assert_eq!(
-            flakes[0].label(),
-            "vitest-app: /checkout/probes/vitest/timeout-once.test.mjs > probe times out once"
-        );
-        let parts: Vec<&str> = flakes[0].load.split("; ").collect();
-        assert_eq!(parts.len(), 3, "{}", flakes[0].load);
-        assert!(parts[0].starts_with("first failure load1 "), "{parts:?}");
-        assert!(parts[1].starts_with("re-run 1 load1 "), "{parts:?}");
-        assert!(parts[2].starts_with("re-run 2 load1 "), "{parts:?}");
-        let (dir, names) = fake.kept();
-        assert_eq!(flakes[0].kept, dir.display().to_string());
-        assert!(dir.starts_with(fake.keep()));
-        assert!(
-            dir.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("hylla-evidence-flake-vitest-app-nohead-")
-        );
-        assert_eq!(
-            names,
-            s(&[
-                "1-first-failure.txt",
-                "first.gate.json",
-                "first.json",
-                "rerun-1.gate.json",
-                "rerun-1.json",
-                "rerun-2.gate.json",
-                "rerun-2.json",
-            ])
-        );
-        let log = std::fs::read_to_string(dir.join("1-first-failure.txt")).unwrap();
-        assert!(log.contains("signal: vitest timeout\nload1 "), "{log}");
-        assert!(log.contains("STACK_TRACE_ERROR"), "{log}");
-        // The reporter the gate hands vitest is the one in the tree.
-        let reporter = fake.run_dir().join("vitest-app/gate-reporter.mjs");
-        assert_eq!(std::fs::read_to_string(reporter).unwrap(), VITEST_REPORTER);
-    }
-
-    /// A timeout that fails a re-run, a re-run whose report is missing, and a first run whose
-    /// report is missing all fail the step.
-    #[test]
-    fn a_failed_or_unreadable_rerun_fails_the_step() {
-        let fake = Fake::new(E2E_ONE);
-        vitest_probe(&fake, "vitest", "timeout-once");
-        fake.plan(
-            "vitest",
-            3,
-            &probe(VITEST_PROBES, "timeout-once-first"),
-            Some(&probe(VITEST_PROBES, "timeout-once-first-extra")),
-            1,
-        );
-        let e = fake.step(Suite::VitestApp, &["run"]).unwrap_err();
-        assert!(
-            format!("{e:#}").contains("re-run 2 of 2 alone failed"),
-            "{e:#}"
-        );
-        assert!(read_ledger(&fake.run_dir()).unwrap().is_empty());
-        let fake = Fake::new(E2E_ONE);
-        vitest_probe(&fake, "vitest", "timeout-once");
-        fake.plan_silent("vitest", 2, 0);
-        let e = fake.step(Suite::VitestApp, &["run"]).unwrap_err();
-        assert!(
-            format!("{e:#}").contains("its report cannot be read"),
-            "{e:#}"
-        );
-        assert_eq!(fake.calls().len(), 2);
-        let fake = Fake::new(E2E_ONE);
-        vitest_probe(&fake, "vitest", "timeout-once");
-        fake.plan(
-            "vitest",
-            2,
-            &probe(VITEST_PROBES, "timeout-once-rerun"),
-            None,
-            0,
-        );
-        let e = fake.step(Suite::VitestApp, &["run"]).unwrap_err();
-        assert!(format!("{e:#}").contains("second vitest report"), "{e:#}");
-        let fake = Fake::new(E2E_ONE);
-        fake.plan_silent("vitest", 1, 1);
-        let e = fake.step(Suite::VitestApp, &["run"]).unwrap_err();
-        assert!(
-            format!("{e:#}").contains("its report cannot be read"),
-            "{e:#}"
-        );
-    }
-
-    /// A clean run passes and keeps nothing; the same report under a failing exit fails; the
-    /// mobile step runs the mobile package's vitest.
-    #[test]
-    fn a_clean_step_passes_and_its_exit_must_agree() {
-        let clean = probe(VITEST_PROBES, "timeout-once-rerun");
-        let extra = probe(VITEST_PROBES, "timeout-once-rerun-extra");
-        for (suite, pkg) in [(Suite::VitestApp, "app"), (Suite::VitestMobile, "mobile")] {
-            let fake = Fake::new(E2E_ONE);
-            fake.plan("vitest", 1, &clean, Some(&extra), 0);
-            fake.step(suite, &["related", "src/x.ts"]).unwrap();
-            assert!(!fake.keep().exists(), "a clean step kept evidence");
-            let work = fake.run_dir().join(suite.name());
-            assert!(!work.join("first.json").exists() && !work.join("first.gate.json").exists());
-            assert_eq!(fake.calls().len(), 1);
-            assert!(fake.calls()[0].starts_with("vitest related src/x.ts --reporter=default"));
-            assert!(
-                fake.root()
-                    .join(pkg)
-                    .join("node_modules/.bin/vitest")
-                    .exists(),
-                "{pkg}"
-            );
-            let other = if pkg == "app" { "mobile" } else { "app" };
-            std::fs::remove_file(fake.root().join(other).join("node_modules/.bin/vitest")).unwrap();
-            std::fs::remove_file(fake.root().join("calls.log")).unwrap();
-            fake.plan("vitest", 1, &clean, Some(&extra), 0);
-            fake.step(suite, &["run"]).unwrap();
-            fake.plan("vitest", 2, &clean, Some(&extra), 1);
-            let e = fake.step(suite, &["run"]).unwrap_err();
-            assert!(format!("{e:#}").contains("exited non-zero"), "{e:#}");
-        }
-    }
-
-    /// The app's unit and real-programs steps share one run dir and keep apart: each writes its
-    /// own inventory and works in its own folder, so the second never overwrites the first.
-    #[test]
-    fn the_app_unit_and_real_programs_steps_keep_their_own_inventories() {
-        let clean = probe(VITEST_PROBES, "timeout-once-rerun");
-        let extra = probe(VITEST_PROBES, "timeout-once-rerun-extra");
-        let fake = Fake::new(E2E_ONE);
-        fake.plan("vitest", 1, &clean, Some(&extra), 0);
-        fake.step(Suite::VitestApp, &["run"]).unwrap();
-        fake.plan("vitest", 2, &clean, Some(&extra), 0);
-        fake.step(
-            Suite::VitestRealPrograms,
-            &["run", "--project=real-programs"],
-        )
-        .unwrap();
-        let calls = fake.calls();
-        assert_eq!(calls.len(), 2, "{calls:?}");
-        assert!(
-            calls[1].starts_with("vitest run --project=real-programs"),
-            "{calls:?}"
-        );
-        let run = fake.run_dir();
-        for s in [Suite::VitestApp, Suite::VitestRealPrograms] {
-            let path = crate::gate_run::inventory_path(&run, s.name());
-            let inv: crate::gate_run::StepInventory =
-                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            assert_eq!(inv.suite, s.name());
-            assert!(!inv.tests.is_empty(), "{}", s.name());
-            assert!(run.join(s.name()).is_dir(), "{}", s.name());
-        }
-        assert_eq!(
-            Suite::parse("vitest-real-programs"),
-            Some(Suite::VitestRealPrograms)
-        );
-    }
 
     fn plan_reruns(fake: &Fake, from: usize, keys: &[&str]) {
         for (k, key) in keys.iter().enumerate() {
-            fake.plan("playwright", from + k, &probe(PW_PROBES, key), None, 0);
+            fake.plan("playwright", from + k, &probe(PW_PROBES, key), 0);
         }
     }
 
@@ -4763,7 +4429,6 @@ exit "$CODE"
             "playwright",
             1,
             &probe(PW_PROBES, "serial-timeout-first"),
-            None,
             1,
         );
         plan_reruns(
@@ -4800,7 +4465,6 @@ exit "$CODE"
             "playwright",
             1,
             &probe(PW_PROBES, "serial-timeout-first"),
-            None,
             1,
         );
         plan_reruns(
@@ -4862,7 +4526,6 @@ exit "$CODE"
             "playwright",
             1,
             &probe(PW_PROBES, "serial-timeout-first"),
-            None,
             1,
         );
         // The first re-run's test list cannot be written: a folder holds its name.
@@ -4888,7 +4551,6 @@ exit "$CODE"
             "playwright",
             1,
             &probe(PW_PROBES, "serial-timeout-first"),
-            None,
             1,
         );
         plan_reruns(
@@ -4919,13 +4581,7 @@ exit "$CODE"
     #[test]
     fn a_serial_group_with_a_real_failure_is_never_re_run() {
         let fake = Fake::new(E2E_ONE);
-        fake.plan(
-            "playwright",
-            1,
-            &probe(PW_PROBES, "serial-value-first"),
-            None,
-            1,
-        );
+        fake.plan("playwright", 1, &probe(PW_PROBES, "serial-value-first"), 1);
         let e = fake.step(Suite::E2e, &[]).unwrap_err();
         assert!(format!("{e:#}").contains("4 failure(s)"), "{e:#}");
         assert_eq!(
@@ -4943,13 +4599,7 @@ exit "$CODE"
     #[test]
     fn a_test_that_did_not_run_outside_serial_mode_fails() {
         let fake = Fake::new(E2E_ONE);
-        fake.plan(
-            "playwright",
-            1,
-            &probe(PW_PROBES, "hook-timeout-first"),
-            None,
-            1,
-        );
+        fake.plan("playwright", 1, &probe(PW_PROBES, "hook-timeout-first"), 1);
         plan_reruns(
             &fake,
             2,
@@ -4979,14 +4629,12 @@ exit "$CODE"
             "playwright",
             1,
             &probe(PW_PROBES, "nested-serial-rerun-desktop"),
-            None,
             0,
         );
         fake.plan(
             "playwright",
             2,
             &probe(PW_PROBES, "serial-timeout-first"),
-            None,
             1,
         );
         plan_reruns(
@@ -5033,18 +4681,11 @@ exit "$CODE"
         let fake = Fake::new(
             "tsc -p x && { playwright test; a=$?; playwright test -c q.config.ts; b=$?; }",
         );
-        fake.plan(
-            "playwright",
-            1,
-            &probe(PW_PROBES, "serial-value-first"),
-            None,
-            1,
-        );
+        fake.plan("playwright", 1, &probe(PW_PROBES, "serial-value-first"), 1);
         fake.plan(
             "playwright",
             2,
             &probe(PW_PROBES, "serial-timeout-rerun-desktop"),
-            None,
             0,
         );
         assert!(fake.step(Suite::E2e, &[]).is_err());
@@ -5059,18 +4700,11 @@ exit "$CODE"
         let fake = Fake::new(&format!(
             "tsc -p x && {{ playwright test; a=$?; playwright test -c {setup}; b=$?; }}"
         ));
-        fake.plan(
-            "playwright",
-            1,
-            &probe(PW_PROBES, "serial-value-first"),
-            None,
-            1,
-        );
+        fake.plan("playwright", 1, &probe(PW_PROBES, "serial-value-first"), 1);
         fake.plan(
             "playwright",
             2,
             &probe(PW_PROBES, "serial-timeout-rerun-desktop"),
-            None,
             0,
         );
         assert!(fake.step_shard(Suite::E2e, &[], Some((2, 6))).is_err());
@@ -5102,7 +4736,6 @@ exit "$CODE"
             "playwright",
             1,
             &probe(PW_PROBES, "serial-timeout-rerun-desktop"),
-            None,
             0,
         );
         fake.step_shard(Suite::E2e, &[], Some((1, 1))).unwrap();
@@ -5115,9 +4748,24 @@ exit "$CODE"
             "a clean step lists nothing"
         );
         let fake = Fake::new(E2E_ONE);
+        let real = RealAppRun {
+            command: s(&["nextest", "run"]),
+            filter: "binary(x)".to_owned(),
+            junit: fake.junit(),
+        };
+        let run = fake.run_dir();
+        std::fs::create_dir_all(&run).unwrap();
         assert!(
-            fake.step_shard(Suite::VitestApp, &["run"], Some((1, 2)))
-                .is_err()
+            step(
+                fake.root(),
+                Suite::RealApp,
+                &run,
+                &fake.keep(),
+                &[],
+                Some(&real),
+                Some((1, 2)),
+            )
+            .is_err()
         );
         assert!(fake.calls().is_empty());
     }
@@ -5667,38 +5315,49 @@ exit "$CODE"
         assert!(fake.calls().is_empty());
     }
 
-    /// The command line: a step, `note`, and `load`, and every argument it refuses.
+    /// The command line: a step and `note`, and every argument it refuses.
     #[test]
-    fn the_command_line_runs_a_step_note_and_load() {
+    fn the_command_line_runs_a_step_and_note() {
         let fake = Fake::new(E2E_ONE);
-        vitest_probe(&fake, "vitest", "timeout-once");
+        fake.plan(
+            "playwright",
+            1,
+            &probe(PW_PROBES, "serial-timeout-rerun-desktop"),
+            0,
+        );
         let run = fake.run_dir().display().to_string();
         let keep = fake.keep().display().to_string();
-        super::run(
-            fake.root(),
-            &s(&["vitest-app", "--run", &run, "--keep-in", &keep, "--", "run"]),
+        super::run(fake.root(), &s(&["e2e", "--run", &run, "--keep-in", &keep])).unwrap();
+        assert_eq!(
+            fake.calls()[1],
+            "playwright test -c playwright.config.ts --retries=0 --reporter=list,json"
+        );
+        // The step leaves its inventory in the run dir, every test it ran named.
+        let inv: crate::gate_run::StepInventory = serde_json::from_slice(
+            &std::fs::read(crate::gate_run::inventory_path(&fake.run_dir(), "e2e")).unwrap(),
         )
         .unwrap();
-        assert!(fake.calls()[0].starts_with("vitest run --reporter=default"));
-        assert_eq!(read_ledger(&fake.run_dir()).unwrap().len(), 1);
+        assert_eq!(inv.suite, "e2e");
+        assert!(!inv.tests.is_empty());
+        assert!(inv.report.complete, "{}", inv.report.why);
         super::run(fake.root(), &s(&["note", "--run", &run])).unwrap();
-        super::run(fake.root(), &s(&["load", "a step: start"])).unwrap();
         for bad in [
             vec![],
-            vec!["vitest-app", "--keep-in", &keep],
-            vec!["vitest-app", "--run", &run],
-            vec!["vitest-app", "--run"],
-            vec!["vitest-app", "--run", &run, "--keep-in"],
-            vec!["vitest-app", "--run", &run, "--keep-in", &keep, "--what"],
-            vec!["vitest-ap", "--run", &run, "--keep-in", &keep],
+            vec!["e2e", "--keep-in", &keep],
+            vec!["e2e", "--run", &run],
+            vec!["e2e", "--run"],
+            vec!["e2e", "--run", &run, "--keep-in"],
+            vec!["e2e", "--run", &run, "--keep-in", &keep, "--what"],
+            vec!["e2", "--run", &run, "--keep-in", &keep],
+            vec!["vitest-app", "--run", &run, "--keep-in", &keep, "--", "run"],
             vec!["note", "--run", &run, "--keep-in", &keep],
             vec!["note", "--run", &run, "--", "x"],
             vec!["note"],
-            vec!["load"],
+            vec!["load", "a step: start"],
         ] {
             assert!(super::run(fake.root(), &s(&bad)).is_err(), "{bad:?}");
         }
-        assert_eq!(fake.calls().len(), 3, "a refused command ran a tool");
+        assert_eq!(fake.calls().len(), 2, "a refused command ran a tool");
         let junit = fake.junit().display().to_string();
         for bad in [
             vec![
@@ -5733,7 +5392,7 @@ exit "$CODE"
                 &junit,
             ],
             vec![
-                "vitest-app",
+                "e2e",
                 "--run",
                 &run,
                 "--keep-in",
@@ -5749,7 +5408,7 @@ exit "$CODE"
         }
         assert_eq!(
             fake.calls().len(),
-            3,
+            2,
             "a refused real-app command ran a tool"
         );
         fake.plan_nextest(1, &junit_clean(), &[], 0);

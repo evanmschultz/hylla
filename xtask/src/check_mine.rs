@@ -250,9 +250,8 @@ pub fn clippy_argv(names: &[String]) -> Vec<String> {
 /// The service's words for a rustdoc run over `names`, with every feature as lint's whole-workspace
 /// rustdoc check builds them.
 pub fn rustdoc_argv(names: &[String]) -> Vec<String> {
-    let mut a = words(&["cargo", "doc", "--locked"]);
-    a.extend(dash_p(names));
-    a.extend(words(&["--all-features", "--no-deps"]));
+    let mut a = words(&["cargo"]);
+    a.extend(ci_job::packages_doc(names));
     a
 }
 
@@ -343,7 +342,7 @@ pub fn derive(
     let mut rustdoc: Option<Check> = None;
     if on("lint") {
         for (label, view) in ci_job::job_steps("lint", root) {
-            if first_labels.contains(&label) {
+            if first_labels.contains(&label) || is_own_doc_check(&label) {
                 continue;
             }
             match view {
@@ -409,38 +408,46 @@ pub fn derive(
             });
         }
         let mut parts: Vec<&str> = Vec::new();
+        // A pull request's lint builds no docs: the hosted gate's docs job builds the reached
+        // packages' docs, and main's push run and the nightly build every package's.
+        let docs_whole = if clippy.is_empty() {
+            "the workspace rustdoc check"
+        } else {
+            "rustdoc of every other workspace package"
+        };
         if let Some(why) = &everything {
             if clippy.is_empty() {
                 parts.push("clippy of every workspace package");
-                parts.push("the workspace rustdoc check");
             } else {
                 parts.push("clippy of every other workspace package");
-                parts.push("rustdoc of every other workspace package");
             }
             leave(
                 &mut left,
                 "lint",
                 format!(
-                    "{}: the plan selects every job ({why})",
+                    "{}: the plan selects every job ({why}). {docs_whole}: the hosted gate's \
+                     docs job builds every package's docs",
                     lint_rest(&mut parts, rust_changed, cargo_changed)
                 ),
             );
         } else {
+            let mut docs = String::new();
             if gate_map::reaches_workspace_builds(p) {
                 if clippy.is_empty() {
                     parts.push(
                         "the workspace clippy, which the change reaches through no one package",
                     );
-                    parts.push("the workspace rustdoc check");
-                } else {
-                    parts.push("rustdoc of every other workspace package");
                 }
+                docs = format!(
+                    ". {docs_whole}: main's push run and the nightly, after the merge; a pull \
+                     request's docs job builds only the reached packages"
+                );
             }
             leave(
                 &mut left,
                 "lint",
                 format!(
-                    "{}: lint runs them whole on GitHub",
+                    "{}: lint runs them whole on GitHub{docs}",
                     lint_rest(&mut parts, rust_changed, cargo_changed)
                 ),
             );
@@ -493,12 +500,13 @@ pub fn derive(
     checks.extend(rustdoc);
 
     if everything.is_some()
+        || on("lint")
         || changed.iter().any(|c| {
             c.starts_with("docs/") || (c.starts_with("crates/") && c.ends_with("/Cargo.toml"))
         })
     {
-        // No hosted job runs these two; xtask's own tests read the same docs, so a docs-only
-        // change that breaks one turns main red at the next xtask change.
+        // Lint's two document checks, run once under their own names. They read the docs and
+        // the crate manifests, so a change of those runs them here even when lint is not selected.
         checks.push(task(
             "doc-counts",
             "cargo xtask doc-counts",
@@ -1512,6 +1520,11 @@ fn merge_base(root: &Path, base: &str) -> Result<String> {
     })
 }
 
+/// Whether a lint step is one of the two document checks check-mine runs under its own names.
+fn is_own_doc_check(label: &str) -> bool {
+    [ci_job::DOC_COUNTS, ci_job::DOC_FOUNDATION].contains(&label)
+}
+
 /// Every name a check of some change can carry, from the same steps and lists [`derive`] names its
 /// checks from. A test holds the two together.
 fn every_name(root: &Path) -> BTreeSet<String> {
@@ -1535,9 +1548,10 @@ fn every_name(root: &Path) -> BTreeSet<String> {
         names.insert(first_step_name(&label));
         first.insert(label);
     }
-    // Lint's own run of a first step is no check of its own, as in derive.
+    // Lint's own run of a first step or a doc check is no check of its own, as in derive.
     for (label, view) in ci_job::job_steps("lint", root) {
-        if matches!(view, StepView::Task(_)) && !first.contains(&label) {
+        if matches!(view, StepView::Task(_)) && !first.contains(&label) && !is_own_doc_check(&label)
+        {
             names.insert(format!("lint-{}", slug(&label)));
         }
     }
@@ -2938,10 +2952,13 @@ mod tests {
                 "lint-team-id",
                 "lint-self-ingest-shape",
                 "unused-deps-workspace",
+                "doc-counts",
+                "doc-foundation",
             ],
             lacks: &[
                 "licences",
-                "doc-counts",
+                "lint-doc-counts",
+                "lint-doc-foundation",
                 "duplicate-deps-workspace",
                 "vitest-app",
                 "deps-osv",
@@ -3018,8 +3035,9 @@ mod tests {
                 "duplicate-deps-workspace",
                 "deps-osv",
                 "deps-deny-workspace",
+                "doc-counts",
             ],
-            lacks: &["doc-counts", "licences"],
+            lacks: &["licences"],
             heavy: &[
                 (
                     "clippy",
@@ -3505,17 +3523,17 @@ mod tests {
             (
                 "a leaf crate",
                 &["crates/a/src/lib.rs"],
-                "rustdoc of every other workspace package",
+                "rustdoc of every other workspace package: ",
             ),
             (
                 "an xtask gate file",
                 &["xtask/src/gate_map.rs"],
-                "rustdoc of every other workspace package",
+                "rustdoc of every other workspace package: ",
             ),
             (
                 "a root lock change",
                 &["Cargo.lock"],
-                "rustdoc of every other workspace package",
+                "rustdoc of every other workspace package: ",
             ),
         ];
         for (what, changed, left_words) in cases {
@@ -3535,6 +3553,7 @@ mod tests {
                 .find(|(j, _)| j == "lint")
                 .unwrap_or_else(|| panic!("{what}: lint is not left"));
             assert!(why.contains(left_words), "{what}: {why}");
+            assert!(why.contains("docs job builds"), "{what}: {why}");
             assert!(
                 !why.contains("the workspace rustdoc check"),
                 "{what}: {why}"
@@ -3893,6 +3912,45 @@ mod tests {
             }
         }
         assert!(shared > 0, "lint runs the first steps, so some are shared");
+    }
+
+    /// Lint runs the two document checks, and check-mine runs them once, under their own names.
+    #[test]
+    fn lint_runs_the_doc_checks_and_check_mine_runs_them_once() {
+        let root = root();
+        let lint: Vec<String> = ci_job::job_steps("lint", &root)
+            .into_iter()
+            .filter(|(_, view)| matches!(view, StepView::Task(_)))
+            .map(|(label, _)| label)
+            .collect();
+        let every = every_name(&root);
+        // (case, the change)
+        let cases: [(&str, &[&str]); 3] = [
+            ("lint only", &["crates/a/src/lib.rs"]),
+            ("a doc only", &["docs/notes.md"]),
+            ("lint and a doc", &["crates/a/src/lib.rs", "docs/notes.md"]),
+        ];
+        for label in [ci_job::DOC_COUNTS, ci_job::DOC_FOUNDATION] {
+            assert!(lint.iter().any(|l| l == label), "lint does not run {label}");
+            assert!(
+                every.contains(label),
+                "{label}: check-mine has no check of it"
+            );
+            let copy = format!("lint-{}", slug(label));
+            assert!(
+                !every.contains(&copy),
+                "{copy}: check-mine runs {label} twice"
+            );
+            for (case, changed) in cases {
+                let d = derived(changed, None);
+                let runs = d
+                    .checks
+                    .iter()
+                    .filter(|c| c.name == label || c.name == copy)
+                    .count();
+                assert_eq!(runs, 1, "{case}: check-mine runs {label} {runs} times");
+            }
+        }
     }
 
     #[test]
