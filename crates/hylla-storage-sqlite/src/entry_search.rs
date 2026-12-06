@@ -17,7 +17,7 @@ use rusqlite::types::Value;
 
 use crate::board_text::PinCheck;
 use crate::search::{KeywordIndex, fts5_phrase, parse_node_id};
-use crate::window::{ALIASED_NODE_IDENTITY, push_snapshot_predicate, without_start_seek};
+use crate::window::{ALIASED_NODE_IDENTITY, Layout, push_snapshot_predicate, without_start_seek};
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
 /// The node kinds that are entries in a card's thread.
@@ -69,17 +69,20 @@ impl SqliteStorage {
                 ended: true,
             });
         };
+        let layout = self.layout();
         let pin_check = match index {
             KeywordIndex::Legacy => None,
-            KeywordIndex::Compact => PinCheck::of(Some(scope), Some(SnapshotPredicate::At(at)))?,
+            KeywordIndex::Compact => {
+                PinCheck::of(layout, Some(scope), Some(SnapshotPredicate::At(at)))?
+            }
         };
         let ask = Ask {
             expr: &expr,
             whole,
             prefix,
         };
-        let (ranked_sql, ranked_params) = ranked_hits_sql(scope, &ask, at, skip, index);
-        let card_seek = CardSeek::of(scope, at);
+        let (ranked_sql, ranked_params) = ranked_hits_sql(layout, scope, &ask, at, skip, index);
+        let card_seek = CardSeek::of(layout, scope, at);
         let steps = self.conn.read_steps();
         self.conn
             .with_read(move |conn| {
@@ -241,12 +244,15 @@ fn text_column(index: KeywordIndex) -> &'static str {
 /// The edge clauses of a read at `at`, unqualified, so inside a subquery over
 /// `edges` they name its own row. As in the card-place read, `snapshot_start`
 /// is kept from the planner, so the seek on `from_id` drives.
-fn edge_clauses(scope: &Scope, at: Snapshot) -> (String, Vec<Value>) {
-    let (clauses, params) = crate::reads::edge_predicates(&EdgeQuery {
-        scope: Some(scope.clone()),
-        snapshot: Some(SnapshotPredicate::At(at)),
-        ..EdgeQuery::default()
-    });
+fn edge_clauses(layout: Layout, scope: &Scope, at: Snapshot) -> (String, Vec<Value>) {
+    let (clauses, params) = crate::reads::edge_predicates(
+        layout,
+        &EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..EdgeQuery::default()
+        },
+    );
     let clauses: Vec<String> = clauses.into_iter().map(without_start_seek).collect();
     (clauses.join(" AND "), params)
 }
@@ -270,8 +276,8 @@ struct CardSeek {
 }
 
 impl CardSeek {
-    fn of(scope: &Scope, at: Snapshot) -> Self {
-        let (edges, edge_params) = edge_clauses(scope, at);
+    fn of(layout: Layout, scope: &Scope, at: Snapshot) -> Self {
+        let (edges, edge_params) = edge_clauses(layout, scope, at);
         let on = |from: &str| {
             format!(
                 "(SELECT to_id FROM edges WHERE relation_kind = 'on' AND {edges} AND from_id = {from} LIMIT 1)"
@@ -302,6 +308,7 @@ impl CardSeek {
 /// It carries each hit's row number alone and reads no edge, so a hit the
 /// walk never reaches costs neither its id nor a card seek.
 fn ranked_hits_sql(
+    layout: Layout,
     scope: &Scope,
     ask: &Ask<'_>,
     at: Snapshot,
@@ -334,6 +341,7 @@ fn ranked_hits_sql(
         ));
     }
     push_snapshot_predicate(
+        layout,
         &mut clauses,
         &mut node_params,
         Some(SnapshotPredicate::At(at)),
@@ -684,8 +692,9 @@ mod tests {
                 prefix: Some("re"),
             };
             let at = Snapshot::committed(1).expect("pin");
-            let (ranked_sql, ranked_params) = ranked_hits_sql(&scope, &ask, at, 0, index);
-            let card_seek = CardSeek::of(&scope, at);
+            let layout = storage.layout();
+            let (ranked_sql, ranked_params) = ranked_hits_sql(layout, &scope, &ask, at, 0, index);
+            let card_seek = CardSeek::of(layout, &scope, at);
             let (ranked, plan) = storage
                 .conn
                 .with_read(move |conn| {

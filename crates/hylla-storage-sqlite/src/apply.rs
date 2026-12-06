@@ -244,9 +244,10 @@ impl SqliteStorage {
     /// own: the anchors are the target's `content_fingerprint`, its EXACT typed
     /// prior enrichment, and a set-equal live `contains` child frontier whose
     /// every member still matches its own version/content/prior-enrichment
-    /// anchor. A version holds one summary: a prior that is already an accepted
-    /// summary is refused, so the in-place write only ever fills a row that had
-    /// none. Two submitters racing from one stale read collide on the prior
+    /// anchor. A version holds one summary: a prior that is an accepted summary
+    /// written for this version is refused, so the in-place write only fills a
+    /// row that had none, or replaces once a summary carried onto it (marked
+    /// `review_due`). Two submitters racing from one stale read collide on the prior
     /// enrichment, so exactly one wins. The graft is INVERTED for this intent:
     /// only the caller's enrichment survives, every other target field comes
     /// from the in-transaction open row.
@@ -310,8 +311,8 @@ impl SqliteStorage {
     /// vector, and the node would then be permanently unsearchable by its
     /// summary with nothing left to retry. The vector is anchored on the same
     /// `snapshot_start` and content fingerprint as the submit itself, which
-    /// EnrichmentSubmit writes IN PLACE onto a row with no accepted summary yet,
-    /// so the summary is visible to the facet's own accepted-summary gate
+    /// EnrichmentSubmit writes IN PLACE onto a row with no summary of its own
+    /// yet, so the summary is visible to the facet's own accepted-summary gate
     /// within this transaction. A refused submit writes no vector.
     ///
     /// # Errors
@@ -1776,7 +1777,8 @@ fn reject_non_advancing_veracity(
 /// predicates (target/child open rows, containment frontier) live in
 /// [`cas_gate`]; this guard keeps an otherwise-valid enrichment anchor from
 /// authorizing unrelated graph writes ("CAS smuggling"), refuses a second
-/// summary on a version that already holds one, and keeps the pass counter one
+/// summary on a version that already holds its own (a carried `review_due`
+/// summary is a placeholder one submit replaces), and keeps the pass counter one
 /// past the prior so a stale payload cannot masquerade as a fresh review.
 fn validate_enrichment_submit_batch(
     cs: &ChangeSet,
@@ -1868,11 +1870,15 @@ fn validate_enrichment_submit_batch(
             "EnrichmentSubmit target enrichment must not be review_due",
         ));
     }
-    // A version holds one summary. Refusing an accepted prior here is enough
-    // for a racer too: the in-transaction anchor requires the open row's
-    // enrichment to equal this prior exactly, so no submit lands on a row that
-    // already holds a summary.
-    if expected_prior_enrichment.is_some_and(|prior| prior.status == EnrichmentStatus::Enriched) {
+    // A version holds one summary. A carried summary, marked `review_due`, is
+    // a placeholder that one submit replaces. Refusing any other accepted prior
+    // here is enough for a racer too: the in-transaction anchor requires the
+    // open row's enrichment to equal this prior exactly, and the submit that
+    // replaced a carried summary cleared its flag, so no submit lands on a row
+    // that already holds a summary written for it.
+    if expected_prior_enrichment
+        .is_some_and(|prior| prior.status == EnrichmentStatus::Enriched && !prior.review_due)
+    {
         return Err(malformed(
             "EnrichmentSubmit target already holds an accepted summary; a version holds one summary",
         ));
@@ -2738,14 +2744,15 @@ fn evict_paths(
                 continue;
             }
             SnapshotWindow::open(Snapshot::new(open_start)).close(close_at)?;
-            tx.prepare_cached(node_rows::CLOSE_AT_EVICT_SQL)?.execute((
-                close_at.value(),
-                scope_kind,
-                artifact_id,
-                branch,
-                node_id.as_str(),
-                open_start,
-            ))?;
+            tx.prepare_cached(node_rows::CLOSE_AT_EVICT_SQL.get(layout))?
+                .execute((
+                    close_at.value(),
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    node_id.as_str(),
+                    open_start,
+                ))?;
             windows_closed += 1;
             retired_embedding_windows.insert(crate::reads::parse_node_id(&node_id)?, close_at);
             evicted.insert(node_id);
@@ -3048,17 +3055,18 @@ fn close_incident_edges(
             ClobberRemedy::Ingest,
         )?;
         SnapshotWindow::open(Snapshot::new(open_start)).close(close_at)?;
-        tx.prepare_cached(edge_rows::CLOSE_AT_EVICT_SQL)?.execute((
-            close_at.value(),
-            scope_kind,
-            artifact_id,
-            branch,
-            from_id.as_str(),
-            to_id.as_str(),
-            edge_family.as_str(),
-            relation_kind.as_str(),
-            open_start,
-        ))?;
+        tx.prepare_cached(edge_rows::CLOSE_AT_EVICT_SQL.get(layout))?
+            .execute((
+                close_at.value(),
+                scope_kind,
+                artifact_id,
+                branch,
+                from_id.as_str(),
+                to_id.as_str(),
+                edge_family.as_str(),
+                relation_kind.as_str(),
+                open_start,
+            ))?;
         windows_closed += 1;
     }
     Ok(windows_closed)
@@ -5165,9 +5173,12 @@ fn apply_nodes_batched(
         for (node_id, open_start, new_start) in to_close {
             close_node_window_at(
                 tx,
-                scope_kind,
-                artifact_id,
-                branch,
+                LayoutScope {
+                    layout,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                },
                 node_id,
                 open_start,
                 new_start,
@@ -5703,9 +5714,12 @@ fn apply_edges_batched(
         for (identity, open_start, new_start) in to_close {
             close_edge_window_at(
                 tx,
-                scope_kind,
-                artifact_id,
-                branch,
+                LayoutScope {
+                    layout,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                },
                 identity,
                 open_start,
                 new_start,
@@ -5956,9 +5970,12 @@ fn close_open_node_window(
         OpenWindowStep::Close { open_start } => {
             close_node_window_at(
                 tx,
-                scope_kind,
-                artifact_id,
-                branch,
+                LayoutScope {
+                    layout,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                },
                 node_id,
                 open_start,
                 new_start,
@@ -6029,21 +6046,20 @@ fn open_window_step(
 /// `new_start`.
 fn close_node_window_at(
     tx: &Connection,
-    scope_kind: &str,
-    artifact_id: &str,
-    branch: &str,
+    scope: LayoutScope<'_>,
     node_id: &str,
     open_start: i64,
     new_start: i64,
 ) -> Result<(), SqliteError> {
-    tx.prepare_cached(node_rows::CLOSE_AT_APPLY_SQL)?.execute((
-        new_start,
-        scope_kind,
-        artifact_id,
-        branch,
-        node_id,
-        open_start,
-    ))?;
+    tx.prepare_cached(node_rows::CLOSE_AT_APPLY_SQL.get(scope.layout))?
+        .execute((
+            new_start,
+            scope.scope_kind,
+            scope.artifact_id,
+            scope.branch,
+            node_id,
+            open_start,
+        ))?;
     Ok(())
 }
 
@@ -6110,9 +6126,12 @@ fn close_open_edge_window(
         OpenWindowStep::Close { open_start } => {
             close_edge_window_at(
                 tx,
-                scope_kind,
-                artifact_id,
-                branch,
+                LayoutScope {
+                    layout,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                },
                 (from_id, to_id, edge_family, relation_kind),
                 open_start,
                 new_start,
@@ -6127,25 +6146,24 @@ fn close_open_edge_window(
 /// `new_start`.
 fn close_edge_window_at(
     tx: &Connection,
-    scope_kind: &str,
-    artifact_id: &str,
-    branch: &str,
+    scope: LayoutScope<'_>,
     identity: (&str, &str, &str, &str),
     open_start: i64,
     new_start: i64,
 ) -> Result<(), SqliteError> {
     let (from_id, to_id, edge_family, relation_kind) = identity;
-    tx.prepare_cached(edge_rows::CLOSE_AT_APPLY_SQL)?.execute((
-        new_start,
-        scope_kind,
-        artifact_id,
-        branch,
-        from_id,
-        to_id,
-        edge_family,
-        relation_kind,
-        open_start,
-    ))?;
+    tx.prepare_cached(edge_rows::CLOSE_AT_APPLY_SQL.get(scope.layout))?
+        .execute((
+            new_start,
+            scope.scope_kind,
+            scope.artifact_id,
+            scope.branch,
+            from_id,
+            to_id,
+            edge_family,
+            relation_kind,
+            open_start,
+        ))?;
     Ok(())
 }
 

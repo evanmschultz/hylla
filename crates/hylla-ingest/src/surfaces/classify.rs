@@ -1,5 +1,5 @@
 //! Single source of truth for "does a build-surface walker OWN this path?"
-//! (S4 seal — EXCLUSIVE routing).
+//! (EXCLUSIVE routing).
 //!
 //! A root `.github/workflows/*.yml` is minted by its surface walker
 //! ([`super::gh_actions`]) ONLY. Without this the main structural walk

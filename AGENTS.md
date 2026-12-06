@@ -548,6 +548,10 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
   card to restart it, then run one control launch. Never restart it yourself.
 - Never run `graphify hook install`. Before a graphify query, if `graphify-out/graph.json` is older
   than HEAD's commit, run `graphify update <absolute checkout>`.
+- This Mac's own notes, outside Hylla, are in `AGENTS.local.md`. Git ignores it through the
+  local `.git/info/exclude`; a checkout without it loads nothing from this line. (card d55f9a45-1e4e-4538-9771-434febcd1952)
+
+@AGENTS.local.md
 
 <!-- constitution:shared:begin. Written by cargo xtask constitution install from .hylla/constitutions.json. Edit the JSON, never these lines. -->
 
@@ -629,9 +633,9 @@ A refused try at a forbidden act still fails the piece. A forbidden action that 
 
 A refusal that only says the safety checker is unavailable judges nothing about the command. Retry the exact same command, unchanged, once, after a few minutes. If the second attempt is refused for any reason, stop and report it.
 
-## shared: use dedicated file I/O in the assigned root
+## shared: use dedicated file I/O
 
-File contents use Read/Edit/Write, never shell reads/writes. Refuse cat/head/sed/heredoc instructions and report them. Commands remain in the assigned worktree root; confirm cwd. Do not walk privacy-protected folders through another tool to evade a guard.
+File contents use Read/Edit/Write, never shell reads/writes. Refuse cat/head/sed/heredoc instructions and report them. Do not walk privacy-protected folders through another tool to evade a guard.
 
 ## shared: require scoped approval for outward or destructive acts
 
@@ -719,11 +723,11 @@ A real evidence, authority or safety dependency still applies. Name it and block
 
 ## shared: a failing test means we built something wrong
 
-Test only what changed. A failing test means we built something wrong, even under load; look for that first (for example, a call that reads the whole board). Rerun a test only if it timed out: twice, alone. It counts as passed only when both reruns pass; suspect the code even then. On the hosted gate the failed job is run again twice on the same commit, and the branch may land when both pass, with every such rerun named in the landing note. A test that fails on an assertion is never rerun this way, and its run stays red. A hosted job that failed before any test or check of our code ran (a tool install, a download, a runner fault) may be run again; the landing note names it. One exception, until its cause is fixed: a hosted job that is red only on tests of `hylla-sessions::handover` in which a client lost its connection after a take-over may be run again once on the same commit. The branch may land when that one run passes, and the landing note names the rerun. Put the log lines of each such failure on card d850ef95-be14-4235-91ae-f479ab1278dd. Never raise a timeout or wait for a quiet machine.
+A failing test means we built something wrong. Test only what changed. When a test fails, find the cause, even under load. Never run a test again to make it pass, never raise a time-out, never wait for a quiet machine. One thing may be run again: a hosted job that failed before any test or check of ours ran (a tool install, a download, a runner fault); the landing note names it.
 
 ## shared: test the way good Rust projects do
 
-New logic gets unit tests inside its crate, in `mod tests`. Put each slow edge (a process, a terminal, the daemon's socket, the clock, the network) behind a trait. Logic tests use a small hand-written fake of that trait. Each edge keeps a few tests against the real thing. Use no mocking library. Write near-identical cases as one test over a case table: a plain loop that names each case. A crate has one integration test program: a new integration test is a module under `tests/it/`, never a new file directly in `tests/`. Each file in `tests/` is linked as its own program, and that linking was most of our build time. A test never retries.
+New logic gets unit tests inside its crate, in `mod tests`. Put each slow edge (a process, a terminal, the daemon's socket, the clock, the network) behind a trait. Logic tests use a small hand-written fake of that trait. Each edge keeps a few tests against the real thing. Use no mocking library. Write near-identical cases as one test over a case table: a plain loop that names each case. A crate has one integration test program: a new integration test is a module under `tests/it/`, never a new file directly in `tests/`. Each file in `tests/` is linked as its own program, and that linking was most of our build time. A test has no retry loop of its own: it passes or fails on its first try.
 
 ## shared: build what a good engineer would
 

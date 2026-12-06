@@ -317,7 +317,7 @@ impl SqliteStorage {
                 // band N+1 is a fresh committed band with no prior row.
                 let promoted_ids = returned_node_ids(
                     &tx,
-                    node_rows::PROMOTE_OPEN_SQL,
+                    node_rows::PROMOTE_OPEN_SQL.get(layout),
                     (
                         next_scale,
                         scope_kind,
@@ -356,7 +356,7 @@ impl SqliteStorage {
                 // so the mandate mutation is auditable, never silent.
                 let restamped_ids = returned_node_ids(
                     &tx,
-                    node_rows::PROMOTE_PRE_SESSION_CLOSE_SQL,
+                    node_rows::PROMOTE_PRE_SESSION_CLOSE_SQL.get(layout),
                     (
                         next_scale,
                         scope_kind,
@@ -374,7 +374,7 @@ impl SqliteStorage {
                 // never match this closed-row delete.
                 let residue_ids = returned_node_ids(
                     &tx,
-                    node_rows::DELETE_WORKING_RESIDUE_SQL,
+                    node_rows::DELETE_WORKING_RESIDUE_SQL.get(layout),
                     (scope_kind, artifact_id, branch, band_scale, next_scale),
                 )?;
                 let residue_deleted = residue_ids.len() as u64;
@@ -419,7 +419,7 @@ impl SqliteStorage {
                 // delete below.
                 let edge_rows_promoted = returned_rows(
                     &tx,
-                    edge_rows::PROMOTE_OPEN_SQL,
+                    edge_rows::PROMOTE_OPEN_SQL.get(layout),
                     (
                         next_scale,
                         scope_kind,
@@ -439,7 +439,7 @@ impl SqliteStorage {
                 // rowcount (0 today) folds into `restamped_closes` alongside the node leg.
                 let restamped_edge_closes = returned_rows(
                     &tx,
-                    edge_rows::PROMOTE_PRE_SESSION_CLOSE_SQL,
+                    edge_rows::PROMOTE_PRE_SESSION_CLOSE_SQL.get(layout),
                     (
                         next_scale,
                         scope_kind,
@@ -454,7 +454,7 @@ impl SqliteStorage {
                 // create-then-delete relationship that never commits).
                 let edge_residue_deleted = returned_rows(
                     &tx,
-                    edge_rows::DELETE_WORKING_RESIDUE_SQL,
+                    edge_rows::DELETE_WORKING_RESIDUE_SQL.get(layout),
                     (scope_kind, artifact_id, branch, band_scale, next_scale),
                 )?;
 

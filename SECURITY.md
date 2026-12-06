@@ -36,10 +36,11 @@ Pre-1.0: only the latest release receives security fixes.
 
 ## What we do to keep things safe
 
-- `cargo xtask ci` merge gate: clippy `-D warnings`, full test suite against real storage.
-  The 70% coverage floor is NOT a hard gate locally: when `cargo-llvm-cov` is absent it degrades
-  to a reported SKIP (`coverage()` in `xtask/src/main.rs`). The nightly `.github/workflows/coverage.yml`
-  IS blocking where it runs.
+- The hosted merge gate (`.github/workflows/hosted-gate.yml`): clippy `-D warnings`, the tests a
+  change reaches, against real storage. The 70% coverage floor is NOT a hard gate locally:
+  `cargo xtask coverage` runs it, and when `cargo-llvm-cov` is absent it degrades to a reported
+  SKIP (`coverage()` in `xtask/src/main.rs`). The nightly `.github/workflows/coverage.yml` IS
+  blocking where it runs.
 - No behavioral mocks in storage tests — real embedded SQLite, real parsing.
 - Workflow hooks run in a capability-scoped, no-JIT JS sandbox (no fs/net/env; ops, memory, and
   time limits).
@@ -55,7 +56,7 @@ Pre-1.0: only the latest release receives security fixes.
   settings and gate-kept MCP servers. **Caveat: `--settings` MERGES rather than replaces, so keys
   the generated file omits still inherit from user/project scope — "their own settings" is a
   target, not a proven property.** Isolation is our default workflow, tested to prove it hardens;
-  it is not policy Hylla imposes. Users may run agents wherever they choose (DL-157).
+  it is not policy Hylla imposes. Users may run agents wherever they choose.
 - Lagom gating is dual-purpose by design: context minimality (everything the agent needs) AND
   authority gating (structurally nothing more — reads included). Orchestrators/users minting
   policies correctly IS the security model. **Designed; the gate (`hylla-harness/src/gate.rs`) is
@@ -65,7 +66,7 @@ Pre-1.0: only the latest release receives security fixes.
   shell-executing tool surviving a `Read,Bash,Grep,Glob` denylist. **What actually ships today is a
   DENYLIST** (`crates/hylla-harness/src/adapters/claude.rs:38,88`;
   `adapters/omp.rs:60`), which is deliberate and serves CONTEXT MINIMALITY — keeping tools out of an
-  agent's context window — **not** authority (DL-197).
+  agent's context window — **not** authority.
   **Claude Code is the only harness MVP supports; the omp adapter is unproven code, named here
   only for its limit.**
   **The context-minimality benefit is CLAUDE-ONLY.** `adapters/omp.rs:52-58`: omp offers no per-tool
@@ -105,16 +106,15 @@ Pre-1.0: only the latest release receives security fixes.
 
 ## Valv: planned, not built
 
-Valv is Hylla's planned key vault. It is MVP, and Hylla's MVP waits on it (DL-621). None of the
+Valv is Hylla's planned key vault. It is MVP, and Hylla's MVP waits on it. None of the
 points below is a property of today's code.
 
-- It will be a crate inside Hylla's process, not a separate process (DL-622).
+- It will be a crate inside Hylla's process, not a separate process.
 - It will be the only holder of keys. Each key is stored once. Agents see only a key's name and
-  description, never its value (DL-624).
-- It will redact known keys and personal data from outgoing calls by default (DL-624).
-- Seeing an unredacted value will take biometrics. Each model call will get one audit record
-  (DL-626).
-- Until Valv ships, a spawned agent gets its keys from its environment (DL-624 item 8).
+  description, never its value.
+- It will redact known keys and personal data from outgoing calls by default.
+- Seeing an unredacted value will take biometrics. Each model call will get one audit record.
+- Until Valv ships, a spawned agent gets its keys from its environment.
 
 ## Pairing
 
@@ -209,6 +209,12 @@ the listen address to this machine's Tailscale address** (Tailscale assigns addr
 **To use the phone away from home, Tailscale is required.** Never forward the port on your router.
 Our encryption stays on top of Tailscale's, so a compromised tailnet peer still cannot read or
 inject anything.
+
+**Known gap: a VPN on this machine.** While another VPN tunnel is up on the desktop, Pairing may
+not start on the home network address, and says "Can't listen on … It isn't this computer's home
+network or Tailscale address now" although the address is this machine's. Turn the VPN off, then
+switch Pairing on. A Tailscale listen address is the other thing to try; it is not tested with a
+VPN up.
 
 **The link listens on one specific address.** An address meaning every network — `0.0.0.0`, `::`,
 or `::ffff:0.0.0.0` — is refused wherever the setting is written (the desktop app and MCP) and

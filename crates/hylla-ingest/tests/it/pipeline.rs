@@ -1,5 +1,5 @@
 //! Fast integration tier ("fast" =in-process SQLite, real bage parse,
-//! real fixture repo, no Docker) — the U2.6 acceptance test for
+//! real fixture repo, no Docker) — the acceptance test for
 //! [`hylla_ingest::pipeline::IngestPipeline`]: ingesting a real small
 //! multi-language fixture repo populates the graph with real non-zero
 //! counts, and a second ingest at a version that is not forward of the
@@ -865,7 +865,7 @@ async fn non_committed_snapshot_is_rejected_through_the_pipeline_before_any_writ
     );
 }
 
-/// M-D1b ruling 2 (executed P1): a NEGATIVE multiple of `SCALE` is NOT a
+/// A NEGATIVE multiple of `SCALE` is NOT a
 /// committed snapshot even though `is_working()` is FALSE for it
 /// (`-SCALE % SCALE == 0`). The old `if version.is_working()` guard admitted
 /// it, and `Storage::apply`'s `reject_working_band` also misses it (only tests
@@ -909,7 +909,7 @@ async fn negative_multiple_of_scale_is_rejected_through_the_pipeline() {
     );
 }
 
-/// M-D1b ruling 5 (guard-PLACEMENT discriminator): the committedness guard sits
+/// Guard-PLACEMENT discriminator: the committedness guard sits
 /// ABOVE the `reconcile_working_band` sweep — and reconcile is a WRITE (it
 /// DELETES stranded GDD working residue). Seed an open working-band residue row,
 /// then attempt a non-committed ingest whose `version` IS forward of the head
@@ -975,7 +975,7 @@ async fn non_committed_ingest_rejects_above_reconcile() {
     );
 }
 
-/// M-D1b ruling 3 (meta-committedness coherence; kills executed S2): a
+/// Meta-committedness coherence: a
 /// POLLUTED/legacy `latest_version` (a negative multiple, seeded out-of-band
 /// via a raw `upsert_artifact`) is a typed [`IngestError::NonCommittedMeta`]
 /// reject at the forward-read leg. Without it, the raw-value `>` forward guard
@@ -994,7 +994,7 @@ async fn polluted_meta_latest_version_is_typed_reject() {
     let artifact = ArtifactRef::new("github.com/me/polluted-meta", "main").unwrap();
 
     // Seed the artifact row via a raw out-of-band upsert with a NON-committed
-    // (negative) latest_version — the S2 pollution shape.
+    // (negative) latest_version — a polluted head.
     Storage::upsert_artifact(
         &storage,
         &artifact,
@@ -1022,7 +1022,7 @@ async fn polluted_meta_latest_version_is_typed_reject() {
 
     // The head is UNCHANGED (still the polluted -1) — the reject wrote nothing,
     // so a second identical re-ingest hits the SAME typed reject, never the
-    // rewrite-in-place S2 admitted.
+    // rewrite in place the unguarded path admitted.
     let meta = Storage::get_artifact(&storage, &artifact)
         .await
         .expect("meta still present");
