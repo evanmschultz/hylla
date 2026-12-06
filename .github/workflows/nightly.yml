@@ -115,6 +115,7 @@ jobs:
               run: cargo doc --locked --workspace --all-features --no-deps
 
             - name: Workspace doctests
+              if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
               run: cargo xtask doctests
 
             - name: CLI size report

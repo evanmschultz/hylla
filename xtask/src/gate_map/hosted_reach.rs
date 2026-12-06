@@ -18,12 +18,12 @@ use super::{
 
 /// Each `cargo xtask` command a hosted workflow starts, and the module `main.rs` hands it to.
 const HOSTED_COMMANDS: [(&str, &str, &str); 6] = [
-    ("build-trim", "build_trim", "build_trim::run"),
-    ("ci-job", "ci_job", "ci_job::run"),
-    ("doctests", "doctests", "doctests::run"),
-    ("gate-plan", "gate_map", "gate_map::run"),
-    ("size", "size", "size::size"),
-    ("stand-ins", "stand_ins", "stand_ins::run"),
+    ("build-trim", "build_trim", "run"),
+    ("ci-job", "ci_job", "run"),
+    ("doctests", "doctests", "run"),
+    ("gate-plan", "gate_map", "run"),
+    ("size", "size", "size"),
+    ("stand-ins", "stand_ins", "run"),
 ];
 
 /// The top-level xtask modules that are local tools: no hosted command reaches them, and each of
@@ -566,8 +566,8 @@ fn every_xtask_command_a_hosted_workflow_starts_is_traced() {
         "the hosted workflows' xtask commands"
     );
     let main = std::fs::read_to_string(root.join("xtask/src/main.rs")).unwrap();
-    for (command, _, entry) in HOSTED_COMMANDS {
-        let dispatch = format!("Some(\"{command}\") => {entry}(");
+    for (command, module, function) in HOSTED_COMMANDS {
+        let dispatch = format!("Some(\"{command}\") => {module}::{function}(");
         assert!(
             main.contains(&dispatch),
             "main.rs no longer has `{dispatch}`"

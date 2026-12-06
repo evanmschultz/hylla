@@ -10977,12 +10977,12 @@ pub(crate) mod tests {
             .split("\npermissions:")
             .next()
             .unwrap();
-        assert!(triggers.lines().any(|line| line.trim() == "schedule:"));
-        assert!(
-            !triggers
-                .lines()
-                .any(|line| line.trim_start().starts_with("pull_request"))
-        );
+        let events: std::collections::BTreeSet<_> = triggers
+            .lines()
+            .filter_map(|line| line.strip_prefix("    "))
+            .filter(|line| !line.starts_with([' ', '#']) && !line.is_empty())
+            .collect();
+        assert_eq!(events, ["schedule:", "workflow_dispatch:"].into());
         for (command, expected) in [
             ("cargo xtask doctests", "run: cargo xtask doctests"),
             (
@@ -10990,9 +10990,14 @@ pub(crate) mod tests {
                 "run: cargo xtask size >> \"$GITHUB_STEP_SUMMARY\"",
             ),
         ] {
+            let step = nightly
+                .split("\n            - name: ")
+                .find(|step| step.lines().any(|line| line.trim() == expected))
+                .unwrap_or_else(|| panic!("nightly: {expected}"));
             assert!(
-                nightly.lines().any(|line| line.trim() == expected),
-                "nightly: {expected}"
+                step.lines().any(|line| line.trim()
+                    == "if: ${{ !cancelled() && steps.rust.outcome == 'success' }}"),
+                "{command} must still run after an unrelated docs failure"
             );
             assert!(
                 !gate
