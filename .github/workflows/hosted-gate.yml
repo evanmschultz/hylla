@@ -299,6 +299,7 @@ jobs:
                   plan_code+='|xtask/src/constitution/board_folder\.rs$'
                   plan_code+='|xtask/src/constitution/board_pipeline\.rs$'
                   plan_code+='|xtask/src/constitution/board_source\.rs$|xtask/src/dep_hygiene\.rs$'
+                  plan_code+='|xtask/src/doc_counts\.rs$|xtask/src/doc_foundation\.rs$'
                   plan_code+='|xtask/src/env_guard\.rs$|xtask/src/exact_pins\.rs$'
                   plan_code+='|xtask/src/fmt_gate\.rs$|xtask/src/foundation\.rs$'
                   plan_code+='|xtask/src/gate_checkout\.rs$|xtask/src/gate_flakes\.rs$'

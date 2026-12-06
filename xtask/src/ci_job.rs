@@ -1305,6 +1305,11 @@ fn e2e_parity(root: &Path) -> Result<()> {
 /// The label of lint's front-end scans step.
 pub(crate) const FRONT_END_SCANS: &str = "front-end scans";
 
+/// The labels of lint's two document checks. check-mine runs both under its own names, so it
+/// leaves lint's copies out.
+pub(crate) const DOC_COUNTS: &str = "doc-counts";
+pub(crate) const DOC_FOUNDATION: &str = "doc-foundation";
+
 /// The gate map's front-end scans hold their controls on the tree
 /// ([`crate::ts_imports::tree_problems`]), and its app-test tables hold the app tests' folder
 /// walks and path reads ([`gate_map::app_test_problems`]). xtask's tests read the same tree, and
@@ -1804,14 +1809,17 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 task("env-guard", env_guard::check),
                 task("board open sites", crate::board_open_sites::check),
                 task("test-doubles-guard", test_doubles_guard::check),
-                // Here rather than only in `cargo xtask ci`: this job's filter is
-                // Always, so it is the one tier that sees a package.json-only
-                // change, and the FE half of the rule is unguarded anywhere else.
+                // Every change that is not prose selects this job, so it sees a
+                // package.json-only change, and the FE half of the rule is unguarded anywhere else.
                 task("exact-pins", exact_pins::check),
                 // The gate map sends a constitution edit here, not to the test tiers, so its digest
                 // and budget are checked wherever it can change.
                 task("constitution check", crate::constitution::check),
                 task("self-ingest shape", crate::self_ingest_shape::check),
+                // A pull request that breaks a document's crate table or founding clauses turns
+                // red here; the gate map sends an edit of those documents to this job.
+                task(DOC_COUNTS, crate::doc_counts::check),
+                task(DOC_FOUNDATION, crate::doc_foundation::check),
             ]);
             // Unused and duplicate dependencies, every graph. Independent: each reads
             // manifests and source alone, so a red one must not hide the others or the build

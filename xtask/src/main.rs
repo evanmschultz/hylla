@@ -1,21 +1,14 @@
 //! Hylla gate runner (matklad `xtask` pattern).
 //!
-//! `cargo xtask ci` is the local aggregate merge gate. Its stages are the manifest guards
-//! (unused and duplicate dependencies among them), fmt-check, clippy
-//! with denied warnings, tests, the
-//! coverage floor, doctests, and the size report, which never fails. It
-//! intentionally shells out to the real cargo subcommands. Local checks do not establish
-//! hosted-platform coverage.
+//! The merge gate is the hosted gate on GitHub; it runs the `ci-job` groups below. Each other
+//! subcommand is one check, run by a group, by `check-mine` or by a person. They shell out to the
+//! real cargo subcommands. Local checks do not establish hosted-platform coverage.
 //! Missing optional tooling (`cargo-nextest`, `cargo-llvm-cov`) degrades to a *reported SKIP*,
 //! never a silent false PASS — per the project rule that a skipped tier must be visible.
 //!
 //! Subcommands:
 //!
 //! ```text
-//!   ci         env-guard → board-open-sites → test-doubles-guard → exact-pins → unused-deps
-//!              → duplicate-deps → doc-counts → doc-foundation → self-ingest-shape
-//!              → fmt --check → clippy -D warnings
-//!              → test+coverage (floor 70%) → doctests → tree-leaks → size (report only)
 //!   fmt        cargo fmt --all
 //!   fmt-manifest <Cargo.toml>
 //!              cargo fmt --check on one manifest the workspace excludes, behind the rustfmt proof
@@ -55,9 +48,9 @@
 //!   licences  [--check] write the About page's open-source licence lists (Rust + npm) from
 //!              cargo metadata and pnpm; `--check` fails when the committed file is stale
 //!   owned-pins deny a git dep we own being pinned behind its newest upstream release tag.
-//!              NETWORK-BOUND, so it is deliberately not part of `ci`.
+//!              NETWORK-BOUND.
 //!   foundation run hylla-foundation; fail unless its failures are exactly KNOWN_RED.txt.
-//!              Needs the declared language servers on PATH, so it is not part of `ci`.
+//!              Needs the declared language servers on PATH.
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims
 //!   ci-job     <job|all|changed|nightly|release-check|list>: local check groups (ci_job.rs);
 //!              `changed` runs the groups the gate map selects for the change set, less
@@ -207,7 +200,6 @@ const COVERAGE_FLOOR: u32 = 70;
 fn main() -> Result<()> {
     let task = std::env::args().nth(1);
     match task.as_deref() {
-        Some("ci") => ci(),
         Some("fmt") => fmt(),
         Some("fmt-manifest") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
@@ -340,7 +332,7 @@ fn main() -> Result<()> {
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
-                 <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|feature-checks|env-guard|board-open-sites|test-doubles-guard|tree-leaks|test-apps-left\
+                 <fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|feature-checks|env-guard|board-open-sites|test-doubles-guard|tree-leaks|test-apps-left\
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation\
                  |owned-pins|self-ingest-shape\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
@@ -367,57 +359,6 @@ fn main() -> Result<()> {
             std::process::exit(2);
         }
     }
-}
-
-/// One `cargo xtask ci` step: its banner label, and the check it runs against the workspace root.
-type CiStep = (&'static str, fn(&Path) -> Result<()>);
-
-/// The local aggregate merge gate's steps, in the order they run. A list rather than a sequence
-/// of calls, so a test can see which checks the gate holds and where.
-fn ci_steps() -> Vec<CiStep> {
-    vec![
-        ("env-guard", env_guard::check),
-        ("board-open-sites", board_open_sites::check),
-        ("test-doubles-guard", test_doubles_guard::check),
-        ("exact-pins", exact_pins::check),
-        // Every ignore's reason, then cargo-shear over every graph.
-        ("unused-deps", dep_hygiene::unused),
-        ("duplicate-deps", dep_hygiene::duplicates),
-        ("doc-counts", doc_counts::check),
-        ("doc-foundation", doc_foundation::check),
-        ("self-ingest-shape", self_ingest_shape::check),
-        ("constitution check", constitution::check),
-        ("fmt --check", fmt_gate::check),
-        ("clippy -D warnings", |_| {
-            run(
-                "cargo",
-                &[
-                    "clippy",
-                    "--all-targets",
-                    "--all-features",
-                    "--workspace",
-                    "--",
-                    "-D",
-                    "warnings",
-                ],
-            )
-        }),
-        ("test + coverage", |_| coverage()),
-        ("doctests", |_| doctests()),
-        // After every suite, since any of them could have written into the tree.
-        ("tree-leaks", tree_leaks::check),
-        ("size report", size::size),
-    ]
-}
-
-/// The local aggregate merge gate; root hosted CI does not invoke this command.
-fn ci() -> Result<()> {
-    let root = workspace_root()?;
-    for (label, check) in ci_steps() {
-        step(label, || check(&root))?;
-    }
-    println!("\n\x1b[32m✔ cargo xtask ci: all gates green\x1b[0m");
-    Ok(())
 }
 
 fn fmt() -> Result<()> {
@@ -536,12 +477,6 @@ fn coverage() -> Result<()> {
     Ok(())
 }
 
-/// Print a labeled step banner, run it, and stop the gate on the first failure.
-fn step(label: &str, f: impl FnOnce() -> Result<()>) -> Result<()> {
-    println!("\n\x1b[1m▶ {label}\x1b[0m");
-    f().with_context(|| format!("gate step failed: {label}"))
-}
-
 /// Run a command, inheriting stdio, and fail if it exits non-zero.
 fn run(program: &str, args: &[&str]) -> Result<()> {
     let status = Command::new(program)
@@ -620,76 +555,6 @@ pub(crate) fn have_cargo_subcommand(sub: &str) -> bool {
         .stderr(std::process::Stdio::null())
         .output()
         .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
-}
-
-#[cfg(test)]
-mod ci_tests {
-    use super::*;
-
-    /// The leak check runs after every suite, since any of them could write into the tree, and it
-    /// is the real check: a step swapped for another function is as red as one deleted.
-    #[test]
-    fn ci_runs_the_tree_leak_check_after_every_suite() {
-        let steps = ci_steps();
-        let at = |label: &str| {
-            steps
-                .iter()
-                .position(|(l, _)| *l == label)
-                .unwrap_or_else(|| panic!("cargo xtask ci has no {label:?} step"))
-        };
-        let leaks = at("tree-leaks");
-        for suite in ["test + coverage", "doctests"] {
-            assert!(at(suite) < leaks, "tree-leaks runs before {suite}");
-        }
-        assert!(
-            tree_leaks::behaves_as_the_leak_check(steps[leaks].1),
-            "the tree-leaks step does not run the leak check"
-        );
-    }
-
-    /// An unused dependency fails a gate. The step reads manifests and source
-    /// only, so it runs with the other manifest guards, before anything builds.
-    #[test]
-    fn ci_runs_the_unused_dependency_check_before_the_build() {
-        let steps = ci_steps();
-        let at = |label: &str| steps.iter().position(|(l, _)| *l == label);
-        let unused = at("unused-deps").expect("cargo xtask ci has no unused-deps step");
-        assert!(unused < at("clippy -D warnings").unwrap());
-        assert!(
-            at("unused-dep ignore reasons").is_none(),
-            "the reasons check runs inside unused-deps; a second copy runs it twice"
-        );
-    }
-
-    /// The size report leaves the push gate but stays in `cargo xtask ci`, the before-a-release
-    /// run, as its last step: it never fails, so nothing after it waits on it.
-    #[test]
-    fn ci_keeps_the_size_report_as_its_last_step() {
-        let steps = ci_steps();
-        let (label, check) = steps.last().expect("cargo xtask ci has steps");
-        assert_eq!(*label, "size report");
-        assert!(
-            std::ptr::fn_addr_eq(*check, size::size as fn(&Path) -> Result<()>),
-            "the last step does not run size::size"
-        );
-    }
-
-    /// The constitution document is validated, digest and budget included, on every gate run. It
-    /// reads files only, so it runs with the doc checks, before anything builds.
-    #[test]
-    fn ci_runs_the_constitution_check_before_the_build() {
-        let steps = ci_steps();
-        let at = |label: &str| steps.iter().position(|(l, _)| *l == label);
-        let step = at("constitution check").expect("cargo xtask ci has no constitution check step");
-        assert!(
-            std::ptr::fn_addr_eq(
-                steps[step].1,
-                constitution::check as fn(&Path) -> Result<()>
-            ),
-            "the constitution check step does not run constitution::check"
-        );
-        assert!(step < at("clippy -D warnings").unwrap());
-    }
 }
 
 #[cfg(test)]

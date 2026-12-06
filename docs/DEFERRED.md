@@ -804,7 +804,7 @@ deferred handling, or a user report of the desktop app failing to launch on a co
 ## AF52 — the fe-api `compile_fail` doctest seal passes VACUOUSLY, and the gate now depends on it
 
 **Found twice, independently, from different directions:** once by an orchestrator read of the pair,
-once by the droplet that wired doctests into `cargo xtask ci`.
+once by the droplet that wired doctests into the gate.
 
 `crates/hylla-fe-api/src/dto.rs` carries a `compile_fail` doctest sealing
 `FeError::UnresolvableContentEmbedding` against construction from outside the crate, plus a control
@@ -815,7 +815,7 @@ block that must compile. **The two blocks do not import the same symbols.** The 
 either way. The seal cannot distinguish "the API is correctly unusable" from "the example no longer
 compiles for an unrelated reason".
 
-**Why this got MORE urgent rather than less.** `cargo xtask ci` now runs doctests, so this seal is
+**Why this got MORE urgent rather than less.** The hosted gate runs doctests, so this seal is
 gated where it previously ran only under an explicit `cargo test --doc`. Gating a check that cannot
 fail for its stated reason buys confidence, not safety — and a gated vacuous check is worse than an
 ungated one, because it is now cited as evidence.
