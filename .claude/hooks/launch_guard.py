@@ -470,6 +470,102 @@ def _git_worktree_refusal(args: list[str], fed: bool) -> str | None:
     return REFUSED_WORKTREE.format(command=shown)
 
 
+# The git subcommands that always write: the work tree, the index, a ref, the store or a remote.
+GIT_WRITES = frozenset({"checkout", "switch", "restore", "reset", "revert", "clean", "commit",
+                        "merge", "rebase", "cherry-pick", "am", "apply", "pull", "push", "fetch",
+                        "rm", "mv", "add", "gc", "prune", "update-ref", "update-index", "notes",
+                        "filter-branch", "replace", "bisect", "read-tree", "checkout-index"})
+# Subcommands that write unless their first operand is one of these reads ("" for none).
+GIT_READ_FIRST = {"stash": {"list", "show"}, "remote": {"", "show", "get-url"},
+                  "submodule": {"", "status", "summary"}, "sparse-checkout": {"list"}}
+# `git tag` options that put it in list mode.
+TAG_LISTS = frozenset({"-l", "--list", "--contains", "--no-contains", "--points-at", "--merged",
+                       "--no-merged", "--sort", "--format"})
+CONFIG_WRITES = frozenset({"--unset", "--unset-all", "--add", "--replace-all", "--rename-section",
+                           "--remove-section", "-e", "--edit"})
+BRANCH_WRITES = frozenset({"-d", "-D", "-m", "-M", "-c", "-C", "-f", "--delete", "--move",
+                           "--copy", "--force", "-u", "--set-upstream-to", "--unset-upstream",
+                           "--edit-description"})
+# `git branch` options whose next word is a commit or a format, not a new branch's name.
+BRANCH_READ_VALUES = frozenset({"--contains", "--no-contains", "--merged", "--no-merged",
+                                "--points-at", "--format", "--sort"})
+CONFIG_READS = frozenset({"--get", "--get-all", "--get-regexp", "--list", "-l"})
+GH_PR_WRITES = frozenset({"create", "merge", "close", "update-branch", "checkout"})
+LANE_READS = ([], ["status"], ["help"], ["--help"], ["-h"], ["--version"])
+REFUSED_HELPER_GIT = ("Refused: `{command}` changes git state, and a workflow helper uses "
+                      "read-only git (shared rule: non-orch agents use read-only git). Leave the "
+                      "change in the work tree, or name it in your report; your parent session "
+                      "commits through the lane tool.")
+REFUSED_HELPER_UNSPLIT = ("Refused: this command names git but cannot be split into words, so a "
+                          "workflow helper's git use cannot be read (shared rule: non-orch agents "
+                          "use read-only git). Write it plainly, with every quote closed.")
+
+
+def _git_writes(sub: str, rest: list[str]) -> bool:
+    """Whether `git <sub> <rest>` writes, read by its plain words. `git worktree` is not read
+    here: `refusal` already refuses its every write, for every caller."""
+    operands = [w for w in rest if not w.startswith("-")]
+    keys = {w.partition("=")[0] for w in rest}
+    if sub in GIT_WRITES:
+        return True
+    if sub in GIT_READ_FIRST:
+        return (operands[0] if operands else "") not in GIT_READ_FIRST[sub]
+    if sub == "reflog":
+        return operands[:1] in (["expire"], ["delete"])
+    if sub == "symbolic-ref":
+        return len(operands) >= 2 or bool({"-d", "--delete"} & keys)
+    if sub == "tag":
+        return bool(rest) and not (TAG_LISTS & keys or any(w.startswith("-n") for w in rest))
+    if sub == "config":
+        return not (CONFIG_READS & keys or operands[:1] in (["get"], ["list"])
+                    or (len(operands) == 1 and operands != ["edit"] and not CONFIG_WRITES & keys))
+    if sub != "branch":
+        return False
+    if any(w.partition("=")[0] in BRANCH_WRITES for w in rest):
+        return True
+    if {"-l", "--list"} & set(rest):
+        return False
+    named = [w for j, w in enumerate(rest)
+             if not w.startswith("-") and (j == 0 or rest[j - 1] not in BRANCH_READ_VALUES)]
+    return bool(named)
+
+
+def helper_git_refusal(command: str) -> str | None:
+    """Why a workflow helper may not run `command`: a plain git write, `gh pr` that changes a
+    pull request, or `lane` beyond its reads. The caller asks only for a helper's call.
+
+    This catches a helper's honest slip, such as `git checkout -- <file>` to undo its own edit. It
+    is no sandbox: it reads only the plain spellings, `git [global options] <sub>` at the start of
+    a command, after `cd <dir> &&`, `;` or inside `( )`. The real wall is a Rust guard or the OS
+    sandbox (card "Tooling: remove five Python guards; keep three until a small Rust guard
+    replaces them")."""
+    for segment in split_segments(_cut_heredocs(command, {})):
+        tokens = _segment_tokens(segment.strip())
+        if tokens is None and re.search(r"(?<![\w-])git(?![\w-])", segment):
+            return REFUSED_HELPER_UNSPLIT
+        for words in _groups(tokens or []):
+            while words and (ASSIGNMENT.match(words[0]) or words[0] in KEYWORDS):
+                words = words[1:]
+            if not words:
+                continue
+            name, args = _program(words[0]), words[1:]
+            if name == "git":
+                i = 0
+                while i < len(args) and args[i].startswith("-"):
+                    i += 2 if args[i] in GIT_VALUES else 1
+                rest = args[i + 1:]
+                if i < len(args) and not _help_form(rest) and _git_writes(args[i], rest):
+                    return REFUSED_HELPER_GIT.format(command=f"git {args[i]}")
+            elif name == "gh":
+                while args[:1] and args[0].startswith(("-R", "--repo")):
+                    args = args[2 if args[0] in ("-R", "--repo") else 1:]
+                if args[:1] == ["pr"] and args[1:2] and args[1] in GH_PR_WRITES:
+                    return REFUSED_HELPER_GIT.format(command=f"gh pr {args[1]}")
+            elif name == "lane" and args[:1] not in LANE_READS:
+                return REFUSED_HELPER_GIT.format(command=f"lane {args[0]}")
+    return None
+
+
 def _handed_text(words: list[str], name: str, args: list[str], heredocs: dict) -> list[str]:
     """The text a command runs as commands of its own: a shell's `-c` script, `eval`'s words, a
     here-string or here-document fed to a shell or `source`, and the substitutions of an unquoted

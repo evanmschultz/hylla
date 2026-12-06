@@ -54,7 +54,8 @@ The boundary is the app's own record of every request, with the asker's pid and 
 THE LAUNCH RULES. For Bash it also runs the rules of launch_guard.py, and their refusal is the
 whole reason given: the settings' Bash chain does not name that file. They are imported on the
 Bash path only, so a fault in them never reaches the file tools this guard also judges, and that
-fault gets a reason of its own.
+fault gets a reason of its own. For a workflow helper's call (one that carries `agent_id`) the
+launch rules also refuse a plain git write (`launch_guard.helper_git_refusal`).
 """
 
 import glob
@@ -266,8 +267,12 @@ def launch_refusal(event: dict) -> str | None:
     if event.get("tool_name") != "Bash" or not isinstance(command, str):
         return None
     try:
-        from launch_guard import refusal
-        return refusal(command, event.get("cwd") or os.getcwd())
+        from launch_guard import helper_git_refusal, refusal
+        why = refusal(command, event.get("cwd") or os.getcwd())
+        # Only a workflow helper's call carries `agent_id`; the main session's never does.
+        if why is None and event.get("agent_id"):
+            why = helper_git_refusal(command)
+        return why
     except Exception as e:  # noqa: BLE001 - a call the launch rules cannot judge is refused
         return (f"Refused: the launch rules in launch_guard.py could not judge this command "
                 f"({type(e).__name__}: {e}). Write the command plainly, or report the fault "
