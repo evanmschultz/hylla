@@ -428,6 +428,281 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
     );
 }
 
+/// The developer's ruling: a summary carried onto a new version is a
+/// placeholder. A refutation carries `alpha`'s summary onto a new version
+/// marked review due; that version takes exactly one new summary, which holds
+/// the one open summary vector, and the old version keeps the summary written
+/// for it.
+#[tokio::test]
+async fn a_carried_summary_is_replaced_once_and_holds_one_live_summary_vector() {
+    let world = World::new().await;
+    world.write("alpha.rs", "pub fn alpha() -> u32 {\n    1\n}\n");
+    world.ingest(1).await;
+    world.enrich_everything().await;
+    let alpha = world.node_named("alpha").await;
+    let old_summary = summary(&alpha)
+        .expect("precondition: `alpha` was summarised")
+        .to_owned();
+
+    hylla_ingest::mark_refuted(
+        &world.storage,
+        &world.scope(),
+        &alpha.core.id,
+        &hylla_ingest::RefutationPolicy {
+            credibility_factor: hylla_ingest::SEED_CREDIBILITY_FACTOR,
+            dependency_verbs: vec!["calls".into()],
+            include_containment_ancestors: false,
+            max_depth: None,
+        },
+    )
+    .await
+    .expect("setup: mark `alpha` refuted");
+    let carried = world.node_named("alpha").await;
+    assert_ne!(
+        carried.version.snapshot_start, alpha.version.snapshot_start,
+        "precondition: the mark opened a new version"
+    );
+    assert!(
+        carried.enrichment.as_ref().is_some_and(|e| e.review_due),
+        "precondition: the new version carries the old summary, review due"
+    );
+
+    let store = RealStore(world.storage.clone());
+    let policy = shipped_policy().await;
+    let submit = |text: &str| SummarySubmission {
+        node_id: alpha.core.id.clone(),
+        enrichment: Enrichment {
+            algo_provenance: "hylla-enrich-test".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 0,
+            status: EnrichmentStatus::Enriched,
+            summary: text.to_owned(),
+        },
+    };
+    let outcomes = submit_summaries(
+        &store,
+        &policy,
+        &embedder(),
+        &world.scope(),
+        vec![
+            submit("the new version's own summary"),
+            submit("a second summary of the new version"),
+        ],
+    )
+    .await;
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [
+                SubmitOutcome::Accepted { .. },
+                SubmitOutcome::Rejected {
+                    error: hylla_enrich::HandlerError::VersionAlreadySummarized { .. },
+                    ..
+                }
+            ]
+        ),
+        "one new summary lands and a second is refused: {outcomes:?}"
+    );
+
+    let head = world.node_named("alpha").await;
+    assert_eq!(head.version.snapshot_start, carried.version.snapshot_start);
+    assert_eq!(
+        head.enrichment
+            .as_ref()
+            .map(|e| (e.summary.as_str(), e.review_due)),
+        Some(("the new version's own summary", false)),
+        "the new summary replaced the carried one and is not due"
+    );
+    assert_one_live_summary_vector(
+        &world,
+        &head,
+        "the new version's own summary",
+        "the replaced carried summary",
+    );
+    let old = Storage::get_node_at(
+        &world.storage,
+        &world.scope(),
+        &alpha.core.id,
+        alpha.version.snapshot_start,
+    )
+    .await
+    .expect("the old version");
+    assert_eq!(
+        summary(&old),
+        Some(old_summary.as_str()),
+        "the old version keeps the summary written for it"
+    );
+}
+
+/// The nodes the ready route offers for a summary at `at`.
+async fn offered(world: &World, at: Snapshot) -> Vec<NodeId> {
+    hylla_enrich::enrichment_ready(
+        &RealStore(world.storage.clone()),
+        &shipped_policy().await,
+        &world.scope(),
+        hylla_model::SnapshotPredicate::at(at),
+    )
+    .await
+    .expect("the ready route reads the pin")
+    .units
+    .into_iter()
+    .flat_map(|unit| unit.node_ids)
+    .collect()
+}
+
+/// The developer's ruling, for a GDD edit: an edit that changes `alpha`'s
+/// bytes carries its summary onto the committed new version marked review due.
+/// The ready route offers `alpha` for one new summary; the new version takes
+/// exactly one, which holds the one open summary vector; then the route stops
+/// offering it. The old version keeps the summary written for it.
+#[tokio::test]
+async fn a_gdd_edit_marks_the_carried_summary_due_and_the_new_version_takes_one_summary() {
+    let world = World::new().await;
+    world.write("alpha.rs", "pub fn alpha() -> u32 {\n    1\n}\n");
+    world.ingest(1).await;
+    world.enrich_everything().await;
+    let alpha = world.node_named("alpha").await;
+    let old_summary = summary(&alpha)
+        .expect("precondition: `alpha` was summarised")
+        .to_owned();
+    assert_eq!(
+        offered(&world, alpha.version.snapshot_start).await,
+        Vec::<NodeId>::new(),
+        "precondition: every node carries a summary"
+    );
+
+    let region_hash = alpha
+        .core
+        .locator
+        .as_ref()
+        .expect("precondition: `alpha` is byte-addressable")
+        .region_hash
+        .clone();
+    let mut edited = alpha.clone();
+    edited.enrichment = None;
+    if let Some(locator) = edited.core.locator.as_mut() {
+        locator.region_hash =
+            hylla_model::HashHex::parse("0123456789abcdef").expect("setup: a well-formed hash");
+    }
+    world
+        .storage
+        .advance_working(hylla_storage::WorkingAdvance {
+            node: edited,
+            expected_snapshot: alpha.version.snapshot_start,
+            expected_region_hash: region_hash,
+        })
+        .await
+        .expect("setup: the GDD edit of `alpha`");
+    Storage::promote_working(
+        &world.storage,
+        hylla_storage::PromoteWorking {
+            artifact: world.artifact.clone(),
+            band: alpha.version.snapshot_start.band(),
+            version: None,
+            label: None,
+            git_hash: None,
+        },
+    )
+    .await
+    .expect("setup: the GDD commit");
+
+    let carried = world.node_named("alpha").await;
+    assert!(
+        carried.version.snapshot_start > alpha.version.snapshot_start,
+        "the commit opened a new version of `alpha`"
+    );
+    assert_eq!(
+        carried
+            .enrichment
+            .as_ref()
+            .map(|e| (e.summary.as_str(), e.review_due)),
+        Some((old_summary.as_str(), true)),
+        "the edit carried the old summary, marked review due"
+    );
+    assert_eq!(
+        offered(&world, carried.version.snapshot_start).await,
+        vec![alpha.core.id.clone()],
+        "the ready route offers the edited node for one new summary"
+    );
+
+    let store = RealStore(world.storage.clone());
+    let policy = shipped_policy().await;
+    let submit = |text: &str| SummarySubmission {
+        node_id: alpha.core.id.clone(),
+        enrichment: Enrichment {
+            algo_provenance: "hylla-enrich-test".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 0,
+            status: EnrichmentStatus::Enriched,
+            summary: text.to_owned(),
+        },
+    };
+    let outcomes = submit_summaries(
+        &store,
+        &policy,
+        &embedder(),
+        &world.scope(),
+        vec![
+            submit("the edited version's own summary"),
+            submit("a second summary of the edited version"),
+        ],
+    )
+    .await;
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [
+                SubmitOutcome::Accepted { .. },
+                SubmitOutcome::Rejected {
+                    error: hylla_enrich::HandlerError::VersionAlreadySummarized { .. },
+                    ..
+                }
+            ]
+        ),
+        "one new summary lands and a second is refused: {outcomes:?}"
+    );
+
+    let head = world.node_named("alpha").await;
+    assert_eq!(head.version.snapshot_start, carried.version.snapshot_start);
+    assert_eq!(
+        head.enrichment
+            .as_ref()
+            .map(|e| (e.summary.as_str(), e.review_due)),
+        Some(("the edited version's own summary", false)),
+        "the new summary replaced the carried one and is not due"
+    );
+    assert_one_live_summary_vector(
+        &world,
+        &head,
+        "the edited version's own summary",
+        "the replaced carried summary",
+    );
+    assert_eq!(
+        offered(&world, head.version.snapshot_start).await,
+        Vec::<NodeId>::new(),
+        "the ready route stops offering the node once its new summary lands"
+    );
+    let old = Storage::get_node_at(
+        &world.storage,
+        &world.scope(),
+        &alpha.core.id,
+        alpha.version.snapshot_start,
+    )
+    .await
+    .expect("the old version");
+    assert_eq!(
+        old.enrichment
+            .as_ref()
+            .map(|e| (e.summary.as_str(), e.review_due)),
+        Some((old_summary.as_str(), false)),
+        "the old version keeps the summary written for it"
+    );
+}
+
 /// A carried summary the declared model can no longer take refuses the ingest
 /// before any provider call, so the content batch it would discard is never
 /// paid for, and the event names the policy the user declared. The re-ingest
