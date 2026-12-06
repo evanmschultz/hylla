@@ -9,11 +9,11 @@
 use std::path::Path;
 
 use hylla_settings::{
-    ProfileName, RowHome, SettingsDb, SettingsError, StartComponent, StartPart, StartProfile,
-    StartScope,
+    ProfileName, RowHome, SettingsDb, StartComponent, StartPart, StartProfile, StartScope,
 };
 
-use crate::launch::start_scope;
+use crate::launch::{LaunchListError, start_scope};
+use crate::settings_ready::settings_ready;
 
 /// The start rows a launch in one folder may pick from.
 #[derive(Debug, Clone, Default)]
@@ -133,35 +133,50 @@ fn row_component(row: StartComponent, home: RowHome) -> RowComponent {
 
 /// Every start profile and start component a launch in `start_folder` finds, each name once:
 /// the rows of the folder's project first, then each row of the user's whose name the project
-/// does not hold, ordered by name.
+/// does not hold, ordered by name. The shipped agent types and start rows are seeded first, as
+/// [`settings_ready`] seeds them.
 ///
 /// # Errors
-/// [`SettingsError`] when the rows cannot be read.
+/// [`LaunchListError::NotReady`] when the seed fails; [`LaunchListError::Read`] when the rows
+/// cannot be read.
 pub async fn launch_rows(
     settings: &SettingsDb,
     start_folder: &Path,
-) -> Result<LaunchRows, SettingsError> {
+) -> Result<LaunchRows, LaunchListError> {
+    settings_ready(settings)
+        .await
+        .map_err(LaunchListError::NotReady)?;
     let scope = start_folder
         .to_str()
         .map_or_else(StartScope::user, start_scope);
     let project = scope.project_key().map(str::to_owned);
     let (mut profiles, mut components) = (Vec::new(), Vec::new());
     if let Some(key) = &project {
-        let own = settings.project_start_profile_list(key, None).await?.items;
+        let own = settings
+            .project_start_profile_list(key, None)
+            .await
+            .map_err(LaunchListError::Read)?
+            .items;
         profiles.extend(
             own.into_iter()
                 .map(|row| row_profile(row, RowHome::Project)),
         );
         let own = settings
             .project_start_component_list(key, None)
-            .await?
+            .await
+            .map_err(LaunchListError::Read)?
             .items;
         components.extend(
             own.into_iter()
                 .map(|row| row_component(row, RowHome::Project)),
         );
     }
-    for row in settings.start_profile_list(None).await?.items {
+    for row in settings
+        .start_profile_list(None)
+        .await
+        .map_err(LaunchListError::Read)?
+        .items
+    {
         if !profiles
             .iter()
             .any(|kept: &RowProfile| kept.name == row.name)
@@ -169,7 +184,12 @@ pub async fn launch_rows(
             profiles.push(row_profile(row, RowHome::User));
         }
     }
-    for row in settings.start_component_list(None).await?.items {
+    for row in settings
+        .start_component_list(None)
+        .await
+        .map_err(LaunchListError::Read)?
+        .items
+    {
         if !components
             .iter()
             .any(|kept: &RowComponent| kept.name == row.name)

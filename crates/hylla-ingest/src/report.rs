@@ -73,7 +73,7 @@ impl EmbeddingRunReport {
     ///
     /// Counts are read exclusively from the source reports; callers cannot
     /// supply independent count fields. A completed content pass admits only
-    /// terminal `Reject` fallback events; `Split` stays deferred to B2.
+    /// terminal `Reject` fallback events; `Split` stays deferred.
     #[cfg(test)]
     pub(crate) fn completed(
         preparation: &EmbeddingPreparationReport,
@@ -691,7 +691,7 @@ pub enum EmbeddingFallbackField {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EmbeddingFallbackOutcome {
-    /// Structural node splitting is deferred to B2 and cannot complete this report.
+    /// Structural node splitting is deferred and cannot complete this report.
     Split,
     /// The over-cap condition was terminally persisted as a rejection.
     Reject,
