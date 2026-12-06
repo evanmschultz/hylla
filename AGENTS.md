@@ -420,8 +420,12 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
   `target/` on the boot disk: never make one. One that exists gets its settings with
   `lane prepare --as <orch> <its absolute path>`.
 - The main checkout builds in `hylla-build-main` and has no `jobs` cap.
-- `tools/` and every clone of it build in `/Volumes/Theseus/hylla-build-tools`, set in
-  `tools/.cargo/config.toml`. (card fc97ba5c-5998-4e83-a8dc-2d6f55bddb7e)
+- `tools/` builds in `/Volumes/Theseus/hylla-build-tools`, set in `tools/.cargo/config.toml`. A
+  builder's clone of it sets `CARGO_TARGET_DIR` to
+  `/Volumes/Theseus/hylla-build-tools/clones/<builder>`; the orch that owns the standing tooling
+  duty row removes that folder after the install. Each install builds in a new folder,
+  `/Volumes/Theseus/hylla-tools-install.*`, which the install script removes when it ends. (cards
+  fc97ba5c-5998-4e83-a8dc-2d6f55bddb7e, 59cd7632-492a-4fb0-9fb7-6abcb3aa2ca3)
 - Never copy or clone a build folder. Cargo decides by file time, so a clone rebuilds every crate of
   ours anyway, and test programs keep the donor's paths.
 - A run in a lane is capped by config, with no flags. Cargo compiles by `jobs = 6` in the
