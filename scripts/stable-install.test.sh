@@ -70,6 +70,9 @@ ONLY="${1:-}"
 set --
 # shellcheck source=stable-install.sh
 . "$SCRIPT"
+# The script's own Launch Services read, kept under another name for the test of its parsing.
+# Every test stands in for it (setup), so none reaches the real Launch Services.
+eval "$(declare -f app_ls_pids | sed '1s/app_ls_pids/script_app_ls_pids/')"
 
 S0=20251201T000000Z
 S1=20260101T000000Z
@@ -117,6 +120,8 @@ setup() {
   : > "$CASE/answers"
   : > "$OUT"
   export HYLLA_STABLE_BACKUPS_DIR="$BK"
+  # Launch Services cannot be read: the app is told by the parent test, unless a test says more.
+  app_ls_pids() { return 1; }
   guard
   backups_dir_resolve clean || { echo "setup: $WHY"; exit 99; }
   case "$BACKUPS_REAL" in
@@ -1812,7 +1817,10 @@ install_fixture() {
   printf 'new-daemon' > "$new_app/Contents/MacOS/hylla-sessions"
   for db in $DBS; do live_sqlite "$DATA/$db" 'PRAGMA journal_mode = WAL; CREATE TABLE t(x); INSERT INTO t VALUES (1);' || fail mkdb; done
   app_state() { test -f "$CASE/running"; }
-  open() { test "$1" = -g && test "$2" = "$APP" || fail 'unexpected open'; touch "$CASE/running"; fixture_socket; }
+  open() {
+    test "$1" = -g && test "$2" = "$APP" || fail 'unexpected open'
+    printf 'open\n' >> "$CASE/opened"; touch "$CASE/running"; fixture_socket
+  }
   # Bound from inside the folder: a full path would pass the socket path limit.
   fixture_socket() {
     (cd -- "$DATA" && rm -f -- app-control.sock &&
@@ -1824,6 +1832,10 @@ install_fixture() {
   app_proc_lines() {
     printf '1 9-00:00:00 /sbin/launchd\n'
     if test -f "$CASE/running"; then printf '4242 %s %s\n' "$FIX_ETIME" "$APP_BIN"; fi
+  }
+  app_proc_parents() {
+    printf '1 0\n'
+    if test -f "$CASE/running"; then printf '4242 1\n'; fi
   }
   printf '1000\n' > "$CASE/clock"
   clock_s() { local t; t=$(<"$CASE/clock"); printf '%s\n' "$((t + 10))" > "$CASE/clock"; printf '%s\n' "$t"; }
@@ -1840,8 +1852,15 @@ install_fixture() {
   }
   LIVE_SETTLE_LIMIT_S=10
   sleep() { command sleep 0.01; }
+  # The app's own pid, read with `ps -p`: it runs while the made-up app runs; any other pid runs
+  # no process, which `ps -p` says by ending 1 with nothing printed.
+  app_pid_line() {
+    printf '%s\n' "$1" >> "$CASE/pid-reads"
+    if test "$1" = 4242 && test -f "$CASE/running"; then printf ' 4242 %s\n' "$APP_BIN"; else return 1; fi
+  }
   touch "$CASE/running"
   WAIT_LIMIT_S=10
+  HAND_QUIT_LIMIT_S=10
   export FIXTURE_SIGN_ROOT="$CASE" FIXTURE_SIGN_TEAM="$team"
   fixture_sign() ( . "$HERE/sign-stable.sh"; codesign() { bash "$HERE/tests/fixture-codesign" "$@"; }; sign_main "$@"; )
   verify_team() { fixture_sign --check "$@"; }
@@ -1915,6 +1934,7 @@ t_k_passed_install_leaves_no_backup_and_no_old_app() (
   grep -qF "Backups folder:" "$OUT" && fail "the install printed its clean-up"
   grep -qF "LIVE CHECK" "$OUT" && fail "the install printed a passed check"
   want_no_out "HELD BACKUPS:"
+  grep -qF "still run from the old bundle" "$CASE/install.log" && fail "the log counts programs of the old bundle when none run"
   :
 )
 
@@ -1957,6 +1977,205 @@ t_k_app_opened_while_staging_swaps_nothing() (
   want_no_stage
   want_names "prev-$S0 stable-$S0 stable-$S1"
   grep -qF "opened again while the new parts were staged" "$CASE/install.log" || fail "the log does not say why"
+  want_opened_again "The old app runs again"
+)
+
+# want_opened_again <look>: the install stopped before the swap, called `open -g` on the old app
+# once, and its log says so and, after a short wait, what it saw: <look>.
+want_opened_again() {
+  test "$(grep -c . "$CASE/opened" 2>/dev/null)" = 1 || fail "open was called $(grep -c . "$CASE/opened" 2>/dev/null || echo 0) times, wanted 1"
+  grep -qF "Opened the old app again" "$CASE/install.log" || fail "the log does not say the old app was opened again"
+  grep -qF "$1" "$CASE/install.log" || fail "the log does not say after the reopen: $1"
+  want_old_parts_in_place
+}
+want_old_parts_in_place() {
+  test "$(<"$APP_BIN")" = old-app && test "$(<"$CLI")" = old-cli || fail 'the old parts were moved'
+  want_gone "$STATE/.install-pending"; want_gone "$STATE/.install-reopen"
+  want_no_stage
+}
+
+# Every stop after the ask and before the swap opens the old app again: `open -g` changes nothing
+# for an app that runs, and the board must never be left closed by an install that did nothing.
+# After a short wait the log says whether the old app runs. A reopen that fails ends with 8 at
+# every such stop. The wait for a quit the app accepted ends after WAIT_LIMIT_S; a hand quit gets
+# HAND_QUIT_LIMIT_S. Each case names how the app behaves, the exit code and the line the log must
+# hold; each runs with an `open` that works and with one that fails.
+t_k_every_stop_before_the_swap_opens_the_old_app_again() (
+  local name want line opens look
+  for name in declined-and-never-quit accepted-but-state-unknown seen-again-after-the-quit \
+    backups-folder-gone unusable-stamp backup-fails backup-not-marked-complete \
+    opened-during-the-backup staging-fails opened-while-staging; do
+    for opens in works fails; do
+      (
+        setup
+        install_fixture
+        signed_release 12
+        stamp_is "$S1"
+        WAIT_LIMIT_S=4 HAND_QUIT_LIMIT_S=8
+        look="The old app runs again"
+        ask() { rm -- "$CASE/running"; }
+        case "$name" in
+          declined-and-never-quit)
+            ask() { return 1; }; want=3 line="GAVE UP after 8s" ;;
+          accepted-but-state-unknown)
+            app_state() { return 2; }; want=3 line="GAVE UP after 4s" look="The old app's state cannot be read" ;;
+          seen-again-after-the-quit)
+            # Quit on the first look after the ask, back on the next.
+            app_state() {
+              local n; n=$(($(cat "$CASE/looks" 2>/dev/null || echo 0) + 1)); printf '%s\n' "$n" > "$CASE/looks"
+              if test "$n" = 3; then touch "$CASE/running"; fi
+              test -f "$CASE/running"
+            }
+            want=3 line="ABORT: the app was seen again after the quit" ;;
+          backups-folder-gone)
+            ask() { rm -- "$CASE/running" && rmdir -- "$BK"; }; want=2 line="ABORT: the backups folder is missing or not a folder: $BK; nothing changed" ;;
+          unusable-stamp) stamp_is ''; want=4 line="cannot make a backup stamp" ;;
+          backup-fails)
+            text_index_check() { WHY='stand-in: the index does not match its rows'; return 1; }
+            want=4 line="BACKUP FAILED" ;;
+          backup-not-marked-complete)
+            publish_complete() { return 1; }; want=4 line="cannot mark the backup complete" ;;
+          opened-during-the-backup)
+            rsync() { command rsync "$@" && touch "$CASE/running"; }
+            want=3 line="ABORT: the app was opened again during the backup" ;;
+          staging-fails) ditto() { return 1; }; want=5 line="ABORT: cannot stage the new parts; nothing changed" ;;
+          opened-while-staging)
+            ditto() { command ditto "$@" && touch "$CASE/running"; }
+            want=3 line="opened again while the new parts were staged" ;;
+        esac
+        if test "$opens" = fails; then
+          open() { printf 'open\n' >> "$CASE/opened"; return 1; }
+          want=8
+        fi
+        guard
+        RC=0
+        (ask_app() { ask; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null > "$OUT" 2>&1 || RC=$?
+        test "$RC" = "$want" || fail "$name, open $opens: exit code $RC, wanted $want: $(<"$CASE/install.log")"
+        grep -qF "$line" "$CASE/install.log" || fail "$name, open $opens: the log lacks: $line"
+        ! grep -qF "old app reopened" "$CASE/install.log" || fail "$name, open $opens: the log says the old app was reopened before the reopen ran"
+        if test "$opens" = works; then
+          want_opened_again "$look"
+        else
+          test "$(grep -c . "$CASE/opened" 2>/dev/null)" = 1 || fail "$name: open was not called once"
+          grep -qF "COULD NOT open the old app again" "$CASE/install.log" || fail "$name: the log does not say the reopen failed"
+          want_old_parts_in_place
+        fi
+      ) || fail "$name, open $opens"
+    done
+  done
+)
+
+# The old app is opened again after a stop before the swap but does not come up: the log says it
+# is not seen running, and the stop keeps its own exit code.
+t_k_reopen_that_does_not_bring_the_app_up_is_said() (
+  setup
+  install_fixture
+  signed_release 12
+  stamp_is "$S1"
+  text_index_check() { WHY='stand-in: the index does not match its rows'; return 1; }
+  open() { printf 'open\n' >> "$CASE/opened"; }
+  run_install
+  want_rc "$RC" 4
+  grep -qF "Opened the old app again" "$CASE/install.log" || fail "the log does not say the old app was opened again"
+  grep -qF "The old app is not seen running" "$CASE/install.log" || fail "the log does not say the old app is not seen: $(<"$CASE/install.log")"
+  want_old_parts_in_place
+)
+
+# The wait for a quit the app accepted is ten minutes. The ask itself, while the person saves,
+# and the wait for a hand quit keep the long limit.
+t_k_wait_limits() (
+  setup
+  test "$WAIT_LIMIT_S" = 600 || fail "WAIT_LIMIT_S is $WAIT_LIMIT_S, wanted 600"
+  test "${HAND_QUIT_LIMIT_S:-}" = 14400 || fail "HAND_QUIT_LIMIT_S is ${HAND_QUIT_LIMIT_S:-unset}, wanted 14400"
+  test "${ASK_LIMIT_S:-}" = 14400 || fail "ASK_LIMIT_S is ${ASK_LIMIT_S:-unset}, wanted 14400"
+)
+
+# Launch Services may drop the app a moment before its process ends, while it still closes its
+# databases. So the quit is seen only when the app is not listed and the pid it had when it was
+# asked no longer runs the app's file. That pid is read with `ps -p`, which ends 1 with nothing
+# printed when no process has it; any other failed read is an unknown state and reads as
+# "running". Each case names what `ps -p 4242` prints and how it ends, read by read once the app
+# is no longer listed, and the exit code and the line the log must hold. At the give-up the old app
+# is not opened again while only its old pid holds the wait, running or unknown: that process may
+# still close its databases, and a second app must not start on them.
+t_k_quit_is_seen_only_when_the_app_pid_is_gone() (
+  local name want line
+  for name in pid-gone-after-two-reads pid-never-goes pid-read-fails pid-taken-by-another-program; do
+    (
+      setup
+      install_fixture
+      signed_release 12
+      stamp_is "$S1"
+      app_pid_line() {
+        local n
+        n=$(($(cat "$CASE/pid-looks" 2>/dev/null || echo 0) + 1)); printf '%s\n' "$n" > "$CASE/pid-looks"
+        printf '%s\n' "$1" >> "$CASE/pid-reads"
+        case "$name" in
+          pid-gone-after-two-reads) if test "$n" -le 2; then printf ' 4242 %s\n' "$APP_BIN"; else return 1; fi ;;
+          pid-never-goes) printf ' 4242 %s\n' "$APP_BIN" ;;
+          pid-read-fails) printf 'ps: cannot read the process table\n'; return 1 ;;
+          pid-taken-by-another-program) printf ' 4242 /usr/bin/other\n' ;;
+        esac
+      }
+      case "$name" in
+        pid-gone-after-two-reads) want=0 line="APP QUIT seen after 4s" ;;
+        pid-never-goes) want=3 line="GAVE UP after 10s" ;;
+        pid-read-fails) want=3 line="GAVE UP after 10s" ;;
+        pid-taken-by-another-program) want=0 line="APP QUIT seen after 0s" ;;
+      esac
+      run_install
+      test "$RC" = "$want" || fail "$name: exit code $RC, wanted $want: $(<"$CASE/install.log")"
+      grep -qF "$line" "$CASE/install.log" || fail "$name: the log lacks: $line: $(<"$CASE/install.log")"
+      test "$(sort -u "$CASE/pid-reads" 2>/dev/null)" = 4242 || fail "$name: ps -p read [$(tr '\n' ' ' < "$CASE/pid-reads" 2>/dev/null)], wanted only the app's pid 4242"
+      if test "$want" = 3; then
+        test "$(<"$APP_BIN")" = old-app || fail "$name: the old app was moved"
+        test "$(grep -c . "$CASE/opened" 2>/dev/null || echo 0)" = 0 || fail "$name: the old app was opened again while its old process may still run"
+        grep -qF "the old app's process may still run; it is not opened again" "$CASE/install.log" || fail "$name: the log does not say why the old app is not opened again: $(<"$CASE/install.log")"
+      fi
+    ) || fail "$name"
+  done
+)
+
+# The app's own pids are read before the ask, so that its quit is seen only when they no longer
+# run. A process list that cannot be read is read once more; when it still fails, the install stops
+# before the ask with 2 and a log line: without those pids the pid guard would be off.
+t_k_unreadable_process_list_stops_before_the_ask() (
+  setup
+  install_fixture
+  signed_release 12
+  stamp_is "$S1"
+  app_lines() { printf 'read\n' >> "$CASE/list-reads"; return 1; }
+  guard
+  RC=0
+  (ask_app() { touch "$CASE/asked"; rm -- "$CASE/running"; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null > "$OUT" 2>&1 || RC=$?
+  want_rc "$RC" 2
+  grep -qF "ABORT: the process list cannot be read, so the app's quit could not be seen; nothing done" "$CASE/install.log" || fail "the log does not say why: $(<"$CASE/install.log")"
+  test "$(grep -c . "$CASE/list-reads" 2>/dev/null || echo 0)" = 2 || fail "the process list was read $(grep -c . "$CASE/list-reads" 2>/dev/null || echo 0) times, wanted 2"
+  want_gone "$CASE/asked"
+  test -f "$CASE/running" || fail 'the app was asked to quit'
+  test "$(grep -c . "$CASE/opened" 2>/dev/null || echo 0)" = 0 || fail 'open was called'
+  want_old_parts_in_place
+)
+
+# Once the quit is seen, the pids the app had are no longer its own: another process of the app's
+# file may take one of them, as a board server started through the `hylla` link does. The
+# "opened again" checks after the quit look only at the app itself.
+t_k_a_reused_pid_after_the_quit_is_not_the_app() (
+  setup
+  install_fixture
+  signed_release 12
+  stamp_is "$S1"
+  app_pid_line() {
+    if test -f "$CASE/running" || grep -qF "APP QUIT seen" "$CASE/install.log" 2>/dev/null; then
+      printf ' %s %s\n' "$1" "$APP_BIN"
+    else
+      return 1
+    fi
+  }
+  run_install
+  want_rc "$RC" 0
+  ! grep -qF "ABORT: the app was opened again" "$CASE/install.log" || fail "a reused pid was taken for the app: $(<"$CASE/install.log")"
+  test "$(<"$APP_BIN")" = "$(<"$new_app/Contents/MacOS/Hylla")" || fail 'the new app was not swapped in'
 )
 
 # No usable stamp for the backup folder: the install stops before it makes one, with the old app
@@ -3261,6 +3480,159 @@ t_k_live_two_app_processes_keep_the_backup() (
   grep -qF "2 app processes run, not one" "$OUT" || fail 'the line does not say how many app processes run'
   want_no_held
 )
+
+# The app's file runs as other programs too: the `hylla` command through its link, and an agent's
+# board server and gate that command starts. The app is the process Launch Services lists for the
+# bundle; when that read fails or cannot be trusted, the one whose parent is launchd. app_state
+# counts only the app, and still reads a list it cannot read as unknown. Each case names the
+# process list, the parent list and the Launch Services answer it gives (ls_pids: "fail" when it
+# cannot be read), and, where it matters, the lines app_lines prints.
+t_k_app_state_tells_the_app_from_other_processes_of_its_file() (
+  setup
+  local a="$CASE/Hylla.app/Contents/MacOS/Hylla" name want ps_comm ps_parents ls_pids lines rc
+  APP_BIN="$a"
+  app_proc_lines() { test "$ps_comm" != fail || return 1; printf '%s' "$ps_comm"; }
+  app_proc_parents() { test "$ps_parents" != fail || return 1; printf '%s' "$ps_parents"; }
+  app_ls_pids() { test "$ls_pids" != fail || return 1; printf '%s' "$ls_pids"; }
+  for name in app-alone app-and-board-server board-server-alone cli-through-the-link \
+    parent-not-in-the-list parent-not-a-number no-process-of-the-file other-program-of-launchd \
+    process-list-fails process-list-empty parent-list-fails parent-list-empty \
+    ls-orphaned-board-server-is-not-the-app ls-app-started-from-a-shell ls-names-one-of-two \
+    ls-lists-none ls-pid-not-in-the-list ls-pid-of-another-program ls-pid-not-a-number \
+    ls-read-fails ls-but-process-list-fails; do
+    ps_comm="1 9-00:00:00 /sbin/launchd${NL}" ps_parents="    1     0${NL}" ls_pids=fail lines=''
+    case "$name" in
+      app-alone) ps_comm+="100 01:00 $a$NL" ps_parents+="  100     1$NL" want=0 ;;
+      app-and-board-server)
+        ps_comm+="100 01:00 $a${NL}200 18:00:00 $a${NL}201 18:00:00 $a$NL"
+        ps_parents+="  100     1${NL}  200   900${NL}  201   200$NL" want=0 ;;
+      board-server-alone)
+        ps_comm+="200 18:00:00 $a${NL}201 18:00:00 $a$NL"
+        ps_parents+="  200   900${NL}  201   200$NL" want=1 ;;
+      cli-through-the-link) ps_comm+="300 00:05 $a$NL" ps_parents+="  300   800$NL" want=1 ;;
+      parent-not-in-the-list) ps_comm+="100 01:00 $a$NL" want=0 ;;
+      parent-not-a-number) ps_comm+="100 01:00 $a$NL" ps_parents+="  100$NL" want=0 ;;
+      no-process-of-the-file) want=1 ;;
+      other-program-of-launchd) ps_comm+="400 01:00 /usr/bin/other$NL" ps_parents+="  400     1$NL" want=1 ;;
+      process-list-fails) ps_comm=fail want=2 ;;
+      process-list-empty) ps_comm='' want=2 ;;
+      parent-list-fails) ps_comm+="100 01:00 $a$NL" ps_parents=fail want=2 ;;
+      parent-list-empty) ps_comm+="100 01:00 $a$NL" ps_parents='' want=2 ;;
+      # A board server whose starter died has launchd as parent; Launch Services lists no app.
+      ls-orphaned-board-server-is-not-the-app)
+        ps_comm+="200 18:00:00 $a$NL" ps_parents+="  200     1$NL" ls_pids='' want=1 ;;
+      # An app started from a shell has a parent that is not launchd; Launch Services lists it.
+      ls-app-started-from-a-shell)
+        ps_comm+="300 00:05 $a$NL" ps_parents+="  300   800$NL" ls_pids="300$NL" want=0 lines="300 00:05" ;;
+      ls-names-one-of-two)
+        ps_comm+="100 01:00 $a${NL}200 18:00:00 $a$NL" ps_parents+="  100     1${NL}  200     1$NL" ls_pids="100$NL"
+        want=0 lines="100 01:00" ;;
+      ls-lists-none) ps_comm+="200 18:00:00 $a$NL" ps_parents+="  200   900$NL" ls_pids='' want=1 ;;
+      # An answer that names no process of the app's file is not trusted: the parent test decides.
+      ls-pid-not-in-the-list)
+        ps_comm+="100 01:00 $a$NL" ps_parents+="  100     1$NL" ls_pids="555$NL" want=0 lines="100 01:00" ;;
+      ls-pid-of-another-program)
+        ps_comm+="400 01:00 /usr/bin/other${NL}200 18:00:00 $a$NL" ps_parents+="  400     1${NL}  200   900$NL"
+        ls_pids="400$NL" want=1 ;;
+      ls-pid-not-a-number)
+        ps_comm+="100 01:00 $a$NL" ps_parents+="  100     1$NL" ls_pids="abc$NL" want=0 lines="100 01:00" ;;
+      ls-read-fails) ps_comm+="200 18:00:00 $a$NL" ps_parents+="  200     1$NL" ls_pids=fail want=0 ;;
+      ls-but-process-list-fails) ps_comm=fail ls_pids="100$NL" want=2 ;;
+    esac
+    rc=0
+    app_state || rc=$?
+    test "$rc" = "$want" || fail "$name: app_state ended $rc, wanted $want"
+    if test -n "$lines"; then
+      test "$(app_lines)" = "$lines" || fail "$name: app_lines printed [$(app_lines)], wanted [$lines]"
+    fi
+  done
+)
+
+# Launch Services is read with `lsappinfo find` and `info` only. Its answer is trusted only when
+# it lists loginwindow (a session is there to read) and every line has the form it gives. Each
+# case names what loginwindow's find, the bundle's find and each info print, and what
+# app_ls_pids prints or that it fails.
+t_k_launch_services_read() (
+  setup
+  local name ls_lw ls_found ls_info want rc got calls="$CASE/calls"
+  APP="$CASE/Hylla.app"
+  app_ls_pids() { script_app_ls_pids; }
+  lsappinfo_read() {
+    printf '%s\n' "$*" >> "$calls"
+    case "$*" in
+      'find bundleid=com.apple.loginwindow') printf '%s' "$ls_lw" ;;
+      "-nonames find bundlepath=$APP") printf '%s' "$ls_found" ;;
+      '-nonames info -only pid ASN:0x0-0xb:') printf '    pid = 11 !cgsConnection\n' ;;
+      '-nonames info -only pid '*) printf '%s' "$ls_info" ;;
+      *) printf 'unexpected lsappinfo call: %s\n' "$*" >> "$CASE/bad"; return 1 ;;
+    esac
+  }
+  local one='[ NULL ]  [ NULL ]  '"${NL}"'    pid = 3256 !cgsConnection !signalled type=[ NULL ]'"${NL}"
+  for name in one-app two-apps none-listed no-session find-not-asns info-without-pid info-empty info-two-pids; do
+    ls_lw="ASN:0x0-0x1001-\"loginwindow\":${NL}" ls_found="ASN:0x0-0xa:${NL}" ls_info="$one"
+    case "$name" in
+      one-app) want="3256" ;;
+      two-apps) ls_found="ASN:0x0-0xa: ASN:0x0-0xb:${NL}" want="3256${NL}11" ;;
+      none-listed) ls_found='' want='' ;;
+      no-session) ls_lw='' want=fail ;;
+      find-not-asns) ls_found="something else${NL}" want=fail ;;
+      info-without-pid) ls_info="[ NULL ]${NL}" want=fail ;;
+      info-empty) ls_info='' want=fail ;;
+      info-two-pids) ls_info="pid = 1 pid = 2${NL}" want=fail ;;
+    esac
+    rc=0
+    got="$(app_ls_pids)" || rc=$?
+    if test "$want" = fail; then
+      test "$rc" != 0 || fail "$name: app_ls_pids printed [$got], wanted a failure"
+    else
+      test "$rc" = 0 || fail "$name: app_ls_pids failed ($rc); calls: $(tr '\n' ';' < "$calls")$(cat "$CASE/bad" 2>/dev/null)"
+      test "$got" = "$want" || fail "$name: app_ls_pids printed [$got], wanted [$want]"
+    fi
+  done
+  want_gone "$CASE/bad"
+)
+
+# An agent's board server and its gate run from the app's own file all through the install, as
+# children of the agent. The install still sees the app quit, counts them in its log and never
+# signals them, swaps, and its live check counts the one new app. It holds with Launch Services
+# read, with Launch Services read while a server whose agent died has launchd as its parent, and
+# with the parent test alone.
+t_k_board_server_of_the_app_file_does_not_hold_the_install() (
+  local mode
+  for mode in launch-services launch-services-orphaned-server parent-test; do
+    ( board_server_install "$mode" ) || fail "$mode"
+  done
+)
+board_server_install() {
+  setup
+  eval "$(declare -f app_state | sed '1s/app_state/real_app_state/')"
+  install_fixture
+  signed_release 12
+  app_state() { real_app_state; }
+  # The board server's own parent: its agent, or launchd once that agent has died.
+  SERVER_PARENT=4000
+  case "$1" in
+    launch-services*) app_ls_pids() { if test -f "$CASE/running"; then printf '4242\n'; fi; } ;;
+  esac
+  # Launch Services lists only the app, so the live check counts one app process of the two
+  # whose parent is launchd.
+  test "$1" != launch-services-orphaned-server || SERVER_PARENT=1
+  app_proc_lines() {
+    printf '1 9-00:00:00 /sbin/launchd\n5000 18:00:00 %s\n5001 18:00:00 %s\n' "$APP_BIN" "$APP_BIN"
+    if test -f "$CASE/running"; then printf '4242 %s %s\n' "$FIX_ETIME" "$APP_BIN"; fi
+  }
+  app_proc_parents() {
+    printf '1 0\n5000 %s\n5001 5000\n' "$SERVER_PARENT"
+    if test -f "$CASE/running"; then printf '4242 1\n'; fi
+  }
+  live_install
+  want_rc "$RC" 0
+  grep -qF "APP QUIT seen" "$CASE/install.log" || fail "the quit was not seen: $(<"$OUT")"
+  test "$(<"$APP_BIN")" = "$(<"$new_app/Contents/MacOS/Hylla")" || fail 'parts not swapped'
+  grep -qF "LIVE CHECK PASSED" "$CASE/install.log" || fail "the live check did not pass: $(grep -F 'LIVE CHECK' "$CASE/install.log")"
+  grep -qF "2 programs still run from the old bundle; they keep the old code until they start again" "$CASE/install.log" ||
+    fail "the log does not count the programs of the old bundle"
+}
 
 t_k_live_wal_file_that_is_a_link_keeps_the_backup() (
   setup

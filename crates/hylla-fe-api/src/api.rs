@@ -192,17 +192,19 @@ impl IntoResponse for FeError {
             | FeError::Search(hylla_search::SearchError::InvalidStep(_)) => StatusCode::BAD_REQUEST,
             // The caller fixes these: check out a branch, name the id the core
             // could not decide, or leave out a branch an older client sent.
-            // A git folder it cannot read stays 500.
+            // A git folder it cannot read stays 500; a main checkout whose real
+            // path it cannot read does not, as naming the artifact fixes it.
             FeError::CheckoutArtifact(
                 hylla_ingest::CheckoutArtifactError::DetachedHead { .. }
                 | hylla_ingest::CheckoutArtifactError::NotOnABranch { .. }
-                | hylla_ingest::CheckoutArtifactError::NoFolderName { .. }
+                | hylla_ingest::CheckoutArtifactError::RealPathUnreadable { .. }
                 | hylla_ingest::CheckoutArtifactError::SentBranchDiffers { .. }
                 | hylla_ingest::CheckoutArtifactError::Invalid(_)
                 | hylla_ingest::CheckoutArtifactError::Repository {
                     source:
                         hylla_ingest::RepositoryIdError::UnreadableRemote { .. }
-                        | hylla_ingest::RepositoryIdError::NoMainCheckout { .. },
+                        | hylla_ingest::RepositoryIdError::NoMainCheckout { .. }
+                        | hylla_ingest::RepositoryIdError::MainCheckoutUnreadable { .. },
                     ..
                 },
             ) => StatusCode::BAD_REQUEST,
@@ -836,62 +838,15 @@ impl ArtifactRootSource for hylla_settings::SettingsDb {
 #[async_trait]
 impl LanguageServerSource for hylla_settings::SettingsDb {
     async fn language_servers(&self) -> Result<hylla_ingest::LanguageServers, FeError> {
-        let declarations = self
-            .lsp_declarations(None)
+        hylla_ingest_host::declared_language_servers(self, None)
             .await
-            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
-        let requirements = self
-            .unit_language_requirements()
-            .await
-            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
-        let root_markers: Vec<(String, Vec<String>)> = declarations
-            .items
-            .iter()
-            .filter_map(|decl| Some((decl.language().to_owned(), decl.root_markers()?.to_vec())))
-            .collect();
-        let servers =
-            hylla_ingest::LanguageServers::new(declarations.items.into_iter().map(|decl| {
-                let candidates = decl.candidates().iter().map(server_candidate).collect();
-                (decl.language().to_owned(), candidates)
-            }))
-            .with_language_requirements(requirements)
-            .with_root_markers(root_markers);
-        // Absent bounds and policy stay absent: ingest refuses only when a
-        // session is needed.
-        let bounds = self
-            .lsp_session_bounds()
-            .await
-            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
-        let servers = match bounds {
-            Some(b) => servers.with_session_bounds(session_bounds(&b)),
-            None => servers,
-        };
-        let policy = self
-            .lsp_session_pool()
-            .await
-            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))?;
-        Ok(match policy {
-            Some(hylla_settings::LspSessionPoolPolicy {
-                idle_timeout_ms,
-                max_idle_sessions,
-                query_parallelism,
-                query_in_flight,
-            }) => servers.with_session_pool_policy(hylla_ingest::SessionPoolPolicy {
-                idle_timeout: std::time::Duration::from_millis(idle_timeout_ms),
-                max_idle: max_idle_sessions as usize,
-                query_parallelism,
-                query_in_flight,
-            }),
-            None => servers,
-        })
+            .map_err(|e| FeError::LanguageServerDeclarations(Box::new(e)))
     }
 
     async fn embedding_units(&self) -> Result<hylla_ingest::EmbeddingUnits, FeError> {
-        let rules = self
-            .unit_rules_all()
+        hylla_ingest_host::declared_embedding_units(self)
             .await
-            .map_err(|e| FeError::UnitDeclarations(Box::new(e)))?;
-        hylla_ingest::EmbeddingUnits::new(rules).map_err(|e| FeError::UnitDeclarations(Box::new(e)))
+            .map_err(|e| FeError::UnitDeclarations(Box::new(e)))
     }
 
     async fn language_containers(
@@ -903,9 +858,8 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
     }
 
     async fn skip_list(&self) -> Result<hylla_ingest::skiplist::SkipList, FeError> {
-        self.ingest_skip_list()
+        hylla_ingest_host::declared_skip_list(self)
             .await
-            .map(hylla_ingest::skiplist::SkipList::from_declaration)
             .map_err(|e| match e {
                 hylla_settings::SkipListReadError::Declaration(_) => {
                     FeError::SkipListDeclaration(Box::new(e))
@@ -916,12 +870,6 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
             })
     }
 }
-
-#[cfg(feature = "work-board")]
-use hylla_ingest::settings_translation::server_candidate;
-
-#[cfg(feature = "work-board")]
-use hylla_ingest::settings_translation::session_bounds;
 
 /// The real [`FeApi`] implementation, backed by one shared [`Storage`]
 /// adapter.
@@ -1630,6 +1578,7 @@ mod tests {
 
     use camino::Utf8PathBuf;
     use futures::stream::BoxStream;
+    use hylla_ingest::settings_translation::server_candidate;
     use hylla_model::{
         ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, Node, NodeCore,
         NodeIdBuilder, NodeQuery, SearchQuery, SnapshotPredicate, SnapshotWindow,
@@ -3955,6 +3904,43 @@ mod tests {
         assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
     }
 
+    /// A checkout whose real path cannot be read, a plain folder or the main
+    /// checkout of a repository with no `origin`, is the caller's to fix by
+    /// naming the artifact: a 400 whose message says so.
+    #[test]
+    fn a_checkout_whose_real_path_cannot_be_read_is_a_400_that_asks_for_the_artifact() {
+        let root = Utf8PathBuf::from("/work/r");
+        let cases = [
+            (
+                "a plain folder",
+                hylla_ingest::CheckoutArtifactError::RealPathUnreadable {
+                    root: root.clone(),
+                    cause: "no such folder".into(),
+                },
+            ),
+            (
+                "the main checkout of a repository with no origin",
+                hylla_ingest::CheckoutArtifactError::Repository {
+                    root: root.clone(),
+                    source: hylla_ingest::RepositoryIdError::MainCheckoutUnreadable {
+                        path: "/work/main".into(),
+                        cause: "no such folder".into(),
+                    },
+                },
+            ),
+        ];
+        for (name, error) in cases {
+            let error = FeError::CheckoutArtifact(error);
+            let shown = error.to_string();
+            assert!(shown.contains("name the artifact"), "{name}: {shown}");
+            assert_eq!(
+                error.into_response().status(),
+                StatusCode::BAD_REQUEST,
+                "{name}"
+            );
+        }
+    }
+
     /// An older client may still send a branch. The one the checkout has is
     /// ignored; any other is refused as the caller's to fix, and nothing is
     /// stored under it.
@@ -4568,6 +4554,69 @@ mod tests {
             ["Cargo.toml".to_owned(), "rust-project.json".to_owned()]
         );
         assert!(declared.root_markers("python").is_empty());
+    }
+
+    /// settings.db's declared session bounds and pool policy reach the desktop
+    /// and devserver ingest declaration, and an undeclared row stays absent.
+    #[cfg(feature = "work-board")]
+    #[tokio::test]
+    async fn settings_session_bounds_and_pool_policy_reach_the_ingest_declaration() {
+        let shipped = hylla_settings::shipped_lsp_session_bounds().expect("shipped bounds");
+        let bounds = hylla_settings::LspSessionBounds {
+            call_timeout_ms: shipped.call_timeout_ms + 1,
+            ..shipped
+        };
+        let policy = hylla_settings::LspSessionPoolPolicy {
+            idle_timeout_ms: 1234,
+            max_idle_sessions: 3,
+            query_parallelism: std::num::NonZeroUsize::new(5).expect("nonzero"),
+            query_in_flight: std::num::NonZeroUsize::new(7).expect("nonzero"),
+        };
+        let expected_policy = hylla_ingest::SessionPoolPolicy {
+            idle_timeout: std::time::Duration::from_millis(1234),
+            max_idle: 3,
+            query_parallelism: std::num::NonZeroUsize::new(5).expect("nonzero"),
+            query_in_flight: std::num::NonZeroUsize::new(7).expect("nonzero"),
+        };
+        for (case, declared) in [("declared", true), ("absent", false)] {
+            let settings = hylla_settings::SettingsDb::open_in_memory()
+                .await
+                .expect("open settings");
+            settings
+                .seed_default_lsp_servers()
+                .await
+                .expect("seed servers");
+            if declared {
+                settings
+                    .lsp_session_bounds_set(&bounds)
+                    .await
+                    .expect("declare bounds");
+                settings
+                    .lsp_session_pool_set(&policy)
+                    .await
+                    .expect("declare policy");
+            } else {
+                for key in [
+                    hylla_settings::LSP_SESSION_BOUNDS_KEY,
+                    hylla_settings::LSP_SESSION_POOL_KEY,
+                ] {
+                    settings.setting_delete(key).await.expect("remove");
+                }
+            }
+            let servers = LanguageServerSource::language_servers(&settings)
+                .await
+                .expect("read");
+            assert_eq!(
+                servers.session_bounds().map(|b| b.call_timeout),
+                declared.then(|| std::time::Duration::from_millis(bounds.call_timeout_ms)),
+                "{case}: session bounds"
+            );
+            assert_eq!(
+                servers.session_pool_policy(),
+                declared.then_some(expected_policy),
+                "{case}: pool policy"
+            );
+        }
     }
 
     /// Rust's declared server is a command this machine does not have.
