@@ -5176,12 +5176,21 @@ mod tests {
         let root = utf8_root(&dir);
         let body = "fn kept() -> i32 {\n    1\n}\n";
         let rules = "*.log\n";
-        commit_files(&root, &[("lib.rs", body), (".hylla/ingest-ignore", rules)]);
+        let (hylla_dir, ignore_name) = crate::committed_ignore::IGNORE_FILE
+            .split_once('/')
+            .expect("the ignore file sits in a folder");
+        commit_files(
+            &root,
+            &[
+                ("lib.rs", body),
+                (crate::committed_ignore::IGNORE_FILE, rules),
+            ],
+        );
         let repo = gix::open(root.as_std_path()).expect("open repo");
         let mut hylla = gix::objs::Tree::empty();
         hylla.entries.push(gix::objs::tree::Entry {
             mode: gix::objs::tree::EntryKind::Blob.into(),
-            filename: "ingest-ignore".into(),
+            filename: ignore_name.into(),
             oid: repo.write_blob(rules.as_bytes()).expect("blob").detach(),
         });
         let hylla = repo.write_object(&hylla).expect("tree").detach();
@@ -5193,7 +5202,7 @@ mod tests {
         });
         staged.entries.push(gix::objs::tree::Entry {
             mode: gix::objs::tree::EntryKind::Tree.into(),
-            filename: ".hylla".into(),
+            filename: hylla_dir.into(),
             oid: hylla,
         });
         staged.entries.sort();
