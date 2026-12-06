@@ -2736,7 +2736,12 @@ fn commit_of(root: &Path, rev: &str) -> Result<Option<String>> {
 /// packages to the nightly.
 /// `.github/workflows/hosted-gate.yml` selects its jobs by these lines, and nightly.yml takes
 /// `mac_packages` from them.
-pub fn github_output(root: &Path, pkgs: &Packages, p: &Plan, rule: &MacRule) -> Result<Vec<String>> {
+pub fn github_output(
+    root: &Path,
+    pkgs: &Packages,
+    p: &Plan,
+    rule: &MacRule,
+) -> Result<Vec<String>> {
     let mut out: Vec<String> = job_selection(p)
         .into_iter()
         .map(|(job, r)| format!("{}={}", job.replace('-', "_"), r.is_ok()))
@@ -7397,6 +7402,56 @@ GATE_FLAKES=/owned/flakes
         assert_eq!(docs["test_parts"], all_parts(), "{docs:?}");
         assert_eq!(tool["test_parts"], "[1]", "{tool:?}");
         assert_eq!(unknown["test_parts"], all_parts(), "{unknown:?}");
+    }
+
+    #[test]
+    fn hosted_archive_build_scope_for_main_and_pull_requests() {
+        let workflow = include_str!("../../.github/workflows/hosted-gate.yml");
+        let (_, build) = workflow
+            .split_once("- name: Build the test archive\n")
+            .unwrap();
+        let (_, body) = build.split_once("run: |\n").unwrap();
+        let (script, _) = body.split_once("\n\n").unwrap();
+        for (save, packages, expected, whole) in [
+            ("true", "xtask hylla-stand-ins", "--workspace", true),
+            (
+                "false",
+                "xtask hylla-stand-ins",
+                "-p xtask -p hylla-stand-ins",
+                false,
+            ),
+            ("false", "--workspace", "--workspace", true),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let output = temp.path().join("output");
+            let run = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(format!("cargo() {{ printf '%s\\n' \"$*\"; }}\n{script}"))
+                .env("PACKAGES", packages)
+                .env("SAVE_CACHE", save)
+                .env("GITHUB_OUTPUT", &output)
+                .env("RUNNER_TEMP", temp.path())
+                .output()
+                .unwrap();
+            assert!(
+                run.status.success(),
+                "{}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            let stdout = String::from_utf8(run.stdout).unwrap();
+            assert_eq!(
+                stdout.lines().next().unwrap(),
+                format!(
+                    "nextest archive --locked --all-features {expected} --archive-file {}/nextest-archive.tar.zst",
+                    temp.path().display()
+                ),
+                "SAVE_CACHE={save}, packages={packages}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(output).unwrap_or_default().trim() == "workspace=true",
+                whole
+            );
+        }
     }
 
     /// The matrix list of every hosted test part, `[1,...,HOSTED_TEST_PARTS]`.

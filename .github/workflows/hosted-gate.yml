@@ -129,15 +129,16 @@
 # build folders (target/, and each Tauri crate's own target/ in mac-tauri), keyed by the
 # toolchain, the lock files and the commit, falling back to the newest entry of the same lock files,
 # then of any. Only a push to main (`SAVE_CACHE`), mac-cache.yml and nightly.yml's mac-crates and
-# mac-tauri jobs save one, so a pull request always starts from main's newest build and never writes. A push run saves only for the jobs it runs; a job it skips
-# keeps its newest entry, which the fallback key finds. A push skips mac-tauri when the merged pull
-# request's run passed it (THE MERGED PULL REQUEST), so nightly.yml's mac-tauri, which saves every
+# mac-tauri jobs save one. A pull request can restore main's build but never saves one.
+# A push saves only for the jobs it runs. A skipped job keeps its newest entry for the fallback key.
+# A push skips mac-tauri when the merged pull request's run passed it (THE MERGED PULL REQUEST), so nightly.yml's mac-tauri, which saves every
 # night, is that cache's main saver. A job saves only when its own build or
 # test step succeeded (the step its save names): a failed or cancelled step can stop a build half
 # done, and a half-built target/ recorded as built on its commit would test stale code, since
 # "Source times" then gives an old time to the sources of a crate that run never rebuilt. For the
 # same reason a job saves only a complete build: changes (xtask), lint (the whole workspace,
-# including its docs on main), rust-build (only a whole-workspace archive) and mac-tauri
+# its docs included: only a pull request's lint leaves them out), rust-build (only a
+# whole-workspace archive) and mac-tauri
 # (both Tauri crates whole). mac-crates tests only the
 # packages a change reaches, so it never saves: a commit recorded over a build of some packages
 # would give old times to another package's newer change. Two writers build every package and save
@@ -148,8 +149,8 @@
 # restores lint's cache, which holds every package's docs from main, and never saves.
 # The test parts (rust-tests) build nothing, so they restore no build cache. Each restores only
 # ~/.cargo's downloads (`cargo-home-v1-`, keyed by the system and Cargo.lock, falling back to the
-# newest entry of any lock), which rust-build saves beside its build cache, on main only and under
-# the same guard. Each part's "Fetch the locked packages" step then adds what a changed lock needs.
+# newest entry of any lock). A successful rust-build on a push to main saves those downloads
+# regardless of archive scope. Each part's "Fetch the locked packages" step then adds what a changed lock needs.
 # "Source times": a checkout gives every file a new modified
 # time, and cargo rebuilds a crate whose sources are newer than its build, so every tracked file gets
 # one old time, and only the files that differ from the commit the cache was built on (kept in
@@ -813,6 +814,8 @@ jobs:
               run: |
                   set -euo pipefail
                   : "${PACKAGES:?missing archive packages}"
+                  # Main seeds the whole build cache even when its shards run fewer tests.
+                  if [[ $SAVE_CACHE == true ]]; then PACKAGES=--workspace; fi
                   if [[ $PACKAGES == --workspace ]]; then
                       selection=(--workspace)
                   else
