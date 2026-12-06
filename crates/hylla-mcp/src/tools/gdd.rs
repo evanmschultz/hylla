@@ -2679,25 +2679,38 @@ impl HyllaServer {
         // checkout it is relative to. Resolved BEFORE the trust gate, because
         // gating the relative string would canonicalize it against this
         // process's `cwd` — a directory that has nothing to do with the artifact.
-        let disk_path = self.locate_on_disk(&artifact, &locator.file_path).await?;
+        let checkout = if locator.file_path.is_absolute() {
+            // A locator minted before the ruling names its file outright and
+            // needs no checkout; the trust gate alone guards it.
+            None
+        } else {
+            Some(self.artifact_workdir(&artifact).await?)
+        };
+        let disk_path = match &checkout {
+            Some(root) => root.join(&locator.file_path),
+            None => locator.file_path.clone(),
+        };
         refuse_env_path(locator.file_path.as_str(), locator.file_path.as_str())?;
-        refuse_env_path(
-            locator.file_path.as_str(),
-            canonicalize_for_trust(disk_path.as_str())?.as_str(),
-        )?;
+        // bage writes by renaming a temp file over the path it is handed: handed a
+        // link, it would replace the link and leave the real file as it was. So it
+        // gets the real file, and a link out of the checkout is refused here,
+        // before anything is written. The trust table alone cannot refuse that
+        // link when its target is trusted too.
+        let disk_path = hylla_gdd::resolve_edit_path(&disk_path, checkout.as_deref())
+            .map_err(|e| edit_path_error(locator.file_path.as_str(), e))?;
+        refuse_env_path(locator.file_path.as_str(), disk_path.as_str())?;
 
         // D4c: refuse an untrusted repo BEFORE the coordinator
-        // touches disk. Canonicalizes the node's real file path first, so a
-        // symlinked path cannot escape the trusted subtree. S1: the trust DECISION
-        // runs here; the first-write CAS is deferred to `reserve` just before the
-        // disk write below (so a mid-flight read failure never leaves a pin).
+        // touches disk. S1: the trust DECISION runs here; the first-write CAS is
+        // deferred to `reserve` just before the disk write below (so a mid-flight
+        // read failure never leaves a pin).
         let plan = self.trust_gate(disk_path.as_str(), &artifact).await?;
 
         // L2: AFTER trust, refuse an edit whose language has no unit rule, or
         // needs a server by its unit rule and has none configured; a language
         // ingest reads with no server proceeds. Runs before `reserve` so a
-        // refusal leaves nothing pinned. Classifies the CANONICAL target the trust
-        // gate resolved (finding 8), never the raw locator alias.
+        // refusal leaves nothing pinned. Classifies the resolved file, never the
+        // raw locator alias.
         self.lsp_gate(plan.target_path().unwrap_or(disk_path.as_str()))
             .await?;
         // The fold re-parses the edited file into items as ingest cuts them,
@@ -5445,6 +5458,26 @@ struct LegPath {
     disk: String,
 }
 
+/// The tool's error for an edit path `named` (as the graph holds it) that
+/// [`hylla_gdd::resolve_edit_path`] refused: a link out of the checkout is the
+/// same escape the file legs refuse, and an IO failure is the same failure the
+/// trust gate's own resolve reports.
+fn edit_path_error(named: &str, e: hylla_gdd::EditPathError) -> GddToolError {
+    match e {
+        hylla_gdd::EditPathError::OutsideCheckout {
+            resolved, checkout, ..
+        } => GddToolError::PathEscapesArtifactRoot {
+            path: named.to_owned(),
+            resolved: resolved.into_string(),
+            root: checkout.into_string(),
+        },
+        hylla_gdd::EditPathError::Io { path, source } => GddToolError::TrustPath {
+            path: path.into_string(),
+            source,
+        },
+    }
+}
+
 /// Refuses a leg whose target, as `checked` names it, is an env file.
 /// Called on the path as named AND as the filesystem
 /// resolves it, so a symlink cannot carry a read or write to an env file
@@ -7396,6 +7429,221 @@ mod tests {
         );
         assert!(!root.path().join("stolen.go").exists());
         assert!(scope_is_empty(&server, &scope).await, "no row staged");
+    }
+
+    /// An edit whose locator names a link edits the real file: the link stays a
+    /// link, and the graph keeps the link's path, as ingest named it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tools_gdd_edit_region_writes_through_a_symlink_to_the_real_file() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("real.go"), SRC).unwrap();
+        std::os::unix::fs::symlink(root.path().join("real.go"), root.path().join("link.go"))
+            .unwrap();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("link.go/a").build();
+        let server = server_with(
+            node(id.clone(), scope.clone(), "link.go", "code.Function"),
+            scope.clone(),
+            ScopeBinding::unrestricted(),
+        )
+        .await;
+        record_root(&server, &artifact, root.path()).await;
+
+        let out = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return }".into(),
+                },
+            ))
+            .await
+            .expect("an edit through a link inside the checkout");
+
+        let live = std::fs::read_to_string(root.path().join("real.go")).unwrap();
+        assert!(
+            live.contains("func a() { return }"),
+            "the real file: {live}"
+        );
+        assert!(
+            std::fs::symlink_metadata(root.path().join("link.go"))
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link stays a link"
+        );
+        assert_eq!(out.path, "link.go");
+        let row = server.storage().get_node(&scope, &id).await.unwrap();
+        assert_eq!(
+            row.core.locator.as_ref().unwrap().file_path.as_str(),
+            "link.go",
+            "the graph keeps the path ingest named"
+        );
+    }
+
+    /// An old absolute locator that names a link, with no checkout recorded,
+    /// still edits the real file; the trust gate alone guards it, as before.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tools_gdd_edit_region_writes_through_a_symlink_named_by_an_absolute_locator() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("real.go"), SRC).unwrap();
+        let link = dir.path().join("link.go");
+        std::os::unix::fs::symlink(dir.path().join("real.go"), &link).unwrap();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("link.go/a").build();
+        let server = server_with(
+            node(
+                id.clone(),
+                scope.clone(),
+                link.to_str().unwrap(),
+                "code.Function",
+            ),
+            scope,
+            ScopeBinding::unrestricted(),
+        )
+        .await;
+
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return }".into(),
+                },
+            ))
+            .await
+            .expect("an edit through an absolute locator naming a link");
+
+        let live = std::fs::read_to_string(dir.path().join("real.go")).unwrap();
+        assert!(
+            live.contains("func a() { return }"),
+            "the real file: {live}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link stays a link"
+        );
+    }
+
+    /// An edit whose locator leaves the checkout through a link is refused before
+    /// anything is written, even though the trust table trusts the target too.
+    /// The `.env` case pins the order: the escape is caught before the env
+    /// check on the resolved path, so it names the escape.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tools_gdd_edit_region_refuses_a_symlink_that_leaves_the_root() {
+        for (case, locator_path, target_name, link_at, link_to) in [
+            (
+                "a file link",
+                "out.go",
+                "victim.go",
+                "out.go",
+                Some("victim.go"),
+            ),
+            ("a folder link", "out/victim.go", "victim.go", "out", None),
+            (
+                "a link to an env file",
+                "vars.go",
+                ".env",
+                "vars.go",
+                Some(".env"),
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let target = outside.path().join(target_name);
+            std::fs::write(&target, SRC).unwrap();
+            let link_target = match link_to {
+                Some(file) => outside.path().join(file),
+                None => outside.path().to_path_buf(),
+            };
+            std::os::unix::fs::symlink(&link_target, root.path().join(link_at)).unwrap();
+            let artifact = artifact();
+            let scope = Scope::Artifact(artifact.clone());
+            let id = NodeIdBuilder::new(&artifact)
+                .segment(format!("{locator_path}/a"))
+                .build();
+            // temp_trust trusts the whole temp dir, so `outside` IS trusted.
+            let server = server_with(
+                node(id.clone(), scope.clone(), locator_path, "code.Function"),
+                scope,
+                ScopeBinding::unrestricted(),
+            )
+            .await;
+            record_root(&server, &artifact, root.path()).await;
+            let wal = server
+                .ephemeral_wal
+                .as_ref()
+                .expect("owned WAL")
+                .path()
+                .to_path_buf();
+            let wal_before = tree(&wal);
+
+            let err = server
+                .run_graph_edit(params(
+                    &artifact,
+                    GraphEditLeg::EditRegion {
+                        node_id: id.to_string(),
+                        new_text: "func a() { return }".into(),
+                    },
+                ))
+                .await
+                .expect_err("an escape through a link must refuse");
+
+            assert!(
+                matches!(err, GddToolError::PathEscapesArtifactRoot { .. }),
+                "{case}: expected PathEscapesArtifactRoot, got {err:?}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&target).unwrap(),
+                SRC,
+                "{case}: the target is as found"
+            );
+            assert!(
+                std::fs::symlink_metadata(root.path().join(link_at))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "{case}: the link stays a link"
+            );
+            assert_eq!(tree(&wal), wal_before, "{case}: the WAL gained no intent");
+            let canon =
+                Utf8PathBuf::from_path_buf(std::fs::canonicalize(&target).unwrap()).unwrap();
+            assert!(
+                matches!(
+                    server.trust().unwrap().binding(&canon).await.unwrap(),
+                    TrustBinding::Trusted {
+                        bound_artifact: None,
+                        ..
+                    }
+                ),
+                "{case}: no trust pin was taken"
+            );
+        }
+    }
+
+    /// Every path under `dir`, so a test can see that a call added nothing.
+    fn tree(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(next) = todo.pop() {
+            for entry in std::fs::read_dir(&next).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    todo.push(path.clone());
+                }
+                out.push(path);
+            }
+        }
+        out.sort();
+        out
     }
 
     /// A file leg with no recorded checkout refuses by name rather than

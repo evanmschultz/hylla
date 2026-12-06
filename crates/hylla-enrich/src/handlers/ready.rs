@@ -13,7 +13,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use futures::StreamExt;
-use hylla_model::{EdgeQuery, NodeCore, NodeId, NodeQuery, Scope, SnapshotPredicate};
+use hylla_model::{
+    EdgeQuery, EnrichmentStatus, NodeCore, NodeId, NodeQuery, Scope, SnapshotPredicate,
+};
 
 use crate::handlers::context::{
     EnrichmentStore, HandlerError, is_containment_edge, is_dependency_edge,
@@ -60,7 +62,8 @@ pub struct AuthorizationReadySnapshot {
 /// a bound spawn's ready-queue reflects the committed snapshot it is pinned to,
 /// never a later ingest nor another session's in-flight working edit.
 ///
-/// Satisfied nodes — policy-ineligible, or already carrying a durable summary —
+/// Satisfied nodes — policy-ineligible, or already carrying a summary written
+/// for their version —
 /// stay in the plan (they must keep counting SATISFIED as dependencies, or a
 /// bookkeeping/stub child would deadlock its parent) but are stripped from every
 /// EMITTED unit, and a unit left empty is dropped. A cycle collapses into ONE
@@ -99,11 +102,18 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
         }
         let ineligible = matches!(policy.classify(&node.core)?, Eligibility::Ineligible(_));
         let enriched = node.enrichment.is_some();
+        // A summary carried onto this version and marked `review_due` is a
+        // placeholder the version takes one new summary for: the node is
+        // offered, and what rests on it waits for that summary.
+        let carried_due = node
+            .enrichment
+            .as_ref()
+            .is_some_and(|e| e.status == EnrichmentStatus::Enriched && e.review_due);
         // Retained (never dropped from `cores`): a satisfied node must keep its
         // graph position so the plan's SCC/level derivation stays identical,
         // but must never be DISPATCHED. Dropping it here instead would rewrite
         // the dependency graph; the emission-side filter below is the fix.
-        if ineligible || enriched {
+        if ineligible || (enriched && !carried_due) {
             state.mark_satisfied(node.core.id.clone());
         }
         // An ineligible node never carries a summary, so nothing accumulates
@@ -440,6 +450,64 @@ mod tests {
         assert_eq!(
             offered(&storage, &scope).await,
             StdHashSet::from([file.core.id.clone()])
+        );
+    }
+
+    /// A summary carried onto a new version and marked review due is a
+    /// placeholder: the ready route offers its node for one new summary and
+    /// holds back what rests on it until then. Once the new summary lands the
+    /// node is no longer offered. A due record on a policy-ineligible node is
+    /// never offered.
+    #[tokio::test]
+    async fn a_carried_due_summary_is_offered_once_and_holds_its_dependant_back() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let due = |node: Node| {
+            let mut node = enriched(node);
+            if let Some(enrichment) = node.enrichment.as_mut() {
+                enrichment.review_due = true;
+            }
+            node
+        };
+        let callee = node(&artifact, "callee", "code.Function", 1);
+        let caller = node(&artifact, "caller", "code.Function", 1);
+        let stub = node(&artifact, "std::io", "code.ImportTarget", 1);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![due(callee.clone()), caller.clone(), due(stub)],
+                edges: vec![verb_edge(&artifact, "caller", "callee", "calls")],
+            })
+            .await
+            .expect("apply fixture");
+        assert_eq!(
+            offered(&storage, &scope).await,
+            StdHashSet::from([callee.core.id.clone()]),
+            "the due node is offered; its caller waits on it; the ineligible stub never"
+        );
+        let snapshot = enrichment_ready_snapshot(&storage, &fixture_policy(), &scope, pin1())
+            .await
+            .expect("ready snapshot");
+        assert!(
+            snapshot.summarized.contains(&callee.core.id),
+            "a carried summary still counts as a summary"
+        );
+
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![enriched(callee)],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("the one new summary");
+        assert_eq!(
+            offered(&storage, &scope).await,
+            StdHashSet::from([caller.core.id.clone()]),
+            "the replaced node is no longer offered, and its caller is"
         );
     }
 

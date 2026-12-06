@@ -1,7 +1,6 @@
-# Read by ripgrep and by Hylla's ingest walk, from a directory or from the
-# ingested branch's committed tree; invisible to git, so tracked files stay
-# tracked. Scoping ingest per project belongs in settings.db
-# (docs/DEFERRED.md RM35) — this file is the interim lever.
+# Read by ripgrep and by the file lists of Hylla's link picker and app file
+# search; invisible to git, so tracked files stay tracked. Hylla's ingest does
+# not read it: what an ingest leaves out is in .hylla/ingest-ignore.
 
 # Evidence captures are process transcripts, not product source. Ingesting
 # them costs LSP analysis and embedding tokens and puts our own working

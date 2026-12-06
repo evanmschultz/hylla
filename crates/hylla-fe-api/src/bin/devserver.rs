@@ -349,6 +349,7 @@ fn live_api(
     cascade: &Cascade,
     storage: Arc<dyn Storage>,
     settings: &SettingsDb,
+    settings_write: &Arc<tokio::sync::Mutex<()>>,
 ) -> Result<LiveFeApi, BoxError> {
     let w = hylla_config::resolve_weights_config(cascade)?;
     // The vector mode comes from the SAME cascade the MCP server reads, so one
@@ -367,6 +368,8 @@ fn live_api(
             retrieve_depth: w.retrieve_depth.value,
         })
         .with_vector_search(vector.mode)
+        // The router writes the same settings connection under this lock.
+        .with_settings_write_lock(Arc::clone(settings_write))
         .with_language_server_source(Arc::new(settings.clone()))
         .with_artifact_root_sink(Arc::new(settings.clone()))
         .with_artifact_root_source(Arc::new(settings.clone()))
@@ -375,6 +378,22 @@ fn live_api(
         .with_prompt_profile_gate(Arc::new(hylla_fe_api::SettingsPromptGate::new(
             settings.clone(),
         ))))
+}
+
+/// THE ONE ROUTE to this host's router state. It takes the SAME settings lock
+/// [`live_api`] gave the api: the router and an ingest write one `settings.db`
+/// connection, and a state left on the private lock
+/// [`hylla_fe_api::router::RouterState::new`] makes lets the two interleave
+/// with no test failing.
+async fn router_state(
+    api: Arc<dyn FeApi>,
+    settings: SettingsDb,
+    work: WorkGraph,
+    settings_write: Arc<tokio::sync::Mutex<()>>,
+) -> Result<hylla_fe_api::router::RouterState, BoxError> {
+    Ok(hylla_fe_api::router::RouterState::new(api, settings, work)
+        .await?
+        .with_settings_write_lock(settings_write))
 }
 
 // The corpus index's width comes from the same declaration every server resolves.
@@ -777,11 +796,10 @@ async fn main() -> Result<(), BoxError> {
     }
 
     // ONE lock over the ONE settings connection, shared by the router's settings
-    // writes and the rows an ingest records.
+    // writes and the rows an ingest reads and records.
     let settings_write = Arc::new(tokio::sync::Mutex::new(()));
-    let api = live_api(&cascade, storage, &settings)?
-        .with_content_embedding(content_embedding)
-        .with_settings_write_lock(Arc::clone(&settings_write));
+    let api = live_api(&cascade, storage, &settings, &settings_write)?
+        .with_content_embedding(content_embedding);
     // Servers are rooted at a copy under this host's resolved data dir, never
     // at the repository: a server writes into the tree it is rooted at, and
     // ingest must leave the checkout exactly as it found it. Undeclared dirs
@@ -834,9 +852,8 @@ async fn main() -> Result<(), BoxError> {
         board_seed::seed_board(&work, &settings, &path).await?;
     }
 
-    let state = hylla_fe_api::router::RouterState::new(api, settings.clone(), work)
+    let state = router_state(api, settings.clone(), work, settings_write)
         .await?
-        .with_settings_write_lock(settings_write)
         .with_open_folders(open_folder_args()?)
         .with_board_person(Author::new(DEVELOPER)?)
         .with_board_cascade(cascade.clone());
@@ -1061,7 +1078,8 @@ mod tests {
             "an unwired api already carries a seam, so the assertions below prove nothing"
         );
 
-        let wired = live_api(&weights_cascade(""), storage, &settings)
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let wired = live_api(&weights_cascade(""), storage, &settings, &lock)
             .expect("the shipped cascade resolves");
         assert!(
             wired.prompt_profile_gate().is_some(),
@@ -1078,6 +1096,62 @@ mod tests {
         assert!(
             wired.artifact_root_source().is_some(),
             "this host finds no node's source file"
+        );
+    }
+
+    /// The api's ingest and the router write ONE `settings.db` connection, so
+    /// both must hold the SAME lock. Driven through [`live_api`] and
+    /// [`router_state`], this host's only routes to each, so dropping either
+    /// share reddens this.
+    ///
+    /// The controls are an api and a state built without the share: neither may
+    /// already hold the host's lock, or the pointer checks below prove nothing.
+    #[tokio::test]
+    async fn the_devserver_shares_one_settings_lock_between_api_and_router() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed the state's donor row");
+        let storage: Arc<dyn Storage> =
+            Arc::new(SqliteStorage::open_in_memory().await.expect("open"));
+        let work = || async {
+            WorkGraph::from_storage(Arc::new(hylla_work::open_in_memory().await.expect("open")))
+                .await
+                .expect("work schema")
+        };
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+
+        let bare_api = LiveFeApi::new(Arc::clone(&storage));
+        assert!(
+            bare_api.settings_write_lock().is_none(),
+            "control: an unwired api holds a lock"
+        );
+        let bare_state = hylla_fe_api::router::RouterState::new(
+            Arc::new(bare_api),
+            settings.clone(),
+            work().await,
+        )
+        .await
+        .expect("state");
+        assert!(
+            !Arc::ptr_eq(bare_state.settings_write_lock(), &lock),
+            "control: an unwired state already holds the host's lock"
+        );
+
+        let api = live_api(&weights_cascade(""), storage, &settings, &lock)
+            .expect("the shipped cascade resolves");
+        assert!(
+            api.settings_write_lock()
+                .is_some_and(|held| Arc::ptr_eq(held, &lock)),
+            "this host's ingest records settings rows without the host's lock"
+        );
+        let state = router_state(Arc::new(api), settings, work().await, Arc::clone(&lock))
+            .await
+            .expect("state");
+        assert!(
+            Arc::ptr_eq(state.settings_write_lock(), &lock),
+            "this host's router writes settings under a lock its ingest does not share"
         );
     }
 
@@ -1328,8 +1402,9 @@ mod tests {
         };
 
         let settings = SettingsDb::open_in_memory().await.expect("settings");
-        let shipped =
-            live_api(&weights_cascade(""), storage.clone(), &settings).expect("shipped weights");
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let shipped = live_api(&weights_cascade(""), storage.clone(), &settings, &lock)
+            .expect("shipped weights");
         assert_eq!(
             score(shipped.search(query()).await.expect("search")),
             0.0,
@@ -1340,6 +1415,7 @@ mod tests {
             &weights_cascade("[weights]\nveracity_weight = 0.0\n"),
             storage,
             &settings,
+            &lock,
         )
         .expect("declared weights");
         assert_ne!(

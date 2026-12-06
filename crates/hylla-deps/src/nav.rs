@@ -17,7 +17,7 @@
 //! the sole materialization seam (no standalone apply-wrapper; the ingest
 //! surface owns the write).
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId, NodeIdBuilder, Scope,
@@ -25,6 +25,7 @@ use hylla_model::{
 };
 
 use crate::manifest::{LockEdge, LockedDep};
+use crate::source::registry_identity;
 
 /// The `relation_kind` verb every materialized dep edge carries — a
 /// `DependsOn` edge MUST name its verb (`Edge::validate` rejects a
@@ -42,24 +43,24 @@ pub use hylla_model::DEP_PACKAGE_SEGMENT;
 /// The kind every locked package carries, as `deps.Package.<ecosystem>`.
 pub const DEP_PACKAGE_KIND: &str = "deps.Package";
 
-/// The stable [`NodeId`] a locked `(ecosystem, package, version)` resolves to.
+/// The stable [`NodeId`] of one locked package, inside the project's artifact.
 ///
-/// Keyed on all three so two ecosystems — or two locked versions of one
-/// package (a real Cargo.lock shape) — never collide, and a re-run UPSERTS the
-/// same node instead of minting a fresh id each time (the identity convention
-/// the rest of this crate's node ids use).
-pub fn dep_package_id(
-    artifact: &ArtifactRef,
-    ecosystem: &str,
-    package: &str,
-    version: &str,
-) -> NodeId {
-    NodeIdBuilder::new(artifact)
-        .segment(DEP_PACKAGE_SEGMENT)
-        .segment(ecosystem)
-        .segment(package)
-        .segment(version)
-        .build()
+/// A registry pin's id ends in its registry identity
+/// ([`registry_identity`]): `<artifact>@<branch>/deps-package/crates.io/serde@1.0.228`,
+/// the same tail in every project that locks that pin. A git, path or other
+/// source keeps `deps-package/<ecosystem>/<package>/<version>`. Both hold the
+/// version, so two locked versions of one package never collide, and a re-run
+/// upserts the same node instead of minting a fresh id.
+pub fn dep_package_id(artifact: &ArtifactRef, ecosystem: &str, dep: &LockedDep) -> NodeId {
+    let id = NodeIdBuilder::new(artifact).segment(DEP_PACKAGE_SEGMENT);
+    match registry_identity(ecosystem, dep) {
+        Some(identity) => id.segment(identity),
+        None => id
+            .segment(ecosystem)
+            .segment(dep.package.as_str())
+            .segment(dep.version.as_str()),
+    }
+    .build()
 }
 
 /// What [`build_dependency_graph`] produced — every count real (no silent
@@ -78,9 +79,8 @@ pub struct DepGraphReport {
     pub edges_unresolved: u64,
     /// Lock edges whose endpoints collapse to ONE `deps.Package` node — a
     /// package depending on itself under different features or targets, which
-    /// the `(ecosystem, name, version)` key cannot distinguish. REPORTED, never
-    /// silently dropped; the raw declaration survives on the `build.Lockfile`
-    /// node.
+    /// a package id cannot distinguish. REPORTED, never silently dropped; the
+    /// raw declaration survives on the `build.Lockfile` node.
     pub edges_self_referential: u64,
     /// Optional dependencies the lock names but does not pin: no edge and
     /// no fault, counted apart from [`Self::edges_unresolved`]. The ingest
@@ -126,16 +126,20 @@ pub fn build_dependency_graph(
 ) -> DependencyGraph {
     let scope = Scope::Artifact(artifact.clone());
 
-    let locked: HashSet<(&str, &str)> = packages
-        .iter()
-        .map(|p| (p.package.as_str(), p.version.as_str()))
-        .collect();
+    // A lock edge names its ends by `(package, version)` alone. A pair pinned
+    // from two sources takes the id of the first pin, so its nodes fold to one
+    // and every edge to the pair reaches that node.
+    let mut ids: HashMap<(&str, &str), NodeId> = HashMap::with_capacity(packages.len());
+    for p in packages {
+        ids.entry((p.package.as_str(), p.version.as_str()))
+            .or_insert_with(|| dep_package_id(artifact, ecosystem, p));
+    }
 
     let mut nodes = Vec::with_capacity(packages.len());
     for p in packages {
         nodes.push(Node {
             core: NodeCore {
-                id: dep_package_id(artifact, ecosystem, &p.package, &p.version),
+                id: ids[&(p.package.as_str(), p.version.as_str())].clone(),
                 scope: scope.clone(),
                 kind: format!("{DEP_PACKAGE_KIND}.{ecosystem}").into(),
                 name: format!("{} {}", p.package, p.version).into(),
@@ -157,18 +161,17 @@ pub fn build_dependency_graph(
     let mut unresolved = 0u64;
     let mut self_referential = 0u64;
     for e in edges {
-        let is_locked = |package: &str, version: &str| locked.contains(&(package, version));
-        if !is_locked(&e.from_package, &e.from_version) || !is_locked(&e.to_package, &e.to_version)
-        {
+        let id = |package: &str, version: &str| ids.get(&(package, version)).cloned();
+        let (Some(from), Some(to)) = (
+            id(&e.from_package, &e.from_version),
+            id(&e.to_package, &e.to_version),
+        ) else {
             unresolved += 1;
             continue;
-        }
-        let from = dep_package_id(artifact, ecosystem, &e.from_package, &e.from_version);
-        let to = dep_package_id(artifact, ecosystem, &e.to_package, &e.to_version);
-        // Feature/target variance is not representable at the
-        // `(ecosystem, name, version)` key, so a self dev-dependency collapses
-        // to a vacuous X-requires-X edge `Edge::validate` rejects and dependency
-        // tracing gains nothing from.
+        };
+        // Feature/target variance is not representable in a package id, so a
+        // self dev-dependency collapses to a vacuous X-requires-X edge
+        // `Edge::validate` rejects and dependency tracing gains nothing from.
         if from == to {
             self_referential += 1;
             continue;
@@ -311,8 +314,8 @@ version = "0.1.0"
         let packages = CargoManifestParser.parse_lock(SELF_DEP_LOCK).unwrap();
         let edges = CargoManifestParser.parse_lock_edges(SELF_DEP_LOCK).unwrap();
         let graph = build_dependency_graph(&art, Snapshot::new(1), "cargo", &packages, &edges);
-        let from = dep_package_id(&art, "cargo", "hylla-ingest", "0.1.0");
-        let to = dep_package_id(&art, "cargo", "hylla-deps", "0.1.0");
+        let from = dep_package_id(&art, "cargo", &packages[0]);
+        let to = dep_package_id(&art, "cargo", &packages[1]);
         assert!(
             graph.edges.iter().any(|e| e.from == from && e.to == to),
             "hylla-ingest -> hylla-deps must survive; edges={:?}",
@@ -375,11 +378,160 @@ version = "1.0.0"
         assert_eq!(graph.report.edges_written, 1);
         assert_eq!(
             graph.edges[0].to,
-            dep_package_id(&art, "cargo", "shared", "1.0.0")
+            dep_package_id(&art, "cargo", &packages[1])
         );
         assert_eq!(
             graph.report.edges_unresolved, 2,
             "edges to or from no locked package are reported, not written"
         );
+    }
+
+    /// A locked package's id inside the project: a registry pin ends in its
+    /// registry identity, any other source keeps the ecosystem form.
+    #[test]
+    fn a_package_id_ends_in_its_registry_identity_inside_the_project() {
+        use crate::source::{LockSource, RegistryId};
+
+        let art = artifact();
+        let named = |name: &str| LockSource::Registry(RegistryId::Named(name.to_owned()));
+        let pin = |package: &str, version: &str, source: LockSource| LockedDep {
+            package: package.to_owned(),
+            version: version.to_owned(),
+            source,
+            checksums: Vec::new(),
+        };
+        let cases = [
+            (
+                "cargo, crates.io",
+                "cargo",
+                pin("serde", "1.0.228", named("crates.io")),
+                "deps-package/crates.io/serde@1.0.228",
+            ),
+            (
+                "cargo, no registry named",
+                "cargo",
+                pin("serde", "1.0.228", LockSource::ASSUMED),
+                "deps-package/crates.io/serde@1.0.228",
+            ),
+            (
+                "cargo, a private registry",
+                "cargo",
+                pin("inhouse", "0.3.0", named("cargo.corp.example")),
+                "deps-package/cargo.corp.example/inhouse@0.3.0",
+            ),
+            (
+                "npm, scoped",
+                "npm",
+                pin("@types/node", "20.1.0", named("npmjs.org")),
+                "deps-package/npmjs.org/@types/node@20.1.0",
+            ),
+            (
+                "npm, no registry named",
+                "npm",
+                pin("left-pad", "1.3.0", LockSource::ASSUMED),
+                "deps-package/npmjs.org/left-pad@1.3.0",
+            ),
+            (
+                "pypi, in PEP 503 form",
+                "pypi",
+                pin("Foo_Bar", "2.0", named("pypi.org")),
+                "deps-package/pypi.org/foo-bar@2.0",
+            ),
+            (
+                "pypi, no registry named",
+                "pypi",
+                pin("Foo_Bar", "2.0", LockSource::ASSUMED),
+                "deps-package/pypi.org/foo-bar@2.0",
+            ),
+            (
+                "go module",
+                "go",
+                pin("github.com/google/go-cmp", "v0.6.0", LockSource::ASSUMED),
+                "deps-package/go/github.com/google/go-cmp@v0.6.0",
+            ),
+            (
+                "git keeps the ecosystem form",
+                "cargo",
+                pin(
+                    "forked",
+                    "0.1.0",
+                    LockSource::Git {
+                        url: "https://github.com/u/forked".to_owned(),
+                        commit: "abc".to_owned(),
+                    },
+                ),
+                "deps-package/cargo/forked/0.1.0",
+            ),
+            (
+                "path keeps the ecosystem form",
+                "cargo",
+                pin("app", "0.1.0", LockSource::Path(None)),
+                "deps-package/cargo/app/0.1.0",
+            ),
+            (
+                "other keeps the ecosystem form",
+                "npm",
+                pin(
+                    "t",
+                    "1.0.0",
+                    LockSource::Other("https://x/t.tgz".to_owned()),
+                ),
+                "deps-package/npm/t/1.0.0",
+            ),
+        ];
+        let mut got = Vec::new();
+        let mut want = Vec::new();
+        for (label, ecosystem, dep, tail) in cases {
+            got.push((label, dep_package_id(&art, ecosystem, &dep).to_string()));
+            want.push((label, format!("github.com/me/foo@main/{tail}")));
+        }
+        assert_eq!(got, want);
+    }
+
+    /// Both ends of an edge carry the id of the pin they name: two versions
+    /// of one registry package are two nodes, and a path package keeps the
+    /// ecosystem form.
+    #[test]
+    fn edge_ends_carry_the_registry_identity_of_each_pin() {
+        let lock = r#"
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = ["itoa 0.4.8", "itoa 1.0.0", "local"]
+
+[[package]]
+name = "itoa"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "itoa"
+version = "1.0.0"
+source = "sparse+https://index.crates.io/"
+
+[[package]]
+name = "local"
+version = "0.2.0"
+"#;
+        let art = artifact();
+        let packages = CargoManifestParser.parse_lock(lock).unwrap();
+        let edges = CargoManifestParser.parse_lock_edges(lock).unwrap();
+        let graph = build_dependency_graph(&art, Snapshot::new(1), "cargo", &packages, &edges);
+        let under = |tail: &str| format!("github.com/me/foo@main/deps-package/{tail}");
+        let got: Vec<(String, String)> = graph
+            .edges
+            .iter()
+            .map(|e| (e.from.to_string(), e.to.to_string()))
+            .collect();
+        let app = under("cargo/app/0.1.0");
+        assert_eq!(
+            got,
+            vec![
+                (app.clone(), under("crates.io/itoa@0.4.8")),
+                (app.clone(), under("crates.io/itoa@1.0.0")),
+                (app, under("cargo/local/0.2.0")),
+            ]
+        );
+        assert_eq!(graph.report.edges_unresolved, 0);
     }
 }

@@ -8,7 +8,7 @@
 //! BEFORE any walking/building/writing happens, so a rejected re-ingest is a
 //! pure no-op rather than a partial side effect that needs cleaning up.
 //!
-//! # Parallelism (E2)
+//! # Parallelism
 //! Building is a bounded-parallel fan-out, not a serial for-loop:
 //! `Route::Bage` files (code/markdown, `Send`-safe) parse+build across a
 //! `tokio::task::JoinSet` of at most [`default_concurrency`] workers that
@@ -360,7 +360,7 @@ where
     /// commit is already ingested is unknown — and unknown refuses.
     #[error("read the recorded snapshot-version mappings: {0}")]
     ReadMappings(#[source] StorageError),
-    /// M-D1b ruling 3 (meta-committedness coherence): the artifact's
+    /// Meta-committedness coherence: the artifact's
     /// PERSISTED `latest_version` read at the forward guard is itself NOT
     /// COMMITTED — a working sub-sequence or a negative multiple of
     /// [`Snapshot::SCALE`]. `latest_version` is the committed head; a
@@ -369,11 +369,11 @@ where
     /// bands, [`StorageError::ArtifactAdvanceWorkingBand`]). Admitting it
     /// breaks the raw-value forward guard: a stale negative/working head lets
     /// the raw `>` compare pass a same-band committed re-ingest that then
-    /// REWRITES rows in place (the executed S2 shape: seed meta `-1`, then
-    /// `committed(0)` re-ingest twice both `Ok`). Fail-loud rather than
+    /// REWRITES rows in place (seed meta `-1`, then a `committed(0)`
+    /// re-ingest twice: both `Ok`). Fail-loud rather than
     /// silently trust a corrupt head.
     #[error(
-        "ingest rejected: artifact's recorded latest_version {current} is not committed (not a NON-NEGATIVE integer multiple of {scale}; a polluted/legacy head, M-D1b)"
+        "ingest rejected: artifact's recorded latest_version {current} is not committed (not a NON-NEGATIVE integer multiple of {scale}; a polluted/legacy head)"
     )]
     NonCommittedMeta {
         /// The non-committed `latest_version` value read from the artifact row.
@@ -388,7 +388,7 @@ where
     #[error("apply changeset: {0}")]
     Apply(#[source] StorageError),
     /// The atomic band-monotonic `advance_artifact_latest_version` recording the
-    /// artifact's new `latest_version` after a successful apply failed (AF7(i)) —
+    /// artifact's new `latest_version` after a successful apply failed —
     /// e.g. a backend error or a working-band candidate
     /// ([`StorageError::ArtifactAdvanceWorkingBand`]).
     #[error("record artifact metadata: {0}")]
@@ -489,7 +489,7 @@ where
     /// Resolving git provenance for the snapshot↔commit mapping failed:
     /// shallow clone, non-git dir, or the in-process git read
     /// (gix) failed. Surfaced as a typed cause so a git-provenance failure is
-    /// never a silently-wrong ordinal; V6/V7 wire this variant when recording
+    /// never a silently-wrong ordinal; ingest raises this variant when recording
     /// the mapping / enforcing the dirty-tree guard.
     #[error("resolve git provenance for {repo}: {source}")]
     Git {
@@ -515,7 +515,7 @@ where
     /// it would record a snapshot↔version mapping carrying a HEAD hash the tree
     /// does not match — a provenance lie. Raised BEFORE any walk/build/apply, so
     /// a rejected ingest is a pure no-op (no rows, no mapping). Pass
-    /// `allow_dirty` to ingest anyway (which records NO mapping row, F11).
+    /// `allow_dirty` to ingest anyway (which records NO mapping row).
     #[error(
         "ingest rejected: git work tree at {repo} is dirty (uncommitted/untracked changes in {} path(s): {}); commit or remove them, or pass allow_dirty to ingest the branch without recording a snapshot↔version mapping",
         paths.len(),
@@ -1664,13 +1664,13 @@ where
 
         let head = match self.storage.get_artifact(&artifact).await {
             Ok(meta) => {
-                // M-D1b ruling 3: the persisted head MUST be committed for the
+                // The persisted head MUST be committed for the
                 // raw-value forward guard to be coherent. A polluted/legacy
                 // non-committed `latest_version` (working sub-seq or negative
                 // multiple — only reachable via a raw out-of-band
                 // `upsert_artifact`) would let the `>` compare admit a
                 // same-band committed re-ingest that then rewrites rows in
-                // place (executed S2). Fail-loud, never silently trust it.
+                // place. Fail-loud, never silently trust it.
                 let head = meta.latest_version;
                 if head.is_working() || head.value() < 0 {
                     return Err(IngestError::NonCommittedMeta {
@@ -2069,7 +2069,7 @@ where
         // Per-file cross-file FACTS (bage import/export + scope/occurrence),
         // keyed by walk index like `per_file`. Filled only for
         // `Route::Bage` code files (markdown/unsupported languages yield `None`);
-        // consumed by the single-writer XH2 imports + XH3 references passes below
+        // consumed by the single-writer imports + references passes below
         // AFTER every worker finishes.
         let mut per_file_facts: Vec<Option<FileFacts>> = (0..walked.len()).map(|_| None).collect();
 
@@ -2323,7 +2323,7 @@ where
             );
         }
 
-        // Build-surface walkers (S4): the main structural walk deliberately
+        // Build-surface walkers: the main structural walk deliberately
         // routes lockfiles and workflows AWAY from itself via
         // `crate::surfaces::classify` (EXCLUSIVE routing) — so these two
         // narrow walkers are the ONE place a real ingest mints them, with no
@@ -2929,7 +2929,6 @@ where
             candidate: version,
             publication_mapping: publication_mapping.as_ref(),
             changes: &cs,
-            retained_summary_invalidations: &[],
             embedding: match (self.content_embedding.as_ref(), prepared.as_ref()) {
                 (None, None) => EmbeddingRequest::Vectorless {
                     nodes_seen: cs.nodes.len(),
@@ -3178,7 +3177,6 @@ where
                 request_digest: request.clone(),
                 write_digest: write,
                 changes: cs,
-                retained_summary_invalidations: Vec::new(),
                 embeddings: writes,
                 payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
                 receipt_seed,
@@ -4282,6 +4280,23 @@ mod tests {
 
     const TEST_EMBEDDING_MODEL: &str = "test/publication-effects-v1";
 
+    /// The reject text names the rule itself and points at no plan label a
+    /// reader cannot open.
+    #[test]
+    fn the_non_committed_meta_text_states_the_rule_alone() {
+        let err = IngestError::<std::io::Error>::NonCommittedMeta {
+            current: -1,
+            scale: Snapshot::SCALE,
+        };
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "ingest rejected: artifact's recorded latest_version -1 is not committed (not a NON-NEGATIVE integer multiple of {}; a polluted/legacy head)",
+                Snapshot::SCALE
+            )
+        );
+    }
+
     /// Hylla's own client against a loopback provider answering a 2-wide zero
     /// vector per input, plus a count of the requests it received.
     fn counting_embedder() -> (BoundedEmbedder, Arc<AtomicUsize>) {
@@ -4928,9 +4943,9 @@ mod tests {
     /// A dirty git work tree (untracked file present) with the default
     /// `allow_dirty = false` is REJECTED with [`IngestError::DirtyTree`] BEFORE
     /// any write — the artifact is never recorded (no apply, so structurally no
-    /// mapping row a CLI caller would record afterwards). Folds in the L2
-    /// ROUTE-V7 finding: a dirty tree used to ingest fine and record a
-    /// provenance-lying HEAD-hash mapping.
+    /// mapping row a CLI caller would record afterwards). Without the guard a
+    /// dirty tree would ingest and record a provenance-lying HEAD-hash
+    /// mapping.
     #[tokio::test]
     async fn dirty_git_tree_without_allow_dirty_is_rejected_before_any_write() {
         let dir = TempDir::new().expect("tempdir");
@@ -5103,9 +5118,9 @@ mod tests {
         assert!(!names.iter().any(|n| n == "untracked_only"), "{names:?}");
     }
 
-    /// A file the branch's committed `.ignore` comes to leave out is closed by
-    /// the next ingest, as a deleted file is: the graph never keeps serving
-    /// a file its declaration has dropped.
+    /// A file the branch's committed `.hylla/ingest-ignore` comes to leave out
+    /// is closed by the next ingest, as a deleted file is: the graph never
+    /// keeps serving a file its declaration has dropped.
     #[tokio::test]
     async fn a_file_a_committed_ignore_drops_is_closed_by_the_next_ingest() {
         let dir = TempDir::new().expect("tempdir");
@@ -5143,7 +5158,14 @@ mod tests {
             "precondition: both files are in the graph"
         );
 
-        commit_next(&root, &[(".ignore", "dropped.rs\n")]);
+        commit_files(
+            &root,
+            &[
+                ("lib.rs", "fn kept() -> i32 {\n    1\n}\n"),
+                ("dropped.rs", "fn dropped() -> i32 {\n    2\n}\n"),
+                (".hylla/ingest-ignore", "dropped.rs\n"),
+            ],
+        );
         let report = p
             .ingest_allow_dirty(
                 &root,
@@ -5157,7 +5179,7 @@ mod tests {
         assert_eq!(
             open_files(node_rows(&storage, &scope, None).await),
             BTreeSet::from(["lib.rs".to_owned()]),
-            "a file the committed `.ignore` drops must not stay open"
+            "a file the committed `.hylla/ingest-ignore` drops must not stay open"
         );
         let closed: Vec<Node> = all_committed_rows(&storage, &scope)
             .await
@@ -5290,9 +5312,9 @@ mod tests {
         );
     }
 
-    /// A commit whose only change is a committed `.ignore` dropping a file
-    /// writes no row: nothing else changed, so every other row is kept. The
-    /// ingest must still close the dropped file at its own snapshot rather
+    /// A commit whose only change is a committed `.hylla/ingest-ignore`
+    /// dropping a file writes no row: nothing else changed, so every other row
+    /// is kept. The ingest must still close the dropped file at its own snapshot rather
     /// than refuse an eviction that carries no row to date it.
     #[tokio::test]
     async fn an_ingest_whose_only_change_drops_a_file_still_closes_it() {
@@ -5324,7 +5346,14 @@ mod tests {
             "precondition: the markdown file is in the graph"
         );
 
-        commit_next(&root, &[(".ignore", "notes.md\n")]);
+        commit_files(
+            &root,
+            &[
+                ("lib.rs", "fn kept() -> i32 {\n    1\n}\n"),
+                ("notes.md", "# Notes\n\nKept out later.\n"),
+                (".hylla/ingest-ignore", "notes.md\n"),
+            ],
+        );
         let report = p
             .ingest_allow_dirty(
                 &root,
@@ -5862,7 +5891,7 @@ mod tests {
         edit_landing_mid_ingest_refuses_and_survives(TestInjectAt::BeforeCandidateApply).await;
     }
 
-    /// S4 re-ingest idempotency: a repo carrying a `Cargo.lock` + a CI workflow
+    /// Build-surface re-ingest idempotency: a repo carrying a `Cargo.lock` + a CI workflow
     /// ingested TWICE (committed band 1 then 2) must NOT raise `DuplicateNodeId`
     /// on the surface/deps nodes — their ids are stable per (artifact, path), so
     /// the second apply UPSERTS them, closing the band-1 windows forward-only
@@ -15801,7 +15830,9 @@ mod tests {
     /// Which prior rows a branch ingest closes as packages no lock file
     /// states: open `deps.Package` rows only, matched by kind, less the
     /// packages any lock file states now and every package of an ecosystem
-    /// whose lock file the reader refused.
+    /// whose lock file the reader refused. A row whose id has the ecosystem
+    /// form a registry pin no longer gets is closed when the pin is stated
+    /// under its registry identity: a store holds one form after a re-ingest.
     #[test]
     fn vanished_packages_names_open_unstated_packages_of_read_ecosystems() {
         let art = ArtifactRef::new("example/pkgs", "main").expect("artifact");
@@ -15831,10 +15862,28 @@ mod tests {
             }
         };
         let package = |eco: &str, name: &str, version: &str, open: bool| {
+            let pin = hylla_deps::LockedDep {
+                package: name.to_owned(),
+                version: version.to_owned(),
+                source: hylla_deps::LockSource::Registry(hylla_deps::RegistryId::Assumed),
+                checksums: Vec::new(),
+            };
             row(
-                hylla_deps::dep_package_id(&art, eco, name, version),
+                hylla_deps::dep_package_id(&art, eco, &pin),
                 format!("{}.{eco}", hylla_deps::DEP_PACKAGE_KIND),
                 open,
+            )
+        };
+        let ecosystem_form = |eco: &str, name: &str, version: &str| {
+            row(
+                hylla_model::NodeIdBuilder::new(&art)
+                    .segment(hylla_deps::DEP_PACKAGE_SEGMENT)
+                    .segment(eco)
+                    .segment(name)
+                    .segment(version)
+                    .build(),
+                format!("{}.{eco}", hylla_deps::DEP_PACKAGE_KIND),
+                true,
             )
         };
         let serde = || package("cargo", "serde", "1.0.1", true);
@@ -15859,7 +15908,7 @@ mod tests {
             &'static [&'static str],
             &'static [&'static str],
         );
-        let cases: [Case; 6] = [
+        let cases: [Case; 8] = [
             (
                 "a package stated again",
                 vec![serde()],
@@ -15872,7 +15921,7 @@ mod tests {
                 vec![itoa()],
                 vec![],
                 &[],
-                &["deps-package/cargo/itoa/1.0.0"],
+                &["deps-package/crates.io/itoa@1.0.0"],
             ),
             (
                 "a closed prior row",
@@ -15893,14 +15942,28 @@ mod tests {
                 vec![serde(), tokio(), left_pad()],
                 vec![serde(), left_pad()],
                 &[],
-                &["deps-package/cargo/tokio/1.0.0"],
+                &["deps-package/crates.io/tokio@1.0.0"],
             ),
             (
                 "an ecosystem whose lock file the reader refused",
                 vec![itoa(), left_pad()],
                 vec![],
                 &["cargo"],
-                &["deps-package/npm/left-pad/1.3.0"],
+                &["deps-package/npmjs.org/left-pad@1.3.0"],
+            ),
+            (
+                "an ecosystem-form row of a pin now stated by its registry identity",
+                vec![ecosystem_form("cargo", "itoa", "1.0.0")],
+                vec![itoa()],
+                &[],
+                &["deps-package/cargo/itoa/1.0.0"],
+            ),
+            (
+                "both forms of one pin, the registry identity stated",
+                vec![ecosystem_form("cargo", "serde", "1.0.1"), serde()],
+                vec![serde()],
+                &[],
+                &["deps-package/cargo/serde/1.0.1"],
             ),
         ];
         let mut got = Vec::new();

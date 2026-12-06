@@ -115,9 +115,10 @@ where
         /// Its stable typed reason (see [`IneligibleReason::tag`]).
         reason: IneligibleReason,
     },
-    /// The target's open row already holds an accepted summary, and a version
-    /// holds one summary: the first one stays, and nothing is embedded or
-    /// written. A new summary comes only with a new version.
+    /// The target's open row already holds a summary written for its version,
+    /// and a version holds one summary: the first one stays, and nothing is
+    /// embedded or written. A new summary comes only with a new version; a
+    /// summary carried onto a version (`review_due`) is not refused here.
     #[error("node `{id}` already holds its summary; a version holds one summary")]
     VersionAlreadySummarized {
         /// The target whose open row is already summarized.

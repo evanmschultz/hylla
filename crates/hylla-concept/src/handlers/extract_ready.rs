@@ -285,6 +285,19 @@ pub async fn extract_containers(
     artifact: &ArtifactRef,
     at: SnapshotPredicate,
 ) -> Result<ContainerFrontier, ExtractReadyError> {
+    visible_containers(store, policy, artifact, at, &|_| true).await
+}
+
+/// [`extract_containers`] over the containers whose kind `visible` admits. A
+/// container it refuses is neither offered nor counted, and neither are the
+/// pairs its extract cut. The summaries owed stay the whole artifact's count.
+async fn visible_containers(
+    store: &dyn Storage,
+    policy: &dyn EligibilityPolicy,
+    artifact: &ArtifactRef,
+    at: SnapshotPredicate,
+    visible: &(dyn Fn(&str) -> bool + Sync),
+) -> Result<ContainerFrontier, ExtractReadyError> {
     let scope = Scope::Artifact(artifact.clone());
     let adapter = EnrichAdapter(store);
     let remaining = enrichment_ready(&adapter, policy, &scope, at)
@@ -299,6 +312,9 @@ pub async fn extract_containers(
         ..ContainerFrontier::default()
     };
     for (container, grounding) in found.grounding {
+        if !found.live.get(&container).is_some_and(|kind| visible(kind)) {
+            continue;
+        }
         frontier.containers += 1;
         match marks.get(&container_extract_marker_id(&container)) {
             Some(mark) if mark.grounding == grounding.as_str() => {
@@ -330,7 +346,8 @@ pub enum ExtractFeedError<E> {
 
 /// The extract feed: the containers of `artifact` owed an extract agent, AS
 /// OF `at`, as [`extract_containers`] finds them, once the prefilter's
-/// declaration reads back.
+/// declaration reads back. Only a container whose kind `visible` admits is
+/// offered or counted: the caller is never handed an item it may not read.
 ///
 /// Every concept an extract agent submits is compared against the corpus
 /// with the host's embedder, under the threshold the analogy policy declares
@@ -350,9 +367,10 @@ pub async fn extract_feed<H: ConceptHost>(
     policy: &dyn EligibilityPolicy,
     artifact: &ArtifactRef,
     at: SnapshotPredicate,
+    visible: &(dyn Fn(&str) -> bool + Sync),
 ) -> Result<ContainerFrontier, ExtractFeedError<H::Error>> {
     prefilter_declaration(host).await?;
-    Ok(extract_containers(store, policy, artifact, at).await?)
+    Ok(visible_containers(store, policy, artifact, at, visible).await?)
 }
 
 /// One container and the grounding it holds at a pin — what an extract of it
@@ -901,7 +919,8 @@ mod tests {
             let store = one_ready_file(&artifact).await;
             let host = FakeHost::new(policy);
 
-            let got = extract_feed(&host, &store, &eligibility(), &artifact, pin()).await;
+            let got =
+                extract_feed(&host, &store, &eligibility(), &artifact, pin(), &|_| true).await;
 
             assert_eq!(
                 *host.read.lock().expect("lock"),
@@ -968,6 +987,31 @@ mod tests {
                 ),
                 (_, err) => panic!("{case}: wrong refusal: {err:?}"),
             }
+        }
+    }
+
+    /// A container whose kind the caller may not see is neither offered nor
+    /// counted; a visible one is both.
+    #[tokio::test]
+    async fn the_feed_offers_and_counts_only_kinds_the_caller_sees() {
+        let artifact = ArtifactRef::new("github.com/me/feed", "main").expect("artifact");
+        let file = NodeIdBuilder::new(&artifact).segment("f.rs").build();
+        for (case, hidden, offered) in [
+            ("another kind is hidden", "code.Other", vec![file]),
+            ("the file's kind is hidden", "file.Source", Vec::new()),
+        ] {
+            let store = one_ready_file(&artifact).await;
+            let host = FakeHost::new(Some(serde_json::json!({
+                "thresholds": {EMBED_MODEL: {"embed": 0.5, "judge": 0.5}},
+                "budget": 4,
+            })));
+            let frontier = extract_feed(&host, &store, &eligibility(), &artifact, pin(), &|kind| {
+                kind != hidden
+            })
+            .await
+            .expect(case);
+            assert_eq!(frontier.containers, offered.len() as u64, "{case}");
+            assert_eq!(frontier.ready, offered, "{case}");
         }
     }
 }

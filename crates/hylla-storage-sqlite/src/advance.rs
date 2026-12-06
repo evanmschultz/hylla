@@ -12,8 +12,15 @@
 //!   carrying the committed row's enrichment forward. This is the ONLY history
 //!   row a session ever creates.
 //! - open row WORKING ⇒ an IN-PLACE advance: the open row is `UPDATE`d to
-//!   `working(N, seq+1)` with the new fields; NO new row, enrichment untouched
-//!   (the band-wide "no per-edit history rows" invariant).
+//!   `working(N, seq+1)` with the new fields; NO new row (the band-wide "no
+//!   per-edit history rows" invariant).
+//!
+//! An edit never writes a summary. When an edit changes the node's own bytes
+//! (its `region_hash`, or its content fingerprint when it has no locator), a
+//! carried accepted summary no longer describes the node, so the row's
+//! enrichment is marked `review_due`: a placeholder the version takes exactly
+//! one new summary for. A node that only moved keeps its bytes and its summary
+//! unmarked. The closed committed row keeps the record written for it.
 //!
 //! The compare-and-set (BOTH working snapshot AND `region_hash`, read inside
 //! one `IMMEDIATE` transaction so the check-then-write is race-free) mirrors
@@ -334,10 +341,15 @@ struct AdvancePlan {
     first_edit: bool,
     /// The open row's current `snapshot_start` — the UPDATE/close CAS guard.
     open_start: i64,
-    /// The committed row's enrichment blob, carried forward on a first edit
-    /// (structural edit never mints or drops enrichment). `None`/ignored for
-    /// an in-place advance, which leaves enrichment columns untouched.
+    /// The open row's enrichment blob, carried forward on a first edit
+    /// (structural edit never mints or drops enrichment) and marked
+    /// `review_due` when the edit changed the node's own bytes. An in-place
+    /// advance writes it only when [`Self::marks_review_due`] is set.
     carried_enrichment: Option<String>,
+    /// The edit changed the node's own bytes and the carried enrichment is an
+    /// accepted summary not yet marked: [`Self::carried_enrichment`] holds it
+    /// marked `review_due`.
+    marks_review_due: bool,
     /// The prior row's `veracity` (f64, as stored), carried forward onto a
     /// first-edit successor / OPEN row so a durable external-fact weight is
     /// never NULLed by a structural edit. `None`/ignored for an in-place
@@ -515,14 +527,55 @@ fn validate_and_plan(
         }
     }
 
+    // The CAS above proved `op.expected_region_hash()` is the open row's own
+    // anchor, so an advance whose new anchor differs changed the node's bytes.
+    let bytes_changed = match op {
+        WorkingSetOp::Advance(a) => &own_bytes_anchor(&a.node.core) != op.expected_region_hash(),
+        _ => false,
+    };
+    let (carried_enrichment, marks_review_due) = if bytes_changed {
+        mark_carried_summary_due(carried_enrichment)?
+    } else {
+        (carried_enrichment, false)
+    };
+
     Ok(AdvancePlan {
         new_snapshot,
         first_edit,
         open_start,
         carried_enrichment,
+        marks_review_due,
         carried_veracity,
         carried_structural_only,
     })
+}
+
+/// The anchor of a node's own bytes, as the advance CAS reads it off the open
+/// row: the locator's `region_hash`, or the content fingerprint of a node with
+/// no locator.
+fn own_bytes_anchor(core: &hylla_model::NodeCore) -> hylla_model::HashHex {
+    match &core.locator {
+        Some(locator) => locator.region_hash.clone(),
+        None => {
+            hylla_model::content_fingerprint(&core.kind, &core.name, core.content.as_deref(), None)
+        }
+    }
+}
+
+/// Marks a carried accepted summary `review_due`: it was written for an
+/// earlier version of bytes the edit changed. Returns the blob to write and
+/// whether it changed. A record that is no accepted summary, or one already
+/// marked, is returned as it was.
+fn mark_carried_summary_due(blob: Option<String>) -> Result<(Option<String>, bool), SqliteError> {
+    let Some(json) = blob else {
+        return Ok((None, false));
+    };
+    let mut enrichment: hylla_model::Enrichment = serde_json::from_str(&json)?;
+    if enrichment.status != hylla_model::EnrichmentStatus::Enriched || enrichment.review_due {
+        return Ok((Some(json), false));
+    }
+    enrichment.review_due = true;
+    Ok((Some(serde_json::to_string(&enrichment)?), true))
 }
 
 /// The open-row count and the last bounds of a node, as
@@ -659,6 +712,8 @@ fn validate_and_plan_open(
         first_edit: false,
         // No prior open row to guard on; the write leg is a plain INSERT.
         open_start: 0,
+        // An open edits no prior row, so it marks nothing.
+        marks_review_due: false,
         // The fresh node's OWN enrichment (projected via the shared json_extract
         // INSERT), not carried from a prior row — a create has no predecessor.
         carried_enrichment: o
@@ -759,6 +814,7 @@ fn insert_working_row(
 /// every op in the fold has passed [`validate_and_plan`].
 fn execute_plan(
     tx: &Connection,
+    layout: Layout,
     op: &WorkingSetOp,
     plan: &AdvancePlan,
 ) -> Result<u64, SqliteError> {
@@ -791,7 +847,7 @@ fn execute_plan(
         WorkingSetOp::Close(_) => {
             SnapshotWindow::open(op.expected_snapshot()).close(new_snapshot)?;
             tx.execute(
-                node_rows::CLOSE_AT_ADVANCE_SQL,
+                node_rows::CLOSE_AT_ADVANCE_SQL.get(layout),
                 (
                     new_snapshot.value(),
                     scope_kind,
@@ -808,10 +864,11 @@ fn execute_plan(
             // FIRST edit: close the committed row at working(N,1) (forward guard
             // via the domain model, never a raw `<`), then insert ONE new
             // working row carrying the committed row's enrichment forward
-            // (structural edit never mints or drops enrichment).
+            // (structural edit never mints or drops enrichment; the plan marked
+            // it `review_due` when the node's bytes changed).
             SnapshotWindow::open(req.expected_snapshot).close(new_snapshot)?;
             tx.execute(
-                node_rows::CLOSE_AT_ADVANCE_SQL,
+                node_rows::CLOSE_AT_ADVANCE_SQL.get(layout),
                 (
                     new_snapshot.value(),
                     scope_kind,
@@ -827,10 +884,11 @@ fn execute_plan(
 
         WorkingSetOp::Advance(req) => {
             // IN-PLACE advance: UPDATE the open working row's snapshot + content
-            // fields; NO new row (the identity's row count is unchanged) and the
-            // enrichment columns are left intact (a working edit never rewrites
-            // enrichment). The `snapshot_start = ?` guard makes a 0-row update
-            // impossible (the CAS already proved the open row), never silent.
+            // fields; NO new row (the identity's row count is unchanged). The
+            // enrichment columns are left intact unless the plan marked the
+            // carried summary `review_due`. The `snapshot_start = ?` guard makes
+            // a 0-row update impossible (the CAS already proved the open row),
+            // never silent.
             let node = &req.node;
             let new_file_path = node
                 .core
@@ -850,7 +908,7 @@ fn execute_plan(
             // (e.g. one grafted forward on the first edit or written via
             // `apply`). It travels with the row untouched.
             tx.execute(
-                node_rows::ADVANCE_IN_PLACE_SQL,
+                node_rows::ADVANCE_IN_PLACE_SQL.get(layout),
                 (
                     new_snapshot.value(),
                     node.core.kind.as_str(),
@@ -863,6 +921,9 @@ fn execute_plan(
                     branch,
                     node_id,
                     plan.open_start,
+                    plan.marks_review_due
+                        .then(|| plan.carried_enrichment.clone())
+                        .flatten(),
                 ),
             )?;
             Ok(0)
@@ -1178,6 +1239,7 @@ fn validate_and_plan_edge_close(
 /// op in the fold has passed its read-plan leg.
 fn execute_edge_plan(
     tx: &Connection,
+    layout: Layout,
     op: &WorkingSetOp,
     plan: &EdgePlan,
 ) -> Result<u64, SqliteError> {
@@ -1247,7 +1309,7 @@ fn execute_edge_plan(
             let relation_kind = c.relation_kind.as_deref().unwrap_or("");
             SnapshotWindow::open(c.expected_snapshot).close(plan.new_snapshot)?;
             tx.execute(
-                edge_rows::CLOSE_AT_ADVANCE_SQL,
+                edge_rows::CLOSE_AT_ADVANCE_SQL.get(layout),
                 (
                     plan.new_snapshot.value(),
                     scope_kind,
@@ -1496,7 +1558,7 @@ impl SqliteStorage {
                     let closed = op.is_close();
                     let report = match plan {
                         OpPlan::Node(node_plan) => {
-                            let windows_closed = execute_plan(&tx, op, node_plan)?;
+                            let windows_closed = execute_plan(&tx, layout, op, node_plan)?;
                             WorkingAdvanceReport {
                                 new_snapshot: node_plan.new_snapshot,
                                 // A close never inserts a row, so it is never a
@@ -1507,7 +1569,7 @@ impl SqliteStorage {
                             }
                         }
                         OpPlan::Edge(edge_plan) => {
-                            let windows_closed = execute_edge_plan(&tx, op, edge_plan)?;
+                            let windows_closed = execute_edge_plan(&tx, layout, op, edge_plan)?;
                             WorkingAdvanceReport {
                                 new_snapshot: edge_plan.new_snapshot,
                                 // Edge legs never carry a node first-edit (no committed→
@@ -2383,6 +2445,196 @@ mod tests {
         assert_eq!(enr.status, EnrichmentStatus::Enriched);
         assert_eq!(enr.review_pass, 7);
         assert!(enr.review_due);
+    }
+
+    /// An enrichment record of `status` as a submit writes it: not due.
+    fn summary_record(status: EnrichmentStatus) -> Enrichment {
+        Enrichment {
+            algo_provenance: "llm-summary@v1".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status,
+            summary: "grounded".into(),
+        }
+    }
+
+    /// The `review_due` column of `id`'s open row, as a filter over the
+    /// column reads it.
+    async fn open_review_due_column(store: &SqliteStorage, id: &str) -> Option<i64> {
+        let mut rows = store
+            .conn
+            .query(
+                &format!(
+                    "SELECT review_due FROM nodes WHERE node_id = ?1 AND {open}",
+                    open = open_sql("")
+                ),
+                [id],
+            )
+            .await
+            .expect("review_due query");
+        let row = rows.next().await.expect("row").expect("one open row");
+        row.get(0).expect("review_due")
+    }
+
+    /// A first edit carries the committed summary onto the new version. When
+    /// the edit changed the node's own bytes (its `region_hash`), the carried
+    /// summary no longer describes it: the new row is marked `review_due`, in
+    /// the blob and in the column alike. A node that only moved keeps its
+    /// `region_hash` and is not marked; a record that is no summary is never
+    /// marked. The old version keeps the record written for it.
+    #[tokio::test]
+    async fn a_first_edit_marks_the_carried_summary_due_only_when_the_nodes_bytes_changed() {
+        let committed = Snapshot::committed(2).unwrap();
+        let cases = [
+            (
+                "edited",
+                Some(EnrichmentStatus::Enriched),
+                REGION_B,
+                Some(true),
+            ),
+            (
+                "moved",
+                Some(EnrichmentStatus::Enriched),
+                REGION_A,
+                Some(false),
+            ),
+            (
+                "ineligible",
+                Some(EnrichmentStatus::EnrichmentIneligible),
+                REGION_B,
+                Some(false),
+            ),
+            ("bare", None, REGION_B, None),
+        ];
+        for (segment, status, new_region, due) in cases {
+            let (store, a) = fresh().await;
+            let scope = Scope::Artifact(a.clone());
+            let mut seed = located_node(&a, segment, committed.value(), "committed", REGION_A);
+            seed.enrichment = status.map(summary_record);
+            store
+                .apply(changeset(&a, seed.clone()))
+                .await
+                .expect("apply the committed node");
+            let id = seed.core.id.clone();
+
+            store
+                .advance_working(WorkingAdvance {
+                    node: located_node(&a, segment, 0, "edit", new_region),
+                    expected_snapshot: committed,
+                    expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+                })
+                .await
+                .expect("first edit");
+
+            let head = store.get_node(&scope, &id).await.expect("head node");
+            assert_eq!(
+                head.enrichment.as_ref().map(|e| e.review_due),
+                due,
+                "{segment}: the carried record's mark"
+            );
+            assert_eq!(
+                head.enrichment.map(|e| Enrichment {
+                    review_due: false,
+                    ..e
+                }),
+                seed.enrichment,
+                "{segment}: the record is otherwise carried as it was"
+            );
+            assert_eq!(
+                open_review_due_column(&store, id.as_str()).await,
+                due.map(i64::from),
+                "{segment}: the review_due column agrees with the blob"
+            );
+            let old = hylla_storage::Storage::get_node_at(&store, &scope, &id, committed)
+                .await
+                .expect("the old version");
+            assert_eq!(
+                old.enrichment, seed.enrichment,
+                "{segment}: the old version keeps the record written for it"
+            );
+        }
+    }
+
+    /// A first edit that only moved a node leaves its summary unmarked; a later
+    /// edit in the same session that changes its bytes marks it then. Once
+    /// marked, a further edit keeps the mark.
+    #[tokio::test]
+    async fn an_in_place_edit_marks_the_carried_summary_due_when_the_nodes_bytes_change() {
+        let (store, a) = fresh().await;
+        let scope = Scope::Artifact(a.clone());
+        let committed = Snapshot::committed(2).unwrap();
+        let mut seed = located_node(&a, "n", committed.value(), "committed", REGION_A);
+        seed.enrichment = Some(summary_record(EnrichmentStatus::Enriched));
+        store
+            .apply(changeset(&a, seed.clone()))
+            .await
+            .expect("apply the committed node");
+        let id = seed.core.id.clone();
+
+        let mut expected = (committed, REGION_A);
+        for (step, new_region, due) in [
+            ("moved on the first edit", REGION_A, false),
+            ("its bytes changed in place", REGION_B, true),
+            ("edited back in place", REGION_A, true),
+        ] {
+            let report = store
+                .advance_working(WorkingAdvance {
+                    node: located_node(&a, "n", 0, "edit", new_region),
+                    expected_snapshot: expected.0,
+                    expected_region_hash: HashHex::parse(expected.1).unwrap(),
+                })
+                .await
+                .expect("advance");
+            let head = store.get_node(&scope, &id).await.expect("head node");
+            assert_eq!(
+                head.enrichment.as_ref().map(|e| e.review_due),
+                Some(due),
+                "{step}: the carried summary's mark"
+            );
+            assert_eq!(
+                open_review_due_column(&store, id.as_str()).await,
+                Some(i64::from(due)),
+                "{step}: the review_due column agrees with the blob"
+            );
+            expected = (report.new_snapshot, new_region);
+        }
+    }
+
+    /// A locator-less node has no `region_hash`: its own bytes are its content
+    /// fingerprint, so a changed content marks its carried summary and an
+    /// unchanged one does not.
+    #[tokio::test]
+    async fn a_locator_less_edit_marks_the_carried_summary_due_when_its_content_changed() {
+        let committed = Snapshot::committed(1).unwrap();
+        for (new_content, due) in [("paper-v2", true), ("paper-v1", false)] {
+            let (store, a) = fresh().await;
+            let scope = Scope::Artifact(a.clone());
+            let mut seed = unlocated_node(&a, "paper", committed.value(), "paper-v1");
+            seed.enrichment = Some(summary_record(EnrichmentStatus::Enriched));
+            store
+                .apply(changeset(&a, seed.clone()))
+                .await
+                .expect("apply the committed node");
+            store
+                .advance_working(WorkingAdvance {
+                    node: unlocated_node(&a, "paper", 0, new_content),
+                    expected_snapshot: committed,
+                    expected_region_hash: seed.core.content_fingerprint(),
+                })
+                .await
+                .expect("first edit");
+            let head = store
+                .get_node(&scope, &seed.core.id)
+                .await
+                .expect("head node");
+            assert_eq!(
+                head.enrichment.as_ref().map(|e| e.review_due),
+                Some(due),
+                "{new_content}: the carried summary's mark"
+            );
+        }
     }
 
     /// Wt1 fix-round: a node COMMITTED with `veracity = Some(0.5)` via `apply`

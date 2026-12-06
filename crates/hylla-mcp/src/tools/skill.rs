@@ -1860,7 +1860,6 @@ mod tests {
                                 request_digest: digest.clone(),
                                 write_digest: digest.clone(),
                                 changes: batch.clone(),
-                                retained_summary_invalidations: Vec::new(),
                                 embeddings: Vec::new(),
                                 payload_version: 1,
                                 receipt_seed: Vec::new(),
@@ -4789,7 +4788,7 @@ mod tests {
         .expect("land the finding that flags the workflow");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
-        let seed = hylla_deps::dep_package_id(&artifact, "cargo", "root", "1.0.0");
+        let seed = hylla_deps::dep_package_id(&artifact, "cargo", &packages[0]);
         let pin = format!("snapshot:{}", Snapshot::committed(1).unwrap().value());
         let out = server
             .run_skill_run(SkillRunParams {
@@ -4807,9 +4806,9 @@ mod tests {
         assert_eq!(
             out.group.nodes,
             vec![
-                hylla_deps::dep_package_id(&artifact, "cargo", "root", "1.0.0").to_string(),
-                hylla_deps::dep_package_id(&artifact, "cargo", "a", "1.0.0").to_string(),
-                hylla_deps::dep_package_id(&artifact, "cargo", "b", "1.0.0").to_string(),
+                hylla_deps::dep_package_id(&artifact, "cargo", &packages[0]).to_string(),
+                hylla_deps::dep_package_id(&artifact, "cargo", &packages[1]).to_string(),
+                hylla_deps::dep_package_id(&artifact, "cargo", &packages[2]).to_string(),
             ]
         );
         assert!(
@@ -5020,7 +5019,14 @@ version = "1.0.0"
 
         // Now run the skill over the INGESTED corpus.
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
-        let seed = dep_package_id(&artifact, "cargo", "root", "1.0.0");
+        // The lock writes no source, so each package is a path pin.
+        let path_pin = |package: &str| hylla_deps::LockedDep {
+            package: package.into(),
+            version: "1.0.0".into(),
+            source: hylla_deps::LockSource::Path(None),
+            checksums: Vec::new(),
+        };
+        let seed = dep_package_id(&artifact, "cargo", &path_pin("root"));
         let pin = format!("snapshot:{}", Snapshot::committed(1).unwrap().value());
         let out = server
             .run_skill_run(SkillRunParams {
@@ -5039,9 +5045,9 @@ version = "1.0.0"
         assert_eq!(
             out.group.nodes,
             vec![
-                dep_package_id(&artifact, "cargo", "root", "1.0.0").to_string(),
-                dep_package_id(&artifact, "cargo", "a", "1.0.0").to_string(),
-                dep_package_id(&artifact, "cargo", "b", "1.0.0").to_string(),
+                dep_package_id(&artifact, "cargo", &path_pin("root")).to_string(),
+                dep_package_id(&artifact, "cargo", &path_pin("a")).to_string(),
+                dep_package_id(&artifact, "cargo", &path_pin("b")).to_string(),
             ],
             "the depends_on group traces the ingested lockfile chain"
         );
@@ -5069,7 +5075,7 @@ version = "1.0.0"
                 branch: artifact.branch.to_string(),
                 version_pin: Some("@LATEST".into()),
                 version_range: None,
-                seeds: vec![dep_package_id(&artifact, "cargo", "root", "1.0.0").to_string()],
+                seeds: vec![dep_package_id(&artifact, "cargo", &path_pin("root")).to_string()],
             })
             .await
             .expect("unpinned skill run");

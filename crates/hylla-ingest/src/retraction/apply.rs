@@ -17,7 +17,7 @@
 //! - records the raw evidence via [`Storage::record_external_facts`] (the
 //!   append-only, DOI-keyed poisoning-defense trail, NOT a graph write).
 //!
-//! # Split write shape (W3 / G7 / H6)
+//! # Split write shape
 //! The two legs are SEPARATE storage calls by contract: a `VeracityWrite` batch
 //! carries ONLY its anchored paper root (a stowaway notice/edge would ride an
 //! unguarded in-place upsert), and structural mints carry ONLY the notice/edge
@@ -57,7 +57,7 @@ use super::{RetractionError, RetractionEvent, RetractionSource, normalize_doi};
 /// authority-sourced weight write, distinct from a tree-sitter/LLM edge.
 const RETRACTION_ALGO: &str = "retraction-ingest@0.1.0";
 
-/// Bounded fresh-read CAS retry cap for one paper root's veracity flip (W1).
+/// Bounded fresh-read CAS retry cap for one paper root's veracity flip.
 /// A [`StorageError::CasDrift`] means a concurrent writer advanced the paper
 /// between this pipeline's read and its [`Storage::apply_cas`]; the fix is to
 /// RE-READ, rebuild the anchor off the new open row, and re-issue — NOT to
@@ -107,12 +107,12 @@ pub struct RetractionApplyReport {
     pub veracity_writes: u64,
     /// Previously-open version windows closed by the STRUCTURAL leg's atomic
     /// `apply` (notice/edge identity-triple re-open) — the real-time-travel
-    /// proof for the provenance graft (L6: split from the veracity axis so a
+    /// proof for the provenance graft (split from the veracity axis so a
     /// caller can attribute each closed window to the leg that closed it).
     pub structural_windows_closed: u64,
     /// Previously-open version windows closed by the VERACITY CAS leg (a paper
     /// root's prior `veracity` row window-closed as the flip lands) — the
-    /// real-time-travel proof for the veracity axis (L6: split from the
+    /// real-time-travel proof for the veracity axis (split from the
     /// structural axis; a pre-flip `as_of` read still sees the old value).
     pub veracity_windows_closed: u64,
     /// External-fact evidence rows appended (one per matched event).
@@ -124,7 +124,7 @@ pub struct RetractionApplyReport {
     /// DOIs with NO in-scope binding whose bindings ALL resolved to a DIFFERENT
     /// artifact than the run's target (artifact scoping): pushed
     /// ONLY when `in_scope` is EMPTY — a DOI with even one in-scope binding is
-    /// PROCESSED, so it never appears here (L5 truth: a processed DOI is never a
+    /// PROCESSED, so it never appears here (a processed DOI is never a
     /// skipped DOI). Counted + surfaced (NO SILENT CAPS) rather than silently
     /// rewritten at the wrong artifact's band. Ascending, deduped.
     pub skipped_out_of_scope: Vec<String>,
@@ -158,10 +158,10 @@ pub struct RetractionApplyReport {
     /// foreign node is NEVER closed/overwritten (that would be an unguarded
     /// side-write of someone else's node) — the DOI is reported here and skipped
     /// entirely, siblings unaffected. Empty unless a node-id segment collision
-    /// exists (the escaping class itself stays routed to AF8).
+    /// exists (the escaping class itself stays out of scope here).
     pub notice_collisions: Vec<RetractionNoticeCollision>,
     /// Paper roots whose veracity CAS lost `MAX_CAS_ATTEMPTS` drift races in a
-    /// row (W1): a persistently-contended root, surfaced typed so the run
+    /// row: a persistently-contended root, surfaced typed so the run
     /// continues to every other DOI while the loser is auditable — never a
     /// silent drop and never a whole-run abort.
     pub retry_exhausted: Vec<RetractionExhaustion>,
@@ -172,13 +172,13 @@ pub struct RetractionApplyReport {
     /// that no re-read clears, so it is recorded on the first attempt with the
     /// adapter's remedy intact rather than reduced to an attempt count.
     pub working_band_refused: Vec<RetractionWorkingBandRefusal>,
-    /// Total genuine-DRIFT CAS rebuilds across the whole run (W1) — a re-read +
+    /// Total genuine-DRIFT CAS rebuilds across the whole run — a re-read +
     /// re-anchor + re-issue after a [`StorageError::CasDrift`]. `0` on an
     /// uncontended run (the idempotent re-run proof: read-check-skip issues NO
     /// CAS, so this stays `0` — no churn).
     pub cas_retries: u64,
-    /// Per-DOI DISAGREEMENTS this run resolved (NO SILENT CAPS, orch
-    /// ruling 2026-07-14): every matched DOI whose events carried MORE
+    /// Per-DOI DISAGREEMENTS this run resolved (NO SILENT CAPS): every
+    /// matched DOI whose events carried MORE
     /// THAN ONE distinct [`super::RetractionKind`]. The winner was chosen
     /// deterministically (`select_winner`) and EVERY event still recorded as
     /// evidence, but the disagreement is surfaced here — count = `.len()`, never
@@ -189,7 +189,7 @@ pub struct RetractionApplyReport {
 
 /// One same-DOI retraction DISAGREEMENT resolved in a sync run: >1 distinct
 /// lifecycle [`super::RetractionKind`] asserted for the same paper across the
-/// three sources (orch ruling 2026-07-14). Recorded so a caller can audit WHY a
+/// three sources. Recorded so a caller can audit WHY a
 /// paper's veracity took a particular value when sources disagreed — the losing
 /// assertions are still in `external_facts`, this is the resolved summary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -261,7 +261,7 @@ pub struct RetractionNoticeCollision {
 }
 
 /// One paper root whose veracity CAS exhausted `MAX_CAS_ATTEMPTS` drift
-/// rebuilds (W1). A persistently-contended root, surfaced typed + non-fatal so
+/// rebuilds. A persistently-contended root, surfaced typed + non-fatal so
 /// the run finishes every other DOI and the loser is auditable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetractionExhaustion {
@@ -317,8 +317,7 @@ pub enum RetractionApplyError {
         /// The offending DOI.
         doi: String,
     },
-    /// M-D1b ruling 6 (up-front committedness, NIT consistency w/ the ingest
-    /// entry): the run's meta-derived FLOOR `snapshot` is NOT COMMITTED — a
+    /// Up-front committedness, as at the ingest entry: the run's meta-derived FLOOR `snapshot` is NOT COMMITTED — a
     /// working sub-sequence (`value % SCALE != 0`) or a negative multiple of
     /// [`Snapshot::SCALE`]. The head-aware band derivation floors on
     /// `snapshot.band()`, which SILENTLY TRUNCATES a working floor's
@@ -328,7 +327,7 @@ pub enum RetractionApplyError {
     /// pure no-op typed reject. Production callers always pass a committed
     /// meta floor, so this never fires on the real path.
     #[error(
-        "retraction rejected: run floor snapshot {attempted} is not committed (not a NON-NEGATIVE integer multiple of {scale}; a working/negative floor would silently band-truncate, M-D1b)"
+        "retraction rejected: run floor snapshot {attempted} is not committed (not a NON-NEGATIVE integer multiple of {scale}; a working/negative floor would silently band-truncate)"
     )]
     NonCommittedFloor {
         /// The non-committed floor snapshot value the run was invoked with.
@@ -337,7 +336,7 @@ pub enum RetractionApplyError {
         scale: i64,
     },
     /// A veracity `apply_cas` batch was built carrying a row that is NOT its
-    /// anchored paper root — an extra node, an edge, or an eviction (W3/G7/H6).
+    /// anchored paper root — an extra node, an edge, or an eviction.
     /// A `VeracityWrite` batch must carry EXACTLY its anchored, `veracity`-KEPT
     /// roots (structural mints ride plain `apply`), because `write_batch` upserts
     /// any unanchored node/edge IN PLACE with NO CAS protection — the silent
@@ -354,7 +353,7 @@ pub enum RetractionApplyError {
     },
 }
 
-/// One matched paper root's pending veracity flip (W1/W3), collected while the
+/// One matched paper root's pending veracity flip, collected while the
 /// DOI groups are walked and drained AFTER the structural mints land. Carries
 /// only identity + intent, never a pre-read row: the CAS reads the paper FRESH
 /// per attempt ([`write_veracity_cas`]) so a stale read can never anchor the
@@ -371,7 +370,7 @@ struct VeracityIntent {
 }
 
 /// A resolved DOI group's WRITE PLAN, built in phase 1 (evidence + idempotency
-/// decided) and emitted in phase 2 at the head-aware run band (M1). Separating
+/// decided) and emitted in phase 2 at the head-aware run band. Separating
 /// planning from stamping is what lets the band derive off the MAX matched HEAD
 /// (unknown until every group is read) without re-walking storage.
 struct PlannedGroup {
@@ -387,7 +386,7 @@ struct PlannedGroup {
     target_v: Option<f32>,
     /// The winner's `depends_on` verb ([`super::RetractionKind::verb`]).
     verb: &'static str,
-    /// An identical notice already exists at HEAD ⇒ NOT re-minted (L3: preserves
+    /// An identical notice already exists at HEAD ⇒ NOT re-minted (this preserves
     /// a real `hylla_submit_summary` enrichment).
     notice_exists: bool,
     /// Per-paper-root actions to emit.
@@ -395,7 +394,7 @@ struct PlannedGroup {
 }
 
 /// One planned paper-root action within a [`PlannedGroup`]: which legs still
-/// need to run after the M2 idempotency split (veracity write vs verb edge are
+/// need to run after the idempotency split (veracity write vs verb edge are
 /// independently skippable).
 struct PlannedBinding {
     /// The paper root node the edge points at + veracity flips.
@@ -408,7 +407,7 @@ struct PlannedBinding {
 }
 
 /// True when a `from → to` edge with `relation_kind == verb` is OPEN at HEAD —
-/// the second half of the M2 idempotency key (veracity equality ALONE is not a
+/// the second half of the idempotency key (veracity equality ALONE is not a
 /// no-op; the winner's verb edge must also already exist). Endpoint-filtered so
 /// the scan is bounded to edges between exactly this notice + paper.
 async fn edge_present_at_head<S>(
@@ -451,7 +450,7 @@ where
 /// corpus-scoped binding is a corrupt registry row (paper roots are
 /// artifact-scoped) and fails loud.
 ///
-/// # Split write shape (W3 / G7 / H6)
+/// # Split write shape
 /// Structural mints — the `external.RetractionNotice` node + the verb edge —
 /// ride plain [`Storage::apply`] per scope (identity-triple upsert, idempotent
 /// re-run). The veracity flip rides [`Storage::apply_cas`] under
@@ -461,7 +460,7 @@ where
 /// per paper root (not a multi-node batch) so a single contended root never
 /// blocks another DOI's write.
 ///
-/// # Lost-update-free veracity (W1)
+/// # Lost-update-free veracity
 /// Each flip reads the paper's open row, anchors on `snapshot_start` +
 /// [`NodeCore::content_fingerprint`], and CAS-writes forward. A concurrent
 /// writer that advanced the paper between read and write drifts the CAS
@@ -482,9 +481,9 @@ where
 /// band N → the rerun derives N+1 and lands), so a committed head never
 /// forward-blocks. `forward_blocked` now records ONLY a residual concurrent-race
 /// advance in the CAS. A matched head at a NON-committed working band is
-/// `working_band_blocked` (M3) — refused, never clobbered.
+/// `working_band_blocked` — refused, never clobbered.
 ///
-/// # Same-DOI conflict resolution (orch ruling 2026-07-14)
+/// # Same-DOI conflict resolution
 /// Events are GROUPED by normalized DOI FIRST, so multiple assertions for one
 /// paper never race to a silent order-dependent last-write-wins. Per DOI: EVERY
 /// event is recorded in `external_facts` (provenance complete), but exactly ONE
@@ -508,10 +507,10 @@ pub async fn apply_retractions<S>(
 where
     S: Storage + ?Sized,
 {
-    // M-D1b ruling 6: validate the meta-derived FLOOR is COMMITTED UP FRONT —
+    // Validate the meta-derived FLOOR is COMMITTED UP FRONT —
     // before any group read/write — so a working/negative floor is a pure
     // no-op typed reject rather than a silent band-truncate at derivation. The
-    // NIT-consistency mirror of the ingest entry's committedness guard.
+    // mirror of the ingest entry's committedness guard.
     if snapshot.is_working() || snapshot.value() < 0 {
         return Err(RetractionApplyError::NonCommittedFloor {
             attempted: snapshot.value(),
@@ -536,7 +535,7 @@ where
 
     // ---- PHASE 1: resolve every DOI group, record evidence, decide idempotency
     // and PLAN the writes — WITHOUT stamping a band. Head-aware band derivation
-    // (M1) needs the max matched-HEAD band, known only after every group is read.
+    // needs the max matched-HEAD band, known only after every group is read.
     let mut planned: Vec<PlannedGroup> = Vec::new();
     let mut max_head_band: Option<i64> = None;
 
@@ -547,7 +546,7 @@ where
             continue;
         }
 
-        // Partition bindings by the run target (W2): only a binding under
+        // Partition bindings by the run target: only a binding under
         // `target` participates; a corpus binding is corrupt (fail-loud); an
         // artifact binding for a DIFFERENT artifact is out-of-scope (reported,
         // never written at the wrong band).
@@ -563,12 +562,12 @@ where
             }
         }
         if in_scope.is_empty() {
-            // L5: a DOI with NO in-scope binding does not participate — no
+            // A DOI with NO in-scope binding does not participate — no
             // facts, no writes. Reported `skipped_out_of_scope` ONLY because it
             // was bound under OTHER artifact(s) (a truly unbound DOI already
             // `continue`d as `unmatched` above). A DOI with even ONE in-scope
             // binding is PROCESSED and never reaches here — so a processed DOI
-            // never appears in a skipped vector (the L5 truth).
+            // never appears in a skipped vector.
             if saw_out_of_scope {
                 report.skipped_out_of_scope.push(doi.clone());
             }
@@ -610,7 +609,7 @@ where
             });
         }
 
-        // L7: ONE physical notice per DOI group (deterministic id in
+        // ONE physical notice per DOI group (deterministic id in
         // (target, doi)); N edges (one per bound paper root). The verb rides the
         // EDGE, so the notice is verb-independent.
         let scope = Scope::Artifact(target.clone());
@@ -622,10 +621,10 @@ where
         let target_v = veracity_for(winner.kind);
         let verb = winner.kind.verb();
 
-        // M4: notice-id existence probe. A FOREIGN-kind node at the deterministic
+        // Notice-id existence probe. A FOREIGN-kind node at the deterministic
         // id is a COLLISION — report + skip the whole DOI, NEVER close/overwrite
         // it (minting would ON CONFLICT clobber someone else's node with no CAS).
-        // An existing notice of the right kind is re-used (L3: no enrichment-
+        // An existing notice of the right kind is re-used (no enrichment-
         // nulling re-upsert). Probed ONCE per DOI here (not per binding).
         let notice_head = match storage.get_node(&scope, &notice_id).await {
             Ok(existing) => Some(existing),
@@ -654,7 +653,7 @@ where
         for binding in in_scope {
             let paper_head = storage.get_node(&binding.scope, &binding.node_id).await?;
 
-            // M3: a matched HEAD at a NON-committed working band cannot take a
+            // A matched HEAD at a NON-committed working band cannot take a
             // committed veracity band without corrupting a live GDD session —
             // report + skip this root (both legs), siblings unaffected.
             if paper_head.version.snapshot_start.is_working() {
@@ -673,7 +672,7 @@ where
                 edge_present_at_head(storage, &binding.scope, &notice_id, &binding.node_id, verb)
                     .await?;
 
-            // M2 idempotency key: FULLY idempotent ONLY when veracity AND the
+            // Idempotency key: FULLY idempotent ONLY when veracity AND the
             // winner's verb edge already exist at HEAD. Veracity-equal-but-edge-
             // absent (Concern→Corrected) is NOT idempotent — the edge still mints.
             // Deduped per DOI; a mixed-binding DOI reports here for its skipped
@@ -696,7 +695,7 @@ where
         }
 
         if !group_bindings.is_empty() {
-            // M1: a RE-USED notice's HEAD band also floors the derived band so a
+            // A RE-USED notice's HEAD band also floors the derived band so a
             // fresh edge from it never predates its own source node.
             if notice_exists && let Some(nb) = notice_band {
                 max_head_band = Some(max_head_band.map_or(nb, |m| m.max(nb)));
@@ -714,7 +713,7 @@ where
         }
     }
 
-    // ---- PHASE 2: derive the head-aware run band (M1), then stamp + emit. The
+    // ---- PHASE 2: derive the head-aware run band, then stamp + emit. The
     // caller's `snapshot` is the meta-derived FLOOR; the effective band is
     // forward of every matched HEAD, so a crashed-then-changed-winner rerun
     // CONVERGES (derives HEAD+1) instead of forward-blocking. No matched head ⇒
@@ -804,7 +803,7 @@ where
         report.scopes_applied += 1;
     }
 
-    // Veracity flips: one CAS per paper root (W1 lost-update-free), reading the
+    // Veracity flips: one CAS per paper root (lost-update-free), reading the
     // paper fresh + retrying on drift. A drift/exhaustion/concurrent-forward is
     // REPORTED, never fatal, so every remaining DOI still runs.
     for intent in &veracity_intents {
@@ -816,7 +815,7 @@ where
         report.facts_recorded = facts.len() as u64;
     }
 
-    // M1: persist the band advance ONLY when a write actually landed. No
+    // Persist the band advance ONLY when a write actually landed. No
     // `settled_idempotent` heuristic — head-aware derivation makes a later event
     // converge off the paper HEAD even when meta stays stale, so an all-skip
     // rerun advances NOTHING (zero phantom bands). Ordered LAST, after every
@@ -836,13 +835,13 @@ where
 /// the meta FLOOR so a later lifecycle event derives past this run without
 /// re-reading history.
 ///
-/// # Why the ATOMIC op (D1b / AF7(i))
+/// # Why the ATOMIC op
 /// The head-aware derivation (phase 2) stays exactly as-is — `snapshot` is
 /// already forward-of-every-matched-HEAD; ONLY the persist leg swaps. The old
 /// `get_artifact`-check-then-`upsert_artifact` idiom was a read-check-then-write
 /// LOST UPDATE: a concurrent structural ingest advancing the same
 /// `(artifact, branch)` between our read and our write clobbered it with our
-/// lower band landing last (AF7(i)). [`Storage::advance_artifact_latest_version`]
+/// lower band landing last. [`Storage::advance_artifact_latest_version`]
 /// folds read+band-compare+write into ONE atomic backend op, so the head is
 /// monotonic under concurrency. It band-compares (`> latest_version.band()`),
 /// PRESERVES an existing `display_name`, and SEEDS a missing row with
@@ -870,7 +869,7 @@ where
 ///
 /// # Crash-safety ordering (why LAST)
 /// Called AFTER every structural + veracity write lands, and ONLY on a real
-/// write (M1: no settled-idempotent advance). A crash BETWEEN the writes and this
+/// write (no settled-idempotent advance). A crash BETWEEN the writes and this
 /// persist leaves `latest_version` stale — but head-aware band derivation reads
 /// the paper HEAD directly, so a rerun still derives a forward band and CONVERGES
 /// even with a stale meta; no phantom band is needed. The reverse order (band
@@ -897,7 +896,7 @@ where
     Ok(())
 }
 
-/// Flips ONE paper root's `veracity` via a lost-update-free CAS (W1). Reads the
+/// Flips ONE paper root's `veracity` via a lost-update-free CAS. Reads the
 /// paper's open row FRESH, returns cleanly on an already-target row (a concurrent
 /// satisfy — phase 1 owns idempotency accounting), reports a concurrent-forward
 /// advance, else anchors on `snapshot_start` +
@@ -933,7 +932,7 @@ where
         let head = storage.get_node(&intent.scope, &intent.node_id).await?;
 
         // Read-check-skip: already at target ⇒ no CAS. The pre-check (phase 1)
-        // already owns `skipped_idempotent` accounting via the M2 key (veracity
+        // already owns `skipped_idempotent` accounting via the idempotency key (veracity
         // AND verb edge); a veracity match observed HERE is a CONCURRENT satisfy
         // between phases — return cleanly WITHOUT a second report entry (the
         // edge leg, if it was needed, has already been minted structurally).
@@ -978,7 +977,7 @@ where
             nodes: vec![updated],
             edges: Vec::new(),
         };
-        // W3 wire guard: the batch must be EXACTLY its anchored root, no
+        // Wire guard: the batch must be EXACTLY its anchored root, no
         // stowaway node/edge/eviction (fail-loud on a construction regression).
         guard_veracity_batch(&cs, &anchors, &intent.node_id)?;
 
@@ -1031,7 +1030,7 @@ where
     }
 }
 
-/// Fail-loud guard for the W3/G7/H6 batch-shape obligation: a
+/// Fail-loud guard for the batch-shape obligation: a
 /// [`CasIntent::VeracityWrite`] batch must carry EXACTLY its anchored paper
 /// root(s) — no unanchored node, no edge, no eviction. `write_batch` upserts any
 /// stowaway IN PLACE with NO CAS protection (the silent side-write the contract
@@ -1049,7 +1048,7 @@ fn guard_veracity_batch(
             node_id: gated.to_string(),
         });
     }
-    // L8: a DUPLICATE node id in the batch is a deterministic CONSTRUCTION bug
+    // A DUPLICATE node id in the batch is a deterministic CONSTRUCTION bug
     // (the same paper root added twice) — it must fail LOUD here, not burn
     // MAX_CAS_ATTEMPTS drift rebuilds and masquerade as `retry_exhausted`. The
     // second copy would ON CONFLICT clobber the first with NO CAS protection,
@@ -1065,7 +1064,7 @@ fn guard_veracity_batch(
     Ok(())
 }
 
-/// Picks the WINNING event of a same-DOI group (orch ruling 2026-07-14) by a
+/// Picks the WINNING event of a same-DOI group by a
 /// TOTAL order, so a shuffled input always yields the same winner: (1) latest
 /// event date ([`parse_event_date`]; an absent/unparseable date sorts BELOW any
 /// real date via `Option`'s `None < Some`), then (2) source priority
@@ -1107,7 +1106,7 @@ fn source_priority(source: RetractionSource) -> u8 {
 /// in the same year) is ISO-ONLY and comes ONLY from a MISSING component: the US
 /// format has no partial form, so its month/day must be real calendar values, and
 /// an EXPLICIT ISO `00`/`0` is garbage, never a stealth partial. `None` (absent
-/// date OR any parse failure OR an OUT-OF-RANGE / bogus-zero component, M6) sorts
+/// date OR any parse failure OR an OUT-OF-RANGE / bogus-zero component) sorts
 /// BELOW every real date in [`select_winner`] — an undatable/garbage assertion can
 /// never be "latest" (e.g. `0/0/2200`). Parsing never errors the run: a date is
 /// provenance, not a veracity key (mirrors the parsers' best-effort date capture).
@@ -1120,7 +1119,7 @@ fn parse_event_date(ev: &RetractionEvent) -> Option<(i32, u32, u32)> {
         // US Retraction-Watch `M/D/YYYY`, optional trailing ` H:MM` time. A full
         // calendar date is REQUIRED (no partial form exists in this format), so
         // month/day must be real values — `0` is NOT a sentinel here, meaning
-        // `0/0/2200` is garbage and can never win "latest" (M6/N1).
+        // `0/0/2200` is garbage and can never win "latest".
         let head = raw.split_whitespace().next()?;
         let mut parts = head.split('/');
         let m: u32 = parts.next()?.parse().ok()?;
@@ -1137,7 +1136,7 @@ fn parse_event_date(ev: &RetractionEvent) -> Option<(i32, u32, u32)> {
         // ISO `YYYY` / `YYYY-MM` / `YYYY-MM-DD`. A MISSING component becomes the
         // `0` partial sentinel (orders before a full date in the same year); an
         // EXPLICIT `00`/`0` is out-of-range garbage → `None`, never a stealth
-        // partial (`2200-00-00` is undatable, not year-2200-partial) (M6/N1).
+        // partial (`2200-00-00` is undatable, not year-2200-partial).
         let mut parts = raw.split('-');
         let y: i32 = parts.next()?.parse().ok()?;
         let m: u32 = match parts.next() {
@@ -1182,6 +1181,23 @@ mod tests {
 
     use super::super::{RetractionEvent, RetractionKind, RetractionSource};
     use super::*;
+
+    /// The reject text names the rule itself and points at no plan label a
+    /// reader cannot open.
+    #[test]
+    fn the_non_committed_floor_text_states_the_rule_alone() {
+        let err = RetractionApplyError::NonCommittedFloor {
+            attempted: -1,
+            scale: Snapshot::SCALE,
+        };
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "retraction rejected: run floor snapshot -1 is not committed (not a NON-NEGATIVE integer multiple of {}; a working/negative floor would silently band-truncate)",
+                Snapshot::SCALE
+            )
+        );
+    }
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/me/paper", "main").unwrap()
@@ -1354,7 +1370,7 @@ mod tests {
         assert_eq!(facts[0].source, "retraction-watch");
     }
 
-    /// M-D1b ruling 6: a WORKING-band run floor is a typed reject BEFORE any
+    /// A WORKING-band run floor is a typed reject BEFORE any
     /// read/write — never a silent `band()` truncation of its sub-sequence.
     /// DISCRIMINATING: `working(5,7).band() == 5` would silently derive a band-5
     /// floor; the up-front guard refuses it, and the run is a pure no-op (the
@@ -1585,24 +1601,24 @@ mod tests {
         assert_eq!(d(None), None);
         assert_eq!(d(Some("  ")), None);
         assert_eq!(d(Some("not-a-date")), None);
-        // N1: `0` sentinel is ISO-MISSING-only. US M/D/YYYY has no partial form,
+        // `0` sentinel is ISO-MISSING-only. US M/D/YYYY has no partial form,
         // so a zero month/day is garbage → None (not a year-2200 partial).
         assert_eq!(d(Some("0/0/2200")), None);
         assert_eq!(d(Some("0/5/2020")), None);
         assert_eq!(d(Some("2/0/2020")), None);
-        // N1: an EXPLICIT ISO `00`/`0` is out-of-range garbage → None, never a
+        // An EXPLICIT ISO `00`/`0` is out-of-range garbage → None, never a
         // stealth partial that would order ahead of a real same-year date.
         assert_eq!(d(Some("2200-00-00")), None);
         assert_eq!(d(Some("2020-00")), None);
         assert_eq!(d(Some("2020-06-00")), None);
-        // N1: legit partial ISO still parses to the `0` sentinel.
+        // Legit partial ISO still parses to the `0` sentinel.
         assert_eq!(d(Some("2024")), Some((2024, 0, 0)));
         assert_eq!(d(Some("2024-06")), Some((2024, 6, 0)));
     }
 
     #[test]
     fn select_winner_rejects_bogus_zero_us_date_as_undatable() {
-        // N1: a Reinstated event dated `0/0/2200` (garbage US date) must LOSE to
+        // A Reinstated event dated `0/0/2200` (garbage US date) must LOSE to
         // a real Retracted@`2025-06-01` — the bogus far-future year can never
         // outrank a real date because it parses as undatable (None).
         let reinstated_bogus = ev_full(
@@ -1888,7 +1904,7 @@ mod tests {
         );
     }
 
-    // ---- W1/W3/W4 wire tests ---------------------------------------------
+    // ---- wire tests ---------------------------------------------------
 
     use std::num::NonZeroU32;
     use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -1919,7 +1935,7 @@ mod tests {
         /// shape that must surface as `retry_exhausted`, not a clobber.
         InPlace,
         /// A concurrent GDD session first-edits the paper into its working band
-        /// via `advance_working` — the AF7(h) TOCTOU shape the adapter's
+        /// via `advance_working` — the TOCTOU shape the adapter's
         /// `reject_working_clobber` gate exists for. Unlike the two drift modes
         /// this is PERMANENT: no re-read clears it while the session is live.
         WorkingBand,
@@ -2067,7 +2083,7 @@ mod tests {
             unimplemented!()
         }
         // Delegated (not unimplemented): `apply_retractions` now persists the
-        // band advance (D1b) via the atomic `advance_artifact_latest_version`, so
+        // band advance via the atomic `advance_artifact_latest_version`, so
         // the injector MUST proxy it to the real adapter for the CAS/drift tests
         // to reach that step (the trait default fails loud with
         // `ArtifactAdvanceUnsupported`). `upsert_artifact`/`get_artifact` stay
@@ -2119,7 +2135,7 @@ mod tests {
         ) -> Result<Page<Node>, StorageError> {
             unimplemented!()
         }
-        // Delegated (not unimplemented): phase 1's M2 idempotency key probes the
+        // Delegated (not unimplemented): phase 1's idempotency key probes the
         // verb edge at HEAD via `edges()`, so the injector must proxy it.
         fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
             Storage::edges(self.inner, q)
@@ -2149,7 +2165,7 @@ mod tests {
         }
     }
 
-    /// W1 concurrency: a retraction races a concurrent ingest that advances the
+    /// Concurrency: a retraction races a concurrent ingest that advances the
     /// matched paper between read and CAS. The CAS drifts ONCE, the bounded retry
     /// rebuilds its anchor off the ingest's new row, and the veracity lands
     /// FORWARD of it — final HEAD carries BOTH the ingest's structural content
@@ -2286,7 +2302,7 @@ mod tests {
         );
     }
 
-    /// W1 exhaustion: a persistently-drifting paper loses every bounded retry →
+    /// Exhaustion: a persistently-drifting paper loses every bounded retry →
     /// a typed `retry_exhausted` entry, while a SIBLING paper in the same run
     /// writes normally (other DOIs unaffected; the loser never clobbers).
     #[tokio::test]
@@ -2381,7 +2397,7 @@ mod tests {
         );
     }
 
-    /// W2 scoping: a DOI bound under artifact Y does NOT participate in a run
+    /// Scoping: a DOI bound under artifact Y does NOT participate in a run
     /// targeting artifact X — it is reported `skipped_out_of_scope` and Y's paper
     /// is left untouched (no write at the wrong band).
     #[tokio::test]
@@ -2410,7 +2426,7 @@ mod tests {
         assert_eq!(head_paper(&store).await.core.veracity, None);
     }
 
-    /// W3 batch-shape guard: [`guard_veracity_batch`] fail-loud rejects a batch
+    /// Batch-shape guard: [`guard_veracity_batch`] fail-loud rejects a batch
     /// carrying an edge OR an unanchored node, and accepts the well-formed
     /// single-root batch — the typed error path the pipeline's split prevents in
     /// practice but must lock against regressions.
@@ -2506,7 +2522,7 @@ mod tests {
             Err(RetractionApplyError::UnanchoredVeracityBatch { .. })
         ));
 
-        // L8: a DUPLICATE anchored node id (same root twice) → reject. Both
+        // A DUPLICATE anchored node id (same root twice) → reject. Both
         // copies ARE in the anchor map, so the old `contains_key`-only guard
         // would pass it; the second copy would ON CONFLICT clobber the first
         // unanchored. Must fail LOUD here, never burn CAS retries as
@@ -2518,7 +2534,7 @@ mod tests {
             Err(RetractionApplyError::UnanchoredVeracityBatch { .. })
         ));
 
-        // L10: a batch carrying an EVICTION → reject (a veracity CAS batch must
+        // A batch carrying an EVICTION → reject (a veracity CAS batch must
         // carry ONLY its anchored root; an eviction is an unguarded side-write).
         let with_evict = ChangeSet {
             scope: Scope::Artifact(artifact()),
@@ -2532,7 +2548,7 @@ mod tests {
         ));
     }
 
-    /// W1 idempotency: a crash-redo re-run (same events, same band) read-check-
+    /// Idempotency: a crash-redo re-run (same events, same band) read-check-
     /// skips the already-flipped paper — zero CAS churn (`cas_retries == 0`), the
     /// skip surfaced in the report.
     #[tokio::test]
@@ -2557,11 +2573,11 @@ mod tests {
         assert_eq!(head_paper(&store).await.core.veracity, Some(0.0));
     }
 
-    // ---- L1-L10 wire-fix probes ------------------------------------------
+    // ---- wire-fix probes -----------------------------------------------
 
     /// Derives the next committed band the SAME way
     /// `crate::release::next_committed_snapshot` does — band `latest_version+1`, or band 1 with
-    /// no artifact row — so a lifecycle test proves the P4 deadlock is killed by
+    /// no artifact row — so a lifecycle test proves the band deadlock is gone by
     /// deriving (never hardcoding) the band each run.
     async fn derive_band(store: &SqliteStorage, art: &ArtifactRef) -> Snapshot {
         match Storage::get_artifact(store, art).await {
@@ -2592,10 +2608,10 @@ mod tests {
         store
     }
 
-    /// L1 / P4: the full lifecycle — retract → reinstate → correction — with the
+    /// The full lifecycle — retract → reinstate → correction — with the
     /// band DERIVED from the artifact meta each run (as the CLI does). Each run
     /// PERSISTS its band advance, so the next event derives a strictly-forward
-    /// band and lands with ZERO forward blocks. Without the L1 persist, run 2
+    /// band and lands with ZERO forward blocks. Without the band persist, run 2
     /// would re-derive band 2, find the paper HEAD already there, and forward-
     /// block forever (the deadlock).
     #[tokio::test]
@@ -2634,7 +2650,7 @@ mod tests {
         assert_eq!(r2.veracity_writes, 1);
         assert!(
             r2.forward_blocked.is_empty(),
-            "reinstate lands forward, not blocked (P4 killed)"
+            "reinstate lands forward, not blocked"
         );
         assert_eq!(head_paper(&store).await.core.veracity, None);
 
@@ -2723,7 +2739,7 @@ mod tests {
         assert_eq!(
             meta.latest_version,
             Snapshot::committed(1).unwrap(),
-            "M1: an all-idempotent rerun advances NO phantom band"
+            "an all-idempotent rerun advances NO phantom band"
         );
 
         // A later reinstate derives its band OFF THE PAPER HEAD (band 2 + 1 = 3),
@@ -2749,7 +2765,7 @@ mod tests {
         assert_eq!(head_paper(&store).await.core.veracity, None);
     }
 
-    /// D1b / AF7(i): the persist leg now typed-REJECTS a working-band candidate
+    /// The persist leg now typed-REJECTS a working-band candidate
     /// LOUD instead of silently writing the residue. DISCRIMINATING vs the old
     /// `get_artifact`-check-then-`upsert_artifact` idiom: that idiom band-compared
     /// `2` (working band of `2*SCALE+7`) `> 1` and upserted `latest_version =
@@ -2782,7 +2798,7 @@ mod tests {
         );
     }
 
-    /// D1b / AF7(i) race-shape (M1 probe): concurrent band persists on ONE
+    /// Race shape: concurrent band persists on ONE
     /// `(artifact, branch)` converge on the MAX band, NEVER a lost update. `N`
     /// tasks race SHUFFLED committed bands through [`persist_band_advance`] (the
     /// live retraction/ingest persist leg) against one shared SQLite connection;
@@ -3000,7 +3016,7 @@ mod tests {
         assert_eq!(p4.core.veracity, Some(0.5));
     }
 
-    /// L3: a real notice enrichment SURVIVES a later lifecycle event (reinstate)
+    /// A real notice enrichment SURVIVES a later lifecycle event (reinstate)
     /// whose winner is non-idempotent — the notice identity already exists at
     /// HEAD, so its structural re-upsert (which would carry `enrichment: None`)
     /// is skipped, while the new `reinstates` edge is still minted.
@@ -3063,7 +3079,7 @@ mod tests {
         assert_eq!(report.veracity_writes, 1);
         assert_eq!(
             report.notices_minted, 0,
-            "notice not re-minted (L3 read-check-skip)"
+            "notice not re-minted (read-check-skip)"
         );
         assert_eq!(report.edges_minted, 1, "reinstates edge still minted");
 
@@ -3076,7 +3092,7 @@ mod tests {
         assert_eq!(head_paper(&store).await.core.veracity, None);
     }
 
-    /// L5 / P3: a DOI bound to the target artifact AND another artifact is
+    /// A DOI bound to the target artifact AND another artifact is
     /// PROCESSED (its in-scope binding writes veracity) and is NEVER listed in
     /// `skipped_out_of_scope` — a processed DOI is never a skipped DOI.
     #[tokio::test]
@@ -3133,7 +3149,7 @@ mod tests {
         assert_eq!(report.veracity_writes, 1);
         assert!(
             report.skipped_out_of_scope.is_empty(),
-            "a processed DOI is never skipped_out_of_scope (L5)"
+            "a processed DOI is never skipped_out_of_scope"
         );
         assert_eq!(head_paper(&store).await.core.veracity, Some(0.0));
         // The other-artifact paper was NOT touched (its band is not this run's).
@@ -3147,7 +3163,7 @@ mod tests {
         );
     }
 
-    /// L7 / P5: a DOI bound to TWO paper roots under the target mints exactly
+    /// A DOI bound to TWO paper roots under the target mints exactly
     /// ONE notice (physical count) and TWO edges — one per bound paper — and
     /// flips both papers' veracity.
     #[tokio::test]
@@ -3234,11 +3250,11 @@ mod tests {
             .collect()
     }
 
-    /// M1(a) + M7: the crash + WINNER-CHANGE probe. A crashed retract left the
+    /// The crash + WINNER-CHANGE probe. A crashed retract left the
     /// paper HEAD at band 2 but the meta stale at band 1; the rerun's winner has
     /// FLIPPED to Reinstated. Head-aware derivation lands the reinstate at
     /// band 3 (HEAD 2 + 1), meta advances to 3, veracity → None — no forward
-    /// block. The window split is asserted (M7): the veracity leg closes the
+    /// block. The window split is asserted: the veracity leg closes the
     /// paper's band-2 window; the structural leg (new reinstates edge, reused
     /// notice) closes none.
     #[tokio::test]
@@ -3285,11 +3301,11 @@ mod tests {
 
         assert_eq!(r.veracity_writes, 1, "reinstate lands");
         assert!(r.forward_blocked.is_empty(), "converges, never blocks");
-        // M7 window split: veracity leg closes the band-2 row; structural adds a
+        // Window split: veracity leg closes the band-2 row; structural adds a
         // new reinstates edge + reuses the existing notice ⇒ no structural close.
         assert_eq!(r.veracity_windows_closed, 1);
         assert_eq!(r.structural_windows_closed, 0);
-        assert_eq!(r.notices_minted, 0, "notice reused (L3)");
+        assert_eq!(r.notices_minted, 0, "notice reused");
         assert_eq!(r.edges_minted, 1, "reinstates edge minted");
 
         let head = head_paper(&store).await;
@@ -3303,7 +3319,7 @@ mod tests {
         assert!(verbs.contains(&"reinstates".to_string()));
     }
 
-    /// M1(b): the no-op-resync band-inflation probe. After ONE retract, FIVE
+    /// The no-op-resync band-inflation probe. After ONE retract, FIVE
     /// identical resyncs each find the DOI fully idempotent (veracity + verb edge
     /// at HEAD) → zero writes, zero CAS, and the meta band NEVER inflates (no
     /// phantom bands).
@@ -3354,9 +3370,9 @@ mod tests {
         assert_eq!(head_paper(&store).await.core.veracity, Some(0.0));
     }
 
-    /// M2: Concern@N then Corrected@N+1. Both map veracity to 0.5, so the OLD
+    /// Concern@N then Corrected@N+1. Both map veracity to 0.5, so the OLD
     /// veracity-only idempotency key would (wrongly) skip and report
-    /// `skipped_idempotent` while the `corrects` edge never landed. The M2 key
+    /// `skipped_idempotent` while the `corrects` edge never landed. The new key
     /// (veracity AND verb edge) correctly mints the `corrects` edge, issues NO
     /// veracity CAS (already 0.5), and the report is truthful (not skipped).
     #[tokio::test]
@@ -3389,7 +3405,7 @@ mod tests {
 
         assert!(
             r.skipped_idempotent.is_empty(),
-            "veracity-equal + edge-absent is NOT idempotent (M2)"
+            "veracity-equal + edge-absent is NOT idempotent"
         );
         assert_eq!(r.edges_minted, 1, "corrects edge minted");
         assert_eq!(r.veracity_writes, 0, "veracity already 0.5, no CAS");
@@ -3401,7 +3417,7 @@ mod tests {
         assert_eq!(head_paper(&store).await.core.veracity, Some(0.5));
     }
 
-    /// M2: a FIRST Reinstated against a legacy `None` veracity. Target None ==
+    /// A FIRST Reinstated against a legacy `None` veracity. Target None ==
     /// HEAD None (veracity matches) but the reinstates edge is absent ⇒ NOT
     /// idempotent: the notice + reinstates edge mint, no veracity CAS fires, and
     /// the DOI is NOT reported as skipped.
@@ -3430,7 +3446,7 @@ mod tests {
         assert_eq!(head_paper(&store).await.core.veracity, None);
     }
 
-    /// M3: a matched bound node whose HEAD sits at a NON-committed WORKING band
+    /// A matched bound node whose HEAD sits at a NON-committed WORKING band
     /// (a live GDD edit) is reported `working_band_blocked` and NEVER written —
     /// a committed veracity band cannot be derived over an in-progress working
     /// row. Reproduced against a REAL working-band HEAD minted via
@@ -3529,7 +3545,7 @@ mod tests {
         assert_eq!(head.version.snapshot_start, working);
     }
 
-    /// M4: a FOREIGN node (a `file.Source`) squatting on the deterministic notice
+    /// A FOREIGN node (a `file.Source`) squatting on the deterministic notice
     /// id is a collision — reported per-DOI + skipped, the foreign node NEVER
     /// closed/overwritten, siblings unaffected.
     #[tokio::test]
@@ -3601,7 +3617,7 @@ mod tests {
         assert_eq!(head_paper(&store).await.core.veracity, None);
     }
 
-    /// M6: a garbage date (`99/99/9999`) is range-rejected to `None`, so it can
+    /// A garbage date (`99/99/9999`) is range-rejected to `None`, so it can
     /// never win "latest" — a real dated event beats it.
     #[test]
     fn garbage_date_loses_to_real_date() {
@@ -3637,7 +3653,7 @@ mod tests {
         );
     }
 
-    /// M7: a DOI bound to TWO roots where ONE is already fully idempotent and the
+    /// A DOI bound to TWO roots where ONE is already fully idempotent and the
     /// OTHER needs a write. The idempotent root reports the DOI ONCE in
     /// `skipped_idempotent`, the other root writes forward — per-paper-root truth
     /// (a DOI can be both skipped for one root and written for another).

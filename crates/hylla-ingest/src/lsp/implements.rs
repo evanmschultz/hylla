@@ -66,9 +66,13 @@ pub enum ImplementsEdgeError {
     /// answer, within the declared query bound; see [`ServerNotReady`].
     #[error(transparent)]
     NotReady(Box<ServerNotReady>),
-    /// A server named an implementor position that does not exist in the bytes
-    /// it was given.
-    #[error("`{language}` server named {path}:{line}:{character}, outside the file: {cause}")]
+    /// A server named an implementor position on a line bage could not read as
+    /// UTF-8 text.
+    /// A position past the end of the file is no error: bage clamps it to the
+    /// end.
+    #[error(
+        "`{language}` server named {path}:{line}:{character}, on a line that is not UTF-8 text: {cause}"
+    )]
     Position {
         /// Parser language name.
         language: String,
@@ -220,8 +224,8 @@ impl ImplementsPlan {
 /// the first failed session, in the order given, fails the pass.
 ///
 /// # Errors
-/// [`ImplementsEdgeError`] naming the server that failed, or a position
-/// outside its file.
+/// [`ImplementsEdgeError`] naming the server that failed, or a position on a
+/// line that is not UTF-8 text.
 pub(crate) fn fold(
     plan: &ImplementsPlan,
     answers: Vec<SessionOutput<Result<Answered, PassFailure>>>,
@@ -474,7 +478,7 @@ enum Step {
     /// to learn what the declaration's own name refers to: never an
     /// implementor of it ([`names_its_own_obligation`]).
     Names(usize),
-    /// The server named a position outside the file's bytes.
+    /// The server named a site on a line bage could not read as UTF-8 text.
     Unplaceable(LspError),
 }
 
@@ -1398,7 +1402,8 @@ mod tests {
     }
 
     /// A chunk whose sites are not followed still fails each query that
-    /// failed, or that named a site outside its file, and finds nothing for
+    /// failed, or that named a site on a line that is not UTF-8 text, and
+    /// finds nothing for
     /// the rest: a ran-out chunk never reads as an empty success.
     #[test]
     fn an_unfollowed_chunk_keeps_every_failure() {
@@ -1410,7 +1415,7 @@ mod tests {
         let closed = || LspError::Closed {
             method: "textDocument/implementation".to_owned(),
         };
-        let outside = || LspError::MalformedUtf8(7);
+        let malformed = || LspError::MalformedUtf8(7);
         let cases: [Case; 5] = [
             ("nothing named", Ok(Vec::new()), Ok(())),
             (
@@ -1419,9 +1424,9 @@ mod tests {
                 Ok(()),
             ),
             (
-                "a site outside its file",
-                Ok(vec![Step::Follow(0), Step::Unplaceable(outside())]),
-                Err(outside()),
+                "a site on a line that is not UTF-8 text",
+                Ok(vec![Step::Follow(0), Step::Unplaceable(malformed())]),
+                Err(malformed()),
             ),
             ("a failed ask", Err(closed()), Err(closed())),
             ("a refused ask", Err(refused()), Err(refused())),

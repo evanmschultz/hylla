@@ -149,9 +149,10 @@ pub enum LockfileError {
         #[source]
         source: LocatorError,
     },
-    /// Two lockfiles in ONE ingest pinned the SAME `(ecosystem, package,
-    /// version)` — hence the SAME `deps.Package` node identity (ids carry no
-    /// lockfile-path discriminator: one package-version = one corpus node) —
+    /// Two lockfiles in ONE ingest pinned the same package — the SAME
+    /// `deps.Package` node identity: a registry pin's registry identity, any
+    /// other pin's `(ecosystem, package, version)` (ids carry no lockfile-path
+    /// discriminator: one pin = one corpus node) —
     /// but the produced node CONTENT differs. A same-identity/same-content
     /// occurrence folds away silently (first writer wins); a same-identity/
     /// DIFFERENT-content one is a genuine producer conflict, surfaced typed
@@ -1498,7 +1499,7 @@ mod tests {
         );
     }
 
-    /// E2E (S4 integration): ingesting a `Cargo.lock` fixture through
+    /// E2E: ingesting a `Cargo.lock` fixture through
     /// `walk_surface` folds the `build.Lockfile` node AND the within-corpus
     /// `deps.Package`/`depends_on` graph into ONE `BuildOutput`; a single atomic
     /// `apply` lands them, both queryable back off real SQLite, with the
@@ -1600,7 +1601,7 @@ version = "2.0.0"
         assert_eq!(edges.len(), 2, "root->a and a->b depends_on edges landed");
     }
 
-    /// Regression for the live e2e break (D1 dup-identity reject on real
+    /// Regression for the live e2e break (a dup-identity reject on real
     /// self-ingest): a repo with TWO lockfiles that both pin the SAME package
     /// version — mirroring this repo's `./Cargo.lock` + `./app/src-tauri/
     /// Cargo.lock` both locking `adler2 2.0.1` — must fold that shared
@@ -1622,6 +1623,7 @@ dependencies = ["adler2"]
 [[package]]
 name = "adler2"
 version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
 "#,
         )
         .unwrap();
@@ -1639,6 +1641,7 @@ dependencies = ["adler2"]
 [[package]]
 name = "adler2"
 version = "2.0.1"
+source = "sparse+https://index.crates.io/"
 "#,
         )
         .unwrap();
@@ -1675,6 +1678,15 @@ version = "2.0.1"
             pkg_names.len(),
             3,
             "root_a, root_b, and one adler2 = 3 package nodes, got {pkg_names:?}"
+        );
+        let adler2 = format!("{art}/deps-package/crates.io/adler2@2.0.1");
+        assert!(
+            surface
+                .output
+                .nodes
+                .iter()
+                .any(|n| n.core.id.as_str() == adler2),
+            "the pin both locks name by two spellings of crates.io has one id, {adler2}"
         );
 
         // Both roots' distinct edges are KEPT (nothing over-deduped).
@@ -1727,17 +1739,20 @@ version = "2.0.1"
         assert_eq!(edges.len(), 2, "both roots' depends_on edges landed");
     }
 
-    /// A deps.Package node with `id`, `kind`, `name` — the shape the fold
-    /// helpers key + compare on (real `Node` value, no mock).
+    /// A deps.Package node of a crates.io pin with `id`, `kind`, `name` — the
+    /// shape the fold helpers key + compare on (real `Node` value, no mock).
     fn dep_node(art: &ArtifactRef, pkg: &str, ver: &str, name: &str) -> Node {
+        let pin = hylla_deps::LockedDep {
+            package: pkg.to_owned(),
+            version: ver.to_owned(),
+            source: hylla_deps::LockSource::Registry(hylla_deps::RegistryId::Named(
+                "crates.io".to_owned(),
+            )),
+            checksums: Vec::new(),
+        };
         Node {
             core: NodeCore {
-                id: NodeIdBuilder::new(art)
-                    .segment(hylla_deps::DEP_PACKAGE_SEGMENT)
-                    .segment("cargo")
-                    .segment(pkg)
-                    .segment(ver)
-                    .build(),
+                id: hylla_deps::dep_package_id(art, "cargo", &pin),
                 scope: Scope::Artifact(art.clone()),
                 kind: "deps.Package.cargo".into(),
                 name: name.into(),
