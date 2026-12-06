@@ -451,9 +451,8 @@ impl SqliteStorage {
             }
             (Some(dim), _) => dim,
             // An unconfigured handle still brings a table it finds to the
-            // current shape, at the table's own width: the schema version this
-            // open stamps says every version row carries a uuid, and the
-            // table's own CHECK is the one record of its width.
+            // current shape, at the table's own width: the table's own CHECK
+            // is the one record of its width.
             (None, Some(existing)) => u32::try_from(existing)
                 .ok()
                 .and_then(NonZeroU32::new)

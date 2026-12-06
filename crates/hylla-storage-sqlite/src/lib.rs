@@ -675,7 +675,8 @@ pub enum SqliteError {
     /// [`hylla_storage::StorageError::SchemaTooOld`].
     #[error(
         "the graph database is at schema version {found}, older than this build reads (the \
-         oldest it reads is {supported}); nothing was read or written — ingest it again"
+         oldest it reads is {supported}), and this build keeps no step that brings it up; \
+         nothing was read or written"
     )]
     SchemaTooOld {
         /// The version stamped on the file; 0 for a file that holds tables
@@ -1718,7 +1719,8 @@ impl SqliteStorage {
     /// never reported kept.
     ///
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, before
+    /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, and
+    /// [`SqliteError::SchemaTooOld`] for one an older build wrote, each before
     /// anything writes it; as [`open_local`](Self::open_local) and
     /// [`configure_write_contention`](Self::configure_write_contention);
     /// contention errors under `policy` while the mode is read back or the
@@ -1805,6 +1807,8 @@ impl SqliteStorage {
     /// # Errors
     /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, or a
     /// Compact or Lean file outside the board role;
+    /// [`SqliteError::SchemaTooOld`] for a file an older build wrote, stamped
+    /// below the corpus version or stamped 0 with tables;
     /// [`SqliteError::WriteAheadLogRefused`] when SQLite keeps another mode;
     /// contention errors under the declared policy.
     pub async fn use_write_ahead_log(&self) -> Result<(), SqliteError> {
@@ -1818,9 +1822,9 @@ impl SqliteStorage {
     async fn switch_to_write_ahead_log(&self) -> Result<(), SqliteError> {
         let role = self.role;
         // On the writer, the connection the switch then runs on. The stamp
-        // read loads no schema, so it adds no early schema load.
+        // read loads no schema; only a file stamped 0 has its table list read.
         self.conn
-            .with_conn(move |conn| crate::schema::read_board_format(conn, role).map(|_format| ()))
+            .with_conn(move |conn| crate::schema::read_open_format(conn, role).map(|_format| ()))
             .await?;
         self.conn.switch_to_write_ahead_log().await
     }

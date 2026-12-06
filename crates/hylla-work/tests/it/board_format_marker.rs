@@ -106,15 +106,17 @@ async fn a_legacy_board_below_the_corpus_version_is_refused_and_keeps_its_stamp(
             .execute_batch(&format!("PRAGMA user_version = {found}"))
             .expect("stamp");
         let refused = WorkGraph::open_at(&path, &cascade()).await;
-        assert!(
-            matches!(
-                refused,
-                Err(WorkError::Storage(StorageError::SchemaTooOld { found: f, supported }))
-                    if f == found && supported == CORPUS_SCHEMA_VERSION
-            ),
-            "stamp {found}: {:?}",
-            refused.err()
-        );
+        let text = match refused {
+            Err(WorkError::Storage(
+                ref error @ StorageError::SchemaTooOld {
+                    found: f,
+                    supported,
+                },
+            )) if f == found && supported == CORPUS_SCHEMA_VERSION => error.to_string(),
+            other => panic!("stamp {found}: {:?}", other.err()),
+        };
+        // A board file cannot be ingested again.
+        assert!(!text.contains("ingest"), "stamp {found}: {text}");
         assert_eq!(stamp(&path), found, "stamp {found}");
     }
 }

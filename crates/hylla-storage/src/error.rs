@@ -894,7 +894,8 @@ pub enum StorageError {
     /// build keeps no step that brings it up. Nothing was read or written.
     #[error(
         "the graph database is at schema version {found}, older than this build reads (the \
-         oldest it reads is {supported}); nothing was read or written — ingest it again"
+         oldest it reads is {supported}), and this build keeps no step that brings it up; \
+         nothing was read or written"
     )]
     SchemaTooOld {
         /// The version stamped on the store; 0 for a store that holds tables
