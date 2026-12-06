@@ -261,6 +261,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -297,6 +298,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -572,6 +574,7 @@ mod tests {
             },
             version: SnapshotWindow::open(c2),
             enrichment: None,
+            position: None,
         };
         let mut late_edge = imports_edge(scope.clone(), &late, &package);
         late_edge.version = SnapshotWindow::open(c2);
@@ -657,6 +660,7 @@ mod tests {
             },
             version: SnapshotWindow::open(c2),
             enrichment: None,
+            position: None,
         };
         storage
             .apply(ChangeSet {
@@ -742,6 +746,7 @@ mod tests {
             },
             version: SnapshotWindow::open(c2),
             enrichment: None,
+            position: None,
         };
         let renamed_importer = Node {
             core: NodeCore {
@@ -751,6 +756,7 @@ mod tests {
             },
             version: SnapshotWindow::open(c2),
             enrichment: None,
+            position: None,
         };
         let mut band_two_edge = imports_edge(scope.clone(), &importer, &package);
         band_two_edge.version = SnapshotWindow::open(c2);

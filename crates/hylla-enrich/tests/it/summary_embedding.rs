@@ -161,6 +161,7 @@ impl World {
             },
             version: SnapshotWindow::open(Snapshot::committed(1).expect("setup: committed")),
             enrichment: None,
+            position: None,
         }
     }
 

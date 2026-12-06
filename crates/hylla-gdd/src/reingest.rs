@@ -1513,6 +1513,7 @@ mod tests {
                 status: EnrichmentStatus::Enriched,
                 summary: "a does the thing".to_string(),
             }),
+            position: None,
         }
     }
 
@@ -1610,6 +1611,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -1890,6 +1892,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -2112,6 +2115,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         };
         let imp = mk("lib.rs/impl", "code.impl_item", "S", impl_start, impl_end);
         let m = mk("lib.rs/m", "code.function_item", "m", m_start, m_end);
@@ -2303,6 +2307,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         };
         let imp = mk("lib.rs/impl", "code.impl_item", "S", impl_start, impl_end);
         let m = mk("lib.rs/m", "code.function_item", "m", m_start, m_end);
@@ -2397,6 +2402,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         };
         // Edited node spans the whole file, so both decls fold as CONTAINED.
         let outer = mk("lib.rs/outer", "code.source_file", "lib.rs", 0, src.len());
@@ -2521,6 +2527,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         };
         let outer = mk("lib.rs/outer", "code.source_file", "lib.rs", 0, src.len());
         // Legacy hand-minted kind — NOT `code.<grammar_kind>` shaped.
@@ -2633,6 +2640,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         };
         let outer = mk("lib.rs/outer", "code.source_file", "lib.rs", (0, src.len()));
         let imp = mk("lib.rs/impl", "code.impl_item", "S", impl_span);

@@ -373,6 +373,7 @@ impl LockfileWalker {
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
+            position: None,
         })
     }
 
@@ -1765,6 +1766,7 @@ source = "sparse+https://index.crates.io/"
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         }
     }
 

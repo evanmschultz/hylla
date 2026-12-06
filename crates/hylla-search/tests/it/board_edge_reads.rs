@@ -56,6 +56,7 @@ fn node(n: usize) -> Node {
         },
         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         enrichment: None,
+        position: None,
     }
 }
 

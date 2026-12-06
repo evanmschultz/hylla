@@ -15853,6 +15853,7 @@ mod tests {
                     window.close(Snapshot::new(2)).expect("close")
                 },
                 enrichment: None,
+                position: None,
             }
         };
         let package = |eco: &str, name: &str, version: &str, open: bool| {

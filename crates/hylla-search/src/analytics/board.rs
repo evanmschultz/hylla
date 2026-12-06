@@ -896,6 +896,7 @@ mod tests {
             },
             version: SnapshotWindow::open(at()),
             enrichment: None,
+            position: None,
         }
     }
 

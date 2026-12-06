@@ -276,6 +276,7 @@ fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) -
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
+        position: None,
     }
 }
 
@@ -299,6 +300,7 @@ fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Snapshot) -> Nod
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
+        position: None,
     }
 }
 
