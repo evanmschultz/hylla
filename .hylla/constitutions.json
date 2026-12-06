@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "9ccb107c24f716c989fa64a490a5e628c0f31ea9ef8818eebfa1227ac4246b58",
+  "digest": "71326e960b9ec6257ca6ed20534803201673cb5e1097172e3b2170a5ddf86c6a",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -266,7 +266,7 @@
         {
           "id": "orch-declare-model-routing-and-report-the-actual-model",
           "title": "Orch: declare model routing and report the actual model",
-          "body": "Set each helper's model by its task, as AGENTS.md says; never luna. Apply the ruled OpenAI-family exceptions for builder/research lanes. Report actual routing, not a requested model label. Independent checks stay in the lane's family unless ruled otherwise.",
+          "body": "Set each helper's model by its task, as AGENTS.md says; never Fable. Apply the ruled OpenAI-family exceptions for builder/research lanes. Report actual routing, not a requested model label. Independent checks stay in the lane's family unless ruled otherwise.",
           "source": "card constitution-orch-model-draft"
         },
         {
