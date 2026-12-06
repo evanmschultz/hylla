@@ -385,7 +385,10 @@ mod tests {
 
     /// The records of a test whose job runs on the host's own runtime: each terminal asked
     /// about, with its exit, is sent on a channel.
-    struct Sent(Mutex<mpsc::Sender<(String, AgentExit)>>);
+    struct Sent {
+        sent: mpsc::Sender<(String, AgentExit)>,
+        later_recorded: tokio::sync::Notify,
+    }
 
     impl Records for Sent {
         async fn end_holder(
@@ -393,12 +396,18 @@ mod tests {
             terminal: String,
             exit: AgentExit,
         ) -> Result<Option<String>, String> {
-            let sent = self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .send((terminal, exit));
-            sent.map(|()| None).map_err(|e| e.to_string())
+            // A slow record for the early end lets the later terminal finish first.
+            let early = terminal == "desktop-7";
+            if early {
+                self.later_recorded.notified().await;
+            }
+            self.sent
+                .send((terminal, exit))
+                .map_err(|e| e.to_string())?;
+            if !early {
+                self.later_recorded.notify_one();
+            }
+            Ok(None)
         }
     }
 
@@ -439,7 +448,11 @@ mod tests {
         );
         let slot = ExitSlot::default();
         let (sent, asked) = mpsc::channel();
-        answer_once_settled(&host, slot.clone(), Sent(Mutex::new(sent)), no_line);
+        let records = Sent {
+            sent,
+            later_recorded: tokio::sync::Notify::new(),
+        };
+        answer_once_settled(&host, slot.clone(), records, no_line);
         let hang_up = Exited {
             code: None,
             signal: Some(1),
