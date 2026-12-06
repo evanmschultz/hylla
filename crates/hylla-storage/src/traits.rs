@@ -2015,8 +2015,9 @@ pub trait Storage: Send + Sync {
     /// contract this rebuild locks in.
     async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, StorageError>;
 
-    /// Deletes the artifact's bookkeeping row (not its graph content — that
-    /// is evicted via `ChangeSet::evict_file_paths` through `apply`).
+    /// Deletes the artifact's bookkeeping row and, in the same write, closes
+    /// its open nodes, edges and vectors. The rows are closed, not erased: a
+    /// read at an earlier snapshot still finds them.
     async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), StorageError>;
 
     /// Lists every tracked artifact with its metadata in one call, so a

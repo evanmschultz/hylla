@@ -64,6 +64,57 @@ pub(crate) fn edge_upsert_rows_sql(rows: usize) -> String {
 pub(crate) static FULL_FRESH_EDGE_SQL: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| edge_upsert_rows_sql(FRESH_EDGE_ROWS));
 
+/// Closes every open edge row of artifact `?2` on branch `?3` at `?1`.
+/// `artifact`'s `delete_artifact` runs it uncached; the count is unused.
+pub(crate) const CLOSE_OPEN_OF_ARTIFACT_SQL: &str = concat!(
+    "UPDATE edges SET snapshot_end = ?1
+             WHERE scope_kind = 'artifact' AND artifact_id = ?2 AND branch = ?3 AND ",
+    window_open!()
+);
+
+/// The node ids artifact `?A` on branch `?B` holds, in any window. The
+/// statements below that splice it name those two parameters.
+macro_rules! node_ids_of_artifact {
+    ($artifact:literal, $branch:literal) => {
+        concat!(
+            "SELECT node_id FROM nodes WHERE scope_kind = 'artifact' AND artifact_id = ",
+            $artifact,
+            " AND branch = ",
+            $branch
+        )
+    };
+}
+
+/// Each scope other than artifact `?1` on branch `?2` that holds an open edge
+/// from or to a node of that artifact: a cross-artifact edge, or a corpus
+/// concept edge. No index leads with an endpoint across scopes, so it reads
+/// every edge row once. `artifact`'s `delete_artifact` runs it uncached.
+pub(crate) const OPEN_FOREIGN_INCIDENT_SCOPES_SQL: &str = concat!(
+    "SELECT DISTINCT scope_kind, artifact_id, branch FROM edges
+             WHERE NOT (scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2)
+               AND (from_id IN (",
+    node_ids_of_artifact!("?1", "?2"),
+    ") OR to_id IN (",
+    node_ids_of_artifact!("?1", "?2"),
+    ")) AND ",
+    window_open!()
+);
+
+/// Closes at `?1` every open edge of scope `(?2, ?3, ?4)` from or to a node of
+/// artifact `?5` on branch `?6`. `artifact`'s `delete_artifact` runs it
+/// uncached once per scope [`OPEN_FOREIGN_INCIDENT_SCOPES_SQL`] names; the
+/// count is unused.
+pub(crate) const CLOSE_OPEN_INCIDENT_IN_SCOPE_SQL: &str = concat!(
+    "UPDATE edges SET snapshot_end = ?1
+             WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+               AND (from_id IN (",
+    node_ids_of_artifact!("?5", "?6"),
+    ") OR to_id IN (",
+    node_ids_of_artifact!("?5", "?6"),
+    ")) AND ",
+    window_open!()
+);
+
 /// Closes the open window of an edge incident to an evicted node, at the
 /// batch's close point. `apply`'s `close_incident_edges` runs it cached and
 /// counts the close itself.
