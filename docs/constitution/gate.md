@@ -1178,8 +1178,14 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   shard writes its red cases to the run summary and, when it is red or has a flake, uploads its
   evidence (gate-flakes' reports and ledger, the kept timeout evidence and Playwright's traces) as
   `browser-evidence-<i>-of-6`, kept one day. `mac-crates` runs the hosted gate's job of that name for every package of
-  `gate_map::MAC_PACKAGES`, and is the only job that saves that job's build cache: it builds the
-  test programs in a step of their own and saves when that build passed, even when a test then fails.
+  `gate_map::MAC_PACKAGES`, and saves that job's build cache: it builds the test programs in a
+  step of their own and saves when that build passed, even when a test then fails.
+  `.github/workflows/mac-cache.yml` saves the same cache after each push to main that changes a
+  file the build reads, with the same Build, trim, record and save steps and no tests, so a pull
+  request builds from a recent head of main, not the last night's. It is a workflow of its own: in
+  the hosted gate its long build would hold back the push runs, which wait for each other, and
+  its result would decide which push run is green. One build runs at a time; a newer push waits
+  and never cancels a running build.
   `mac-tauri` runs the hosted gate's job of that name (`ci-job tauri-suites`) and saves that
   job's build cache the same way: a step of its own first builds what the suites build, with the
   same commands and flags, and the save follows that build, so each morning a pull request's
@@ -1312,11 +1318,12 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   refuses such a file changed anywhere since the green base. Any doubt (a failed or partial read,
   a missing field, runs that disagree) runs the job. `gate` names each skipped job, the head and
   the run in the run's summary. Build caches are restored in every run and saved only by a push to main, for
-  the jobs it runs (so `mac-tauri`'s cache comes mainly from the nightly), and by the nightly's `mac-crates` and `mac-tauri` (above), and only when that job's own build or test step passed: a red or cancelled job
+  the jobs it runs (so `mac-tauri`'s cache comes mainly from the nightly), by `mac-cache.yml`, and by the nightly's `mac-crates` and `mac-tauri` (above), and only when that job's own build or test step passed: a red or cancelled job
   saves none, since its half-built cache recorded as built on its commit would test stale code. A
   job saves only when it builds the same set in every run; the hosted `mac-crates` tests only the
-  packages a change reaches, so it never saves, and the nightly's `mac-crates`, which tests every
-  package, is that cache's only saver; it saves when its build step passed, whatever its tests then say.
+  packages a change reaches, so it never saves; `mac-cache.yml` and the nightly's `mac-crates`,
+  which each build every package, save that cache when their build step passed, whatever the
+  nightly's tests then say.
   The test partitions build nothing and restore no build cache: each restores only `~/.cargo`'s
   downloads, which the test build (`rust-build`) saves on a push to main under its own save's guard, and then
   fetches what a changed lock adds. The hosted gate's `gate` check, green on a pull

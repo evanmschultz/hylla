@@ -25,7 +25,7 @@ name: cache prune
 
 on:
     workflow_run:
-        workflows: ["hosted gate", "nightly", "app update"]
+        workflows: ["hosted gate", "nightly", "mac cache", "app update"]
         types: [completed]
         branches: [main]
     # 14:43 UTC: after the night's runs have saved their caches.

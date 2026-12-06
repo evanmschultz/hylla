@@ -27,16 +27,18 @@
 # lock files. `mac-crates` and
 # `mac-tauri` keep one each. Each restores and saves the cache of
 # hosted-gate.yml's job of its name, under that job's key, when its build step passed, whatever its
-# tests then say. `mac-crates` is that cache's only saver: the hosted job tests only the packages
-# a change reaches, so a commit it recorded would give old times to another package's newer
-# change. `mac-tauri` is that cache's main saver: a push to main saves it only when the push runs
+# tests then say. The hosted mac-crates job never saves: it tests only the packages a change
+# reaches, so a commit it recorded would give old times to another package's newer change.
+# mac-cache.yml saves that cache after a push to main with this job's Build step and save steps;
+# a test in xtask/src/gate_map/push_base.rs holds them equal. `mac-tauri` is that cache's main saver: a push to main saves it only when the push runs
 # the suites, and a push skips them when the merged pull request's run passed them on the same
 # files (hosted-gate.yml, THE MERGED PULL REQUEST). Their "Restore the build cache" and "Source times" steps, and mac-tauri's
 # "Save the build cache", are the hosted job's, line for line (`if:` and comments aside); a test
 # in xtask/src/gate_map/push_base.rs holds them equal. When the suites did not pass, `mac-tauri`
 # drops what they build at run time and its Build step does not, before the save. `mac-crates`
 # drops nothing: its Build step builds the stand-in programs its tests ask for. The pull requests
-# that run those jobs build from the night's build; every other job builds from a clean checkout.
+# that run those jobs build from the newest saved build; every other job builds from a clean
+# checkout.
 #
 # EVERY PINNED THING IS EXACT. Each action is pinned by full commit SHA with its release beside
 # it, because a tag can be moved to other code after we read it. The Rust version is
@@ -287,8 +289,9 @@ jobs:
     # The whole `mac-crates` job of hosted-gate.yml: every package of `gate_map::MAC_PACKAGES`. A
     # pull request or a push to main runs that job only when a changed file holds macOS-specific
     # code; this night runs the rest (the developer's ruling on card 8ea1e833). Its steps are that
-    # job's, and it alone saves the build cache under that job's key, since it alone tests every
-    # package; a pull request that does run that job builds from this night's build.
+    # job's. It saves the build cache under that job's key, since it builds every package, as
+    # mac-cache.yml does after a push to main; a pull request that does run that job builds from
+    # the one saved last, which is not always the newer commit.
     mac-crates:
         name: mac crates
         # Off while the repository is private: then every runner minute is billed.
@@ -487,7 +490,7 @@ jobs:
             # The test programs are built in a step of their own, with the Tests step's packages,
             # features and lock flag, so the Tests step rebuilds nothing. The cache is saved when this
             # build passed, whatever the tests then say: a red test leaves a whole build, and without
-            # the save every pull request of the next day builds from an older night. The stand-in
+            # the save a pull request builds from an older save. The stand-in
             # programs the tests start (`STAND_INS` in crates/hylla-test-support/src/lib.rs) are
             # built here too, with the very command a test asks cargo for
             # (xtask/src/stand_ins.rs), so the hosted job's own stand-ins step finds them built.
@@ -541,6 +544,45 @@ jobs:
               run: |
                   cargo xtask build-trim target --delete
                   if [ -d target/stand-ins ]; then cargo xtask build-trim target/stand-ins --delete; fi
+
+            # What the cache this night saves holds: the package list it built with, and the
+            # fingerprint entries per crate name for PROBES (the probes of hosted-gate.yml's "Why
+            # cargo rebuilds" step) and for each package it built. It prints counts and names only.
+            # It changes no coverage, and it never fails the job.
+            - name: Cache contents
+              if: ${{ !cancelled() }}
+              continue-on-error: true
+              env:
+                  PACKAGES: ${{ steps.plan.outputs.mac_packages }}
+                  PROBES: aws-lc-sys libsqlite3-sys tokio
+              run: |
+                  set -uo pipefail
+                  # A crate's fingerprint entries, by its exact name, in every profile folder.
+                  entries() {
+                      local n=0 dir found
+                      for dir in target/*/.fingerprint; do
+                          [ -d "$dir" ] || continue
+                          # shellcheck disable=SC2010
+                          found="$(ls "$dir" | grep -Ec "^$1-[0-9a-f]{16}\$" || true)"
+                          n=$((n + found))
+                      done
+                      echo "$n"
+                  }
+                  {
+                      echo "### Cache contents"
+                      echo
+                      # shellcheck disable=SC2086
+                      echo "built with: --all-features $(printf -- '-p %s ' $PACKAGES)"
+                      for dir in target/*/.fingerprint; do
+                          [ -d "$dir" ] && echo "$dir: $(find "$dir" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ') entries"
+                      done
+                      echo
+                      echo "| crate | fingerprint entries |"
+                      echo "| --- | --- |"
+                      for crate in $PROBES $PACKAGES; do
+                          echo "| $crate | $(entries "$crate") |"
+                      done
+                  } | tee -a "$GITHUB_STEP_SUMMARY"
 
             - name: Record the built commit
               if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.trim.outcome != 'failure' && env.SAVE_CACHE == 'true' }}
@@ -798,7 +840,7 @@ jobs:
                   toolchain: 1.99.0
 
             # hosted-gate.yml's mac-crates cache, read only: it holds xtask and the workspace's
-            # macOS builds from the night's mac-crates job.
+            # macOS builds that mac-cache.yml and the mac-crates job save.
             - name: Restore the build cache
               id: cache
               uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -905,7 +947,7 @@ jobs:
                   components: rust-analyzer, rust-src
 
             # hosted-gate.yml's mac-crates cache, read only: it holds xtask and the workspace's
-            # macOS builds from the night's mac-crates job.
+            # macOS builds that mac-cache.yml and the mac-crates job save.
             - name: Restore the build cache
               id: cache
               uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

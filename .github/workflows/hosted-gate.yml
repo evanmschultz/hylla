@@ -128,8 +128,8 @@
 # THE BUILD CACHE. Each Rust job that builds restores a cache of ~/.cargo's downloads and its
 # build folders (target/, and each Tauri crate's own target/ in mac-tauri), keyed by the
 # toolchain, the lock files and the commit, falling back to the newest entry of the same lock files,
-# then of any. Only a push to main (`SAVE_CACHE`) and nightly.yml's mac-crates and mac-tauri jobs
-# save one, so a pull request always starts from main's newest build and never writes. A push run saves only for the jobs it runs; a job it skips
+# then of any. Only a push to main (`SAVE_CACHE`), mac-cache.yml and nightly.yml's mac-crates and
+# mac-tauri jobs save one, so a pull request always starts from main's newest build and never writes. A push run saves only for the jobs it runs; a job it skips
 # keeps its newest entry, which the fallback key finds. A push skips mac-tauri when the merged pull
 # request's run passed it (THE MERGED PULL REQUEST), so nightly.yml's mac-tauri, which saves every
 # night, is that cache's main saver. A job saves only when its own build or
@@ -140,8 +140,11 @@
 # (the whole workspace, its docs included: only a pull request's lint leaves them out), rust-build
 # (the whole workspace archive) and mac-tauri (both Tauri crates whole). mac-crates tests only the
 # packages a change reaches, so it never saves: a commit recorded over a build of some packages
-# would give old times to another package's newer change. Only nightly.yml's mac-crates job, which
-# tests every package, saves that cache. docs builds only the reached packages' docs, so it
+# would give old times to another package's newer change. Two writers build every package and save
+# that cache: mac-cache.yml after each push to main that changes a file the build reads, and
+# nightly.yml's mac-crates job once a night. mac-cache.yml is a workflow of its own, so its long
+# build never holds back this workflow's push runs, which wait for each other, and its result never
+# decides which push run is green (THE PUSH). docs builds only the reached packages' docs, so it
 # restores lint's cache, which holds every package's docs from main, and never saves.
 # The test parts (rust-tests) build nothing, so they restore no build cache. Each restores only
 # ~/.cargo's downloads (`cargo-home-v1-`, keyed by the system and Cargo.lock, falling back to the
@@ -1435,10 +1438,116 @@ jobs:
             - name: Start Python once
               run: /usr/bin/python3 --version
 
+            # Why cargo rebuilds what the restored cache holds. It runs the Tests step's own build,
+            # with cargo's fingerprint log on, so the Tests step finds that build done. The summary
+            # gives the count of fresh, dirty and new units, each dirty reason's kind with its count
+            # and first unit, and the fingerprint entries of PROBES, big dependencies that every
+            # macOS package reaches and no commit of ours changes. It prints counts, reason kinds,
+            # crate names and repository paths only: never a command line, a value or a
+            # fingerprint's contents. It changes no coverage, and it never fails the job.
+            - name: Why cargo rebuilds
+              continue-on-error: true
+              env:
+                  PACKAGES: ${{ needs.changes.outputs.mac_packages }}
+                  PROBES: aws-lc-sys libsqlite3-sys tokio
+              run: |
+                  set -uo pipefail
+                  if [ -z "$PACKAGES" ]; then
+                      echo "no packages: the Tests step stops the job"
+                      exit 0
+                  fi
+                  log="$RUNNER_TEMP/fingerprint.log"
+                  # A crate's fingerprint entries, by its exact name, in every profile folder.
+                  entries() {
+                      local n=0 dir found
+                      for dir in target/*/.fingerprint; do
+                          [ -d "$dir" ] || continue
+                          # shellcheck disable=SC2010
+                          found="$(ls "$dir" | grep -Ec "^$1-[0-9a-f]{16}\$" || true)"
+                          n=$((n + found))
+                      done
+                      echo "$n"
+                  }
+                  folders="$(for dir in target/*/.fingerprint; do
+                      [ -d "$dir" ] && echo "$dir: $(find "$dir" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ') entries after restore"
+                  done)"
+                  before=""
+                  for crate in $PROBES; do before="$before $crate=$(entries "$crate")"; done
+                  start=$SECONDS
+                  # cargo 1.99 logs under cargo::compiler::fingerprint; older ones under cargo::core.
+                  # Debug level adds one "fingerprint at" line per unit, which counts the units.
+                  # shellcheck disable=SC2046,SC2086
+                  CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::fingerprint=debug \
+                      cargo nextest run --locked --all-features $(printf -- '-p %s ' $PACKAGES) --profile gate --no-run \
+                      > /dev/null 2> "$log"
+                  built=$?
+                  after=""
+                  for crate in $PROBES; do after="$after $crate=$(entries "$crate")"; done
+                  {
+                      echo "### Why cargo rebuilds"
+                      echo
+                      echo "packages: $PACKAGES"
+                      echo "build: exit $built after $((SECONDS - start)) s; $(grep -cE '^ *Compiling ' "$log" || true) packages compiled"
+                      if [ "$built" != 0 ]; then
+                          echo "the build failed: the Tests step builds again and shows the errors"
+                      fi
+                      echo "${folders:-no fingerprint folder after restore}"
+                      # Only the reason's kind is printed, and for a stale file its repository path.
+                      BEFORE="$before" AFTER="$after" WS="$GITHUB_WORKSPACE" perl -e '
+                          use strict; use warnings;
+                          my $ws = ($ENV{WS} // "") . "/";
+                          my %at = (before => {}, after => {});
+                          for my $when (qw(before after)) {
+                              for (split " ", $ENV{uc $when} // "") { my ($c, $n) = split /=/; $at{$when}{$c} = $n; }
+                          }
+                          my %probe = map { $_ => 1 } split " ", $ENV{PROBES} // "";
+                          my ($units, $dirty, $new) = (0, 0, 0);
+                          my (%count, %first, %why, $unit);
+                          sub rel { my $p = shift; index($p, $ws) == 0 ? substr($p, length $ws) : "(outside the checkout)" }
+                          sub note {
+                              my ($cat, $where) = @_;
+                              $count{$cat}++;
+                              $first{$cat} //= $unit . ($where ? ", $where" : "");
+                              my ($name) = $unit =~ /^(\S+)/;
+                              $why{$name} //= $cat if $probe{$name};
+                              undef $unit;
+                          }
+                          while (my $line = <>) {
+                              if ($line =~ /fingerprint at: /) { $units++; next; }
+                              if ($line =~ /fingerprint (dirty|error) for ([A-Za-z0-9_.-]+) v/) {
+                                  my ($kind, $name) = ($1, $2);
+                                  my ($mode) = $line =~ m{ for .*?/(RunCustomBuild|Build|Test|Check|Doctest|Docscrape|Doc)\b};
+                                  $unit = "$name (" . ($mode // "unit") . ")";
+                                  if ($kind eq "error") { $new++; note("FreshBuild (no earlier fingerprint)", ""); }
+                                  else { $dirty++; }
+                                  next;
+                              }
+                              next unless defined $unit && $line =~ /:\s+dirty: ([A-Za-z]+)(.*)$/;
+                              my ($cat, $rest) = ($1, $2);
+                              if ($cat eq "FsStatusOutdated" && $rest =~ /^\(StaleItem\(([A-Za-z]+)/) { $cat .= "(StaleItem($1))"; }
+                              elsif ($cat eq "FsStatusOutdated" && $rest =~ /^\(([A-Za-z]+)/) { $cat .= "($1)"; }
+                              my $where = "";
+                              if ($cat =~ /StaleItem/ && $rest =~ /\b(?:stale|path|source): "([^"]*)"/) { $where = rel($1); }
+                              note($cat, $where);
+                          }
+                          printf "units: %d; fresh: %d; dirty: %d; new, with no earlier fingerprint: %d\n",
+                              $units, $units - $dirty - $new, $dirty, $new;
+                          print "no unit lines in the log: cargo logs its fingerprints under another name\n" unless $units;
+                          print "\n| reason | units | first unit |\n| --- | --- | --- |\n";
+                          for my $cat (sort { $count{$b} <=> $count{$a} || $a cmp $b } keys %count) {
+                              print "| $cat | $count{$cat} | $first{$cat} |\n";
+                          }
+                          print "\n| probe | fingerprint entries after restore | after this build | first reason |\n| --- | --- | --- | --- |\n";
+                          for my $p (split " ", $ENV{PROBES} // "") {
+                              printf "| %s | %s | %s | %s |\n", $p, $at{before}{$p} // "?", $at{after}{$p} // "?", $why{$p} // "fresh, or not in this build";
+                          }
+                      ' "$log" || echo "the fingerprint log could not be read"
+                  } | tee -a "$GITHUB_STEP_SUMMARY"
+
             # The stand-in programs some tests start (`STAND_INS` in
             # crates/hylla-test-support/src/lib.rs), built with the very command a test asks cargo
             # for, so no test compiles one inside its time limit (xtask/src/stand_ins.rs). The
-            # nightly's mac-crates builds them too, so this cache holds them.
+            # writers of this cache build them too (THE BUILD CACHE), so it holds them.
             - name: Stand-in programs
               run: cargo xtask stand-ins
 
@@ -1467,7 +1576,8 @@ jobs:
                   fi
                   echo "filter: $filter"
                   # nextest's run ceiling (`global-timeout`) is per run, so each hashed partition has the
-                  # whole of it. The first run builds; the later ones reuse its build. A red partition
+                  # whole of it. The first run builds what "Why cargo rebuilds" left unbuilt; the later
+                  # ones reuse its build. A red partition
                   # stops none after it, as in `ci-job changed`, and fails the step at the end.
                   failed=0
                   for part in $(seq 1 "$PARTITIONS"); do
@@ -1479,7 +1589,8 @@ jobs:
                   done
                   exit "$failed"
 
-            # No save: this job tests only the packages the change reached (THE BUILD CACHE).
+            # No save: this job tests only the packages the change reached. mac-cache.yml and the
+            # nightly save this cache (THE BUILD CACHE).
 
     mac-tauri:
         name: mac tauri
