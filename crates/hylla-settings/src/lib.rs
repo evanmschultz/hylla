@@ -215,9 +215,9 @@ pub use launch_call::{
     PlaceStamp, SaveAsk, SavedRow,
 };
 pub use lsp::{
-    InvalidLspDeclaration, LspCandidate, LspDeclaration, LspMissingExecutablePattern, LspProjects,
-    LspQueryBounds, LspReadyFailure, LspReadyMode, LspReadySignal, LspServer, LspWorkspace,
-    shipped_lsp_declarations,
+    InvalidLspDeclaration, LspCandidate, LspDeclaration, LspDeclareOutcome,
+    LspMissingExecutablePattern, LspProjects, LspQueryBounds, LspReadyFailure, LspReadyMode,
+    LspReadySignal, LspServer, LspWorkspace, shipped_lsp_declarations,
 };
 pub use lsp_session::{
     LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LspSessionBounds, LspSessionPoolPolicy,
@@ -1056,7 +1056,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 81);
+        assert_eq!(v, 82);
 
         for table in [
             "settings",

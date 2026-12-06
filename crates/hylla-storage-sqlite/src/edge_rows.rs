@@ -10,7 +10,7 @@
 //! apart on purpose: where a caller runs them through the statement cache, each
 //! text is its own entry.
 
-use crate::window::{not_open_end, window_closed, window_open};
+use crate::window::{PerLayout, per_layout};
 
 /// Inserts a working edge row with an open window. `advance`'s
 /// `execute_edge_plan` runs it uncached for an edge open and maps a unique
@@ -118,77 +118,77 @@ pub(crate) const CLOSE_OPEN_INCIDENT_IN_SCOPE_SQL: &str = concat!(
 /// Closes the open window of an edge incident to an evicted node, at the
 /// batch's close point. `apply`'s `close_incident_edges` runs it cached and
 /// counts the close itself.
-pub(crate) const CLOSE_AT_EVICT_SQL: &str = concat!(
+pub(crate) const CLOSE_AT_EVICT_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE edges SET snapshot_end = ?1
              WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
                AND snapshot_start = ?9 AND ",
-    window_open!()
-);
+    w::open!()
+));
 
 /// Closes an edge's open prior window at the incoming row's start.
 /// `apply`'s `close_open_edge_window` runs it cached and reports one close.
-pub(crate) const CLOSE_AT_APPLY_SQL: &str = concat!(
+pub(crate) const CLOSE_AT_APPLY_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE edges SET snapshot_end = ?1
          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
            AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
            AND snapshot_start = ?9 AND ",
-    window_open!()
-);
+    w::open!()
+));
 
 /// Closes an edge's open window at a working snapshot, with no successor row.
 /// `advance`'s `execute_edge_plan` runs it uncached for an edge close and
 /// reports one close.
-pub(crate) const CLOSE_AT_ADVANCE_SQL: &str = concat!(
+pub(crate) const CLOSE_AT_ADVANCE_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE edges SET snapshot_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                    AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
                    AND snapshot_start = ?9 AND ",
-    window_open!()
-);
+    w::open!()
+));
 
 /// Re-stamps the start of every open working edge row of one band to the next
 /// committed point. `promote`'s `promote_working` runs it uncached through
 /// `returned_rows` and counts the returned rows.
-pub(crate) const PROMOTE_OPEN_SQL: &str = concat!(
+pub(crate) const PROMOTE_OPEN_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE edges SET snapshot_start = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                    AND snapshot_start > ?5 AND snapshot_start < ?6
                    AND ",
-    window_open!(),
+    w::open!(),
     "
                  RETURNING 1"
-);
+));
 
 /// Re-stamps a working close of a pre-session committed edge row forward to
 /// the next committed point. `promote`'s `promote_working` runs it uncached
 /// through `returned_rows` and counts the returned rows.
-pub(crate) const PROMOTE_PRE_SESSION_CLOSE_SQL: &str = concat!(
+pub(crate) const PROMOTE_PRE_SESSION_CLOSE_SQL: PerLayout = per_layout!(|w| concat!(
     "UPDATE edges SET snapshot_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                    AND (snapshot_start % ?6 = 0 OR snapshot_start < ?6)
                    AND snapshot_end > ?5 AND snapshot_end < ?1 AND ",
-    not_open_end!(),
+    w::not_open_end!(),
     "
                  RETURNING 1"
-);
+));
 
 /// Deletes the closed working edge rows of one band. `promote`'s
 /// `promote_working` runs it uncached through `returned_rows` and counts the
 /// returned rows.
-pub(crate) const DELETE_WORKING_RESIDUE_SQL: &str = concat!(
+pub(crate) const DELETE_WORKING_RESIDUE_SQL: PerLayout = per_layout!(|w| concat!(
     "DELETE FROM edges
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND snapshot_start > ?4 AND snapshot_start < ?5
                    AND ",
-    window_closed!(),
+    w::closed!(),
     // The unary `+` keeps the guard off the closed rows' index, so the
     // delete seeks the band's starts, never every closed row of the scope.
     " AND +",
-    not_open_end!(),
+    w::not_open_end!(),
     "
                  RETURNING 1"
-);
+));
 
 /// EDGE counterpart of [`crate::node_rows::REOPEN_GUARDED_SQL`]: re-opens a
 /// committed incident edge a Structural-CAS+evict crash sweep closed into the
@@ -197,14 +197,15 @@ pub(crate) const DELETE_WORKING_RESIDUE_SQL: &str = concat!(
 /// resurrected. UNALIASED UPDATE target (SQLite); the correlated `later` subquery
 /// references the outer row by the bare table name `edges`. Params
 /// `(scope_kind, artifact_id, branch, SCALE)`.
-pub(crate) const REOPEN_EDGE_GUARDED_SQL: &str = concat!(
+pub(crate) const REOPEN_EDGE_GUARDED_SQL: PerLayout = per_layout!(|w| {
+    concat!(
     "UPDATE edges SET snapshot_end = NULL
      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
        AND (snapshot_start % ?4 = 0 OR snapshot_start < ?4)
        AND ",
-    window_closed!(),
+    w::closed!(),
     " AND ",
-    not_open_end!(),
+    w::not_open_end!(),
     " AND snapshot_end >= ?4 AND snapshot_end % ?4 != 0
        AND NOT EXISTS (
            SELECT 1 FROM edges AS later
@@ -213,16 +214,17 @@ pub(crate) const REOPEN_EDGE_GUARDED_SQL: &str = concat!(
               AND later.edge_family = edges.edge_family AND later.relation_kind = edges.relation_kind
               AND (
                   (",
-    window_open!("later."),
+    w::open!("later."),
     " AND (later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4))
                   OR ((later.snapshot_start % ?4 = 0 OR later.snapshot_start < ?4) AND later.snapshot_start > edges.snapshot_start)
                   OR (",
-    window_closed!("later."),
+    w::closed!("later."),
     " AND (later.snapshot_end % ?4 = 0 OR later.snapshot_end < ?4) AND later.snapshot_end > edges.snapshot_start)
               )
        )
      RETURNING 1"
-);
+)
+});
 
 /// EDGE counterpart of [`crate::node_rows::DELETE_WORKING_NODES_SQL`].
 pub(crate) const DELETE_WORKING_EDGES_SQL: &str = "DELETE FROM edges

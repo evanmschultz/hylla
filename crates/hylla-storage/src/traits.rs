@@ -3922,6 +3922,19 @@ pub struct EmbeddingWrite {
     pub outcome: EmbeddingOutcome,
 }
 
+/// One open vector of one facet, as [`VectorIndex::open_vectors_at`] reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenVector {
+    /// The node the vector belongs to.
+    pub node_id: NodeId,
+    /// The start of the vector's window: the start of the node row it was
+    /// made for.
+    pub snapshot_start: Snapshot,
+    /// The stored components, in order; `None` when the stored bytes are not
+    /// whole `f32` components, so the vector cannot be read.
+    pub embedding: Option<Vec<f32>>,
+}
+
 /// Counted result of one atomic embedding-completion batch.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbeddingApplyReport {
@@ -4006,6 +4019,25 @@ pub trait VectorIndex: Send + Sync {
         ids: &[NodeId],
         at: Snapshot,
     ) -> Result<Vec<NodeId>, StorageError>;
+
+    /// The `facet` vector each of `ids` held open in `scope` at snapshot
+    /// `at`, with its window's start, in no set order. An id with none is
+    /// left out; one whose stored vector cannot be read comes back with no
+    /// components, and the read goes on.
+    ///
+    /// Reads only the rows of the ids named, one key lookup each, as
+    /// [`VectorIndex::vectors_open_at`] does. A store with no vector table
+    /// holds none.
+    ///
+    /// # Errors
+    /// [`StorageError::Backend`] on a backend failure.
+    async fn open_vectors_at(
+        &self,
+        scope: &Scope,
+        facet: EmbeddingFacet,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<OpenVector>, StorageError>;
 
     /// Atomically persists one ingest fanout's exact terminal outcomes.
     ///
