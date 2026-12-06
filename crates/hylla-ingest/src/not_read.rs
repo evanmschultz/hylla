@@ -30,7 +30,8 @@ pub enum NotReadReason {
     Hidden,
     /// A file with no parser whose bytes are not UTF-8 or hold a NUL byte
     /// (as git and ripgrep judge a binary): not text, so it is never split as
-    /// text.
+    /// text. Also a Markdown file whose text outside every section is not
+    /// UTF-8: its sections are read, that text is not.
     NotText,
     /// A file with no parser larger than the declared plain-text size limit
     /// (`ingest.skip.plain_text_max_bytes`), known from its size before any
