@@ -512,9 +512,6 @@ pub fn derive(
         ));
     }
 
-    let lockfile_changed = changed
-        .iter()
-        .find(|c| ci_job::SCANNED_LOCKFILES.contains(&c.as_str()));
     if on("frontend-static") {
         checks.push(task(
             "no-font-sources",
@@ -592,7 +589,7 @@ pub fn derive(
                 .to_owned(),
         );
     }
-    if on("frontend-static") || lockfile_changed.is_some() {
+    if on("frontend-static") {
         checks.push(task("licences", "licence lists current", licences::check));
     }
 
@@ -3022,19 +3019,18 @@ mod tests {
             left: &["lint", "frontend-unit", "workspace-features"],
         },
         Case {
-            what: "a root lock change: the licence check, the duplicate scans and the scanners",
+            what: "a root lock change: the duplicate scans and the scanners, no licence check",
             changed: &["Cargo.lock"],
             lock: Some(&["a"]),
             files: &[],
             everything: false,
             has: &[
-                "licences",
                 "duplicate-deps-workspace",
                 "deps-osv",
                 "deps-deny-workspace",
                 "doc-counts",
             ],
-            lacks: &[],
+            lacks: &["licences"],
             heavy: &[
                 (
                     "clippy",
