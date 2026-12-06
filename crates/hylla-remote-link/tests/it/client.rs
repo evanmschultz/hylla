@@ -555,6 +555,46 @@ async fn a_desktop_close_reads_what_the_phone_writes_after_it_before_the_socket_
     );
 }
 
+/// A desktop that has gone fails the phone's chaff write, but the close it sent first is already in
+/// the phone's socket, so the phone reads that close, not the failed write. With nothing waiting,
+/// the failed write still ends the link. The chaff write is held until the case is set up, so the
+/// tail's tick has already won over the read when the write fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_chaff_write_still_reads_a_close_the_socket_holds() {
+    for (case, desktop_closed) in [("a close waits", true), ("nothing waits", false)] {
+        let (mut client, mut seen, _desktop) = chaffing_client().await;
+        returns(client.send(b"one paced frame"))
+            .await
+            .expect("paced frame");
+        let writes = seen.link.phone_writes();
+        writes.hold();
+        let got = {
+            let mut recv = std::pin::pin!(client.recv());
+            tokio::select! {
+                record = &mut recv => panic!("{case}: setup: the desktop produced {record:?}"),
+                () = writes.entered() => {}
+            }
+            if desktop_closed {
+                seen.link.close(DESKTOP_CLOSE_CODE, DESKTOP_CLOSE_REASON);
+                while seen.link.next().await.is_some() {}
+                writes.unread().await;
+            }
+            writes.fail();
+            returns(recv).await
+        };
+        match (desktop_closed, got) {
+            (true, Ok(Inbound::Close { code, reason })) => assert_eq!(
+                (code, reason.as_str()),
+                (DESKTOP_CLOSE_CODE, DESKTOP_CLOSE_REASON),
+                "{case}"
+            ),
+            (false, Err(ClientError::WebSocket(_))) => {}
+            (_, other) => panic!("{case}: got {other:?}"),
+        }
+    }
+}
+
 /// ChaCha20-Poly1305 tag: ciphertext length is plaintext length plus this.
 const TAG: usize = 16;
 /// The declared bounds' paced record (777) and smallest bucket (61), on the wire.

@@ -1,9 +1,9 @@
 //! The `GraphCheck` port — a flat, pluggable check over graph queries.
 //!
-//! Modeled on Go's `go/analysis` `Analyzer` shape (SPEC §6.12: `Name`, `Doc`,
+//! Modeled on Go's `go/analysis` `Analyzer` shape (`Name`, `Doc`,
 //! `Run(graph) []Finding`), collapsed to the minimum this rebuild needs: a
 //! check reads the graph through [`hylla_storage::Storage`] (never a test
-//! runner or linter it shells out to — §1.1.14) and returns the
+//! runner or linter it shells out to) and returns the
 //! [`Finding`]s it judges. Landing those findings onto the graph as nodes is
 //! a SEPARATE concern ([`crate::sarif_ingest::land_findings`]), so a check
 //! implementation stays a pure read+judge step that is trivial to unit-test
@@ -32,7 +32,7 @@ pub enum CheckError {
 /// A native, graph-query-driven check.
 ///
 /// `Send + Sync` so a check registry can hold `Vec<Box<dyn GraphCheck>>` and
-/// run several concurrently (SPEC §1.1.17 concurrent-by-construction);
+/// run several concurrently;
 /// `#[async_trait]` keeps the trait object-safe with an `async fn` the same
 /// way `hylla_storage::Storage` does.
 #[async_trait]
@@ -48,7 +48,7 @@ pub trait GraphCheck: Send + Sync {
     /// Reads `artifact` through `store` at whatever point `store` answers at —
     /// a pinned view answers at its caller's pin — and returns
     /// every [`Finding`] this check judges. Never mutates storage, never
-    /// invokes an external process (§1.1.14) — a check that needs external
+    /// invokes an external process — a check that needs external
     /// tool output ingests it as SARIF via [`crate::sarif_ingest`] instead of
     /// running the tool itself.
     async fn run(

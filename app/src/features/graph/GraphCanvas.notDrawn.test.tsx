@@ -8,7 +8,7 @@
 import type { GraphExclusions } from "@/lib/hylla";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { EdgesByReason, notDrawnEdgeCount } from "./GraphCanvas";
+import { EdgesByReason, KindsNotDrawn, notDrawnEdgeCount } from "./GraphCanvas";
 
 afterEach(cleanup);
 
@@ -43,7 +43,7 @@ describe("the edges not drawn", () => {
       screen.getByTestId(`graph-not-drawn-edges-${id}`).textContent;
     expect(line("filtered")).toBe("an end was filtered out2");
     expect(line("unresolved")).toBe("an end was never read1");
-    expect(line("left-out")).toBe("to packages left out4");
+    expect(line("left-out")).toBe("to background packages4");
     const sum = ["filtered", "unresolved", "left-out"]
       .map((id) => Number(line(id)?.match(/\d+$/)?.[0]))
       .reduce((a, b) => a + b, 0);
@@ -57,7 +57,23 @@ describe("the edges not drawn", () => {
     render(<EdgesByReason excluded={excluded} />);
     expect(
       screen.getByTestId("graph-not-drawn-edges-left-out").textContent,
-    ).toBe("to packages left out0");
+    ).toBe("to background packages0");
     expect(notDrawnEdgeCount(3, excluded)).toBe(3);
+  });
+
+  it("name the background kinds not drawn, each with its count", () => {
+    render(
+      <KindsNotDrawn
+        byKind={[
+          ["deps.package", 3],
+          ["deps.lockfile", 1],
+        ]}
+      />,
+    );
+    const box = screen.getByTestId("graph-not-drawn-kinds");
+    expect(box.querySelector("p")?.textContent).toBe("Background kinds:");
+    expect([...box.querySelectorAll("li")].map((li) => li.textContent)).toEqual(
+      ["package3", "lockfile1"],
+    );
   });
 });
