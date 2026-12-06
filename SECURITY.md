@@ -210,6 +210,12 @@ the listen address to this machine's Tailscale address** (Tailscale assigns addr
 Our encryption stays on top of Tailscale's, so a compromised tailnet peer still cannot read or
 inject anything.
 
+**Known gap: a VPN on this machine.** While another VPN tunnel is up on the desktop, Pairing may
+not start on the home network address, and says "Can't listen on … It isn't this computer's home
+network or Tailscale address now" although the address is this machine's. Turn the VPN off, then
+switch Pairing on. A Tailscale listen address is the other thing to try; it is not tested with a
+VPN up.
+
 **The link listens on one specific address.** An address meaning every network — `0.0.0.0`, `::`,
 or `::ffff:0.0.0.0` — is refused wherever the setting is written (the desktop app and MCP) and
 again before the link starts (`every_way_of_writing_every_network_is_refused`,

@@ -1,5 +1,6 @@
 import "../../styles/globals.css";
 
+import { SidebarViewActions } from "@/app/components/ViewActions";
 import { LoadFailedBoundary } from "@/components/LoadFailedBoundary";
 import { Spinner } from "@/components/ui/spinner";
 import { startDeviceDrafts } from "@/lib/fieldDraft";
@@ -68,6 +69,13 @@ if (workingDir !== null && workingDir !== "") {
   useWorkingFolder.getState().set(workingDir);
 }
 
+// `?frame=sidebar` frames the board as the app's sidebar does: its header
+// also holds the app's Expand button, so a browser test measures that row.
+const frameActions =
+  new URLSearchParams(window.location.search).get("frame") === "sidebar" ? (
+    <SidebarViewActions name={VIEW_NAME.kanban} onExpand={() => {}} />
+  ) : undefined;
+
 // The page is a region inside the app, so the standalone route supplies the
 // one `main` landmark itself.
 ReactDOM.createRoot(kanbanRoot).render(
@@ -81,7 +89,7 @@ ReactDOM.createRoot(kanbanRoot).render(
         crashLog="standalone kanban route crashed:"
       >
         <React.Suspense fallback={<KanbanFallback />}>
-          <KanbanBoard.Page />
+          <KanbanBoard.Page actions={frameActions} />
         </React.Suspense>
       </LoadFailedBoundary>
     </main>

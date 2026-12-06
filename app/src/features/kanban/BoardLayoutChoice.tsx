@@ -44,16 +44,18 @@ export function BoardLayoutChoice({
   const phone = isPhoneBuild();
   return (
     <>
-      {/* Both are drawn and the panel's width picks one (`@min-[30rem]`, a
-          container query on the panel): at 30rem the title, New card and
-          Columns with their words, this group and the search fit one line. */}
+      {/* Both are drawn and the room the header leaves the board's own
+          controls picks one (`@min-[28rem]`, a container query on that room,
+          as a 30rem panel with no app buttons leaves it): at 28rem the title,
+          New card and Columns with their words, this group and the search
+          fit one line. */}
       <ToggleGroup
         type="single"
         variant="outline"
         size={phone ? "touch" : "sm"}
         aria-label="Layout"
         data-testid="kanban-layout"
-        className="hidden @min-[30rem]:flex"
+        className="hidden @min-[28rem]:flex"
         value={value}
         // A press on the chosen one would clear the group: the choice stays.
         onValueChange={(next) => {
@@ -73,9 +75,9 @@ export function BoardLayoutChoice({
         aria-describedby={inUse}
         data-testid="kanban-layout-compact"
         data-layout={value}
-        // Under 20rem it takes the 28 px square of the header's other
-        // buttons there (`KanbanPage`); a phone keeps its finger target.
-        className={`@min-[30rem]:hidden ${phone ? "" : "@max-[20rem]:size-7"}`}
+        // Under 18rem of room it takes the 28 px square of the header's
+        // other buttons there (`KanbanPage`); a phone keeps its finger target.
+        className={`@min-[28rem]:hidden ${phone ? "" : "@max-[18rem]:size-7"}`}
         onClick={() => onChange(OTHER[value])}
       >
         <HugeiconsIcon icon={LAYOUT_ICON[value]} aria-hidden="true" />

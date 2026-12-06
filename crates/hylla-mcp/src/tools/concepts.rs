@@ -113,6 +113,10 @@ pub(crate) enum ConceptToolError {
     /// missed. Never substituted from another key.
     #[error(transparent)]
     Settings(#[from] hylla_settings::SettingsError),
+    /// The shipped prompt layer beneath the store could not be read: a store
+    /// fault, or compiled-in definitions that do not parse.
+    #[error(transparent)]
+    PromptProfile(#[from] crate::prompt_profile::ProfileResolveError),
     /// `ArtifactRef::new` rejected an empty `artifact_id`/`branch`.
     #[error(transparent)]
     InvalidArtifactRef(#[from] hylla_model::ModelError),
@@ -527,6 +531,7 @@ impl From<ConceptToolError> for rmcp::ErrorData {
             | ConceptToolError::ExtractReady(_)
             | ConceptToolError::EligibilityNotConfigured(_)
             | ConceptToolError::DeclaredPromptStoreNotConfigured { .. }
+            | ConceptToolError::PromptProfile(_)
             | ConceptToolError::Settings(_)) => match declared_timeout(&other) {
                 Some(connect_phase) => rmcp::ErrorData::internal_error(
                     other.to_string(),
