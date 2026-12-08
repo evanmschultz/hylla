@@ -30,7 +30,7 @@ use crate::proto::{
 };
 use crate::pty::{self, InputError, Wake, Woke};
 use crate::ring::Ring;
-use crate::serve::{ExitSlot, LaunchSlot};
+use crate::serve::{ExitSlot, LaunchSlot, TerminalStartSlot};
 use crate::socket_state::{self, SocketState};
 
 /// One line to stderr, never `eprintln!`: that panics when stderr cannot be
@@ -387,6 +387,7 @@ pub(crate) struct Core {
     /// The handler a launch ask goes to, once this daemon's host sets it. Each daemon makes its
     /// own, so no two daemons share one.
     pub(crate) launches: LaunchSlot,
+    terminal_starts: TerminalStartSlot,
     /// The handler an ingest ask goes to, once this daemon's host sets it. Each daemon makes its
     /// own, so no two daemons share one.
     pub(crate) ingests: IngestSlot,
@@ -423,6 +424,7 @@ impl Core {
             kept: Mutex::default(),
             watchers: Mutex::default(),
             launches: LaunchSlot::default(),
+            terminal_starts: TerminalStartSlot::default(),
             ingests: IngestSlot::default(),
             exits: ExitSlot::default(),
         }
@@ -725,6 +727,10 @@ impl Daemon {
     /// This daemon's own slot for the launch handler, shared with its core.
     pub(crate) fn launch_slot(&self) -> LaunchSlot {
         self.core.launches.clone()
+    }
+
+    pub(crate) fn terminal_start_slot(&self) -> TerminalStartSlot {
+        self.core.terminal_starts.clone()
     }
 
     /// This daemon's own slot for the ingest handler, shared with its core.
@@ -1309,6 +1315,8 @@ enum Request {
     Own(Own),
     Watch,
     AgentLaunch(AgentLaunchAsk),
+    /// An unreadable ask retains no parser error: it could quote the command.
+    TerminalStart(Option<proto::TerminalStartAsk>),
     /// A launch ask whose body did not read. Kept apart from a parse error, so the parser's
     /// words, which can quote the prompt, reach no log line and no answer. `edit` is set when
     /// the body asks for a change to the start line, which no launch ask carries.
@@ -1681,6 +1689,9 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
                 Request::AgentLaunch,
             )))
         }
+        Some((Tag::TerminalStart, body)) => Ok(Some(Request::TerminalStart(
+            proto::parse(Tag::TerminalStart, &body).ok(),
+        ))),
         Some((Tag::IngestAsk, body)) if body.len() > INGEST_FRAME_BOUND => {
             Ok(Some(Request::UnreadableIngest))
         }
@@ -1745,6 +1756,22 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
                 return Ok(());
             };
             return proto::write_json(&mut stream, Tag::AgentLaunched, &answer);
+        }
+        Request::TerminalStart(ask) => {
+            let answer = match ask {
+                Some(ask) => match panic::catch_unwind(AssertUnwindSafe(|| core.terminal_starts.answer(ask))) {
+                    Ok(answer) => answer,
+                    Err(_) => {
+                        log!("hylla-sessions: client {id}: the terminal start host panicked; its ask gets no answer");
+                        return Ok(());
+                    }
+                },
+                None => proto::TerminalStartAnswer::Refused {
+                    code: ASK_UNREADABLE_CODE.to_owned(),
+                    words: "the session daemon cannot read this terminal start ask; nothing was started".to_owned(),
+                },
+            };
+            return proto::write_json(&mut stream, Tag::TerminalStarted, &answer);
         }
         Request::UnreadableIngest => {
             return ingest::write_answer(

@@ -12,7 +12,8 @@
 //! removed. Every wait is bounded and names what it waited for.
 
 #[cfg(target_os = "macos")]
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fs;
 use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
@@ -28,7 +29,6 @@ use hylla_config::TERMINAL_IDENTITY_VAR;
 use hylla_config::{
     Account, AccountError, HYLLA_COMMAND, HYLLA_LINK_DIR, TERMINAL_SESSIONS_SOCKET,
 };
-#[cfg(target_os = "macos")]
 use hylla_core::PROMPT_FOLDER;
 use hylla_core::{AccountFn, core_hook_with_account};
 use hylla_runtime::core_host::{
@@ -317,7 +317,6 @@ impl Rig {
     }
 
     /// The text of `file` in the root, once it is there.
-    #[cfg(target_os = "macos")]
     fn wait_for(&self, file: &str) -> String {
         let path = self.root().join(file);
         let deadline = Instant::now() + BOUND;
@@ -402,7 +401,6 @@ impl Rig {
     }
 
     /// The names of the files in the private prompt folder.
-    #[cfg(target_os = "macos")]
     fn prompt_files(&self) -> BTreeSet<String> {
         match fs::read_dir(self.root().join(PROMPT_FOLDER)) {
             Ok(entries) => entries
@@ -437,6 +435,112 @@ impl Drop for Rig {
             let _ = host.shutdown();
         }
     }
+}
+
+#[test]
+fn a_named_terminal_start_refuses_invalid_input_before_opening_a_tab() {
+    use hylla_sessions::{TerminalStartAnswer, TerminalStartAsk, terminal_start};
+
+    let rig = Rig::new(true);
+    // These are real directories: their line breaks, not a missing directory, must be refused.
+    for folder in ["line\nfeed", "carriage\rreturn"] {
+        fs::create_dir(rig.root().join(folder)).expect("make the folder with a line break");
+    }
+    for (case, folder, command, field) in [
+        ("missing folder", "absent", ":", "folder"),
+        ("empty command", "lane", "", "command"),
+        ("NUL in command", "lane", ":\0:", "command"),
+        ("LF in command", "lane", ":\n:", "command"),
+        ("CR in command", "lane", ":\r:", "command"),
+        ("NUL in folder", "nul\0byte", ":", "folder"),
+        ("LF in folder", "line\nfeed", ":", "folder"),
+        ("CR in folder", "carriage\rreturn", ":", "folder"),
+    ] {
+        let ask = TerminalStartAsk {
+            name: "build".to_owned(),
+            folder: rig.root().join(folder).to_str().expect("utf-8").to_owned(),
+            command: command.to_owned(),
+            space: None,
+            asker: None,
+        };
+        let answer = terminal_start(&rig.socket, &ask, CONNECT).expect("a terminal start answer");
+        let TerminalStartAnswer::Refused { code, words } = answer else {
+            panic!("{case}: expected a refusal, got {answer:?}");
+        };
+        assert!(
+            code.contains(field) || words.contains(field),
+            "{case}: expected a refusal about the {field}, got {code}: {words}"
+        );
+        assert!(
+            list(&rig.socket, CALL).expect("a listing").is_empty(),
+            "{case} opened a tab"
+        );
+    }
+}
+
+#[test]
+fn a_named_terminal_start_runs_each_command_once_and_reports_the_prior_number() {
+    use hylla_sessions::{Client, TerminalStartAnswer, TerminalStartAsk, terminal_start};
+
+    let rig = Rig::new(true);
+    let lane = rig.root().join("lane");
+    let mut numbers = Vec::new();
+    for mark in ["first", "second"] {
+        let ask = TerminalStartAsk {
+            name: "build".to_owned(),
+            folder: lane.to_str().expect("utf-8").to_owned(),
+            command: format!("/usr/bin/tty >> \"${{HYLLA_DATA_DIR:?}}/{mark}-commands\""),
+            space: None,
+            asker: None,
+        };
+        let answer = terminal_start(&rig.socket, &ask, CONNECT).expect("a terminal start answer");
+        let TerminalStartAnswer::Opened {
+            terminal,
+            other_same_name,
+        } = answer
+        else {
+            panic!("{mark} terminal did not open: {answer:?}");
+        };
+        assert_eq!(other_same_name, numbers, "{mark} same-name terminals");
+        assert!(!numbers.contains(&terminal), "reused terminal {terminal}");
+        numbers.push(terminal);
+    }
+
+    let listed = list(&rig.socket, CALL).expect("list the fixture's terminals");
+    assert_eq!(listed.len(), numbers.len());
+    let mut terminals = Vec::new();
+    for (number, mark) in numbers.into_iter().zip(["first", "second"]) {
+        let session = format!("desktop-{number}");
+        let tab = listed
+            .iter()
+            .find(|tab| tab.session == session)
+            .expect("listed terminal number");
+        assert_eq!(tab.name.as_deref(), Some("build"));
+        // A later line on the same shell is a barrier, not a timed guess that input has drained.
+        let mut client =
+            Client::attach(&rig.socket, &session, CALL).expect("attach to fixture tab");
+        let barrier = format!(
+            "{{ pwd -P && /usr/bin/tty; }} > \"${{HYLLA_DATA_DIR:?}}/{mark}.tmp\" && \
+             /bin/mv \"$HYLLA_DATA_DIR/{mark}.tmp\" \"$HYLLA_DATA_DIR/{mark}-done\"\n"
+        );
+        client.send(barrier.as_bytes()).expect("send the barrier");
+        let observed = rig.wait_for(&format!("{mark}-done"));
+        let (pwd, tty) = observed.split_once('\n').expect("folder and terminal");
+        assert_eq!(
+            Path::new(pwd),
+            lane.canonicalize().expect("the start folder")
+        );
+        terminals.push((mark, tty.to_owned()));
+    }
+    for (mark, tty) in terminals {
+        assert_eq!(rig.wait_for(&format!("{mark}-commands")), tty);
+    }
+    let settings = rig.settings.clone().expect("a seeded database");
+    let records = rig
+        .block(async move { settings.agent_record_list(None).await })
+        .expect("list agent records");
+    assert!(records.items.is_empty());
+    assert!(rig.prompt_files().is_empty());
 }
 
 fn code_of(answer: &AgentLaunchAnswer) -> Option<&str> {
