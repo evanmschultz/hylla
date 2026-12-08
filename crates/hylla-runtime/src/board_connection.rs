@@ -1001,6 +1001,39 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn reserved_system_name_cannot_start_a_board_session() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dirs = data_dirs(&temp);
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings.seed_default_start_rows().await.expect("start rows");
+        settings.seed_default_agent_types().await.expect("agent types");
+        let builder = settings
+            .agent_type_list(None)
+            .await
+            .expect("agent types")
+            .items
+            .into_iter()
+            .find(|row| row.declaration.name == "builder")
+            .expect("builder");
+        let err = mint_board_connection(&BoardConnectionRequest {
+            settings: &settings,
+            dirs: &dirs,
+            type_id: &builder.id,
+            name: "system",
+            short_id: &ShortId::parse("aaaaaa").expect("short id"),
+            program: &program(),
+            server_name: SERVER,
+            probe_timeout: Duration::from_secs(1),
+        })
+        .await
+        .expect_err("the core writer cannot start a board session");
+        assert!(err.to_string().contains("system"), "{err:?}");
+        assert!(!dirs.agent_runs().path.exists());
+        assert!(!dirs.board_sessions().path.exists());
+        assert!(settings.board_identity("system").await.expect("identity").is_none());
+    }
+
     /// A type id no row has is refused before the claim and the run folder. Fails when anything
     /// is made before the type is read. It shows nothing of a type whose limit is unknown: the
     /// store refuses to save a type whose limit no asset declares, so no such row can be made.

@@ -3055,6 +3055,14 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn reserved_system_name_cannot_be_a_board_channel() {
+        let settings = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+        for (name, allowed) in [("system", false), ("system-helper", true)] {
+            assert_eq!(board_name(&settings, &author(name)).await.is_ok(), allowed, "{name}");
+        }
+    }
+
     /// Old names are aliases of one identity: an item addressed to
     /// `orchestrator` or `hylla-main` reaches the channel bound to `orch`,
     /// one already received under an old name is not offered again, and

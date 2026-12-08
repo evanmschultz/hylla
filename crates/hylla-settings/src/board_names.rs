@@ -1048,6 +1048,34 @@ mod tests {
         assert_eq!(db.board_aliases().await.expect("read"), edited);
     }
 
+    #[tokio::test]
+    async fn reserved_system_name_cannot_be_bound_or_aliased_in_either_direction() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let sessions = tempfile::tempdir().expect("sessions");
+        let before = aliases(&[("old", "builder")]);
+        db.board_aliases_set(sessions.path(), &before)
+            .await
+            .expect("ordinary alias");
+        let writer = db
+            .board_author_id("system", "core-id")
+            .await
+            .expect("core writer");
+        db.board_identity_bind("system", "session-id")
+            .await
+            .expect_err("a session must not take the core writer's name");
+        for pair in [("system", "builder"), ("builder", "system")] {
+            db.board_aliases_set(sessions.path(), &aliases(&[pair]))
+                .await
+                .expect_err("neither end of an alias may be the core writer");
+            assert_eq!(db.board_aliases().await.expect("aliases"), before, "{pair:?}");
+        }
+        assert!(db.board_identity("system").await.expect("identity").is_none());
+        assert_eq!(
+            db.board_author_id("system", "another-id").await.expect("writer"),
+            writer
+        );
+    }
+
     /// A self-alias, an alias of an alias, a name outside the set, and an
     /// alias taking a bound session's own name are each refused, and the
     /// declaration stays as it was.
