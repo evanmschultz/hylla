@@ -5431,7 +5431,7 @@ pub(crate) mod tests {
     #[test]
     fn after_the_reap_a_whole_runs_view_is_heard_each_time_it_changes() {
         let dir = tempfile::tempdir().unwrap();
-        let (_path, output, output_end) = held_file(&dir, 0);
+        let (_path, output, _) = held_file(&dir, 0);
         let (mut table, mut run) = leader_alone();
         table.procs.insert(1001, proc(LEADER, 1001, 11));
         table.procs.insert(1002, proc(LEADER, 1002, 12));
@@ -5439,6 +5439,8 @@ pub(crate) mod tests {
         table.procs.remove(&LEADER);
         table.reads_left.insert(1001, 3);
         table.reads_left.insert(1002, 9);
+        let (end, output_end) = mpsc::channel();
+        table.eof_on_listing = Some(end);
         let (seen, due) = (Seen::default(), kill_due_only());
         let at = Watched {
             seen: &seen,
