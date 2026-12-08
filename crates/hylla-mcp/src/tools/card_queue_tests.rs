@@ -231,7 +231,7 @@ async fn takeover_without_scope_keeps_the_existing_text() {
     board.card("takeover", "ready").await;
     let serve = board.serve().await;
     let mut args = json!({
-        "card_key": "takeover", "author": "b-maker", "owner": "b-maker",
+        "card_key": "takeover", "author": "b-maker", "owner": "b-maker", "assignee": "b-maker",
         "state": "queued"
     });
     let refused = serve
@@ -254,6 +254,22 @@ async fn takeover_without_scope_keeps_the_existing_text() {
     let row = serde_json::to_value(changed).unwrap();
     assert_eq!(row["owner"], "b-next");
     assert_eq!(row["scope"], "Keep both lines.\n  Keep the spaces.");
+    board
+        .settings()
+        .await
+        .board_identity_bind("b-other", "u-b-other")
+        .await
+        .expect("bound assignee");
+    let mut reassign = args.clone();
+    reassign["version"] = row["version"].clone();
+    reassign["assignee"] = json!("b-other");
+    let reassigned = serve
+        .run_assignment_set(set_params(reassign))
+        .await
+        .expect("reassign without scope");
+    let reassigned = serde_json::to_value(reassigned).unwrap();
+    assert_eq!(reassigned["assignee"], "b-other");
+    assert_eq!(reassigned["scope"], "Keep both lines.\n  Keep the spaces.");
     for omit_version in [false, true] {
         let mut stale = args.clone();
         if omit_version {
@@ -414,6 +430,7 @@ async fn a_column_made_private_during_a_queue_read_hides_its_row() {
         "hylla_board_next",
         "hylla_board_available",
         "hylla_board_queue",
+        "hylla_board_queue_with_scope",
         "hylla_board_holes",
     ] {
         for hide in [false, true] {
@@ -456,7 +473,13 @@ async fn a_column_made_private_during_a_queue_read_hides_its_row() {
                 ),
                 _ => serde_json::to_string(
                     &serve
-                        .board_queue_after_sight(BoardQueueParams::default(), between)
+                        .board_queue_after_sight(
+                            BoardQueueParams {
+                                include_scope: route == "hylla_board_queue_with_scope",
+                                ..Default::default()
+                            },
+                            between,
+                        )
                         .await
                         .expect("queue"),
                 ),
@@ -471,8 +494,10 @@ async fn a_column_made_private_during_a_queue_read_hides_its_row() {
                 }
             } else {
                 assert!(text.contains(control), "{route}, the control: {text}");
-                // The row's scope is in these two replies, so its absence above is a real check.
-                if matches!(route, "hylla_board_next" | "hylla_board_available") {
+                if matches!(
+                    route,
+                    "hylla_board_next" | "hylla_board_available" | "hylla_board_queue_with_scope"
+                ) {
                     assert!(
                         text.contains("SECRET-scope"),
                         "{route}, the control: {text}"
