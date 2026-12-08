@@ -1,5 +1,5 @@
-//! `hylla_terminal_{list,close}` and `hylla_agent_launch` — the view of the desktop's
-//! terminals, ending one, and launching an agent in a new one. Every terminal is the desktop's;
+//! `hylla_terminal_{list,start,close}` and `hylla_agent_launch` list, start and close desktop
+//! terminals and launch agents. Every terminal is the desktop's;
 //! the desktop's Settings and the phone list and close the same ones, by the same number, through
 //! the same daemon.
 //!
@@ -107,6 +107,28 @@ const LIST_TOOL: &str = "hylla_terminal_list";
 
 /// The wire name of the close tool.
 const CLOSE_TOOL: &str = "hylla_terminal_close";
+
+const START_TOOL: &str = "hylla_terminal_start";
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalStartParams {
+    /// The new terminal's display name.
+    pub name: String,
+    /// The absolute folder in which the command starts.
+    pub folder: String,
+    /// The command line. The log retains it; do not include literal secrets.
+    pub command: String,
+    /// Leave this out to use the default space.
+    pub space: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TerminalStartOutput {
+    pub terminal: u32,
+    /// Other terminals with the same display name.
+    pub other_same_name: Vec<u32>,
+}
 
 /// Lists the desktop's terminals.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -320,7 +342,7 @@ impl HyllaServer {
         &self,
         tool: &'static str,
         undone: &'static str,
-    ) -> Result<(), TerminalToolError> {
+    ) -> Result<&str, TerminalToolError> {
         let held = self.board_channel.as_ref().and_then(|channel| {
             let name = channel.author().as_str();
             channel.holds_name(name).then_some(name)
@@ -335,7 +357,13 @@ impl HyllaServer {
             });
         };
         match hylla_work::terminal_authority(settings, held, tool).await {
-            Ok(hylla_work::TerminalAuthority::Allowed) => Ok(()),
+            Ok(hylla_work::TerminalAuthority::Allowed) => {
+                held.ok_or_else(|| TerminalToolError::NotAllowed {
+                    tool,
+                    undone,
+                    why: "this serve holds no board name by its live lock".to_owned(),
+                })
+            }
             Ok(hylla_work::TerminalAuthority::Refused(why)) => {
                 Err(TerminalToolError::NotAllowed { tool, undone, why })
             }
@@ -488,6 +516,81 @@ fn close(service: &TerminalService, id: u32) -> Result<TerminalCloseOutput, Term
     }
 }
 
+fn start_unknown(
+    words: String,
+    terminal: Option<u32>,
+    others: Option<Vec<u32>>,
+) -> rmcp::ErrorData {
+    rmcp::ErrorData::internal_error(
+        words,
+        Some(serde_json::json!({
+            "hylla_error": "terminal-start-unknown",
+            "terminal": terminal,
+            "other_same_name": others,
+        })),
+    )
+}
+
+#[cfg(unix)]
+fn start(
+    service: &TerminalService,
+    params: TerminalStartParams,
+    asker: String,
+) -> Result<TerminalStartOutput, rmcp::ErrorData> {
+    use hylla_sessions::{AgentLaunchError, TerminalStartAnswer, TerminalStartAsk};
+    let ask = TerminalStartAsk {
+        name: params.name,
+        folder: params.folder,
+        command: params.command,
+        space: params.space,
+        asker: Some(asker),
+    };
+    match hylla_sessions::terminal_start(&service.socket, &ask, service.timeout) {
+        Ok(TerminalStartAnswer::Opened {
+            terminal,
+            other_same_name,
+        }) => Ok(TerminalStartOutput {
+            terminal,
+            other_same_name,
+        }),
+        Ok(TerminalStartAnswer::Refused { code, words }) => Err(rmcp::ErrorData::invalid_params(
+            words,
+            Some(serde_json::json!({ "hylla_error": code })),
+        )),
+        Ok(TerminalStartAnswer::Unknown {
+            terminal,
+            other_same_name,
+            words,
+        }) => Err(start_unknown(words, Some(terminal), Some(other_same_name))),
+        Err(AgentLaunchError::MayHaveStarted(e)) => Err(start_unknown(
+            format!(
+                "The command may have started. Check hylla_terminal_list before starting again: {e}"
+            ),
+            None,
+            None,
+        )),
+        Err(AgentLaunchError::TooOld(why)) => Err(rmcp::ErrorData::internal_error(
+            format!(
+                "The terminal service cannot start a named command. Nothing was started: {why}"
+            ),
+            Some(serde_json::json!({ "hylla_error": "terminal-service-unsupported" })),
+        )),
+        Err(unsent @ AgentLaunchError::NotSent(_)) => Err(rmcp::ErrorData::internal_error(
+            unsent.to_string(),
+            Some(serde_json::json!({ "hylla_error": "terminal-service-failed" })),
+        )),
+    }
+}
+
+#[cfg(not(unix))]
+fn start(
+    _service: &TerminalService,
+    _params: TerminalStartParams,
+    _asker: String,
+) -> Result<TerminalStartOutput, rmcp::ErrorData> {
+    Err(TerminalToolError::Unsupported.into())
+}
+
 /// Asks the core for the launch, once: an ask sent twice could start two agents.
 #[cfg(unix)]
 fn launch(
@@ -600,6 +703,29 @@ impl HyllaServer {
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Runs a command in a named desktop terminal.
+    #[tool(
+        name = "hylla_terminal_start",
+        description = "Starts a command in a named desktop terminal in an absolute folder. The log \
+                       retains the command; do not include literal secrets. Returns its number and \
+                       the numbers of other terminals with that name. Only a session whose locked \
+                       board name belongs to an agent of a type that keeps this tool may call it."
+    )]
+    async fn hylla_terminal_start_tool(
+        &self,
+        Parameters(params): Parameters<TerminalStartParams>,
+    ) -> Result<Json<TerminalStartOutput>, rmcp::ErrorData> {
+        let asker = self
+            .may_reach_terminals(START_TOOL, "started")
+            .await?
+            .to_owned();
+        let service = self.terminal_service()?.clone();
+        tokio::task::spawn_blocking(move || start(&service, params, asker))
+            .await
+            .map_err(|e| start_unknown(format!("The command may have started: {e}"), None, None))?
+            .map(Json)
     }
 
     /// Ends one of the desktop's terminals.
@@ -1662,6 +1788,79 @@ mod tests {
                 serde_json::json!(serde_json::json!(SECRET).to_string().len())
             );
             assert!(first["prompt"]["sha1"].is_string(), "{first}");
+        }
+
+        /// A start reaches the host only for a locked orch. The host receives the held
+        /// name as requester, distinct from the terminal name, and supplies the reply.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn terminal_start_checks_authority_and_forwards_the_locked_requester() {
+            for (role, holds_name, refusal) in [
+                ("builder", true, Some("does not keep")),
+                ("orch", false, Some("holds no board name by its live lock")),
+                ("orch", true, None),
+            ] {
+                let dir = tempfile::tempdir().expect("isolated host and locks");
+                let socket = dir.path().join("s.sock");
+                let listener = UnixListener::bind(&socket).expect("bind the test host");
+                let settings = settings_with(Some(role), &dir.path().join("hosts")).await;
+                let served = server(Some(&socket)).await.with_settings(settings);
+                let served = speaking_as(served, dir.path(), AGENT, holds_name.then_some(AGENT));
+                let mut session = Session::start(served).await;
+                let arguments = serde_json::json!({
+                    "name": "build log", "folder": "/abs/lane", "command": "show-log", "space": "work"
+                });
+                if let Some(reason) = refusal {
+                    let answer = session.call("hylla_terminal_start", arguments).await;
+                    session.end().await;
+                    let error = &answer["error"];
+                    assert_eq!(
+                        error["data"]["hylla_error"], TERMINAL_NOT_ALLOWED,
+                        "{answer}"
+                    );
+                    let message = error["message"].as_str().expect("refusal message");
+                    assert!(message.contains(reason), "{answer}");
+                    listener.set_nonblocking(true).expect("nonblocking accept");
+                    let missed = listener.accept().expect_err("no request to the host");
+                    assert_eq!(missed.kind(), std::io::ErrorKind::WouldBlock);
+                } else {
+                    let host = std::thread::spawn(move || {
+                        let mut stream = accept_within(&listener);
+                        stream
+                            .set_read_timeout(Some(TIMEOUT))
+                            .expect("read timeout");
+                        let frame = |s: &mut UnixStream| {
+                            proto::read_frame(s).expect("read frame").expect("a frame")
+                        };
+                        assert_eq!(frame(&mut stream).0, Tag::Hello);
+                        let (tag, body) = frame(&mut stream);
+                        assert_eq!(tag, Tag::TerminalStart);
+                        let ask: proto::TerminalStartAsk =
+                            serde_json::from_slice(&body).expect("start ask");
+                        let reply = proto::TerminalStartAnswer::Opened {
+                            terminal: 57,
+                            other_same_name: vec![12],
+                        };
+                        proto::write_json(&mut stream, Tag::TerminalStarted, &reply)
+                            .expect("reply without starting a terminal");
+                        ask
+                    });
+                    let answer = session
+                        .call("hylla_terminal_start", arguments.clone())
+                        .await;
+                    session.end().await;
+                    let ask = host.join().expect("test host received the ask");
+                    let mut expected = arguments;
+                    expected["asker"] = serde_json::json!(AGENT);
+                    assert_eq!(serde_json::to_value(ask).expect("ask fields"), expected);
+                    let reply = &answer["result"]["structuredContent"];
+                    assert_eq!(reply["terminal"], 57, "{answer}");
+                    assert_eq!(
+                        reply["other_same_name"],
+                        serde_json::json!([12]),
+                        "{answer}"
+                    );
+                }
+            }
         }
 
         /// It fails when a card-pinned serve can launch: it is refused before the core is

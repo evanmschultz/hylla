@@ -314,6 +314,7 @@
         "hylla_agent_launch": { "presence": "keep" },
         "hylla_terminal_list": { "presence": "keep" },
         "hylla_terminal_close": { "presence": "keep" },
+        "hylla_terminal_start": { "presence": "keep" },
         "hylla_workflow_run": {
           "presence": "drop",
           "description": "passthrough"
