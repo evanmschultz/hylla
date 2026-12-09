@@ -4414,12 +4414,14 @@ pub(crate) mod tests {
             libc::dup2(null.as_raw_fd(), 2);
         }
         drop(null);
-        File::create(ready).unwrap();
+        let ready = PathBuf::from(ready);
+        File::create(&ready).unwrap();
         let life = std::env::var(LEAVING_CHILD_MS)
             .ok()
             .and_then(|ms| ms.parse().ok())
             .unwrap_or(1500);
         thread::sleep(Duration::from_millis(life));
+        File::create(ready.with_extension("expired")).unwrap();
         std::process::exit(0);
     }
 
@@ -4607,6 +4609,20 @@ pub(crate) mod tests {
         let ready = dir.path().join("ready");
         let pid_file = dir.path().join("pid");
         let helper = LeftHelper::new(pid_file.clone());
+        let control = dir.path().join("control");
+        let status = std::process::Command::new(SH)
+            .arg("-c")
+            .arg(format!(
+                "{}wait $!",
+                leaving_child_start(&control, &dir.path().join("control-pid"), false, 0)
+            ))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(
+            control.with_extension("expired").is_file(),
+            "natural exit was not recorded"
+        );
         // A process of this user that the run did not start, in a group of its own.
         let mut bystander = std::process::Command::new("/bin/sleep");
         std::os::unix::process::CommandExt::process_group(bystander.arg("30"), 0);
@@ -4639,6 +4655,10 @@ pub(crate) mod tests {
         let bystander_lived = bystander.0.try_wait().unwrap().is_none();
         assert_eq!(end, Final::Cancelled(Some(128 + libc::SIGTERM)));
         assert!(gone_or_zombie(child), "the cancel ended the child");
+        assert!(
+            !ready.with_extension("expired").try_exists().unwrap(),
+            "child ended naturally"
+        );
         assert!(bystander_lived, "a process the run did not start is spared");
         let output = started.output();
         assert!(
