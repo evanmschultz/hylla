@@ -1,0 +1,3487 @@
+{
+ "nodes": [
+  {
+   "id": "corpus-page",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "The corpus databases",
+   "one_line": "What hylla.db stores, what each action writes, and where code differs from design.",
+   "short": "Read from the code of the main checkout. No database file was opened. A \"not proven\" mark means the code reading did not settle the claim.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Written by a helper running on Claude Opus 5.5."
+    },
+    {
+     "type": "text",
+     "text": "Every file and line reference is under crates/ unless it names another folder."
+    },
+    {
+     "type": "text",
+     "text": "\"(scout)\" marks a reference taken from a scout's reading that the page did not re-read. The claims marked so were consistent with the code read for the page."
+    },
+    {
+     "type": "text",
+     "text": "The page has eight sections: files, node and edge rows, the table map, the three axes, a worked example of three ingests, what is kept forever, what a reader does, and where code differs from design."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "corpus-databases-explained.html (title, sub line, footer note)"
+   ],
+   "parent": null
+  },
+  {
+   "id": "corpus-one-breath",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "The whole thing in one breath",
+   "one_line": "One SQLite file plus a blob folder; every version of a node or edge is its own row.",
+   "short": "An ingest gets the next snapshot number, closes changed rows and adds new ones. Nothing is deleted in a normal ingest and nothing shrinks the file.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "The corpus is one SQLite file, hylla.db, plus a blobs/ folder of raw document bytes; settings, audit and the board each have their own SQLite file beside it.",
+      "A node (a file, a function, a section) and an edge (contains, imports, calls) are rows; every version of one is its own row with a window [version_start, version_end).",
+      "An ingest gets the next snapshot number (1 000 000, 2 000 000, ...), closes the rows that changed by setting version_end, and inserts new rows; unchanged files are left alone.",
+      "A normal ingest deletes nothing: it closes old rows and adds new ones, and old rows keep their text and vectors. Only a rollback and draft (working-band) clean-up delete rows. Nothing shrinks the file: no VACUUM runs on the corpus.",
+      "Of your three axes, snapshot is stored on every row, version (the release) is a side table per snapshot, and git commit time is not stored at all."
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "page #one-breath"
+   ],
+   "parent": "corpus-page"
+  },
+  {
+   "id": "corpus-files",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Which files exist",
+   "one_line": "Four SQLite files and one blob folder sit under one data folder.",
+   "short": "Each SQLite file has -wal and -shm files beside it. Blobs are files named by their SHA-256. Only the corpus can be moved elsewhere by a setting.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "File",
+      "Holds",
+      "Moved by storage.db_path?"
+     ],
+     "rows": [
+      [
+       "hylla.db",
+       "The corpus: the ingested graph of code and documents",
+       "Yes"
+      ],
+      [
+       "work.db",
+       "The board: cards as nodes, plus its receipt and embedding-queue tables",
+       "No"
+      ],
+      [
+       "settings.db",
+       "Settings, profiles, prompts, workflows, agents",
+       "No"
+      ],
+      [
+       "audit.db",
+       "Per-agent tool-call audit",
+       "No"
+      ],
+      [
+       "blobs/ (a folder, not SQLite)",
+       "Raw bytes of ingested documents, one file per SHA-256; same bytes, one file",
+       "No"
+      ]
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "page #files"
+   ],
+   "parent": "corpus-page"
+  },
+  {
+   "id": "corpus-file-hylla-db",
+   "area": "corpus",
+   "kind": "file",
+   "title": "hylla.db, the corpus",
+   "one_line": "The corpus: the ingested graph of code and documents, in one SQLite file.",
+   "short": "Its name is the constant CORPUS_DB_FILE. It is the only file that the setting storage.db_path can move.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "hylla.db is CORPUS_DB_FILE."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-config/src/data_dir.rs:370"
+   ],
+   "parent": "corpus-files"
+  },
+  {
+   "id": "corpus-db-path-setting",
+   "area": "corpus",
+   "kind": "rule",
+   "title": "Only the corpus can move",
+   "one_line": "The setting storage.db_path moves hylla.db only; the others stay under the root.",
+   "short": "audit.db, work.db, settings.db and blobs/ stay under the data root when the corpus moves. Tests check this for audit.db and work.db.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "audit.db: test audit_db_is_under_root_and_ignores_corpus_db_override (data_dir.rs:191-204).",
+      "work.db: test work_db_is_under_root_and_ignores_corpus_db_override (data_dir.rs:209-220).",
+      "blobs/: under the root, stays there when the corpus moves (data_dir.rs:23-25, 186-187, 376)."
+     ]
+    }
+   ],
+   "evidence": "test",
+   "refs": [
+    "hylla-config/src/data_dir.rs:191-204",
+    "hylla-config/src/data_dir.rs:209-220"
+   ],
+   "parent": "corpus-files"
+  },
+  {
+   "id": "corpus-file-work-db",
+   "area": "corpus",
+   "kind": "file",
+   "title": "work.db, the board",
+   "one_line": "The board: cards as nodes, plus its receipt and embedding-queue tables.",
+   "short": "It lives under the data root and ignores the corpus path override. It uses the same table code as the corpus, in its own file.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "work.db is under the root too."
+    },
+    {
+     "type": "text",
+     "text": "Test: work_db_is_under_root_and_ignores_corpus_db_override."
+    }
+   ],
+   "evidence": "test",
+   "refs": [
+    "hylla-config/src/data_dir.rs:209-220"
+   ],
+   "parent": "corpus-files"
+  },
+  {
+   "id": "corpus-file-settings-db",
+   "area": "corpus",
+   "kind": "file",
+   "title": "settings.db",
+   "one_line": "Settings, profiles, prompts, workflows and agents, in their own SQLite file.",
+   "short": "Its name is the constant SETTINGS_DB_FILE. Its table list comes from a scout and was not re-read.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "settings.db is SETTINGS_DB_FILE (data_dir.rs:373)."
+    },
+    {
+     "type": "list",
+     "items": [
+      "settings",
+      "harness profiles",
+      "prompt templates",
+      "workflow definitions and events",
+      "trusted paths",
+      "LSP servers",
+      "agent records and types",
+      "start components and profiles"
+     ]
+    },
+    {
+     "type": "text",
+     "text": "Table list: hylla-settings/src/migrate.rs:712-821 (from a scout; not re-read)."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-config/src/data_dir.rs:373",
+    "hylla-settings/src/migrate.rs:712-821 (from a scout; not re-read)"
+   ],
+   "parent": "corpus-files"
+  },
+  {
+   "id": "corpus-file-audit-db",
+   "area": "corpus",
+   "kind": "file",
+   "title": "audit.db, the tool-call audit",
+   "one_line": "A per-agent audit of tool calls, \"Hylla's THIRD db\", always under the root.",
+   "short": "The corpus override does not move it. It keeps rows for a retention window. Its table list comes from a scout.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "runs",
+      "tool_calls",
+      "contributions",
+      "gc_log",
+      "workflow_admissions",
+      "workflow_audits",
+      "model_calls",
+      "model_call_bodies"
+     ]
+    },
+    {
+     "type": "text",
+     "text": "The tables have a retention window. Source: hylla-audit/src/migrate.rs (from a scout; not re-read)."
+    },
+    {
+     "type": "text",
+     "text": "Test: audit_db_is_under_root_and_ignores_corpus_db_override."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-config/src/data_dir.rs:191-204",
+    "hylla-audit/src/migrate.rs (from a scout; not re-read)"
+   ],
+   "parent": "corpus-files"
+  },
+  {
+   "id": "corpus-file-blobs",
+   "area": "corpus",
+   "kind": "file",
+   "title": "blobs/, raw document bytes",
+   "one_line": "A folder of raw document bytes, one file per SHA-256; same bytes, one file.",
+   "short": "It is not SQLite. It stays under the root when the corpus moves. The store can put, get and has, but cannot delete.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "The document loader stores a document's original bytes there."
+    },
+    {
+     "type": "list",
+     "items": [
+      "hylla-config/src/data_dir.rs:23-25, 186-187, 376",
+      "hylla-blob-fs/src/store.rs:100-229",
+      "hylla-ingest/src/builder/docload.rs:102-112, 150"
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-config/src/data_dir.rs:23-25, 186-187, 376",
+    "hylla-blob-fs/src/store.rs:100-229",
+    "hylla-ingest/src/builder/docload.rs:102-112, 150"
+   ],
+   "parent": "corpus-files"
+  },
+  {
+   "id": "corpus-blob-writers-np",
+   "area": "corpus",
+   "kind": "question",
+   "title": "Which ingests write blobs?",
+   "one_line": "Which ingests write blobs beside documents is not proven.",
+   "short": "The document loader does it. The page did not settle whether other ingests do.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "page #files deeper dive"
+   ],
+   "parent": "corpus-file-blobs"
+  },
+  {
+   "id": "corpus-file-wal",
+   "area": "corpus",
+   "kind": "file",
+   "title": "WAL and SHM files",
+   "one_line": "The corpus runs in WAL mode, so hylla.db-wal and hylla.db-shm sit beside it.",
+   "short": "WAL (write-ahead log) holds new writes until a checkpoint copies them in. The WAL grows between checkpoints. The storage code uses a passive checkpoint.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "PRAGMA journal_mode = WAL",
+     "lang": "sql"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-storage-sqlite/src/conn.rs:693, 1104"
+   ],
+   "parent": "corpus-files"
+  },
+  {
+   "id": "corpus-same-storage-crate",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "One storage crate, two roles",
+   "one_line": "The same storage crate opens corpus and board, by role, in separate files.",
+   "short": "The roles are StoreRole::Corpus and Work. Because the board is a separate file, a corpus search can never return a card.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "A board file may carry a newer \"Compact\" format stamp that the corpus role refuses."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-storage-sqlite/src/schema.rs:390-394, 1229-1255"
+   ],
+   "parent": "corpus-files"
+  },
+  {
+   "id": "corpus-work-receipt-np",
+   "area": "corpus",
+   "kind": "question",
+   "title": "Receipt tables only on the board?",
+   "one_line": "That no corpus path creates the board receipt tables in hylla.db is not proven.",
+   "short": "ensure_work_receipt_schema makes work_receipts, work_receipt_routes and related tables. The board crate calls it.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "schema.rs:883, 1053-1200; hylla-work/src/lib.rs:3353"
+    }
+   ],
+   "evidence": "not-proven",
+   "refs": [
+    "hylla-storage-sqlite/src/schema.rs:883, 1053-1200",
+    "hylla-work/src/lib.rs:3353"
+   ],
+   "parent": "corpus-same-storage-crate"
+  },
+  {
+   "id": "corpus-graph-db-np",
+   "area": "corpus",
+   "kind": "question",
+   "title": "A graph.db file?",
+   "one_line": "graph.db appears only in a test path; whether a real install has one is not proven.",
+   "short": "Seen in hylla-search/src/analytics/graph_view.rs:675, in a test path only.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "hylla-search/src/analytics/graph_view.rs:675"
+   ],
+   "parent": "corpus-files"
+  },
+  {
+   "id": "corpus-rows",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Nodes and edges as rows",
+   "one_line": "A node is a row in nodes; an edge is a row in edges; each has a snapshot window.",
+   "short": "A node row has an id, a kind, a name, its text and a window. An edge row has from, to, a family, a kind and a window.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "The id stays the same across ingests; the window tells versions apart."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "page #node-edge-rows"
+   ],
+   "parent": "corpus-page"
+  },
+  {
+   "id": "corpus-id-stable",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Same id, many versions",
+   "one_line": "The node id stays the same across ingests; the window tells versions apart.",
+   "short": "Each version is its own row with its own window [version_start, version_end). An open window (version_end NULL) means current.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #node-edge-rows"
+   ],
+   "parent": "corpus-rows"
+  },
+  {
+   "id": "corpus-example-node-row",
+   "area": "corpus",
+   "kind": "example",
+   "title": "One node row, simplified",
+   "one_line": "A small file lib.rs in repo github.com/me/x, branch main, as one row.",
+   "short": "Its id is github.com/me/x@main/lib.rs, kind file.Source, window [1000000, NULL): made by ingest 1 and still current.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "column",
+      "value"
+     ],
+     "rows": [
+      [
+       "scope_kind, artifact_id, branch",
+       "artifact, github.com/me/x, main"
+      ],
+      [
+       "node_id",
+       "github.com/me/x@main/lib.rs"
+      ],
+      [
+       "kind, name",
+       "file.Source, lib.rs"
+      ],
+      [
+       "content",
+       "the file's text"
+      ],
+      [
+       "version_start, version_end",
+       "1000000 (= ingest 1), NULL (open = current)"
+      ],
+      [
+       "enrichment_json",
+       "the summary and review state, later"
+      ],
+      [
+       "uuid",
+       "a random id for this one version row"
+      ]
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "page #node-edge-rows table"
+   ],
+   "parent": "corpus-rows"
+  },
+  {
+   "id": "corpus-tables",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Map of the corpus tables",
+   "one_line": "hylla.db has graph, axis, control and index tables, with nodes at the centre.",
+   "short": "Graph rows carry a snapshot window. Axis tables say what a snapshot number means. Control tables keep ingest and enrichment books. The keyword index has no rows of its own.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Map: nodes is in the centre. edges point from and to nodes by node id. node_embeddings holds vectors for a node version. nodes_fts indexes node name and content. snapshots dates each snapshot number named by a window. snapshot_versions maps a snapshot to a release and a git hash. artifacts holds the head snapshot of each repo and branch. ingest_checkpoints records the last ingest. summary_replacements_due lists summaries owed."
+    },
+    {
+     "type": "table",
+     "head": [
+      "Table",
+      "Kind",
+      "Key",
+      "Where"
+     ],
+     "rows": [
+      [
+       "nodes",
+       "graph",
+       "scope + node_id + version_start",
+       "schema.rs:123-154"
+      ],
+      [
+       "edges",
+       "graph",
+       "scope + from + to + family + kind + version_start",
+       "schema.rs:86-116"
+      ],
+      [
+       "node_embeddings",
+       "graph",
+       "scope + node_id + facet + version_start",
+       "vector.rs:118-135"
+      ],
+      [
+       "nodes_fts",
+       "index",
+       "rowid of nodes",
+       "search.rs:94"
+      ],
+      [
+       "snapshots",
+       "axis",
+       "scope + snapshot",
+       "schema.rs:553-564 (in SCHEMA_SQL)"
+      ],
+      [
+       "snapshot_versions",
+       "axis",
+       "artifact + branch + snapshot; git_hash unique when set",
+       "schema.rs:213-231, idx at SCHEMA_SQL"
+      ],
+      [
+       "artifacts",
+       "axis",
+       "artifact + branch",
+       "schema.rs:178-195"
+      ],
+      [
+       "artifact_mutation_epochs",
+       "control",
+       "artifact + branch; a counter against races",
+       "schema.rs:197-211"
+      ],
+      [
+       "ingest_checkpoints",
+       "control",
+       "artifact + branch",
+       "schema.rs:266-370"
+      ],
+      [
+       "summary_replacements_due",
+       "control",
+       "scope + node_id + version_start + invalidated_at",
+       "SCHEMA_SQL, end"
+      ],
+      [
+       "external_facts, doi_nodes, activation",
+       "control",
+       "DOI facts for papers; use counts",
+       "schema.rs:158-173 and after"
+      ]
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "page #tables"
+   ],
+   "parent": "corpus-page"
+  },
+  {
+   "id": "corpus-group-graph",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Graph tables",
+   "one_line": "Graph tables hold rows that carry a snapshot window: nodes, edges, node_embeddings.",
+   "short": "Each row is one version of a node, an edge or a vector, true from version_start until version_end.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #tables"
+   ],
+   "parent": "corpus-tables"
+  },
+  {
+   "id": "corpus-group-axis",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Axis tables",
+   "one_line": "Axis tables say what a snapshot number means: snapshots, snapshot_versions, artifacts.",
+   "short": "snapshots gives the wall time, snapshot_versions the release and git hash, artifacts the head snapshot per repo and branch.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #tables"
+   ],
+   "parent": "corpus-tables"
+  },
+  {
+   "id": "corpus-group-control",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Control tables",
+   "one_line": "Control tables are bookkeeping for ingest and enrichment.",
+   "short": "They are artifact_mutation_epochs, ingest_checkpoints, summary_replacements_due, and external_facts, doi_nodes and activation.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #tables"
+   ],
+   "parent": "corpus-tables"
+  },
+  {
+   "id": "corpus-group-index",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "The index table",
+   "one_line": "nodes_fts is the keyword index; it has no rows of its own.",
+   "short": "It indexes name and content of nodes without a copy of the text.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #tables"
+   ],
+   "parent": "corpus-tables"
+  },
+  {
+   "id": "corpus-table-nodes",
+   "area": "corpus",
+   "kind": "table",
+   "title": "nodes",
+   "one_line": "One row per version of a node: id, kind, name, text and a snapshot window.",
+   "short": "Primary key: scope, node_id and version_start. Three enrichment fields are pulled out of the JSON into indexed columns.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)\nkind, name, file_path, locator_json, version_start, version_end,\nenrichment_json, enrichment_status, review_due, review_pass,   -- last three pulled out of the JSON, indexed\ncontent, veracity, embedding_rejected, external_calls_json,\nsplit_label_json, structural_only, uuid UNIQUE",
+     "lang": "sql"
+    },
+    {
+     "type": "text",
+     "text": "schema.rs:123-154 (nodes_columns!)."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-storage-sqlite/src/schema.rs:123-154"
+   ],
+   "parent": "corpus-group-graph"
+  },
+  {
+   "id": "corpus-col-scope-kind",
+   "area": "corpus",
+   "kind": "column",
+   "title": "scope_kind",
+   "one_line": "artifact (one repo or document set) or corpus (cross-repo concept nodes).",
+   "short": "With artifact_id and branch it leads every key, on nodes and on edges.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "hylla-model/src/scope.rs:26 (scout)"
+   ],
+   "parent": "corpus-table-nodes"
+  },
+  {
+   "id": "corpus-col-node-id",
+   "area": "corpus",
+   "kind": "column",
+   "title": "node_id",
+   "one_line": "<artifact>@<branch>/<file-path>/<slug-chain>/<index>; a / in a name is %2F.",
+   "short": "Example: github.com/me/foo@main/README.md/installation/quick-start/0. The id stays the same across ingests.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "<artifact>@<branch>/<file-path>/<slug-chain>/<index>\ngithub.com/me/foo@main/README.md/installation/quick-start/0",
+     "lang": "text"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-model ids.rs:3-5, 104-139 (scout)"
+   ],
+   "parent": "corpus-table-nodes"
+  },
+  {
+   "id": "corpus-rust-slug-np",
+   "area": "corpus",
+   "kind": "question",
+   "title": "Slug of a Rust function?",
+   "one_line": "The exact slug for a Rust function is not proven.",
+   "short": "The id pattern is known; the slug a Rust function gets was not settled.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "hylla-model ids.rs (scout)"
+   ],
+   "parent": "corpus-col-node-id"
+  },
+  {
+   "id": "corpus-col-kind",
+   "area": "corpus",
+   "kind": "column",
+   "title": "kind",
+   "one_line": "Node kinds are free text, such as file.Source or doc.Section.",
+   "short": "Examples: container.artifact, code.*, doc.Section, plain-text.Chunk, file.Source, build.Lockfile.Cargo, work.card (board only).",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #node-edge-rows deeper dive"
+   ],
+   "parent": "corpus-table-nodes"
+  },
+  {
+   "id": "corpus-col-window",
+   "area": "corpus",
+   "kind": "column",
+   "title": "version_start, version_end",
+   "one_line": "The snapshot window [version_start, version_end); version_end NULL means current.",
+   "short": "The name is a trap: these columns hold a snapshot, not a release. Edges and vectors carry the same window.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #node-edge-rows",
+    "page #three-axes"
+   ],
+   "parent": "corpus-table-nodes"
+  },
+  {
+   "id": "corpus-col-content",
+   "area": "corpus",
+   "kind": "column",
+   "title": "content",
+   "one_line": "The node's full text; a closed row keeps it.",
+   "short": "Every changed node version stores its full content again. The keyword index covers name and content.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #kept-forever"
+   ],
+   "parent": "corpus-table-nodes"
+  },
+  {
+   "id": "corpus-col-enrichment",
+   "area": "corpus",
+   "kind": "column",
+   "title": "enrichment_json",
+   "one_line": "The summary and review state, written later by enrichment, in place.",
+   "short": "enrichment_status, review_due and review_pass are pulled out of the JSON and indexed. A new row gets the summary copied forward.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "hylla-storage-sqlite/src/schema.rs:123-154",
+    "apply.rs:220-363"
+   ],
+   "parent": "corpus-table-nodes"
+  },
+  {
+   "id": "corpus-col-structural-only",
+   "area": "corpus",
+   "kind": "column",
+   "title": "structural_only",
+   "one_line": "A flag meaning \"no embedding, no summary\", set by a declared structural-only ingest.",
+   "short": "It is set by the ingest, not by the node kind.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "hylla-model/src/node.rs:416-423"
+   ],
+   "parent": "corpus-table-nodes"
+  },
+  {
+   "id": "corpus-col-uuid",
+   "area": "corpus",
+   "kind": "column",
+   "title": "uuid",
+   "one_line": "A random id for one version row; a new window is a new row and a new uuid.",
+   "short": "An in-place rewrite keeps its uuid. Every table except the keyword index carries a uuid column.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Doc comment at schema.rs:119-121. Every table except the keyword index: schema.rs:380-385."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-storage-sqlite/src/schema.rs:119-121",
+    "hylla-storage-sqlite/src/schema.rs:380-385"
+   ],
+   "parent": "corpus-table-nodes"
+  },
+  {
+   "id": "corpus-table-edges",
+   "area": "corpus",
+   "kind": "table",
+   "title": "edges",
+   "one_line": "One row per version of an edge: from, to, family, kind and a snapshot window.",
+   "short": "The key includes from_id, to_id, edge_family, relation_kind and version_start, so each edge version is its own row.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id,\n             edge_family, relation_kind, version_start)\nalgo_provenance, confidence, confidence_tier, veracity,\nversion_start, version_end, span_ordinal, span_start, span_end, uuid UNIQUE\nCHECK: the three span columns are all set or all NULL",
+     "lang": "sql"
+    },
+    {
+     "type": "text",
+     "text": "schema.rs:80-116 (key table entry: schema.rs:86-116)."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-storage-sqlite/src/schema.rs:80-116"
+   ],
+   "parent": "corpus-group-graph"
+  },
+  {
+   "id": "corpus-col-edge-family",
+   "area": "corpus",
+   "kind": "column",
+   "title": "edge_family and relation_kind",
+   "one_line": "Families: contains, depends_on, defines_value_of; relation_kind refines depends_on.",
+   "short": "relation_kind is set on depends_on (imports, calls, cites, ...) and is the empty string otherwise.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "hylla-model/src/edge.rs:32 (scout)"
+   ],
+   "parent": "corpus-table-edges"
+  },
+  {
+   "id": "corpus-col-edge-span",
+   "area": "corpus",
+   "kind": "column",
+   "title": "span columns",
+   "one_line": "span_ordinal, span_start and span_end are all set or all NULL.",
+   "short": "A CHECK constraint holds this.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "hylla-storage-sqlite/src/schema.rs:80-116"
+   ],
+   "parent": "corpus-table-edges"
+  },
+  {
+   "id": "corpus-table-embeddings",
+   "area": "corpus",
+   "kind": "table",
+   "title": "node_embeddings",
+   "one_line": "Vectors for a node version, 4 × dim bytes each, with their own window.",
+   "short": "Key: scope, node_id, facet and version_start. Facet is content or summary.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "vector.rs:118-135"
+   ],
+   "parent": "corpus-group-graph"
+  },
+  {
+   "id": "corpus-col-facet",
+   "area": "corpus",
+   "kind": "column",
+   "title": "facet",
+   "one_line": "content or summary: which text the vector was made from.",
+   "short": "Vector search keeps the best facet per node. Enrichment writes a summary-facet row.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "vector.rs:118-135"
+   ],
+   "parent": "corpus-table-embeddings"
+  },
+  {
+   "id": "corpus-col-embedding-size",
+   "area": "corpus",
+   "kind": "number",
+   "title": "Vector size: 4 × dim bytes",
+   "one_line": "Each vector is 4 × dim bytes: 4 096 bytes at dim 1024 (dim not proven).",
+   "short": "Content plus summary at dim 1024 is 8 KiB per changed node version. The dimension depends on the embedding model.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "page #kept-forever",
+    "page #ingest-1"
+   ],
+   "parent": "corpus-table-embeddings"
+  },
+  {
+   "id": "corpus-table-fts",
+   "area": "corpus",
+   "kind": "table",
+   "title": "nodes_fts",
+   "one_line": "FTS5 keyword index over name and content, with no copy of the text.",
+   "short": "It joins nodes by rowid and is kept in step by triggers. Closed rows stay indexed.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "search.rs:94"
+   ],
+   "parent": "corpus-group-index"
+  },
+  {
+   "id": "corpus-fts-trigger",
+   "area": "corpus",
+   "kind": "rule",
+   "title": "Closing does not re-index",
+   "one_line": "The update trigger fires only on node_id, name and content, not on the window.",
+   "short": "So closing a window leaves the index untouched, and closed rows stay indexed.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "search.rs:111 (scout)"
+   ],
+   "parent": "corpus-table-fts"
+  },
+  {
+   "id": "corpus-table-snapshots",
+   "area": "corpus",
+   "kind": "table",
+   "title": "snapshots",
+   "one_line": "snapshot → created_at: the wall time of the ingest.",
+   "short": "Key: scope and snapshot. A trigger adds a row the first time a window names a snapshot.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "schema.rs:553-564 (in SCHEMA_SQL)"
+   ],
+   "parent": "corpus-group-axis"
+  },
+  {
+   "id": "corpus-col-created-at",
+   "area": "corpus",
+   "kind": "column",
+   "title": "created_at",
+   "one_line": "Set to now by a trigger the first time any window names a snapshot.",
+   "short": "Triggers on nodes, edges and node_embeddings (*_snapshot_ai/au) do it. Rows carry no time themselves.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "schema.rs:452-482, 548-560, 777",
+    "vector.rs:394"
+   ],
+   "parent": "corpus-table-snapshots"
+  },
+  {
+   "id": "corpus-col-backfilled",
+   "area": "corpus",
+   "kind": "column",
+   "title": "backfilled",
+   "one_line": "backfilled = 1 marks a row the schema upgrade made; its time is only an upper bound.",
+   "short": "Such rows date snapshots that existed before the table did.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "schema.rs:452-482, 548-560, 777"
+   ],
+   "parent": "corpus-table-snapshots"
+  },
+  {
+   "id": "corpus-table-snapshot-versions",
+   "area": "corpus",
+   "kind": "table",
+   "title": "snapshot_versions",
+   "one_line": "snapshot → release number, scheme, label and git hash.",
+   "short": "Key: artifact, branch, snapshot. Written only when the ingest is given a publication mapping.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "snapshot_versions(artifact_id, branch, snapshot, version, scheme, label, git_hash)",
+     "lang": "sql"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "schema.rs:213-231",
+    "hylla-model/src/release.rs:106-151",
+    "ingest_checkpoint.rs finalize (scout)"
+   ],
+   "parent": "corpus-group-axis"
+  },
+  {
+   "id": "corpus-col-version",
+   "area": "corpus",
+   "kind": "column",
+   "title": "version and scheme",
+   "one_line": "A release number; semver packs as major×10¹⁵ + minor×10⁹ + patch.",
+   "short": "Example: 1.2.3 = 1000002000000003. Schemes allowed: semver_decimal, git_ordinal. It may be empty.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "hylla-model/src/release.rs:106-151"
+   ],
+   "parent": "corpus-table-snapshot-versions"
+  },
+  {
+   "id": "corpus-col-git-hash",
+   "area": "corpus",
+   "kind": "column",
+   "title": "git_hash",
+   "one_line": "The commit hash; unique per branch when set.",
+   "short": "A partial unique index (idx_snapshot_versions_git_hash) lets one hash map to at most one snapshot per branch.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "SCHEMA_SQL idx_snapshot_versions_git_hash"
+   ],
+   "parent": "corpus-table-snapshot-versions"
+  },
+  {
+   "id": "corpus-table-artifacts",
+   "area": "corpus",
+   "kind": "table",
+   "title": "artifacts",
+   "one_line": "(repo, branch) → latest_version: the head snapshot.",
+   "short": "Key: artifact and branch. latest_version is the newest finalized snapshot. It moves even when no row changes.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "schema.rs:178-195"
+   ],
+   "parent": "corpus-group-axis"
+  },
+  {
+   "id": "corpus-col-latest-version",
+   "area": "corpus",
+   "kind": "column",
+   "title": "latest_version",
+   "one_line": "The head: newest finalized snapshot for the repo and branch.",
+   "short": "Ingest moves it last, with UPDATE … WHERE latest_version = base, or an insert for a new artifact.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "ingest_checkpoint.rs:118-450 (scout)"
+   ],
+   "parent": "corpus-table-artifacts"
+  },
+  {
+   "id": "corpus-table-mutation-epochs",
+   "area": "corpus",
+   "kind": "table",
+   "title": "artifact_mutation_epochs",
+   "one_line": "A counter per (repo, branch) against races.",
+   "short": "Every ingest bumps it, even one with no change. delete_artifact bumps it too.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "schema.rs:197-211"
+   ],
+   "parent": "corpus-group-control"
+  },
+  {
+   "id": "corpus-table-checkpoints",
+   "area": "corpus",
+   "kind": "table",
+   "title": "ingest_checkpoints",
+   "one_line": "The last ingest per (repo, branch), with its state.",
+   "short": "State goes applied, then finalized with a receipt. A candidate that is not a multiple of 1 000 000 is refused.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "schema.rs:266-370",
+    "schema.rs:270-273"
+   ],
+   "parent": "corpus-group-control"
+  },
+  {
+   "id": "corpus-table-summary-due",
+   "area": "corpus",
+   "kind": "table",
+   "title": "summary_replacements_due",
+   "one_line": "Summaries owed after a change.",
+   "short": "Key: scope, node_id, version_start and invalidated_at. A rollback deletes the rows of its candidate.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "SCHEMA_SQL, end"
+   ],
+   "parent": "corpus-group-control"
+  },
+  {
+   "id": "corpus-table-doi",
+   "area": "corpus",
+   "kind": "table",
+   "title": "external_facts, doi_nodes, activation",
+   "one_line": "DOI facts for papers, and use counts.",
+   "short": "They sit at schema.rs:158-173 and after.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "schema.rs:158-173 and after"
+   ],
+   "parent": "corpus-group-control"
+  },
+  {
+   "id": "corpus-indexes",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Secondary indexes",
+   "one_line": "Indexes on nodes and edges, each led by scope; the primary key replaces identity indexes.",
+   "short": "nodes: 7 indexes. edges: 5 indexes. The separate identity indexes were dropped.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "nodes: idx_nodes_open, idx_nodes_open_by_file, idx_nodes_opened, idx_nodes_closed, idx_nodes_high_water, idx_nodes_enrichment_status, idx_nodes_review_due",
+      "edges: idx_edges_open_by_to, idx_edges_into, idx_edges_opened, idx_edges_closed, idx_edges_high_water"
+     ]
+    },
+    {
+     "type": "text",
+     "text": "schema.rs SCHEMA_SQL \"DROP INDEX IF EXISTS idx_nodes_identity\"; index list from the schema scout, not each re-read."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "schema.rs SCHEMA_SQL",
+    "index list from the schema scout, not each re-read"
+   ],
+   "parent": "corpus-tables"
+  },
+  {
+   "id": "corpus-schema-version",
+   "area": "corpus",
+   "kind": "number",
+   "title": "Schema version 3",
+   "one_line": "PRAGMA user_version is 3; a file stamped higher is refused at open.",
+   "short": "The stamp tells which table layout a file has.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "schema.rs:390"
+   ],
+   "parent": "corpus-tables"
+  },
+  {
+   "id": "corpus-axes",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Your three axes, as stored",
+   "one_line": "Snapshot is on every row; release is a side table; git commit time is not stored.",
+   "short": "Version (the release) is one side row per snapshot that had a release. Git is only a commit hash on that side table.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Axis",
+      "Stored where",
+      "Example value"
+     ],
+     "rows": [
+      [
+       "Snapshot (ingest order)",
+       "version_start/version_end on every node, edge, vector row; snapshots dates it",
+       "3rd ingest = 3000000"
+      ],
+      [
+       "Version (release)",
+       "snapshot_versions.version, per snapshot, may be empty",
+       "1.2.3 = 1000002000000003"
+      ],
+      [
+       "Git (commit time)",
+       "only snapshot_versions.git_hash; no time column",
+       "time not stored"
+      ]
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "page #three-axes"
+   ],
+   "parent": "corpus-page"
+  },
+  {
+   "id": "corpus-axis-snapshot",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Snapshot axis: ingest order",
+   "one_line": "Each ingest gets a snapshot number; it is stored on every node, edge and vector row.",
+   "short": "The 3rd ingest is 3000000. The snapshots table gives its wall time.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #three-axes"
+   ],
+   "parent": "corpus-axes"
+  },
+  {
+   "id": "corpus-snapshot-scale",
+   "area": "corpus",
+   "kind": "number",
+   "title": "Snapshot numbers: N × 1M",
+   "one_line": "Committed ingest N is N × 1 000 000 (Snapshot::SCALE = 1_000_000).",
+   "short": "Values in between, such as 3000002, are uncommitted GDD edits in a \"working band\". A checkpoint refuses a candidate not a multiple of 1 000 000.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "GDD edit: a draft edit to the graph that is not yet committed by an ingest."
+    },
+    {
+     "type": "text",
+     "text": "snapshot.rs:16-18, 49; schema.rs:270-273"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-model/src/snapshot.rs:16-18, 49",
+    "schema.rs:270-273"
+   ],
+   "parent": "corpus-axis-snapshot"
+  },
+  {
+   "id": "corpus-working-band",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Working band: draft edits",
+   "one_line": "Numbers between two committed snapshots hold uncommitted GDD (draft) edits.",
+   "short": "Example: 3000002. Readers treat them apart from committed snapshots. Draft clean-up is one of the few paths that delete rows.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "hylla-model/src/snapshot.rs:16-18, 49"
+   ],
+   "parent": "corpus-axis-snapshot"
+  },
+  {
+   "id": "corpus-next-snapshot",
+   "area": "corpus",
+   "kind": "rule",
+   "title": "How the next snapshot is chosen",
+   "one_line": "Next snapshot = the head's next committed band, or band 1 for a new artifact.",
+   "short": "The new snapshot must be after the head.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "hylla-ingest/src/release.rs:41-54 (scout)"
+   ],
+   "parent": "corpus-axis-snapshot"
+  },
+  {
+   "id": "corpus-snapshot-wall-time",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Wall time comes from triggers",
+   "one_line": "Rows carry no time; triggers date a snapshot the first time a window names it.",
+   "short": "The triggers sit on nodes, edges and node_embeddings and insert a snapshots row with created_at = now.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "schema.rs:452-482, 548-560, 777",
+    "vector.rs:394"
+   ],
+   "parent": "corpus-axis-snapshot"
+  },
+  {
+   "id": "corpus-trigger-cost",
+   "area": "corpus",
+   "kind": "number",
+   "title": "Dating costs about +20%",
+   "one_line": "Measured: the dating triggers add about +20% on a 160 000-row apply.",
+   "short": "Measured by a test, named in the doc comment of snapshot_trigger_sql.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Test: measure_the_cost_of_dating_snapshots_on_apply."
+    }
+   ],
+   "evidence": "test",
+   "refs": [
+    "schema.rs snapshot_trigger_sql, doc comment",
+    "test measure_the_cost_of_dating_snapshots_on_apply"
+   ],
+   "parent": "corpus-snapshot-wall-time"
+  },
+  {
+   "id": "corpus-axis-version",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Version axis: the release",
+   "one_line": "The release is snapshot_versions.version, one side row per snapshot; may be empty.",
+   "short": "A row's release is found by joining its window ends to snapshot_versions. Written only with a publication mapping.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "schema.rs:213-231"
+   ],
+   "parent": "corpus-axes"
+  },
+  {
+   "id": "corpus-axis-git",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Git axis: hash only",
+   "one_line": "Only the commit hash is stored; the commit time has no column.",
+   "short": "Ordering is by ingest order, not commit time. One hash maps to at most one snapshot per branch.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #three-axes"
+   ],
+   "parent": "corpus-axes"
+  },
+  {
+   "id": "corpus-git-no-reingest",
+   "area": "corpus",
+   "kind": "rule",
+   "title": "A commit is ingested once",
+   "one_line": "The pipeline refuses a commit already ingested on the branch.",
+   "short": "The partial unique index on git_hash backs this.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "pipeline.rs ~1645-1660 (scout)",
+    "SCHEMA_SQL idx_snapshot_versions_git_hash"
+   ],
+   "parent": "corpus-axis-git"
+  },
+  {
+   "id": "corpus-git-first-parent",
+   "area": "corpus",
+   "kind": "rule",
+   "title": "Only forward on first-parent line",
+   "one_line": "Ingest refuses a side, rewritten or older commit: \"slide-in ... is not built yet\".",
+   "short": "Ancestry checks walk the branch's first-parent line. Ingest reads commit dates to check where a commit sits on it.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "hylla-ingest/src/release.rs:153-223 (scout)",
+    "hylla-ingest/src/release.rs:207"
+   ],
+   "parent": "corpus-axis-git"
+  },
+  {
+   "id": "corpus-commit-time-computed",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Commit time: computed, not stored",
+   "one_line": "corrected_commit_date and first_parent_dates exist in code; no column stores them.",
+   "short": "One scout said these were uncommitted changes. The checkout's git status was clean, so they are committed.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "hylla-ingest/src/git.rs:429, 589-600"
+   ],
+   "parent": "corpus-axis-git"
+  },
+  {
+   "id": "corpus-naming-trap",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Naming trap: version_start",
+   "one_line": "The column called version_start holds a snapshot, not a release.",
+   "short": "The rename to snapshot_start / snapshot_end is not done.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #three-axes",
+    "vector.rs:64"
+   ],
+   "parent": "corpus-axes"
+  },
+  {
+   "id": "corpus-three-ingests",
+   "area": "corpus",
+   "kind": "flow",
+   "title": "Worked example: three ingests",
+   "one_line": "One file ingested three times: first, after a one-character change, then unchanged.",
+   "short": "Repo github.com/me/x, branch main, lib.rs holds fn kept() -> i32 { 1 } (23 bytes). Ingest, change 1 to 2, ingest, ingest again with no change.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "fn kept() -> i32 { 1 }",
+     "lang": "rust"
+    },
+    {
+     "type": "text",
+     "text": "1M = 1 000 000."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "page #three-ingests"
+   ],
+   "parent": "corpus-page"
+  },
+  {
+   "id": "corpus-ingests-table",
+   "area": "corpus",
+   "kind": "example",
+   "title": "Rows after each ingest",
+   "one_line": "A change closes old rows and adds new ones; ingest 3 changes only the head.",
+   "short": "Closed rows stay in the file. Green \"new\" = inserted; orange \"closed\" = closed.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "row",
+      "after ingest 1",
+      "after ingest 2 (1→2)",
+      "after ingest 3 (no change)"
+     ],
+     "rows": [
+      [
+       "node lib.rs",
+       "[1M, open)",
+       "closed: [1M, 2M)",
+       "same"
+      ],
+      [
+       "node lib.rs, new",
+       "—",
+       "new: [2M, open)",
+       "same"
+      ],
+      [
+       "node kept",
+       "[1M, open) \"…{ 1 }\"",
+       "closed: [1M, 2M), text kept",
+       "same"
+      ],
+      [
+       "node kept, new",
+       "—",
+       "new: [2M, open) \"…{ 2 }\"",
+       "same"
+      ],
+      [
+       "edge lib.rs → kept (contains)",
+       "[1M, open)",
+       "closed at 2M",
+       "same"
+      ],
+      [
+       "edge, new",
+       "—",
+       "new: [2M, open)",
+       "same"
+      ],
+      [
+       "content vector of kept",
+       "[1M, open), 4×dim bytes",
+       "closed at 2M",
+       "same"
+      ],
+      [
+       "vector, new",
+       "—",
+       "new: [2M, open)",
+       "same"
+      ],
+      [
+       "artifacts.latest_version",
+       "1 000 000",
+       "2 000 000",
+       "3 000 000"
+      ],
+      [
+       "snapshots rows",
+       "1M",
+       "1M, 2M",
+       "1M, 2M (no 3M row; inferred from code, no test)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "page #three-ingests table"
+   ],
+   "parent": "corpus-three-ingests"
+  },
+  {
+   "id": "corpus-head-moves",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "The head moves every time",
+   "one_line": "artifacts.latest_version moves even when no row changes.",
+   "short": "After ingest 3 the head is 3 000 000 though every row stayed open.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #three-ingests"
+   ],
+   "parent": "corpus-three-ingests"
+  },
+  {
+   "id": "corpus-whole-file",
+   "area": "corpus",
+   "kind": "rule",
+   "title": "A file is restated whole",
+   "one_line": "If any node in a file changed, every node and edge of that file gets a new row.",
+   "short": "So in ingest 2 the unchanged file node lib.rs and its contains edge are rewritten too.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "hylla-ingest/src/unchanged.rs:36, 129-156"
+   ],
+   "parent": "corpus-three-ingests"
+  },
+  {
+   "id": "corpus-ingest-1",
+   "area": "corpus",
+   "kind": "step",
+   "title": "Ingest 1: empty store",
+   "one_line": "First ingest: pre-checks, parse, plain insert, then two transactions.",
+   "short": "Everything is new, so rows go in by a plain multi-row INSERT. The head becomes 1 000 000.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #ingest-1"
+   ],
+   "parent": "corpus-three-ingests"
+  },
+  {
+   "id": "corpus-i1-prechecks",
+   "area": "corpus",
+   "kind": "step",
+   "title": "Pre-checks",
+   "one_line": "Clean git tree unless allow_dirty; files read from git objects; snapshot after head.",
+   "short": "Nothing is written yet.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "hylla-ingest/src/pipeline.rs ~1560-1660 (scout)"
+   ],
+   "parent": "corpus-ingest-1"
+  },
+  {
+   "id": "corpus-i1-parse",
+   "area": "corpus",
+   "kind": "step",
+   "title": "Walk, parse, build",
+   "one_line": "Walk, parse and build per file in parallel into a ChangeSet.",
+   "short": "A ChangeSet holds nodes, edges and file paths to evict.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #ingest-1"
+   ],
+   "parent": "corpus-ingest-1"
+  },
+  {
+   "id": "corpus-i1-insert",
+   "area": "corpus",
+   "kind": "step",
+   "title": "Plain insert, 500 rows",
+   "one_line": "Empty scope: a plain multi-row INSERT, 500 rows per statement.",
+   "short": "No closing is needed in an empty scope.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "apply.rs:2392, node_rows.rs:57 (scout)"
+   ],
+   "parent": "corpus-ingest-1"
+  },
+  {
+   "id": "corpus-i1-transactions",
+   "area": "corpus",
+   "kind": "step",
+   "title": "Two transactions",
+   "one_line": "Tx 1 writes structure, vectors, checkpoint applied; tx 2 finalizes and moves the head.",
+   "short": "Tx 1 is IMMEDIATE. Tx 2 writes the snapshot_versions row if a release was given, finalizes the checkpoint with a receipt, then moves the head.",
+   "deep": [
+    {
+     "type": "steps",
+     "items": [
+      {
+       "title": "Transaction 1 (IMMEDIATE)",
+       "text": "Structure, vectors, and a checkpoint row with state='applied'."
+      },
+      {
+       "title": "Transaction 2",
+       "text": "The snapshot_versions row if a release was given, checkpoint finalized with a receipt, then the head moves."
+      }
+     ]
+    },
+    {
+     "type": "code",
+     "text": "UPDATE artifacts SET latest_version=… WHERE latest_version=base  -- (or insert)",
+     "lang": "sql"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "ingest_checkpoint.rs:118-450 (scout)"
+   ],
+   "parent": "corpus-ingest-1"
+  },
+  {
+   "id": "corpus-i1-kept-np",
+   "area": "corpus",
+   "kind": "question",
+   "title": "Is there a node kept?",
+   "one_line": "Whether a decl node kept exists depends on the Rust builder; its exact id is not proven.",
+   "short": "The vector dimension also depends on the embedding model: 1024 gives 4 096 bytes per vector (dim not proven).",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "page #ingest-1"
+   ],
+   "parent": "corpus-ingest-1"
+  },
+  {
+   "id": "corpus-ingest-2",
+   "area": "corpus",
+   "kind": "step",
+   "title": "Ingest 2: change 1 to 2",
+   "one_line": "Second ingest closes the changed file's rows and inserts new ones at 2M.",
+   "short": "Old rows keep their text and vectors. Summaries of unchanged nodes are carried over.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #ingest-2"
+   ],
+   "parent": "corpus-three-ingests"
+  },
+  {
+   "id": "corpus-i2-read-prior",
+   "area": "corpus",
+   "kind": "step",
+   "title": "Read prior rows",
+   "one_line": "Prior open rows are read at the base snapshot.",
+   "short": "The base is the current head.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #ingest-2"
+   ],
+   "parent": "corpus-ingest-2"
+  },
+  {
+   "id": "corpus-i2-carry-summary",
+   "area": "corpus",
+   "kind": "step",
+   "title": "Summary carry-over",
+   "one_line": "Unchanged summaries are copied onto new rows; a changed dependency invalidates one.",
+   "short": "An invalidated summary becomes owed work for enrichment.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "pipeline.rs ~2786 (scout)"
+   ],
+   "parent": "corpus-ingest-2"
+  },
+  {
+   "id": "corpus-i2-keep-unchanged",
+   "area": "corpus",
+   "kind": "step",
+   "title": "keep_unchanged drops same files",
+   "one_line": "Files whose nodes and outbound edges equal their open rows are dropped from the batch.",
+   "short": "A file is kept or restated whole. This runs only if old vectors were made under the same embedding declaration; otherwise every row is restated.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "unchanged.rs:36, 129-156; pipeline.rs ~2835 (scout)."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-ingest/src/unchanged.rs:36, 129-156",
+    "pipeline.rs ~2835 (scout)"
+   ],
+   "parent": "corpus-ingest-2"
+  },
+  {
+   "id": "corpus-i2-evict",
+   "area": "corpus",
+   "kind": "step",
+   "title": "evict_paths closes old nodes",
+   "one_line": "Open nodes of each restated file that the batch does not write again are closed.",
+   "short": "Closing means setting version_end to the new snapshot.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "UPDATE nodes SET version_end = :close_at\n WHERE … AND version_end IS NULL AND file_path = ?",
+     "lang": "sql"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "apply.rs:2550-2758"
+   ],
+   "parent": "corpus-ingest-2"
+  },
+  {
+   "id": "corpus-i2-upsert",
+   "area": "corpus",
+   "kind": "step",
+   "title": "Close, then upsert",
+   "one_line": "Each node: close the open window, then upsert the new row; edges likewise.",
+   "short": "The upsert is ON CONFLICT (…, version_start) DO UPDATE.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "apply.rs apply_node, apply_edge ~5455 (scout)"
+   ],
+   "parent": "corpus-ingest-2"
+  },
+  {
+   "id": "corpus-i2-close-edges",
+   "area": "corpus",
+   "kind": "step",
+   "title": "Close dropped edges",
+   "one_line": "close_incident_edges closes edges no longer emitted; other writers' edges survive.",
+   "short": "For a node written again only ingest-owned kinds close: contains; depends_on with imports, references, calls, implements, re-exports, depends_on.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "apply.rs:2845, 2920"
+   ],
+   "parent": "corpus-ingest-2"
+  },
+  {
+   "id": "corpus-i2-close-vectors",
+   "area": "corpus",
+   "kind": "step",
+   "title": "Close retired vectors",
+   "one_line": "Vectors of retired nodes are closed; orphans are swept.",
+   "short": "An orphan is a vector whose node is gone.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "apply.rs ~2292-2311 (scout)"
+   ],
+   "parent": "corpus-ingest-2"
+  },
+  {
+   "id": "corpus-i2-deleted-file",
+   "area": "corpus",
+   "kind": "step",
+   "title": "Deleted file is closed",
+   "one_line": "A file gone from the branch is closed by the next ingest.",
+   "short": "A test shows it.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Test: a_file_deleted_from_the_branch_is_closed_by_the_next_ingest."
+    }
+   ],
+   "evidence": "test",
+   "refs": [
+    "pipeline.rs:4538"
+   ],
+   "parent": "corpus-ingest-2"
+  },
+  {
+   "id": "corpus-ingest-3",
+   "area": "corpus",
+   "kind": "step",
+   "title": "Ingest 3: no change",
+   "one_line": "Every row stays open; only checkpoint, epoch bump and head are written.",
+   "short": "No file is evicted. A byte-identical re-ingest is not refused.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Test: an_identical_candidate_keeps_every_row_and_evicts_no_file (unchanged.rs:283)."
+    },
+    {
+     "type": "text",
+     "text": "A byte-identical re-ingest is not refused: docs/DEFERRED.md RM27 (scout)."
+    }
+   ],
+   "evidence": "test",
+   "refs": [
+    "unchanged.rs:283",
+    "docs/DEFERRED.md RM27 (scout)"
+   ],
+   "parent": "corpus-three-ingests"
+  },
+  {
+   "id": "corpus-i3-no-3m-row",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "No snapshots row for 3M",
+   "one_line": "Ingest 3 makes no snapshots row: no window names 3M (not proven by a test).",
+   "short": "Only the triggers on nodes, edges and node_embeddings and the schema-upgrade backfill insert into snapshots. Read from the code; no test shows it.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "schema.rs:463, 1548"
+   ],
+   "parent": "corpus-ingest-3"
+  },
+  {
+   "id": "corpus-enrich-summary",
+   "area": "corpus",
+   "kind": "step",
+   "title": "Later: enrichment writes summary",
+   "one_line": "The summary goes into enrichment_json of the open row, in place: no new row.",
+   "short": "Same version_start. In the same transaction its vector is written as a node_embeddings row with facet='summary'.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "writes enrichment IN PLACE",
+     "by": "apply.rs doc comment"
+    },
+    {
+     "type": "text",
+     "text": "hylla-model/src/enrichment.rs:56-77 (pub summary: String)."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "apply.rs:220-363",
+    "hylla-model/src/enrichment.rs:56-77"
+   ],
+   "parent": "corpus-three-ingests"
+  },
+  {
+   "id": "corpus-kept-forever",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Kept forever; what makes growth",
+   "one_line": "A normal ingest deletes nothing, and nothing ever shrinks the corpus file.",
+   "short": "Old rows keep full text and vectors. Only rollback and draft clean-up delete rows, leaving free pages. blobs/ and the WAL grow too.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #kept-forever"
+   ],
+   "parent": "corpus-page"
+  },
+  {
+   "id": "corpus-no-delete",
+   "area": "corpus",
+   "kind": "rule",
+   "title": "A normal ingest deletes nothing",
+   "one_line": "An ingest closes the old row and adds a new one; the old row keeps text and vectors.",
+   "short": "Only a rollback and draft (working-band) clean-up delete rows. Their space becomes free pages inside the file.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #kept-forever"
+   ],
+   "parent": "corpus-kept-forever"
+  },
+  {
+   "id": "corpus-growth",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "What each changed version adds",
+   "one_line": "Each changed node version adds a full row, vectors, index terms and index entries.",
+   "short": "Unchanged siblings in the same file are restated too. A second branch writes everything again.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Per changed node version",
+      "Adds"
+     ],
+     "rows": [
+      [
+       "node row",
+       "full content text + enrichment_json (summary copied forward)"
+      ],
+      [
+       "vectors",
+       "4 × dim bytes per facet: 8 KiB for content + summary at dim 1024 (dim not proven)"
+      ],
+      [
+       "keyword index",
+       "terms of name + content (closed rows stay indexed)"
+      ],
+      [
+       "secondary indexes",
+       "about 7 entries on nodes"
+      ],
+      [
+       "unchanged siblings in the same file",
+       "restated too: a file is kept or rewritten whole"
+      ],
+      [
+       "a second branch",
+       "all rows and vectors again; nothing shared between branches"
+      ],
+      [
+       "a new or changed document",
+       "its raw bytes as a file in blobs/ (same bytes share one file); no delete exists"
+      ]
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "page #kept-forever table"
+   ],
+   "parent": "corpus-kept-forever"
+  },
+  {
+   "id": "corpus-g-node-row",
+   "area": "corpus",
+   "kind": "number",
+   "title": "Adds: a full node row",
+   "one_line": "Full content text plus enrichment_json, with the summary copied forward.",
+   "short": "Nothing is shared with the closed row.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #kept-forever"
+   ],
+   "parent": "corpus-growth"
+  },
+  {
+   "id": "corpus-g-vectors",
+   "area": "corpus",
+   "kind": "number",
+   "title": "Adds: 8 KiB of vectors",
+   "one_line": "4 × dim bytes per facet: 8 KiB for content + summary at dim 1024 (dim not proven).",
+   "short": "Two facets, content and summary, each 4 096 bytes at dim 1024.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "page #kept-forever"
+   ],
+   "parent": "corpus-growth"
+  },
+  {
+   "id": "corpus-g-fts",
+   "area": "corpus",
+   "kind": "number",
+   "title": "Adds: keyword index terms",
+   "one_line": "Terms of name + content; closed rows stay indexed.",
+   "short": "The index trigger does not fire on a window change.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #kept-forever"
+   ],
+   "parent": "corpus-growth"
+  },
+  {
+   "id": "corpus-g-indexes",
+   "area": "corpus",
+   "kind": "number",
+   "title": "Adds: about 7 index entries",
+   "one_line": "About 7 secondary index entries on nodes.",
+   "short": "One per nodes index.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #kept-forever"
+   ],
+   "parent": "corpus-growth"
+  },
+  {
+   "id": "corpus-g-siblings",
+   "area": "corpus",
+   "kind": "number",
+   "title": "Adds: unchanged siblings again",
+   "one_line": "Unchanged siblings in the same file are restated: a file is kept or rewritten whole.",
+   "short": "This is the whole-file rule of keep_unchanged.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #kept-forever"
+   ],
+   "parent": "corpus-growth"
+  },
+  {
+   "id": "corpus-g-branch",
+   "area": "corpus",
+   "kind": "number",
+   "title": "Adds: a branch copies all",
+   "one_line": "A second branch writes all rows and vectors again; nothing is shared between branches.",
+   "short": "branch is in every key; the pipeline has no fork-from-base copy; keep_unchanged compares only with the same branch's open rows.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "unchanged.rs:36-66; scout"
+   ],
+   "parent": "corpus-growth"
+  },
+  {
+   "id": "corpus-g-blob",
+   "area": "corpus",
+   "kind": "number",
+   "title": "Adds: a blob per document",
+   "one_line": "A new or changed document adds its raw bytes as a file in blobs/; no delete exists.",
+   "short": "Same bytes share one file.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "hylla-blob-fs/src/store.rs:170-229"
+   ],
+   "parent": "corpus-growth"
+  },
+  {
+   "id": "corpus-deleted",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "What is deleted",
+   "one_line": "Four paths delete rows: rollback, draft residue, redundant vectors, delete_artifact's row.",
+   "short": "Checked or scout-checked. None of them is a normal ingest.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #kept-forever deeper dive"
+   ],
+   "parent": "corpus-kept-forever"
+  },
+  {
+   "id": "corpus-del-rollback",
+   "area": "corpus",
+   "kind": "action",
+   "title": "Rollback of a candidate",
+   "one_line": "A rolled-back unpublished candidate loses its rows; rows it closed are reopened.",
+   "short": "Deleted: its nodes, edges, vectors, its summary_replacements_due rows and its snapshots row.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "ingest_checkpoint.rs:611-642 invert_applied_candidate; node_rows.rs:195; edge_rows.rs:175"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "ingest_checkpoint.rs:611-642",
+    "node_rows.rs:195",
+    "edge_rows.rs:175"
+   ],
+   "parent": "corpus-deleted"
+  },
+  {
+   "id": "corpus-del-working-band",
+   "area": "corpus",
+   "kind": "action",
+   "title": "Draft residue on promote",
+   "one_line": "Working-band (GDD edit) residue is deleted on promote, with orphan band snapshot rows.",
+   "short": "Promote turns a draft into committed rows.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "node_rows.rs:145, 187",
+    "edge_rows.rs:125, 167",
+    "snapshot_time.rs:216"
+   ],
+   "parent": "corpus-deleted"
+  },
+  {
+   "id": "corpus-del-redundant-vector",
+   "area": "corpus",
+   "kind": "action",
+   "title": "Redundant open vector",
+   "one_line": "An open vector made redundant at the same start is deleted.",
+   "short": "This happens when a newer vector replaces it at the same version_start.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "embedding_rows.rs ~74-99 (scout)"
+   ],
+   "parent": "corpus-deleted"
+  },
+  {
+   "id": "corpus-del-artifact",
+   "area": "corpus",
+   "kind": "action",
+   "title": "delete_artifact",
+   "one_line": "delete_artifact deletes only the artifacts row and bumps the epoch, not the rows.",
+   "short": "Nodes, edges and vectors of the artifact stay. It refuses while an applied, unfinalized ingest is pending (reject_applied_checkpoint).",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "artifact.rs:232-254"
+   ],
+   "parent": "corpus-deleted"
+  },
+  {
+   "id": "corpus-del-artifact-np",
+   "area": "corpus",
+   "kind": "question",
+   "title": "Another path removes them?",
+   "one_line": "Whether another path removes an artifact's rows is not proven.",
+   "short": "The page found none.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "artifact.rs:232-254"
+   ],
+   "parent": "corpus-del-artifact"
+  },
+  {
+   "id": "corpus-board-embed-delete",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Not a corpus delete",
+   "one_line": "board_embed_generation.rs:93 deletes open vectors, but only in work.db.",
+   "short": "It deletes open node_embeddings rows in the board's file, not the corpus.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "board_embed_generation.rs:93"
+   ],
+   "parent": "corpus-kept-forever"
+  },
+  {
+   "id": "corpus-free-pages",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Free pages, WAL, blobs",
+   "one_line": "Deleted rows leave free pages SQLite reuses but never returns to disk without VACUUM.",
+   "short": "The WAL grows between checkpoints. FsBlobStore has no delete, so blobs/ only grows. How large either gets is not measured.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "WAL: conn.rs:693, 1104. FsBlobStore: hylla-blob-fs/src/store.rs:170-229."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "conn.rs:693, 1104",
+    "hylla-blob-fs/src/store.rs:170-229"
+   ],
+   "parent": "corpus-kept-forever"
+  },
+  {
+   "id": "corpus-blob-cleanup-np",
+   "area": "corpus",
+   "kind": "question",
+   "title": "A blob clean-up elsewhere?",
+   "one_line": "A blob clean-up elsewhere is not proven absent.",
+   "short": "FsBlobStore itself has no delete.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "hylla-blob-fs/src/store.rs:170-229"
+   ],
+   "parent": "corpus-free-pages"
+  },
+  {
+   "id": "corpus-no-vacuum",
+   "area": "corpus",
+   "kind": "rule",
+   "title": "No compaction on the corpus",
+   "one_line": "No code path vacuums the corpus, so hylla.db never shrinks.",
+   "short": "A search of crates/ for VACUUM, auto_vacuum, incremental_vacuum finds only board-file code, tests and a VACUUM INTO in a CLI test.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "board_text.rs:17",
+      "hylla-test-support/src/board_format.rs:46",
+      "a VACUUM INTO in a CLI test"
+     ]
+    },
+    {
+     "type": "text",
+     "text": "None on the corpus path. A bounded search; no other prune path is not proven absent."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "board_text.rs:17",
+    "hylla-test-support/src/board_format.rs:46"
+   ],
+   "parent": "corpus-kept-forever"
+  },
+  {
+   "id": "corpus-no-prune-np",
+   "area": "corpus",
+   "kind": "question",
+   "title": "Another prune path?",
+   "one_line": "That no other prune path exists is not proven: the search was bounded.",
+   "short": "The search covered crates/ for three words only.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "page #kept-forever deeper dive"
+   ],
+   "parent": "corpus-no-vacuum"
+  },
+  {
+   "id": "corpus-bytes-not-measured",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Which table dominates bytes",
+   "one_line": "Not measured: no byte-per-table measure exists; the planned baseline is unbuilt.",
+   "short": "Interning the repeated (scope_kind, artifact_id, branch) key text is deferred: the developer ruled lookup speed over size.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "docs/DEFERRED.md ~936-946 (scout)"
+   ],
+   "parent": "corpus-kept-forever"
+  },
+  {
+   "id": "corpus-branches",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Branches share nothing",
+   "one_line": "branch is in every key; there is no fork-from-base copy.",
+   "short": "keep_unchanged compares only with the same branch's open rows, so a new branch writes everything again.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "unchanged.rs:36-66; scout"
+   ],
+   "parent": "corpus-kept-forever"
+  },
+  {
+   "id": "corpus-reader",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "What a reader does",
+   "one_line": "Readers ask for \"now\" (open rows) or \"as of snapshot N\" (window contains N).",
+   "short": "Search and graph walks apply one of these two filters to whatever they read. Closed rows are always present but filtered out.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "now:      version_end IS NULL\nas of N:  version_start <= N AND (version_end IS NULL OR version_end > N)",
+     "lang": "sql"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "page #reader"
+   ],
+   "parent": "corpus-page"
+  },
+  {
+   "id": "corpus-read-now",
+   "area": "corpus",
+   "kind": "rule",
+   "title": "\"Now\" = open window",
+   "one_line": "Now is every row whose version_end IS NULL.",
+   "short": "Partial indexes on open rows make this fast.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "version_end IS NULL",
+     "lang": "sql"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-storage-sqlite/src/window.rs:131-147"
+   ],
+   "parent": "corpus-reader"
+  },
+  {
+   "id": "corpus-read-as-of",
+   "area": "corpus",
+   "kind": "rule",
+   "title": "\"As of N\": window holds N",
+   "one_line": "As of N: version_start <= N and the window is open or ends after N.",
+   "short": "The short form is exact for a draft (working) N. For a committed N it is longer: draft-only closes still count as open, and rows starting in a working band are left out.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "version_start <= N AND (version_end IS NULL OR version_end > N)",
+     "lang": "sql"
+    },
+    {
+     "type": "text",
+     "text": "The predicates are built in one place. For a committed N: a row closed only by a draft edit still counts as open at N, unless a committed newer row of the same identity replaces it; rows starting in a working band are left out."
+    },
+    {
+     "type": "code",
+     "text": "version_start <= N AND (\n  version_end IS NULL\n  OR (version_end > N AND version_end % 1000000 = 0)\n  OR (version_end >= 1000000 AND version_end % 1000000 <> 0\n      AND NOT <committed successor exists at or before N>))\nAND NOT <starts in a working band>",
+     "lang": "sql"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-storage-sqlite/src/window.rs:131-147, 189-225"
+   ],
+   "parent": "corpus-reader"
+  },
+  {
+   "id": "corpus-open-indexes",
+   "area": "corpus",
+   "kind": "rule",
+   "title": "Partial indexes on open rows",
+   "one_line": "Open rows have partial indexes (WHERE version_end IS NULL), so \"now\" skips history.",
+   "short": "Examples: OPEN_NODE_INDEX_SQL and idx_nodes_open_by_file.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "schema.rs OPEN_NODE_INDEX_SQL",
+    "idx_nodes_open_by_file in SCHEMA_SQL"
+   ],
+   "parent": "corpus-reader"
+  },
+  {
+   "id": "corpus-keyword-search",
+   "area": "corpus",
+   "kind": "route",
+   "title": "Keyword search",
+   "one_line": "FTS drives the join; the window filters; results rank by bm25.",
+   "short": "Closing a window does not re-index, so closed rows stay in the index and the window filter removes them.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "SELECT … -bm25(nodes_fts) FROM nodes_fts\n CROSS JOIN nodes n ON n.rowid = nodes_fts.rowid\n WHERE nodes_fts MATCH ? AND <window> ORDER BY relevance DESC LIMIT ?",
+     "lang": "sql"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "search.rs ~577 (scout)",
+    "search.rs:111 (scout)"
+   ],
+   "parent": "corpus-reader"
+  },
+  {
+   "id": "corpus-vector-search",
+   "area": "corpus",
+   "kind": "route",
+   "title": "Vector search: exact scan",
+   "one_line": "An exact scan of cos_distance over open vector rows in scope; no approximate index.",
+   "short": "It keeps the best facet per node, then applies LIMIT.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "cos_distance(embedding, ?)",
+     "lang": "sql"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "vector.rs ~1799-1824 (scout)"
+   ],
+   "parent": "corpus-reader"
+  },
+  {
+   "id": "corpus-neighbours",
+   "area": "corpus",
+   "kind": "route",
+   "title": "Neighbours",
+   "one_line": "Outgoing edges use the primary key on from_id; incoming use idx_edges_into.",
+   "short": "Incoming reads say INDEXED BY idx_edges_into.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "reads.rs ~2644-2651 (scout)"
+   ],
+   "parent": "corpus-reader"
+  },
+  {
+   "id": "corpus-which-head",
+   "area": "corpus",
+   "kind": "rule",
+   "title": "Which head",
+   "one_line": "artifacts.latest_version says the newest finalized snapshot for the repo and branch.",
+   "short": "A reader uses it to know what \"latest\" means.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #reader"
+   ],
+   "parent": "corpus-reader"
+  },
+  {
+   "id": "corpus-gaps",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Where code differs from design",
+   "one_line": "The developer's words beside what the code does; nothing here is decided.",
+   "short": "Six gaps: three axes, a naming rename, commit time, copy-only-changes, lockfile embeddings, and pruning. Each has one alternative.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #design-gaps"
+   ],
+   "parent": "corpus-page"
+  },
+  {
+   "id": "corpus-gap-three-axes",
+   "area": "corpus",
+   "kind": "misfit",
+   "title": "Only one axis on rows",
+   "one_line": "Only the snapshot axis is on each row; release and git hash are side rows.",
+   "short": "A row's release is found by joining its window ends to snapshot_versions.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Code: only the snapshot axis is on each row. Release and git hash are one side row per snapshot; a row's release is found by joining its window ends to snapshot_versions."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "page #design-gaps"
+   ],
+   "parent": "corpus-gaps"
+  },
+  {
+   "id": "corpus-gap-three-axes-quote",
+   "area": "corpus",
+   "kind": "quote",
+   "title": "His words",
+   "one_line": "corpus with the 3 axes",
+   "short": "The developer's words, as the page quotes them.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "corpus with the 3 axes",
+     "by": "the developer"
+    }
+   ],
+   "evidence": "his-words",
+   "refs": [
+    "page #design-gaps"
+   ],
+   "parent": "corpus-gap-three-axes"
+  },
+  {
+   "id": "corpus-gap-three-axes-alt",
+   "area": "corpus",
+   "kind": "choice",
+   "title": "Each row carries its own axes",
+   "one_line": "Each node and edge row carries its own git and version start (ticket 10, not built).",
+   "short": "The alternative the page names; nothing is decided.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Alternative: each node and edge row carries its own git and version start (planned as ticket 10, not built)."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "page #design-gaps"
+   ],
+   "parent": "corpus-gap-three-axes"
+  },
+  {
+   "id": "corpus-gap-rename",
+   "area": "corpus",
+   "kind": "misfit",
+   "title": "Snapshot columns named version",
+   "one_line": "The snapshot columns are still named version_start / version_end.",
+   "short": "vector.rs:64 says the rename is not done.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "vector.rs:64"
+   ],
+   "parent": "corpus-gaps"
+  },
+  {
+   "id": "corpus-gap-rename-quote",
+   "area": "corpus",
+   "kind": "quote",
+   "title": "His words",
+   "one_line": "Version is NOT ... snapshot",
+   "short": "The developer's words, as the page quotes them.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "Version is NOT ... snapshot",
+     "by": "the developer"
+    }
+   ],
+   "evidence": "his-words",
+   "refs": [
+    "page #design-gaps"
+   ],
+   "parent": "corpus-gap-rename"
+  },
+  {
+   "id": "corpus-gap-rename-alt",
+   "area": "corpus",
+   "kind": "choice",
+   "title": "Rename to snapshot_start/end",
+   "one_line": "rename them to snapshot_start / snapshot_end (ticket 06).",
+   "short": "The alternative the page names; nothing is decided.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Alternative: rename them to snapshot_start / snapshot_end (ticket 06)."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "vector.rs:64"
+   ],
+   "parent": "corpus-gap-rename"
+  },
+  {
+   "id": "corpus-gap-commit-time",
+   "area": "corpus",
+   "kind": "misfit",
+   "title": "Commit time not stored",
+   "one_line": "Commit time is computed (git.rs:429, 589) but stored nowhere; only the hash is kept.",
+   "short": "Ordering is by ingest order.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "git.rs:429, 589"
+   ],
+   "parent": "corpus-gaps"
+  },
+  {
+   "id": "corpus-gap-commit-time-quote",
+   "area": "corpus",
+   "kind": "quote",
+   "title": "His words",
+   "one_line": "git, by commit time",
+   "short": "The developer's words, as the page quotes them.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "git, by commit time",
+     "by": "the developer"
+    }
+   ],
+   "evidence": "his-words",
+   "refs": [
+    "page #design-gaps"
+   ],
+   "parent": "corpus-gap-commit-time"
+  },
+  {
+   "id": "corpus-gap-commit-time-alt",
+   "area": "corpus",
+   "kind": "choice",
+   "title": "A branch_commits table",
+   "one_line": "a branch_commits table with hash and corrected commit time (ticket 12).",
+   "short": "The alternative the page names; nothing is decided.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Alternative: a branch_commits table with hash and corrected commit time (ticket 12)."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "git.rs:429, 589"
+   ],
+   "parent": "corpus-gap-commit-time"
+  },
+  {
+   "id": "corpus-gap-copy-changed",
+   "area": "corpus",
+   "kind": "misfit",
+   "title": "Whole files are restated",
+   "one_line": "A file is kept or restated whole, so unchanged nodes in a changed file get new rows.",
+   "short": "A change of embedding declaration restates every row. A second branch writes every row and vector again.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Code: a file is kept or restated whole, so unchanged nodes and edges in a changed file get new rows; a change of embedding declaration restates every row; a second branch writes every row and vector again."
+    },
+    {
+     "type": "text",
+     "text": "No content hash is stored today: a content_fingerprint is computed on write for conflict checks, not stored (apply.rs:3632, 4739-4748)."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "apply.rs:3632, 4739-4748"
+   ],
+   "parent": "corpus-gaps"
+  },
+  {
+   "id": "corpus-gap-copy-changed-quote",
+   "area": "corpus",
+   "kind": "quote",
+   "title": "His words",
+   "one_line": "We copy ONLY what changed!",
+   "short": "The developer's words, as the page quotes them.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "We copy ONLY what changed!",
+     "by": "the developer"
+    }
+   ],
+   "evidence": "his-words",
+   "refs": [
+    "page #design-gaps"
+   ],
+   "parent": "corpus-gap-copy-changed"
+  },
+  {
+   "id": "corpus-gap-copy-changed-alt",
+   "area": "corpus",
+   "kind": "choice",
+   "title": "Restate per node; share by hash",
+   "one_line": "Restate per node, and share rows across branches by content hash (ticket 11).",
+   "short": "No content hash is stored today. A content_fingerprint is computed on write for conflict checks, but not stored.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Alternative: restate per node (and share rows across branches by content hash; no content hash is stored today: a content_fingerprint is computed on write for conflict checks, not stored; apply.rs:3632, 4739-4748; ticket 11)."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "apply.rs:3632, 4739-4748"
+   ],
+   "parent": "corpus-gap-copy-changed"
+  },
+  {
+   "id": "corpus-gap-lockfiles",
+   "area": "corpus",
+   "kind": "misfit",
+   "title": "Lockfile packages and vectors",
+   "one_line": "Lockfile packages are never summarized; whether they get a content vector is not proven.",
+   "short": "The structural_only flag (\"no embedding, no summary\") is set by a declared structural-only ingest, not by kind.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Lockfile packages are never summarized: hylla-enrich/src/policy.rs:42, test at 579-590; plan.rs:13."
+    },
+    {
+     "type": "text",
+     "text": "structural_only: hylla-model/src/node.rs:416-423."
+    }
+   ],
+   "evidence": "not-proven",
+   "refs": [
+    "hylla-enrich/src/policy.rs:42",
+    "hylla-enrich/src/policy.rs:579-590",
+    "plan.rs:13",
+    "hylla-model/src/node.rs:416-423"
+   ],
+   "parent": "corpus-gaps"
+  },
+  {
+   "id": "corpus-gap-lockfiles-quote",
+   "area": "corpus",
+   "kind": "quote",
+   "title": "His words",
+   "one_line": "lock files and packages get no summaries or embeddings",
+   "short": "The developer's words, as the page quotes them.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "lock files and packages get no summaries or embeddings",
+     "by": "the developer"
+    }
+   ],
+   "evidence": "his-words",
+   "refs": [
+    "page #design-gaps"
+   ],
+   "parent": "corpus-gap-lockfiles"
+  },
+  {
+   "id": "corpus-gap-lockfiles-alt",
+   "area": "corpus",
+   "kind": "choice",
+   "title": "Mark kinds embedding-ineligible",
+   "one_line": "Mark lockfile and package kinds embedding-ineligible by kind, as bookkeeping kinds are.",
+   "short": "The alternative the page names; nothing is decided.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Alternative: mark lockfile and package kinds embedding-ineligible by kind, as bookkeeping kinds already are."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-enrich/src/policy.rs:42",
+    "hylla-enrich/src/policy.rs:579-590",
+    "plan.rs:13",
+    "hylla-model/src/node.rs:416-423"
+   ],
+   "parent": "corpus-gap-lockfiles"
+  },
+  {
+   "id": "corpus-gap-pruning",
+   "area": "corpus",
+   "kind": "misfit",
+   "title": "History never pruned",
+   "one_line": "Closed history is never pruned, and delete_artifact leaves the rows behind.",
+   "short": "Also seen in section 6.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "page #kept-forever"
+   ],
+   "parent": "corpus-gaps"
+  },
+  {
+   "id": "corpus-gap-pruning-alt",
+   "area": "corpus",
+   "kind": "choice",
+   "title": "Retention rule and real delete",
+   "one_line": "a stated retention rule plus a delete that removes an artifact's rows.",
+   "short": "The alternative the page names; nothing is decided.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Alternative: a stated retention rule plus a delete that removes an artifact's rows."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "page #kept-forever"
+   ],
+   "parent": "corpus-gap-pruning"
+  },
+  {
+   "id": "corpus-tickets",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Source of the ticket numbers",
+   "one_line": "Ticket numbers come from .hylla/attachments/axes-tickets.md, read by a scout.",
+   "short": "That file still says schema version 2 and bit-packing for ticket 02; the code has since built it as decimal (schema version 3).",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "08: open end as i64::MAX",
+      "03: pre-release rank",
+      "19/20/22: slide-in of older commits",
+      "02: built as decimal, schema version 3 (file still says version 2, bit-packing)",
+      "06: rename to snapshot_start / snapshot_end",
+      "10: each row carries its own git and version start",
+      "11: restate per node, share by content hash",
+      "12: branch_commits table"
+     ]
+    },
+    {
+     "type": "text",
+     "text": "Which are partly started is not proven."
+    }
+   ],
+   "evidence": "not-proven",
+   "refs": [
+    ".hylla/attachments/axes-tickets.md (scout, not re-read)"
+   ],
+   "parent": "corpus-gaps"
+  }
+ ],
+ "edges": [
+  {
+   "from": "corpus-gap-three-axes-quote",
+   "to": "corpus-gap-three-axes",
+   "kind": "contradicts",
+   "label": "the code does otherwise"
+  },
+  {
+   "from": "corpus-gap-rename-quote",
+   "to": "corpus-gap-rename",
+   "kind": "contradicts",
+   "label": "the code does otherwise"
+  },
+  {
+   "from": "corpus-gap-commit-time-quote",
+   "to": "corpus-gap-commit-time",
+   "kind": "contradicts",
+   "label": "the code does otherwise"
+  },
+  {
+   "from": "corpus-gap-copy-changed-quote",
+   "to": "corpus-gap-copy-changed",
+   "kind": "contradicts",
+   "label": "the code does otherwise"
+  },
+  {
+   "from": "corpus-gap-lockfiles-quote",
+   "to": "corpus-gap-lockfiles",
+   "kind": "contradicts",
+   "label": "the code does otherwise"
+  },
+  {
+   "from": "corpus-one-breath",
+   "to": "corpus-file-hylla-db",
+   "kind": "explains",
+   "label": "summarised in one breath"
+  },
+  {
+   "from": "corpus-one-breath",
+   "to": "corpus-id-stable",
+   "kind": "explains",
+   "label": "summarised in one breath"
+  },
+  {
+   "from": "corpus-one-breath",
+   "to": "corpus-next-snapshot",
+   "kind": "explains",
+   "label": "summarised in one breath"
+  },
+  {
+   "from": "corpus-one-breath",
+   "to": "corpus-no-delete",
+   "kind": "explains",
+   "label": "summarised in one breath"
+  },
+  {
+   "from": "corpus-one-breath",
+   "to": "corpus-axes",
+   "kind": "explains",
+   "label": "summarised in one breath"
+  },
+  {
+   "from": "corpus-rows",
+   "to": "corpus-table-nodes",
+   "kind": "explains",
+   "label": "a node is one row here"
+  },
+  {
+   "from": "corpus-rows",
+   "to": "corpus-table-edges",
+   "kind": "explains",
+   "label": "an edge is one row here"
+  },
+  {
+   "from": "corpus-example-node-row",
+   "to": "corpus-table-nodes",
+   "kind": "example-of",
+   "label": "one row of nodes"
+  },
+  {
+   "from": "corpus-id-stable",
+   "to": "corpus-col-window",
+   "kind": "uses",
+   "label": "window tells versions apart"
+  },
+  {
+   "from": "corpus-id-stable",
+   "to": "corpus-col-node-id",
+   "kind": "uses",
+   "label": "id stays the same"
+  },
+  {
+   "from": "corpus-table-edges",
+   "to": "corpus-table-nodes",
+   "kind": "uses",
+   "label": "from_id and to_id name nodes"
+  },
+  {
+   "from": "corpus-table-embeddings",
+   "to": "corpus-table-nodes",
+   "kind": "uses",
+   "label": "vector of a node version"
+  },
+  {
+   "from": "corpus-table-fts",
+   "to": "corpus-table-nodes",
+   "kind": "reads",
+   "label": "indexes name and content by rowid"
+  },
+  {
+   "from": "corpus-table-snapshots",
+   "to": "corpus-col-window",
+   "kind": "explains",
+   "label": "dates snapshot named by a window"
+  },
+  {
+   "from": "corpus-table-snapshot-versions",
+   "to": "corpus-table-snapshots",
+   "kind": "feeds",
+   "label": "maps snapshot to release and hash"
+  },
+  {
+   "from": "corpus-table-checkpoints",
+   "to": "corpus-table-artifacts",
+   "kind": "writes",
+   "label": "moves head"
+  },
+  {
+   "from": "corpus-col-latest-version",
+   "to": "corpus-which-head",
+   "kind": "same-idea",
+   "label": "the head"
+  },
+  {
+   "from": "corpus-file-hylla-db",
+   "to": "corpus-tables",
+   "kind": "contains",
+   "label": "holds these tables"
+  },
+  {
+   "from": "corpus-file-hylla-db",
+   "to": "corpus-db-path-setting",
+   "kind": "asks-about",
+   "label": "only file the setting moves"
+  },
+  {
+   "from": "corpus-file-wal",
+   "to": "corpus-file-hylla-db",
+   "kind": "same-idea",
+   "label": "sits beside hylla.db"
+  },
+  {
+   "from": "corpus-same-storage-crate",
+   "to": "corpus-file-work-db",
+   "kind": "explains",
+   "label": "board uses same tables"
+  },
+  {
+   "from": "corpus-col-kind",
+   "to": "corpus-file-work-db",
+   "kind": "explains",
+   "label": "work.card lives only on board"
+  },
+  {
+   "from": "corpus-axis-snapshot",
+   "to": "corpus-col-window",
+   "kind": "same-idea",
+   "label": "stored as version_start/end"
+  },
+  {
+   "from": "corpus-axis-snapshot",
+   "to": "corpus-table-snapshots",
+   "kind": "uses",
+   "label": "dated by snapshots"
+  },
+  {
+   "from": "corpus-axis-version",
+   "to": "corpus-table-snapshot-versions",
+   "kind": "uses",
+   "label": "stored in snapshot_versions"
+  },
+  {
+   "from": "corpus-axis-version",
+   "to": "corpus-col-version",
+   "kind": "explains",
+   "label": "packing of the release"
+  },
+  {
+   "from": "corpus-axis-git",
+   "to": "corpus-col-git-hash",
+   "kind": "uses",
+   "label": "only the hash is stored"
+  },
+  {
+   "from": "corpus-git-no-reingest",
+   "to": "corpus-col-git-hash",
+   "kind": "uses",
+   "label": "backed by unique index"
+  },
+  {
+   "from": "corpus-snapshot-wall-time",
+   "to": "corpus-col-created-at",
+   "kind": "writes",
+   "label": "trigger sets created_at"
+  },
+  {
+   "from": "corpus-snapshot-wall-time",
+   "to": "corpus-col-backfilled",
+   "kind": "explains",
+   "label": "upgrade rows are upper bounds"
+  },
+  {
+   "from": "corpus-naming-trap",
+   "to": "corpus-col-window",
+   "kind": "explains",
+   "label": "version_start holds a snapshot"
+  },
+  {
+   "from": "corpus-naming-trap",
+   "to": "corpus-gap-rename",
+   "kind": "same-idea",
+   "label": "rename not done"
+  },
+  {
+   "from": "corpus-commit-time-computed",
+   "to": "corpus-gap-commit-time",
+   "kind": "same-idea",
+   "label": "computed, not stored"
+  },
+  {
+   "from": "corpus-axis-snapshot",
+   "to": "corpus-snapshot-scale",
+   "kind": "contains",
+   "label": "numbering"
+  },
+  {
+   "from": "corpus-snapshot-scale",
+   "to": "corpus-table-checkpoints",
+   "kind": "explains",
+   "label": "checkpoint refuses non-multiples"
+  },
+  {
+   "from": "corpus-working-band",
+   "to": "corpus-read-as-of",
+   "kind": "explains",
+   "label": "band rows left out"
+  },
+  {
+   "from": "corpus-working-band",
+   "to": "corpus-del-working-band",
+   "kind": "closes",
+   "label": "draft residue deleted"
+  },
+  {
+   "from": "corpus-ingest-1",
+   "to": "corpus-ingest-2",
+   "kind": "next-step",
+   "label": "change 1 to 2"
+  },
+  {
+   "from": "corpus-ingest-2",
+   "to": "corpus-ingest-3",
+   "kind": "next-step",
+   "label": "ingest again, no change"
+  },
+  {
+   "from": "corpus-ingest-3",
+   "to": "corpus-enrich-summary",
+   "kind": "next-step",
+   "label": "later, enrichment"
+  },
+  {
+   "from": "corpus-i1-prechecks",
+   "to": "corpus-i1-parse",
+   "kind": "next-step",
+   "label": "then parse"
+  },
+  {
+   "from": "corpus-i1-parse",
+   "to": "corpus-i1-insert",
+   "kind": "next-step",
+   "label": "then insert"
+  },
+  {
+   "from": "corpus-i1-insert",
+   "to": "corpus-i1-transactions",
+   "kind": "next-step",
+   "label": "then commit"
+  },
+  {
+   "from": "corpus-i1-transactions",
+   "to": "corpus-i1-kept-np",
+   "kind": "next-step",
+   "label": "open points"
+  },
+  {
+   "from": "corpus-i2-read-prior",
+   "to": "corpus-i2-carry-summary",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "corpus-i2-carry-summary",
+   "to": "corpus-i2-keep-unchanged",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "corpus-i2-keep-unchanged",
+   "to": "corpus-i2-evict",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "corpus-i2-evict",
+   "to": "corpus-i2-upsert",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "corpus-i2-upsert",
+   "to": "corpus-i2-close-edges",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "corpus-i2-close-edges",
+   "to": "corpus-i2-close-vectors",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "corpus-i2-close-vectors",
+   "to": "corpus-i2-deleted-file",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "corpus-ingest-3",
+   "to": "corpus-i3-no-3m-row",
+   "kind": "contains",
+   "label": "what is not written"
+  },
+  {
+   "from": "corpus-i1-insert",
+   "to": "corpus-table-nodes",
+   "kind": "writes",
+   "label": "new rows"
+  },
+  {
+   "from": "corpus-i1-transactions",
+   "to": "corpus-table-checkpoints",
+   "kind": "writes",
+   "label": "applied, then finalized"
+  },
+  {
+   "from": "corpus-i1-transactions",
+   "to": "corpus-table-snapshot-versions",
+   "kind": "writes",
+   "label": "if a release was given"
+  },
+  {
+   "from": "corpus-i1-transactions",
+   "to": "corpus-col-latest-version",
+   "kind": "writes",
+   "label": "head moves last"
+  },
+  {
+   "from": "corpus-i2-evict",
+   "to": "corpus-col-window",
+   "kind": "closes",
+   "label": "sets version_end"
+  },
+  {
+   "from": "corpus-i2-upsert",
+   "to": "corpus-table-nodes",
+   "kind": "writes",
+   "label": "new row at 2M"
+  },
+  {
+   "from": "corpus-i2-upsert",
+   "to": "corpus-table-edges",
+   "kind": "writes",
+   "label": "new edge rows"
+  },
+  {
+   "from": "corpus-i2-close-edges",
+   "to": "corpus-col-edge-family",
+   "kind": "uses",
+   "label": "only ingest-owned kinds"
+  },
+  {
+   "from": "corpus-i2-close-vectors",
+   "to": "corpus-table-embeddings",
+   "kind": "closes",
+   "label": "retired vectors"
+  },
+  {
+   "from": "corpus-i2-carry-summary",
+   "to": "corpus-table-summary-due",
+   "kind": "writes",
+   "label": "invalidated summaries owed"
+  },
+  {
+   "from": "corpus-i2-carry-summary",
+   "to": "corpus-col-enrichment",
+   "kind": "writes",
+   "label": "copies summary forward"
+  },
+  {
+   "from": "corpus-i2-keep-unchanged",
+   "to": "corpus-whole-file",
+   "kind": "same-idea",
+   "label": "kept or restated whole"
+  },
+  {
+   "from": "corpus-whole-file",
+   "to": "corpus-gap-copy-changed",
+   "kind": "same-idea",
+   "label": "differs from design"
+  },
+  {
+   "from": "corpus-whole-file",
+   "to": "corpus-g-siblings",
+   "kind": "explains",
+   "label": "siblings restated"
+  },
+  {
+   "from": "corpus-ingest-3",
+   "to": "corpus-table-mutation-epochs",
+   "kind": "writes",
+   "label": "epoch bump"
+  },
+  {
+   "from": "corpus-ingest-3",
+   "to": "corpus-head-moves",
+   "kind": "example-of",
+   "label": "head moves with no change"
+  },
+  {
+   "from": "corpus-i3-no-3m-row",
+   "to": "corpus-table-snapshots",
+   "kind": "asks-about",
+   "label": "no 3M row"
+  },
+  {
+   "from": "corpus-enrich-summary",
+   "to": "corpus-col-enrichment",
+   "kind": "writes",
+   "label": "in place"
+  },
+  {
+   "from": "corpus-enrich-summary",
+   "to": "corpus-col-facet",
+   "kind": "writes",
+   "label": "summary vector"
+  },
+  {
+   "from": "corpus-ingests-table",
+   "to": "corpus-three-ingests",
+   "kind": "example-of",
+   "label": "the rows at each step"
+  },
+  {
+   "from": "corpus-no-delete",
+   "to": "corpus-i2-evict",
+   "kind": "explains",
+   "label": "closing, not deleting"
+  },
+  {
+   "from": "corpus-g-vectors",
+   "to": "corpus-col-embedding-size",
+   "kind": "same-idea",
+   "label": "4 × dim bytes"
+  },
+  {
+   "from": "corpus-g-fts",
+   "to": "corpus-fts-trigger",
+   "kind": "explains",
+   "label": "closed rows stay indexed"
+  },
+  {
+   "from": "corpus-g-indexes",
+   "to": "corpus-indexes",
+   "kind": "uses",
+   "label": "nodes indexes"
+  },
+  {
+   "from": "corpus-g-branch",
+   "to": "corpus-branches",
+   "kind": "same-idea",
+   "label": "branches share nothing"
+  },
+  {
+   "from": "corpus-g-blob",
+   "to": "corpus-file-blobs",
+   "kind": "writes",
+   "label": "raw bytes"
+  },
+  {
+   "from": "corpus-del-rollback",
+   "to": "corpus-table-summary-due",
+   "kind": "closes",
+   "label": "deletes its rows"
+  },
+  {
+   "from": "corpus-del-rollback",
+   "to": "corpus-table-snapshots",
+   "kind": "closes",
+   "label": "deletes its row"
+  },
+  {
+   "from": "corpus-del-artifact",
+   "to": "corpus-table-artifacts",
+   "kind": "closes",
+   "label": "deletes only this row"
+  },
+  {
+   "from": "corpus-del-artifact",
+   "to": "corpus-table-mutation-epochs",
+   "kind": "writes",
+   "label": "bumps epoch"
+  },
+  {
+   "from": "corpus-del-artifact",
+   "to": "corpus-gap-pruning",
+   "kind": "same-idea",
+   "label": "rows left behind"
+  },
+  {
+   "from": "corpus-free-pages",
+   "to": "corpus-file-wal",
+   "kind": "explains",
+   "label": "WAL grows"
+  },
+  {
+   "from": "corpus-free-pages",
+   "to": "corpus-file-blobs",
+   "kind": "explains",
+   "label": "blobs only grow"
+  },
+  {
+   "from": "corpus-no-vacuum",
+   "to": "corpus-free-pages",
+   "kind": "explains",
+   "label": "free pages never returned"
+  },
+  {
+   "from": "corpus-board-embed-delete",
+   "to": "corpus-file-work-db",
+   "kind": "writes",
+   "label": "deletes only here"
+  },
+  {
+   "from": "corpus-gap-pruning",
+   "to": "corpus-no-vacuum",
+   "kind": "same-idea",
+   "label": "nothing pruned"
+  },
+  {
+   "from": "corpus-read-now",
+   "to": "corpus-open-indexes",
+   "kind": "uses",
+   "label": "partial indexes"
+  },
+  {
+   "from": "corpus-keyword-search",
+   "to": "corpus-table-fts",
+   "kind": "reads",
+   "label": "FTS drives join"
+  },
+  {
+   "from": "corpus-keyword-search",
+   "to": "corpus-read-as-of",
+   "kind": "uses",
+   "label": "window filter"
+  },
+  {
+   "from": "corpus-vector-search",
+   "to": "corpus-table-embeddings",
+   "kind": "reads",
+   "label": "exact scan"
+  },
+  {
+   "from": "corpus-vector-search",
+   "to": "corpus-col-facet",
+   "kind": "uses",
+   "label": "best facet per node"
+  },
+  {
+   "from": "corpus-neighbours",
+   "to": "corpus-table-edges",
+   "kind": "reads",
+   "label": "by from_id and idx_edges_into"
+  },
+  {
+   "from": "corpus-neighbours",
+   "to": "corpus-indexes",
+   "kind": "uses",
+   "label": "idx_edges_into"
+  },
+  {
+   "from": "corpus-which-head",
+   "to": "corpus-table-artifacts",
+   "kind": "reads",
+   "label": "latest_version"
+  },
+  {
+   "from": "corpus-read-as-of",
+   "to": "corpus-working-band",
+   "kind": "uses",
+   "label": "band rows left out"
+  },
+  {
+   "from": "corpus-gap-three-axes",
+   "to": "corpus-axes",
+   "kind": "asks-about",
+   "label": "one axis per row"
+  },
+  {
+   "from": "corpus-gap-lockfiles",
+   "to": "corpus-col-structural-only",
+   "kind": "asks-about",
+   "label": "flag set by ingest"
+  },
+  {
+   "from": "corpus-gap-copy-changed",
+   "to": "corpus-g-branch",
+   "kind": "explains",
+   "label": "branch rewrites all"
+  },
+  {
+   "from": "corpus-tickets",
+   "to": "corpus-gaps",
+   "kind": "explains",
+   "label": "ticket numbers"
+  },
+  {
+   "from": "corpus-tickets",
+   "to": "corpus-schema-version",
+   "kind": "explains",
+   "label": "decimal built, version 3"
+  },
+  {
+   "from": "corpus-git-first-parent",
+   "to": "corpus-tickets",
+   "kind": "asks-about",
+   "label": "slide-in not built"
+  }
+ ],
+ "tours": [
+  {
+   "id": "corpus-tour-first-walk",
+   "title": "First walk through the corpus",
+   "one_line": "From the files to the rows, the axes, growth, reading and the gaps.",
+   "steps": [
+    "corpus-one-breath",
+    "corpus-files",
+    "corpus-file-hylla-db",
+    "corpus-rows",
+    "corpus-tables",
+    "corpus-axes",
+    "corpus-kept-forever",
+    "corpus-reader",
+    "corpus-gaps"
+   ]
+  },
+  {
+   "id": "corpus-tour-three-ingests",
+   "title": "One file, three ingests",
+   "one_line": "Follow lib.rs through ingest 1, a one-character change, a no-op ingest and enrichment.",
+   "steps": [
+    "corpus-three-ingests",
+    "corpus-ingest-1",
+    "corpus-i1-prechecks",
+    "corpus-i1-parse",
+    "corpus-i1-insert",
+    "corpus-i1-transactions",
+    "corpus-ingest-2",
+    "corpus-i2-read-prior",
+    "corpus-i2-carry-summary",
+    "corpus-i2-keep-unchanged",
+    "corpus-i2-evict",
+    "corpus-i2-upsert",
+    "corpus-i2-close-edges",
+    "corpus-i2-close-vectors",
+    "corpus-i2-deleted-file",
+    "corpus-ingest-3",
+    "corpus-i3-no-3m-row",
+    "corpus-ingests-table",
+    "corpus-enrich-summary"
+   ]
+  },
+  {
+   "id": "corpus-tour-growth",
+   "title": "Why the file only grows",
+   "one_line": "What each change adds, what is deleted, and why nothing shrinks.",
+   "steps": [
+    "corpus-no-delete",
+    "corpus-growth",
+    "corpus-g-vectors",
+    "corpus-g-branch",
+    "corpus-deleted",
+    "corpus-del-artifact",
+    "corpus-free-pages",
+    "corpus-no-vacuum",
+    "corpus-bytes-not-measured"
+   ]
+  },
+  {
+   "id": "corpus-tour-axes",
+   "title": "The three axes, stored and wanted",
+   "one_line": "Snapshot, release and git as stored today, then the design gaps.",
+   "steps": [
+    "corpus-axes",
+    "corpus-axis-snapshot",
+    "corpus-snapshot-scale",
+    "corpus-axis-version",
+    "corpus-axis-git",
+    "corpus-naming-trap",
+    "corpus-gap-three-axes",
+    "corpus-gap-rename",
+    "corpus-gap-commit-time"
+   ]
+  }
+ ],
+ "cross": [
+  {
+   "from": "corpus-one-breath",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#same-schema",
+   "why": "The board is its own SQLite file with the same table code"
+  },
+  {
+   "from": "corpus-file-work-db",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#tables",
+   "why": "The board's own tables are explained there"
+  },
+  {
+   "from": "corpus-file-audit-db",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#question-1",
+   "why": "model_calls and model_call_bodies are discussed in concept mapping"
+  },
+  {
+   "from": "corpus-same-storage-crate",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#same-schema",
+   "why": "The board's graph uses the same table code as the corpus"
+  },
+  {
+   "from": "corpus-col-scope-kind",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#where-concepts-sit",
+   "why": "Cross-repo concept nodes use scope_kind corpus"
+  },
+  {
+   "from": "corpus-col-kind",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#card-on-disk",
+   "why": "work.card is a board-only kind"
+  },
+  {
+   "from": "corpus-enrich-summary",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-a-concept-is",
+   "why": "The summary feeds concept mapping"
+  },
+  {
+   "from": "corpus-board-embed-delete",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "What the board keeps and deletes"
+  },
+  {
+   "from": "corpus-no-vacuum",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "The only VACUUM code is board-file code"
+  },
+  {
+   "from": "corpus-page",
+   "to_page": "hylla-overview.html",
+   "to_anchor": "",
+   "why": "The page nav links the overview page"
+  }
+ ]
+}
