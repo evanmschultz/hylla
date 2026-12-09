@@ -692,7 +692,10 @@ const STEP_LOOKS: [(&str, Option<&str>); 33] = [
     ),
     ("}", None),
     ("if self.role == StoreRole::Corpus {", None),
-    ("ensure_endpoint_rows(conn)?;", Some("corpus edge endpoints")),
+    (
+        "ensure_endpoint_rows(conn)?;",
+        Some("corpus edge endpoints"),
+    ),
     ("}", None),
     ("Ok(format)", None),
 ];
