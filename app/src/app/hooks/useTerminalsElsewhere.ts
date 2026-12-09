@@ -43,13 +43,12 @@ import { toast } from "sonner";
 
 /**
  * On the desktop, once its tabs are restored: a tab for every terminal that
- * opens with no window asking, as one a phone starts, at once (DL-653 item
- * 1). `adopt` adds it without taking the screen. One a phone started in a
- * kept tab's place goes into that tab instead, so both devices show one tab.
+ * opens with no window asking. `adopt` adds it without taking the screen.
+ * A replacement fills the kept tab, so both devices show one tab.
  */
 export function useTerminalsOpenedElsewhere(
   enabled: boolean,
-  adopt: (pty: number) => void,
+  adopt: (pty: number, space?: string) => void,
   tabsRef: RefObject<Tab[]>,
 ): void {
   const adoptRef = useRef(adopt);
@@ -59,7 +58,7 @@ export function useTerminalsOpenedElsewhere(
     return takeOpenedElsewhere((opened: OpenedElsewhere) => {
       // Its name is the service's, the same the phone shows, read before the
       // tab is made: a tab drawn first by its number and a frame later by its
-      // folder and program would be a name that changed (DL-685 item 3). A
+      // folder and program would be a name that changed. A
       // read that fails, or passes its bound, leaves the number, which the
       // next read replaces, and says so: the tab still comes.
       void refreshTerminalNames().then(() => {
@@ -77,7 +76,7 @@ export function useTerminalsOpenedElsewhere(
         if (kept !== null) {
           fillKeptLeaf(kept, opened.id);
         } else {
-          adoptRef.current(opened.id);
+          adoptRef.current(opened.id, opened.space);
         }
       });
     });
@@ -86,7 +85,7 @@ export function useTerminalsOpenedElsewhere(
 
 /**
  * On the desktop: hands the computer every tab whose shell ended with nobody
- * closing it (DL-661), whenever that changes, so every paired device lists
+ * closing it, whenever that changes, so every paired device lists
  * the same tabs, named and marked as they are here.
  */
 export function usePublishKeptTabs(enabled: boolean, tabs: Tab[]): void {
@@ -117,7 +116,7 @@ export function usePublishKeptTabs(enabled: boolean, tabs: Tab[]): void {
 
 /**
  * On the desktop: a pane's "Try again" where the shells could not be read
- * (DL-661 item 3) reads them again for every such pane. A live shell is taken
+ * reads them again for every such pane. A live shell is taken
  * back, a closed one's pane goes, another says why it ended, and a live shell
  * no pane names gets a tab, as at a launch. A read that fails again keeps
  * every pane as it is, with the new detail, and says so.
@@ -189,7 +188,7 @@ export function useShellsReadAgain(
 
 /**
  * On the phone: a leaf whose new shell started on the computer becomes the
- * mirror of that terminal, in its tab's place (DL-645 item 1).
+ * mirror of that terminal, in its tab's place.
  */
 export function usePhoneStartsOnDesktop(
   enabled: boolean,

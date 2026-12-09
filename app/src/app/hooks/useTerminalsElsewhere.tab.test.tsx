@@ -43,21 +43,23 @@ describe("a terminal the service opened for someone else", () => {
       count: result.current.tabs.length,
     };
 
-    await emit(OPENED_EVENT, { id: 23, shellPid: 2300 });
-
-    await waitFor(() =>
-      expect(result.current.tabs.length).toBe(before.count + 1),
-    );
-    const made = result.current.tabs.find(
-      (t) =>
-        t.kind === "terminal" &&
-        t.paneTree.kind === "leaf" &&
-        t.paneTree.pty === 23,
-    );
-    expect({
-      space: made?.spaceId,
-      active: result.current.activeId,
-      shown: made?.id === result.current.activeId,
-    }).toEqual({ space: "work", active: before.active, shown: false });
+    for (const [index, space] of [undefined, "default"].entries()) {
+      const id = 23 + index;
+      await emit(OPENED_EVENT, { id, shellPid: 2300 + index, space });
+      await waitFor(() =>
+        expect(result.current.tabs.length).toBe(before.count + index + 1),
+      );
+      const made = result.current.tabs.find(
+        (t) =>
+          t.kind === "terminal" &&
+          t.paneTree.kind === "leaf" &&
+          t.paneTree.pty === id,
+      );
+      expect({
+        space: made?.spaceId,
+        active: result.current.activeId,
+        shown: made?.id === result.current.activeId,
+      }).toEqual({ space: space ?? "work", active: before.active, shown: false });
+    }
   });
 });
