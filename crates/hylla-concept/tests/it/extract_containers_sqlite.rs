@@ -110,7 +110,8 @@ async fn mark(
     segment: &str,
     pairs_cut: u64,
 ) -> Result<bool, ExtractReadyError> {
-    let grounding = container_grounding(store, &policy(), a, &id(a, segment), pin()).await?;
+    let grounding =
+        container_grounding(store, &policy(), a, &id(a, segment), pin(), &|_| true).await?;
     mark_container_extracted(store, &grounding, pairs_cut).await
 }
 
@@ -332,9 +333,16 @@ async fn marks_are_per_branch_and_foreign_nodes_are_refused() {
         matches!(err, ExtractReadyError::NotInArtifact { .. }),
         "{err:?}"
     );
-    let err = container_grounding(&store, &policy(), &feature, &id(&main, "pkg"), pin())
-        .await
-        .expect_err("a main node marked under feature");
+    let err = container_grounding(
+        &store,
+        &policy(),
+        &feature,
+        &id(&main, "pkg"),
+        pin(),
+        &|_| true,
+    )
+    .await
+    .expect_err("a main node marked under feature");
     assert!(
         matches!(err, ExtractReadyError::NotInArtifact { .. }),
         "{err:?}"
