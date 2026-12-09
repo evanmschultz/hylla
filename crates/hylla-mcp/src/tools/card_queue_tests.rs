@@ -252,6 +252,13 @@ async fn takeover_without_scope_keeps_the_existing_text() {
     args.as_object_mut().unwrap().remove("scope");
     args["owner"] = json!("b-next");
     args["version"] = first["version"].clone();
+    let mut missing = args.clone();
+    missing["duty"] = json!("never-created");
+    let refused = serve
+        .run_assignment_set(set_params(missing))
+        .await
+        .expect_err("a versioned update cannot create a missing duty");
+    assert_eq!(code(refused), "drift");
     let changed = serve
         .run_assignment_set(set_params(args.clone()))
         .await
