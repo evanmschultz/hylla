@@ -645,12 +645,15 @@ pub const RULES: &[Rule] = &[
         effects: &[Owner],
         why: "the agent launcher, a workspace package",
     },
-    // The explainer kit builds pages by hand into a git-ignored folder. It is code only this Mac
-    // runs, a tool as `gate_proof` counts it; no build or test of the gate reads it.
     Rule {
         pat: Pat::Under(".hylla/explain-kit/"),
         effects: &[LocalTool],
         why: "the explainer kit, which only an agent building a page runs",
+    },
+    Rule {
+        pat: Pat::Under(".hylla/explain/"),
+        effects: &[Prose],
+        why: "the explainer pages, content and sources, which no build, test or installed part reads",
     },
     // Worktrunk's hooks run the build-folder cleaner, which lives in the local tools' own
     // repository (`tools/build-clean`, outside this one); no build or test here reads either file.
