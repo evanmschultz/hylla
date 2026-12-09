@@ -92,6 +92,7 @@ async fn agent_type_profile_settings_round_trip() {
     let dir = tempfile::tempdir().expect("tempdir");
     let key = "agent_types/builder";
     let row = json_out(dir.path(), &["get", key]);
+    assert_eq!(field(&row, "agent_types/builder.name")["value"], "builder");
     assert_eq!(
         field(&row, "agent_types/builder.start_profile")["value"],
         "claude-code"
