@@ -553,10 +553,15 @@ fn start(
             terminal,
             other_same_name,
         }),
-        Ok(TerminalStartAnswer::Refused { code, words }) => Err(rmcp::ErrorData::invalid_params(
-            words,
-            Some(serde_json::json!({ "hylla_error": code })),
-        )),
+        Ok(TerminalStartAnswer::Refused { code, words }) => {
+            let details = Some(serde_json::json!({ "hylla_error": code }));
+            Err(match code.as_str() {
+                "invalid-command" | "invalid-folder" => {
+                    rmcp::ErrorData::invalid_params(words, details)
+                }
+                _ => rmcp::ErrorData::internal_error(words, details),
+            })
+        }
         Ok(TerminalStartAnswer::Unknown {
             terminal,
             other_same_name,
@@ -1861,6 +1866,40 @@ mod tests {
                     );
                 }
             }
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn terminal_start_distinguishes_input_from_service_errors() {
+            let dir = tempfile::tempdir().expect("private host");
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let mut session = Session::start(orch(Some(&socket), &dir).await).await;
+            for (reason, expected) in [("invalid-folder", -32602), ("settings-unreadable", -32603)]
+            {
+                let listener = listener.try_clone().unwrap();
+                let host = std::thread::spawn(move || {
+                    let mut stream = accept_within(&listener);
+                    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+                    for tag in [Tag::Hello, Tag::TerminalStart] {
+                        assert_eq!(proto::read_frame(&mut stream).unwrap().unwrap().0, tag);
+                    }
+                    let answer = proto::TerminalStartAnswer::Refused {
+                        code: reason.into(),
+                        words: "fixture refusal".into(),
+                    };
+                    proto::write_json(&mut stream, Tag::TerminalStarted, &answer).unwrap();
+                });
+                let answer = session
+                    .call(
+                        "hylla_terminal_start",
+                        serde_json::json!({"name":"test", "folder":"/abs/lane", "command":":"}),
+                    )
+                    .await;
+                host.join().unwrap();
+                assert_eq!(answer["error"]["data"]["hylla_error"], reason, "{answer}");
+                assert_eq!(answer["error"]["code"], expected, "{answer}");
+            }
+            session.end().await;
         }
 
         /// It fails when a card-pinned serve can launch: it is refused before the core is
