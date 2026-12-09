@@ -3,7 +3,8 @@
 //! declared: a settings.db row, the environment, or a row no settings surface
 //! would accept. The board works through it, the startup notice names the key
 //! or row at fault and why, and each embedding feature refuses with the typed
-//! error naming it.
+//! error naming it. A vector search is not refused for the declaration: it
+//! answers with keyword hits marked limited.
 
 use std::path::Path;
 
@@ -85,9 +86,10 @@ fn assert_ingest_refuses(env: &Env, vars: &[(&str, &str)], needles: &[&str]) -> 
     response
 }
 
-/// A vector search over a structurally ingested artifact refuses naming every
-/// one of `needles`, while a keyword search over it serves.
-fn assert_vector_search_refuses(env: &Env, vars: &[(&str, &str)], needles: &[&str]) {
+/// A vector search over a structurally ingested artifact is refused for the
+/// artifact, which has no vectors, never for the declaration; a keyword search
+/// over it serves.
+fn assert_vector_search_is_not_refused_for_the_declaration(env: &Env, vars: &[(&str, &str)]) {
     let mut served = serve_embed::serve_with_env(
         &env.data_dir,
         None,
@@ -117,9 +119,12 @@ fn assert_vector_search_refuses(env: &Env, vars: &[(&str, &str)], needles: &[&st
     );
     let keyword = served.responses.remove(1);
     let vector = served.responses.remove(0);
-    for needle in needles {
-        serve_embed::assert_embedding_refusal("hylla_search", &vector, needle);
-    }
+    let error = serve_embed::error_of("hylla_search", &vector);
+    assert_eq!(
+        error["data"]["hylla_error"],
+        json!("structural-only-artifact"),
+        "{error}"
+    );
     assert!(keyword.get("error").is_none(), "keyword search: {keyword}");
 }
 
@@ -159,7 +164,7 @@ fn a_content_row_without_a_width_serves_and_names_the_missing_width() {
     let refused = assert_ingest_refuses(&env, &[], &["models.embed_content", "embedding_dim"]);
     // Declared but broken, never "nothing declared".
     serve_embed::assert_refusal_reason("hylla_ingest", &refused, "corpus-width-invalid");
-    assert_vector_search_refuses(&env, &[], &["embedding_dim"]);
+    assert_vector_search_is_not_refused_for_the_declaration(&env, &[]);
 }
 
 /// Only the width is declared, by variable, with no model.
@@ -200,7 +205,7 @@ fn a_malformed_content_row_serves_and_names_the_row() {
     let stderr = drive_the_board(&env.data_dir, &[]);
     assert_notices_name(&stderr, &["models.embed_content", "settings.db row"]);
     assert_ingest_refuses(&env, &[], &["models.embed_content", "settings.db row"]);
-    assert_vector_search_refuses(&env, &[], &["models.embed_content"]);
+    assert_vector_search_is_not_refused_for_the_declaration(&env, &[]);
 }
 
 /// A content row broken after a serve opened the corpus WITH vectors: the

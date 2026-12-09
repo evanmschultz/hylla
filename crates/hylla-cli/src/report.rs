@@ -506,6 +506,9 @@ impl Report {
                     r.total_drained,
                     r.truncated
                 );
+                if let Some(limited) = &r.limited {
+                    out.push_str(&format!("\nlimited: {}", limited.message));
+                }
                 if shown < r.hits.len() {
                     out.push_str(&format!(
                         "\nshowing top {shown}. --limit N for more, --json for all."
@@ -514,11 +517,23 @@ impl Report {
                 for hit in r.hits.iter().take(shown) {
                     // An exploration pick is served because the ranker is
                     // exploring; unmarked, the score printed beside it reads as
-                    // the reason it is here.
-                    let why = match hit.explored {
-                        Some(true) => "  (explored)",
-                        _ => "",
+                    // the reason it is here. A mixed hit names the halves that
+                    // found it.
+                    let mut why = match hit.explored {
+                        Some(true) => "  (explored)".to_owned(),
+                        _ => String::new(),
                     };
+                    if !hit.reasons.is_empty() {
+                        let via: Vec<&str> = hit
+                            .reasons
+                            .iter()
+                            .map(|reason| match reason.via {
+                                hylla_search::MatchVia::Keyword => "keyword",
+                                hylla_search::MatchVia::Vector => "vector",
+                            })
+                            .collect();
+                        why.push_str(&format!("  (via {})", via.join("+")));
+                    }
                     out.push_str(&format!(
                         "\n  {:.3}  {}  {}  {}{why}",
                         hit.score, hit.kind, hit.name, hit.id
@@ -888,6 +903,7 @@ mod tests {
                     language: None,
                     score: 1.0,
                     explored: None,
+                    reasons: Vec::new(),
                 })
                 .collect::<Vec<_>>()
         };
@@ -897,6 +913,7 @@ mod tests {
                 total_drained: n,
                 truncated: false,
                 snapshot: None,
+                limited: None,
             })
         };
 
@@ -942,12 +959,14 @@ mod tests {
             language: None,
             score: 1.0,
             explored,
+            reasons: Vec::new(),
         };
         let human = Report::Search(SearchCliReport {
             hits: vec![hit("scored", None), hit("lifted", Some(true))],
             total_drained: 12,
             truncated: true,
             snapshot: None,
+            limited: None,
         })
         .human();
 

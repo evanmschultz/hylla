@@ -248,8 +248,38 @@ fn loopback_declared(
         hylla_test_support::fixture_server::spawn_counting_echo_embeddings_server(
             width.get() as usize
         );
+    let runtime = runtime_at(
+        &format!("{base}/v1"),
+        model,
+        width,
+        max_input_tokens,
+        fallback,
+    );
+    (runtime, requests)
+}
+
+/// A runtime whose model route is a closed loopback port: every embed fails as
+/// a model server that is down.
+pub(crate) fn unreachable_runtime() -> ContentEmbeddingRuntime {
+    runtime_at(
+        "http://127.0.0.1:1/v1",
+        "hylla-mcp-unreachable-model",
+        dimension(),
+        8_192,
+        FallbackPolicy::Reject,
+    )
+}
+
+/// A runtime holding Hylla's own embedding client aimed at `base`.
+fn runtime_at(
+    base: &str,
+    model: &str,
+    width: NonZeroU32,
+    max_input_tokens: usize,
+    fallback: FallbackPolicy,
+) -> ContentEmbeddingRuntime {
     let embedder = hylla_llm::OpenAiCompat::bounded(
-        format!("{base}/v1"),
+        base,
         model,
         None,
         std::time::Duration::from_secs(5),
@@ -260,7 +290,7 @@ fn loopback_declared(
         },
     )
     .expect("a loopback client builds");
-    let runtime = ContentEmbeddingRuntime::new(
+    ContentEmbeddingRuntime::new(
         embedder,
         GuardConfig {
             max_input_tokens,
@@ -272,8 +302,7 @@ fn loopback_declared(
         width,
         fallback,
     )
-    .expect("loopback runtime values are self-consistent");
-    (runtime, requests)
+    .expect("loopback runtime values are self-consistent")
 }
 
 /// Every component of a [`loopback_runtime`] vector, as the loopback model

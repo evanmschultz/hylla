@@ -9,8 +9,10 @@
 //! value it ran with and where it came from. They are declared defaults, not
 //! tuned ones: no golden query set has measured them yet.
 //!
-//! The pipeline is [`hylla_search::hybrid`]. This module resolves authority and
-//! declarations, embeds the vector part's text, and projects the answer through
+//! The pipeline is [`hylla_search::hybrid`], through [`hylla_search::mixed_search`]
+//! when a vector part is asked: a vector part that cannot run is dropped and the
+//! answer is marked limited, never failed whole. This module resolves authority
+//! and declarations, and projects the answer through
 //! the caller's scope binding — hidden nodes are refused BEFORE ranking, so a
 //! hidden hit never takes a served position, and every cut is counted. It reads
 //! only: unlike `hylla_search`, it records no activation.
@@ -22,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::link::{NavDirection, SubgraphDto, project_subgraph, read_at};
-use super::search::{ToolError, VectorRefusal, parse_node_id, visible};
+use super::search::{LimitedDto, ToolError, VectorRefusal, parse_node_id, visible};
 use crate::HyllaServer;
 use crate::query_settings::{self, DeclaredValue, Resolved};
 
@@ -230,6 +232,10 @@ pub struct QueryOutput {
     pub approximate: bool,
     /// The snapshot every part read.
     pub read_at: i64,
+    /// Set when the vector part could not run: the query ran without it, and
+    /// this says why. Omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limited: Option<LimitedDto>,
     /// Every weight and bound this query ran with, and where each came from.
     pub declared: Vec<DeclaredValue>,
 }
@@ -287,7 +293,10 @@ impl HyllaServer {
                        and graph bounds use declared settings, listed in `declared` — defaults, \
                        not tuned values. No version_pin = latest; a vector part needs the \
                        latest, and is refused over an artifact ingested structural-only (no \
-                       embeddings, no summaries). Vector search is exact unless the operator \
+                       embeddings, no summaries). When the vector part cannot run (the model \
+                       server is down, no usable embedding declaration, or the store holds no \
+                       embeddings), the query runs without it and sets `limited` with its \
+                       `kind` and cause; with no keyword part, its text runs as one. Vector search is exact unless the operator \
                        declared the approximate index. Every cut is counted in `cuts` and in each part's \
                        `truncated`. The graph part seeds from the top text hits unless `seeds` \
                        is given; direction defaults to out. The graph part leaves the background \
@@ -394,11 +403,10 @@ impl HyllaServer {
         };
         let scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
 
-        let vector = match &params.vector {
+        // The vector part's text and checks; its embed runs in the core, which
+        // drops the part and marks the answer when it cannot run.
+        let meaning = match &params.vector {
             Some(part) => {
-                // First in this arm: nothing more is read for a part this
-                // server cannot embed.
-                let runtime = self.content_embedding()?;
                 if !self.reads_head(artifact_id, branch, &bounded).await? {
                     return Err(ToolError::VectorModeUnsupported {
                         refusal: VectorRefusal::VersionPin,
@@ -410,18 +418,12 @@ impl HyllaServer {
                     .or(params.keyword.as_ref().map(|k| k.text.as_str()))
                     .ok_or(ToolError::QueryInvalid {
                         reason: "the vector part needs `vector.text` or a keyword part to reuse",
-                    })?;
+                    })?
+                    .to_owned();
                 // Before the query embed, which the caller pays for.
                 self.refuse_structural_only(&bounded.artifact_ref).await?;
-                let embedding = runtime
-                    .embedder()
-                    .embed(&[text])
-                    .await?
-                    .into_iter()
-                    .next()
-                    .ok_or(ToolError::EmptyQueryEmbedding)?;
-                Some(hylla_search::VectorLeg {
-                    embedding,
+                Some(hylla_search::MeaningHalf {
+                    text,
                     mode: self.vector_search(),
                 })
             }
@@ -471,23 +473,38 @@ impl HyllaServer {
         let k = declared.count("query.k");
         let blend = self.blend_weights();
         let scope_binding = self.scope();
-        let result = hylla_search::hybrid(
-            self.storage(),
-            hylla_search::HybridQuery {
-                scope,
-                at: bounded.at,
-                now,
-                keyword,
-                vector,
-                graph,
-                fusion,
-                k,
-                min_score: params.min_score,
-            },
-            &blend,
-            |hit| visible(scope_binding, hit.kind.as_str(), hit.language.as_deref()),
-        )
-        .await?;
+        let query = hylla_search::HybridQuery {
+            scope,
+            at: bounded.at,
+            now,
+            keyword,
+            vector: None,
+            graph,
+            fusion,
+            k,
+            min_score: params.min_score,
+        };
+        let admit = |hit: &hylla_model::SearchHit| {
+            visible(scope_binding, hit.kind.as_str(), hit.language.as_deref())
+        };
+        let (result, limited) = match meaning {
+            Some(meaning) => {
+                let answer = hylla_search::mixed_search(
+                    self.storage(),
+                    &self.query_embedder(),
+                    query,
+                    meaning,
+                    &blend,
+                    admit,
+                )
+                .await?;
+                (answer.result, answer.limited)
+            }
+            None => (
+                hylla_search::hybrid(self.storage(), query, &blend, admit).await?,
+                None,
+            ),
+        };
 
         let graph = result
             .graph
@@ -549,6 +566,7 @@ impl HyllaServer {
             approximate: result.approximate,
             read_at: read_at(bounded.at),
             declared: declared.report(),
+            limited: limited.map(LimitedDto::from),
         })
     }
 }
@@ -771,6 +789,44 @@ mod tests {
             .await
             .expect("the keyword part alone answers");
         assert_eq!(names(&out)[0], "parse_tokens");
+    }
+
+    /// A model that is down drops the vector part, never the whole query: the
+    /// other parts answer and `limited` names the kind and cause. With no
+    /// keyword part, the vector part's text runs as one.
+    #[tokio::test]
+    async fn a_vector_part_the_model_cannot_embed_is_dropped_and_marked_limited() {
+        let f = fixture().await;
+        let s = HyllaServer::with_ephemeral_gdd_wal(
+            ScopeBinding::unrestricted(),
+            Arc::new(f.storage.clone()),
+            Ok(crate::testing::unreachable_runtime()),
+        );
+        for (case, request) in [
+            (
+                "keyword and vector",
+                json!({"keyword": {"text": "parse_tokens"}, "vector": {}}),
+            ),
+            ("vector alone", json!({"vector": {"text": "parse_tokens"}})),
+        ] {
+            let out = s
+                .run_query(params(request))
+                .await
+                .unwrap_or_else(|err| panic!("{case}: never failed whole: {err:?}"));
+            assert_eq!(names(&out)[0], "parse_tokens", "{case}");
+            assert!(out.vector.is_none(), "{case}: the vector part did not run");
+            let limited = out.limited.as_ref().expect("limited");
+            assert_eq!(limited.kind, "model-unreachable", "{case}");
+            assert!(!limited.cause.is_empty(), "{case}");
+        }
+        let out = server(&f, ScopeBinding::unrestricted())
+            .run_query(params(
+                json!({"keyword": {"text": "parse_tokens"}, "vector": {}}),
+            ))
+            .await
+            .expect("control: a working model");
+        assert!(out.limited.is_none(), "control: {:?}", out.limited);
+        assert!(out.vector.is_some(), "control: the vector part ran");
     }
 
     /// Keyword, vector and graph in ONE call. The text match, the

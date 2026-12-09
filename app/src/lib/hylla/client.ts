@@ -102,12 +102,11 @@ import type {
   NodeId,
   NodeSource,
   OpenProject,
-  Page,
   PromptTemplate,
   ProviderSettingWire,
   SavedAttachment,
   Scope,
-  SearchHit,
+  SearchAnswer,
   SearchQuery,
   ShippedDifference,
   StorableTrustDecision,
@@ -772,7 +771,7 @@ export interface HyllaClient {
   /** One typed, paged hop up or down from a set of nodes, read by the core. */
   graphStep(query: GraphStepQuery): Promise<GraphStep>;
   /** Search-first query (imports facet + qualified-id ranking). */
-  search(query: SearchQuery): Promise<Page<SearchHit>>;
+  search(query: SearchQuery): Promise<SearchAnswer>;
   /** One node's full detail (itself + every incoming/outgoing edge). */
   nodeDetail(scope: Scope, id: NodeId): Promise<NodeDetail>;
   /** Where one node's source is on this machine: its file and lines, or why none. */
@@ -1515,7 +1514,7 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest(t.baseUrl, "/graph_step", { body: query });
   }
 
-  async search(query: SearchQuery): Promise<Page<SearchHit>> {
+  async search(query: SearchQuery): Promise<SearchAnswer> {
     const t = this.transport;
     return t.kind === "tauri"
       ? tauriInvoke("hylla_search", { query })
