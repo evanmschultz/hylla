@@ -10,9 +10,9 @@
 //!
 //! Light checks run here: in process, or as a plain command. Every heavy one runs one at a time.
 //! Clippy, nextest and a vitest run of folders and named test files go through the run service
-//! client, each under a new key. Rustdoc goes by route 2, the old two locks, from this process
-//! ([`How::Locked`]): it needs lint's `RUSTDOCFLAGS`, which the service's sealed environment does
-//! not carry.
+//! client, each under a new key. Stand-ins and rustdoc go by route 2, the old two locks
+//! ([`How::Locked`]). The service admits no `cargo xtask` command except `ci-job`, and its
+//! sealed environment does not carry lint's `RUSTDOCFLAGS`.
 //! Each hosted job, or part of one, that this command does not run is one `LEFT` line with the
 //! reason. It runs a reached Tauri crate's clippy, as `tauri-suites` words it, and never the Tauri
 //! suites' tests, the real-app, WebDriver or browser suites, a whole vitest suite, the macOS job as
@@ -42,6 +42,8 @@ pub const HEAVY_CLIENT: &str = "/Volumes/HyllaBuild/heavy-bin/heavy";
 const RUNS_DIR: &str = "/Volumes/HyllaBuild/heavy-queue/runs";
 const DEFAULT_BASE: &str = "origin/main";
 const FOUNDATION: &str = "hylla-foundation";
+/// Workspace packages whose tests ask test support to build a stand-in program.
+const STAND_IN_CONSUMERS: [&str; 4] = ["hylla-cli", "hylla-core", "hylla-fe-api", "xtask"];
 /// The holder name route 2's lock line carries for a check this command runs under the locks.
 const LOCK_HOLDER: &str = "check-mine";
 /// What a check run by route 2 says in its result line.
@@ -107,8 +109,8 @@ pub enum How {
     /// Through the run service: the words after `--`.
     Heavy(Vec<String>),
     /// By route 2, from this process: the words and the env pairs the program gets, run under
-    /// the old two locks as `cargo xtask heavy-run --wait` runs it. For a check that needs an env
-    /// key the run service's sealed environment does not carry.
+    /// the old two locks as `cargo xtask heavy-run --wait` runs it. Used for the stand-in build
+    /// (the service admits only `ci-job` under `cargo xtask`) and rustdoc (needs `RUSTDOCFLAGS`).
     Locked(Vec<String>, Vec<(String, String)>),
 }
 
@@ -465,13 +467,10 @@ pub fn derive(
                 .map(str::to_owned)
                 .collect()
         };
-        // These workspace tests ask test support to build a program at run time.
-        if names.iter().any(|n| {
-            matches!(
-                n.as_str(),
-                "hylla-cli" | "hylla-core" | "hylla-fe-api" | "xtask"
-            )
-        }) {
+        if names
+            .iter()
+            .any(|n| STAND_IN_CONSUMERS.contains(&n.as_str()))
+        {
             checks.push(Check {
                 name: "stand-ins".to_owned(),
                 how: How::Locked(words(&["cargo", "xtask", "stand-ins"]), Vec::new()),
@@ -2918,6 +2917,38 @@ mod tests {
             );
         }
         d
+    }
+
+    #[test]
+    fn stand_in_consumers_match_workspace_sources() {
+        let root = root();
+        let packages = Packages::load(&root).expect("workspace packages");
+        // Match the builder identifiers, including imported names, but not their definitions.
+        let builders = hylla_test_support::STAND_INS.map(|name| format!("build_{name}"));
+        let hits = ci_job::git(
+            &root,
+            &["grep", "-w", "-E", &builders.join("|"), "--", "*.rs"],
+        )
+        .expect("search Rust sources")
+        .expect("stand-in builders in the workspace");
+        let mut callers = BTreeSet::new();
+        for line in hits.lines() {
+            let (path, source) = line.split_once(':').expect("git grep path and source");
+            if source.trim_start().starts_with("//") {
+                continue;
+            }
+            if let Some(index) = packages.owner(path) {
+                let pkg = &packages.0[index];
+                if pkg.graph == Graph::Workspace && pkg.name != "hylla-test-support" {
+                    callers.insert(pkg.name.as_str());
+                }
+            }
+        }
+        assert_eq!(
+            callers,
+            BTreeSet::from(STAND_IN_CONSUMERS),
+            "workspace stand-in consumers"
+        );
     }
 
     #[test]
