@@ -145,6 +145,7 @@ test.describe("ingest needs no trust (live devserver)", () => {
       const type = page.getByTestId("ingest-type");
       const prompt = page.getByTestId("ingest-prompt-set");
       await page.getByTestId("ingest-repo-input").fill(repo);
+      await page.getByTestId("ingest-name").fill(made.name);
       await type.selectOption("code");
       await prompt.selectOption("default");
       await expect(type).toHaveValue("code");

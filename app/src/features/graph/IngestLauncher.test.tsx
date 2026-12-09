@@ -168,6 +168,54 @@ describe("IngestLauncher", () => {
     expect(d.sent()[0]).not.toHaveProperty("artifact");
   });
 
+  it("sends the name given as the artifact id, for a folder with no git origin", async () => {
+    const d = desktopWith(() => ({ nodes_written: 1 }));
+    await renderLauncher(d.client);
+    await choose("ingest-type", "code");
+    fireEvent.change(screen.getByLabelText("Repository path to ingest"), {
+      target: { value: "/work/notes" },
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+      target: { value: "  my-notes  " },
+    });
+    await ingest("/work/notes");
+    expect(d.sent()).toHaveLength(1);
+    expect(d.sent()[0]).toHaveProperty("artifact", { artifact_id: "my-notes" });
+  });
+
+  it("clears the name when the path changes, so it never names another folder", async () => {
+    const d = desktopWith(() => ({ nodes_written: 1 }));
+    await renderLauncher(d.client);
+    await choose("ingest-type", "code");
+    const nameBox = () =>
+      screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement;
+    fireEvent.change(screen.getByLabelText("Repository path to ingest"), {
+      target: { value: "/work/notes" },
+    });
+    fireEvent.change(nameBox(), { target: { value: "my-notes" } });
+    await ingest("/work/other");
+    expect(nameBox().value).toBe("");
+    expect(d.sent()).toHaveLength(1);
+    expect(d.sent()[0]).not.toHaveProperty("artifact");
+  });
+
+  it("clears the name after an ingest lands", async () => {
+    const d = desktopWith(() => ({ nodes_written: 1 }));
+    await renderLauncher(d.client);
+    await choose("ingest-type", "code");
+    fireEvent.change(screen.getByLabelText("Repository path to ingest"), {
+      target: { value: "/work/notes" },
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+      target: { value: "my-notes" },
+    });
+    await ingest("/work/notes");
+    expect(d.sent()[0]).toHaveProperty("artifact", { artifact_id: "my-notes" });
+    expect(
+      (screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value,
+    ).toBe("");
+  });
+
   it("shows the artifact and branch the core stored the ingest under", async () => {
     const d = desktopWith(() => ({
       nodes_written: 2,

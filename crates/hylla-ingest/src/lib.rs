@@ -71,8 +71,8 @@ pub mod walker;
 pub use cancel::CancelToken;
 pub use carryover::{CarryOverReport, carry_summaries};
 pub use checkout_artifact::{
-    CheckoutArtifactError, CheckoutReader, GitCheckout, NON_GIT_BRANCH, artifact_for_ingest,
-    checkout_artifact,
+    CheckoutArtifactError, CheckoutReader, GitCheckout, NON_GIT_BRANCH, NoOriginCause,
+    artifact_for_ingest, checkout_artifact,
 };
 pub use code_only::{
     CodeOnlyBlobStore, CodeOnlyDocLoadError, CodeOnlyDocLoader, CodeOnlyIngestPipeline,
