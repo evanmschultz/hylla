@@ -239,20 +239,29 @@ async fn takeover_without_scope_keeps_the_existing_text() {
         .await
         .expect_err("creating without scope must fail");
     assert_eq!(code(refused), "assignment-invalid");
+    let blocker = board.card("visible-prerequisite", "ready").await;
+    args["blocked_by"] = json!(["visible-prerequisite"]);
     args["scope"] = json!("Keep both lines.\n  Keep the spaces.");
     let first = serve
         .run_assignment_set(set_params(args.clone()))
         .await
         .expect("create");
+    let first = serde_json::to_value(first).unwrap();
+    assert_eq!(first["blocked_by"], json!([blocker.id.as_str()]));
+    args.as_object_mut().unwrap().remove("blocked_by");
     args.as_object_mut().unwrap().remove("scope");
     args["owner"] = json!("b-next");
-    args["version"] = serde_json::to_value(&first).unwrap()["version"].clone();
+    args["version"] = first["version"].clone();
     let changed = serve
         .run_assignment_set(set_params(args.clone()))
         .await
         .expect("take over without rewriting scope");
     let row = serde_json::to_value(changed).unwrap();
     assert_eq!(row["owner"], "b-next");
+    assert!(
+        row.get("blocked_by").is_none(),
+        "no visible blocker remains"
+    );
     assert_eq!(row["scope"], "Keep both lines.\n  Keep the spaces.");
     board
         .settings()
