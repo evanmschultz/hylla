@@ -2096,6 +2096,7 @@ where
             let workers = concurrency.max(1).min(bage.len());
             let queue = Arc::new(std::sync::Mutex::new(bage.into_iter()));
             let units = Arc::new(self.embedding_units.clone());
+            let split = self.split_size();
             let mut set: JoinSet<Vec<BageWorkerItem>> = JoinSet::new();
             for _ in 0..workers {
                 let queue = Arc::clone(&queue);
@@ -2130,12 +2131,13 @@ where
                             .expect("ingest parse worker panicked")
                         };
                         let res = match parsed {
-                            Ok(parsed) => {
-                                build_bage_file(&artifact, version, &file, &parsed).map(|built| {
-                                    let kinds = parsed.minted_kinds();
-                                    (built, kinds, parsed.into_facts())
-                                })
-                            }
+                            Ok(parsed) => build_bage_file(
+                                &artifact, version, &file, &parsed, split,
+                            )
+                            .map(|built| {
+                                let kinds = parsed.minted_kinds();
+                                (built, kinds, parsed.into_facts())
+                            }),
                             Err(e) => Err(e),
                         };
                         out.push((idx, file.path, res));
@@ -2152,6 +2154,11 @@ where
                 let batch = joined.expect("ingest build worker panicked");
                 for (idx, path, res) in batch {
                     let (mut out, kinds, facts) = res.map_err(IngestError::from_bage)?;
+                    if out.outside_not_text {
+                        left_out
+                            .not_read
+                            .push(crate::not_read::NotReadReason::NotText, path.clone());
+                    }
                     name_starts.extend(std::mem::take(&mut out.name_starts));
                     minted[idx] = Some(kinds);
                     per_file[idx] = Some(FileWork::Built { path, out });
@@ -6898,9 +6905,9 @@ mod tests {
     #[tokio::test]
     async fn vectorless_eligible_free_candidate_publishes_without_vectors() {
         let dir = TempDir::new().expect("tempdir");
-        // Headless markdown: one located file node, no section, zero eligible.
-        std::fs::write(dir.path().join("README.md"), "just some prose text\n")
-            .expect("write fixture");
+        // An empty markdown file: one file node, no section and no chunk, zero
+        // eligible. A file with text gives that text a chunk, which is eligible.
+        std::fs::write(dir.path().join("README.md"), "").expect("write fixture");
         let root = utf8_root(&dir);
         let artifact = ArtifactRef::new("github.com/me/vectorless-eligible-free", "main").unwrap();
         let dimension = NonZeroU32::new(2).unwrap();
@@ -14662,6 +14669,71 @@ mod tests {
                 node.core.id
             );
         }
+    }
+
+    /// A Markdown file whose text outside every section is not UTF-8 stops
+    /// nothing: its sections are built, that text gives no chunk, the report
+    /// names the file as not text, and every other file is built whole.
+    #[tokio::test]
+    async fn markdown_text_outside_every_section_not_utf8_is_named_and_stops_nothing() {
+        use crate::builder::{MARKDOWN_SECTION_KIND, plain::PLAIN_TEXT_CHUNK_KIND};
+        let repo = TempDir::new().expect("tempdir");
+        for (name, bytes) in [
+            ("README.md", &b"Caf\xe9 au lait, no heading.\n"[..]),
+            ("GUIDE.md", b"Pr\xe9face.\n\n# Usage\nRun it.\n"),
+            ("NOTES.md", b"Intro.\n\n# Notes\nBody.\n"),
+        ] {
+            std::fs::write(repo.path().join(name), bytes).expect("write fixture");
+        }
+        let artifact = ArtifactRef::new("github.com/me/markdown-not-text", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let report = pipeline(storage, blobs)
+            .with_content_embedding(crate::testing::split_content_embedding_runtime(400))
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("one bad file never stops the repository");
+        let not_text: Vec<&str> = report
+            .not_read
+            .groups
+            .iter()
+            .filter(|g| g.reason == crate::not_read::NotReadReason::NotText)
+            .flat_map(|g| g.files.iter().map(|f| f.as_str()))
+            .collect();
+        assert_eq!(not_text, ["GUIDE.md", "README.md"], "{:?}", report.not_read);
+        assert_eq!(left_out_files(&report.not_read), ["GUIDE.md", "README.md"]);
+
+        let nodes = artifact_nodes(&observer, &artifact).await;
+        let starts = |path: &str, kind: &str| -> Vec<u64> {
+            let mut starts: Vec<u64> = nodes
+                .iter()
+                .filter(|n| n.core.kind.as_str() == kind)
+                .filter_map(|n| n.core.locator.as_ref())
+                .filter(|l| l.file_path == path)
+                .map(|l| l.start_byte)
+                .collect();
+            starts.sort_unstable();
+            starts
+        };
+        assert_eq!(starts("README.md", PLAIN_TEXT_CHUNK_KIND), [0u64; 0]);
+        assert_eq!(starts("GUIDE.md", PLAIN_TEXT_CHUNK_KIND), [0u64; 0]);
+        assert_eq!(
+            starts("GUIDE.md", MARKDOWN_SECTION_KIND),
+            [b"Pr\xe9face.\n\n".len() as u64],
+            "the heading section of the file is built"
+        );
+        assert_eq!(
+            pieces_of(&nodes, "NOTES.md", PLAIN_TEXT_CHUNK_KIND),
+            [(0, "Intro.\n\n")],
+            "the other file is whole"
+        );
+        assert_eq!(starts("NOTES.md", MARKDOWN_SECTION_KIND), [8]);
     }
 
     /// Every file `not_read` names, in path order.
