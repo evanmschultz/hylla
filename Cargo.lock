@@ -356,8 +356,8 @@ dependencies = [
 
 [[package]]
 name = "bage"
-version = "0.25.0"
-source = "git+https://github.com/hylla-io/bage?tag=v0.25.0#95dfca7b0ae3eb95d2bd5c5cead8699c5a0fbe07"
+version = "0.25.1"
+source = "git+https://github.com/hylla-io/bage?tag=v0.25.1#c8d793e2a000d898a17d1e364681a7a947c7f1e6"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -5402,10 +5402,11 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
  "indexmap",
  "itoa",
  "memchr",
