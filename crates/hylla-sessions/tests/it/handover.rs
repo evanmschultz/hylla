@@ -1343,16 +1343,14 @@ fn a_closed_shell_still_running_is_forgotten_when_it_ends_in_the_new_daemon() {
     open.cwd = Some(dir.path().to_str().expect("a UTF-8 folder").to_owned());
     let mut stubborn = Client::open(&socket, &open, TIMEOUT).expect("open");
     stubborn
-        .send(b"exec 9<release; trap '' HUP; echo tr$((1+1))apped\n")
+        .send(b"exec 9<release; trap '' HUP; echo tr$((1+1))apped; read -r line <&9; exit 4\n")
         .expect("send");
     read_until(&mut stubborn, "tr2apped");
     let pid = stubborn.attached().pid;
     stubborn.close().expect("close");
-    // The daemon handles these input bytes after the close on the same connection.
-    stubborn
-        .send(b"echo cl$((1+1))osed; read -r line <&9; exit 4\n")
-        .expect("send after close");
-    read_until(&mut stubborn, "cl2osed");
+    listed_until(&socket, "the old daemon to record the close", |_| {
+        hylla_sessions::list_closed(&socket, TIMEOUT).expect("closed sessions") == ["stubborn"]
+    });
     assert!(alive(pid), "the shell was meant to ignore its hang-up");
     drop(stubborn);
     let new_pid = hand_over(&socket, 10_000).expect("the handover");
