@@ -145,16 +145,20 @@ pub struct ToolSpec {
 pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         wire_name: "hylla_search",
-        summary: "Scope-filtered search over the graph. Default is keyword retrieval at the \
-                  requested snapshot pin. Supplying `mode` selects vector nearest-neighbour over \
-                  persisted embeddings instead (one query, never a blend of both) and requires \
-                  `mode.k`. Vector search is exact unless the operator declared the approximate \
-                  index; then output `approximate` is true, and the hits may miss true neighbours \
-                  and are never complete. Vector mode fails loud, never falling back to keyword, \
-                  on a corpus with no embeddings and on an artifact ingested structural-only (no \
-                  embeddings, no summaries). It also refuses, rather than discards, every request \
-                  input an unpaged HEAD-only top-k cannot carry: `fields`, `imports`, `language`, \
-                  `kind`, `version_range`, `cursor`, and a `version_pin` behind HEAD.",
+        summary: "Scope-filtered search over the graph. `mode` is `keyword` (the default), `vector` or `mixed`, \
+                  as on the board's search. Keyword retrieval reads the requested snapshot pin and pages with \
+                  `cursor`. `vector` ranks nearest neighbours over persisted embeddings; `mixed` runs keyword and \
+                  vector side by side and fuses them into one ranked page, each hit's `reasons` saying which half \
+                  found it (`via` keyword or vector). Both need `k`, the number of hits; the older \
+                  `\"mode\": {\"k\": n}` still means vector. Vector search is exact unless the operator declared the \
+                  approximate index; then output `approximate` is true, and the hits may miss true neighbours and \
+                  are never complete. When the meaning search cannot run, vector and mixed answer with keyword hits \
+                  for the same text, with no cursor, and set output `limited`: its `kind` is `model-unreachable`, \
+                  `declaration-broken` or `no-vectors` (the store holds no embeddings; `not_embedded_yet` then \
+                  counts the nodes), beside the cause in words. Vector and mixed fail loud on an artifact ingested \
+                  structural-only (no embeddings, no summaries). They also refuse, rather than discard, every \
+                  request input an unpaged HEAD-only top-k cannot carry: `fields`, `imports`, `language`, `kind`, \
+                  `version_range`, `cursor`, and a `version_pin` behind HEAD.",
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::R,
@@ -190,7 +194,11 @@ pub const REGISTRY: &[ToolSpec] = &[
                   part's own score so you can re-weight. Omitted weights, k and graph bounds use \
                   declared settings, listed in `declared` — defaults, not tuned values. No \
                   version_pin = latest; a vector part needs the latest, and is refused over an \
-                  artifact ingested structural-only (no embeddings, no summaries). Vector search \
+                  artifact ingested structural-only (no embeddings, no summaries). When the \
+                  vector part cannot run (the model server is down, no usable embedding \
+                  declaration, or the store holds no embeddings), the query runs without it and \
+                  sets `limited` with its `kind` and cause; with no keyword part, its text runs \
+                  as one. Vector search \
                   is exact unless the operator declared the approximate index. Every cut is \
                   counted in `cuts` and in each part's `truncated`. The graph part seeds from the \
                   top text hits unless `seeds` is given; direction defaults to out. The graph \
