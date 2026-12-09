@@ -7310,18 +7310,27 @@ GATE_FLAKES=/owned/flakes
                 Target::Hosted,
             )
         };
-        let docs = outputs(&pkgs, &of(&pkgs, &["docs/notes.md"]));
-        for job in mapped_jobs() {
-            let key = job.replace('-', "_");
-            assert_eq!(
-                docs.get(&key).map(String::as_str),
-                Some("false"),
-                "{key}: {docs:?}"
-            );
+        for path in [
+            "docs/notes.md",
+            ".hylla/explain/content/README.md",
+            ".hylla/explain/site/option-1-learn/index.html",
+        ] {
+            let docs = outputs(&pkgs, &of(&pkgs, &[path]));
+            for job in mapped_jobs() {
+                let key = job.replace('-', "_");
+                assert_eq!(
+                    docs.get(&key).map(String::as_str),
+                    Some("false"),
+                    "{path}: {key}"
+                );
+            }
+            assert_eq!(docs["test_packages"], "", "{path}");
+            assert_eq!(docs["mac_crates"], "false", "{path}");
+            assert_eq!(docs["mac_packages"], "", "{path}");
+            // A blank package list is the wide split; the test job itself is skipped.
+            assert_eq!(docs["test"], "false", "{path}");
+            assert_eq!(docs["test_parts"], all_parts(), "{path}");
         }
-        assert_eq!(docs["test_packages"], "");
-        assert_eq!(docs["mac_crates"], "false", "{docs:?}");
-        assert_eq!(docs["mac_packages"], "", "{docs:?}");
         let unknown = outputs(&pkgs, &of(&pkgs, &["some/new/file"]));
         assert!(
             mapped_jobs()
@@ -7351,9 +7360,6 @@ GATE_FLAKES=/owned/flakes
             "{names:?}"
         );
         assert!(!names.contains("hylla-model"), "{names:?}");
-        // A blank package list is the wide split; the `rust-tests` job is skipped when `test` is false.
-        assert_eq!(docs["test"], "false", "{docs:?}");
-        assert_eq!(docs["test_parts"], all_parts(), "{docs:?}");
         assert_eq!(tool["test_parts"], "[1]", "{tool:?}");
         assert_eq!(unknown["test_parts"], all_parts(), "{unknown:?}");
     }
