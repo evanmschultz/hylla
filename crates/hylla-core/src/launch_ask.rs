@@ -265,7 +265,8 @@ impl Asks {
         let request = LaunchRequest {
             socket: self.socket.clone(),
             session: terminals::session_name(id),
-            space: tab_space(space),
+            space: tab_space(space.clone()),
+            requested_space: space,
             agent_type: read.type_id,
             name: Some(name),
             start_folder: PathBuf::from(folder),
@@ -450,7 +451,8 @@ impl Asks {
             cols: COLS,
             rows: ROWS,
             ring_bytes: RING_BYTES,
-            space: Some(tab_space(ask.space)),
+            space: Some(tab_space(ask.space.clone())),
+            requested_space: ask.space,
             name: Some(ask.name),
             name_max_chars: Some(bounds.name_max_chars.get()),
         };

@@ -183,6 +183,7 @@ pub(crate) const OPENED_EVENT: &str = "hylla:pty-opened";
 pub(crate) struct Opened {
     pub id: u32,
     pub shell_pid: u32,
+    /// The destination the launch asked for. Without one the window uses its active space.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
     /// The kept tab this shell was started in place of: from a phone's "Start
@@ -672,7 +673,7 @@ fn take_news<R: tauri::Runtime>(
     let opened = Opened {
         id,
         shell_pid,
-        space: found.space.clone(),
+        space: found.requested_space.clone(),
         replaces: None,
     };
     if let Err(e) = app.emit(OPENED_EVENT, opened) {
@@ -3593,6 +3594,7 @@ mod tests {
                     space: Some("default".into()),
                     name: None,
                     name_max_chars: None,
+                    requested_space: None,
                 },
                 link.timeout(),
             )

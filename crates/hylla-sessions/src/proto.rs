@@ -373,6 +373,9 @@ pub struct Open {
     /// across a handover too. `None` for an ordinary terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
+    /// The destination the launch asked for; absent leaves the choice to the desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_space: Option<String>,
     /// The person's own name for the session, held to the rule a [`Rename`]
     /// is held to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -518,6 +521,9 @@ pub struct Listed {
     /// ordinary terminal.
     #[serde(default)]
     pub space: Option<String>,
+    /// The destination the launch asked for, independent of the space holding the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_space: Option<String>,
     /// The project it is nested in; `None` for this computer's one project.
     #[serde(default)]
     pub project: Option<String>,

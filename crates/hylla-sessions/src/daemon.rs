@@ -1006,6 +1006,8 @@ pub(crate) struct About {
     /// The space it was opened in; `None` for an ordinary terminal.
     #[serde(default)]
     pub(crate) space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) requested_space: Option<String>,
     /// The project it is nested in; `None` for this computer's one project.
     #[serde(default)]
     pub(crate) project: Option<String>,
@@ -2859,6 +2861,7 @@ fn entry(name: &str, session: &Session) -> Option<Listed> {
         exited: session.exit_listed.get().copied(),
         name: about.name,
         space: about.space,
+        requested_space: about.requested_space,
         project: about.project,
         tab: about.tab,
         at: about.at,
@@ -3229,6 +3232,7 @@ fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), S
         argv: open.argv.clone(),
         started_ms: Some(now_ms()),
         space: open.space.clone(),
+        requested_space: open.requested_space.clone(),
         pending: open.space.is_some(),
         ..About::default()
     };
@@ -3639,6 +3643,7 @@ mod tests {
             space: None,
             name: None,
             name_max_chars: None,
+            requested_space: None,
         }
     }
 

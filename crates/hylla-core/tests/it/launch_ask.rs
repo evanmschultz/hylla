@@ -947,19 +947,33 @@ fn an_unknown_type_is_refused_before_a_terminal_id_is_used() {
 #[test]
 fn the_tab_opens_in_the_asked_space_or_in_the_holding_space() {
     let rig = Rig::new(true);
-    let plain = rig.ask_hosted(&rig.ask(TYPE_NAME, NAME));
-    let AgentLaunchAnswer::Typed { session, .. } = plain else {
-        panic!("the launch with no space was not typed: {plain:?}");
-    };
-    assert_eq!(rig.space_of(&session).as_deref(), Some("default"));
-
-    let mut ask = rig.ask(TYPE_NAME, "b-bea");
-    ask.space = Some("work".to_owned());
-    let spaced = rig.ask_hosted(&ask);
-    let AgentLaunchAnswer::Typed { session, .. } = spaced else {
-        panic!("the launch in a space was not typed: {spaced:?}");
-    };
-    assert_eq!(rig.space_of(&session).as_deref(), Some("work"));
+    for (name, target) in [
+        (NAME, None),
+        ("b-bea", Some("default")),
+        ("b-cal", Some("work")),
+    ] {
+        let mut ask = rig.ask(TYPE_NAME, name);
+        ask.space = target.map(str::to_owned);
+        let answer = rig.ask_hosted(&ask);
+        let AgentLaunchAnswer::Typed { session, .. } = answer else {
+            panic!("{name} was not typed: {answer:?}");
+        };
+        assert_eq!(
+            rig.space_of(&session).as_deref(),
+            Some(target.unwrap_or("default"))
+        );
+        let tab = list(&rig.socket, CALL)
+            .unwrap()
+            .into_iter()
+            .find(|tab| tab.session == session)
+            .unwrap();
+        let row = serde_json::to_value(tab).unwrap();
+        assert_eq!(
+            row.get("requested_space").and_then(|v| v.as_str()),
+            target,
+            "{name}"
+        );
+    }
 }
 
 /// It fails when a launch from the board does not get what the user's `.zprofile` and `.zshrc`

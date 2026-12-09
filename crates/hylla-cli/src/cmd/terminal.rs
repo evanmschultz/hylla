@@ -372,6 +372,7 @@ mod tests {
                 space: None,
                 name: None,
                 name_max_chars: None,
+                requested_space: None,
             },
             TIMEOUT,
         )
