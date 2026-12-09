@@ -122,7 +122,8 @@ impl CodeBuilder {
             if let Some(at) = block.name_start.filter(|at| *at < block.locator.end_byte) {
                 out.name_starts.push((id.clone(), at));
             }
-            out.nodes.push(decl_node(id, &scope, block, version));
+            out.nodes
+                .push(decl_node(id, &scope, block, block_ordinals[i], version));
             out.edges.push(contains_edge(
                 parent_id,
                 id,
@@ -148,7 +149,13 @@ impl CodeBuilder {
             let mut own_segments = parent_segments.to_vec();
             own_segments.push(format!("#interstitial:{n}"));
             let id = ids::build_id(artifact, &own_segments);
-            out.nodes.push(interstitial_node(&id, &scope, gap, version));
+            out.nodes.push(interstitial_node(
+                &id,
+                &scope,
+                gap,
+                gap_ordinals[g],
+                version,
+            ));
             out.edges.push(contains_edge(
                 parent_id,
                 &id,
@@ -337,16 +344,19 @@ fn file_node(
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
+        position: None,
     }
 }
 
 /// Builds one declaration node. `content` = the EXACT source slice of the
 /// block's locator byte range (`ParsedBlock::content`). Identity is the
-/// declaration's path and never reads this field.
+/// declaration's path and never reads this field. `position` is the span
+/// ordinal of the `contains` edge into it.
 fn decl_node(
     id: &NodeId,
     scope: &Scope,
     block: &crate::parser::ParsedBlock,
+    position: u32,
     version: Snapshot,
 ) -> Node {
     Node {
@@ -365,6 +375,7 @@ fn decl_node(
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
+        position: Some(position),
     }
 }
 
@@ -482,6 +493,7 @@ fn tier2_node(
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
+        position: None,
     }
 }
 
@@ -607,8 +619,15 @@ fn span_of(locator: &hylla_model::Locator, ordinal: u32) -> ContainsSpan {
 }
 
 /// One interstitial piece node: graph structure holding the exact bytes of
-/// its run, so the file reproduces from its leaves.
-fn interstitial_node(id: &NodeId, scope: &Scope, gap: &ParsedGap, version: Snapshot) -> Node {
+/// its run, so the file reproduces from its leaves. `position` is the span
+/// ordinal of the `contains` edge into it.
+fn interstitial_node(
+    id: &NodeId,
+    scope: &Scope,
+    gap: &ParsedGap,
+    position: u32,
+    version: Snapshot,
+) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -626,6 +645,7 @@ fn interstitial_node(id: &NodeId, scope: &Scope, gap: &ParsedGap, version: Snaps
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
+        position: Some(position),
     }
 }
 
@@ -708,6 +728,74 @@ mod build_bounds_tests {
                 "{id} escapes the eviction bounds {:?}",
                 bounds.primary_children
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod position_tests {
+    use std::collections::HashMap;
+
+    use camino::Utf8Path;
+    use hylla_model::{ArtifactRef, EdgeFamily, NodeId, Snapshot};
+
+    use super::CodeBuilder;
+
+    /// Every node a spanned `contains` edge reaches holds that edge's ordinal
+    /// as its position; every other node (the file, a tier-2 site) holds none.
+    #[test]
+    fn the_builder_gives_each_piece_its_contains_ordinal_as_its_position() {
+        let cases = [
+            (
+                "lib.rs",
+                "use std::fmt;\n\nstruct S;\n\nimpl S {\n    fn a(&self) {\n        for _ in 0..2 {}\n    }\n\n    fn b(&self) {}\n}\n\nfn f() {}\n",
+            ),
+            (
+                "m.py",
+                "import os\n\nclass A:\n    def m(self):\n        pass\n\n    def n(self):\n        pass\n\n\ndef g():\n    pass\n",
+            ),
+            (
+                "m.ts",
+                "import x from 'x';\n\nexport class C {\n  m(): void {}\n\n  n(): void {}\n}\n\nexport function f() {}\n",
+            ),
+        ];
+        let artifact = ArtifactRef::new("github.com/me/places", "main").expect("artifact");
+        for (path, src) in cases {
+            let parsed = crate::testing::shipped_parser()
+                .parse_bytes(Utf8Path::new(path), src.as_bytes())
+                .expect("parse");
+            let out = CodeBuilder::new()
+                .build_file(
+                    &artifact,
+                    Snapshot::committed(1).expect("snapshot"),
+                    &parsed,
+                )
+                .expect("build");
+            let ordinal_into: HashMap<&NodeId, u32> = out
+                .edges
+                .iter()
+                .filter(|e| e.edge_family == EdgeFamily::Contains)
+                .filter_map(|e| e.span.as_ref().map(|s| (&e.to, s.ordinal)))
+                .collect();
+            assert!(
+                ordinal_into.values().any(|ordinal| *ordinal > 0),
+                "{path}: a container holds several pieces"
+            );
+            for node in &out.nodes {
+                assert_eq!(
+                    node.position,
+                    ordinal_into.get(&node.core.id).copied(),
+                    "{path}: {} ({})",
+                    node.core.id,
+                    node.core.kind
+                );
+            }
+            let file = out
+                .nodes
+                .iter()
+                .find(|n| n.core.kind == hylla_model::node::SOURCE_FILE_KIND)
+                .expect("a file node");
+            assert_eq!(file.position, None, "{path}: the file is in no container");
         }
     }
 }

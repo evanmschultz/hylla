@@ -164,6 +164,7 @@ impl Fixture {
                     },
                     version: SnapshotWindow::open(Snapshot::committed(1).expect("band 1")),
                     enrichment: None,
+                    position: None,
                 }],
                 edges: Vec::new(),
             })

@@ -919,6 +919,7 @@ mod tests {
                 status: EnrichmentStatus::Enriched,
                 summary: format!("the summary of {segment}"),
             }),
+            position: None,
         }
     }
 

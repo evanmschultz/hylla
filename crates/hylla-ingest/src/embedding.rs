@@ -2027,6 +2027,7 @@ mod tests {
             },
             version: SnapshotWindow::open(snapshot_start),
             enrichment: None,
+            position: None,
         }
     }
 

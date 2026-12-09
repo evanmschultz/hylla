@@ -838,6 +838,7 @@ mod tests {
             },
             version,
             enrichment: None,
+            position: None,
         }
     }
 
@@ -868,6 +869,7 @@ mod tests {
             },
             version,
             enrichment: None,
+            position: None,
         }
     }
 

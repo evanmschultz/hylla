@@ -87,6 +87,7 @@ async fn edit_then_changed_range_reingest_updates_graph_and_leaves_summary_untou
             status: EnrichmentStatus::Enriched,
             summary: "a does the thing".to_string(),
         }),
+        position: None,
     };
 
     let storage = store().await;
@@ -202,6 +203,7 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
             status: EnrichmentStatus::Enriched,
             summary: "Widget is a struct".to_string(),
         }),
+        position: None,
     };
     let other_node = Node {
         core: NodeCore {
@@ -219,6 +221,7 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
+        position: None,
     };
     let touching = Edge {
         from: other_id.clone(),
@@ -352,6 +355,7 @@ async fn intersection_reingest_keeps_siblings_exact_after_an_edit() {
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
+        position: None,
     };
 
     let storage = store().await;
@@ -465,6 +469,7 @@ fn qa_node(
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
+        position: None,
     }
 }
 
@@ -847,6 +852,7 @@ async fn enclosing_node_stays_editable_after_an_inner_edit() {
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
+        position: None,
     };
 
     let storage = store().await;
