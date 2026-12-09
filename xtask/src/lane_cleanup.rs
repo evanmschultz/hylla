@@ -1,4 +1,4 @@
-//! Only the two destructive lane policies are accepted. The same paths passed to the
+//! Only the declared lane cleanup policies are accepted. The same paths passed to the
 //! guard are the paths consumed by the policy; no second command-line parser chooses them.
 
 use std::path::{Path, PathBuf};
@@ -82,16 +82,32 @@ fn consume(
     Ok(file)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Policy {
+    Trim,
+    Empty,
+    /// May run on unlanded or dirty lanes: only day-old unused build output, never source.
+    Prune,
+}
+
+/// A candidate path only. The installed verifier checks the mount identity and owner,
+/// again under the volume lock, before the worker can act.
+fn policy_volume(root: &Path, policy: Policy) -> bool {
+    build_empty::ROOTS.iter().any(|p| Path::new(p) == root)
+        || (matches!(policy, Policy::Prune) && root == Path::new("/Volumes/Theseus"))
+}
+
 pub(crate) fn run(main: &Path, args: &[String]) -> Result<i32> {
     let [lane, base, command, rest @ ..] = args else {
         bail!("missing cleanup scope");
     };
-    let (folders, empty) = match (command.as_str(), rest) {
-        ("build-trim", [_, delete]) if delete == "--delete" => (&rest[..1], false),
+    let (folders, policy) = match (command.as_str(), rest) {
+        ("object-prune", [target]) if target == base => (rest, Policy::Prune),
+        ("build-trim", [_, delete]) if delete == "--delete" => (&rest[..1], Policy::Trim),
         ("build-empty", [paths @ .., delete, skip])
             if !paths.is_empty() && delete == "--delete" && skip == "--skip-busy" =>
         {
-            (paths, true)
+            (paths, Policy::Empty)
         }
         _ => bail!("unknown scoped cleanup arguments"),
     };
@@ -101,7 +117,7 @@ pub(crate) fn run(main: &Path, args: &[String]) -> Result<i32> {
     let root = base.parent().ok_or_else(|| anyhow::anyhow!("no volume"))?;
     let approved = match std::env::var_os("LANE_BUILD_VOLUME") {
         Some(value) => Path::new(&value).is_absolute() && std::fs::canonicalize(value)? == root,
-        None => build_empty::ROOTS.iter().any(|p| Path::new(p) == root),
+        None => policy_volume(root, policy),
     };
     anyhow::ensure!(approved, "not an approved volume");
     let checked_lock = || -> Result<PathBuf> {
@@ -146,7 +162,7 @@ pub(crate) fn run(main: &Path, args: &[String]) -> Result<i32> {
                 .as_secs())
         },
     )?;
-    guarded_policy(main, root, &targets, empty, || {
+    guarded_policy(main, root, &targets, policy, || {
         use std::os::unix::fs::MetadataExt as _;
         let current = std::fs::symlink_metadata(checked_lock()?)?;
         let held = held_lane.metadata()?;
@@ -162,25 +178,104 @@ pub(super) fn guarded_policy(
     main: &Path,
     root: &Path,
     targets: &[PathBuf],
-    empty: bool,
+    policy: Policy,
     verify: impl FnOnce() -> Result<()>,
 ) -> Result<i32> {
     let _volume = hold_volume(root)?;
     verify()?;
-    if empty {
-        return build_empty::scoped(root, targets);
-    }
-    match Lsof.check(&targets[0]) {
-        Open::Clear => build_trim::scoped(main, &targets[0])?,
-        Open::Some(who) => bail!("a process has a file open in it: {who}"),
-        Open::Unknown(why) => bail!("lsof could not tell: {why}"),
+    match policy {
+        Policy::Empty => return build_empty::scoped(root, targets),
+        Policy::Trim => match Lsof.check(&targets[0]) {
+            Open::Clear => build_trim::scoped(main, &targets[0])?,
+            Open::Some(who) => bail!("a process has a file open in it: {who}"),
+            Open::Unknown(why) => bail!("lsof could not tell: {why}"),
+        },
+        Policy::Prune => prune_verified_base(&targets[0])?,
     }
     Ok(0)
+}
+
+/// The worker must not report a successful cleanup after an incomplete scan or removal.
+fn prune_verified_base(base: &Path) -> Result<()> {
+    use crate::object_prune::{delete, hold_cargo_locks, plan, prune_lines};
+    use std::time::{Duration, SystemTime};
+
+    let profile = base.join("debug");
+    match std::fs::symlink_metadata(&profile) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("object files: skipped: no debug profile");
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+        Ok(meta) => anyhow::ensure!(meta.is_dir(), "debug profile is not a directory"),
+    }
+    let _locks = hold_cargo_locks(&profile, true)?;
+    let plan = plan(&profile, Duration::from_secs(24 * 3600), SystemTime::now());
+    if let Some(error) = plan.errors.first() {
+        bail!("incomplete prune scan; nothing removed: {error}");
+    }
+    let removed = delete(&plan);
+    if let Some(error) = removed.errors.first() {
+        bail!(
+            "prune incomplete: {} units removed, {} failed: {error}",
+            removed.removed,
+            removed.failed.len()
+        );
+    }
+    for line in prune_lines(&removed) {
+        println!("{line}");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_prune_considers_the_fresh_volume_for_verification() {
+        for (root, expected) in [
+            ("/Volumes/HyllaBuild", [true; 3]),
+            ("/Volumes/Theseus", [false, false, true]),
+            ("/Volumes/other", [false; 3]),
+        ] {
+            assert_eq!(
+                [Policy::Trim, Policy::Empty, Policy::Prune]
+                    .map(|p| policy_volume(Path::new(root), p)),
+                expected,
+                "{root}"
+            );
+        }
+    }
+
+    #[test]
+    fn scoped_requests_accept_legacy_forms_and_only_a_fixed_base_prune() {
+        // A root with no parent stops every accepted form before verification or removal.
+        for (tail, accepted) in [
+            (&["build-trim", "/", "--delete"][..], true),
+            (&["build-empty", "/", "--delete", "--skip-busy"], true),
+            (&["object-prune", "/"], true),
+            (&["object-prune", "/other"], false),
+            (&["object-prune", "/", "--max-age-hours", "1"], false),
+            (&["object-prune", "/", "/other"], false),
+        ] {
+            let args: Vec<_> = ["lane", "/"]
+                .iter()
+                .chain(tail)
+                .map(|s| s.to_string())
+                .collect();
+            let error = run(Path::new("/"), &args).unwrap_err().to_string();
+            assert_eq!(
+                error,
+                if accepted {
+                    "no volume"
+                } else {
+                    "unknown scoped cleanup arguments"
+                },
+                "{tail:?}"
+            );
+        }
+    }
 
     #[test]
     fn cleanup_request_accepts_only_the_exact_scope_once() {
