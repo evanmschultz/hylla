@@ -34,6 +34,23 @@ playwright-report/
 !/.hylla/ingest-ignore
 !/.hylla/launcher/
 !/.hylla/explain-kit/
+# The first explainer pages, their content and the four pages before them are kept in git as the
+# model for new pages. Every other page built into .hylla/explain/site stays local.
+!/.hylla/explain/
+/.hylla/explain/*
+!/.hylla/explain/content/
+!/.hylla/explain/source/
+!/.hylla/explain/site/
+/.hylla/explain/site/*
+!/.hylla/explain/site/index.html
+!/.hylla/explain/site/README.md
+!/.hylla/explain/site/switcher.js
+!/.hylla/explain/site/switcher.ts
+!/.hylla/explain/site/option-1-learn/
+!/.hylla/explain/site/option-2-atlas/
+!/.hylla/explain/site/option-3-walk/
+!/.hylla/explain/site/option-4-machine/
+!/.hylla/explain/site/option-5-wild/
 **/.hylla/runtime/
 **/.hylla/blobs/
 

@@ -1,0 +1,3916 @@
+{
+ "nodes": [
+  {
+   "id": "board-work-db",
+   "area": "board",
+   "kind": "file",
+   "title": "The board database, work.db",
+   "one_line": "work.db holds the board. Every card, comment and column is a versioned graph row.",
+   "short": "The board file runs the same schema as the code corpus. A board action never changes a row in place: it closes the old row and inserts a full new copy. Nothing deletes closed rows, so the file only grows.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Page title: \"The board database (work.db): what it stores, and what each action writes\". Page header: \"The board database (work.db), explained from the ground up\"."
+    },
+    {
+     "type": "text",
+     "text": "The page has eight sections: the shared schema, a map of the tables, one card on disk, a worked move, what other actions cost, what is kept forever, what a reader does, and where the code differs from what the developer said he meant."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html"
+   ],
+   "parent": null
+  },
+  {
+   "id": "board-evidence-marks",
+   "area": "board",
+   "kind": "rule",
+   "title": "Evidence marks on this page",
+   "one_line": "Each claim is marked: code, test, not proven; tables are marked by shape.",
+   "short": "[code] means read in the source, file and line given. [test] means stated by a test, named. \"not proven\" means not shown by code or test.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "[code]: read in the source, file and line given.",
+      "[test]: stated by a test, named.",
+      "not proven: not shown by code or test.",
+      "not measured: rough arithmetic only (used once, section 5).",
+      "(scout): reported by a scout and not re-read line by line.",
+      "[scout, spot-checked]: a scout's report, spot-checked (section 6, who reads closed rows)."
+     ]
+    },
+    {
+     "type": "text",
+     "text": "Table kinds: shared with corpus; Legacy board only; Compact board only; corpus, empty here."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html legend"
+   ],
+   "parent": "board-work-db"
+  },
+  {
+   "id": "board-provenance",
+   "area": "board",
+   "kind": "idea",
+   "title": "How this page was made",
+   "one_line": "Read-only from main at commit 0a124040b; no database file opened, nothing run.",
+   "short": "Made from the code in the main checkout and its tests. No database file was opened, nothing was built or run. Rows marked \"(scout)\" were not re-read line by line.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Written by Opus 5.5 (claude-opus-5-5) from three Sonnet 5.5 scouts' notes, load-bearing points re-read in code; checked by an Opus 5.5 refuter and corrected by Opus 5.5, each correction re-read in code."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html footer"
+   ],
+   "parent": "board-work-db"
+  },
+  {
+   "id": "board-one-breath",
+   "area": "board",
+   "kind": "idea",
+   "title": "The whole thing in one breath",
+   "one_line": "Board rows are corpus rows; actions close old rows and add copies; the file only grows.",
+   "short": "Five points: same tables as the corpus; closing instead of changing in place; a move writes 3 or 4 rows; nothing deletes closed rows; reads see only open rows while the file keeps growing.",
+   "deep": [
+    {
+     "type": "steps",
+     "items": [
+      {
+       "title": "Same tables",
+       "text": "The board file uses the same tables as the code corpus. Every card, comment, column and order list is a row in one generic nodes table."
+      },
+      {
+       "title": "Close, then copy",
+       "text": "A board action never changes a row in place: it closes the old row (it sets its version_end) and inserts a full new copy. Other parts of Hylla do change some rows in place: the overview, point 2."
+      },
+      {
+       "title": "A move",
+       "text": "A move across columns writes 3 new rows and closes 2 (card, column guard) plus a new thread line. When the column the card leaves has a saved order list (it gets one after any reorder, or a move into it with a place), the move also writes that whole list again, minus the card: 4 new, 3 closed."
+      },
+      {
+       "title": "Nothing deleted",
+       "text": "No board code deletes a closed card, comment or other row in nodes or edges; closing is one UPDATE of version_end. In the size test (one seeded shape: a 500-card column whose order list exists), a move adds about 30 KB; the average over its actions is about 11.5 KB."
+      },
+      {
+       "title": "Reads and growth",
+       "text": "Reads look only at open rows, so the board stays correct. The old rows stay in the file, so the file only grows."
+      }
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html#one-breath"
+   ],
+   "parent": "board-work-db"
+  },
+  {
+   "id": "board-in-place-elsewhere",
+   "area": "board",
+   "kind": "idea",
+   "title": "Other parts change rows in place",
+   "one_line": "The board never updates a row in place, but other parts of Hylla do.",
+   "short": "The overview page lists where, as its point 2.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html#one-breath",
+    "hylla-overview.html#misfit-2"
+   ],
+   "parent": "board-one-breath"
+  },
+  {
+   "id": "board-same-schema",
+   "area": "board",
+   "kind": "idea",
+   "title": "A corpus file with board rows",
+   "one_line": "The board file runs the very same schema as the code corpus file.",
+   "short": "Board data goes into the same two tables the corpus uses: nodes and edges. The corpus-only tables are made in work.db too, and stay empty.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Corpus file",
+      "Board file (work.db)"
+     ],
+     "rows": [
+      [
+       "a function, a file, a doc section → a row in nodes",
+       "a card, a comment, a column, an order list → a row in nodes"
+      ],
+      [
+       "\"calls\", \"imports\" → a row in edges",
+       "\"comment on card\", \"answer to question\" → a row in edges"
+      ],
+      [
+       "every row has a version window",
+       "every row has a version window, the same way"
+      ]
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html#same-schema"
+   ],
+   "parent": "board-work-db"
+  },
+  {
+   "id": "board-module-header",
+   "area": "board",
+   "kind": "quote",
+   "title": "The module header says it",
+   "one_line": "Same storage as the corpus, but a different file, so corpus queries never see board rows.",
+   "short": "The work crate's module header states the design in one line.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "Same storage port and adapter as the corpus, different FILE: a corpus query cannot return a work node because the corpus connection never sees this file.",
+     "by": "crates/hylla-work/src/lib.rs module header"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "crates/hylla-work/src/lib.rs:1-6"
+   ],
+   "parent": "board-same-schema"
+  },
+  {
+   "id": "board-ensure-schema",
+   "area": "board",
+   "kind": "action",
+   "title": "ensure_schema runs the full schema",
+   "one_line": "Every file, whatever its role, gets the full SCHEMA_SQL plus snapshot triggers.",
+   "short": "ensure_schema runs the full SCHEMA_SQL for every file, then adds the snapshot triggers on nodes and edges. That is why empty corpus tables exist in work.db.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "crates/hylla-storage-sqlite/src/schema.rs:747-783"
+   ],
+   "parent": "board-same-schema"
+  },
+  {
+   "id": "board-two-shapes",
+   "area": "board",
+   "kind": "idea",
+   "title": "Two board shapes: Legacy, Compact",
+   "one_line": "A board file is Legacy or Compact; PRAGMA user_version says which.",
+   "short": "Legacy carries the stamp of the corpus line. Compact carries stamp 100. Both keep versioned nodes and edges rows; Compact changes only side tables.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "A \"shape\" here means the board file format, told apart by its PRAGMA user_version stamp."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "crates/hylla-storage/src/board_format.rs:1-35",
+    "schema.rs:1226-1255"
+   ],
+   "parent": "board-same-schema"
+  },
+  {
+   "id": "board-shape-legacy",
+   "area": "board",
+   "kind": "idea",
+   "title": "Legacy shape",
+   "one_line": "Legacy is the shape every released build writes; a real board file is Legacy.",
+   "short": "Legacy uses the stamp of the corpus line. Per its doc, it is \"the shape every released build writes\". The size test numbers on this page are for Legacy.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "the shape every released build writes",
+     "by": "board_format.rs doc"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "crates/hylla-storage/src/board_format.rs:1-35"
+   ],
+   "parent": "board-two-shapes"
+  },
+  {
+   "id": "board-shape-compact",
+   "area": "board",
+   "kind": "idea",
+   "title": "Compact shape",
+   "one_line": "Compact (stamp 100) trims side tables; only test code ever creates it.",
+   "short": "Compact changes the side tables (receipts, notices, the keyword index), not how a card or a move is stored. The only function that makes a Compact file, create_compact_at, lives in the test-support crate.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "no ordinary open writes the Compact stamp",
+     "by": "create_compact_at doc"
+    },
+    {
+     "type": "text",
+     "text": "So a real board file is Legacy [code]. That the developer's file is Legacy follows from this, but the file was not opened: not proven."
+    },
+    {
+     "type": "text",
+     "text": "I found no Compact code path that rewrites a card in place: not proven that none exists."
+    },
+    {
+     "type": "text",
+     "text": "A Compact file is made with auto_vacuum = INCREMENTAL (hylla-test-support board_format.rs:40-48), but nothing calls it."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "crates/hylla-test-support/src/board_format.rs:8, 40"
+   ],
+   "parent": "board-two-shapes"
+  },
+  {
+   "id": "board-dev-file-legacy",
+   "area": "board",
+   "kind": "idea",
+   "title": "His file is Legacy: not proven",
+   "one_line": "His board file is probably Legacy, but nobody opened it to check.",
+   "short": "It follows from the code: no ordinary open writes the Compact stamp. The file itself was not opened.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "crates/hylla-test-support/src/board_format.rs:8, 40"
+   ],
+   "parent": "board-shape-compact"
+  },
+  {
+   "id": "board-compact-no-inplace",
+   "area": "board",
+   "kind": "idea",
+   "title": "No Compact in-place path found",
+   "one_line": "No Compact code path found that rewrites a card in place; absence not proven.",
+   "short": "Both shapes store a card and a move as closed rows plus new rows.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "board-database-explained.html#same-schema deeper dive"
+   ],
+   "parent": "board-shape-compact"
+  },
+  {
+   "id": "board-tables",
+   "area": "board",
+   "kind": "idea",
+   "title": "Map of the tables",
+   "one_line": "Two tables carry everything: nodes and edges; side tables hang off them.",
+   "short": "Triggers add a dated row to snapshots for each new write number of a scope and branch. Side tables hold a keyword index, delivery receipts and an embedding queue; which ones exist depends on the shape.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "The map: nodes is the centre. edges connect node to node. Triggers on nodes and edges write snapshots. The keyword index, embedding queue and addressed-message projection are fed from nodes. Legacy-only and Compact-only side tables are grouped. Corpus tables sit empty."
+    },
+    {
+     "type": "table",
+     "head": [
+      "Table",
+      "Kind",
+      "What one row is",
+      "Where"
+     ],
+     "rows": [
+      [
+       "nodes",
+       "shared",
+       "one version of one card, comment, column guard, order list, receipt …",
+       "schema.rs nodes_columns"
+      ],
+      [
+       "edges",
+       "shared",
+       "one version of one link between two nodes",
+       "schema.rs edges_columns"
+      ],
+      [
+       "snapshots",
+       "shared",
+       "one write number of one scope and branch, and its time (about 173 B a row in the test)",
+       "schema.rs:440-483 (trigger keyed on scope_kind, artifact_id, branch, snapshot), 553"
+      ],
+      [
+       "nodes_fts, nodes_fts_docsize",
+       "Legacy",
+       "keyword index entry for each node row, closed rows included (see section 6)",
+       "search.rs:114-117"
+      ],
+      [
+       "work_addressed_versions, work_addressed_routes, work_receipt_routes, work_receipt_projection_state",
+       "Legacy",
+       "a copy of addressed cards/comments/questions/answers, and who they go to",
+       "schema.rs:976-1128 (scout); lib.rs:5825"
+      ],
+      [
+       "work_embedding_jobs, …_results, …_coverage",
+       "Legacy",
+       "embedding job bookkeeping",
+       "work_embedding_jobs.rs:64-121 (scout)"
+      ],
+      [
+       "board_text, board_text_vocab",
+       "Compact",
+       "keyword index, text only",
+       "board_text.rs:50-63 (scout)"
+      ],
+      [
+       "work_receipts, work_change_floor",
+       "Compact",
+       "one row per (item, recipient) with Delivered/Received times",
+       "schema.rs:1144-1205"
+      ],
+      [
+       "work_notices",
+       "Compact",
+       "one bell notice",
+       "work_notices.rs:45-62 (scout)"
+      ],
+      [
+       "board_embed_queue, board_embed_state, board_embed_pass, node_embeddings",
+       "both",
+       "text waiting for a vector; the worker's state; the vectors (versioned, closed ones kept)",
+       "board_embed_queue.rs:21-35; board_embed_state.rs:23-42 (scout)"
+      ]
+     ]
+    },
+    {
+     "type": "text",
+     "text": "Rows marked \"(scout)\" were reported by a scout and not re-read line by line here."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html#tables"
+   ],
+   "parent": "board-work-db"
+  },
+  {
+   "id": "board-table-nodes",
+   "area": "board",
+   "kind": "table",
+   "title": "Table nodes",
+   "one_line": "One row is one version of one thing: a card, comment, column guard, order list…",
+   "short": "The centre of the board file, shared with the corpus. Key: node_id plus version_start. kind says what the row is; content holds the whole thing as JSON.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "21 columns. Kinds seen on the board: work.card, work.comment, work.column, work.order, work.question, work.answer, work.receipt, work.assignment, …"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "schema.rs, macro nodes_columns (about lines 120-152)"
+   ],
+   "parent": "board-tables"
+  },
+  {
+   "id": "board-col-row-key",
+   "area": "board",
+   "kind": "column",
+   "title": "The nodes row key",
+   "one_line": "A row is keyed by (scope_kind, artifact_id, branch, node_id, version_start).",
+   "short": "So the same node_id appears once per version: each version starts at its own write number.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "(scope_kind, artifact_id, branch, node_id, version_start)",
+     "lang": "text"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "schema.rs, macro nodes_columns (about lines 120-152)"
+   ],
+   "parent": "board-table-nodes"
+  },
+  {
+   "id": "board-col-kind",
+   "area": "board",
+   "kind": "column",
+   "title": "Column kind",
+   "one_line": "kind names what the row is, such as work.card or work.order.",
+   "short": "The board uses 18 work kinds. See the list of board things and how each is stored.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "schema.rs nodes_columns",
+    "lib.rs:236-258"
+   ],
+   "parent": "board-table-nodes"
+  },
+  {
+   "id": "board-col-version-start",
+   "area": "board",
+   "kind": "column",
+   "title": "Column version_start",
+   "one_line": "The write number at which this version of the row began.",
+   "short": "Write numbers step by 1,000,000; write number 41 is stored as 41000000.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "schema.rs nodes_columns",
+    "crates/hylla-model/src/snapshot.rs:49"
+   ],
+   "parent": "board-table-nodes"
+  },
+  {
+   "id": "board-col-version-end",
+   "area": "board",
+   "kind": "column",
+   "title": "Column version_end",
+   "one_line": "NULL means the current version; a number means closed at that write.",
+   "short": "Closing a row is one UPDATE that sets version_end. The row and its content stay in the file.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "schema.rs nodes_columns",
+    "node_rows.rs:91"
+   ],
+   "parent": "board-table-nodes"
+  },
+  {
+   "id": "board-col-content",
+   "area": "board",
+   "kind": "column",
+   "title": "Column content",
+   "one_line": "The whole board thing as one JSON text: title, body, column, links, flags.",
+   "short": "For a card this is the Payload struct. Any change writes the whole JSON again in a new row.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "schema.rs nodes_columns",
+    "crates/hylla-work/src/lib.rs:2262-2327"
+   ],
+   "parent": "board-table-nodes"
+  },
+  {
+   "id": "board-col-corpus-empty",
+   "area": "board",
+   "kind": "column",
+   "title": "Corpus columns left empty",
+   "one_line": "Many nodes columns serve only the corpus; the board leaves them empty.",
+   "short": "Among the 21 columns, the board uses kind, name, content, version_start, version_end and uuid, and leaves the corpus columns empty.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "file_path",
+      "locator_json",
+      "enrichment_json",
+      "review_due",
+      "veracity",
+      "split_label_json",
+      "structural_only",
+      "…"
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "schema.rs, macro nodes_columns (about lines 120-152)"
+   ],
+   "parent": "board-table-nodes"
+  },
+  {
+   "id": "board-table-edges",
+   "area": "board",
+   "kind": "table",
+   "title": "Table edges",
+   "one_line": "One row is one version of one link between two nodes; also versioned.",
+   "short": "from_id → to_id plus a relation. Board relations include on, answers, child_of, receipt_of, duty_of, refers_to … Shared with the corpus.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "schema.rs edges_columns",
+    "lib.rs:354-364 (scout)"
+   ],
+   "parent": "board-tables"
+  },
+  {
+   "id": "board-table-snapshots",
+   "area": "board",
+   "kind": "table",
+   "title": "Table snapshots",
+   "one_line": "One row per write number of a scope and branch, with its time.",
+   "short": "Triggers on nodes and edges add it. About 173 B a row in the size test. Shared with the corpus.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "The trigger is keyed on scope_kind, artifact_id, branch, snapshot."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "schema.rs:440-483",
+    "schema.rs:553"
+   ],
+   "parent": "board-tables"
+  },
+  {
+   "id": "board-table-nodes-fts",
+   "area": "board",
+   "kind": "table",
+   "title": "Keyword index nodes_fts (Legacy)",
+   "one_line": "Legacy keyword index over name and content, for every node row, closed included.",
+   "short": "nodes_fts and nodes_fts_docsize. Every new node row gets an entry. A closed row's entry stays, so the index grows with history.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "search.rs:114-117"
+   ],
+   "parent": "board-tables"
+  },
+  {
+   "id": "board-table-addressed",
+   "area": "board",
+   "kind": "table",
+   "title": "Addressed-message copy (Legacy)",
+   "one_line": "Legacy copy of addressed cards, comments, questions and answers, and who they go to.",
+   "short": "work_addressed_versions, work_addressed_routes, work_receipt_routes, work_receipt_projection_state. Fed by a copy from nodes.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "schema.rs:976-1128 (scout)",
+    "lib.rs:5825"
+   ],
+   "parent": "board-tables"
+  },
+  {
+   "id": "board-table-embedding-jobs",
+   "area": "board",
+   "kind": "table",
+   "title": "Embedding job tables (Legacy)",
+   "one_line": "Legacy bookkeeping of embedding jobs.",
+   "short": "work_embedding_jobs, …_results, …_coverage.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "work_embedding_jobs.rs:64-121 (scout)"
+   ],
+   "parent": "board-tables"
+  },
+  {
+   "id": "board-table-board-text",
+   "area": "board",
+   "kind": "table",
+   "title": "Keyword index board_text (Compact)",
+   "one_line": "Compact's lighter keyword index, text only, plus board_text_vocab.",
+   "short": "Replaces nodes_fts in the Compact shape. A comment warns that a full VACUUM may renumber rowids, so board_text must be dropped and refilled in the same transaction.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board_text.rs:50-63 (scout)",
+    "board_text.rs:17-18"
+   ],
+   "parent": "board-tables"
+  },
+  {
+   "id": "board-table-work-receipts",
+   "area": "board",
+   "kind": "table",
+   "title": "work_receipts (Compact)",
+   "one_line": "Compact: one row per (item, recipient) with Delivered and Received times.",
+   "short": "Replaces receipt and notice nodes, with work_change_floor beside it. On a Compact file, work_receipts rows of a closed item are deleted.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "schema.rs:1144-1205"
+   ],
+   "parent": "board-tables"
+  },
+  {
+   "id": "board-table-work-notices",
+   "area": "board",
+   "kind": "table",
+   "title": "work_notices (Compact)",
+   "one_line": "Compact: one row is one bell notice.",
+   "short": "Replaces notice nodes. Some work_notices rows are deleted (work_notices.rs:216).",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "work_notices.rs:45-62 (scout)",
+    "work_notices.rs:216"
+   ],
+   "parent": "board-tables"
+  },
+  {
+   "id": "board-table-embed",
+   "area": "board",
+   "kind": "table",
+   "title": "Embedding queue and vectors (both)",
+   "one_line": "Text waiting for a vector, the worker's state, and the vectors.",
+   "short": "board_embed_queue, board_embed_state, board_embed_pass, node_embeddings exist in both shapes. node_embeddings is versioned: closed vectors are kept.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board_embed_queue.rs:21-35",
+    "board_embed_state.rs:23-42 (scout)"
+   ],
+   "parent": "board-tables"
+  },
+  {
+   "id": "board-table-corpus-empty",
+   "area": "board",
+   "kind": "table",
+   "title": "Corpus tables, empty here",
+   "one_line": "Corpus tables are made in work.db and stay empty.",
+   "short": "They exist because ensure_schema runs the full schema for every file.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "artifacts",
+      "artifact_mutation_epochs",
+      "snapshot_versions",
+      "external_facts",
+      "doi_nodes",
+      "activation",
+      "ingest_checkpoints",
+      "summary_replacements_due"
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "schema.rs:747-783"
+   ],
+   "parent": "board-tables"
+  },
+  {
+   "id": "board-beside-files",
+   "area": "board",
+   "kind": "file",
+   "title": "Files beside work.db",
+   "one_line": "The -wal and -shm files, settings.db and attachment files sit beside work.db.",
+   "short": "settings.db holds the declared columns and the board's names. Attachment bytes live in their own files. None of these is in the size test.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "conn.rs:693",
+    "lib.rs:800, 1718-1729"
+   ],
+   "parent": "board-tables"
+  },
+  {
+   "id": "board-card-on-disk",
+   "area": "board",
+   "kind": "idea",
+   "title": "One card on disk",
+   "one_line": "A card is one nodes row of kind work.card; all its data is one JSON text.",
+   "short": "Title, body, column, links, recipients and flags sit together in the content column. The column is not its own field of the row: it is a key inside that JSON.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html#card-on-disk"
+   ],
+   "parent": "board-work-db"
+  },
+  {
+   "id": "board-card-row-example",
+   "area": "board",
+   "kind": "example",
+   "title": "Example row: \"Fix login\"",
+   "one_line": "The current version of card fix-login: write 41, version_end NULL, JSON content.",
+   "short": "node_id hylla.work@main/card/fix-login, kind work.card, version_start 41000000, version_end NULL (this is the current version), content with title, body and \"column\":\"backlog\".",
+   "deep": [
+    {
+     "type": "code",
+     "text": "node_id        hylla.work@main/card/fix-login        (id form: scout, lib.rs:132, 3666)\nkind           work.card\nversion_start  41000000      ← write number 41 (numbers step by 1,000,000)\nversion_end    NULL          ← NULL = this is the current version\ncontent        {\"uuid\":\"…\",\"author\":\"orch\",\"title\":\"Fix login\",\n                \"body\":\"…the whole text…\",\"column\":\"backlog\",\n                \"links\":[…],\"to\":[…],\"pinned\":false, …}",
+     "lang": "text"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "lib.rs:132, 3666 (scout, id form)"
+   ],
+   "parent": "board-card-on-disk"
+  },
+  {
+   "id": "board-payload",
+   "area": "board",
+   "kind": "column",
+   "title": "The Payload JSON",
+   "one_line": "The content JSON is the Payload struct; empty fields are left out.",
+   "short": "It carries 32 fields, from uuid, author, title, body and column to links, assignment and queue_event.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "uuid",
+      "author",
+      "author_id",
+      "body",
+      "title",
+      "column",
+      "branch",
+      "refs",
+      "archived",
+      "attachment",
+      "escalated",
+      "to",
+      "sent_at",
+      "receipt",
+      "user_read",
+      "pinned",
+      "card_kind",
+      "colour",
+      "label",
+      "notify",
+      "change",
+      "order",
+      "removing",
+      "terminal",
+      "notice",
+      "settings_approval",
+      "links",
+      "editors",
+      "draft",
+      "assignment",
+      "queue_event"
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "crates/hylla-work/src/lib.rs:2262-2327"
+   ],
+   "parent": "board-card-on-disk"
+  },
+  {
+   "id": "board-write-numbers",
+   "area": "board",
+   "kind": "number",
+   "title": "Write numbers step by 1,000,000",
+   "one_line": "Snapshot::SCALE = 1_000_000; committed write numbers are multiples of it.",
+   "short": "Write number 41 is stored as version_start 41000000.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "Snapshot::SCALE = 1_000_000",
+     "lang": "rust"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "crates/hylla-model/src/snapshot.rs:49"
+   ],
+   "parent": "board-card-on-disk"
+  },
+  {
+   "id": "board-things-stored",
+   "area": "board",
+   "kind": "idea",
+   "title": "How each board thing is stored",
+   "one_line": "Every board thing is a work.* row in nodes, linked by edges.",
+   "short": "Card, column, order, comment, question, answer, receipt, attachment and queue row each have their own kind. 18 kinds in all.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board thing",
+      "Stored as",
+      "Edges"
+     ],
+     "rows": [
+      [
+       "Card",
+       "work.card, column inside the JSON",
+       "child_of, on_branch, step_of"
+      ],
+      [
+       "Column",
+       "work.column: a guard row whose body is the column name",
+       "none"
+      ],
+      [
+       "Order in a column",
+       "work.order: JSON list of every card id in it",
+       "none"
+      ],
+      [
+       "Comment, board-change line",
+       "work.comment",
+       "on → card"
+      ],
+      [
+       "Question / answer",
+       "work.question / work.answer",
+       "on / answers"
+      ],
+      [
+       "Receipt (Legacy)",
+       "work.receipt, one per (item, recipient, stage)",
+       "receipt_of"
+      ],
+      [
+       "Attachment",
+       "work.attachment: path, size, sha256; the bytes are not in the db (scout, attachment.rs:1-7)",
+       "attached_to"
+      ],
+      [
+       "Queue row",
+       "work.assignment, plus work.queue_event",
+       "duty_of, caused_by"
+      ]
+     ]
+    },
+    {
+     "type": "text",
+     "text": "All 18 kinds (lib.rs:236-258): work.run, card, comment, question, answer, outcome, branch, attachment, receipt, user_read, order, column, notice, nesting, attachment_cleanup, draft, assignment, queue_event. Edge list: scout, lib.rs:354-364."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "lib.rs:236-258",
+    "lib.rs:354-364 (scout)"
+   ],
+   "parent": "board-card-on-disk"
+  },
+  {
+   "id": "board-kind-card",
+   "area": "board",
+   "kind": "row-kind",
+   "title": "Card: work.card",
+   "one_line": "A card is a work.card row; its column is a key in the JSON.",
+   "short": "Edges: child_of, on_branch, step_of.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "lib.rs:236-258"
+   ],
+   "parent": "board-things-stored"
+  },
+  {
+   "id": "board-kind-column",
+   "area": "board",
+   "kind": "row-kind",
+   "title": "Column: work.column guard row",
+   "one_line": "A column is a guard row whose body is the column name.",
+   "short": "No edges. Every card write into a column writes this guard row again.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "lib.rs:6048-6064"
+   ],
+   "parent": "board-things-stored"
+  },
+  {
+   "id": "board-kind-order",
+   "area": "board",
+   "kind": "row-kind",
+   "title": "Order: work.order list",
+   "one_line": "A column's order is one JSON list of every card id in it.",
+   "short": "No edges. It exists only after a reorder, or a move into the column with a place. Any change writes the whole list again.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "board.rs:747-766"
+   ],
+   "parent": "board-things-stored"
+  },
+  {
+   "id": "board-kind-comment",
+   "area": "board",
+   "kind": "row-kind",
+   "title": "Comment: work.comment",
+   "one_line": "Comments and board-change lines are work.comment rows.",
+   "short": "Linked to their card by an on edge.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "lib.rs:236-258"
+   ],
+   "parent": "board-things-stored"
+  },
+  {
+   "id": "board-kind-question-answer",
+   "area": "board",
+   "kind": "row-kind",
+   "title": "Question and answer rows",
+   "one_line": "Questions are work.question rows, answers work.answer rows.",
+   "short": "A question has an on edge to its card; an answer has an answers edge.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "lib.rs:236-258"
+   ],
+   "parent": "board-things-stored"
+  },
+  {
+   "id": "board-kind-receipt",
+   "area": "board",
+   "kind": "row-kind",
+   "title": "Receipt: work.receipt (Legacy)",
+   "one_line": "Legacy: one receipt row per (item, recipient, stage).",
+   "short": "Linked by a receipt_of edge. Compact replaces these with work_receipts table rows.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "lib.rs:236-258"
+   ],
+   "parent": "board-things-stored"
+  },
+  {
+   "id": "board-kind-attachment",
+   "area": "board",
+   "kind": "row-kind",
+   "title": "Attachment: work.attachment",
+   "one_line": "An attachment row holds path, size and sha256; the bytes are not in the db.",
+   "short": "Linked by an attached_to edge.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "attachment.rs:1-7 (scout)"
+   ],
+   "parent": "board-things-stored"
+  },
+  {
+   "id": "board-kind-assignment",
+   "area": "board",
+   "kind": "row-kind",
+   "title": "Queue row: work.assignment",
+   "one_line": "A queue row is a work.assignment row, plus work.queue_event rows.",
+   "short": "Edges: duty_of, caused_by.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "lib.rs:236-258"
+   ],
+   "parent": "board-things-stored"
+  },
+  {
+   "id": "board-move-example",
+   "area": "board",
+   "kind": "flow",
+   "title": "Worked example: move one card",
+   "one_line": "Dragging a card from Backlog to Ready closes 3 rows and inserts 5 in one transaction.",
+   "short": "Backlog holds 500 cards and has a saved order list. \"Fix login\" moves to Ready with no place chosen. Result: 3 rows closed, 4 node rows + 1 edge row inserted, about 30 KB in the size test.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Row",
+      "What happens"
+     ],
+     "rows": [
+      [
+       "1",
+       "work.card fix-login",
+       "v1 column \"backlog\" closed; v2 inserted: the whole JSON again, with \"column\":\"ready\""
+      ],
+      [
+       "2",
+       "work.order backlog",
+       "old list of 500 ids closed; new list of 499 ids inserted, whole. Only if Backlog has a saved order list that holds the card."
+      ],
+      [
+       "3",
+       "work.column ready",
+       "old guard row closed; next guard row inserted (body: \"ready\")"
+      ],
+      [
+       "4",
+       "work.comment new",
+       "inserted: \"Moved from Backlog to Ready.\" plus 1 on edge to the card"
+      ],
+      [
+       "5",
+       "side tables",
+       "1 snapshots row, 4 keyword-index rows, 2 work_addressed_versions rows"
+      ]
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html#move-example",
+    "board.rs:747-766"
+   ],
+   "parent": "board-work-db"
+  },
+  {
+   "id": "board-move-setup",
+   "area": "board",
+   "kind": "step",
+   "title": "The starting board",
+   "one_line": "Backlog: 500 cards and a saved order list. Drag \"Fix login\" to Ready, no place.",
+   "short": "The order list exists because someone reordered Backlog once. One transaction writes everything that follows.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html#move-example"
+   ],
+   "parent": "board-move-example"
+  },
+  {
+   "id": "board-move-card",
+   "area": "board",
+   "kind": "step",
+   "title": "1. The card row",
+   "one_line": "Card v1 (column \"backlog\") is closed; v2 is inserted with the whole JSON again.",
+   "short": "The new row is the old row with a new window and new content: \"column\":\"ready\". The body is copied again too.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "next.version = window; next.core.content = Some(content)",
+     "lang": "rust"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "lib.rs:6660-6666"
+   ],
+   "parent": "board-move-example"
+  },
+  {
+   "id": "board-move-order",
+   "area": "board",
+   "kind": "step",
+   "title": "2. The source order list",
+   "one_line": "Backlog's list of 500 ids is closed; a new list of 499 ids is written whole.",
+   "short": "Only if Backlog has a saved order list that holds the card. A column never reordered has no work.order node and gets no order write.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "The card leaves its place in the column it is leaving",
+     "by": "board.rs code comment"
+    },
+    {
+     "type": "code",
+     "text": "if let Some(list) = head.order_node(&from)? … && cards.contains(&card.id)",
+     "lang": "rust"
+    },
+    {
+     "type": "text",
+     "text": "Settling an answer that moves a card follows the same rule (lib.rs:4785-4800)."
+    },
+    {
+     "type": "text",
+     "text": "The target column's order is written only when a place is given (board.rs:758-766)."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "board.rs:747-757",
+    "lib.rs:4785-4800",
+    "board.rs:758-766"
+   ],
+   "parent": "board-move-example"
+  },
+  {
+   "id": "board-move-guard",
+   "area": "board",
+   "kind": "step",
+   "title": "3. The column guard row",
+   "one_line": "Ready's guard row is closed and a new one inserted (body: \"ready\").",
+   "short": "Every card write into a column writes the column's guard row again, anchored on the version just read. A rival write into the same column then fails as \"Drift\", and a column being removed refuses the write.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "guard_row lib.rs:6048-6064",
+    "land_into lib.rs:6501-6540"
+   ],
+   "parent": "board-move-example"
+  },
+  {
+   "id": "board-move-comment",
+   "area": "board",
+   "kind": "step",
+   "title": "4. The thread line",
+   "one_line": "A new comment \"Moved from Backlog to Ready.\" with one on edge to the card.",
+   "short": "change_rider makes this comment and its on link.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "lib.rs:6542-6560",
+    "text at board.rs:801"
+   ],
+   "parent": "board-move-example"
+  },
+  {
+   "id": "board-move-side",
+   "area": "board",
+   "kind": "step",
+   "title": "5. Side-table rows",
+   "one_line": "1 snapshots row, 4 keyword-index rows, 2 work_addressed_versions rows.",
+   "short": "The side tables of the Legacy size test. Numbers per move.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html#move-example"
+   ],
+   "parent": "board-move-example"
+  },
+  {
+   "id": "board-move-close",
+   "area": "board",
+   "kind": "step",
+   "title": "6. How a row is closed",
+   "one_line": "Storage closes each old row with one UPDATE of version_end; the row stays.",
+   "short": "Then the new version is inserted. The comment on move_card calls this \"one guarded versioned write\".",
+   "deep": [
+    {
+     "type": "code",
+     "text": "-- node_rows.rs:91  CLOSE_AT_APPLY_SQL (run from apply.rs:5916)\nUPDATE nodes SET version_end = ?1\n WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4\n   AND node_id = ?5 AND version_start = ?6 AND <window is open>\n\n-- node_rows.rs:30  NODE_UPSERT_SQL\nINSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, …,\n                   version_start, version_end, …, content, …)\nVALUES (…) ON CONFLICT (… node_id, version_start) DO UPDATE SET …",
+     "lang": "sql"
+    },
+    {
+     "type": "quote",
+     "text": "one guarded versioned write",
+     "by": "comment on move_card"
+    },
+    {
+     "type": "quote",
+     "text": "the current window closes and a new one opens in the same transaction, so every prior version stays readable",
+     "by": "comment on revise"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "node_rows.rs:91",
+    "apply.rs:5916",
+    "node_rows.rs:30",
+    "lib.rs:5199-5207, 5225-5228"
+   ],
+   "parent": "board-move-example"
+  },
+  {
+   "id": "board-move-result",
+   "area": "board",
+   "kind": "number",
+   "title": "Result: 3 closed, 5 inserted",
+   "one_line": "3 rows closed, 4 node rows + 1 edge row inserted.",
+   "short": "With no saved order list in Backlog: 2 closed, 3 node rows + 1 edge. A move to a chosen place also writes Ready's whole order list.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "board.rs:747-766"
+   ],
+   "parent": "board-move-example"
+  },
+  {
+   "id": "board-move-bytes",
+   "area": "board",
+   "kind": "number",
+   "title": "About 30 KB per move",
+   "one_line": "The size test budgets 30,638 bytes of used pages per move.",
+   "short": "About 20.7 KB of it is new nodes content, almost all the 499-id order list. One seeded shape: a 500-card column, order list already written by the reorder batch before it.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Table",
+      "Payload B / move",
+      "Rows / 50 moves"
+     ],
+     "rows": [
+      [
+       "nodes",
+       "20,694",
+       "200"
+      ],
+      [
+       "nodes_fts",
+       "6,261",
+       "200"
+      ],
+      [
+       "work_addressed_versions",
+       "743",
+       "100"
+      ],
+      [
+       "edges",
+       "742",
+       "50"
+      ],
+      [
+       "snapshots",
+       "173",
+       "50"
+      ],
+      [
+       "Used pages, total",
+       "30,638",
+       ""
+      ]
+     ]
+    },
+    {
+     "type": "quote",
+     "text": "The card leaves the order the moves above wrote, so that order is written again, whole, on every move.",
+     "by": "board_size_budget.rs test comment"
+    },
+    {
+     "type": "text",
+     "text": "Kinds: work.card 50 new / 0 net open, work.column 50 / 1, work.comment 50 / 50, work.order 50 / 0."
+    },
+    {
+     "type": "text",
+     "text": "Board shape: one 500-card column, each card with a plain and an addressed comment (write_board). Format: Legacy (the default helper; the Compact run only checks the index)."
+    },
+    {
+     "type": "text",
+     "text": "Numbers are the test's budgets, not a run made for this page."
+    }
+   ],
+   "evidence": "test",
+   "refs": [
+    "crates/hylla-work/tests/board_size_budget.rs WRITE_BUDGETS \"move across columns\" (about lines 456-487)"
+   ],
+   "parent": "board-move-example"
+  },
+  {
+   "id": "board-call-path",
+   "area": "board",
+   "kind": "route",
+   "title": "The call path of a move",
+   "one_line": "Board::place_outcome → … → land_move → WorkGraph::change_card → storage apply.",
+   "short": "The move goes from the board layer through the work graph down to the storage apply.",
+   "deep": [
+    {
+     "type": "steps",
+     "items": [
+      {
+       "title": "Board::place_outcome",
+       "text": "board.rs:618"
+      },
+      {
+       "title": "place_outcome_after_read",
+       "text": "board.rs:659"
+      },
+      {
+       "title": "builds orders",
+       "text": "board.rs:707-766"
+      },
+      {
+       "title": "land_move",
+       "text": "board.rs:866"
+      },
+      {
+       "title": "write",
+       "text": ""
+      },
+      {
+       "title": "WorkGraph::change_card",
+       "text": ""
+      },
+      {
+       "title": "land_into",
+       "text": "lib.rs:6501"
+      },
+      {
+       "title": "land_revisions",
+       "text": "lib.rs:6567"
+      },
+      {
+       "title": "storage apply",
+       "text": ""
+      }
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "board.rs:618, 659, 707-766, 866",
+    "lib.rs:6501, 6567"
+   ],
+   "parent": "board-move-example"
+  },
+  {
+   "id": "board-move-embed-none",
+   "area": "board",
+   "kind": "rule",
+   "title": "Embed queue: nothing on a move",
+   "one_line": "A move adds no embed queue row; the row moves to the new key.",
+   "short": "The size test comment explains it.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "A write that closes a card's version and opens the next moves its row to the new key, so it adds none.",
+     "by": "board_size_budget.rs comment above WRITE_BUDGETS"
+    }
+   ],
+   "evidence": "test",
+   "refs": [
+    "board_size_budget.rs comment above WRITE_BUDGETS"
+   ],
+   "parent": "board-move-example"
+  },
+  {
+   "id": "board-move-queue-release",
+   "area": "board",
+   "kind": "idea",
+   "title": "Queue release after a move",
+   "one_line": "A move then calls the queue's release; what that writes is not proven.",
+   "short": "The size test declares no queue, so what release writes when queue rows exist is not proven.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "board.rs:849"
+   ],
+   "parent": "board-move-example"
+  },
+  {
+   "id": "board-action-costs",
+   "area": "board",
+   "kind": "idea",
+   "title": "What every other action costs",
+   "one_line": "Every action closes the changed rows, inserts full copies and adds a thread line.",
+   "short": "Only the number and size of rows differ. The numbers are budgets for one seeded test board (a 500-card column), not a general cost. Legacy shape.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Action",
+      "New node rows",
+      "Bytes per action"
+     ],
+     "rows": [
+      [
+       "Create a card",
+       "card + column guard",
+       "2,949"
+      ],
+      [
+       "Plain comment",
+       "comment",
+       "2,949"
+      ],
+      [
+       "Addressed comment, Delivered, Received",
+       "comment + 2 receipts",
+       "9,256"
+      ],
+      [
+       "Reorder inside a 500-card column",
+       "order list (whole) + line",
+       "29,327"
+      ],
+      [
+       "Move across columns",
+       "card + guard + line, + order if the source column has one",
+       "30,638"
+      ],
+      [
+       "Edit text, 2 KB body",
+       "card (whole) + line",
+       "7,454"
+      ],
+      [
+       "Pin",
+       "card + line",
+       "4,833"
+      ],
+      [
+       "Archive",
+       "card + line",
+       "4,341"
+      ],
+      [
+       "Average, file growth",
+       "",
+       "11,468"
+      ]
+     ]
+    }
+   ],
+   "evidence": "test",
+   "refs": [
+    "board_size_budget.rs WRITE_BUDGETS and FILE_GROWTH (line 346)"
+   ],
+   "parent": "board-work-db"
+  },
+  {
+   "id": "board-cost-create",
+   "area": "board",
+   "kind": "action",
+   "title": "Create a card: 2,949 B",
+   "one_line": "Creating a card writes the card and its column guard: 2,949 bytes.",
+   "short": "A board_embed_queue row (187 B) and a snapshots row (173 B) come with it.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Kinds: work.card 50 / 50 open, work.column 50 / 0 open."
+    },
+    {
+     "type": "quote",
+     "text": "Each card write closes its column's node and writes the next version.",
+     "by": "board_size_budget.rs test comment"
+    }
+   ],
+   "evidence": "test",
+   "refs": [
+    "board_size_budget.rs WRITE_BUDGETS"
+   ],
+   "parent": "board-action-costs"
+  },
+  {
+   "id": "board-cost-plain-comment",
+   "area": "board",
+   "kind": "action",
+   "title": "Plain comment: 2,949 B",
+   "one_line": "A plain comment writes one comment row: 2,949 bytes.",
+   "short": "One of the size test's budgets, Legacy shape, 500-card seeded board.",
+   "deep": [],
+   "evidence": "test",
+   "refs": [
+    "board_size_budget.rs WRITE_BUDGETS"
+   ],
+   "parent": "board-action-costs"
+  },
+  {
+   "id": "board-cost-addressed",
+   "area": "board",
+   "kind": "action",
+   "title": "Addressed comment: 9,256 B",
+   "one_line": "An addressed comment, Delivered and Received writes comment + 2 receipts: 9,256 B.",
+   "short": "3 node rows, 3 edges, 3 snapshots, plus work_receipt_routes and work_addressed_* rows.",
+   "deep": [],
+   "evidence": "test",
+   "refs": [
+    "board_size_budget.rs WRITE_BUDGETS"
+   ],
+   "parent": "board-action-costs"
+  },
+  {
+   "id": "board-cost-reorder",
+   "area": "board",
+   "kind": "action",
+   "title": "Reorder: 29,327 B",
+   "one_line": "Reordering a 500-card column writes the whole order list again: 29,327 B.",
+   "short": "nodes 20,253 B plus nodes_fts 6,286 B of the 29,327. 101 nodes rows per 50 actions; work.order 51 rows with 1 open.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "Each move writes the column's whole order, every card's id, again.",
+     "by": "board_size_budget.rs test comment"
+    }
+   ],
+   "evidence": "test",
+   "refs": [
+    "board_size_budget.rs WRITE_BUDGETS"
+   ],
+   "parent": "board-action-costs"
+  },
+  {
+   "id": "board-cost-move",
+   "area": "board",
+   "kind": "action",
+   "title": "Move across columns: 30,638 B",
+   "one_line": "A move writes card + guard + line, plus the order if the source has one: 30,638 B.",
+   "short": "See the worked example for every row.",
+   "deep": [],
+   "evidence": "test",
+   "refs": [
+    "board_size_budget.rs WRITE_BUDGETS"
+   ],
+   "parent": "board-action-costs"
+  },
+  {
+   "id": "board-cost-edit",
+   "area": "board",
+   "kind": "action",
+   "title": "Edit text: 7,454 B",
+   "one_line": "Editing a 2 KB body writes the whole card again plus a line: 7,454 B.",
+   "short": "The 2 KB body is written again whole in the new card row (nodes 3,592 B). The old text stays in the closed row. Line text: \"Edited the text.\" (board.rs:1424).",
+   "deep": [],
+   "evidence": "test",
+   "refs": [
+    "board_size_budget.rs WRITE_BUDGETS"
+   ],
+   "parent": "board-action-costs"
+  },
+  {
+   "id": "board-cost-pin",
+   "area": "board",
+   "kind": "action",
+   "title": "Pin: 4,833 B",
+   "one_line": "Pinning writes the card again plus a line: 4,833 bytes.",
+   "short": "One of the size test's budgets, Legacy shape, 500-card seeded board.",
+   "deep": [],
+   "evidence": "test",
+   "refs": [
+    "board_size_budget.rs WRITE_BUDGETS"
+   ],
+   "parent": "board-action-costs"
+  },
+  {
+   "id": "board-cost-archive",
+   "area": "board",
+   "kind": "action",
+   "title": "Archive: 4,341 B",
+   "one_line": "Archiving writes the card again plus a line: 4,341 bytes.",
+   "short": "Nothing is deleted on archive.",
+   "deep": [],
+   "evidence": "test",
+   "refs": [
+    "board_size_budget.rs WRITE_BUDGETS"
+   ],
+   "parent": "board-action-costs"
+  },
+  {
+   "id": "board-cost-average",
+   "area": "board",
+   "kind": "number",
+   "title": "Average growth: 11,468 B",
+   "one_line": "Averaged over the test's actions, the file grows about 11.5 KB per action.",
+   "short": "FILE_GROWTH measures file growth over every batch in turn, so freed space is reused.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "file growth per action, over every batch below in turn: one file reuses what one action frees for the next",
+     "by": "FILE_GROWTH doc"
+    }
+   ],
+   "evidence": "test",
+   "refs": [
+    "board_size_budget.rs FILE_GROWTH (line 346)"
+   ],
+   "parent": "board-action-costs"
+  },
+  {
+   "id": "board-cost-arithmetic",
+   "area": "board",
+   "kind": "number",
+   "title": "Rough arithmetic to gigabytes",
+   "one_line": "100,000 moves × 30 KB ≈ 3 GB; 1,000,000 mixed actions × 11.5 KB ≈ 11.5 GB.",
+   "short": "Not measured: rough arithmetic only, not an explanation of the developer's file. How many actions his board has seen, and its column sizes: not proven.",
+   "deep": [],
+   "evidence": "estimate",
+   "refs": [
+    "board-database-explained.html#action-costs deeper dive"
+   ],
+   "parent": "board-action-costs"
+  },
+  {
+   "id": "board-kept-forever",
+   "area": "board",
+   "kind": "idea",
+   "title": "What is kept forever",
+   "one_line": "Closed rows in nodes and edges stay forever; no product code runs VACUUM.",
+   "short": "Closing is one UPDATE of version_end; no board code deletes the row after. Some small side tables do delete rows. So the file grows by about one action's worth of bytes per action, forever.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "The archive purge closes rows too, and moves the card's attachment files to a quarantine folder beside them. Some side tables do delete rows (embed queue, notices, receipt routes), but those are small."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html#kept-forever"
+   ],
+   "parent": "board-work-db"
+  },
+  {
+   "id": "board-grows-with",
+   "area": "board",
+   "kind": "idea",
+   "title": "What makes the file grow",
+   "one_line": "Order lists, whole card copies, per-action rows, receipts and kept vectors.",
+   "short": "Five sources: every reorder or move out of an ordered column; every card change; every action; addressed messages; embedded text.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Grows with",
+      "Why"
+     ],
+     "rows": [
+      [
+       "Every reorder, and every move out of a column with a saved order",
+       "the whole order list of a column is copied again (about 20 KB at 500 cards; grows with column size)"
+      ],
+      [
+       "Every card change",
+       "the whole card JSON is copied again, body included"
+      ],
+      [
+       "Every action",
+       "a thread line, a snapshot row, keyword-index rows (Legacy: the closed row's entry stays too)"
+      ],
+      [
+       "Addressed messages",
+       "receipt nodes per recipient and stage (Legacy)"
+      ],
+      [
+       "Embedded text",
+       "each card or comment version keeps its vector after it closes; size in no budget"
+      ]
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html#kept-forever"
+   ],
+   "parent": "board-kept-forever"
+  },
+  {
+   "id": "board-grow-order",
+   "area": "board",
+   "kind": "idea",
+   "title": "Order lists copied whole",
+   "one_line": "Each reorder or move out of an ordered column copies the whole order list.",
+   "short": "About 20 KB at 500 cards; grows with column size.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html#kept-forever"
+   ],
+   "parent": "board-grows-with"
+  },
+  {
+   "id": "board-grow-card-copies",
+   "area": "board",
+   "kind": "idea",
+   "title": "Whole card JSON copied",
+   "one_line": "Every card change copies the whole card JSON again, body included.",
+   "short": "The old copy stays in the closed row.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html#kept-forever"
+   ],
+   "parent": "board-grows-with"
+  },
+  {
+   "id": "board-grow-every-action",
+   "area": "board",
+   "kind": "idea",
+   "title": "Per-action rows",
+   "one_line": "Every action adds a thread line, a snapshot row and keyword-index rows.",
+   "short": "In Legacy, the closed row's keyword-index entry stays too.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html#kept-forever"
+   ],
+   "parent": "board-grows-with"
+  },
+  {
+   "id": "board-grow-receipts",
+   "area": "board",
+   "kind": "idea",
+   "title": "Receipt nodes (Legacy)",
+   "one_line": "Addressed messages add receipt nodes per recipient and stage (Legacy).",
+   "short": "Compact keeps receipts in the work_receipts table instead.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html#kept-forever"
+   ],
+   "parent": "board-grows-with"
+  },
+  {
+   "id": "board-grow-vectors",
+   "area": "board",
+   "kind": "idea",
+   "title": "Kept vectors",
+   "one_line": "Each card or comment version keeps its vector after it closes.",
+   "short": "Their size is in no budget.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "board-database-explained.html#kept-forever"
+   ],
+   "parent": "board-grows-with"
+  },
+  {
+   "id": "board-closing-is-delete",
+   "area": "board",
+   "kind": "quote",
+   "title": "\"Closing is this store's delete\"",
+   "one_line": "Closing is the board's only delete: current reads lose the row, pinned reads keep it.",
+   "short": "A code comment says it directly.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "Closing is this store's delete: HEAD reads lose them, a read pinned before it still …",
+     "by": "lib.rs:5321 comment"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "lib.rs:5321"
+   ],
+   "parent": "board-kept-forever"
+  },
+  {
+   "id": "board-archive-keeps",
+   "area": "board",
+   "kind": "quote",
+   "title": "Archive deletes nothing",
+   "one_line": "Archiving a card deletes nothing; every version stays readable.",
+   "short": "The doc of archive_card says it.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "Nothing is deleted: every version and everything hanging on the card stays readable.",
+     "by": "archive_card doc"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "lib.rs:5266-5270"
+   ],
+   "parent": "board-kept-forever"
+  },
+  {
+   "id": "board-archive-purge",
+   "area": "board",
+   "kind": "action",
+   "title": "Archive purge closes, never deletes",
+   "one_line": "The archive purge closes nodes and edges and quarantines attachment files.",
+   "short": "It closes rows (row.version.close(at)) under CasIntent::Retire and deletes no row. cleanup_purged_attachments moves each attachment file into a new .hylla-quarantine-<uuid> folder in the same parent folder.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "bytes remain recoverable",
+     "by": "archive_purge.rs"
+    },
+    {
+     "type": "text",
+     "text": "It does not delete the attachment files. When that step runs in the app: not proven."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "crates/hylla-work/src/archive_purge.rs:575-585, 725-785",
+    "archive_purge.rs:252-273, 438-449"
+   ],
+   "parent": "board-kept-forever"
+  },
+  {
+   "id": "board-delete-search",
+   "area": "board",
+   "kind": "rule",
+   "title": "Where DELETE FROM nodes appears",
+   "one_line": "DELETE FROM nodes appears only in band and ingest cleanup, tests and migrations.",
+   "short": "Working-band and ingest cleanup are node_rows.rs:145, 187, 195. Only the storage and work crates and xtask were searched for a purge: none found.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "That no other crate deletes rows: not proven beyond those searches."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "node_rows.rs:145, 187, 195",
+    "searched crates/hylla-storage-sqlite/src"
+   ],
+   "parent": "board-kept-forever"
+  },
+  {
+   "id": "board-side-deletes",
+   "area": "board",
+   "kind": "rule",
+   "title": "Real deletes: side tables only",
+   "one_line": "Real deletes happen only in side tables, never to a closed nodes or edges row.",
+   "short": "Embed queue, open board vectors, notices, routes and Compact receipts delete rows. All paths under crates/hylla-storage-sqlite/src.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "board_embed_queue (board_embed_publish.rs:240, 276, 450)",
+      "open node_embeddings rows of board text (board_embed_generation.rs:86-100)",
+      "work_notices (work_notices.rs:216)",
+      "work_addressed_routes and work_receipt_routes (work_receipts.rs:204, 228, 297)",
+      "on a Compact file, work_receipts rows of a closed item (work_receipts.rs:25-36; trigger work_receipts_removed_raise_floor schema.rs:1200)"
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "crates/hylla-storage-sqlite/src"
+   ],
+   "parent": "board-kept-forever"
+  },
+  {
+   "id": "board-closed-vectors",
+   "area": "board",
+   "kind": "idea",
+   "title": "Closed vectors stay",
+   "one_line": "Each embedded card or comment version keeps its vector after it closes.",
+   "short": "node_embeddings is a versioned table like nodes (WINDOWED_TABLES). How large the closed vectors are: not proven; no budget counts them.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "A closed vector row is history and stays.",
+     "by": "board_embed_generation.rs:88-89"
+    },
+    {
+     "type": "text",
+     "text": "tests/board_embed_closed_vectors.rs prints the count of closed vectors after edits and moves, but does not judge it."
+    }
+   ],
+   "evidence": "not-proven",
+   "refs": [
+    "schema.rs:436",
+    "board_embed_generation.rs:88-89",
+    "tests/board_embed_closed_vectors.rs"
+   ],
+   "parent": "board-kept-forever"
+  },
+  {
+   "id": "board-fts-keeps-closed",
+   "area": "board",
+   "kind": "rule",
+   "title": "Keyword index keeps closed entries",
+   "one_line": "Legacy: closing a row leaves its nodes_fts entry, about 6 KB per move.",
+   "short": "The update trigger fires only on UPDATE OF node_id, name, content. Closing changes only version_end, so the entry stays and the index grows with history.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "search.rs:114-117",
+    "board_size_budget.rs (about 6 KB per move) [test]"
+   ],
+   "parent": "board-kept-forever"
+  },
+  {
+   "id": "board-open-sweep",
+   "area": "board",
+   "kind": "action",
+   "title": "Open-time vector sweep",
+   "one_line": "Each open retires orphan vectors an older build left: more closed rows.",
+   "short": "embedding_sweep_at_open closes (retires) those vectors. It is another source of closed rows.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "schema.rs:785-790",
+    "vector.rs:1495-1505"
+   ],
+   "parent": "board-kept-forever"
+  },
+  {
+   "id": "board-no-vacuum",
+   "area": "board",
+   "kind": "rule",
+   "title": "No VACUUM anywhere",
+   "one_line": "No product code calls VACUUM; free pages are reused but never returned to disk.",
+   "short": "Searched every Rust file of the checkout. A Legacy file has SQLite's default auto_vacuum NONE. A Compact file has INCREMENTAL, but nothing calls it.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "The one call is a VACUUM INTO in a CLI test that copies a fixture file (hylla-cli/tests/serve_board_channel.rs:2673).",
+      "A comment warns that a full VACUUM may renumber rowids, so it must drop and refill board_text in the same transaction (board_text.rs:17-18).",
+      "Another says a full VACUUM leaves the embed queue keys true (board_embed_queue.rs:7).",
+      "A Compact file is made with auto_vacuum = INCREMENTAL (hylla-test-support board_format.rs:40-48), but nothing calls incremental_vacuum."
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-cli/tests/serve_board_channel.rs:2673",
+    "board_text.rs:17-18",
+    "board_embed_queue.rs:7",
+    "hylla-test-support board_format.rs:40-48"
+   ],
+   "parent": "board-kept-forever"
+  },
+  {
+   "id": "board-wal",
+   "area": "board",
+   "kind": "idea",
+   "title": "WAL mode, passive checkpoints",
+   "one_line": "work.db runs in WAL mode with passive checkpoints; WAL size is not proven.",
+   "short": "The size of the -wal and -shm files beside work.db: not proven, no test measures it.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "conn.rs:693, 1104"
+   ],
+   "parent": "board-kept-forever"
+  },
+  {
+   "id": "board-db-report",
+   "area": "board",
+   "kind": "action",
+   "title": "Diagnostic: board-db-report",
+   "one_line": "cargo xtask board-db-report <copy> reports bytes per table and index.",
+   "short": "It is read-only. It refuses a path inside the app's data or backups folder. It reads SQLite's dbstat. Not run for this page.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "cargo xtask board-db-report <copy>",
+     "lang": "text"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "xtask/src/board_db_report.rs:1-8, 41, 197"
+   ],
+   "parent": "board-kept-forever"
+  },
+  {
+   "id": "board-closed-readers",
+   "area": "board",
+   "kind": "idea",
+   "title": "Who reads closed rows today",
+   "one_line": "Closed rows serve card history, \"Drift\" refusals and pinned reads.",
+   "short": "Reported by a scout and spot-checked.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "[scout, spot-checked]",
+    "board-database-explained.html#closed-row-readers"
+   ],
+   "parent": "board-kept-forever"
+  },
+  {
+   "id": "board-reader-history",
+   "area": "board",
+   "kind": "idea",
+   "title": "Card history views",
+   "one_line": "CLI card history, MCP hylla_card_history and the app's history view read them.",
+   "short": "All go through WorkGraph::history.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "lib.rs:6987 (scout, spot-checked)"
+   ],
+   "parent": "board-closed-readers"
+  },
+  {
+   "id": "board-reader-drift",
+   "area": "board",
+   "kind": "idea",
+   "title": "\"Drift\" refusals",
+   "one_line": "A refused write's message says what changed since the version the writer saw.",
+   "short": "It uses as_shown to compare against the older version.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "lib.rs:5171 (scout, spot-checked)"
+   ],
+   "parent": "board-closed-readers"
+  },
+  {
+   "id": "board-reader-pinned",
+   "area": "board",
+   "kind": "idea",
+   "title": "Pinned reads",
+   "one_line": "A reader that started at write number N keeps a consistent view while others write.",
+   "short": "That needs the closed rows that were open at N.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "scout, spot-checked"
+   ],
+   "parent": "board-closed-readers"
+  },
+  {
+   "id": "board-reader",
+   "area": "board",
+   "kind": "idea",
+   "title": "What a reader does",
+   "one_line": "A read picks a write number, the \"pin\", and sees only rows open at that pin.",
+   "short": "For the current board that means version_end IS NULL. Indexes let a read seek to the open row, but every index grows with history. That reads stay fast on a large file: not proven.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html#reader"
+   ],
+   "parent": "board-work-db"
+  },
+  {
+   "id": "board-pin",
+   "area": "board",
+   "kind": "rule",
+   "title": "The pin rule",
+   "one_line": "A row counts if it started at or before the pin and is not closed by then.",
+   "short": "The \"pin\" is the write number a read picks first. For the current board, the rule reduces to version_end IS NULL.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "-- window.rs:198-215, simplified\nversion_start <= :pin\nAND (version_end IS NULL OR version_end > :pin)",
+     "lang": "sql"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "window.rs:198-215"
+   ],
+   "parent": "board-reader"
+  },
+  {
+   "id": "board-reader-example",
+   "area": "board",
+   "kind": "example",
+   "title": "Example: two versions of a card",
+   "one_line": "At pin 41, v1 (start 40, end 41) is skipped; v2 (start 41, open) is shown.",
+   "short": "The closed version is still in the file, but the read passes over it.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "card row v1   start 40   end 41    ← skipped at pin 41\ncard row v2   start 41   end NULL  ← the one the board shows",
+     "lang": "text"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html#reader"
+   ],
+   "parent": "board-reader"
+  },
+  {
+   "id": "board-idx-open",
+   "area": "board",
+   "kind": "idea",
+   "title": "Index idx_nodes_open",
+   "one_line": "One partial index holds only open rows, so current reads skip history.",
+   "short": "It exists because the primary key walks the whole history.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "walks the whole history; a board column that has taken thousands of cards holds thousands",
+     "by": "schema.rs:700-704 comment"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "schema.rs:700-704"
+   ],
+   "parent": "board-reader"
+  },
+  {
+   "id": "board-card-indexes",
+   "area": "board",
+   "kind": "idea",
+   "title": "Card indexes hold every version",
+   "one_line": "The card indexes hold every version, ordered so a read seeks to the open one.",
+   "short": "Neither card index is partial on open rows: a pin must still see a card moved after it took the pin, so version_end IS NULL cannot be the filter. Every index grows with history.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "The board page selects kind = 'work.card' rows that are live, by index idx_work_card_live."
+    },
+    {
+     "type": "text",
+     "text": "WORK_LIVE_END maps an open row to the largest integer so open rows sort last (schema.rs:920)."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "schema.rs:915-920"
+   ],
+   "parent": "board-reader"
+  },
+  {
+   "id": "board-card-place",
+   "area": "board",
+   "kind": "idea",
+   "title": "Which column a card is in",
+   "one_line": "A card's column is computed from its JSON, and an index is keyed on it.",
+   "short": "Index idx_work_card_open_place is keyed on that expression, so \"cards in Ready\" is an index lookup, not a scan of the JSON. An archived card has no place.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "-- schema.rs:913  WORK_CARD_PLACE\nCASE WHEN json_type(content,'$.archived') IS 'true' THEN NULL\n     ELSE COALESCE(json_extract(content,'$.column'), json_extract(content,'$.body')) END",
+     "lang": "sql"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "schema.rs:913",
+    "schema.rs:935-941"
+   ],
+   "parent": "board-reader"
+  },
+  {
+   "id": "board-order-shown",
+   "area": "board",
+   "kind": "idea",
+   "title": "The order shown",
+   "one_line": "The shown order comes from the column's work.order node at the same pin.",
+   "short": "The order list is read at the same pin as the cards.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "head.rs:1615 (scout)"
+   ],
+   "parent": "board-reader"
+  },
+  {
+   "id": "board-read-one-card",
+   "area": "board",
+   "kind": "number",
+   "title": "Opening one card reads 6 rows",
+   "one_line": "In the seeded test board, opening one card reads 6 rows; closed versions are not read.",
+   "short": "The 6 rows: the card, 3 comments, 2 receipts.",
+   "deep": [],
+   "evidence": "test",
+   "refs": [
+    "board_size_budget.rs READS_AT_500 (scout)"
+   ],
+   "parent": "board-reader"
+  },
+  {
+   "id": "board-reads-fast",
+   "area": "board",
+   "kind": "idea",
+   "title": "Fast reads on a big file?",
+   "one_line": "That reads stay fast on a large file is not proven.",
+   "short": "Every index grows with history, even where reads seek straight to open rows.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "board-database-explained.html#reader"
+   ],
+   "parent": "board-reader"
+  },
+  {
+   "id": "board-your-words",
+   "area": "board",
+   "kind": "idea",
+   "title": "Where code differs from his words",
+   "one_line": "Seven points where the code differs from what the developer said he meant.",
+   "short": "His words, then what the code does. Nothing here is decided. Each item has at most one sentence on what the other way could look like.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "board-database-explained.html#your-words"
+   ],
+   "parent": "board-work-db"
+  },
+  {
+   "id": "board-his-quote",
+   "area": "board",
+   "kind": "quote",
+   "title": "His question about the board",
+   "one_line": "\"What? Nothing ever moves? Is that why board is multiple gb in size?\"",
+   "short": "He said board history and column are metadata of a node, and asked what the board does.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "What? Nothing ever moves? Is that why board is multiple gb in size? Shit. Board is not corpus with \"versions\" and the \"history\" of a node is just metadata for that node. Also, what do you mean by \"move\" column and state are metadata for the node, so it's not like the node goes from one place to another, its state just changes when it is \"moved\". What on earth does board do?",
+     "by": "the developer"
+    }
+   ],
+   "evidence": "his-words",
+   "refs": [
+    "board-database-explained.html#your-words"
+   ],
+   "parent": "board-your-words"
+  },
+  {
+   "id": "board-misfit-1",
+   "area": "board",
+   "kind": "misfit",
+   "title": "1. \"Board is not corpus…\"",
+   "one_line": "The board runs the corpus schema and the corpus write path.",
+   "short": "Same nodes and edges tables, version windows, snapshot triggers, and empty corpus tables.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "Board is not corpus with \"versions\"",
+     "by": "the developer"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "lib.rs:1-6",
+    "schema.rs:747-783"
+   ],
+   "parent": "board-your-words"
+  },
+  {
+   "id": "board-misfit-1-other",
+   "area": "board",
+   "kind": "choice",
+   "title": "Other way: own board schema",
+   "one_line": "A board schema of its own, with a cards table and plain columns.",
+   "short": "Other way: a board schema of its own, with a cards table and plain columns.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#your-words"
+   ],
+   "parent": "board-misfit-1"
+  },
+  {
+   "id": "board-misfit-2",
+   "area": "board",
+   "kind": "misfit",
+   "title": "2. \"History is just metadata\"",
+   "one_line": "History is stored as whole closed rows, not as metadata.",
+   "short": "Each change keeps a full copy of the card JSON, body included, plus a thread-line comment row.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "the \"history\" of a node is just metadata for that node",
+     "by": "the developer"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "lib.rs:5199-5207, 6660-6666",
+    "[test] \"card text edit\""
+   ],
+   "parent": "board-your-words"
+  },
+  {
+   "id": "board-misfit-2-other",
+   "area": "board",
+   "kind": "choice",
+   "title": "Other way: update plus change log",
+   "one_line": "One row per card updated in place, with a small change log.",
+   "short": "Other way: one row per card updated in place, with a small change log (who, when, which field, old and new value).",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#your-words"
+   ],
+   "parent": "board-misfit-2"
+  },
+  {
+   "id": "board-misfit-3",
+   "area": "board",
+   "kind": "misfit",
+   "title": "3. \"Column is metadata\"",
+   "one_line": "Right that the node does not travel; but a column change writes new rows.",
+   "short": "Its column is a key inside its JSON. Changing that key writes a new card row, a new work.column guard row and, when the source column has a saved order, a whole new work.order list.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "column and state are metadata for the node … its state just changes",
+     "by": "the developer"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "board.rs:747-766",
+    "lib.rs:6048, 6501-6540"
+   ],
+   "parent": "board-your-words"
+  },
+  {
+   "id": "board-misfit-3-other",
+   "area": "board",
+   "kind": "choice",
+   "title": "Other way: column, rank as fields",
+   "one_line": "Column and a rank number as plain card fields, changed with one UPDATE.",
+   "short": "Other way: column and a rank number as plain fields of the card row, changed with one UPDATE.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#your-words"
+   ],
+   "parent": "board-misfit-3"
+  },
+  {
+   "id": "board-misfit-4",
+   "area": "board",
+   "kind": "misfit",
+   "title": "4. \"Nothing ever moves?\"",
+   "one_line": "Nearly right: the only change to an old row is setting its version_end.",
+   "short": "Each action closes rows and adds rows. No board code deletes a closed row in nodes or edges, archive purge included. Some side tables (embed queue, notices, receipt routes) do delete rows.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "Nothing ever moves?",
+     "by": "the developer"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "lib.rs:5266-5270, 5321",
+    "archive_purge.rs:575-785",
+    "node_rows.rs:91"
+   ],
+   "parent": "board-your-words"
+  },
+  {
+   "id": "board-misfit-4-other",
+   "area": "board",
+   "kind": "choice",
+   "title": "Other way: keep current only",
+   "one_line": "Keep only the current row (or a few old ones) and drop the rest.",
+   "short": "Other way: keep only the current row (or a bounded number of old ones) and drop the rest.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#your-words"
+   ],
+   "parent": "board-misfit-4"
+  },
+  {
+   "id": "board-misfit-5",
+   "area": "board",
+   "kind": "misfit",
+   "title": "5. \"Why multiple GB?\"",
+   "one_line": "Likely in part: about 30 KB per move, 11.5 KB average, and nothing shrinks the file.",
+   "short": "His file's size, shape and contents were not measured: not proven. The WAL file and the closed vectors (kept by design) are in no budget; their size: not proven.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "Is that why board is multiple gb in size?",
+     "by": "the developer"
+    }
+   ],
+   "evidence": "not-proven",
+   "refs": [
+    "board_size_budget.rs [test]"
+   ],
+   "parent": "board-your-words"
+  },
+  {
+   "id": "board-misfit-5-other",
+   "area": "board",
+   "kind": "choice",
+   "title": "Other way: measure first",
+   "one_line": "Measure first with board-db-report on a copy, to see which table holds the bytes.",
+   "short": "Other way: measure first with board-db-report on a copy, to see which table holds the bytes.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#your-words"
+   ],
+   "parent": "board-misfit-5"
+  },
+  {
+   "id": "board-misfit-6",
+   "area": "board",
+   "kind": "misfit",
+   "title": "6. Compact exists, unused",
+   "one_line": "A leaner \"Compact\" shape exists, but no real board uses it.",
+   "short": "It trims receipts, notices and the keyword index. Only test code creates it, and it still stores moves as closed and new rows. No Compact path that changes moves: not proven absent.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "test-support board_format.rs:8, 40"
+   ],
+   "parent": "board-your-words"
+  },
+  {
+   "id": "board-misfit-6-other",
+   "area": "board",
+   "kind": "choice",
+   "title": "Other way: none; his call",
+   "one_line": "No other way to add; whether Compact is the path to a lean board is his call.",
+   "short": "Other way: none to add here. Whether Compact is the path to the lean board is your call.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#your-words"
+   ],
+   "parent": "board-misfit-6"
+  },
+  {
+   "id": "board-misfit-7",
+   "area": "board",
+   "kind": "misfit",
+   "title": "7. Why built this way",
+   "one_line": "No doc or code comment gives the reason for versioned board rows.",
+   "short": "What the code uses versions for: compare-and-swap writes and \"Drift\" refusals, card history views, and pinned reads. That there is no other reason: not proven.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "board-database-explained.html#your-words item 7"
+   ],
+   "parent": "board-your-words"
+  },
+  {
+   "id": "board-misfit-7-other",
+   "area": "board",
+   "kind": "choice",
+   "title": "Other way: a version number",
+   "one_line": "A version number on the row gives compare-and-swap without keeping old copies.",
+   "short": "Other way: a version number on the row gives the same compare-and-swap without keeping old copies.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#your-words"
+   ],
+   "parent": "board-misfit-7"
+  }
+ ],
+ "edges": [
+  {
+   "from": "board-work-db",
+   "to": "board-evidence-marks",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-work-db",
+   "to": "board-provenance",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-work-db",
+   "to": "board-one-breath",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-one-breath",
+   "to": "board-in-place-elsewhere",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-work-db",
+   "to": "board-same-schema",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-same-schema",
+   "to": "board-module-header",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-same-schema",
+   "to": "board-ensure-schema",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-same-schema",
+   "to": "board-two-shapes",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-two-shapes",
+   "to": "board-shape-legacy",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-two-shapes",
+   "to": "board-shape-compact",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-shape-compact",
+   "to": "board-dev-file-legacy",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-shape-compact",
+   "to": "board-compact-no-inplace",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-work-db",
+   "to": "board-tables",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-tables",
+   "to": "board-table-nodes",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-table-nodes",
+   "to": "board-col-row-key",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-table-nodes",
+   "to": "board-col-kind",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-table-nodes",
+   "to": "board-col-version-start",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-table-nodes",
+   "to": "board-col-version-end",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-table-nodes",
+   "to": "board-col-content",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-table-nodes",
+   "to": "board-col-corpus-empty",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-tables",
+   "to": "board-table-edges",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-tables",
+   "to": "board-table-snapshots",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-tables",
+   "to": "board-table-nodes-fts",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-tables",
+   "to": "board-table-addressed",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-tables",
+   "to": "board-table-embedding-jobs",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-tables",
+   "to": "board-table-board-text",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-tables",
+   "to": "board-table-work-receipts",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-tables",
+   "to": "board-table-work-notices",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-tables",
+   "to": "board-table-embed",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-tables",
+   "to": "board-table-corpus-empty",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-tables",
+   "to": "board-beside-files",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-work-db",
+   "to": "board-card-on-disk",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-card-on-disk",
+   "to": "board-card-row-example",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-card-on-disk",
+   "to": "board-payload",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-card-on-disk",
+   "to": "board-write-numbers",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-card-on-disk",
+   "to": "board-things-stored",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-things-stored",
+   "to": "board-kind-card",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-things-stored",
+   "to": "board-kind-column",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-things-stored",
+   "to": "board-kind-order",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-things-stored",
+   "to": "board-kind-comment",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-things-stored",
+   "to": "board-kind-question-answer",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-things-stored",
+   "to": "board-kind-receipt",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-things-stored",
+   "to": "board-kind-attachment",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-things-stored",
+   "to": "board-kind-assignment",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-work-db",
+   "to": "board-move-example",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-move-example",
+   "to": "board-move-setup",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-move-example",
+   "to": "board-move-card",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-move-example",
+   "to": "board-move-order",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-move-example",
+   "to": "board-move-guard",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-move-example",
+   "to": "board-move-comment",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-move-example",
+   "to": "board-move-side",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-move-example",
+   "to": "board-move-close",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-move-example",
+   "to": "board-move-result",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-move-example",
+   "to": "board-move-bytes",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-move-example",
+   "to": "board-call-path",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-move-example",
+   "to": "board-move-embed-none",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-move-example",
+   "to": "board-move-queue-release",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-work-db",
+   "to": "board-action-costs",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-action-costs",
+   "to": "board-cost-create",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-action-costs",
+   "to": "board-cost-plain-comment",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-action-costs",
+   "to": "board-cost-addressed",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-action-costs",
+   "to": "board-cost-reorder",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-action-costs",
+   "to": "board-cost-move",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-action-costs",
+   "to": "board-cost-edit",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-action-costs",
+   "to": "board-cost-pin",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-action-costs",
+   "to": "board-cost-archive",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-action-costs",
+   "to": "board-cost-average",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-action-costs",
+   "to": "board-cost-arithmetic",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-work-db",
+   "to": "board-kept-forever",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-kept-forever",
+   "to": "board-grows-with",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-grows-with",
+   "to": "board-grow-order",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-grows-with",
+   "to": "board-grow-card-copies",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-grows-with",
+   "to": "board-grow-every-action",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-grows-with",
+   "to": "board-grow-receipts",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-grows-with",
+   "to": "board-grow-vectors",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-kept-forever",
+   "to": "board-closing-is-delete",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-kept-forever",
+   "to": "board-archive-keeps",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-kept-forever",
+   "to": "board-archive-purge",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-kept-forever",
+   "to": "board-delete-search",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-kept-forever",
+   "to": "board-side-deletes",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-kept-forever",
+   "to": "board-closed-vectors",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-kept-forever",
+   "to": "board-fts-keeps-closed",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-kept-forever",
+   "to": "board-open-sweep",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-kept-forever",
+   "to": "board-no-vacuum",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-kept-forever",
+   "to": "board-wal",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-kept-forever",
+   "to": "board-db-report",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-kept-forever",
+   "to": "board-closed-readers",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-closed-readers",
+   "to": "board-reader-history",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-closed-readers",
+   "to": "board-reader-drift",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-closed-readers",
+   "to": "board-reader-pinned",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-work-db",
+   "to": "board-reader",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-reader",
+   "to": "board-pin",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-reader",
+   "to": "board-reader-example",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-reader",
+   "to": "board-idx-open",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-reader",
+   "to": "board-card-indexes",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-reader",
+   "to": "board-card-place",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-reader",
+   "to": "board-order-shown",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-reader",
+   "to": "board-read-one-card",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-reader",
+   "to": "board-reads-fast",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-work-db",
+   "to": "board-your-words",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-your-words",
+   "to": "board-his-quote",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-your-words",
+   "to": "board-misfit-1",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-misfit-1",
+   "to": "board-misfit-1-other",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-your-words",
+   "to": "board-misfit-2",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-misfit-2",
+   "to": "board-misfit-2-other",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-your-words",
+   "to": "board-misfit-3",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-misfit-3",
+   "to": "board-misfit-3-other",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-your-words",
+   "to": "board-misfit-4",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-misfit-4",
+   "to": "board-misfit-4-other",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-your-words",
+   "to": "board-misfit-5",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-misfit-5",
+   "to": "board-misfit-5-other",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-your-words",
+   "to": "board-misfit-6",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-misfit-6",
+   "to": "board-misfit-6-other",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-your-words",
+   "to": "board-misfit-7",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-misfit-7",
+   "to": "board-misfit-7-other",
+   "kind": "contains",
+   "label": "holds"
+  },
+  {
+   "from": "board-one-breath",
+   "to": "board-same-schema",
+   "kind": "explains",
+   "label": "point 1: same tables"
+  },
+  {
+   "from": "board-one-breath",
+   "to": "board-move-close",
+   "kind": "explains",
+   "label": "point 2: close, then copy"
+  },
+  {
+   "from": "board-one-breath",
+   "to": "board-move-result",
+   "kind": "explains",
+   "label": "point 3: rows a move writes"
+  },
+  {
+   "from": "board-one-breath",
+   "to": "board-kept-forever",
+   "kind": "explains",
+   "label": "point 4: nothing deleted"
+  },
+  {
+   "from": "board-one-breath",
+   "to": "board-reader",
+   "kind": "explains",
+   "label": "point 5: reads see open rows"
+  },
+  {
+   "from": "board-ensure-schema",
+   "to": "board-table-corpus-empty",
+   "kind": "writes",
+   "label": "makes the empty corpus tables"
+  },
+  {
+   "from": "board-ensure-schema",
+   "to": "board-table-snapshots",
+   "kind": "writes",
+   "label": "adds the snapshot triggers"
+  },
+  {
+   "from": "board-table-nodes",
+   "to": "board-table-edges",
+   "kind": "uses",
+   "label": "edges link node to node"
+  },
+  {
+   "from": "board-table-nodes",
+   "to": "board-table-snapshots",
+   "kind": "feeds",
+   "label": "trigger per write number"
+  },
+  {
+   "from": "board-table-edges",
+   "to": "board-table-snapshots",
+   "kind": "feeds",
+   "label": "trigger per write number"
+  },
+  {
+   "from": "board-table-nodes",
+   "to": "board-table-nodes-fts",
+   "kind": "feeds",
+   "label": "every new row indexed"
+  },
+  {
+   "from": "board-table-nodes",
+   "to": "board-table-board-text",
+   "kind": "feeds",
+   "label": "every new row indexed"
+  },
+  {
+   "from": "board-table-nodes",
+   "to": "board-table-addressed",
+   "kind": "feeds",
+   "label": "copy of addressed messages"
+  },
+  {
+   "from": "board-table-nodes",
+   "to": "board-table-embed",
+   "kind": "feeds",
+   "label": "text waiting for vectors"
+  },
+  {
+   "from": "board-table-board-text",
+   "to": "board-table-nodes-fts",
+   "kind": "same-idea",
+   "label": "Compact's lighter keyword index"
+  },
+  {
+   "from": "board-table-work-receipts",
+   "to": "board-kind-receipt",
+   "kind": "same-idea",
+   "label": "replaces receipt nodes in Compact"
+  },
+  {
+   "from": "board-table-work-notices",
+   "to": "board-shape-compact",
+   "kind": "example-of",
+   "label": "Compact-only side table"
+  },
+  {
+   "from": "board-table-work-receipts",
+   "to": "board-shape-compact",
+   "kind": "example-of",
+   "label": "Compact-only side table"
+  },
+  {
+   "from": "board-table-board-text",
+   "to": "board-shape-compact",
+   "kind": "example-of",
+   "label": "Compact-only side table"
+  },
+  {
+   "from": "board-table-nodes-fts",
+   "to": "board-shape-legacy",
+   "kind": "example-of",
+   "label": "Legacy-only side table"
+  },
+  {
+   "from": "board-table-addressed",
+   "to": "board-shape-legacy",
+   "kind": "example-of",
+   "label": "Legacy-only side table"
+  },
+  {
+   "from": "board-table-embedding-jobs",
+   "to": "board-shape-legacy",
+   "kind": "example-of",
+   "label": "Legacy-only side table"
+  },
+  {
+   "from": "board-card-row-example",
+   "to": "board-table-nodes",
+   "kind": "example-of",
+   "label": "one nodes row"
+  },
+  {
+   "from": "board-card-row-example",
+   "to": "board-col-version-end",
+   "kind": "example-of",
+   "label": "NULL means current"
+  },
+  {
+   "from": "board-payload",
+   "to": "board-col-content",
+   "kind": "same-idea",
+   "label": "the JSON in content"
+  },
+  {
+   "from": "board-write-numbers",
+   "to": "board-col-version-start",
+   "kind": "explains",
+   "label": "what version_start counts"
+  },
+  {
+   "from": "board-write-numbers",
+   "to": "board-table-snapshots",
+   "kind": "same-idea",
+   "label": "one snapshot row per write number"
+  },
+  {
+   "from": "board-kind-card",
+   "to": "board-payload",
+   "kind": "uses",
+   "label": "card data in Payload JSON"
+  },
+  {
+   "from": "board-kind-comment",
+   "to": "board-table-edges",
+   "kind": "uses",
+   "label": "on edge to card"
+  },
+  {
+   "from": "board-move-setup",
+   "to": "board-move-card",
+   "kind": "next-step",
+   "label": "first row"
+  },
+  {
+   "from": "board-move-card",
+   "to": "board-move-order",
+   "kind": "next-step",
+   "label": "then the source order"
+  },
+  {
+   "from": "board-move-order",
+   "to": "board-move-guard",
+   "kind": "next-step",
+   "label": "then the guard"
+  },
+  {
+   "from": "board-move-guard",
+   "to": "board-move-comment",
+   "kind": "next-step",
+   "label": "then the thread line"
+  },
+  {
+   "from": "board-move-comment",
+   "to": "board-move-side",
+   "kind": "next-step",
+   "label": "then side tables"
+  },
+  {
+   "from": "board-move-side",
+   "to": "board-move-close",
+   "kind": "next-step",
+   "label": "how old rows close"
+  },
+  {
+   "from": "board-move-close",
+   "to": "board-move-result",
+   "kind": "next-step",
+   "label": "the count"
+  },
+  {
+   "from": "board-move-result",
+   "to": "board-move-bytes",
+   "kind": "next-step",
+   "label": "the bytes"
+  },
+  {
+   "from": "board-move-card",
+   "to": "board-kind-card",
+   "kind": "writes",
+   "label": "new card version"
+  },
+  {
+   "from": "board-move-card",
+   "to": "board-col-version-end",
+   "kind": "closes",
+   "label": "closes card v1"
+  },
+  {
+   "from": "board-move-order",
+   "to": "board-kind-order",
+   "kind": "writes",
+   "label": "whole new list"
+  },
+  {
+   "from": "board-move-guard",
+   "to": "board-kind-column",
+   "kind": "writes",
+   "label": "new guard row"
+  },
+  {
+   "from": "board-move-comment",
+   "to": "board-kind-comment",
+   "kind": "writes",
+   "label": "new thread line"
+  },
+  {
+   "from": "board-move-side",
+   "to": "board-table-snapshots",
+   "kind": "writes",
+   "label": "1 row"
+  },
+  {
+   "from": "board-move-side",
+   "to": "board-table-nodes-fts",
+   "kind": "writes",
+   "label": "4 rows"
+  },
+  {
+   "from": "board-move-side",
+   "to": "board-table-addressed",
+   "kind": "writes",
+   "label": "2 rows"
+  },
+  {
+   "from": "board-move-close",
+   "to": "board-col-version-end",
+   "kind": "writes",
+   "label": "sets version_end"
+  },
+  {
+   "from": "board-move-guard",
+   "to": "board-reader-drift",
+   "kind": "explains",
+   "label": "rival write fails as Drift"
+  },
+  {
+   "from": "board-move-bytes",
+   "to": "board-cost-move",
+   "kind": "same-idea",
+   "label": "same 30,638 B budget"
+  },
+  {
+   "from": "board-move-bytes",
+   "to": "board-grow-order",
+   "kind": "explains",
+   "label": "order list is most bytes"
+  },
+  {
+   "from": "board-move-embed-none",
+   "to": "board-table-embed",
+   "kind": "asks-about",
+   "label": "queue row moves key"
+  },
+  {
+   "from": "board-call-path",
+   "to": "board-move-card",
+   "kind": "explains",
+   "label": "where the rows are built"
+  },
+  {
+   "from": "board-cost-reorder",
+   "to": "board-kind-order",
+   "kind": "writes",
+   "label": "whole order list"
+  },
+  {
+   "from": "board-cost-create",
+   "to": "board-kind-column",
+   "kind": "writes",
+   "label": "guard row"
+  },
+  {
+   "from": "board-cost-addressed",
+   "to": "board-kind-receipt",
+   "kind": "writes",
+   "label": "2 receipts"
+  },
+  {
+   "from": "board-cost-edit",
+   "to": "board-grow-card-copies",
+   "kind": "example-of",
+   "label": "2 KB body copied whole"
+  },
+  {
+   "from": "board-cost-archive",
+   "to": "board-archive-keeps",
+   "kind": "explains",
+   "label": "archive deletes nothing"
+  },
+  {
+   "from": "board-cost-average",
+   "to": "board-cost-arithmetic",
+   "kind": "feeds",
+   "label": "11.5 KB × 1,000,000"
+  },
+  {
+   "from": "board-cost-move",
+   "to": "board-cost-arithmetic",
+   "kind": "feeds",
+   "label": "30 KB × 100,000"
+  },
+  {
+   "from": "board-cost-arithmetic",
+   "to": "board-misfit-5",
+   "kind": "explains",
+   "label": "why the file may be GBs"
+  },
+  {
+   "from": "board-grow-order",
+   "to": "board-kind-order",
+   "kind": "uses",
+   "label": "whole list per write"
+  },
+  {
+   "from": "board-grow-every-action",
+   "to": "board-fts-keeps-closed",
+   "kind": "explains",
+   "label": "closed entries stay"
+  },
+  {
+   "from": "board-grow-vectors",
+   "to": "board-closed-vectors",
+   "kind": "same-idea",
+   "label": "closed vectors kept"
+  },
+  {
+   "from": "board-grow-receipts",
+   "to": "board-kind-receipt",
+   "kind": "uses",
+   "label": "receipt nodes"
+  },
+  {
+   "from": "board-closing-is-delete",
+   "to": "board-move-close",
+   "kind": "same-idea",
+   "label": "close is the delete"
+  },
+  {
+   "from": "board-archive-purge",
+   "to": "board-col-version-end",
+   "kind": "closes",
+   "label": "closes rows, deletes none"
+  },
+  {
+   "from": "board-side-deletes",
+   "to": "board-table-embed",
+   "kind": "closes",
+   "label": "deletes queue rows"
+  },
+  {
+   "from": "board-side-deletes",
+   "to": "board-table-work-notices",
+   "kind": "closes",
+   "label": "deletes notices"
+  },
+  {
+   "from": "board-side-deletes",
+   "to": "board-table-work-receipts",
+   "kind": "closes",
+   "label": "deletes rows of closed items"
+  },
+  {
+   "from": "board-open-sweep",
+   "to": "board-closed-vectors",
+   "kind": "writes",
+   "label": "retires orphan vectors"
+  },
+  {
+   "from": "board-no-vacuum",
+   "to": "board-table-board-text",
+   "kind": "asks-about",
+   "label": "VACUUM may renumber rowids"
+  },
+  {
+   "from": "board-no-vacuum",
+   "to": "board-shape-compact",
+   "kind": "asks-about",
+   "label": "INCREMENTAL set, never called"
+  },
+  {
+   "from": "board-wal",
+   "to": "board-beside-files",
+   "kind": "same-idea",
+   "label": "-wal and -shm files"
+  },
+  {
+   "from": "board-db-report",
+   "to": "board-misfit-5-other",
+   "kind": "explains",
+   "label": "the tool to measure first"
+  },
+  {
+   "from": "board-reader-history",
+   "to": "board-col-version-end",
+   "kind": "reads",
+   "label": "reads closed versions"
+  },
+  {
+   "from": "board-reader-pinned",
+   "to": "board-pin",
+   "kind": "same-idea",
+   "label": "pinned view"
+  },
+  {
+   "from": "board-reader-drift",
+   "to": "board-misfit-7",
+   "kind": "explains",
+   "label": "a use of versions"
+  },
+  {
+   "from": "board-reader-history",
+   "to": "board-misfit-7",
+   "kind": "explains",
+   "label": "a use of versions"
+  },
+  {
+   "from": "board-reader-pinned",
+   "to": "board-misfit-7",
+   "kind": "explains",
+   "label": "a use of versions"
+  },
+  {
+   "from": "board-pin",
+   "to": "board-col-version-end",
+   "kind": "reads",
+   "label": "end after pin or NULL"
+  },
+  {
+   "from": "board-pin",
+   "to": "board-col-version-start",
+   "kind": "reads",
+   "label": "start at or before pin"
+  },
+  {
+   "from": "board-reader-example",
+   "to": "board-pin",
+   "kind": "example-of",
+   "label": "pin 41"
+  },
+  {
+   "from": "board-idx-open",
+   "to": "board-table-nodes",
+   "kind": "reads",
+   "label": "only open rows"
+  },
+  {
+   "from": "board-card-indexes",
+   "to": "board-pin",
+   "kind": "explains",
+   "label": "pins see later-moved cards"
+  },
+  {
+   "from": "board-card-place",
+   "to": "board-payload",
+   "kind": "reads",
+   "label": "column key in JSON"
+  },
+  {
+   "from": "board-order-shown",
+   "to": "board-kind-order",
+   "kind": "reads",
+   "label": "order at the pin"
+  },
+  {
+   "from": "board-reads-fast",
+   "to": "board-card-indexes",
+   "kind": "asks-about",
+   "label": "indexes grow with history"
+  },
+  {
+   "from": "board-his-quote",
+   "to": "board-misfit-1",
+   "kind": "asks-about",
+   "label": "\"not corpus with versions\""
+  },
+  {
+   "from": "board-his-quote",
+   "to": "board-misfit-2",
+   "kind": "asks-about",
+   "label": "\"history is metadata\""
+  },
+  {
+   "from": "board-his-quote",
+   "to": "board-misfit-3",
+   "kind": "asks-about",
+   "label": "\"column is metadata\""
+  },
+  {
+   "from": "board-his-quote",
+   "to": "board-misfit-4",
+   "kind": "asks-about",
+   "label": "\"Nothing ever moves?\""
+  },
+  {
+   "from": "board-his-quote",
+   "to": "board-misfit-5",
+   "kind": "asks-about",
+   "label": "\"multiple gb\""
+  },
+  {
+   "from": "board-misfit-1",
+   "to": "board-same-schema",
+   "kind": "contradicts",
+   "label": "code uses corpus schema"
+  },
+  {
+   "from": "board-misfit-2",
+   "to": "board-move-card",
+   "kind": "contradicts",
+   "label": "whole JSON copied"
+  },
+  {
+   "from": "board-misfit-3",
+   "to": "board-move-example",
+   "kind": "contradicts",
+   "label": "move writes 3-4 rows"
+  },
+  {
+   "from": "board-misfit-4",
+   "to": "board-kept-forever",
+   "kind": "explains",
+   "label": "closed rows stay"
+  },
+  {
+   "from": "board-misfit-5",
+   "to": "board-move-bytes",
+   "kind": "uses",
+   "label": "30 KB per move"
+  },
+  {
+   "from": "board-misfit-5",
+   "to": "board-cost-average",
+   "kind": "uses",
+   "label": "11.5 KB average"
+  },
+  {
+   "from": "board-misfit-5",
+   "to": "board-wal",
+   "kind": "asks-about",
+   "label": "WAL size not measured"
+  },
+  {
+   "from": "board-misfit-5",
+   "to": "board-closed-vectors",
+   "kind": "asks-about",
+   "label": "vector size not measured"
+  },
+  {
+   "from": "board-misfit-6",
+   "to": "board-shape-compact",
+   "kind": "explains",
+   "label": "Compact is test-only"
+  },
+  {
+   "from": "board-misfit-7",
+   "to": "board-closed-readers",
+   "kind": "uses",
+   "label": "what versions serve"
+  },
+  {
+   "from": "board-in-place-elsewhere",
+   "to": "board-move-close",
+   "kind": "contradicts",
+   "label": "board never updates in place"
+  },
+  {
+   "from": "board-dev-file-legacy",
+   "to": "board-shape-legacy",
+   "kind": "asks-about",
+   "label": "probably Legacy"
+  }
+ ],
+ "tours": [
+  {
+   "id": "board-tour-first-walk",
+   "title": "First walk through the board file",
+   "one_line": "From the one-breath summary to where the code differs from his words.",
+   "steps": [
+    "board-one-breath",
+    "board-same-schema",
+    "board-table-nodes",
+    "board-card-row-example",
+    "board-move-example",
+    "board-action-costs",
+    "board-kept-forever",
+    "board-reader",
+    "board-your-words"
+   ]
+  },
+  {
+   "id": "board-tour-move",
+   "title": "Worked example: one move",
+   "one_line": "Every row one Backlog-to-Ready move writes, and its bytes.",
+   "steps": [
+    "board-move-setup",
+    "board-move-card",
+    "board-move-order",
+    "board-move-guard",
+    "board-move-comment",
+    "board-move-side",
+    "board-move-close",
+    "board-move-result",
+    "board-move-bytes"
+   ]
+  },
+  {
+   "id": "board-tour-card-row",
+   "title": "Worked example: one card row",
+   "one_line": "What the row for \"Fix login\" holds, column by column.",
+   "steps": [
+    "board-card-row-example",
+    "board-col-row-key",
+    "board-col-kind",
+    "board-col-version-start",
+    "board-write-numbers",
+    "board-col-version-end",
+    "board-col-content",
+    "board-payload"
+   ]
+  },
+  {
+   "id": "board-tour-read",
+   "title": "Worked example: a read at pin 41",
+   "one_line": "How a read picks the open version and the card's column.",
+   "steps": [
+    "board-pin",
+    "board-reader-example",
+    "board-idx-open",
+    "board-card-indexes",
+    "board-card-place",
+    "board-order-shown",
+    "board-read-one-card",
+    "board-reads-fast"
+   ]
+  },
+  {
+   "id": "board-tour-growth",
+   "title": "Why the file only grows",
+   "one_line": "From the cost of each action to what is never deleted.",
+   "steps": [
+    "board-action-costs",
+    "board-cost-move",
+    "board-cost-average",
+    "board-cost-arithmetic",
+    "board-grows-with",
+    "board-closing-is-delete",
+    "board-side-deletes",
+    "board-no-vacuum",
+    "board-misfit-5"
+   ]
+  },
+  {
+   "id": "board-tour-his-words",
+   "title": "His words against the code",
+   "one_line": "His question, then the seven points where code differs.",
+   "steps": [
+    "board-his-quote",
+    "board-misfit-1",
+    "board-misfit-2",
+    "board-misfit-3",
+    "board-misfit-4",
+    "board-misfit-5",
+    "board-misfit-6",
+    "board-misfit-7"
+   ]
+  }
+ ],
+ "cross": [
+  {
+   "from": "board-same-schema",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#node-edge-rows",
+   "why": "one-breath point 1: the same tables as the code corpus"
+  },
+  {
+   "from": "board-one-breath",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#node-edge-rows",
+   "why": "one-breath point 1 links the shared node and edge rows"
+  },
+  {
+   "from": "board-in-place-elsewhere",
+   "to_page": "hylla-overview.html",
+   "to_anchor": "#misfit-2",
+   "why": "other parts of Hylla change some rows in place"
+  },
+  {
+   "from": "board-same-schema",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#files",
+   "why": "the code corpus file runs the same schema"
+  },
+  {
+   "from": "board-beside-files",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#files",
+   "why": "settings.db is explained there"
+  },
+  {
+   "from": "board-write-numbers",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#three-axes",
+   "why": "write numbers are one of the corpus axes"
+  },
+  {
+   "from": "board-closed-vectors",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#tables",
+   "why": "node_embeddings is a corpus table"
+  },
+  {
+   "from": "board-fts-keeps-closed",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#reader",
+   "why": "the keyword index and the reader"
+  },
+  {
+   "from": "board-pin",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#reader",
+   "why": "the \"pin\" is the corpus reader's rule"
+  },
+  {
+   "from": "board-work-db",
+   "to_page": "hylla-overview.html",
+   "to_anchor": "",
+   "why": "page navigation: Overview"
+  },
+  {
+   "from": "board-work-db",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "",
+   "why": "page navigation: Corpus databases"
+  },
+  {
+   "from": "board-work-db",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "",
+   "why": "page navigation: Concept mapping"
+  }
+ ]
+}

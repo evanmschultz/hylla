@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The board database (work.db), explained from the ground up</title>
+<style>
+:root{
+  --bg:#fbfaf7; --card:#ffffff; --ink:#1d1f23; --soft:#4a4f57; --line:#d9d6cf; --accent:#2f5d9e;
+  --code:#f1efe9; --t-shared:#dbe7f7; --t-shared-ink:#1f3f6e; --t-legacy:#f7e3cf; --t-legacy-ink:#7a3d08;
+  --t-compact:#dcefe0; --t-compact-ink:#1f5a2e; --t-empty:#ebe8e2; --t-empty-ink:#555; --warn:#9a2a1f; --warnbg:#fbe9e6;
+  --open:#1f7a3d; --closed:#626772;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#16181c; --card:#1f2228; --ink:#e7e9ee; --soft:#b3b8c2; --line:#353a43; --accent:#8db6f2;
+    --code:#2a2e36; --t-shared:#22344f; --t-shared-ink:#cfe0fa; --t-legacy:#4a3220; --t-legacy-ink:#f8d9bb;
+    --t-compact:#203d29; --t-compact-ink:#cdeed6; --t-empty:#2d3038; --t-empty-ink:#c6c9d0; --warn:#ffb3a8; --warnbg:#3d2220;
+    --open:#6fd394; --closed:#8a909b;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+main{max-width:46rem;margin:0 auto;padding:2rem 1.1rem 4rem}
+.wide{max-width:64rem;margin-left:50%;transform:translateX(-50%);width:min(64rem,96vw)}
+h1{font-size:1.65rem;line-height:1.25;margin:.2rem 0 1rem}
+h2{font-size:1.2rem;margin:0 0 .5rem}
+h3{font-size:1rem;margin:1rem 0 .3rem}
+p{margin:.4rem 0}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem 1.1rem;margin:1rem 0}
+.breath{background:var(--card);border-left:4px solid var(--accent);border-radius:6px;padding:.7rem 1rem;margin:0 0 1rem}
+.breath ol{margin:.2rem 0;padding-left:1.3rem}
+code,kbd{font:.88em/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--code);padding:.05em .3em;border-radius:4px}
+pre{font:.82em/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--code);padding:.7rem .8rem;border-radius:6px;overflow:auto;white-space:pre}
+table{border-collapse:collapse;width:100%;font-size:.9rem;margin:.5rem 0}
+th,td{border-bottom:1px solid var(--line);padding:.3rem .45rem;text-align:left;vertical-align:top}
+th{font-weight:600}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+details{margin-top:.6rem;border-top:1px dashed var(--line);padding-top:.4rem}
+summary{cursor:pointer;color:var(--accent);font-weight:600}
+summary:focus-visible,button:focus-visible{outline:3px solid var(--accent);outline-offset:2px;border-radius:4px}
+.ref{font-size:.78rem;color:var(--soft)}
+.tag{display:inline-block;font-size:.72rem;font-weight:600;padding:.05rem .4rem;border-radius:999px;vertical-align:.1em;white-space:nowrap}
+.shared{background:var(--t-shared);color:var(--t-shared-ink)}
+.legacy{background:var(--t-legacy);color:var(--t-legacy-ink)}
+.compact{background:var(--t-compact);color:var(--t-compact-ink)}
+.empty{background:var(--t-empty);color:var(--t-empty-ink)}
+.np{background:var(--warnbg);color:var(--warn)}
+.ev{font-size:.72rem;color:var(--soft);white-space:nowrap}
+.closed{color:var(--closed);text-decoration:line-through}
+.open{color:var(--open);font-weight:600}
+.toolbar{display:flex;gap:.5rem;justify-content:flex-end;margin:-.4rem 0 .2rem}
+button{font:inherit;font-size:.85rem;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:.25rem .6rem;cursor:pointer}
+svg text{fill:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+svg .box{stroke:var(--line);stroke-width:1.2}
+svg .b-shared{fill:var(--t-shared)} svg .b-legacy{fill:var(--t-legacy)} svg .b-compact{fill:var(--t-compact)} svg .b-empty{fill:var(--t-empty)}
+svg .arrow{stroke:var(--soft);stroke-width:1.4;fill:none}
+svg .lbl{font-size:11px;fill:var(--soft)}
+svg .small{font-size:11px}
+.diff{border-left:3px solid var(--warn);padding:.2rem .8rem;margin:.8rem 0}
+.diff blockquote{margin:.2rem 0;font-style:italic;color:var(--soft)}
+.legend span{margin-right:.5rem}
+footer{font-size:.8rem;color:var(--soft);margin-top:2rem}
+nav.pages{display:flex;flex-wrap:wrap;gap:.3rem 1rem;font-size:.85rem;margin:0 0 1rem;padding:.4rem .75rem;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+nav.pages a{color:var(--accent,var(--acc))}
+nav.pages a[aria-current="page"]{color:var(--ink,var(--fg));font-weight:600;text-decoration:none}
+main a{color:var(--accent,var(--acc))}
+a:focus-visible{outline:3px solid var(--accent,var(--acc));outline-offset:2px;border-radius:3px}
+</style>
+</head>
+<body>
+<main>
+<nav class="pages" aria-label="The four pages"><a href="hylla-overview.html">Overview</a> <a href="board-database-explained.html" aria-current="page">Board database</a> <a href="corpus-databases-explained.html">Corpus databases</a> <a href="concept-mapping-explained.html">Concept mapping</a></nav>
+<h1>The board database (<code>work.db</code>): what it stores, and what each action writes</h1>
+
+<div class="breath" id="one-breath" role="note" aria-label="The whole thing in one breath">
+<strong>The whole thing in one breath</strong>
+<ol>
+<li>The board file uses <a href="corpus-databases-explained.html#node-edge-rows">the same tables as the code corpus</a>. Every card, comment, column and order list is a row in one generic <code>nodes</code> table.</li>
+<li>A board action never changes a row in place: it <em>closes</em> the old row (it sets its <code>version_end</code>) and inserts a full new copy. Other parts of Hylla do change some rows in place: <a href="hylla-overview.html#misfit-2">the overview, point 2</a>.</li>
+<li>A move across columns writes 3 new rows and closes 2 (card, column guard) plus a new thread line. When the column the card leaves has a saved order list (it gets one after any reorder, or a move into it with a place), the move also writes that whole list again, minus the card: 4 new, 3 closed.</li>
+<li>No board code deletes a closed card, comment or other row in <code>nodes</code> or <code>edges</code>; closing is one UPDATE of <code>version_end</code>. In the size test (one seeded shape: a 500-card column whose order list exists), a move adds about 30 KB; the average over its actions is about 11.5 KB.</li>
+<li>Reads look only at open rows, so the board stays correct. The old rows stay in the file, so the file only grows.</li>
+</ol>
+</div>
+
+<p class="legend ref">Evidence marks: <span class="ev">[code]</span> read in the source, file and line given. <span class="ev">[test]</span> stated by a test, named. <span class="tag np">not proven</span> not shown by code or test. Table kinds: <span class="tag shared">shared with corpus</span><span class="tag legacy">Legacy board only</span><span class="tag compact">Compact board only</span><span class="tag empty">corpus, empty here</span></p>
+<div class="toolbar" id="toolbar" hidden><button type="button" id="openall">Open every deeper dive</button><button type="button" id="closeall">Close every deeper dive</button></div>
+
+<!-- 1 -->
+<section id="same-schema" aria-labelledby="s1">
+<h2 id="s1">1. The board file is a corpus file with other rows in it</h2>
+<p>The board file and <a href="corpus-databases-explained.html#files">the code corpus file</a> run the very same schema. The board's data goes into the same two tables the corpus uses: <code>nodes</code> and <code>edges</code>. The corpus-only tables are made in <code>work.db</code> too, and stay empty. <span class="ev">[code]</span></p>
+<table>
+<caption class="ref">Corpus file and board file side by side</caption>
+<thead><tr><th>Corpus file</th><th>Board file (<code>work.db</code>)</th></tr></thead>
+<tbody>
+<tr><td>a function, a file, a doc section → a row in <code>nodes</code></td><td>a card, a comment, a column, an order list → a row in <code>nodes</code></td></tr>
+<tr><td>"calls", "imports" → a row in <code>edges</code></td><td>"comment on card", "answer to question" → a row in <code>edges</code></td></tr>
+<tr><td>every row has a version window</td><td>every row has a version window, the same way</td></tr>
+</tbody></table>
+<details><summary>Deeper dive</summary>
+<p>The module header says it in one line: <em>"Same storage port and adapter as the corpus, different FILE: a corpus query cannot return a work node because the corpus connection never sees this file."</em> <span class="ref">crates/hylla-work/src/lib.rs:1-6</span></p>
+<p><code>ensure_schema</code> runs the full <code>SCHEMA_SQL</code> for every file, whatever its role, then adds the snapshot triggers on <code>nodes</code> and <code>edges</code>. <span class="ref">crates/hylla-storage-sqlite/src/schema.rs:747-783</span></p>
+<p>The <code>nodes</code> row key: <code>(scope_kind, artifact_id, branch, node_id, version_start)</code>. Its 21 columns include <code>kind, name, content, version_start, version_end, uuid</code>, plus corpus columns the board leaves empty (<code>file_path, locator_json, enrichment_json, review_due, veracity, split_label_json, structural_only</code> …). <span class="ref">schema.rs, macro nodes_columns (about lines 120-152)</span></p>
+<p><strong>Two board shapes.</strong> The file's <code>PRAGMA user_version</code> says which. <em>Legacy</em>: the stamp of the corpus line; per its doc, "the shape every released build writes". <em>Compact</em>: stamp 100. <span class="ref">crates/hylla-storage/src/board_format.rs:1-35; schema.rs:1226-1255</span></p>
+<p>The only function that makes a Compact file, <code>create_compact_at</code>, lives in the test-support crate. Its doc: "no ordinary open writes the Compact stamp". So a real board file is Legacy. <span class="ref">crates/hylla-test-support/src/board_format.rs:8, 40</span> <span class="ev">[code]</span>. That the developer's file is Legacy follows from this, but the file was not opened: <span class="tag np">not proven</span>.</p>
+<p>Both shapes keep versioned <code>nodes</code>/<code>edges</code> rows. Compact changes the side tables (receipts, notices, the keyword index), not how a card or a move is stored. I found no Compact code path that rewrites a card in place. <span class="tag np">not proven</span> that none exists.</p>
+</details>
+</section>
+
+<!-- 2 -->
+<section id="tables" aria-labelledby="s2">
+<h2 id="s2">2. Map of the tables</h2>
+<p>Two tables carry everything: <code>nodes</code> and <code>edges</code>. Triggers add a dated row to <code>snapshots</code> for each new write number of a scope and branch. Side tables hold a keyword index, delivery receipts and an embedding queue; which ones exist depends on the shape.</p>
+<p>Beside <code>work.db</code> sit its <code>-wal</code> and <code>-shm</code> files, a separate <a href="corpus-databases-explained.html#files"><code>settings.db</code></a> (the declared columns and the board's names) and the attachment files themselves. None of these is in the size test. <span class="ev">[code] conn.rs:693; lib.rs:800, 1718-1729</span></p>
+<div class="wide">
+<svg viewBox="0 0 960 430" role="img" aria-labelledby="mapt mapd" style="width:100%;height:auto">
+<title id="mapt">Map of the tables in work.db</title>
+<desc id="mapd">nodes is the centre. edges connect node to node. Triggers on nodes and edges write snapshots. The keyword index, embedding queue and addressed-message projection are fed from nodes. Legacy-only and Compact-only side tables are grouped. Corpus tables sit empty.</desc>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor" style="color:var(--soft)"/></marker></defs>
+<!-- nodes -->
+<rect class="box b-shared" x="330" y="20" width="300" height="150" rx="8"/>
+<text x="345" y="44" font-weight="700">nodes</text>
+<text x="345" y="64" class="small">one row = one VERSION of one thing</text>
+<text x="345" y="84" class="small">key: node_id + version_start</text>
+<text x="345" y="102" class="small">kind: work.card, work.comment, work.column,</text>
+<text x="345" y="118" class="small">work.order, work.question, work.answer,</text>
+<text x="345" y="134" class="small">work.receipt, work.assignment, …</text>
+<text x="345" y="154" class="small">content: the whole thing as JSON</text>
+<!-- edges -->
+<rect class="box b-shared" x="700" y="20" width="240" height="110" rx="8"/>
+<text x="715" y="44" font-weight="700">edges</text>
+<text x="715" y="64" class="small">from_id → to_id + relation</text>
+<text x="715" y="82" class="small">on, answers, child_of,</text>
+<text x="715" y="98" class="small">receipt_of, duty_of, refers_to …</text>
+<text x="715" y="116" class="small">also versioned</text>
+<path class="arrow" d="M630,70 L698,70" marker-end="url(#ah)"/>
+<path class="arrow" d="M698,95 L632,95" marker-end="url(#ah)"/>
+<text x="640" y="62" class="lbl">from</text><text x="650" y="110" class="lbl">to</text>
+<!-- snapshots -->
+<rect class="box b-shared" x="20" y="20" width="230" height="80" rx="8"/>
+<text x="35" y="44" font-weight="700">snapshots</text>
+<text x="35" y="64" class="small">one row per write number</text>
+<text x="35" y="80" class="small">(per scope, branch), with its time</text>
+<path class="arrow" d="M328,60 L252,60" marker-end="url(#ah)"/>
+<text x="262" y="52" class="lbl">trigger</text>
+<!-- addressed projection -->
+<rect class="box b-legacy" x="20" y="130" width="250" height="90" rx="8"/>
+<text x="35" y="154" font-weight="700">work_addressed_versions</text>
+<text x="35" y="172" class="small">+ work_addressed_routes,</text>
+<text x="35" y="188" class="small">work_receipt_routes …</text>
+<text x="35" y="206" class="small">a copy for addressed messages</text>
+<path class="arrow" d="M328,150 L272,165" marker-end="url(#ah)"/>
+<text x="270" y="140" class="lbl">copy</text>
+<!-- fts -->
+<rect class="box b-legacy" x="330" y="210" width="190" height="70" rx="8"/>
+<text x="345" y="234" font-weight="700">nodes_fts</text>
+<text x="345" y="252" class="small">keyword index over</text>
+<text x="345" y="268" class="small">name + content</text>
+<rect class="box b-compact" x="540" y="210" width="190" height="70" rx="8"/>
+<text x="555" y="234" font-weight="700">board_text</text>
+<text x="555" y="252" class="small">lighter keyword index</text>
+<text x="555" y="268" class="small">+ board_text_vocab</text>
+<path class="arrow" d="M425,172 L425,208" marker-end="url(#ah)"/>
+<path class="arrow" d="M560,172 L620,208" marker-end="url(#ah)"/>
+<text x="432" y="196" class="lbl">every new row</text>
+<!-- embed -->
+<rect class="box b-shared" x="750" y="160" width="190" height="120" rx="8"/>
+<text x="765" y="184" font-weight="700">board_embed_queue</text>
+<text x="765" y="202" class="small">+ board_embed_state,</text>
+<text x="765" y="218" class="small">board_embed_pass,</text>
+<text x="765" y="234" class="small">node_embeddings</text>
+<text x="765" y="256" class="small">text waiting to be</text>
+<text x="765" y="270" class="small">turned into vectors</text>
+<path class="arrow" d="M632,150 L748,190" marker-end="url(#ah)"/>
+<!-- compact side -->
+<rect class="box b-compact" x="20" y="250" width="250" height="80" rx="8"/>
+<text x="35" y="274" font-weight="700">work_receipts, work_notices</text>
+<text x="35" y="292" class="small">one row per (item, recipient);</text>
+<text x="35" y="308" class="small">replaces receipt and notice nodes</text>
+<text x="35" y="324" class="small">+ work_change_floor</text>
+<!-- empty corpus -->
+<rect class="box b-empty" x="20" y="350" width="920" height="62" rx="8"/>
+<text x="35" y="374" font-weight="700">Corpus tables, made here and empty</text>
+<text x="35" y="394" class="small">artifacts, artifact_mutation_epochs, snapshot_versions, external_facts, doi_nodes, activation, ingest_checkpoints, summary_replacements_due</text>
+</svg>
+</div>
+<details><summary>Deeper dive</summary>
+<table>
+<caption class="ref">Every table of the board file</caption>
+<thead><tr><th>Table</th><th>Kind</th><th>What one row is</th><th class="ref">Where</th></tr></thead>
+<tbody>
+<tr><td><code>nodes</code></td><td><span class="tag shared">shared</span></td><td>one version of one card, comment, column guard, order list, receipt …</td><td class="ref">schema.rs nodes_columns</td></tr>
+<tr><td><code>edges</code></td><td><span class="tag shared">shared</span></td><td>one version of one link between two nodes</td><td class="ref">schema.rs edges_columns</td></tr>
+<tr><td><code>snapshots</code></td><td><span class="tag shared">shared</span></td><td>one write number of one scope and branch, and its time (about 173 B a row in the test)</td><td class="ref">schema.rs:440-483 (trigger keyed on scope_kind, artifact_id, branch, snapshot), 553</td></tr>
+<tr><td><code>nodes_fts</code>, <code>nodes_fts_docsize</code></td><td><span class="tag legacy">Legacy</span></td><td>keyword index entry for each node row, closed rows included (see section 6)</td><td class="ref">search.rs:114-117</td></tr>
+<tr><td><code>work_addressed_versions</code>, <code>work_addressed_routes</code>, <code>work_receipt_routes</code>, <code>work_receipt_projection_state</code></td><td><span class="tag legacy">Legacy</span></td><td>a copy of addressed cards/comments/questions/answers, and who they go to</td><td class="ref">schema.rs:976-1128 (scout); lib.rs:5825</td></tr>
+<tr><td><code>work_embedding_jobs</code>, <code>…_results</code>, <code>…_coverage</code></td><td><span class="tag legacy">Legacy</span></td><td>embedding job bookkeeping</td><td class="ref">work_embedding_jobs.rs:64-121 (scout)</td></tr>
+<tr><td><code>board_text</code>, <code>board_text_vocab</code></td><td><span class="tag compact">Compact</span></td><td>keyword index, text only</td><td class="ref">board_text.rs:50-63 (scout)</td></tr>
+<tr><td><code>work_receipts</code>, <code>work_change_floor</code></td><td><span class="tag compact">Compact</span></td><td>one row per (item, recipient) with Delivered/Received times</td><td class="ref">schema.rs:1144-1205</td></tr>
+<tr><td><code>work_notices</code></td><td><span class="tag compact">Compact</span></td><td>one bell notice</td><td class="ref">work_notices.rs:45-62 (scout)</td></tr>
+<tr><td><code>board_embed_queue</code>, <code>board_embed_state</code>, <code>board_embed_pass</code>, <code>node_embeddings</code></td><td><span class="tag shared">both</span></td><td>text waiting for a vector; the worker's state; the vectors (versioned, closed ones kept)</td><td class="ref">board_embed_queue.rs:21-35; board_embed_state.rs:23-42 (scout)</td></tr>
+</tbody></table>
+<p class="ref">Rows marked "(scout)" were reported by a scout and not re-read line by line here.</p>
+</details>
+</section>
+
+<!-- 3 -->
+<section id="card-on-disk" aria-labelledby="s3">
+<h2 id="s3">3. What one card looks like on disk</h2>
+<p>A card is one row in <code>nodes</code> with kind <code>work.card</code>. Its title, body, column, links, recipients and flags all sit together in one JSON text in the <code>content</code> column. The column is not its own field of the row: it is a key inside that JSON.</p>
+<pre aria-label="One card row, simplified">node_id        hylla.work@main/card/fix-login        <span class="ref">(id form: scout, lib.rs:132, 3666)</span>
+kind           work.card
+version_start  41000000      ← write number 41 (numbers step by 1,000,000)
+version_end    NULL          ← NULL = this is the current version
+content        {"uuid":"…","author":"orch","title":"Fix login",
+                "body":"…the whole text…","column":"backlog",
+                "links":[…],"to":[…],"pinned":false, …}</pre>
+<details><summary>Deeper dive</summary>
+<p>The JSON is the <code>Payload</code> struct: <code>uuid, author, author_id, body, title, column, branch, refs, archived, attachment, escalated, to, sent_at, receipt, user_read, pinned, card_kind, colour, label, notify, change, order, removing, terminal, notice, settings_approval, links, editors, draft, assignment, queue_event</code>. Empty fields are left out. <span class="ref">crates/hylla-work/src/lib.rs:2262-2327</span> <span class="ev">[code]</span></p>
+<p><a href="corpus-databases-explained.html#three-axes">Write numbers</a>: <code>Snapshot::SCALE = 1_000_000</code>; committed numbers are multiples of it. <span class="ref">crates/hylla-model/src/snapshot.rs:49</span></p>
+<table>
+<caption class="ref">How each board thing is stored</caption>
+<thead><tr><th>Board thing</th><th>Stored as</th><th>Edges</th></tr></thead>
+<tbody>
+<tr><td>Card</td><td><code>work.card</code>, column inside the JSON</td><td><code>child_of</code>, <code>on_branch</code>, <code>step_of</code></td></tr>
+<tr><td>Column</td><td><code>work.column</code>: a guard row whose body is the column name</td><td>none</td></tr>
+<tr><td>Order in a column</td><td><code>work.order</code>: JSON list of every card id in it</td><td>none</td></tr>
+<tr><td>Comment, board-change line</td><td><code>work.comment</code></td><td><code>on</code> → card</td></tr>
+<tr><td>Question / answer</td><td><code>work.question</code> / <code>work.answer</code></td><td><code>on</code> / <code>answers</code></td></tr>
+<tr><td>Receipt (Legacy)</td><td><code>work.receipt</code>, one per (item, recipient, stage)</td><td><code>receipt_of</code></td></tr>
+<tr><td>Attachment</td><td><code>work.attachment</code>: path, size, sha256; the bytes are not in the db (scout, attachment.rs:1-7)</td><td><code>attached_to</code></td></tr>
+<tr><td>Queue row</td><td><code>work.assignment</code>, plus <code>work.queue_event</code></td><td><code>duty_of</code>, <code>caused_by</code></td></tr>
+</tbody></table>
+<p class="ref">All 18 kinds: lib.rs:236-258 (work.run, card, comment, question, answer, outcome, branch, attachment, receipt, user_read, order, column, notice, nesting, attachment_cleanup, draft, assignment, queue_event). Edge list: scout, lib.rs:354-364.</p>
+</details>
+</section>
+
+<!-- 4 -->
+<section id="move-example" aria-labelledby="s4">
+<h2 id="s4">4. Worked example: move one card from Backlog to Ready</h2>
+<p>Backlog holds 500 cards and has a saved order list (someone reordered it once). You drag "Fix login" to Ready, with no place chosen. One transaction writes this:</p>
+<table>
+<caption class="ref">Rows one move writes</caption>
+<thead><tr><th>#</th><th>Row</th><th>What happens</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>work.card</code> fix-login</td><td><span class="closed">v1 column "backlog"</span> closed; <span class="open">v2</span> inserted: the <em>whole</em> JSON again, with <code>"column":"ready"</code></td></tr>
+<tr><td>2</td><td><code>work.order</code> backlog</td><td><span class="closed">old list of 500 ids</span> closed; <span class="open">new list of 499 ids</span> inserted, whole. <em>Only if Backlog has a saved order list that holds the card.</em></td></tr>
+<tr><td>3</td><td><code>work.column</code> ready</td><td><span class="closed">old guard row</span> closed; <span class="open">next guard row</span> inserted (body: "ready")</td></tr>
+<tr><td>4</td><td><code>work.comment</code> new</td><td><span class="open">inserted</span>: "Moved from Backlog to Ready." plus 1 <code>on</code> edge to the card</td></tr>
+<tr><td>5</td><td>side tables</td><td>1 <code>snapshots</code> row, 4 keyword-index rows, 2 <code>work_addressed_versions</code> rows</td></tr>
+</tbody></table>
+<p><strong>Result:</strong> 3 rows closed, 4 node rows + 1 edge row inserted. With no saved order list in Backlog: 2 closed, 3 node rows + 1 edge. A move to a chosen place also writes Ready's whole order list. <span class="ev">[code] board.rs:747-766</span></p>
+<p>Size test, in its one seeded shape (500-card column, order list already written by the reorder batch before it): <strong>30,638 bytes</strong> of used pages per move, of which about 20.7 KB is new <code>nodes</code> content, almost all the 499-id order list. <span class="ev">[test] board_size_budget.rs "move across columns"</span></p>
+<details><summary>Deeper dive</summary>
+<h3 id="call-path">The call path</h3>
+<p class="ref"><code>Board::place_outcome</code> board.rs:618 → <code>place_outcome_after_read</code> :659 → builds <code>orders</code> :707-766 → <code>land_move</code> :866 → <code>write</code> → <code>WorkGraph::change_card</code> → <code>land_into</code> lib.rs:6501 → <code>land_revisions</code> lib.rs:6567 → storage apply.</p>
+<h3 id="why-each-row">Why each row is there <span class="ev">[code]</span></h3>
+<ul>
+<li><strong>Card.</strong> The new row is the old row with a new window and new content: <code>next.version = window; next.core.content = Some(content)</code>. <span class="ref">lib.rs:6660-6666</span></li>
+<li><strong>Source order.</strong> "The card leaves its place in the column it is leaving": a new order list, filtered, written whole, but only <code>if let Some(list) = head.order_node(&amp;from)? … &amp;&amp; cards.contains(&amp;card.id)</code>. A column that was never reordered has no <code>work.order</code> node, and gets no order write. Settling an answer that moves a card follows the same rule. <span class="ref">board.rs:747-757; lib.rs:4785-4800</span>. The target column's order is written only when a place is given. <span class="ref">board.rs:758-766</span></li>
+<li><strong>Column guard.</strong> Every card write into a column writes the column's guard row again, anchored on the version just read. A rival write into the same column then fails as "Drift", and a column being removed refuses the write. <span class="ref">guard_row lib.rs:6048-6064; land_into lib.rs:6501-6540</span></li>
+<li><strong>Thread line.</strong> <code>change_rider</code> makes a new comment with an <code>on</code> link. <span class="ref">lib.rs:6542-6560; text at board.rs:801</span></li>
+<li><strong>Close.</strong> The storage closes the old row with one UPDATE; the row and its content stay:</li>
+</ul>
+<pre>-- node_rows.rs:91  CLOSE_AT_APPLY_SQL (run from apply.rs:5916)
+UPDATE nodes SET version_end = ?1
+ WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+   AND node_id = ?5 AND version_start = ?6 AND &lt;window is open&gt;
+
+-- node_rows.rs:30  NODE_UPSERT_SQL
+INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, …,
+                   version_start, version_end, …, content, …)
+VALUES (…) ON CONFLICT (… node_id, version_start) DO UPDATE SET …</pre>
+<p>The comment on <code>move_card</code> calls this "one guarded versioned write"; <code>revise</code> says "the current window closes and a new one opens in the same transaction, so every prior version stays readable". <span class="ref">lib.rs:5199-5207, 5225-5228</span></p>
+<h3 id="bytes-per-move">Bytes per move, from the size test <span class="ev">[test]</span></h3>
+<table>
+<caption class="ref">Bytes per move by table, size test</caption>
+<thead><tr><th>Table</th><th class="n">Payload B / move</th><th class="n">Rows / 50 moves</th></tr></thead>
+<tbody>
+<tr><td><code>nodes</code></td><td class="n">20,694</td><td class="n">200</td></tr>
+<tr><td><code>nodes_fts</code></td><td class="n">6,261</td><td class="n">200</td></tr>
+<tr><td><code>work_addressed_versions</code></td><td class="n">743</td><td class="n">100</td></tr>
+<tr><td><code>edges</code></td><td class="n">742</td><td class="n">50</td></tr>
+<tr><td><code>snapshots</code></td><td class="n">173</td><td class="n">50</td></tr>
+<tr><th>Used pages, total</th><th class="n">30,638</th><th></th></tr>
+</tbody></table>
+<p class="ref">crates/hylla-work/tests/board_size_budget.rs, WRITE_BUDGETS entry "move across columns" (about lines 456-487). The test comment: "The card leaves the order the moves above wrote, so that order is written again, whole, on every move." Kinds: work.card 50 new / 0 net open, work.column 50 / 1, work.comment 50 / 50, work.order 50 / 0. Board shape: one 500-card column, each card with a plain and an addressed comment (write_board). Format: Legacy (the default helper; the Compact run only checks the index). Numbers are the test's budgets, not a run made for this page.</p>
+<p>The embed queue adds nothing on a move: "A write that closes a card's version and opens the next moves its row to the new key, so it adds none." <span class="ref">board_size_budget.rs comment above WRITE_BUDGETS</span></p>
+<p>A move also calls the queue's <code>release</code> afterwards (board.rs:849). What that writes when queue rows exist: <span class="tag np">not proven</span> (the size test declares no queue).</p>
+</details>
+</section>
+
+<!-- 5 -->
+<section id="action-costs" aria-labelledby="s5">
+<h2 id="s5">5. What every other action costs</h2>
+<p>Every action follows the same pattern: close the changed rows, insert full new copies, add a thread line. Only the number and size of rows differ. The numbers are budgets for one seeded test board (a 500-card column), not a general cost.</p>
+<table>
+<caption class="ref">Bytes per action, size test budgets</caption>
+<thead><tr><th>Action</th><th>New node rows</th><th class="n">Bytes per action</th></tr></thead>
+<tbody>
+<tr><td>Create a card</td><td>card + column guard</td><td class="n">2,949</td></tr>
+<tr><td>Plain comment</td><td>comment</td><td class="n">2,949</td></tr>
+<tr><td>Addressed comment, Delivered, Received</td><td>comment + 2 receipts</td><td class="n">9,256</td></tr>
+<tr><td>Reorder inside a 500-card column</td><td>order list (whole) + line</td><td class="n">29,327</td></tr>
+<tr><td>Move across columns</td><td>card + guard + line, + order if the source column has one</td><td class="n">30,638</td></tr>
+<tr><td>Edit text, 2 KB body</td><td>card (whole) + line</td><td class="n">7,454</td></tr>
+<tr><td>Pin</td><td>card + line</td><td class="n">4,833</td></tr>
+<tr><td>Archive</td><td>card + line</td><td class="n">4,341</td></tr>
+<tr><th>Average, file growth</th><th></th><th class="n">11,468</th></tr>
+</tbody></table>
+<p class="ref"><span class="ev">[test]</span> board_size_budget.rs WRITE_BUDGETS and FILE_GROWTH (line 346). Legacy shape.</p>
+<details><summary>Deeper dive</summary>
+<ul>
+<li><strong>Reorder</strong> writes 101 <code>nodes</code> rows per 50 actions; <code>work.order</code> 51 rows with 1 open. Test comment: "Each move writes the column's whole order, every card's id, again." <code>nodes</code> 20,253 B + <code>nodes_fts</code> 6,286 B of the 29,327.</li>
+<li><strong>Create</strong>: <code>work.card</code> 50 / 50 open, <code>work.column</code> 50 / 0 open ("Each card write closes its column's node and writes the next version."). Plus a <code>board_embed_queue</code> row (187 B) and a <code>snapshots</code> row (173 B).</li>
+<li><strong>Edit</strong>: the 2 KB body is written again whole in the new card row (<code>nodes</code> 3,592 B); the old text stays in the closed row. Line text "Edited the text." (board.rs:1424).</li>
+<li><strong>Addressed comment</strong>: 3 node rows, 3 edges, 3 snapshots, plus <code>work_receipt_routes</code> and <code>work_addressed_*</code> rows.</li>
+<li>FILE_GROWTH doc: "file growth per action, over every batch below in turn: one file reuses what one action frees for the next".</li>
+</ul>
+<p><span class="tag np">not measured</span> Rough arithmetic only, not an explanation of your file: 100,000 moves × 30 KB ≈ 3 GB; 1,000,000 mixed actions × 11.5 KB ≈ 11.5 GB. How many actions your board has seen, and its column sizes: <span class="tag np">not proven</span>.</p>
+</details>
+</section>
+
+<!-- 6 -->
+<section id="kept-forever" aria-labelledby="s6">
+<h2 id="s6">6. What is kept forever, and what makes the file grow</h2>
+<p>Every closed row in <code>nodes</code> and <code>edges</code> stays. Closing is one UPDATE that sets <code>version_end</code>; no board code deletes the row after. The archive purge closes rows too, and moves the card's attachment files to a quarantine folder beside them. Some side tables do delete rows (embed queue, notices, receipt routes), but those are small. No product code runs <code>VACUUM</code>. So the file grows by about one action's worth of bytes per action, forever.</p>
+<table>
+<caption class="ref">What makes the file grow</caption>
+<thead><tr><th>Grows with</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>Every reorder, and every move out of a column with a saved order</td><td>the whole order list of a column is copied again (about 20 KB at 500 cards; grows with column size)</td></tr>
+<tr><td>Every card change</td><td>the whole card JSON is copied again, body included</td></tr>
+<tr><td>Every action</td><td>a thread line, a snapshot row, keyword-index rows (Legacy: the closed row's entry stays too)</td></tr>
+<tr><td>Addressed messages</td><td>receipt nodes per recipient and stage (Legacy)</td></tr>
+<tr><td>Embedded text</td><td>each card or comment version keeps its vector after it closes; size in no budget</td></tr>
+</tbody></table>
+<details><summary>Deeper dive</summary>
+<ul>
+<li>"Closing is this store's delete: HEAD reads lose them, a read pinned before it still …" <span class="ref">lib.rs:5321</span> <span class="ev">[code]</span></li>
+<li><code>archive_card</code>: "Nothing is deleted: every version and everything hanging on the card stays readable." <span class="ref">lib.rs:5266-5270</span></li>
+<li>Archive purge closes nodes and edges (<code>row.version.close(at)</code>) under <code>CasIntent::Retire</code>; it deletes no row. <span class="ref">crates/hylla-work/src/archive_purge.rs:575-585, 725-785</span> Its <code>cleanup_purged_attachments</code> moves each attachment file into a new <code>.hylla-quarantine-&lt;uuid&gt;</code> folder in the same parent folder ("bytes remain recoverable"); it does not delete them. <span class="ref">archive_purge.rs:252-273, 438-449</span> When that step runs in the app: <span class="tag np">not proven</span>.</li>
+<li><code>DELETE FROM nodes</code> in storage appears only in working-band and ingest cleanup (node_rows.rs:145, 187, 195), in tests, and in migrations. <span class="ref">searched crates/hylla-storage-sqlite/src</span>. Searched only the storage and work crates and xtask for a purge: none found. That no other crate deletes rows: <span class="tag np">not proven</span> beyond those searches.</li>
+<li>Real deletes, all in side tables, never of a closed <code>nodes</code>/<code>edges</code> row: <code>board_embed_queue</code> (board_embed_publish.rs:240, 276, 450); open <code>node_embeddings</code> rows of board text (board_embed_generation.rs:86-100); <code>work_notices</code> (work_notices.rs:216); <code>work_addressed_routes</code> and <code>work_receipt_routes</code> (work_receipts.rs:204, 228, 297); on a Compact file, <code>work_receipts</code> rows of a closed item (work_receipts.rs:25-36; trigger work_receipts_removed_raise_floor schema.rs:1200). All paths under crates/hylla-storage-sqlite/src. <span class="ev">[code]</span></li>
+<li><strong>Vectors.</strong> <a href="corpus-databases-explained.html#tables"><code>node_embeddings</code></a> is a versioned table like <code>nodes</code> (<code>WINDOWED_TABLES</code>, schema.rs:436). "A closed vector row is history and stays." (board_embed_generation.rs:88-89). So each embedded card or comment version keeps its vector after it closes. Their size is in no budget: <span class="tag np">not proven</span> how large. <code>tests/board_embed_closed_vectors.rs</code> prints the count of closed vectors after edits and moves, but does not judge it.</li>
+<li><strong><a href="corpus-databases-explained.html#reader">Keyword index</a> (Legacy).</strong> The update trigger fires only on <code>UPDATE OF node_id, name, content</code> (search.rs:114-117). Closing changes only <code>version_end</code>, so the closed row's <code>nodes_fts</code> entry stays. The index grows with history: about 6 KB per move in the size test. <span class="ev">[code], [test]</span></li>
+<li><strong>Open-time sweep.</strong> Each open runs <code>embedding_sweep_at_open</code>, which closes (retires) orphan vectors an older build left: another source of closed rows. <span class="ref">schema.rs:785-790; vector.rs:1495-1505</span></li>
+<li>No product code calls <code>VACUUM</code> or <code>incremental_vacuum</code> (searched every Rust file of the checkout). The one call is a <code>VACUUM INTO</code> in a CLI test that copies a fixture file <span class="ref">hylla-cli/tests/serve_board_channel.rs:2673</span>. A comment warns that a full VACUUM may renumber rowids, so it must drop and refill <code>board_text</code> in the same transaction <span class="ref">board_text.rs:17-18</span>; another says a full VACUUM leaves the embed queue keys true <span class="ref">board_embed_queue.rs:7</span>. A Compact file is made with <code>auto_vacuum = INCREMENTAL</code> (hylla-test-support board_format.rs:40-48), but nothing calls it; a Legacy file has SQLite's default, <code>NONE</code>. Free pages are reused by later writes but never returned to the disk.</li>
+<li>WAL mode with passive checkpoints. <span class="ref">conn.rs:693, 1104</span>. The size of the <code>-wal</code> and <code>-shm</code> files beside <code>work.db</code>: <span class="tag np">not proven</span>, no test measures it.</li>
+<li>A read-only diagnostic exists, <code>cargo xtask board-db-report &lt;copy&gt;</code>. It refuses a path inside the app's data or backups folder, and reports bytes per table and index from SQLite's <code>dbstat</code>. <span class="ref">xtask/src/board_db_report.rs:1-8, 41, 197</span> <span class="ev">[code]</span> Not run for this page.</li>
+</ul>
+<h3 id="closed-row-readers">Who reads the closed rows today <span class="ev">[scout, spot-checked]</span></h3>
+<ul>
+<li>Card history: CLI <code>card history</code>, MCP <code>hylla_card_history</code>, the app's history view, via <code>WorkGraph::history</code> (lib.rs:6987).</li>
+<li>"Drift" refusals: when a write is refused, the message says what changed since the version the writer saw (<code>as_shown</code>, lib.rs:5171).</li>
+<li>Pinned reads: a reader that started at write number N keeps a consistent view while others write.</li>
+</ul>
+</details>
+</section>
+
+<!-- 7 -->
+<section id="reader" aria-labelledby="s7">
+<h2 id="s7">7. What a reader does</h2>
+<p>A read first picks a write number, <a href="corpus-databases-explained.html#reader">the "pin"</a>. A row counts if it started at or before the pin and is not closed by then. For the current board that means: <code>version_end IS NULL</code>. One partial index (<code>idx_nodes_open</code>) holds only open rows. The card indexes hold every version, ordered so a read seeks to the open one. Every index grows with history. That reads stay fast on a large file: <span class="tag np">not proven</span>.</p>
+<pre>card row v1   start 40   end 41    ← skipped at pin 41
+card row v2   start 41   end NULL  ← the one the board shows</pre>
+<details><summary>Deeper dive</summary>
+<pre>-- window.rs:198-215, simplified
+version_start &lt;= :pin
+AND (version_end IS NULL OR version_end &gt; :pin)</pre>
+<p>The board page selects <code>kind = 'work.card'</code> rows that are live, by index <code>idx_work_card_live</code>. Which column a card is in is computed from the JSON:</p>
+<pre>-- schema.rs:913  WORK_CARD_PLACE
+CASE WHEN json_type(content,'$.archived') IS 'true' THEN NULL
+     ELSE COALESCE(json_extract(content,'$.column'), json_extract(content,'$.body')) END</pre>
+<p>Neither card index is partial on open rows: a comment says a pin must still see a card moved after it took the pin, so <code>version_end IS NULL</code> cannot be the filter (schema.rs:915-920). The primary key "walks the whole history; a board column that has taken thousands of cards holds thousands" (schema.rs:700-704, on why <code>idx_nodes_open</code> exists).</p>
+<p>Index <code>idx_work_card_open_place</code> is keyed on that expression, so "cards in Ready" is an index lookup, not a scan of the JSON. <span class="ref">schema.rs:935-941</span>. The order shown comes from the <code>work.order</code> node of that column at the same pin (scout, head.rs:1615). <code>WORK_LIVE_END</code> maps an open row to the largest integer so open rows sort last. <span class="ref">schema.rs:920</span></p>
+<p>Size test: opening one card reads 6 rows in the seeded board (the card, 3 comments, 2 receipts); closed versions are not read. <span class="ref">board_size_budget.rs READS_AT_500 (scout)</span></p>
+</details>
+</section>
+
+<!-- 8 -->
+<section id="your-words" aria-labelledby="s8">
+<h2 id="s8">8. Where the code differs from what you said you meant</h2>
+<p>Your words, then what the code does. Nothing here is decided. Each item has at most one sentence on what the other way could look like.</p>
+<blockquote style="margin:.6rem 0;padding:.5rem .8rem;border-left:3px solid var(--line);color:var(--soft)">"What? Nothing ever moves? Is that why board is multiple gb in size? Shit. Board is not corpus with "versions" and the "history" of a node is just metadata for that node. Also, what do you mean by "move" column and state are metadata for the node, so it's not like the node goes from one place to another, its state just changes when it is "moved". What on earth does board do?"</blockquote>
+
+<div class="diff"><strong>1. "Board is not corpus with "versions""</strong>
+<p>The board runs the corpus schema and the corpus write path: the same <code>nodes</code>/<code>edges</code> tables, version windows, snapshot triggers, and empty corpus tables. <span class="ev">[code] lib.rs:1-6; schema.rs:747-783</span></p>
+<p class="ref">Other way: a board schema of its own, with a <code>cards</code> table and plain columns.</p></div>
+
+<div class="diff"><strong>2. "the "history" of a node is just metadata for that node"</strong>
+<p>History is stored as whole closed rows: each change keeps a full copy of the card JSON, body included, plus a thread-line comment row. <span class="ev">[code] lib.rs:5199-5207, 6660-6666; [test] "card text edit"</span></p>
+<p class="ref">Other way: one row per card updated in place, with a small change log (who, when, which field, old and new value).</p></div>
+
+<div class="diff"><strong>3. "column and state are metadata for the node … its state just changes"</strong>
+<p>The node does not travel, you are right there: its column is a key inside its JSON. But changing that key writes a new card row, and the move also writes a new <code>work.column</code> guard row and, when the source column has a saved order, a whole new <code>work.order</code> list. <span class="ev">[code] board.rs:747-766; lib.rs:6048, 6501-6540</span></p>
+<p class="ref">Other way: <code>column</code> and a rank number as plain fields of the card row, changed with one UPDATE.</p></div>
+
+<div class="diff"><strong>4. "Nothing ever moves?"</strong>
+<p>Nearly right. The only change to an old row is one UPDATE that sets its <code>version_end</code>. Each action closes rows and adds rows, and no board code deletes a closed card, comment or other row in <code>nodes</code> or <code>edges</code>, archive purge included. Some side tables (embed queue, notices, receipt routes) do delete rows. <span class="ev">[code] lib.rs:5266-5270, 5321; archive_purge.rs:575-785; node_rows.rs:91</span></p>
+<p class="ref">Other way: keep only the current row (or a bounded number of old ones) and drop the rest.</p></div>
+
+<div class="diff"><strong>5. "Is that why board is multiple gb in size?"</strong>
+<p>Likely in part. The test budget is about 30 KB per move in a 500-card column and 11.5 KB on average, and nothing shrinks the file. Your file's size, shape and contents were not measured: <span class="tag np">not proven</span>. The WAL file and the closed vectors (kept by design) are not counted in any budget; their size: <span class="tag np">not proven</span>.</p>
+<p class="ref">Other way: measure first with <code>board-db-report</code> on a copy, to see which table holds the bytes.</p></div>
+
+<div class="diff"><strong>6. A leaner shape exists but no real board uses it</strong>
+<p>The "Compact" shape trims receipts, notices and the keyword index. But only test code creates it, and it still stores moves as closed and new rows. <span class="ev">[code] test-support board_format.rs:8, 40</span>; no Compact path that changes moves: <span class="tag np">not proven</span> absent.</p>
+<p class="ref">Other way: none to add here. Whether Compact is the path to the lean board is your call.</p></div>
+
+<div class="diff"><strong>7. Why the board was built this way</strong>
+<p>No doc or code comment gives the reason for storing the board as versioned graph rows. What the code uses the versions for: compare-and-swap writes and "Drift" refusals, card history views, and pinned reads. <span class="tag np">not proven</span> that there is no other reason.</p>
+<p class="ref">Other way: a version number on the row gives the same compare-and-swap without keeping old copies.</p></div>
+</section>
+
+<footer>Made read-only from the code in the main checkout (commit 0a124040b) and its tests; no database file was opened, nothing was built or run. Written by Opus 5.5 (claude-opus-5-5) from three Sonnet 5.5 scouts' notes, load-bearing points re-read in code; checked by an Opus 5.5 refuter and corrected by Opus 5.5, each correction re-read in code. Rows marked "(scout)" were not re-read line by line.</footer>
+</main>
+<script>
+document.getElementById('toolbar').hidden=false;
+document.getElementById('openall').addEventListener('click',()=>document.querySelectorAll('details').forEach(d=>d.open=true));
+document.getElementById('closeall').addEventListener('click',()=>document.querySelectorAll('details').forEach(d=>d.open=false));
+</script>
+</body>
+</html>
