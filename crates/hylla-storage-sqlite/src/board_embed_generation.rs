@@ -317,7 +317,7 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn board_embed_begin_generation(
         &self,
@@ -360,7 +360,7 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn board_embed_close_page(
         &self,
@@ -386,7 +386,7 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn board_embed_fill_page(
         &self,

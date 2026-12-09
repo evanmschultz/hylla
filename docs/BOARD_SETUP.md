@@ -39,7 +39,7 @@ Install and open the app first.
 If you cannot name the commit, stop. Do not guess.
 
 **If Hylla is already installed and has data, never put a new `hylla` over it by hand.**
-A new program upgrades the settings and audit databases it opens, with no backup. It refuses a graph or board database of an older format at open and leaves the file untouched.
+A new program upgrades the settings and audit databases it opens, with no backup. It refuses a graph or board database with an obsolete schema stamp and leaves it untouched. A current stamp does not mean the file stays unchanged: opening it can add missing columns, indexes or triggers, including the vector index.
 Use the install script. It asks the running app to quit for the update, and the app says "Updating Hylla…" and quits by itself. If the app does not, the script waits for you to quit it. It then backs up every database and checks each copy, swaps the app and the program together, and opens the new app:
 
 ```sh

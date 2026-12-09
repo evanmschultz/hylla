@@ -250,8 +250,7 @@ macro_rules! external_facts_columns {
     };
 }
 
-/// The `artifacts` column list and key, shared by the fresh CREATE and the
-/// uuid rebuild. So are the five macros after it, each for its own table.
+/// The columns and primary key used to create the `artifacts` table.
 macro_rules! artifacts_columns {
     () => {
         concat!(
@@ -1022,8 +1021,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, or a
-    /// Compact or Lean file outside the board role; [`SqliteError::Backend`]
-    /// on a driver failure.
+    /// Compact or Lean file outside the board role; [`SqliteError::SchemaTooOld`]
+    /// for an obsolete stamp; [`SqliteError::Backend`] on a driver failure.
     pub async fn schema_version(&self) -> Result<i64, SqliteError> {
         let role = self.role;
         self.conn
@@ -1144,8 +1143,8 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// [`SqliteError::NotBuiltForLean`] on a Lean file, read from the stamp,
-    /// before any write; [`SqliteError::SchemaTooNew`] for a stamp this build
-    /// does not know; storage failure.
+    /// before any write; [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`]
+    /// for an unsupported stamp; storage failure.
     pub async fn ensure_work_receipt_schema(&self) -> Result<(), SqliteError> {
         const FEATURE: &str = "the board's receipt schema";
         let role = self.role;
@@ -1917,8 +1916,8 @@ fn keyword_index_current(
 /// opens through [`begin_lean_write`] instead.
 ///
 /// # Errors
-/// [`SqliteError::SchemaTooNew`] for a stamp this build does not know in
-/// `role`, and [`SqliteError::NotBuiltForLean`] for a Lean file, each with
+/// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for a stamp
+/// outside the supported range in `role`, and [`SqliteError::NotBuiltForLean`] for a Lean file, each with
 /// the transaction rolled back; [`SqliteError::Backend`] when the lock or
 /// the read fails.
 pub(crate) fn begin_checked_write(
@@ -1937,8 +1936,8 @@ pub(crate) fn begin_checked_write(
 ///
 /// # Errors
 /// [`SqliteError::LeanOnly`] for a Legacy or Compact file and
-/// [`SqliteError::SchemaTooNew`] for a stamp this build does not know in
-/// `role`, each with the transaction rolled back; [`SqliteError::Backend`]
+/// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for a stamp
+/// outside the supported range in `role`, each with the transaction rolled back; [`SqliteError::Backend`]
 /// when the lock or the read fails.
 pub(crate) fn begin_lean_write(
     conn: &mut Connection,
@@ -2025,9 +2024,8 @@ fn refuse_unstamped_tables(conn: &Connection, role: StoreRole) -> Result<(), Sql
     Ok(())
 }
 
-/// Stamps a test's hand-made older table shape at [`CORPUS_SCHEMA_VERSION`],
-/// the stamp a file of that shape carries: a file with tables and no stamp is
-/// refused at open.
+/// Sets a fixture's stamp to [`CORPUS_SCHEMA_VERSION`] without changing its tables.
+/// This lets a test reach a table-shape check rather than the unstamped-file refusal.
 #[cfg(test)]
 pub(crate) async fn stamp_seeded_shape_current(storage: &SqliteStorage) {
     storage
