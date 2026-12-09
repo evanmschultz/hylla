@@ -264,11 +264,16 @@ mod tests {
     /// generated name, or code placed after `mod tests`.
     #[test]
     fn only_the_harness_function_in_service_names_the_sync_skip_in_the_crate_sources() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // Inspect the package under test, not the checkout that compiled a cached test binary.
+        let package = std::env::var_os("CARGO_MANIFEST_DIR").expect("runtime test package");
+        let src = Path::new(&package).join("src");
         let mut sources = Vec::new();
         let mut folders = vec![src.clone()];
         while let Some(folder) = folders.pop() {
-            for entry in std::fs::read_dir(&folder).unwrap() {
+            let entries = std::fs::read_dir(&folder).unwrap_or_else(|err| {
+                panic!("cannot read source folder {}: {err}", folder.display())
+            });
+            for entry in entries {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
                     folders.push(path);
