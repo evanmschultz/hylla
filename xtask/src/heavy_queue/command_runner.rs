@@ -2500,6 +2500,13 @@ fn own_in(
             };
             sys.next_event(wait)
         };
+        if event.is_ok()
+            && !matches!(event, Ok(Some(Event::Exit)))
+            && let Some(run) = run.as_deref_mut()
+        {
+            let _ = run.scan(sys, false);
+        }
+        let signals_before = (seen.signals, seen.kills);
         match event {
             Ok(Some(Event::Exit)) => seen.exit = true,
             // Signalled only for a cancel the decision accepted, never for the event alone.
@@ -2514,7 +2521,15 @@ fn own_in(
         if !seen.exit && !uncertain {
             act_when_due(sys, w, &mut seen, output, limits, &mut due, note);
             if let Some(run) = run.as_deref_mut() {
-                watch_run(sys, run, &seen, &due, output, limits);
+                watch_run(
+                    sys,
+                    run,
+                    &seen,
+                    &due,
+                    output,
+                    limits,
+                    signals_before != (seen.signals, seen.kills),
+                );
             }
         }
     }
@@ -2608,6 +2623,10 @@ fn poll_exit(
             seen.exit = true;
             return reaped;
         }
+        if let Some(run) = run.as_deref_mut() {
+            let _ = run.scan(sys, false);
+        }
+        let signals_before = (seen.signals, seen.kills);
         let operator = seen.stop_run.load(Ordering::SeqCst);
         if !cancel_tried
             && (operator || (!due.bounded && !due.limited))
@@ -2618,7 +2637,15 @@ fn poll_exit(
         }
         act_when_due(sys, w, seen, output, limits, due, note);
         if let Some(run) = run.as_deref_mut() {
-            watch_run(sys, run, seen, due, output, limits);
+            watch_run(
+                sys,
+                run,
+                seen,
+                due,
+                output,
+                limits,
+                signals_before != (seen.signals, seen.kills),
+            );
         }
         thread::sleep(GROUP_POLL);
     }
@@ -2639,8 +2666,12 @@ fn watch_run(
     due: &Due,
     output: &HeldOutput,
     limits: Limits,
+    group_just_signalled: bool,
 ) {
-    let _ = run.scan(sys, false);
+    // The pre-signal scan keeps ancestry; the post-signal scan checks which members left the group.
+    if group_just_signalled {
+        let _ = run.scan(sys, false);
+    }
     run.group_signalled(seen.termed_at, seen.killed_at);
     let now = Instant::now();
     let limit = due.limited || due.limit_tried;
@@ -4383,12 +4414,14 @@ pub(crate) mod tests {
             libc::dup2(null.as_raw_fd(), 2);
         }
         drop(null);
-        File::create(ready).unwrap();
+        let ready = PathBuf::from(ready);
+        File::create(&ready).unwrap();
         let life = std::env::var(LEAVING_CHILD_MS)
             .ok()
             .and_then(|ms| ms.parse().ok())
             .unwrap_or(1500);
         thread::sleep(Duration::from_millis(life));
+        File::create(ready.with_extension("expired")).unwrap();
         std::process::exit(0);
     }
 
@@ -4576,17 +4609,32 @@ pub(crate) mod tests {
         let ready = dir.path().join("ready");
         let pid_file = dir.path().join("pid");
         let helper = LeftHelper::new(pid_file.clone());
+        let control = dir.path().join("control");
+        let status = std::process::Command::new(SH)
+            .arg("-c")
+            .arg(format!(
+                "{}wait $!",
+                leaving_child_start(&control, &dir.path().join("control-pid"), false, 0)
+            ))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(
+            control.with_extension("expired").is_file(),
+            "natural exit was not recorded"
+        );
         // A process of this user that the run did not start, in a group of its own.
         let mut bystander = std::process::Command::new("/bin/sleep");
         std::os::unix::process::CommandExt::process_group(bystander.arg("30"), 0);
-        let mut bystander = bystander.spawn().unwrap();
+        let mut bystander = {
+            let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+            Sleeper(bystander.spawn().unwrap())
+        };
         let runner = CommandRunner::new();
         let script = format!(
-            "{}{}sleep 12",
-            leaving_child_start(&ready, &pid_file, false, 30_000),
-            wait_ready(&ready)
+            "{}wait",
+            leaving_child_start(&ready, &pid_file, false, 30_000)
         );
-        let begun = Instant::now();
         let started = start_program_as(
             &runner,
             &dir,
@@ -4600,20 +4648,16 @@ pub(crate) mod tests {
         while !ready.exists() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(20));
         }
-        // Long enough for the owner's scans to read the child while its parent lives.
-        thread::sleep(Duration::from_millis(300));
+        assert!(ready.exists(), "the detached child did not report ready");
         let child = helper.pid();
         runner.cancel(ID).unwrap();
         let (end, _) = started.end();
-        let took = begun.elapsed();
-        let bystander_lived = bystander.try_wait().unwrap().is_none();
-        let _ = bystander.kill();
-        let _ = bystander.wait();
+        let bystander_lived = bystander.0.try_wait().unwrap().is_none();
         assert_eq!(end, Final::Cancelled(Some(128 + libc::SIGTERM)));
         assert!(gone_or_zombie(child), "the cancel ended the child");
         assert!(
-            took < Duration::from_secs(20),
-            "the child did not live out its 30 s: {took:?}"
+            !ready.with_extension("expired").try_exists().unwrap(),
+            "child ended naturally"
         );
         assert!(bystander_lived, "a process the run did not start is spared");
         let output = started.output();
@@ -5407,7 +5451,7 @@ pub(crate) mod tests {
     #[test]
     fn after_the_reap_a_whole_runs_view_is_heard_each_time_it_changes() {
         let dir = tempfile::tempdir().unwrap();
-        let (_path, output, output_end) = held_file(&dir, 0);
+        let (_path, output, _) = held_file(&dir, 0);
         let (mut table, mut run) = leader_alone();
         table.procs.insert(1001, proc(LEADER, 1001, 11));
         table.procs.insert(1002, proc(LEADER, 1002, 12));
@@ -5415,6 +5459,8 @@ pub(crate) mod tests {
         table.procs.remove(&LEADER);
         table.reads_left.insert(1001, 3);
         table.reads_left.insert(1002, 9);
+        let (end, output_end) = mpsc::channel();
+        table.eof_on_listing = Some(end);
         let (seen, due) = (Seen::default(), kill_due_only());
         let at = Watched {
             seen: &seen,
@@ -5436,18 +5482,29 @@ pub(crate) mod tests {
             },
         );
         assert!(settled.group_empty && !settled.bounded && !settled.limited);
-        let pids: Vec<Vec<i32>> = views
-            .iter()
-            .map(|view| view.stragglers.iter().map(|s| s.pid).collect())
-            .collect();
-        assert_eq!(pids, [vec![1001, 1002], vec![1002]], "once per change");
-        assert!(
-            views[0]
-                .stragglers
-                .iter()
-                .all(|s| s.kind == StragglerKind::Tracked)
+        let tracked = |pid, start_us| run_wide::Straggler {
+            pid,
+            program: None,
+            start_us,
+            kind: StragglerKind::Tracked,
+        };
+        let reaped_at = views.first().expect("a settling notification").reaped_at;
+        let view = |output_open, stragglers| run_wide::Settling {
+            reaped_at,
+            stragglers,
+            group_empty: Some(true),
+            output_open,
+            unread: None,
+        };
+        assert_eq!(
+            views,
+            [
+                view(true, vec![tracked(1001, 11), tracked(1002, 12)]),
+                view(false, vec![tracked(1001, 11), tracked(1002, 12)]),
+                view(false, vec![tracked(1002, 12)]),
+            ],
+            "once per change"
         );
-        assert!(!views[0].output_open && views[0].group_empty == Some(true));
     }
 
     #[test]
@@ -5590,6 +5647,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_cancel_before_the_first_scan_keeps_the_detached_child_when_the_leader_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, output, output_end) = held_file(&dir, 0);
+        let (mut table, mut run) = leader_alone();
+        table.procs.insert(1001, proc(LEADER, 1001, 11));
+        table.procs.insert(1002, proc(1, 1002, 12));
+        table.reads_left.insert(1001, 8);
+        table.events.extend([Event::Cancel, Event::Exit]);
+        table.decision.cancel(|| Ok(())).unwrap();
+        let watch = Watch {
+            pid: LEADER,
+            identity: Identity::Proven(ProcInfo {
+                pgid: LEADER,
+                start: 10,
+                ..INFO
+            }),
+            recorded: true,
+            watch: Ok(()),
+        };
+        let ended = own_in(
+            &mut table,
+            &watch,
+            &output_end,
+            &output,
+            KILL_ONLY,
+            &Arc::new(AtomicBool::new(true)),
+            &mut |_| {},
+            Some(&mut run),
+        );
+        assert_eq!(ended.end, Final::Cancelled(Some(0)));
+        assert_eq!(table.sent, [(1001, libc::SIGTERM)]);
+    }
+
+    #[test]
     fn a_cancel_whose_group_sigterm_was_not_sent_still_stops_the_stragglers_before_the_reap() {
         let dir = tempfile::tempdir().unwrap();
         let (_path, output, _output_end) = held_file(&dir, 0);
@@ -5600,12 +5691,14 @@ pub(crate) mod tests {
             grace: Duration::from_secs(3600),
             ..KILL_ONLY
         };
-        watch_run(&mut table, &mut run, &seen, &due, &output, limits);
+        run.scan(&mut table, false);
+        watch_run(&mut table, &mut run, &seen, &due, &output, limits, false);
         assert!(table.sent.is_empty(), "no stop, no signal");
         // The cancel was accepted, but the leader could not be read, so its group got nothing.
         table.decision.cancel(|| Ok(())).unwrap();
         assert_eq!(seen.signals, 0);
-        watch_run(&mut table, &mut run, &seen, &due, &output, limits);
+        run.scan(&mut table, false);
+        watch_run(&mut table, &mut run, &seen, &due, &output, limits, false);
         assert_eq!(table.sent, [(1001, libc::SIGTERM)]);
     }
 
