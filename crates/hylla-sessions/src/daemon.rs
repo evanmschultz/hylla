@@ -1042,11 +1042,19 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// A space ID is kept as supplied and must fit on one list or log line.
+pub fn check_space(space: &str) -> Result<(), String> {
+    if space.is_empty() || space.chars().any(char::is_control) {
+        return Err("a terminal's space must not be empty or hold a control character".into());
+    }
+    Ok(())
+}
+
 /// A name a person can read in one line: something visible, nothing a
 /// terminal would act on, nothing invisible that changes what it shows, and
 /// no longer than the declared limit, so every list that shows it stays quick
 /// and readable.
-fn check_name(name: &str, max_chars: u64) -> Result<(), String> {
+pub fn check_name(name: &str, max_chars: u64) -> Result<(), String> {
     let max = usize::try_from(max_chars).unwrap_or(usize::MAX);
     if name.chars().nth(max).is_some() {
         return Err(format!(
@@ -3195,12 +3203,8 @@ fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), S
         };
         check_name(name, max_chars)?;
     }
-    // A space is an id another program made: it is kept as given and never shaped. It goes into
-    // listing and log lines, which are one line each, so it cannot be empty or break a line.
-    if let Some(space) = &open.space
-        && (space.is_empty() || space.chars().any(char::is_control))
-    {
-        return Err("a terminal's space must not be empty or hold a control character".into());
+    if let Some(space) = &open.space {
+        check_space(space)?;
     }
     // An ordinary session is listed at once, so it takes its place now, under the registry lock
     // held from here to its insert. One made for a space takes it once it is ready.

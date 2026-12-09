@@ -412,6 +412,12 @@ impl Asks {
             .recv_timeout(SETTINGS_WAIT)
             .map_err(|_| command_refused("settings-unreadable", SETTINGS_UNREADABLE_WORDS))?
             .map_err(|(code, words)| command_refused(code, words))?;
+        hylla_sessions::daemon::check_name(&ask.name, bounds.name_max_chars.get())
+            .map_err(|why| command_refused("invalid-name", why))?;
+        if let Some(space) = &ask.space {
+            hylla_sessions::daemon::check_space(space)
+                .map_err(|why| command_refused("invalid-space", why))?;
+        }
         let account =
             (self.account)().map_err(|e| command_refused("account-unreadable", e.to_string()))?;
         let mut other_same_name: Vec<u32> = hylla_sessions::list(&self.socket, WAIT)

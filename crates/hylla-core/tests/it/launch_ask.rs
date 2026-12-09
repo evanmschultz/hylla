@@ -486,6 +486,45 @@ fn a_named_terminal_start_refuses_invalid_input_before_opening_a_tab() {
 }
 
 #[test]
+fn invalid_terminal_name_or_space_leaves_the_first_number_available() {
+    use hylla_sessions::{TerminalStartAnswer, TerminalStartAsk, terminal_start};
+    let rig = Rig::new(true);
+    let start = |name: &str, space: Option<&str>| {
+        terminal_start(
+            &rig.socket,
+            &TerminalStartAsk {
+                name: name.into(),
+                space: space.map(str::to_owned),
+                folder: rig.root().to_str().unwrap().into(),
+                asker: None,
+                command: hylla_sessions::proto::TerminalStartCommand::Shell(":".into()),
+            },
+            CONNECT,
+        )
+        .expect("start answer")
+    };
+    let long_name = "a".repeat(4096);
+    for (name, space, field) in [
+        ("", None, "invalid-name"),
+        ("bad\tname", None, "invalid-name"),
+        (&long_name[..], None, "invalid-name"),
+        ("valid", Some(""), "invalid-space"),
+    ] {
+        let answer = start(name, space);
+        assert!(
+            matches!(&answer, TerminalStartAnswer::Refused { code, .. } if code == field),
+            "{field}: {answer:?}"
+        );
+        assert!(list(&rig.socket, CALL).unwrap().is_empty());
+    }
+    let answer = start("valid", None);
+    assert!(
+        matches!(answer, TerminalStartAnswer::Opened { terminal: 1, .. }),
+        "{answer:?}"
+    );
+}
+
+#[test]
 fn a_named_terminal_start_runs_each_command_once_and_reports_the_prior_number() {
     use hylla_sessions::{Client, TerminalStartAnswer, TerminalStartAsk, terminal_start};
 

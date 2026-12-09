@@ -556,7 +556,7 @@ fn start(
         Ok(TerminalStartAnswer::Refused { code, words }) => {
             let details = Some(serde_json::json!({ "hylla_error": code }));
             Err(match code.as_str() {
-                "invalid-command" | "invalid-folder" => {
+                "invalid-command" | "invalid-folder" | "invalid-name" | "invalid-space" => {
                     rmcp::ErrorData::invalid_params(words, details)
                 }
                 _ => rmcp::ErrorData::internal_error(words, details),
