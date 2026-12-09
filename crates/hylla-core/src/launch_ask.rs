@@ -347,7 +347,14 @@ impl Asks {
                 "folder cannot contain NUL, CR or LF",
             ));
         }
-        if !std::path::Path::new(&ask.folder).is_dir() {
+        let folder = std::path::Path::new(&ask.folder);
+        if !folder.is_absolute() {
+            return Err(command_refused(
+                "invalid-folder",
+                "folder must be an absolute path",
+            ));
+        }
+        if !folder.is_dir() {
             return Err(command_refused(
                 "invalid-folder",
                 "folder must be an existing directory",

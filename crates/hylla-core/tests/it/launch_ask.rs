@@ -447,6 +447,7 @@ fn a_named_terminal_start_refuses_invalid_input_before_opening_a_tab() {
         fs::create_dir(rig.root().join(folder)).expect("make the folder with a line break");
     }
     for (case, folder, command, field) in [
+        ("relative folder", ".", ":", "folder"),
         ("missing folder", "absent", ":", "folder"),
         ("empty command", "lane", "", "command"),
         ("NUL in command", "lane", ":\0:", "command"),
@@ -458,7 +459,11 @@ fn a_named_terminal_start_refuses_invalid_input_before_opening_a_tab() {
     ] {
         let ask = TerminalStartAsk {
             name: "build".to_owned(),
-            folder: rig.root().join(folder).to_str().expect("utf-8").to_owned(),
+            folder: if folder == "." {
+                folder.to_owned()
+            } else {
+                rig.root().join(folder).to_str().expect("utf-8").to_owned()
+            },
             command: command.to_owned(),
             space: None,
             asker: None,
