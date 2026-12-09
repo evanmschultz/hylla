@@ -5462,18 +5462,29 @@ pub(crate) mod tests {
             },
         );
         assert!(settled.group_empty && !settled.bounded && !settled.limited);
-        let pids: Vec<Vec<i32>> = views
-            .iter()
-            .map(|view| view.stragglers.iter().map(|s| s.pid).collect())
-            .collect();
-        assert_eq!(pids, [vec![1001, 1002], vec![1002]], "once per change");
-        assert!(
-            views[0]
-                .stragglers
-                .iter()
-                .all(|s| s.kind == StragglerKind::Tracked)
+        let tracked = |pid, start_us| run_wide::Straggler {
+            pid,
+            program: None,
+            start_us,
+            kind: StragglerKind::Tracked,
+        };
+        let reaped_at = views.first().expect("a settling notification").reaped_at;
+        let view = |output_open, stragglers| run_wide::Settling {
+            reaped_at,
+            stragglers,
+            group_empty: Some(true),
+            output_open,
+            unread: None,
+        };
+        assert_eq!(
+            views,
+            [
+                view(true, vec![tracked(1001, 11), tracked(1002, 12)]),
+                view(false, vec![tracked(1001, 11), tracked(1002, 12)]),
+                view(false, vec![tracked(1002, 12)]),
+            ],
+            "once per change"
         );
-        assert!(!views[0].output_open && views[0].group_empty == Some(true));
     }
 
     #[test]
