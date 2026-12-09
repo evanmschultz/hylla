@@ -2,6 +2,7 @@ import {
   desktopSession,
   thisDevice,
 } from "@/modules/sidebar/lib/desktopSession";
+import { useSpaces } from "@/modules/spaces/lib/useSpaces";
 import type { Tab } from "@/modules/tabs";
 import {
   keptLeafFor,
@@ -76,7 +77,10 @@ export function useTerminalsOpenedElsewhere(
         if (kept !== null) {
           fillKeptLeaf(kept, opened.id);
         } else {
-          adoptRef.current(opened.id, opened.space);
+          const destination = useSpaces
+            .getState()
+            .spaces.find((s) => s.id === opened.space);
+          adoptRef.current(opened.id, destination?.id);
         }
       });
     });
