@@ -1331,20 +1331,33 @@ fn a_closed_shell_still_running_is_forgotten_when_it_ends_in_the_new_daemon() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
     let mut old = Daemon::start(&socket, None);
-    let mut stubborn = Client::open(&socket, &shell("stubborn"), TIMEOUT).expect("open");
+    let release = dir.path().join("release");
+    fifo(&release);
+    // The shell reads EOF when this handle drops, including on unwind.
+    let hold = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&release)
+        .expect("hold the shell's exit");
+    let mut open = shell("stubborn");
+    open.cwd = Some(dir.path().to_str().expect("a UTF-8 folder").to_owned());
+    let mut stubborn = Client::open(&socket, &open, TIMEOUT).expect("open");
     stubborn
-        .send(b"trap '' HUP; echo tr$((1+1))apped; sleep 1.5; exit 4\n")
+        .send(b"exec 9<release; trap '' HUP; echo tr$((1+1))apped; read -r line <&9; exit 4\n")
         .expect("send");
     read_until(&mut stubborn, "tr2apped");
     let pid = stubborn.attached().pid;
     stubborn.close().expect("close");
-    thread::sleep(Duration::from_millis(100));
+    listed_until(&socket, "the old daemon to record the close", |_| {
+        hylla_sessions::list_closed(&socket, TIMEOUT).expect("closed sessions") == ["stubborn"]
+    });
     assert!(alive(pid), "the shell was meant to ignore its hang-up");
     drop(stubborn);
     let new_pid = hand_over(&socket, 10_000).expect("the handover");
     let _new = Adopted::new(new_pid);
     old.handed_over();
     assert!(alive(pid), "the handover ended a closed shell early");
+    drop(hold);
     listed_until(&socket, "the closed shell gone", <[Listed]>::is_empty);
     // Reaped a moment after its exit is reported, by whoever inherited it.
     if let Err(lingering) = reaped_within(pid, REAPED_AFTER_EXIT) {
