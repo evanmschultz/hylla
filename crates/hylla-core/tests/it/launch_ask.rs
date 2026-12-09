@@ -525,6 +525,25 @@ fn invalid_terminal_name_or_space_leaves_the_first_number_available() {
 }
 
 #[test]
+fn a_shell_that_ends_before_input_reports_no_started_terminal() {
+    use hylla_sessions::{TerminalStartAnswer, TerminalStartAsk, terminal_start};
+    let rig = Rig::new(true);
+    program(&shell_path(rig.root()), "#!/bin/sh\nexit 0\n");
+    let ask = TerminalStartAsk {
+        name: "silent".into(),
+        folder: rig.root().to_str().unwrap().into(),
+        command: hylla_sessions::proto::TerminalStartCommand::Shell(":".into()),
+        space: None,
+        asker: None,
+    };
+    let answer = terminal_start(&rig.socket, &ask, CONNECT).expect("start answer");
+    assert!(
+        matches!(&answer, TerminalStartAnswer::Refused { code, .. } if code == "terminal-not-started"),
+        "{answer:?}"
+    );
+}
+
+#[test]
 fn a_named_terminal_start_runs_each_command_once_and_reports_the_prior_number() {
     use hylla_sessions::{Client, TerminalStartAnswer, TerminalStartAsk, terminal_start};
 

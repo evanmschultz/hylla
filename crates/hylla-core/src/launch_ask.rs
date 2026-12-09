@@ -460,14 +460,15 @@ impl Asks {
                 terminal,
                 other_same_name,
             },
-            Outcome::Unknown(_) | Outcome::NotTyped(_) => TerminalStartAnswer::Unknown {
+            Outcome::Unknown(_) => TerminalStartAnswer::Unknown {
                 terminal,
                 other_same_name,
                 words: outcome.to_string(),
             },
-            Outcome::NotTried(_) | Outcome::NotCreated(_) | Outcome::Existing => {
-                command_refused("terminal-not-started", outcome.to_string())
-            }
+            Outcome::NotTyped(_)
+            | Outcome::NotTried(_)
+            | Outcome::NotCreated(_)
+            | Outcome::Existing => command_refused("terminal-not-started", outcome.to_string()),
         })
     }
 }
