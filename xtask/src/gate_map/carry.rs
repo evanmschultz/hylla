@@ -1448,7 +1448,14 @@ mod tests {
                 );
             }
             let main = parse(&case.main);
-            for k in ["test_parts", "test_packages", "mac_packages", "e2e"] {
+            for k in [
+                "test_parts",
+                "test_packages",
+                "archive_packages",
+                "test_filter",
+                "mac_packages",
+                "e2e",
+            ] {
                 assert_eq!(lines[k], main[k], "{}: {k} is the main plan's", case.name);
             }
             assert_eq!(
