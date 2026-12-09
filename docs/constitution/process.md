@@ -18,7 +18,7 @@ subject-line ONLY, ≤~72 chars, lowercase except proper nouns/acronyms; doesn't
 
 **A BRANCH IS TRASH THE MOMENT ITS WORK IS MERGED. CLEAN IT UP (dev-ruled 2026-09-10).** Each unit of work
 gets its OWN branch; when the work is done the branch is MERGED and then DELETED. Its worktree is
-a standing slot that the next branch reuses (AGENTS.md, "Git and worktrees"). **You create one when you need it and you delete it when the work is merged** — there is no
+released with it on /Volumes/HyllaBuild or /Volumes/HyllaGate, and on /Volumes/Theseus is a standing slot that the next branch reuses (AGENTS.md, "Git and worktrees"). **You create one when you need it and you delete it when the work is merged** — there is no
 third state, and "keep it, we might want a branch later" is not a reason. **WHY, and this is the whole
 argument:** someone starting new work CANNOT KNOW what other open branches exist or what they
 were for, so kept-around branches accumulate into a mess that silently misleads the next person. A
