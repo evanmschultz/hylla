@@ -1,0 +1,4092 @@
+{
+ "source": "hylla-overview.html",
+ "made_by": "claude-opus-5-5",
+ "cross": [
+  {
+   "from": "all-breath-files",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#files",
+   "why": "Which files exist"
+  },
+  {
+   "from": "all-breath-same-schema",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#same-schema",
+   "why": "Board, section 1"
+  },
+  {
+   "from": "all-breath-only-grows",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "Board growth"
+  },
+  {
+   "from": "all-breath-only-grows",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "Corpus growth"
+  },
+  {
+   "from": "all-breath-concepts",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#where-concepts-sit",
+   "why": "Where concepts sit"
+  },
+  {
+   "from": "all-work-db",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#same-schema",
+   "why": "work.db box on the map"
+  },
+  {
+   "from": "all-work-db",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#card-on-disk",
+   "why": "Card on disk"
+  },
+  {
+   "from": "all-work-nodes",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#card-on-disk",
+   "why": "nodes box and the 18 work.* kinds"
+  },
+  {
+   "from": "all-work-edges",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#tables",
+   "why": "edges box on the map"
+  },
+  {
+   "from": "all-work-side",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#tables",
+   "why": "side box on the map"
+  },
+  {
+   "from": "all-work-move",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#move-example",
+   "why": "a move, worked example"
+  },
+  {
+   "from": "all-work-kept",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "Board growth"
+  },
+  {
+   "from": "all-work-reads",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#reader",
+   "why": "What a reader does (board)"
+  },
+  {
+   "from": "all-board-actions-in",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#move-example",
+   "why": "inputs box: board actions"
+  },
+  {
+   "from": "all-hylla-db",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#files",
+   "why": "hylla.db box on the map"
+  },
+  {
+   "from": "all-corpus-rows",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#node-edge-rows",
+   "why": "A node and an edge, as rows"
+  },
+  {
+   "from": "all-corpus-summaries",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#three-ingests",
+   "why": "Enrichment writes a summary"
+  },
+  {
+   "from": "all-corpus-embeddings",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "node_embeddings box"
+  },
+  {
+   "from": "all-concept-nodes",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#where-concepts-sit",
+   "why": "concept nodes box"
+  },
+  {
+   "from": "all-concept-nodes",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-a-concept-is",
+   "why": "What a concept is"
+  },
+  {
+   "from": "all-corpus-axes",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#three-axes",
+   "why": "axes box"
+  },
+  {
+   "from": "all-corpus-kept",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "Corpus growth"
+  },
+  {
+   "from": "all-ingest-in",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#three-ingests",
+   "why": "Three ingests"
+  },
+  {
+   "from": "all-no-rows-cross",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#same-schema",
+   "why": "Board, section 1"
+  },
+  {
+   "from": "all-settings-db",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#files",
+   "why": "settings.db box"
+  },
+  {
+   "from": "all-audit-db",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#files",
+   "why": "audit.db box"
+  },
+  {
+   "from": "all-blobs",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#files",
+   "why": "blobs/ box"
+  },
+  {
+   "from": "all-concept-mapping",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-runs-today",
+   "why": "What runs today"
+  },
+  {
+   "from": "all-page-board",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "",
+   "why": "The board database page"
+  },
+  {
+   "from": "all-page-corpus",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "",
+   "why": "The corpus databases page"
+  },
+  {
+   "from": "all-page-concepts",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "",
+   "why": "Concept mapping page"
+  },
+  {
+   "from": "all-idea-node",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#card-on-disk",
+   "why": "A card is one node"
+  },
+  {
+   "from": "all-idea-node",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#node-edge-rows",
+   "why": "A node and an edge, as rows"
+  },
+  {
+   "from": "all-idea-node",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-a-concept-is",
+   "why": "A concept is one node"
+  },
+  {
+   "from": "all-idea-edge",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#tables",
+   "why": "Board edges: on, answers, child_of …"
+  },
+  {
+   "from": "all-idea-edge",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#node-edge-rows",
+   "why": "Edge families and kinds"
+  },
+  {
+   "from": "all-idea-edge",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-a-concept-is",
+   "why": "expresses and analogous-to"
+  },
+  {
+   "from": "all-idea-kind",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#card-on-disk",
+   "why": "The 18 work.* kinds"
+  },
+  {
+   "from": "all-idea-kind",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#node-edge-rows",
+   "why": "code.*, doc.Section, …"
+  },
+  {
+   "from": "all-idea-kind",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-a-concept-is",
+   "why": "concept.Concept and its helpers"
+  },
+  {
+   "from": "all-idea-content",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#card-on-disk",
+   "why": "The whole card as JSON"
+  },
+  {
+   "from": "all-idea-content",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#node-edge-rows",
+   "why": "The file or section text"
+  },
+  {
+   "from": "all-idea-content",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-a-concept-is",
+   "why": "The concept's summary"
+  },
+  {
+   "from": "all-idea-version-window",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#card-on-disk",
+   "why": "Write number on a card row"
+  },
+  {
+   "from": "all-idea-version-window",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#node-edge-rows",
+   "why": "Window on node and edge rows"
+  },
+  {
+   "from": "all-idea-version-window",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-a-concept-is",
+   "why": "Snapshot bands (deeper dive)"
+  },
+  {
+   "from": "all-idea-snapshot",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#card-on-disk",
+   "why": "Write numbers"
+  },
+  {
+   "from": "all-idea-snapshot",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#three-axes",
+   "why": "Snapshot axis"
+  },
+  {
+   "from": "all-idea-snapshot",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-a-concept-is",
+   "why": "Concepts at bands 1M and 2M"
+  },
+  {
+   "from": "all-idea-release",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#three-axes",
+   "why": "Version axis and the naming trap"
+  },
+  {
+   "from": "all-idea-snapshots-table",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#tables",
+   "why": "snapshots in the table map"
+  },
+  {
+   "from": "all-idea-snapshots-table",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#three-axes",
+   "why": "Wall time"
+  },
+  {
+   "from": "all-idea-closed-row",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "What is kept forever (board)"
+  },
+  {
+   "from": "all-idea-closed-row",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "What is kept forever (corpus)"
+  },
+  {
+   "from": "all-idea-closed-row",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-a-concept-is",
+   "why": "Refine at band 2"
+  },
+  {
+   "from": "all-idea-reading",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#reader",
+   "why": "What a reader does (board)"
+  },
+  {
+   "from": "all-idea-reading",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#reader",
+   "why": "What a reader does (corpus)"
+  },
+  {
+   "from": "all-idea-growth",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "Board growth"
+  },
+  {
+   "from": "all-idea-growth",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "Corpus growth"
+  },
+  {
+   "from": "all-idea-summary",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#three-ingests",
+   "why": "Enrichment writes a summary"
+  },
+  {
+   "from": "all-idea-summary",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-a-concept-is",
+   "why": "Concepts are made from summaries"
+  },
+  {
+   "from": "all-idea-embedding",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "Board vectors kept"
+  },
+  {
+   "from": "all-idea-embedding",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "Corpus vectors per facet"
+  },
+  {
+   "from": "all-idea-embedding",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-runs-today",
+   "why": "Embeddings prefilter for the judge"
+  },
+  {
+   "from": "all-idea-keyword-index",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "Keyword index (Legacy)"
+  },
+  {
+   "from": "all-idea-keyword-index",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#reader",
+   "why": "Keyword search"
+  },
+  {
+   "from": "all-idea-concept",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#node-edge-rows",
+   "why": "scope_kind corpus"
+  },
+  {
+   "from": "all-idea-concept",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-a-concept-is",
+   "why": "What a concept is"
+  },
+  {
+   "from": "all-idea-scope",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#same-schema",
+   "why": "The row key"
+  },
+  {
+   "from": "all-idea-scope",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#node-edge-rows",
+   "why": "scope_kind"
+  },
+  {
+   "from": "all-idea-scope",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#where-concepts-sit",
+   "why": "Where concepts sit"
+  },
+  {
+   "from": "all-idea-artifact",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#same-schema",
+   "why": "The row key"
+  },
+  {
+   "from": "all-idea-artifact",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#tables",
+   "why": "artifacts table (the head)"
+  },
+  {
+   "from": "all-idea-artifact",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#question-1",
+   "why": "\"the artifact's database\""
+  },
+  {
+   "from": "all-idea-branch",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#card-on-disk",
+   "why": "branch in the card JSON, on_branch edge"
+  },
+  {
+   "from": "all-idea-branch",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "A second branch writes every row again"
+  },
+  {
+   "from": "all-idea-branch",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-a-concept-is",
+   "why": "Empty on concept nodes"
+  },
+  {
+   "from": "all-idea-card",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#card-on-disk",
+   "why": "What one card looks like"
+  },
+  {
+   "from": "all-idea-card",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#files",
+   "why": "work.db in the file list"
+  },
+  {
+   "from": "all-idea-card",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#drop-14",
+   "why": "The fourteen concept cards"
+  },
+  {
+   "from": "all-idea-link",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#card-on-disk",
+   "why": "links in the card JSON"
+  },
+  {
+   "from": "all-idea-link",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#node-edge-rows",
+   "why": "Edges"
+  },
+  {
+   "from": "all-idea-link",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-a-concept-is",
+   "why": "expresses edges"
+  },
+  {
+   "from": "all-idea-schema-stamp",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#same-schema",
+   "why": "Legacy and Compact"
+  },
+  {
+   "from": "all-idea-schema-stamp",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#tables",
+   "why": "Schema version 3"
+  },
+  {
+   "from": "all-idea-settings-db",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#tables",
+   "why": "Board columns and names"
+  },
+  {
+   "from": "all-idea-settings-db",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#files",
+   "why": "Which files exist"
+  },
+  {
+   "from": "all-idea-settings-db",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#where-concepts-sit",
+   "why": "Analogy policy row"
+  },
+  {
+   "from": "all-idea-audit-db",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#files",
+   "why": "audit.db tables"
+  },
+  {
+   "from": "all-idea-audit-db",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#question-1",
+   "why": "Question 1"
+  },
+  {
+   "from": "all-idea-your-words",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#your-words",
+   "why": "Board"
+  },
+  {
+   "from": "all-idea-your-words",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#design-gaps",
+   "why": "Corpus"
+  },
+  {
+   "from": "all-idea-your-words",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#your-words",
+   "why": "Concepts"
+  },
+  {
+   "from": "all-misfit-1",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#card-on-disk",
+   "why": "board: write numbers"
+  },
+  {
+   "from": "all-misfit-1",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#three-axes",
+   "why": "corpus: the naming trap"
+  },
+  {
+   "from": "all-misfit-2",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#one-breath",
+   "why": "board: one breath, item 2"
+  },
+  {
+   "from": "all-misfit-2",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#three-ingests",
+   "why": "corpus: enrichment in place"
+  },
+  {
+   "from": "all-misfit-3",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#card-on-disk",
+   "why": "board"
+  },
+  {
+   "from": "all-misfit-3",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "corpus"
+  },
+  {
+   "from": "all-misfit-3",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-a-concept-is",
+   "why": "concepts"
+  },
+  {
+   "from": "all-misfit-4",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#files",
+   "why": "corpus: which files exist"
+  },
+  {
+   "from": "all-misfit-4",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#question-1",
+   "why": "concepts: question 1"
+  },
+  {
+   "from": "all-misfit-5",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#where-concepts-sit",
+   "why": "concepts"
+  },
+  {
+   "from": "all-misfit-5",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#files",
+   "why": "corpus"
+  },
+  {
+   "from": "all-misfit-5",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#same-schema",
+   "why": "board"
+  },
+  {
+   "from": "all-misfit-6",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "board"
+  },
+  {
+   "from": "all-misfit-6",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "corpus"
+  },
+  {
+   "from": "all-misfit-7",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#tables",
+   "why": "board"
+  },
+  {
+   "from": "all-misfit-7",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#files",
+   "why": "corpus"
+  },
+  {
+   "from": "all-misfit-7",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#where-concepts-sit",
+   "why": "concepts"
+  },
+  {
+   "from": "all-misfit-8",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#reader",
+   "why": "corpus"
+  },
+  {
+   "from": "all-misfit-8",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#reader",
+   "why": "board"
+  },
+  {
+   "from": "all-misfit-9",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#three-axes",
+   "why": "corpus"
+  },
+  {
+   "from": "all-misfit-9",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-a-concept-is",
+   "why": "concepts"
+  },
+  {
+   "from": "all-misfit-10",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#question-1",
+   "why": "concepts: question 1"
+  },
+  {
+   "from": "all-misfit-10",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#files",
+   "why": "corpus: audit.db"
+  },
+  {
+   "from": "all-misfit-11",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#tables",
+   "why": "board"
+  },
+  {
+   "from": "all-misfit-11",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#node-edge-rows",
+   "why": "corpus"
+  },
+  {
+   "from": "all-misfit-11",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-a-concept-is",
+   "why": "concepts"
+  },
+  {
+   "from": "all-misfit-12",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#what-runs-today",
+   "why": "concepts"
+  },
+  {
+   "from": "all-misfit-12",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#kept-forever",
+   "why": "corpus vectors"
+  },
+  {
+   "from": "all-q1",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#question-1",
+   "why": "Concepts, question 1"
+  },
+  {
+   "from": "all-q2",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#question-2",
+   "why": "Concepts, question 2"
+  },
+  {
+   "from": "all-q3",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#question-3",
+   "why": "Concepts, question 3"
+  },
+  {
+   "from": "all-q-hier",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#routes-compared",
+   "why": "Concepts, routes compared"
+  },
+  {
+   "from": "all-q-drop14",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#drop-14",
+   "why": "Concepts, the fourteen cards"
+  },
+  {
+   "from": "all-q-concept-words",
+   "to_page": "concept-mapping-explained.html",
+   "to_anchor": "#your-words",
+   "why": "Concepts, your words beside the code"
+  },
+  {
+   "from": "all-q-board-words",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#your-words",
+   "why": "Board, your words beside the code"
+  },
+  {
+   "from": "all-q-corpus-gaps",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#design-gaps",
+   "why": "Corpus, where the code is not yet the design"
+  }
+ ],
+ "nodes": [
+  {
+   "id": "all-overview",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Hylla storage and concept mapping",
+   "one_line": "One map over three pages: board database, corpus databases, concept mapping.",
+   "short": "Hylla keeps its data in four SQLite files and a blob folder. The board and the corpus share one schema in separate files. Concepts are more nodes in the corpus file, by inference.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "This overview is read from the three topic pages and from the code of the main checkout (commit 0a124040b)."
+    },
+    {
+     "type": "text",
+     "text": "No database file was opened. Nothing was built or run."
+    },
+    {
+     "type": "text",
+     "text": "The topic pages' facts were not changed; code lines marked [code] were read for this page."
+    },
+    {
+     "type": "text",
+     "text": "Written by a helper running on Claude Opus 5.5 (claude-opus-5-5)."
+    },
+    {
+     "type": "list",
+     "items": [
+      "Sections: the whole thing in one breath; 1. The map; 2. The three pages; 3. The shared ideas; 4. Where the three do not fit together; 5. Open questions for the developer."
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html header and footer",
+    "commit 0a124040b"
+   ],
+   "parent": null
+  },
+  {
+   "id": "all-evidence-marks",
+   "area": "overview",
+   "kind": "rule",
+   "title": "Evidence marks on this page",
+   "one_line": "[code] read in source; [pages] taken from topic pages; not proven: not settled.",
+   "short": "[code] means read in the source for this page, with file and line. [pages] means taken from the topic pages, which give their own evidence. \"not proven\" means not settled.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Mark on the page",
+      "Meaning",
+      "evidence value used here"
+     ],
+     "rows": [
+      [
+       "[code]",
+       "read in the source for this page, file and line given",
+       "code"
+      ],
+      [
+       "[pages]",
+       "taken from the topic pages, which give their own evidence",
+       "research"
+      ],
+      [
+       "not proven",
+       "not settled",
+       "not-proven"
+      ],
+      [
+       "inference",
+       "reasoned from what the pages say, not read anywhere",
+       "not-proven"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html header"
+   ],
+   "parent": "all-overview"
+  },
+  {
+   "id": "all-one-breath",
+   "area": "overview",
+   "kind": "idea",
+   "title": "The whole thing in one breath",
+   "one_line": "Five points: files, shared schema, only growth, concepts as nodes, open questions.",
+   "short": "Four SQLite files; board and corpus share one schema; changes add rows and nothing shrinks; concepts are corpus nodes; questions wait on the developer.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#one-breath"
+   ],
+   "parent": "all-overview"
+  },
+  {
+   "id": "all-breath-files",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Four SQLite files, one folder",
+   "one_line": "Hylla keeps hylla.db, work.db, settings.db and audit.db, plus a blobs/ folder.",
+   "short": "All sit in one data folder by default. hylla.db is the corpus, work.db the board. The setting storage.db_path can move hylla.db elsewhere. blobs/ holds document bytes.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "hylla.db: the corpus",
+      "work.db: the board",
+      "settings.db",
+      "audit.db",
+      "blobs/: a folder of document bytes",
+      "Setting storage.db_path can move hylla.db elsewhere."
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#one-breath item 1",
+    "corpus-databases-explained.html#files"
+   ],
+   "parent": "all-one-breath"
+  },
+  {
+   "id": "all-breath-same-schema",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Board and corpus share schema",
+   "one_line": "Corpus and board run the same schema and storage code, in separate files.",
+   "short": "Everything is a row in nodes or edges. Each row is one version with a window. Because the files are separate, a corpus search never returns a card.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#one-breath item 2",
+    "board-database-explained.html#same-schema"
+   ],
+   "parent": "all-one-breath"
+  },
+  {
+   "id": "all-breath-only-grows",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Both files only grow",
+   "one_line": "A change closes the old row and inserts a new copy; nothing shrinks the files.",
+   "short": "Normal work deletes no closed row and nothing runs VACUUM (SQLite's file compaction). One exception the corpus page names: enrichment writes its summary into the open row in place.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#one-breath item 3",
+    "board-database-explained.html#kept-forever",
+    "corpus-databases-explained.html#kept-forever"
+   ],
+   "parent": "all-one-breath"
+  },
+  {
+   "id": "all-breath-concepts",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "Concepts are more nodes",
+   "one_line": "Concepts are nodes in a corpus-wide scope, linked back to code by expresses edges.",
+   "short": "A model makes them from the summaries enrichment wrote. They sit in hylla.db by inference. The board holds no concepts; it holds the cards about the work.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "hylla-overview.html#one-breath item 4",
+    "concept-mapping-explained.html#where-concepts-sit"
+   ],
+   "parent": "all-one-breath"
+  },
+  {
+   "id": "all-breath-open",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Open for the developer",
+   "one_line": "Three concept questions, and on each page where code differs from his words.",
+   "short": "The concept page asks three questions with reply forms. Each page also lists places where the code differs from the developer's words.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#one-breath item 5",
+    "hylla-overview.html#open-questions"
+   ],
+   "parent": "all-one-breath"
+  },
+  {
+   "id": "all-map",
+   "area": "overview",
+   "kind": "idea",
+   "title": "The map of files and flows",
+   "one_line": "Four SQLite files and a blob folder; arrows show what writes and reads what.",
+   "short": "work.db holds the board. hylla.db holds the corpus and, by inference, the concept nodes. settings.db and audit.db sit beside them. Every box links to the page that explains it.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Colours on the picture: board, corpus, concepts, other files and inputs."
+    },
+    {
+     "type": "text",
+     "text": "Solid arrows carry data. Dashed arrows are rules read, or a link still open."
+    },
+    {
+     "type": "text",
+     "text": "One data folder by default: four SQLite files and blobs/."
+    },
+    {
+     "type": "text",
+     "text": "The page also gives \"The map in words\", a list that says the same as the picture."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#map",
+    "hylla-overview.html#map-in-words"
+   ],
+   "parent": "all-overview"
+  },
+  {
+   "id": "all-wal-shm",
+   "area": "overview",
+   "kind": "rule",
+   "title": "WAL and SHM files beside each",
+   "one_line": "Each SQLite file keeps its -wal and -shm files beside it.",
+   "short": "The -wal file is SQLite's write-ahead log; the -shm file is its shared-memory index. Both sit next to each database file.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#map svg"
+   ],
+   "parent": "all-map"
+  },
+  {
+   "id": "all-work-db",
+   "area": "board",
+   "kind": "file",
+   "title": "work.db: the board",
+   "one_line": "The board file: cards, comments, column guards and order lists, all as nodes.",
+   "short": "Links between them are edges. Side tables hold a keyword index, receipts and an embedding queue. Board actions from agents and the developer write here.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "All rows use artifact hylla.work and branch main."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-work/src/lib.rs:132-133",
+    "board-database-explained.html#same-schema",
+    "board-database-explained.html#card-on-disk"
+   ],
+   "parent": "all-map"
+  },
+  {
+   "id": "all-work-artifact-branch",
+   "area": "board",
+   "kind": "rule",
+   "title": "One artifact, one branch",
+   "one_line": "Every board row has artifact hylla.work and branch main, fixed in code.",
+   "short": "The constants are WORK_ARTIFACT_ID and WORK_BRANCH. A card names its git branch elsewhere: inside its JSON and by an on_branch edge.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "hylla-work/src/lib.rs:132-133 (WORK_ARTIFACT_ID, WORK_BRANCH)"
+   ],
+   "parent": "all-work-db"
+  },
+  {
+   "id": "all-work-nodes",
+   "area": "board",
+   "kind": "table",
+   "title": "Board nodes table",
+   "one_line": "In nodes, one row is one version of a card, comment, column guard or order list.",
+   "short": "Row kinds include work.card (its column is inside the JSON), work.comment, work.column (a guard) and work.order (a whole list). The board has 18 work.* kinds.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "work.card: the card; its column sits inside the JSON",
+      "work.comment",
+      "work.column: a guard",
+      "work.order: a whole list",
+      "… (the board page lists all 18 work.* kinds)"
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#card-on-disk"
+   ],
+   "parent": "all-work-db"
+  },
+  {
+   "id": "all-work-card",
+   "area": "board",
+   "kind": "row-kind",
+   "title": "work.card: one card",
+   "one_line": "A card is one work.card node in work.db; its column is inside its JSON.",
+   "short": "Its content is the whole card as JSON, including its links list and its git branch.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#card-on-disk"
+   ],
+   "parent": "all-work-nodes"
+  },
+  {
+   "id": "all-work-comment",
+   "area": "board",
+   "kind": "row-kind",
+   "title": "work.comment",
+   "one_line": "A comment on a card is its own node.",
+   "short": "A comment is a work.comment row in the nodes table, versioned like a card.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#card-on-disk"
+   ],
+   "parent": "all-work-nodes"
+  },
+  {
+   "id": "all-work-column",
+   "area": "board",
+   "kind": "row-kind",
+   "title": "work.column: a guard",
+   "one_line": "A column guard is a work.column node.",
+   "short": "The declared columns and their names come from settings.db.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#card-on-disk"
+   ],
+   "parent": "all-work-nodes"
+  },
+  {
+   "id": "all-work-order",
+   "area": "board",
+   "kind": "row-kind",
+   "title": "work.order: a whole list",
+   "one_line": "An order list is one work.order node holding the whole list.",
+   "short": "The map labels it \"a whole list\": one node holds the full order.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#card-on-disk"
+   ],
+   "parent": "all-work-nodes"
+  },
+  {
+   "id": "all-work-edges",
+   "area": "board",
+   "kind": "table",
+   "title": "Board edges table",
+   "one_line": "Board links are edges: on, answers, child_of, refers_to, duty_of and more.",
+   "short": "In storage they are written as family depends_on, with the board word as relation kind.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "on",
+      "answers",
+      "child_of",
+      "refers_to",
+      "duty_of",
+      "…"
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#tables",
+    "hylla-work/src/lib.rs:349, 5134"
+   ],
+   "parent": "all-work-db"
+  },
+  {
+   "id": "all-work-side",
+   "area": "board",
+   "kind": "table",
+   "title": "Board side tables",
+   "one_line": "Side tables hold the keyword index, receipts, embed queue and node_embeddings.",
+   "short": "These sit beside nodes and edges in work.db. The keyword index is nodes_fts; node_embeddings holds board vectors, and closed vectors are kept.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "keyword index (nodes_fts)",
+      "receipts",
+      "embed queue",
+      "node_embeddings"
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#tables"
+   ],
+   "parent": "all-work-db"
+  },
+  {
+   "id": "all-work-move",
+   "area": "board",
+   "kind": "action",
+   "title": "A move writes rows",
+   "one_line": "Moving a card closes 2–3 rows and adds 4–5 rows.",
+   "short": "Nothing is changed in place by a board action: old rows get an end, new copies are inserted.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#move-example"
+   ],
+   "parent": "all-work-db"
+  },
+  {
+   "id": "all-work-kept",
+   "area": "board",
+   "kind": "rule",
+   "title": "Closed board rows kept",
+   "one_line": "Closed board rows stay in work.db, and no VACUUM runs.",
+   "short": "So the board file only grows.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#kept-forever"
+   ],
+   "parent": "all-work-db"
+  },
+  {
+   "id": "all-work-reads",
+   "area": "board",
+   "kind": "action",
+   "title": "Board reads at a pin",
+   "one_line": "A board read keeps the open rows at a pin (one write number).",
+   "short": "A pin is the write number the read looks at; it keeps only rows open at that number.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#reader"
+   ],
+   "parent": "all-work-db"
+  },
+  {
+   "id": "all-board-actions-in",
+   "area": "board",
+   "kind": "route",
+   "title": "Board actions come in",
+   "one_line": "Agents and the developer write board actions through the app, MCP or CLI.",
+   "short": "Each action lands in work.db as closed and new rows.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#move-example"
+   ],
+   "parent": "all-work-db"
+  },
+  {
+   "id": "all-hylla-db",
+   "area": "corpus",
+   "kind": "file",
+   "title": "hylla.db: the corpus",
+   "one_line": "The corpus file: code and document nodes and edges, per repo and branch.",
+   "short": "Ingest of git repos and documents writes nodes and edges at the next snapshot. Enrichment then writes summaries into the open rows. Vectors sit in node_embeddings.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Rows are keyed per repo and branch (artifact scope)."
+    },
+    {
+     "type": "text",
+     "text": "Side tables say what a snapshot means: its time, its release and git hash, and the head."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "corpus-databases-explained.html#files",
+    "corpus-databases-explained.html#three-ingests"
+   ],
+   "parent": "all-map"
+  },
+  {
+   "id": "all-corpus-rows",
+   "area": "corpus",
+   "kind": "table",
+   "title": "Code and document rows",
+   "one_line": "Code and document nodes and edges: file, function, section; contains, calls.",
+   "short": "Node kinds include code.* and doc.Section. Edges come in families and relation kinds.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "nodes: file, function, section (code.*, doc.Section, …)",
+      "edges: contains, calls, …"
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "corpus-databases-explained.html#node-edge-rows"
+   ],
+   "parent": "all-hylla-db"
+  },
+  {
+   "id": "all-corpus-summaries",
+   "area": "corpus",
+   "kind": "column",
+   "title": "Summaries in enrichment_json",
+   "one_line": "Enrichment writes summaries into enrichment_json, in place on the open row.",
+   "short": "This is the one in-place write the corpus page names; no new row is made.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "apply.rs:220-363",
+    "corpus-databases-explained.html#three-ingests"
+   ],
+   "parent": "all-hylla-db"
+  },
+  {
+   "id": "all-corpus-embeddings",
+   "area": "corpus",
+   "kind": "table",
+   "title": "node_embeddings: the vectors",
+   "one_line": "Content and summary vectors, versioned like nodes; closed ones are kept.",
+   "short": "An embedding is a list of numbers that stands for a text's meaning. The corpus keeps vectors per facet.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "corpus-databases-explained.html#kept-forever"
+   ],
+   "parent": "all-hylla-db"
+  },
+  {
+   "id": "all-concept-nodes",
+   "area": "concepts",
+   "kind": "row-kind",
+   "title": "Concept nodes in hylla.db",
+   "one_line": "Concept nodes sit in hylla.db by inference, in scope __corpus__@concepts.",
+   "short": "Their kind is concept.Concept. They sit at fixed bands: 1,000,000 (submit) and 2,000,000 (refine). Their branch is empty.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "scope corpus: __corpus__@concepts",
+      "kind concept.Concept (and its helpers)",
+      "bands 1M (submit), 2M (refine)",
+      "branch empty",
+      "content: the concept's summary"
+     ]
+    }
+   ],
+   "evidence": "not-proven",
+   "refs": [
+    "concept-mapping-explained.html#where-concepts-sit",
+    "concept-mapping-explained.html#what-a-concept-is"
+   ],
+   "parent": "all-hylla-db"
+  },
+  {
+   "id": "all-corpus-axes",
+   "area": "corpus",
+   "kind": "table",
+   "title": "The three axes tables",
+   "one_line": "Side tables give snapshot meaning: snapshots (time), snapshot_versions, artifacts.",
+   "short": "snapshots gives wall time. snapshot_versions gives the release and git hash. artifacts holds the head (latest_version).",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Table",
+      "Axis"
+     ],
+     "rows": [
+      [
+       "snapshots",
+       "time"
+      ],
+      [
+       "snapshot_versions",
+       "release, git hash"
+      ],
+      [
+       "artifacts",
+       "the head"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "corpus-databases-explained.html#three-axes"
+   ],
+   "parent": "all-hylla-db"
+  },
+  {
+   "id": "all-corpus-kept",
+   "area": "corpus",
+   "kind": "rule",
+   "title": "Closed corpus rows kept",
+   "one_line": "Closed corpus rows stay in hylla.db, and no VACUUM runs.",
+   "short": "So the corpus file only grows.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "corpus-databases-explained.html#kept-forever"
+   ],
+   "parent": "all-hylla-db"
+  },
+  {
+   "id": "all-ingest-in",
+   "area": "corpus",
+   "kind": "route",
+   "title": "Ingest of repos and documents",
+   "one_line": "An ingest reads git repos and documents and writes the next snapshot.",
+   "short": "Rows go to hylla.db; raw document bytes go to blobs/.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "corpus-databases-explained.html#three-ingests"
+   ],
+   "parent": "all-hylla-db"
+  },
+  {
+   "id": "all-no-rows-cross",
+   "area": "overview",
+   "kind": "rule",
+   "title": "No rows cross between files",
+   "one_line": "work.db and hylla.db share schema and code, but no rows cross between them.",
+   "short": "They are separate files. So a corpus search never returns a card, and a corpus query cannot see work.db.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#same-schema"
+   ],
+   "parent": "all-map"
+  },
+  {
+   "id": "all-settings-db",
+   "area": "overview",
+   "kind": "file",
+   "title": "settings.db: the settings file",
+   "one_line": "The settings file beside the stores: board columns, names, profiles, policy.",
+   "short": "It gives the board its declared columns and names. It holds settings, profiles, prompts, workflows and agents. It holds the analogy policy row (none shipped).",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "declared board columns, board names",
+      "profiles, prompts, workflows, agents",
+      "analogy policy row (none shipped)"
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "corpus-databases-explained.html#files"
+   ],
+   "parent": "all-map"
+  },
+  {
+   "id": "all-audit-db",
+   "area": "overview",
+   "kind": "file",
+   "title": "audit.db: the audit file",
+   "one_line": "The audit file: tool calls per agent, and model_calls with model_call_bodies.",
+   "short": "Where the call record of concept mapping goes is open: question 1. audit.db has a retention window.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "tool calls per agent",
+      "model_calls + model_call_bodies",
+      "call record for concepts: question 1"
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "corpus-databases-explained.html#files"
+   ],
+   "parent": "all-map"
+  },
+  {
+   "id": "all-blobs",
+   "area": "overview",
+   "kind": "file",
+   "title": "blobs/: document bytes",
+   "one_line": "A folder of raw document bytes from ingest, named by SHA-256, with no delete.",
+   "short": "Ingest writes the raw bytes of documents here, each named by its SHA-256 hash (a fingerprint of the bytes). Nothing deletes them.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "corpus-databases-explained.html#files"
+   ],
+   "parent": "all-map"
+  },
+  {
+   "id": "all-concept-mapping",
+   "area": "concepts",
+   "kind": "flow",
+   "title": "Concept mapping, a workflow",
+   "one_line": "A workflow: agents read summaries, name concepts, write them with expresses edges.",
+   "short": "A judge rates analogy pairs, by harness agents or a direct model call. It reads the analogy policy row from settings.db. Where its call record goes is question 1.",
+   "deep": [
+    {
+     "type": "steps",
+     "items": [
+      {
+       "title": "Extract",
+       "text": "Agents read summaries and name concepts."
+      },
+      {
+       "title": "Write",
+       "text": "They write concept nodes and expresses edges."
+      },
+      {
+       "title": "Judge pairs",
+       "text": "A judge rates analogy pairs: harness agents or direct API."
+      }
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#what-runs-today"
+   ],
+   "parent": "all-map"
+  },
+  {
+   "id": "all-cm-extract",
+   "area": "concepts",
+   "kind": "step",
+   "title": "Extract: name concepts",
+   "one_line": "Agents read summaries and name concepts.",
+   "short": "They read the summaries enrichment wrote in hylla.db.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#what-runs-today"
+   ],
+   "parent": "all-concept-mapping"
+  },
+  {
+   "id": "all-cm-write",
+   "area": "concepts",
+   "kind": "step",
+   "title": "Write concepts and expresses",
+   "one_line": "The workflow writes concept nodes and expresses edges.",
+   "short": "An expresses edge points from code to the concept.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#what-runs-today"
+   ],
+   "parent": "all-concept-mapping"
+  },
+  {
+   "id": "all-cm-judge",
+   "area": "concepts",
+   "kind": "step",
+   "title": "Judge analogy pairs",
+   "one_line": "A judge rates analogy pairs, by harness agents or a direct model call.",
+   "short": "It reads the analogy policy row from settings.db. An embeddings prefilter picks pairs.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#what-runs-today"
+   ],
+   "parent": "all-concept-mapping"
+  },
+  {
+   "id": "all-pages",
+   "area": "overview",
+   "kind": "idea",
+   "title": "The three topic pages",
+   "one_line": "Three pages explain the board file, the corpus files and concept mapping.",
+   "short": "Each page goes deeper into one part of the map and ends with the developer's words beside the code.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#pages"
+   ],
+   "parent": "all-overview"
+  },
+  {
+   "id": "all-page-board",
+   "area": "board",
+   "kind": "idea",
+   "title": "Page: the board database",
+   "one_line": "What work.db stores, one card on disk, what each action writes, why it grows.",
+   "short": "It shows one card as rows, a move as closed and new rows, and why the file only grows.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html"
+   ],
+   "parent": "all-pages"
+  },
+  {
+   "id": "all-page-corpus",
+   "area": "corpus",
+   "kind": "idea",
+   "title": "Page: the corpus databases",
+   "one_line": "Which files exist, how hylla.db keeps rows over ingests, three axes, growth.",
+   "short": "The three axes are snapshot, release and git.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "corpus-databases-explained.html"
+   ],
+   "parent": "all-pages"
+  },
+  {
+   "id": "all-page-concepts",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "Page: concept mapping",
+   "one_line": "What a concept is, where it sits, what runs, routes compared, three questions.",
+   "short": "The routes are the ways the research compared to run concept mapping. The three questions go to the developer.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html"
+   ],
+   "parent": "all-pages"
+  },
+  {
+   "id": "all-shared-ideas",
+   "area": "overview",
+   "kind": "idea",
+   "title": "The shared ideas",
+   "one_line": "24 ideas the pages share, one line each, with the section on each page.",
+   "short": "\"Not on this page\" means that page does not explain the idea.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas"
+   ],
+   "parent": "all-overview"
+  },
+  {
+   "id": "all-idea-node",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Node",
+   "one_line": "One row in the nodes table: one version of one thing (a card, a function, a concept).",
+   "short": "One row in the nodes table: one version of one thing (a card, a function, a concept).",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "A card is one node (#card-on-disk)",
+       "A node and an edge, as rows (#node-edge-rows)",
+       "A concept is one node (#what-a-concept-is)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Node\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-edge",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Edge",
+   "one_line": "One row in edges: a link from one node to another, with its own version window.",
+   "short": "One row in edges: a link from one node to another, with its own version window.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "Board edges: on, answers, child_of … (#tables)",
+       "Edge families and kinds (#node-edge-rows)",
+       "expresses and analogous-to (#what-a-concept-is)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Edge\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-kind",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Kind",
+   "one_line": "A free-text label on a node that says what it is.",
+   "short": "A free-text label on a node that says what it is.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "The 18 work.* kinds (#card-on-disk)",
+       "code.*, doc.Section, … (#node-edge-rows)",
+       "concept.Concept and its helpers (#what-a-concept-is)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Kind\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-content",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Content",
+   "one_line": "The text column of a node row.",
+   "short": "The text column of a node row.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "The whole card as JSON (#card-on-disk)",
+       "The file or section text (#node-edge-rows)",
+       "The concept's summary (#what-a-concept-is)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Content\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-version-window",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Version window",
+   "one_line": "[version_start, version_end) on every row; version_end empty means the row is current.",
+   "short": "Every row carries [version_start, version_end): the row is valid from start up to, not including, end. version_end empty means the row is current.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "Write number on a card row (#card-on-disk)",
+       "Window on node and edge rows (#node-edge-rows)",
+       "Snapshot bands (deeper dive) (#what-a-concept-is)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Version window\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-snapshot",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Snapshot (write number)",
+   "one_line": "The number in the window: a multiple of 1,000,000.",
+   "short": "The number in the window: a multiple of 1,000,000. The board calls it a write number; the corpus calls it a snapshot.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "Write numbers (#card-on-disk)",
+       "Snapshot axis (#three-axes)",
+       "Concepts at bands 1M and 2M (#what-a-concept-is)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Snapshot (write number)\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-release",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Version (release)",
+   "one_line": "A release number per snapshot, in snapshot_versions. Not the same as version_start.",
+   "short": "A release number per snapshot, in snapshot_versions. Not the same as version_start.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "not on this page",
+       "Version axis and the naming trap (#three-axes)",
+       "not on this page"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Version (release)\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-snapshots-table",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Snapshots table",
+   "one_line": "One dated row per snapshot of a scope and branch, made by a trigger.",
+   "short": "One dated row per snapshot of a scope and branch, made by a trigger.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "snapshots in the table map (#tables)",
+       "Wall time (#three-axes)",
+       "not on this page"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Snapshots table\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-closed-row",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Closed row",
+   "one_line": "An old version: its version_end is set.",
+   "short": "An old version: its version_end is set. It stays in the file; nothing deletes it in normal work.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "What is kept forever (board) (#kept-forever)",
+       "What is kept forever (corpus) (#kept-forever)",
+       "Refine at band 2 (#what-a-concept-is)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Closed row\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-reading",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Reading the current state",
+   "one_line": "A read keeps the open rows, or the rows open at one snapshot (the pin).",
+   "short": "A read keeps the open rows, or the rows open at one snapshot (the pin).",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "What a reader does (board) (#reader)",
+       "What a reader does (corpus) (#reader)",
+       "not on this page"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Reading the current state\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-growth",
+   "area": "overview",
+   "kind": "idea",
+   "title": "File growth and VACUUM",
+   "one_line": "No code compacts either file; closed rows, free pages and the WAL stay.",
+   "short": "No code compacts either file; closed rows, free pages and the WAL stay.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "Board growth (#kept-forever)",
+       "Corpus growth (#kept-forever)",
+       "not on this page"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"File growth and VACUUM\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-summary",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Summary",
+   "one_line": "A short text a model writes about a node, kept in enrichment_json of the open row.",
+   "short": "A short text a model writes about a node, kept in enrichment_json of the open row.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "not on this page",
+       "Enrichment writes a summary (#three-ingests)",
+       "Concepts are made from summaries (#what-a-concept-is)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Summary\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-embedding",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Embedding (vector)",
+   "one_line": "A row in node_embeddings, versioned like a node; closed vectors stay.",
+   "short": "A row in node_embeddings, versioned like a node; closed vectors stay.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "Board vectors kept (#kept-forever)",
+       "Corpus vectors per facet (#kept-forever)",
+       "Embeddings prefilter for the judge (#what-runs-today)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Embedding (vector)\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-keyword-index",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Keyword index",
+   "one_line": "nodes_fts, a full-text index over name and content; closed rows stay indexed.",
+   "short": "nodes_fts, a full-text index over name and content; closed rows stay indexed.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "Keyword index (Legacy) (#kept-forever)",
+       "Keyword search (#reader)",
+       "not on this page"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Keyword index\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-concept",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Concept",
+   "one_line": "A named idea in the corpus-wide scope, linked from code by expresses edges.",
+   "short": "A named idea in the corpus-wide scope, linked from code by expresses edges.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "not on this page",
+       "scope_kind corpus (#node-edge-rows)",
+       "What a concept is (#what-a-concept-is)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Concept\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-scope",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Scope",
+   "one_line": "artifact (one repo or document set) or corpus (across repos). First part of every row key.",
+   "short": "artifact (one repo or document set) or corpus (across repos). First part of every row key.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "The row key (#same-schema)",
+       "scope_kind (#node-edge-rows)",
+       "Where concepts sit (#where-concepts-sit)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Scope\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-artifact",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Artifact",
+   "one_line": "The repo or document set a row belongs to (artifact_id).",
+   "short": "The repo or document set a row belongs to (artifact_id). The board uses one fixed artifact, hylla.work.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "The row key (#same-schema)",
+       "artifacts table (the head) (#tables)",
+       "\"the artifact's database\" (#question-1)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Artifact\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-branch",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Branch",
+   "one_line": "The third part of every row key.",
+   "short": "The third part of every row key.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "branch in the card JSON, on_branch edge (#card-on-disk)",
+       "A second branch writes every row again (#kept-forever)",
+       "Empty on concept nodes (#what-a-concept-is)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Branch\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-card",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Card",
+   "one_line": "A unit of work on the board: one work.card node in work.db.",
+   "short": "A unit of work on the board: one work.card node in work.db.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "What one card looks like (#card-on-disk)",
+       "work.db in the file list (#files)",
+       "The fourteen concept cards (#drop-14)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Card\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-link",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Link",
+   "one_line": "Board: a card's links list and edges like refers_to. Corpus and concepts: an edge.",
+   "short": "In the board, a card's links list and edges like refers_to; in the corpus and concepts, an edge.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "links in the card JSON (#card-on-disk)",
+       "Edges (#node-edge-rows)",
+       "expresses edges (#what-a-concept-is)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Link\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-schema-stamp",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Schema stamp and format",
+   "one_line": "PRAGMA user_version: corpus is 3; a board file is Legacy (same stamp) or Compact (100).",
+   "short": "PRAGMA user_version: corpus version 3; a board file may be Legacy (same stamp) or Compact (100).",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "Legacy and Compact (#same-schema)",
+       "Schema version 3 (#tables)",
+       "not on this page"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Schema stamp and format\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-settings-db",
+   "area": "overview",
+   "kind": "idea",
+   "title": "settings.db",
+   "one_line": "The settings file beside the stores.",
+   "short": "The settings file beside the stores.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "Board columns and names (#tables)",
+       "Which files exist (#files)",
+       "Analogy policy row (#where-concepts-sit)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"settings.db\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-audit-db",
+   "area": "overview",
+   "kind": "idea",
+   "title": "audit.db and the model-call record",
+   "one_line": "The audit file; it has model_calls and model_call_bodies.",
+   "short": "The audit file; it has model_calls and model_call_bodies.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "not on this page",
+       "audit.db tables (#files)",
+       "Question 1 (#question-1)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"audit.db and the model-call record\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-idea-your-words",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Your words beside the code",
+   "one_line": "Each page ends with the developer's words and what the code does.",
+   "short": "Each page ends with the developer's words and what the code does. Nothing there is decided.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Board page",
+      "Corpus page",
+      "Concepts page"
+     ],
+     "rows": [
+      [
+       "Board (#your-words)",
+       "Corpus (#design-gaps)",
+       "Concepts (#your-words)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#shared-ideas row \"Your words beside the code\""
+   ],
+   "parent": "all-shared-ideas"
+  },
+  {
+   "id": "all-misfits",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Where the three do not fit",
+   "one_line": "Twelve places where two pages differ, or one part works against another.",
+   "short": "Each is stated; nothing is decided.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#misfits"
+   ],
+   "parent": "all-overview"
+  },
+  {
+   "id": "all-misfit-1",
+   "area": "overview",
+   "kind": "misfit",
+   "title": "One number, three words",
+   "one_line": "\"version\" means three things: a row copy, a release, and the start column.",
+   "short": "The window number is a write number on the board page and a snapshot on the corpus page. version_start holds a snapshot, not a release.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "The window column holds a number the board page calls a write number and the corpus page calls a snapshot."
+    },
+    {
+     "type": "text",
+     "text": "The corpus page warns that version_start holds a snapshot, not a release."
+    },
+    {
+     "type": "text",
+     "text": "The board page uses \"version\" for one copy of a row."
+    },
+    {
+     "type": "text",
+     "text": "So \"version\" means three things: a row copy, a release, and the start column."
+    },
+    {
+     "type": "text",
+     "text": "Page mark: [pages] both read in code by their pages."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#misfit-1"
+   ],
+   "parent": "all-misfits"
+  },
+  {
+   "id": "all-misfit-2",
+   "area": "overview",
+   "kind": "misfit",
+   "title": "\"Never changed in place\"",
+   "one_line": "Board actions never change a row in place, but enrichment does.",
+   "short": "Enrichment writes a summary into the open corpus row with no new row. Both pages show the write as an upsert ON CONFLICT … DO UPDATE. So the whole system does change some rows in place.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "The board page says a board action never changes a row in place."
+    },
+    {
+     "type": "text",
+     "text": "The corpus page says enrichment writes a summary into the open row in place, with no new row (apply.rs:220-363)."
+    },
+    {
+     "type": "code",
+     "lang": "sql",
+     "text": "INSERT … ON CONFLICT … DO UPDATE"
+    },
+    {
+     "type": "text",
+     "text": "The board statement is about board actions; the whole system does change some rows in place."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-overview.html#misfit-2",
+    "apply.rs:220-363",
+    "hylla-concept submit.rs:502-505"
+   ],
+   "parent": "all-misfits"
+  },
+  {
+   "id": "all-misfit-2-concept-submit",
+   "area": "concepts",
+   "kind": "misfit",
+   "title": "Concept resubmit: in place?",
+   "one_line": "A submit for an existing concept writes at its existing version_start.",
+   "short": "Whether that rewrites the row in place: not proven.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Read for this page: hylla-concept submit.rs:502-505."
+    }
+   ],
+   "evidence": "not-proven",
+   "refs": [
+    "hylla-concept submit.rs:502-505"
+   ],
+   "parent": "all-misfit-2"
+  },
+  {
+   "id": "all-misfit-3",
+   "area": "overview",
+   "kind": "misfit",
+   "title": "\"Branch\" means three things",
+   "one_line": "Board rows all use branch main; corpus branch is the git branch; concepts have none.",
+   "short": "A card names its git branch inside its JSON and by an on_branch edge. In the corpus, branch is the git branch in every key, and nothing is shared between branches.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "Board: every row has artifact hylla.work and branch main, fixed in code.",
+      "Board: a card names its git branch inside its JSON and by an on_branch edge.",
+      "Corpus: branch is the git branch in every key; nothing is shared between branches.",
+      "Concepts: concept nodes have an empty branch."
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-overview.html#misfit-3",
+    "hylla-work/src/lib.rs:132-133 (WORK_ARTIFACT_ID, WORK_BRANCH)"
+   ],
+   "parent": "all-misfits"
+  },
+  {
+   "id": "all-misfit-4",
+   "area": "overview",
+   "kind": "misfit",
+   "title": "\"The artifact's database\", one file",
+   "one_line": "Question 1 says \"the artifact's own database\", but all repos share one hylla.db.",
+   "short": "Question 1 says \"the artifact's file grows\". Which file \"the artifact's database\" means, when all artifacts share one file, is not said on either page.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "The corpus page shows one file, hylla.db, for every repo."
+    },
+    {
+     "type": "text",
+     "text": "Question 1 on the concept page offers \"the artifact's own database\" and says \"the artifact's file grows\"."
+    },
+    {
+     "type": "quote",
+     "text": "Same database file, inside the artifact",
+     "by": "the developer, as quoted on the concept page"
+    },
+    {
+     "type": "text",
+     "text": "Page mark: [pages]."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#misfit-4"
+   ],
+   "parent": "all-misfits"
+  },
+  {
+   "id": "all-quote-same-db-file",
+   "area": "concepts",
+   "kind": "quote",
+   "title": "\"Same database file, inside the artifact\"",
+   "one_line": "The developer: \"Same database file, inside the artifact\".",
+   "short": "Quoted on the concept page, about where the model-call record goes.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "Same database file, inside the artifact",
+     "by": "the developer"
+    }
+   ],
+   "evidence": "his-words",
+   "refs": [
+    "concept-mapping-explained.html#question-1",
+    "hylla-overview.html#misfit-4"
+   ],
+   "parent": "all-misfit-4"
+  },
+  {
+   "id": "all-misfit-5",
+   "area": "overview",
+   "kind": "misfit",
+   "title": "Where concepts live; can cards express?",
+   "one_line": "Concepts sit in hylla.db by inference only; whether a card can express one is open.",
+   "short": "The corpus file list names concepts only as scope_kind corpus. A corpus query cannot see work.db. Read together, a card cannot be an expresses source: an inference, not proven.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "The concept page puts concepts in hylla.db by inference only."
+    },
+    {
+     "type": "text",
+     "text": "The corpus page's file list says hylla.db holds code and documents and names concepts only as scope_kind corpus."
+    },
+    {
+     "type": "text",
+     "text": "The board page quotes the code: a corpus query cannot see work.db."
+    },
+    {
+     "type": "text",
+     "text": "The concept page leaves open whether a card can be an expresses member."
+    },
+    {
+     "type": "text",
+     "text": "Page mark: [pages]; inference."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#misfit-5"
+   ],
+   "parent": "all-misfits"
+  },
+  {
+   "id": "all-misfit-5-inference",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "A card cannot express a concept",
+   "one_line": "An expresses source must be a live corpus node, so a card cannot be one.",
+   "short": "This is an inference from the three pages read together, not proven.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "hylla-overview.html#misfit-5"
+   ],
+   "parent": "all-misfit-5"
+  },
+  {
+   "id": "all-misfit-6",
+   "area": "overview",
+   "kind": "misfit",
+   "title": "Compaction prepared, never run",
+   "one_line": "The board format carries a compaction mode that no code uses.",
+   "short": "No product code compacts a file. Yet a Compact board file is made with auto_vacuum = INCREMENTAL. The corpus file has neither.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Both pages say no product code compacts a file."
+    },
+    {
+     "type": "text",
+     "text": "The only VACUUM in Rust is a VACUUM INTO in a CLI test that copies a fixture file: crates/hylla-cli/tests/serve_board_channel.rs:2673."
+    },
+    {
+     "type": "code",
+     "lang": "sql",
+     "text": "VACUUM INTO …  -- test fixture copy only\nPRAGMA auto_vacuum = INCREMENTAL;  -- Compact board file"
+    },
+    {
+     "type": "text",
+     "text": "A comment says a full VACUUM must drop and refill board_text."
+    },
+    {
+     "type": "text",
+     "text": "The corpus file has neither."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-overview.html#misfit-6",
+    "crates/hylla-cli/tests/serve_board_channel.rs:2671-2673",
+    "hylla-test-support board_format.rs:46",
+    "hylla-storage-sqlite board_text.rs:17-18"
+   ],
+   "parent": "all-misfits"
+  },
+  {
+   "id": "all-misfit-7",
+   "area": "overview",
+   "kind": "misfit",
+   "title": "What settings.db holds",
+   "one_line": "Each page lists different contents for settings.db; no page lists all three.",
+   "short": "Board page: declared columns and board names. Corpus page: settings, profiles, prompts, workflows, agents. Concept page: the analogy policy row.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "Board page: declared columns and the board's names.",
+      "Corpus page file list: settings, profiles, prompts, workflows and agents.",
+      "Concept page: the analogy policy row."
+     ]
+    },
+    {
+     "type": "text",
+     "text": "The code names settings.db for column declarations and board names at hylla-work/src/lib.rs:800, 1729, 6066."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-overview.html#misfit-7",
+    "hylla-work/src/lib.rs:800, 1729, 6066"
+   ],
+   "parent": "all-misfits"
+  },
+  {
+   "id": "all-misfit-8",
+   "area": "overview",
+   "kind": "misfit",
+   "title": "How sure fast \"current\" reads are",
+   "one_line": "Corpus has partial indexes on open rows; board indexes hold every version.",
+   "short": "The corpus page says \"now\" reads do not scan history. The board page says card indexes are not partial, and that reads stay fast is not proven. Same index family, two levels of certainty.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "A partial index covers only rows that match a condition, here the open rows."
+    },
+    {
+     "type": "text",
+     "text": "Page mark: [pages]."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#misfit-8"
+   ],
+   "parent": "all-misfits"
+  },
+  {
+   "id": "all-misfit-8-board-fast",
+   "area": "board",
+   "kind": "idea",
+   "title": "Board reads stay fast?",
+   "one_line": "That board reads stay fast as versions pile up is not proven.",
+   "short": "The board's card indexes are not partial and hold every version.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "board-database-explained.html#reader",
+    "hylla-overview.html#misfit-8"
+   ],
+   "parent": "all-misfit-8"
+  },
+  {
+   "id": "all-misfit-9",
+   "area": "overview",
+   "kind": "misfit",
+   "title": "Concept snapshots skip ingest snapshots",
+   "one_line": "Code rows take each ingest's snapshot; concept rows sit at fixed bands 1M and 2M.",
+   "short": "artifacts.latest_version moves with each ingest. Concepts: submit at 1,000,000, refine at 2,000,000. So \"as of snapshot N\" counts ingests for code and submit or refine for concepts.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "hylla-overview.html#misfit-9",
+    "hylla-concept submit.rs:59",
+    "mint.rs:28-48"
+   ],
+   "parent": "all-misfits"
+  },
+  {
+   "id": "all-misfit-10",
+   "area": "overview",
+   "kind": "misfit",
+   "title": "Audit call records can be pruned",
+   "one_line": "Question 1 B and C keep reply bodies in audit.db, which has a retention window.",
+   "short": "The bodies are kept for a replay after a crash. The code keeps them in their own table so retention can remove them with one DELETE. The question does not say what a replay does after pruning.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Choices B and C of question 1 keep the full reply bodies in audit.db for a replay after a crash."
+    },
+    {
+     "type": "text",
+     "text": "The corpus page says audit.db has a retention window."
+    },
+    {
+     "type": "text",
+     "text": "The bodies sit in their own table (model_call_bodies), so retention can remove them with one DELETE."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-overview.html#misfit-10",
+    "hylla-audit/src/migrate.rs:45, 659-662"
+   ],
+   "parent": "all-misfits"
+  },
+  {
+   "id": "all-misfit-11",
+   "area": "overview",
+   "kind": "misfit",
+   "title": "Board edges in corpus words",
+   "one_line": "Board edges are stored as family depends_on, with the board word as relation kind.",
+   "short": "Concept expresses edges are stored the same way. Neither storage page says so; this is a gap in wording, not a contradiction.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "The board page names edge kinds (on, answers, …). The corpus page names edges by family and relation kind."
+    },
+    {
+     "type": "text",
+     "text": "Code: hylla-work/src/lib.rs:349 and one write site at 5134 (not every site read); hylla-concept submit.rs:519-520."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-overview.html#misfit-11",
+    "hylla-work/src/lib.rs:349, 5134 (not every site read)",
+    "hylla-concept submit.rs:519-520"
+   ],
+   "parent": "all-misfits"
+  },
+  {
+   "id": "all-misfit-12",
+   "area": "overview",
+   "kind": "misfit",
+   "title": "Concept vectors: on no page",
+   "one_line": "No storage page says where concept vectors are kept.",
+   "short": "The judge uses an embeddings prefilter, and the enrichment prompts ship an embed_input action for concepts. Whether concept vectors follow the corpus vector rules is not said. Not proven.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Page mark: [pages]; not proven."
+    }
+   ],
+   "evidence": "not-proven",
+   "refs": [
+    "hylla-overview.html#misfit-12"
+   ],
+   "parent": "all-misfits"
+  },
+  {
+   "id": "all-open-questions",
+   "area": "overview",
+   "kind": "idea",
+   "title": "Open questions for the developer",
+   "one_line": "Eight open items; only the first three are questions with reply forms.",
+   "short": "The rest are differences and proposals that wait on him. All come from the topic pages, each with its section.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "hylla-overview.html#open-questions"
+   ],
+   "parent": "all-overview"
+  },
+  {
+   "id": "all-q1",
+   "area": "concepts",
+   "kind": "question",
+   "title": "Q1: where call records go",
+   "one_line": "Where is the record of each model call kept? Recommended: B.",
+   "short": "In the artifact's database (A), facts there and bodies in audit.db (B), or all in audit.db (C)? Concepts, question 1.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Where is the record of each model call kept: in the artifact's database (A), facts there and bodies in audit.db (B), or all in audit.db (C)? Recommended: B."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#question-1"
+   ],
+   "parent": "all-open-questions"
+  },
+  {
+   "id": "all-q1-a",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "A: the artifact's database",
+   "one_line": "A: keep the record in the artifact's database.",
+   "short": "Misfit 4: which file this means is not said, since all artifacts share hylla.db.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "in the artifact's database (A)"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#question-1"
+   ],
+   "parent": "all-q1"
+  },
+  {
+   "id": "all-q1-b",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "B: facts there, bodies audit",
+   "one_line": "B: facts in the artifact's database, bodies in audit.db. Recommended.",
+   "short": "The recommended choice. Bodies in audit.db can be pruned by retention (misfit 10).",
+   "deep": [
+    {
+     "type": "text",
+     "text": "facts there and bodies in audit.db (B)"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#question-1"
+   ],
+   "parent": "all-q1"
+  },
+  {
+   "id": "all-q1-c",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "C: all in audit.db",
+   "one_line": "C: keep the whole record in audit.db.",
+   "short": "Bodies in audit.db can be pruned by retention (misfit 10).",
+   "deep": [
+    {
+     "type": "text",
+     "text": "all in audit.db (C)"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#question-1"
+   ],
+   "parent": "all-q1"
+  },
+  {
+   "id": "all-q2",
+   "area": "concepts",
+   "kind": "question",
+   "title": "Q2: drop four DROP 14 cards",
+   "one_line": "May four of the fourteen DROP 14 cards be dropped as built or duplicate?",
+   "short": "Recommended: yes. Concepts, question 2.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "May four of the fourteen DROP 14 cards be dropped as built or duplicate? Recommended: yes."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#question-2"
+   ],
+   "parent": "all-open-questions"
+  },
+  {
+   "id": "all-q3",
+   "area": "concepts",
+   "kind": "question",
+   "title": "Q3: one paid OpenRouter probe",
+   "one_line": "May one paid probe of the OpenRouter preset run? Recommended: yes.",
+   "short": "It would measure parallel limits and JSON-schema support. Concepts, question 3.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "May one paid probe of the OpenRouter preset run, to measure parallel limits and JSON-schema support? Recommended: yes."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#question-3"
+   ],
+   "parent": "all-open-questions"
+  },
+  {
+   "id": "all-q-hier",
+   "area": "concepts",
+   "kind": "question",
+   "title": "Hierarchical concepts question",
+   "one_line": "Does a broad concept guide the finer pass? Refine waits on it, on every route.",
+   "short": "Named in the routes compared. Three more questions sit on other cards: Q-C2, Q-C3, Q-C4.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "The hierarchical question: does a broad concept guide the finer pass? Refine waits on it, on every route."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#routes-compared"
+   ],
+   "parent": "all-open-questions"
+  },
+  {
+   "id": "all-q-c2",
+   "area": "concepts",
+   "kind": "question",
+   "title": "Q-C2: where concept steps run",
+   "one_line": "Do concept steps run inside enrich or in a new workflow?",
+   "short": "Q-C2 (concept steps inside enrich or a new workflow)",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Q-C2 (concept steps inside enrich or a new workflow)"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#routes-compared",
+    "(on other cards)"
+   ],
+   "parent": "all-q-hier"
+  },
+  {
+   "id": "all-q-c2-a",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "Inside enrich",
+   "one_line": "concept steps inside enrich",
+   "short": "One of the items under \"Q-C2: where concept steps run\". Word for word from the page.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "concept steps inside enrich"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#routes-compared"
+   ],
+   "parent": "all-q-c2"
+  },
+  {
+   "id": "all-q-c2-b",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "A new workflow",
+   "one_line": "a new workflow",
+   "short": "One of the items under \"Q-C2: where concept steps run\". Word for word from the page.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "a new workflow"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#routes-compared"
+   ],
+   "parent": "all-q-c2"
+  },
+  {
+   "id": "all-q-c3",
+   "area": "concepts",
+   "kind": "question",
+   "title": "Q-C3: graph or side panel",
+   "one_line": "Draw concept nodes in the graph, or count the side panel?",
+   "short": "Q-C3 (draw concept nodes in the graph or count the side panel)",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Q-C3 (draw concept nodes in the graph or count the side panel)"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#routes-compared",
+    "(on other cards)"
+   ],
+   "parent": "all-q-hier"
+  },
+  {
+   "id": "all-q-c3-a",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "Draw in the graph",
+   "one_line": "draw concept nodes in the graph",
+   "short": "One of the items under \"Q-C3: graph or side panel\". Word for word from the page.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "draw concept nodes in the graph"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#routes-compared"
+   ],
+   "parent": "all-q-c3"
+  },
+  {
+   "id": "all-q-c3-b",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "Count the side panel",
+   "one_line": "count the side panel",
+   "short": "One of the items under \"Q-C3: graph or side panel\". Word for word from the page.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "count the side panel"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#routes-compared"
+   ],
+   "parent": "all-q-c3"
+  },
+  {
+   "id": "all-q-c4",
+   "area": "concepts",
+   "kind": "question",
+   "title": "Q-C4: where run-tokens are minted",
+   "one_line": "Run-token minting on the CLI, or only in the app?",
+   "short": "Q-C4 (run-token minting on the CLI or only in the app)",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Q-C4 (run-token minting on the CLI or only in the app)"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#routes-compared",
+    "(on other cards)"
+   ],
+   "parent": "all-q-hier"
+  },
+  {
+   "id": "all-q-c4-a",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "On the CLI",
+   "one_line": "run-token minting on the CLI",
+   "short": "One of the items under \"Q-C4: where run-tokens are minted\". Word for word from the page.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "run-token minting on the CLI"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#routes-compared"
+   ],
+   "parent": "all-q-c4"
+  },
+  {
+   "id": "all-q-c4-b",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "Only in the app",
+   "one_line": "only in the app",
+   "short": "One of the items under \"Q-C4: where run-tokens are minted\". Word for word from the page.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "only in the app"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#routes-compared"
+   ],
+   "parent": "all-q-c4"
+  },
+  {
+   "id": "all-q-drop14",
+   "area": "concepts",
+   "kind": "question",
+   "title": "Fates of the fourteen cards",
+   "one_line": "Proposed fates of the fourteen concept cards that need his ruling.",
+   "short": "Post-MVP or not for #2 and #3; drop or keep #11; when to ask on #14; the open question of #12 back to him.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "post-MVP or not for #2 and #3",
+      "drop or keep #11",
+      "when to ask on #14",
+      "the open question of #12 back to you"
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#drop-14"
+   ],
+   "parent": "all-open-questions"
+  },
+  {
+   "id": "all-q-drop14-23",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "Cards #2 and #3: post-MVP?",
+   "one_line": "post-MVP or not for #2 and #3",
+   "short": "One of the items under \"Fates of the fourteen cards\". Word for word from the page.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "post-MVP or not for #2 and #3"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#drop-14"
+   ],
+   "parent": "all-q-drop14"
+  },
+  {
+   "id": "all-q-drop14-11",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "Card #11: drop or keep",
+   "one_line": "drop or keep #11",
+   "short": "One of the items under \"Fates of the fourteen cards\". Word for word from the page.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "drop or keep #11"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#drop-14"
+   ],
+   "parent": "all-q-drop14"
+  },
+  {
+   "id": "all-q-drop14-14",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "Card #14: when to ask",
+   "one_line": "when to ask on #14",
+   "short": "One of the items under \"Fates of the fourteen cards\". Word for word from the page.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "when to ask on #14"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#drop-14"
+   ],
+   "parent": "all-q-drop14"
+  },
+  {
+   "id": "all-q-drop14-12",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "Card #12: question back",
+   "one_line": "the open question of #12 back to you",
+   "short": "One of the items under \"Fates of the fourteen cards\". Word for word from the page.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "the open question of #12 back to you"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#drop-14"
+   ],
+   "parent": "all-q-drop14"
+  },
+  {
+   "id": "all-q-concept-words",
+   "area": "concepts",
+   "kind": "question",
+   "title": "Concepts: his words vs code",
+   "one_line": "Five places where the concept code differs from his words. Nothing is decided.",
+   "short": "Named: harness as default, no spend cap or pause, nothing starts concepts after structural work.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "harness as default",
+      "no spend cap or pause",
+      "nothing starts concepts after structural work"
+     ]
+    },
+    {
+     "type": "text",
+     "text": "The overview names these three items of the five; the rest are on the concept page."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html#your-words"
+   ],
+   "parent": "all-open-questions"
+  },
+  {
+   "id": "all-q-board-words",
+   "area": "board",
+   "kind": "question",
+   "title": "Board: his words vs code",
+   "one_line": "Seven places where the board differs from what he meant, each with one other way.",
+   "short": "Item 6 names a choice outright: whether Compact is the path to the lean board is his call.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#your-words"
+   ],
+   "parent": "all-open-questions"
+  },
+  {
+   "id": "all-q-board-compact",
+   "area": "board",
+   "kind": "question",
+   "title": "Item 6: Compact, the lean board?",
+   "one_line": "Is Compact the path to the lean board? His call.",
+   "short": "Compact is a board file format (stamp 100) made with auto_vacuum = INCREMENTAL; no code compacts yet (misfit 6).",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "board-database-explained.html#your-words"
+   ],
+   "parent": "all-q-board-words"
+  },
+  {
+   "id": "all-q-corpus-gaps",
+   "area": "corpus",
+   "kind": "question",
+   "title": "Corpus: code not yet design",
+   "one_line": "Five gaps where corpus code is not yet the design, each with one alternative.",
+   "short": "Three axes per row (ticket 10), rename to snapshot_start/snapshot_end (ticket 06), commit time stored (ticket 12), copy only what changed (ticket 11), lockfile kinds not embedded.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "the three axes per row (ticket 10)",
+      "the rename to snapshot_start/snapshot_end (ticket 06)",
+      "commit time stored (ticket 12)",
+      "copy only what changed (ticket 11)",
+      "lockfile kinds not embedded"
+     ]
+    },
+    {
+     "type": "text",
+     "text": "Plus a retention rule and an artifact delete that removes rows."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "corpus-databases-explained.html#design-gaps"
+   ],
+   "parent": "all-open-questions"
+  },
+  {
+   "id": "all-gap-axes",
+   "area": "corpus",
+   "kind": "choice",
+   "title": "Three axes per row",
+   "one_line": "the three axes per row (ticket 10)",
+   "short": "One of the items under \"Corpus: code not yet design\". Word for word from the page.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "the three axes per row (ticket 10)"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "corpus-databases-explained.html#design-gaps"
+   ],
+   "parent": "all-q-corpus-gaps"
+  },
+  {
+   "id": "all-gap-rename",
+   "area": "corpus",
+   "kind": "choice",
+   "title": "Rename to snapshot_start/end",
+   "one_line": "the rename to snapshot_start/snapshot_end (ticket 06)",
+   "short": "One of the items under \"Corpus: code not yet design\". Word for word from the page.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "the rename to snapshot_start/snapshot_end (ticket 06)"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "corpus-databases-explained.html#design-gaps"
+   ],
+   "parent": "all-q-corpus-gaps"
+  },
+  {
+   "id": "all-gap-commit-time",
+   "area": "corpus",
+   "kind": "choice",
+   "title": "Commit time stored",
+   "one_line": "commit time stored (ticket 12)",
+   "short": "One of the items under \"Corpus: code not yet design\". Word for word from the page.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "commit time stored (ticket 12)"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "corpus-databases-explained.html#design-gaps"
+   ],
+   "parent": "all-q-corpus-gaps"
+  },
+  {
+   "id": "all-gap-copy-changed",
+   "area": "corpus",
+   "kind": "choice",
+   "title": "Copy only what changed",
+   "one_line": "copy only what changed (ticket 11)",
+   "short": "One of the items under \"Corpus: code not yet design\". Word for word from the page.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "copy only what changed (ticket 11)"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "corpus-databases-explained.html#design-gaps"
+   ],
+   "parent": "all-q-corpus-gaps"
+  },
+  {
+   "id": "all-gap-lockfile",
+   "area": "corpus",
+   "kind": "choice",
+   "title": "Lockfile kinds not embedded",
+   "one_line": "lockfile kinds not embedded",
+   "short": "One of the items under \"Corpus: code not yet design\". Word for word from the page.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "lockfile kinds not embedded"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "corpus-databases-explained.html#design-gaps"
+   ],
+   "parent": "all-q-corpus-gaps"
+  },
+  {
+   "id": "all-gap-retention",
+   "area": "corpus",
+   "kind": "choice",
+   "title": "Retention rule and artifact delete",
+   "one_line": "a retention rule and an artifact delete that removes rows",
+   "short": "One of the items under \"Corpus: code not yet design\". Word for word from the page.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "a retention rule and an artifact delete that removes rows"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "corpus-databases-explained.html#design-gaps"
+   ],
+   "parent": "all-q-corpus-gaps"
+  }
+ ],
+ "edges": [
+  {
+   "from": "all-breath-files",
+   "to": "all-breath-same-schema",
+   "kind": "next-step",
+   "label": "next point"
+  },
+  {
+   "from": "all-breath-same-schema",
+   "to": "all-breath-only-grows",
+   "kind": "next-step",
+   "label": "next point"
+  },
+  {
+   "from": "all-breath-only-grows",
+   "to": "all-breath-concepts",
+   "kind": "next-step",
+   "label": "next point"
+  },
+  {
+   "from": "all-breath-concepts",
+   "to": "all-breath-open",
+   "kind": "next-step",
+   "label": "next point"
+  },
+  {
+   "from": "all-cm-extract",
+   "to": "all-cm-write",
+   "kind": "next-step",
+   "label": "then write"
+  },
+  {
+   "from": "all-cm-write",
+   "to": "all-cm-judge",
+   "kind": "next-step",
+   "label": "then judge pairs"
+  },
+  {
+   "from": "all-board-actions-in",
+   "to": "all-work-db",
+   "kind": "writes",
+   "label": "board actions"
+  },
+  {
+   "from": "all-settings-db",
+   "to": "all-work-db",
+   "kind": "feeds",
+   "label": "declared columns and board names"
+  },
+  {
+   "from": "all-ingest-in",
+   "to": "all-hylla-db",
+   "kind": "writes",
+   "label": "ingest writes next snapshot"
+  },
+  {
+   "from": "all-ingest-in",
+   "to": "all-blobs",
+   "kind": "writes",
+   "label": "bytes"
+  },
+  {
+   "from": "all-concept-mapping",
+   "to": "all-corpus-summaries",
+   "kind": "reads",
+   "label": "reads summaries"
+  },
+  {
+   "from": "all-concept-mapping",
+   "to": "all-concept-nodes",
+   "kind": "writes",
+   "label": "writes concept nodes"
+  },
+  {
+   "from": "all-corpus-rows",
+   "to": "all-concept-nodes",
+   "kind": "uses",
+   "label": "expresses edges point here"
+  },
+  {
+   "from": "all-settings-db",
+   "to": "all-concept-mapping",
+   "kind": "feeds",
+   "label": "analogy policy"
+  },
+  {
+   "from": "all-concept-mapping",
+   "to": "all-audit-db",
+   "kind": "asks-about",
+   "label": "open: question 1"
+  },
+  {
+   "from": "all-no-rows-cross",
+   "to": "all-work-db",
+   "kind": "explains",
+   "label": "separate file"
+  },
+  {
+   "from": "all-no-rows-cross",
+   "to": "all-hylla-db",
+   "kind": "explains",
+   "label": "separate file"
+  },
+  {
+   "from": "all-work-kept",
+   "to": "all-corpus-kept",
+   "kind": "same-idea",
+   "label": "closed rows kept, no VACUUM"
+  },
+  {
+   "from": "all-breath-files",
+   "to": "all-map",
+   "kind": "explains",
+   "label": "the files on the map"
+  },
+  {
+   "from": "all-breath-same-schema",
+   "to": "all-no-rows-cross",
+   "kind": "same-idea",
+   "label": "same schema, separate files"
+  },
+  {
+   "from": "all-breath-only-grows",
+   "to": "all-work-kept",
+   "kind": "same-idea",
+   "label": "board side"
+  },
+  {
+   "from": "all-breath-only-grows",
+   "to": "all-corpus-kept",
+   "kind": "same-idea",
+   "label": "corpus side"
+  },
+  {
+   "from": "all-breath-only-grows",
+   "to": "all-corpus-summaries",
+   "kind": "contradicts",
+   "label": "the in-place exception"
+  },
+  {
+   "from": "all-breath-concepts",
+   "to": "all-concept-nodes",
+   "kind": "same-idea",
+   "label": "concept nodes"
+  },
+  {
+   "from": "all-work-move",
+   "to": "all-work-nodes",
+   "kind": "closes",
+   "label": "closes 2–3 rows"
+  },
+  {
+   "from": "all-work-artifact-branch",
+   "to": "all-work-nodes",
+   "kind": "explains",
+   "label": "key of every board row"
+  },
+  {
+   "from": "all-page-board",
+   "to": "all-work-db",
+   "kind": "explains",
+   "label": "explains work.db"
+  },
+  {
+   "from": "all-page-corpus",
+   "to": "all-hylla-db",
+   "kind": "explains",
+   "label": "explains hylla.db"
+  },
+  {
+   "from": "all-page-concepts",
+   "to": "all-concept-mapping",
+   "kind": "explains",
+   "label": "explains concept mapping"
+  },
+  {
+   "from": "all-idea-node",
+   "to": "all-work-nodes",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-edge",
+   "to": "all-work-edges",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-edge",
+   "to": "all-corpus-rows",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-card",
+   "to": "all-work-card",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-concept",
+   "to": "all-concept-nodes",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-summary",
+   "to": "all-corpus-summaries",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-embedding",
+   "to": "all-corpus-embeddings",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-embedding",
+   "to": "all-work-side",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-keyword-index",
+   "to": "all-work-side",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-closed-row",
+   "to": "all-work-kept",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-closed-row",
+   "to": "all-corpus-kept",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-growth",
+   "to": "all-breath-only-grows",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-reading",
+   "to": "all-work-reads",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-snapshots-table",
+   "to": "all-corpus-axes",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-release",
+   "to": "all-corpus-axes",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-artifact",
+   "to": "all-work-artifact-branch",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-branch",
+   "to": "all-work-artifact-branch",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-settings-db",
+   "to": "all-settings-db",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-audit-db",
+   "to": "all-audit-db",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-snapshot",
+   "to": "all-idea-version-window",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-concept",
+   "to": "all-concept-mapping",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-summary",
+   "to": "all-cm-extract",
+   "kind": "same-idea",
+   "label": "same idea on the map"
+  },
+  {
+   "from": "all-idea-node",
+   "to": "all-idea-edge",
+   "kind": "next-step",
+   "label": "nodes, then links between them"
+  },
+  {
+   "from": "all-misfit-1",
+   "to": "all-misfit-2",
+   "kind": "next-step",
+   "label": "next misfit"
+  },
+  {
+   "from": "all-misfit-2",
+   "to": "all-misfit-3",
+   "kind": "next-step",
+   "label": "next misfit"
+  },
+  {
+   "from": "all-misfit-3",
+   "to": "all-misfit-4",
+   "kind": "next-step",
+   "label": "next misfit"
+  },
+  {
+   "from": "all-misfit-4",
+   "to": "all-misfit-5",
+   "kind": "next-step",
+   "label": "next misfit"
+  },
+  {
+   "from": "all-misfit-5",
+   "to": "all-misfit-6",
+   "kind": "next-step",
+   "label": "next misfit"
+  },
+  {
+   "from": "all-misfit-6",
+   "to": "all-misfit-7",
+   "kind": "next-step",
+   "label": "next misfit"
+  },
+  {
+   "from": "all-misfit-7",
+   "to": "all-misfit-8",
+   "kind": "next-step",
+   "label": "next misfit"
+  },
+  {
+   "from": "all-misfit-8",
+   "to": "all-misfit-9",
+   "kind": "next-step",
+   "label": "next misfit"
+  },
+  {
+   "from": "all-misfit-9",
+   "to": "all-misfit-10",
+   "kind": "next-step",
+   "label": "next misfit"
+  },
+  {
+   "from": "all-misfit-10",
+   "to": "all-misfit-11",
+   "kind": "next-step",
+   "label": "next misfit"
+  },
+  {
+   "from": "all-misfit-11",
+   "to": "all-misfit-12",
+   "kind": "next-step",
+   "label": "next misfit"
+  },
+  {
+   "from": "all-misfit-1",
+   "to": "all-idea-version-window",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-1",
+   "to": "all-idea-snapshot",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-1",
+   "to": "all-idea-release",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-2",
+   "to": "all-breath-only-grows",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-2",
+   "to": "all-corpus-summaries",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-2",
+   "to": "all-work-move",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-3",
+   "to": "all-idea-branch",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-3",
+   "to": "all-work-artifact-branch",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-4",
+   "to": "all-hylla-db",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-4",
+   "to": "all-idea-artifact",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-5",
+   "to": "all-concept-nodes",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-5",
+   "to": "all-no-rows-cross",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-6",
+   "to": "all-work-kept",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-6",
+   "to": "all-idea-schema-stamp",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-6",
+   "to": "all-idea-growth",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-7",
+   "to": "all-settings-db",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-8",
+   "to": "all-work-reads",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-8",
+   "to": "all-idea-reading",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-9",
+   "to": "all-concept-nodes",
+   "kind": "explains",
+   "label": "wording gap here"
+  },
+  {
+   "from": "all-misfit-9",
+   "to": "all-corpus-axes",
+   "kind": "explains",
+   "label": "wording gap here"
+  },
+  {
+   "from": "all-misfit-10",
+   "to": "all-audit-db",
+   "kind": "contradicts",
+   "label": "differs here"
+  },
+  {
+   "from": "all-misfit-11",
+   "to": "all-work-edges",
+   "kind": "explains",
+   "label": "wording gap here"
+  },
+  {
+   "from": "all-misfit-11",
+   "to": "all-idea-edge",
+   "kind": "explains",
+   "label": "wording gap here"
+  },
+  {
+   "from": "all-misfit-12",
+   "to": "all-cm-judge",
+   "kind": "explains",
+   "label": "wording gap here"
+  },
+  {
+   "from": "all-misfit-12",
+   "to": "all-corpus-embeddings",
+   "kind": "explains",
+   "label": "wording gap here"
+  },
+  {
+   "from": "all-q1",
+   "to": "all-audit-db",
+   "kind": "asks-about",
+   "label": "bodies in audit.db?"
+  },
+  {
+   "from": "all-q1",
+   "to": "all-hylla-db",
+   "kind": "asks-about",
+   "label": "\"the artifact's database\""
+  },
+  {
+   "from": "all-q1",
+   "to": "all-concept-mapping",
+   "kind": "asks-about",
+   "label": "its call record"
+  },
+  {
+   "from": "all-misfit-4",
+   "to": "all-q1",
+   "kind": "asks-about",
+   "label": "which file A means"
+  },
+  {
+   "from": "all-misfit-10",
+   "to": "all-q1-b",
+   "kind": "asks-about",
+   "label": "replay after pruning"
+  },
+  {
+   "from": "all-misfit-10",
+   "to": "all-q1-c",
+   "kind": "asks-about",
+   "label": "replay after pruning"
+  },
+  {
+   "from": "all-quote-same-db-file",
+   "to": "all-q1-a",
+   "kind": "explains",
+   "label": "his words behind A"
+  },
+  {
+   "from": "all-q-board-compact",
+   "to": "all-misfit-6",
+   "kind": "asks-about",
+   "label": "compaction never run"
+  },
+  {
+   "from": "all-gap-rename",
+   "to": "all-misfit-1",
+   "kind": "explains",
+   "label": "would fix the naming trap"
+  },
+  {
+   "from": "all-q-hier",
+   "to": "all-cm-extract",
+   "kind": "asks-about",
+   "label": "broad then finer pass"
+  },
+  {
+   "from": "all-q-c3",
+   "to": "all-concept-nodes",
+   "kind": "asks-about",
+   "label": "how to show them"
+  },
+  {
+   "from": "all-breath-open",
+   "to": "all-open-questions",
+   "kind": "explains",
+   "label": "listed in section 5"
+  },
+  {
+   "from": "all-idea-your-words",
+   "to": "all-q-concept-words",
+   "kind": "same-idea",
+   "label": "concept page section"
+  },
+  {
+   "from": "all-idea-your-words",
+   "to": "all-q-board-words",
+   "kind": "same-idea",
+   "label": "board page section"
+  },
+  {
+   "from": "all-idea-your-words",
+   "to": "all-q-corpus-gaps",
+   "kind": "same-idea",
+   "label": "corpus page section"
+  },
+  {
+   "from": "all-idea-artifact",
+   "to": "all-q1-a",
+   "kind": "explains",
+   "label": "\"the artifact's database\""
+  },
+  {
+   "from": "all-q3",
+   "to": "all-cm-judge",
+   "kind": "asks-about",
+   "label": "direct API route"
+  }
+ ],
+ "tours": [
+  {
+   "id": "all-tour-first-walk",
+   "title": "A first walk",
+   "one_line": "The files, how they share one schema, where concepts sit, what is open.",
+   "steps": [
+    "all-overview",
+    "all-breath-files",
+    "all-work-db",
+    "all-hylla-db",
+    "all-no-rows-cross",
+    "all-concept-nodes",
+    "all-concept-mapping",
+    "all-misfit-1",
+    "all-open-questions"
+   ]
+  },
+  {
+   "id": "all-tour-one-breath",
+   "title": "The whole thing in one breath",
+   "one_line": "The five points of the page summary, in order.",
+   "steps": [
+    "all-one-breath",
+    "all-breath-files",
+    "all-breath-same-schema",
+    "all-breath-only-grows",
+    "all-breath-concepts",
+    "all-breath-open"
+   ]
+  },
+  {
+   "id": "all-tour-concept-mapping",
+   "title": "How concepts are made",
+   "one_line": "From ingest to summaries to concept nodes and the judge.",
+   "steps": [
+    "all-ingest-in",
+    "all-corpus-rows",
+    "all-corpus-summaries",
+    "all-cm-extract",
+    "all-cm-write",
+    "all-concept-nodes",
+    "all-cm-judge",
+    "all-q1"
+   ]
+  },
+  {
+   "id": "all-tour-misfits",
+   "title": "Where the pages disagree",
+   "one_line": "The twelve places where the three parts do not fit together.",
+   "steps": [
+    "all-misfit-1",
+    "all-misfit-2",
+    "all-misfit-3",
+    "all-misfit-4",
+    "all-misfit-5",
+    "all-misfit-6",
+    "all-misfit-7",
+    "all-misfit-8",
+    "all-misfit-9",
+    "all-misfit-10",
+    "all-misfit-11",
+    "all-misfit-12"
+   ]
+  },
+  {
+   "id": "all-tour-questions",
+   "title": "What waits on the developer",
+   "one_line": "The three asked questions, then the open lists on each page.",
+   "steps": [
+    "all-q1",
+    "all-q2",
+    "all-q3",
+    "all-q-hier",
+    "all-q-drop14",
+    "all-q-concept-words",
+    "all-q-board-words",
+    "all-q-corpus-gaps"
+   ]
+  }
+ ]
+}
