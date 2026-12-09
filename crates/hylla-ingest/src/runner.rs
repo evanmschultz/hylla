@@ -127,6 +127,9 @@ pub struct FileBuildOutput {
     /// A Markdown file's links, placed in its blocks; joined to their targets
     /// once every file is built (Markdown route only).
     pub doc_links: Option<DocLinks>,
+    /// Some of a Markdown file's text outside every section is not UTF-8 and
+    /// was left out; its sections were built (Markdown route only).
+    pub outside_not_text: bool,
 }
 
 /// One walked file's outcome. A file that cannot be built is an error, never
@@ -151,8 +154,9 @@ pub enum FileOutcome {
 /// disk file for a non-git root) and are keyed on root-relative
 /// `walked.path`, unless `held` carries them: a text-route file the caller
 /// already read and checked is built from those bytes and not read again.
-/// `split` is the size a paged document's text and a plain-text file are cut
-/// at, under the type's `splitter` for pages.
+/// `split` is the size a paged document's text, a plain-text file and the
+/// text no Markdown section holds are cut at, under the type's `splitter` for
+/// pages.
 ///
 /// # Errors
 /// Propagates [`RunFileError`] from whichever builder this route dispatches
@@ -198,10 +202,11 @@ where
                 blobs_stored,
                 name_starts: Vec::new(),
                 doc_links: None,
+                outside_not_text: false,
             }))
         }
         FileBuilder::Section | FileBuilder::Code => Ok(FileOutcome::Built(run_bage_file(
-            parser, artifact, version, source, walked,
+            parser, artifact, version, source, walked, split,
         )?)),
         text_route @ (FileBuilder::PlainText | FileBuilder::Jsonl | FileBuilder::Dotenv) => {
             let src = match held {
@@ -224,6 +229,7 @@ where
                 blobs_stored: 0,
                 name_starts: Vec::new(),
                 doc_links: None,
+                outside_not_text: false,
             }))
         }
     }
@@ -273,7 +279,7 @@ pub(crate) fn minted_kinds(
                 source,
             })?;
             let sections = markdown_sections(parser, &walked.path, &src)?;
-            Ok(crate::builder::doc::minted_kinds(&sections))
+            Ok(crate::builder::doc::minted_kinds(&src, &sections))
         }
         FileBuilder::Code => {
             let parse_failed = |source| BageBuildError::Parse {
@@ -308,9 +314,9 @@ pub(crate) fn minted_kinds(
 }
 
 /// Builds one `Route::Bage` file — markdown via [`DocBuilder`]'s
-/// section-chain, every other bage language via [`FileParser`] +
-/// [`CodeBuilder`] — the `DocLoader`-free core [`run_file`]'s bage arm
-/// delegates to. Kept separate (no `DocLoader` type param, concrete
+/// section-chain, its text outside every section cut at `split`, every other
+/// bage language via [`FileParser`] + [`CodeBuilder`] — the `DocLoader`-free
+/// core [`run_file`]'s bage arm delegates to. Kept separate (no `DocLoader` type param, concrete
 /// [`BageBuildError`]) so the parallel ingest workers can call it inside
 /// `Send + 'static` `JoinSet` tasks; `run_file` folds its error back into
 /// [`RunFileError`] via [`From`].
@@ -329,9 +335,10 @@ pub fn run_bage_file(
     version: Snapshot,
     source: &SourceTree,
     walked: &WalkedFile,
+    split: SplitSize,
 ) -> Result<FileBuildOutput, BageBuildError> {
     let parsed = parse_bage_file(parser, source, walked, |_| None)?;
-    build_bage_file(artifact, version, walked, &parsed)
+    build_bage_file(artifact, version, walked, &parsed, split)
 }
 
 /// One `Route::Bage` file read and parsed: the CPU half of
@@ -368,7 +375,7 @@ impl ParsedBage {
     pub(crate) fn minted_kinds(&self) -> MintedKinds {
         match self {
             Self::Code { parsed, .. } => crate::builder::code::minted_kinds(parsed),
-            Self::Section { sections, .. } => crate::builder::doc::minted_kinds(sections),
+            Self::Section { src, sections, .. } => crate::builder::doc::minted_kinds(src, sections),
         }
     }
 }
@@ -477,7 +484,8 @@ pub(crate) fn parse_bage_file<'r>(
 }
 
 /// Builds one parsed `Route::Bage` file — markdown via [`DocBuilder`]'s
-/// section-chain, every other bage language via [`CodeBuilder`].
+/// section-chain, its text outside every section cut at `split`, every other
+/// bage language via [`CodeBuilder`].
 ///
 /// # Errors
 /// Propagates [`BageBuildError`] from whichever builder this file dispatches
@@ -487,6 +495,7 @@ pub(crate) fn build_bage_file(
     version: Snapshot,
     walked: &WalkedFile,
     parsed: &ParsedBage,
+    split: SplitSize,
 ) -> Result<FileBuildOutput, BageBuildError> {
     match parsed {
         ParsedBage::Section {
@@ -495,8 +504,13 @@ pub(crate) fn build_bage_file(
             links,
             html_anchors,
         } => {
-            let out =
-                DocBuilder::new().build_sections(artifact, version, &walked.path, src, sections)?;
+            let out = DocBuilder::new(split).build_sections(
+                artifact,
+                version,
+                &walked.path,
+                src,
+                sections,
+            )?;
             let file_id = crate::builder::code::file_node_id(artifact, walked.path.as_str());
             let doc_links = DocLinks::read(
                 &walked.path,
@@ -512,6 +526,7 @@ pub(crate) fn build_bage_file(
                 blobs_stored: 0,
                 name_starts: Vec::new(),
                 doc_links: Some(doc_links),
+                outside_not_text: out.outside_not_text,
             })
         }
         ParsedBage::Code { parsed, .. } => {
@@ -522,6 +537,7 @@ pub(crate) fn build_bage_file(
                 blobs_stored: 0,
                 name_starts: out.name_starts,
                 doc_links: None,
+                outside_not_text: false,
             })
         }
     }
