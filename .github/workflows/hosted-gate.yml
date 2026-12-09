@@ -308,7 +308,7 @@ jobs:
                   set -euo pipefail
                   plan_code='^(\.github/|\.cargo/config\.toml$|xtask/Cargo\.toml$|xtask/src/main\.rs$'
                   plan_code+='|xtask/src/lib\.rs$|xtask/src/advisory_ignores\.rs$'
-                  plan_code+='|xtask/src/board_open_sites\.rs$'
+                  plan_code+='|xtask/src/board_open_sites\.rs$|xtask/src/size\.rs$'
                   plan_code+='|xtask/src/build_trim\.rs$|xtask/src/cargo_delta\.rs$'
                   plan_code+='|xtask/src/case_guard\.rs$|xtask/src/ci_job\.rs$'
                   plan_code+='|xtask/src/ci_job/reruns\.rs$|xtask/src/constitution\.rs$'
@@ -317,7 +317,7 @@ jobs:
                   plan_code+='|xtask/src/constitution/board_folder\.rs$'
                   plan_code+='|xtask/src/constitution/board_pipeline\.rs$'
                   plan_code+='|xtask/src/constitution/board_source\.rs$|xtask/src/dep_hygiene\.rs$'
-                  plan_code+='|xtask/src/doc_counts\.rs$|xtask/src/doc_foundation\.rs$'
+                  plan_code+='|xtask/src/doc_counts\.rs$|xtask/src/doc_foundation\.rs$|xtask/src/doctests\.rs$'
                   plan_code+='|xtask/src/env_guard\.rs$|xtask/src/exact_pins\.rs$'
                   plan_code+='|xtask/src/fmt_gate\.rs$|xtask/src/foundation\.rs$'
                   plan_code+='|xtask/src/gate_checkout\.rs$|xtask/src/gate_flakes\.rs$'
