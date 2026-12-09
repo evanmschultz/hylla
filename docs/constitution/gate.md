@@ -470,7 +470,7 @@ and runs only what it selects.
   lines. The root `Cargo.toml` must move `[workspace.package] version`. Beyond it, a workspace
   member's or `app/src-tauri`'s manifest may move only `[package] version` and a path
   dependency's `version`; the root lock and `app/src-tauri/Cargo.lock` only the `version` of
-  their path packages, every one that was at the old version; and `app/package.json` and
+  their path packages, every one that inherits the shared version; and `app/package.json` and
   `app/src-tauri/tauri.conf.json` only their `version`, and both must move. Each moves from the
   old shared version to the new one, the same everywhere. Any other difference, or any other file
   (the phone app's version files and manifests among them), and the change selects as any change
@@ -480,12 +480,14 @@ and runs only what it selects.
   steps (the format checks and the locked reads), `deps-security`, the `build` job (`cargo
   build --locked --workspace --all-features`, then `cargo build --locked` of each app manifest in
   its own sibling folder), and the `test` job for the packages whose tracked Rust files outside
-  `xtask/` name `CARGO_PKG_VERSION`, with their dependents, as the gate map selects them for
-  those files. Those tests stay because a bump is not free of behaviour: `hylla-checks` and
-  `hylla-deps` store the version in the provenance of edges, so the first ingest after a bump
-  rewrites those edges and an ingest checkpoint's digest moves; `hylla-mcp`, `lane` and the
-  launcher report it. No clippy or doc runs; the summary names every other job NOT SELECTED with
-  the bump.
+  `xtask/` read the package version directly or through clap, with their dependents, as the gate
+  map selects them for those files. `hylla-checks` and `hylla-deps` store the version in edge
+  provenance, so the first ingest after a bump rewrites those edges and an ingest checkpoint's
+  digest moves. `hylla-sessions` uses the version for its ingest build stamp. `hylla-cli`,
+  `hylla-mcp` and the launcher report it. Only the readers inherit the shared version; every other
+  workspace member keeps its own fixed version (a test in `xtask/src/version_bump.rs` holds
+  this), so a bump rebuilds only the readers and the members that depend on them. No clippy or
+  doc runs; the summary names every other job NOT SELECTED with the bump.
 - **Unknown runs everything:** a path no rule names, `.github/` and the gate's own code under
   `xtask/` run every tier. The gate's own code is what a hosted job runs or plans with: the module of
   each `cargo xtask` command a hosted workflow starts (`ci-job`, `gate-plan`, `build-trim`), every
@@ -758,6 +760,8 @@ fi
 # the workspace when every tier runs.
 runs gate-tests && step gate-tests env CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run "${GATE_NEXTEST_PROFILE[@]}" -p xtask --no-fail-fast
 
+# This is the local recipe exercised by xtask's tests, not the hosted pull-request workflow.
+# The hosted nightly runs workspace doctests without the local recipe's package filter.
 # NEXTEST DOES NOT RUN DOCTESTS, so a `compile_fail` seal proving an API cannot be
 # misused from outside the crate never executes in the partitions above. Doctests
 # compile as EXTERNAL crates, which is exactly why they are the right instrument
@@ -771,8 +775,8 @@ if runs doctests; then
 fi
 # The plan always skips coverage: `cargo xtask coverage` runs it by hand; the schedule is owed.
 runs coverage && step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
-# No size step: the release-mode LTO build of hylla-cli only reports its size and never fails.
-# A person runs its own command by hand when a stable or a release is built (Check commands above).
+# No size step in this recipe. The hosted nightly reports the release CLI's size in its summary;
+# a person also runs the command when building stable or a release. Size is not a pass/fail limit.
 runs feature-checks && step feature-checks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask feature-checks
 # The partitions above skip crates/hylla-foundation (nextest default-filter): it is red BY DESIGN
 # until the founding behaviours exist. This step is its gate — a listed test that
@@ -1165,7 +1169,8 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   write warns that Hylla could not check who holds a name (`crates/hylla-work/src/queue_holder.rs`),
   and the board specs fail. Each
   job but `docs`, `mac-crates` and `browser-build` calls `cargo xtask ci-job <job>`, the entry
-  point a local run uses; `docs` calls `cargo doc` directly. `browser-build` builds the three
+  point a local run uses; `docs` calls `cargo doc` directly, runs workspace examples with
+  `cargo xtask doctests`, and writes the release CLI's size to the run summary with `cargo xtask size`. `browser-build` builds the three
   programs the browser suite starts (`E2E_BINARY_BUILDS` in `xtask/src/ci_job.rs`, the config's own
   build arguments, which a test holds to that step) once, as an artifact. `browser` runs
   `ci-job e2e-full` as six Playwright shards (`fail-fast: false`, 120 minutes each, the suite
@@ -1420,9 +1425,9 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
 **THERE IS NO PRE-PUSH HOOK:** `.githooks/` holds only `pre-commit`. Main is reached only by
 merging a pull request.
 Process records live on the board, not in the tree; do not add a records tier.
-**The hosted gate covers doctests and `owned-pins`; the real-app tier runs nightly and by hand, not
-per merge.** The size report is not push proof: no gate runs it; a person runs `cargo xtask size`
-by hand when a stable or a release is built.
+**The hosted gate covers `owned-pins`. Workspace doctests and the real-app tier run nightly and
+by hand, not per merge.** The nightly reports CLI size without a size threshold. It is not push
+proof. A person also runs `cargo xtask size` when building stable or a release.
 Coverage runs by `cargo xtask coverage`, outside the push recipe.
 **PDFIUM MUST BE REQUIRED WHERE REAL-PDFIUM TESTS SUPPLY PROOF.** The recipe exports
 `PDFIUM_TEST_LIB_DIR` and `PDFIUM_TEST_REQUIRED`; missing setup must not become a green skip.

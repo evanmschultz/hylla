@@ -145,16 +145,20 @@ pub struct ToolSpec {
 pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         wire_name: "hylla_search",
-        summary: "Scope-filtered search over the graph. Default is keyword retrieval at the \
-                  requested snapshot pin. Supplying `mode` selects vector nearest-neighbour over \
-                  persisted embeddings instead (one query, never a blend of both) and requires \
-                  `mode.k`. Vector search is exact unless the operator declared the approximate \
-                  index; then output `approximate` is true, and the hits may miss true neighbours \
-                  and are never complete. Vector mode fails loud, never falling back to keyword, \
-                  on a corpus with no embeddings and on an artifact ingested structural-only (no \
-                  embeddings, no summaries). It also refuses, rather than discards, every request \
-                  input an unpaged HEAD-only top-k cannot carry: `fields`, `imports`, `language`, \
-                  `kind`, `version_range`, `cursor`, and a `version_pin` behind HEAD.",
+        summary: "Scope-filtered search over the graph. `mode` is `keyword` (the default), `vector` or `mixed`, \
+                  as on the board's search. Keyword retrieval reads the requested snapshot pin and pages with \
+                  `cursor`. `vector` ranks nearest neighbours over persisted embeddings; `mixed` runs keyword and \
+                  vector side by side and fuses them into one ranked page, each hit's `reasons` saying which half \
+                  found it (`via` keyword or vector). Both need `k`, the number of hits; the older \
+                  `\"mode\": {\"k\": n}` still means vector. Vector search is exact unless the operator declared the \
+                  approximate index; then output `approximate` is true, and the hits may miss true neighbours and \
+                  are never complete. When the meaning search cannot run, vector and mixed answer with keyword hits \
+                  for the same text, with no cursor, and set output `limited`: its `kind` is `model-unreachable`, \
+                  `declaration-broken` or `no-vectors` (the store holds no embeddings; `not_embedded_yet` then \
+                  counts the nodes), beside the cause in words. Vector and mixed fail loud on an artifact ingested \
+                  structural-only (no embeddings, no summaries). They also refuse, rather than discard, every \
+                  request input an unpaged HEAD-only top-k cannot carry: `fields`, `imports`, `language`, `kind`, \
+                  `version_range`, `cursor`, and a `version_pin` behind HEAD.",
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::R,
@@ -190,7 +194,11 @@ pub const REGISTRY: &[ToolSpec] = &[
                   part's own score so you can re-weight. Omitted weights, k and graph bounds use \
                   declared settings, listed in `declared` — defaults, not tuned values. No \
                   version_pin = latest; a vector part needs the latest, and is refused over an \
-                  artifact ingested structural-only (no embeddings, no summaries). Vector search \
+                  artifact ingested structural-only (no embeddings, no summaries). When the \
+                  vector part cannot run (the model server is down, no usable embedding \
+                  declaration, or the store holds no embeddings), the query runs without it and \
+                  sets `limited` with its `kind` and cause; with no keyword part, its text runs \
+                  as one. Vector search \
                   is exact unless the operator declared the approximate index. Every cut is \
                   counted in `cuts` and in each part's `truncated`. The graph part seeds from the \
                   top text hits unless `seeds` is given; direction defaults to out. The graph \
@@ -1230,7 +1238,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_assignment_set",
-        summary: "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only a name the queue's holds_by matches lifts it, by a later write, and any other writer is refused. A write as a name holds_by matches needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it, by the card's key while you may see the column it last stood in. Where you may not, that key is refused as a key naming nothing, and the queue's holder closes the row by close_handle. A row that cannot be read stops the queue tools until the queue's holder repairs it by repair_row, which can blank a row only a newer build can read. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped.",
+        summary: "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. A new row requires scope. Every field but scope is replaced by what the write sends; on takeover send owner, assignee, rank and blocked_by again. Omitting blocked_by clears visible blockers. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only a name the queue's holds_by matches lifts it, by a later write, and any other writer is refused. A write as a name holds_by matches needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it, by the card's key while you may see the column it last stood in. Where you may not, that key is refused as a key naming nothing, and the queue's holder closes the row by close_handle. A row that cannot be read stops the queue tools until the queue's holder repairs it by repair_row, which can blank a row only a newer build can read. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1270,7 +1278,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_board_queue",
-        summary: "Orch-only: reads the whole queue as you may see it, one row per duty, and writes nothing to the board. Two duties on one card are two rows. Each row carries the assignment's id and version, the card's key and exact version as its source pin, duty, owner, assignee, rank, state, the blockers you can see with a count of those you cannot, note, held_by and started_by. card_on_board false means card_version is the last version of a card now gone. Hidden work is neither named nor counted, so even a full read is bounded by your sight and says nothing of duties on private cards or on cards deleted from a column since removed. limit pages the rows: a cut is reported as truncated with next_cursor, which cursor takes for the next page. Every page of one drain reads the board as the first page did, with the same snapshot, so what is written since shows on a new read; a cursor no page gave is refused.",
+        summary: "Orch-only: reads the whole queue as you may see it, one row per duty, and writes nothing to the board. Two duties on one card are two rows. Set include_scope to true to include each visible row's scope. Each row carries the assignment's id and version, the card's key and exact version as its source pin, duty, owner, assignee, rank, state, the blockers you can see with a count of those you cannot, note, held_by and started_by. card_on_board false means card_version is the last version of a card now gone. Hidden work is neither named nor counted, so even a full read is bounded by your sight and says nothing of duties on private cards or on cards deleted from a column since removed. limit pages the rows: a cut is reported as truncated with next_cursor, which cursor takes for the next page. Every page of one drain reads the board as the first page did, with the same snapshot, so what is written since shows on a new read; a cursor no page gave is refused.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -1397,7 +1405,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // corpus-admin.
     ToolSpec {
         wire_name: "hylla_concept_extract_feed",
-        summary: "Lists the containers (modules, packages, files and up) of an artifact that are owed a concept-extract agent: none until every summary is in, and a container once only. It refuses and lists nothing when no concept analogy policy is set, or the policy has no thresholds for the embedding model in use. claim bounds the count; items are not leased.",
+        summary: "Lists the containers (modules, packages, files and up) of an artifact that are owed a concept-extract agent: none until every summary the caller may see is in, and a container once only. It refuses and lists nothing when no concept analogy policy is set, or the policy has no thresholds for the embedding model in use. claim bounds the count; items are not leased.",
         category: ToolCategory::Concept,
         mutating: false,
         authority: AuthorityClass::R,

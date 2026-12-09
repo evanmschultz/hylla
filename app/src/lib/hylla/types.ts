@@ -375,6 +375,25 @@ export interface SearchQuery {
   kind: string | null;
   scope: Scope | null;
   after: Cursor | null;
+  /**
+   * `keyword` (the default when omitted), `vector` or `mixed`, as the
+   * board's search names them, or the older `{ k }` for vector — the API's
+   * `hylla_fe_api::SearchMode`. Vector and mixed take `k` beside it.
+   */
+  mode?: SearchMode;
+  /** Hits a vector or mixed search returns; refused by keyword search. */
+  k?: number;
+}
+
+/** A search's mode — `hylla_fe_api::SearchMode`. */
+export type SearchMode = "keyword" | "vector" | "mixed" | { k: number };
+
+/** One reason a mixed hit was found — `hylla_search::MatchReason`. */
+export interface MatchReason {
+  /** Which half found it, as the board's mixed search says it. */
+  via: "keyword" | "vector";
+  /** That half's score for the hit. */
+  score: number;
 }
 
 /** One search result — `hylla_model::SearchHit`. `score` scale is adapter-defined. */
@@ -384,6 +403,34 @@ export interface SearchHit {
   name: string;
   language: string | null;
   score: number;
+  /** Mixed mode: which half found it, one reason each. Absent otherwise. */
+  reasons?: MatchReason[];
+}
+
+/**
+ * Why a search answer is limited — `hylla_search::Limited`. Set when vector
+ * or mixed mode could not run its meaning search: the hits are then keyword
+ * hits.
+ */
+export interface SearchLimited {
+  reason: "meaning-search-failed";
+  /** The kind of the cause — `hylla_search::LimitedKind`. */
+  kind: "model-unreachable" | "declaration-broken" | "no-vectors";
+  /** The cause, in words. */
+  cause: string;
+  /** One sentence a person reads: what failed, why, what the hits are, and
+   * the count when there is one. */
+  message: string;
+  /** How many nodes have no vector to search by, where the store counts it. */
+  not_embedded_yet?: number;
+}
+
+/**
+ * One search answer — `hylla_fe_api::SearchAnswer`: a page of hits, and the
+ * mark when its meaning search could not run.
+ */
+export interface SearchAnswer extends Page<SearchHit> {
+  limited?: SearchLimited;
 }
 
 /**

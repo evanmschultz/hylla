@@ -7,6 +7,7 @@ import {
   type Page,
   type Scope,
   type SearchHit,
+  type SearchLimited,
   type SearchQuery,
 } from "@/lib/hylla";
 import { clearMocks } from "@tauri-apps/api/mocks";
@@ -298,5 +299,63 @@ describe("SearchRunner mixed-query guard (honest counts)", () => {
 
     runner.loadMore(); // nextCursor null ⇒ no-op, can't page the failed query
     expect(calls()).toHaveLength(2);
+  });
+});
+
+describe("SearchRunner limited mark", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const LIMITED: SearchLimited = {
+    reason: "meaning-search-failed",
+    kind: "no-vectors",
+    cause: "this store serves no vectors",
+    message:
+      "The meaning search could not run (this store serves no vectors). These are keyword hits. 3 nodes have no vector to search by.",
+    not_embedded_yet: 3,
+  };
+
+  it("carries the answer's limited mark, and a fresh search clears it", async () => {
+    const { client, resolveNext } = searchDesktop();
+    let last: SearchState = IDLE_SEARCH_STATE;
+    const runner = new SearchRunner(client, (s) => (last = s), 250);
+
+    runner.submit(params("q"));
+    vi.advanceTimersByTime(250);
+    const limitedAnswer = {
+      ...page([hit("A")], null, false),
+      limited: LIMITED,
+    };
+    resolveNext(limitedAnswer);
+    await flush();
+    expect(last.limited).toEqual(LIMITED);
+
+    runner.submit(params("qq"));
+    vi.advanceTimersByTime(250);
+    expect(last.limited).toBeNull(); // wiped while the fresh search runs
+    resolveNext(page([hit("B")], null, false));
+    await flush();
+    expect(last.limited).toBeNull();
+  });
+
+  it("a failed search carries no limited mark", async () => {
+    const { client, resolveNext, rejectLast } = searchDesktop();
+    let last: SearchState = IDLE_SEARCH_STATE;
+    const runner = new SearchRunner(client, (s) => (last = s), 250);
+
+    runner.submit(params("q"));
+    vi.advanceTimersByTime(250);
+    const limitedAnswer = {
+      ...page([hit("A")], null, false),
+      limited: LIMITED,
+    };
+    resolveNext(limitedAnswer);
+    await flush();
+    runner.submit(params("qq"));
+    vi.advanceTimersByTime(250);
+    rejectLast("refused");
+    await flush();
+    expect(last.status).toBe("error");
+    expect(last.limited).toBeNull();
   });
 });

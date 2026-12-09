@@ -125,8 +125,8 @@ impl SqliteStorage {
     /// - [`SqliteError::Snapshot`] on `committed(N+1)` band overflow.
     /// - [`SqliteError::Backend`] on a SQLite driver failure — the transaction
     ///   drops uncommitted.
-    /// - [`SqliteError::SchemaTooNew`] for a file stamp this build does not
-    ///   know, read again under the write lock; nothing is written.
+    /// - [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported
+    ///   stamp, read again under the write lock; nothing is written.
     pub async fn promote_working(&self, req: PromoteWorking) -> Result<PromoteReport, SqliteError> {
         let layout = self.layout();
         // F1 (close-the-class): a durable ArtifactRef-keyed write that NEVER

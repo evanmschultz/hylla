@@ -413,8 +413,8 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 /// same stage: a synthesized string names no declared column and no stored card or question. A
 /// synthesized board search setting with embeddings on names no model, or weighs both legs 0. A
 /// synthesized board queue declares no state, and settings refuse it as the caller's declaration.
-/// A queue write takes a key and a scope, or else a close handle or a row to repair, a choice the
-/// schema leaves to the handler, so a witness of only the required fields names none of them.
+/// A queue write needs a card key (and scope for a new row), a close handle or a row to repair.
+/// The handler enforces that choice; a witness with only required fields names none of them.
 /// A retry of failed board text takes one card or all, the same kind of choice. A synthesized
 /// name is no session on the board, so taking it off is refused naming it. No agent record of a
 /// type holds the board name of a serve started by hand, so the launch and terminal tools refuse

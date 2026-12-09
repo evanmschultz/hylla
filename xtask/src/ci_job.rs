@@ -4122,17 +4122,47 @@ fn version_only_partition(bump: &crate::version_bump::Bump, readers: &gate_map::
     (run, skip)
 }
 
-/// The tracked Rust files outside `xtask/` that compile the package version in (`env!` of
-/// `CARGO_PKG_VERSION`), whose packages a version bump still tests ([`version_only_partition`]).
+/// Whether a clap derive attribute requests the package version rather than an explicit value.
+fn clap_version(code: &[&str]) -> bool {
+    for (i, opening) in code.windows(4).enumerate() {
+        if !matches!(opening, ["#", "[", "command" | "clap", "("]) {
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut start = i + 4;
+        for (j, &token) in code.iter().enumerate().skip(start) {
+            match token {
+                "," | ")" if depth == 0 => {
+                    if code[start..j] == ["version"] {
+                        return true;
+                    }
+                    if token == ")" {
+                        break;
+                    }
+                    start = j + 1;
+                }
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// The tracked Rust files whose packages a version bump still tests ([`version_only_partition`]).
 /// xtask does not read it, and as a path of the gate itself it would select everything.
-fn version_readers(root: &Path) -> Result<Vec<String>> {
+pub(crate) fn version_readers(root: &Path) -> Result<Vec<String>> {
     let out = Command::new("git")
         .args([
             "grep",
             "-l",
             "-z",
             "-F",
+            "-e",
             "CARGO_PKG_VERSION",
+            "-e",
+            "version",
             "--",
             "*.rs",
             ":(exclude)xtask/",
@@ -4141,12 +4171,42 @@ fn version_readers(root: &Path) -> Result<Vec<String>> {
         .output()
         .context("spawning git grep for the version's readers")?;
     match out.status.code() {
-        Some(0) => Ok(String::from_utf8(out.stdout)
-            .context("a path that reads the version is not UTF-8")?
-            .split('\0')
-            .filter(|p| !p.is_empty())
-            .map(str::to_owned)
-            .collect()),
+        Some(0) => {
+            let mut readers = Vec::new();
+            for path in std::str::from_utf8(&out.stdout)?.split_terminator('\0') {
+                let text = std::fs::read_to_string(root.join(path))
+                    .with_context(|| format!("read {path}"))?;
+                if !text.contains("CARGO_PKG_VERSION")
+                    && !text.contains("crate_version")
+                    && !text.contains("command")
+                    && !text.contains("clap")
+                {
+                    continue;
+                }
+                let code = crate::env_guard::rust_code_with_literal(&text, "\"CARGO_PKG_VERSION\"");
+                let tokens = crate::env_guard::tokens(&code);
+                if tokens.windows(6).any(|w| {
+                    matches!(
+                        w,
+                        [
+                            "env" | "option_env",
+                            "!",
+                            "(" | "[" | "{",
+                            "\"",
+                            "CARGO_PKG_VERSION",
+                            "\""
+                        ]
+                    )
+                }) || tokens
+                    .windows(3)
+                    .any(|w| matches!(w, ["crate_version", "!", "(" | "[" | "{"]))
+                    || clap_version(&tokens)
+                {
+                    readers.push(path.to_owned());
+                }
+            }
+            Ok(readers)
+        }
         Some(1) => Ok(Vec::new()),
         _ => bail!(
             "git grep for the version's readers failed: {}",
@@ -9395,6 +9455,7 @@ pub(crate) mod tests {
             "crates/hylla-deps/src/join.rs",
             "crates/hylla-deps/src/nav.rs",
             "crates/hylla-mcp/src/lib.rs",
+            "crates/hylla-cli/src/cmd/mod.rs",
             "crates/hylla-cli/tests/it/serve_server_info.rs",
         ] {
             assert!(readers.iter().any(|r| r == known), "{known}: {readers:?}");
@@ -9445,6 +9506,32 @@ pub(crate) mod tests {
                 .iter()
                 .any(|l| l.contains("nextest") || l.contains("clippy"))
         );
+    }
+
+    #[test]
+    fn version_selection_counts_macro_calls_not_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        repo_git(root, &["init", "-q"]);
+        for (path, source) in [
+            ("macro.rs", "const V: &str = clap::crate_version!();"),
+            (
+                "comment.rs",
+                "const N: usize = 1; // env!(\"CARGO_PKG_VERSION\")\n/* /* nested */ clap::crate_version!() */",
+            ),
+            (
+                "explicit.rs",
+                "#[command(version = \"custom\")] struct Cli;",
+            ),
+            (
+                "literal.rs",
+                "const HELP: &str = r#\"#[command(version)] clap::crate_version!()\"#;",
+            ),
+        ] {
+            std::fs::write(root.join(path), source).unwrap();
+            repo_git(root, &["add", path]);
+        }
+        assert_eq!(version_readers(root).unwrap(), ["macro.rs"]);
     }
 
     /// The real-app job keeps the newest ten of its own flake ledgers and removes only folders of
@@ -10961,6 +11048,52 @@ pub(crate) mod tests {
             fetch < first_suite,
             "the root fetch runs after a suite: {l:?}"
         );
+    }
+
+    /// The hosted night checks workspace examples and reports the shipped CLI's size. Neither
+    /// command belongs in the hosted pull-request run.
+    #[test]
+    fn hosted_nightly_runs_workspace_examples_and_reports_cli_size() {
+        let workflows = root().join(".github/workflows");
+        let nightly = std::fs::read_to_string(workflows.join("nightly.yml")).unwrap();
+        let gate = std::fs::read_to_string(workflows.join("hosted-gate.yml")).unwrap();
+        let triggers = nightly
+            .split_once("\non:\n")
+            .unwrap()
+            .1
+            .split("\npermissions:")
+            .next()
+            .unwrap();
+        let events: std::collections::BTreeSet<_> = triggers
+            .lines()
+            .filter_map(|line| line.strip_prefix("    "))
+            .filter(|line| !line.starts_with([' ', '#']) && !line.is_empty())
+            .collect();
+        assert_eq!(events, ["schedule:", "workflow_dispatch:"].into());
+        for (command, expected) in [
+            ("cargo xtask doctests", "run: cargo xtask doctests"),
+            (
+                "cargo xtask size",
+                "run: cargo xtask size >> \"$GITHUB_STEP_SUMMARY\"",
+            ),
+        ] {
+            let step = nightly
+                .split("\n            - name: ")
+                .find(|step| step.lines().any(|line| line.trim() == expected))
+                .unwrap_or_else(|| panic!("nightly: {expected}"));
+            assert!(
+                step.lines().any(|line| line.trim()
+                    == "if: ${{ !cancelled() && steps.rust.outcome == 'success' }}"),
+                "{command} must still run after an unrelated docs failure"
+            );
+            assert!(
+                !gate
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with('#'))
+                    .any(|line| line.contains(command)),
+                "pull request: {command}"
+            );
+        }
     }
 
     /// The nightly's `mac-tauri` builds what `tauri-suites` builds in a step of its own and saves

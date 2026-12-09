@@ -2159,11 +2159,12 @@ pub struct AssignmentSetParams {
     /// What must finish first: a card's key or `node_id`, or the `node_id` of
     /// an assignment or a question on a card you can read. A blocker no longer
     /// on the board may be named only to keep it on a row that holds it; leaving
-    /// one out clears it, and `gone_blockers_cleared` says so. Omitted: nothing.
+    /// one out clears it, and `gone_blockers_cleared` says so. Omitting `blocked_by`
+    /// clears visible blockers. Send them again to keep them on takeover.
     #[serde(default)]
     pub blocked_by: Vec<String>,
-    /// The full scope of the duty, as it should stand. Required, unless
-    /// `close_handle` or `repair_row` is given, which refuse it.
+    /// The full scope of the duty. A new row requires it. Omit it on an update
+    /// to keep the stored text. `close_handle` and `repair_row` refuse it.
     #[serde(default)]
     pub scope: Option<String>,
     /// The `version` you read, to write over it. Omitted: a first write. Either
@@ -2734,6 +2735,9 @@ pub struct BoardHolesOutput {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BoardQueueParams {
+    /// Include the scope of each visible duty. Omitted or false: no scope field.
+    #[serde(default)]
+    pub include_scope: bool,
     /// How many rows a page holds. Omitted: every row you can see. A cut is
     /// reported as `truncated` with a `next_cursor`.
     #[serde(default)]
@@ -2784,6 +2788,9 @@ pub struct BoardQueueRowDto {
     /// Who started it by their own report, by current name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_by: Option<String>,
+    /// The scope at this row's version, only when requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 /// `hylla_board_queue` output.
@@ -7165,13 +7172,13 @@ impl HyllaServer {
         if let Some(row) = params.repair_row.clone() {
             return self.repair_bad_row(TOOL, row, params).await;
         }
-        let (Some(named), Some(scope)) = (params.card_key.clone(), params.scope.clone()) else {
+        let Some(named) = params.card_key.clone() else {
             return Err(CardToolError::refused_or_work(
                 TOOL,
                 WorkError::BadAssignment {
-                    reason: "a write names card_key and scope; only close_handle and repair_row \
-                             go without them"
-                        .to_owned(),
+                    reason:
+                        "a write names card_key; only close_handle and repair_row go without it"
+                            .to_owned(),
                 },
             ));
         };
@@ -7238,15 +7245,16 @@ impl HyllaServer {
             .queue_view(&named)
             .await
             .map_err(|source| CardToolError::work(TOOL, source))?;
-        let held: Vec<NodeId> = work
+        let current = work
             .assignment(&card, params.duty.as_deref())
             .await
-            .map_err(|source| CardToolError::work(TOOL, source))?
-            .map(|row| row.record.blocked_by)
-            .unwrap_or_default();
+            .map_err(|source| CardToolError::work(TOOL, source))?;
+        let held = current
+            .as_ref()
+            .map_or(&[][..], |row| row.record.blocked_by.as_slice());
         let mut blocked_by = Vec::with_capacity(params.blocked_by.len());
         for named in &params.blocked_by {
-            blocked_by.push(self.queue_blocker(work, TOOL, named, &head, &held).await?);
+            blocked_by.push(self.queue_blocker(work, TOOL, named, &head, held).await?);
         }
         let base = params
             .version
@@ -7262,6 +7270,27 @@ impl HyllaServer {
                 })
             })
             .transpose()?;
+        // Inherit only from the caller's version. The store checks it again at commit.
+        let scope = match (params.scope, current.as_ref()) {
+            (Some(text), _) => text,
+            (None, Some(row)) if Some(row.version) == base => row.scope.clone(),
+            (None, None) if base.is_none() => {
+                return Err(CardToolError::refused_or_work(
+                    TOOL,
+                    WorkError::BadAssignment {
+                        reason: "a new assignment needs scope".to_owned(),
+                    },
+                ));
+            }
+            (None, other) => {
+                return Err(CardToolError::refused_or_work(
+                    TOOL,
+                    WorkError::AssignmentDrift {
+                        current: other.map(|row| row.version.to_string()),
+                    },
+                ));
+            }
+        };
         let written = work
             .assignment_set(
                 hylla_work::AssignmentSet {
@@ -7757,6 +7786,7 @@ impl HyllaServer {
             .map(|row| {
                 let record = row.assignment.record;
                 BoardQueueRowDto {
+                    scope: params.include_scope.then_some(row.assignment.scope),
                     assignment_id: row.assignment.id.to_string(),
                     version: row.assignment.version.to_string(),
                     card_id: row.card_key,
@@ -11055,7 +11085,7 @@ impl HyllaServer {
     /// Writes who owes and does one duty on a card, and its queue place.
     #[tool(
         name = "hylla_assignment_set",
-        description = "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only a name the queue's holds_by matches lifts it, by a later write, and any other writer is refused. A write as a name holds_by matches needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it, by the card's key while you may see the column it last stood in. Where you may not, that key is refused as a key naming nothing, and the queue's holder closes the row by close_handle. A row that cannot be read stops the queue tools until the queue's holder repairs it by repair_row, which can blank a row only a newer build can read. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped."
+        description = "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. A new row requires scope. Every field but scope is replaced by what the write sends; on takeover send owner, assignee, rank and blocked_by again. Omitting blocked_by clears visible blockers. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only a name the queue's holds_by matches lifts it, by a later write, and any other writer is refused. A write as a name holds_by matches needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it, by the card's key while you may see the column it last stood in. Where you may not, that key is refused as a key naming nothing, and the queue's holder closes the row by close_handle. A row that cannot be read stops the queue tools until the queue's holder repairs it by repair_row, which can blank a row only a newer build can read. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped."
     )]
     async fn hylla_assignment_set_tool(
         &self,
@@ -11130,7 +11160,7 @@ impl HyllaServer {
     /// The whole queue as the orchestrator can see it.
     #[tool(
         name = "hylla_board_queue",
-        description = "Orch-only: reads the whole queue as you may see it, one row per duty, and writes nothing to the board. Two duties on one card are two rows. Each row carries the assignment's id and version, the card's key and exact version as its source pin, duty, owner, assignee, rank, state, the blockers you can see with a count of those you cannot, note, held_by and started_by. card_on_board false means card_version is the last version of a card now gone. Hidden work is neither named nor counted, so even a full read is bounded by your sight and says nothing of duties on private cards or on cards deleted from a column since removed. limit pages the rows: a cut is reported as truncated with next_cursor, which cursor takes for the next page. Every page of one drain reads the board as the first page did, with the same snapshot, so what is written since shows on a new read; a cursor no page gave is refused."
+        description = "Orch-only: reads the whole queue as you may see it, one row per duty, and writes nothing to the board. Two duties on one card are two rows. Set include_scope to true to include each visible row's scope. Each row carries the assignment's id and version, the card's key and exact version as its source pin, duty, owner, assignee, rank, state, the blockers you can see with a count of those you cannot, note, held_by and started_by. card_on_board false means card_version is the last version of a card now gone. Hidden work is neither named nor counted, so even a full read is bounded by your sight and says nothing of duties on private cards or on cards deleted from a column since removed. limit pages the rows: a cut is reported as truncated with next_cursor, which cursor takes for the next page. Every page of one drain reads the board as the first page did, with the same snapshot, so what is written since shows on a new read; a cursor no page gave is refused."
     )]
     async fn hylla_board_queue_tool(
         &self,

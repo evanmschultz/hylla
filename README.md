@@ -449,9 +449,19 @@ and `imports` switches to a reverse import lookup. A search that names no `kind`
 background kinds: lock file and package nodes. They stay in the graph; name their kind to find
 them. Results come in pages of up to 20, ranked within each page; pass the returned cursor to
 continue. The `fields` parameter is accepted but not applied yet, and a `language` filter is
-refused. For vector search, pass `"mode": {"k": 20}` — `k` is your choice of neighbour count;
-there is no default. Vector search reads the current HEAD only and refuses `fields`, `imports`,
-`language`, `kind`, `version_range`, a cursor and historical pins.
+refused. `mode` is `keyword` (the default), `vector` or `mixed`, as on the board's search. For
+vector search, pass `"mode": "vector", "k": 20` (or the older `"mode": {"k": 20}`); `k` is your
+choice of hit count, and there is no default. `"mode": "mixed"` with `k` runs keyword and vector
+side by side and fuses them into one ranked page; each hit's `reasons` says which half found it
+(`via` `keyword` or `vector`). The CLI takes `hylla search --mode mixed --limit 20` with
+`--artifact-id` and `--branch`. Vector and mixed search read the current HEAD only and refuse
+`fields`, `imports`, `language`, `kind`, `version_range`, a cursor and historical pins. When
+the meaning search cannot run, vector and mixed search answer with keyword hits for the same text,
+with no cursor, and set `limited`. Its `kind` says why: `model-unreachable` (the model server is
+down, refuses, or answers no vector), `declaration-broken` (no usable embedding declaration) or
+`no-vectors` (the store serves none, checked before the model is asked; `not_embedded_yet` then
+counts the nodes). `hylla_query` does the same with its vector part: it drops the part and sets
+`limited`, and never fails whole for a model that is down.
 
 By default a search records which nodes it returned, which feeds ranking; set `"reinforce": false`
 to skip that. Ranking settings (the `weights` row or the environment):

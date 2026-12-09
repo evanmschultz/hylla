@@ -1,7 +1,7 @@
 [package]
 name = "hylla-enrich"
 description = "Agent-driven enrichment: child-completeness gate, eligibility policy, dep-leveled ready queue, store-backed handlers"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
