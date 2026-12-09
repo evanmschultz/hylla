@@ -7,8 +7,7 @@
 //!
 //! The end of an agent's terminal ends its record, found by that terminal
 //! ([`terminal_has_ended`](crate::agent_end::terminal_has_ended)). `hylla launch` ends its own
-//! record and asks the core to run the board step. The core holds no open board, so it runs the
-//! step through an [`EndedBoard`] of the data root.
+//! record and asks the core to run the board step. The core opens the board for each step.
 
 use std::time::SystemTime;
 
