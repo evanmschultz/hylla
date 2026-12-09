@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hylla storage and concept mapping: the whole picture</title>
+<style>
+:root{
+  --bg:#fbfaf7; --card:#ffffff; --ink:#1d1f23; --soft:#4a4f57; --line:#d9d6cf; --accent:#2f5d9e;
+  --code:#f1efe9; --t-shared:#dbe7f7; --t-shared-ink:#1f3f6e; --t-legacy:#f7e3cf; --t-legacy-ink:#7a3d08;
+  --t-compact:#dcefe0; --t-compact-ink:#1f5a2e; --t-empty:#ebe8e2; --t-empty-ink:#555; --warn:#9a2a1f; --warnbg:#fbe9e6;
+  --open:#1f7a3d; --closed:#626772;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#16181c; --card:#1f2228; --ink:#e7e9ee; --soft:#b3b8c2; --line:#353a43; --accent:#8db6f2;
+    --code:#2a2e36; --t-shared:#22344f; --t-shared-ink:#cfe0fa; --t-legacy:#4a3220; --t-legacy-ink:#f8d9bb;
+    --t-compact:#203d29; --t-compact-ink:#cdeed6; --t-empty:#2d3038; --t-empty-ink:#c6c9d0; --warn:#ffb3a8; --warnbg:#3d2220;
+    --open:#6fd394; --closed:#8a909b;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+main{max-width:46rem;margin:0 auto;padding:2rem 1.1rem 4rem}
+.wide{max-width:64rem;margin-left:50%;transform:translateX(-50%);width:min(64rem,96vw)}
+h1{font-size:1.65rem;line-height:1.25;margin:.2rem 0 1rem}
+h2{font-size:1.2rem;margin:0 0 .5rem}
+h3{font-size:1rem;margin:1rem 0 .3rem}
+p{margin:.4rem 0}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem 1.1rem;margin:1rem 0}
+.breath{background:var(--card);border-left:4px solid var(--accent);border-radius:6px;padding:.7rem 1rem;margin:0 0 1rem}
+.breath ol{margin:.2rem 0;padding-left:1.3rem}
+code,kbd{font:.88em/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--code);padding:.05em .3em;border-radius:4px}
+pre{font:.82em/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--code);padding:.7rem .8rem;border-radius:6px;overflow:auto;white-space:pre}
+table{border-collapse:collapse;width:100%;font-size:.9rem;margin:.5rem 0}
+th,td{border-bottom:1px solid var(--line);padding:.3rem .45rem;text-align:left;vertical-align:top}
+th{font-weight:600}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+details{margin-top:.6rem;border-top:1px dashed var(--line);padding-top:.4rem}
+summary{cursor:pointer;color:var(--accent);font-weight:600}
+summary:focus-visible,button:focus-visible{outline:3px solid var(--accent);outline-offset:2px;border-radius:4px}
+.ref{font-size:.78rem;color:var(--soft)}
+.tag{display:inline-block;font-size:.72rem;font-weight:600;padding:.05rem .4rem;border-radius:999px;vertical-align:.1em;white-space:nowrap}
+.shared{background:var(--t-shared);color:var(--t-shared-ink)}
+.legacy{background:var(--t-legacy);color:var(--t-legacy-ink)}
+.compact{background:var(--t-compact);color:var(--t-compact-ink)}
+.empty{background:var(--t-empty);color:var(--t-empty-ink)}
+.np{background:var(--warnbg);color:var(--warn)}
+.ev{font-size:.72rem;color:var(--soft);white-space:nowrap}
+.closed{color:var(--closed);text-decoration:line-through}
+.open{color:var(--open);font-weight:600}
+.toolbar{display:flex;gap:.5rem;justify-content:flex-end;margin:-.4rem 0 .2rem}
+button{font:inherit;font-size:.85rem;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:.25rem .6rem;cursor:pointer}
+svg text{fill:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+svg .box{stroke:var(--line);stroke-width:1.2}
+svg .b-shared{fill:var(--t-shared)} svg .b-legacy{fill:var(--t-legacy)} svg .b-compact{fill:var(--t-compact)} svg .b-empty{fill:var(--t-empty)}
+svg .arrow{stroke:var(--soft);stroke-width:1.4;fill:none}
+svg .lbl{font-size:11px;fill:var(--soft)}
+svg .small{font-size:11px}
+.diff{border-left:3px solid var(--warn);padding:.2rem .8rem;margin:.8rem 0}
+.diff blockquote{margin:.2rem 0;font-style:italic;color:var(--soft)}
+.legend span{margin-right:.5rem}
+footer{font-size:.8rem;color:var(--soft);margin-top:2rem}
+
+nav.pages{display:flex;flex-wrap:wrap;gap:.3rem 1rem;font-size:.85rem;margin:0 0 1rem;padding:.4rem .75rem;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+nav.pages a{color:var(--accent)}
+nav.pages a[aria-current="page"]{color:var(--ink);font-weight:600;text-decoration:none}
+main a{color:var(--accent)}
+a:focus-visible{outline:3px solid var(--accent);outline-offset:2px;border-radius:3px}
+.sub{color:var(--soft);font-size:.9rem}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:.7rem;margin:.6rem 0}
+.pc{border:1px solid var(--line);border-radius:8px;padding:.6rem .75rem;background:var(--bg)}
+.pc h3{margin:0 0 .3rem}
+.pc p{font-size:.9rem}
+svg .z-board{fill:var(--t-legacy)} svg .z-corpus{fill:var(--t-shared)} svg .z-concept{fill:var(--t-compact)} svg .z-side{fill:var(--t-empty)}
+svg .in{fill:var(--card)}
+svg .dash{stroke-dasharray:5 4}
+svg .head{font-size:14px;font-weight:600}
+svg .t{font-size:12px}
+svg a:hover text{text-decoration:underline} svg a .head{fill:var(--accent)}
+svg a:focus-visible rect{stroke:var(--accent);stroke-width:3}
+.misfit{border-left:3px solid var(--warn);padding:.15rem .7rem;margin:.6rem 0}
+.misfit p{margin:.2rem 0}
+ol.qs li{margin:.35rem 0}
+</style>
+</head>
+<body>
+<main>
+<nav class="pages" aria-label="The four pages"><a href="hylla-overview.html" aria-current="page">Overview</a> <a href="board-database-explained.html">Board database</a> <a href="corpus-databases-explained.html">Corpus databases</a> <a href="concept-mapping-explained.html">Concept mapping</a></nav>
+<h1>Hylla storage and concept mapping: the whole picture</h1>
+<p class="sub">One map over three pages: the board database, the corpus databases and concept mapping. Read from the three pages and from the code of the main checkout (commit 0a124040b); no database file was opened, nothing was built or run. Evidence marks: <span class="ev">[code]</span> read in the source for this page, file and line given; <span class="ev">[pages]</span> taken from the topic pages, which give their own evidence; <span class="tag np">not proven</span> not settled. Written by a helper running on Claude Opus 5.5 (claude-opus-5-5).</p>
+
+<div class="breath" id="one-breath" role="note" aria-label="The whole thing in one breath">
+<strong>The whole thing in one breath</strong>
+<ol>
+<li>Hylla keeps four SQLite files in one data folder by default (the setting <code>storage.db_path</code> can move <code>hylla.db</code> elsewhere): <code>hylla.db</code> (the corpus), <code>work.db</code> (the board), <code>settings.db</code> and <code>audit.db</code>, plus a <code>blobs/</code> folder of document bytes. <a href="corpus-databases-explained.html#files">Which files exist</a></li>
+<li>The corpus and the board run the same schema and the same storage code: everything is a row in <code>nodes</code> or <code>edges</code>, and each row is one version with a window. They are separate files, so a corpus search never returns a card. <a href="board-database-explained.html#same-schema">Board, section 1</a></li>
+<li>A change closes the old row and inserts a new copy. Normal work deletes no closed row and nothing runs VACUUM, so both files only grow. One exception the corpus page names: enrichment writes its summary into the open row in place. <a href="board-database-explained.html#kept-forever">Board growth</a>, <a href="corpus-databases-explained.html#kept-forever">corpus growth</a></li>
+<li>Concepts are more nodes, in a corpus-wide scope, made by a model from the summaries enrichment wrote, and linked back to code by <code>expresses</code> edges. They sit in <code>hylla.db</code> by inference. The board holds no concepts; it holds the cards about the work. <a href="concept-mapping-explained.html#where-concepts-sit">Where concepts sit</a></li>
+<li>Open for the developer: three concept questions, and on each page a list of places where the code differs from his words. <a href="#open-questions">The open questions</a></li>
+</ol>
+</div>
+
+<section id="map" aria-labelledby="map-h" class="wide">
+<h2 id="map-h">1. The map</h2>
+<p>Colours: <span class="tag legacy">board</span> <span class="tag shared">corpus</span> <span class="tag compact">concepts</span> <span class="tag empty">other files and inputs</span>. Solid arrows carry data; dashed arrows are rules read or a link still open.</p>
+<svg viewBox="0 0 960 600" width="100%" aria-labelledby="map-title map-desc" style="color:var(--soft);max-width:100%;height:auto">
+<title id="map-title">Hylla storage and concept mapping on one map</title>
+<desc id="map-desc">Four SQLite files and a blob folder. work.db holds the board, hylla.db holds the corpus and, by inference, the concept nodes. settings.db and audit.db sit beside them. The map in words follows below the picture.</desc>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+
+<text x="20" y="40" class="t">One data folder by default: four SQLite files and blobs/. Every box is a link to the page that explains it.</text>
+<text x="20" y="58" class="lbl">Each file keeps its -wal and -shm files beside it.</text>
+
+<!-- settings to board -->
+<path d="M760,100 V84 H155 V98" class="arrow" marker-end="url(#ah)"/>
+<text x="330" y="79" class="lbl">settings.db → board: declared columns and the board’s names</text>
+
+<!-- work.db -->
+<a href="board-database-explained.html#same-schema"><rect x="20" y="100" width="270" height="330" rx="8" class="box z-board"/><text x="35" y="124" class="head">work.db: the board</text></a>
+<text x="35" y="143" class="lbl">one artifact hylla.work, one branch main</text>
+<a href="board-database-explained.html#card-on-disk"><rect x="35" y="154" width="240" height="90" rx="8" class="box in"/><text x="45" y="172" class="t">nodes: one row = one version</text><text x="45" y="187" class="t">work.card (its column inside the JSON)</text><text x="45" y="202" class="t">work.comment, work.column (guard),</text><text x="45" y="217" class="t">work.order (a whole list), …</text></a>
+<a href="board-database-explained.html#tables"><rect x="35" y="252" width="240" height="46" rx="8" class="box in"/><text x="45" y="270" class="t">edges: on, answers, child_of,</text><text x="45" y="285" class="t">refers_to, duty_of, …</text></a>
+<a href="board-database-explained.html#tables"><rect x="35" y="306" width="240" height="50" rx="8" class="box in"/><text x="45" y="324" class="t">side: keyword index, receipts,</text><text x="45" y="339" class="t">embed queue, node_embeddings</text></a>
+<a href="board-database-explained.html#move-example"><text x="35" y="378" class="t">a move: closes 2–3 rows, adds 4–5</text></a>
+<a href="board-database-explained.html#kept-forever"><text x="35" y="397" class="t">closed rows kept; no VACUUM</text></a>
+<a href="board-database-explained.html#reader"><text x="35" y="416" class="t">reads: open rows at a pin</text></a>
+
+<!-- separation -->
+<line x1="310" y1="100" x2="310" y2="500" class="arrow dash"/>
+<a href="board-database-explained.html#same-schema"><text x="304" y="300" class="lbl" transform="rotate(-90 304 300)" text-anchor="middle">same schema and storage code, separate files: no rows cross</text></a>
+
+<!-- hylla.db -->
+<a href="corpus-databases-explained.html#files"><rect x="330" y="100" width="300" height="400" rx="8" class="box z-corpus"/><text x="345" y="124" class="head">hylla.db: the corpus</text></a>
+<text x="345" y="143" class="lbl">per repo and branch (artifact scope)</text>
+<a href="corpus-databases-explained.html#node-edge-rows"><rect x="345" y="154" width="270" height="58" rx="8" class="box in"/><text x="355" y="172" class="t">code and document nodes and edges</text><text x="355" y="187" class="t">file, function, section; contains, calls</text></a>
+<a href="corpus-databases-explained.html#three-ingests"><rect x="345" y="220" width="270" height="44" rx="8" class="box in"/><text x="355" y="238" class="t">summaries: enrichment_json,</text><text x="355" y="253" class="t">written in place on the open row</text></a>
+<a href="corpus-databases-explained.html#kept-forever"><rect x="345" y="272" width="270" height="44" rx="8" class="box in"/><text x="355" y="290" class="t">node_embeddings: content and</text><text x="355" y="305" class="t">summary vectors; closed ones kept</text></a>
+<a href="concept-mapping-explained.html#where-concepts-sit"><rect x="345" y="324" width="270" height="64" rx="8" class="box z-concept"/><text x="355" y="342" class="t">concept nodes (here by inference)</text><text x="355" y="357" class="t">scope corpus: __corpus__@concepts</text><text x="355" y="372" class="t">kind concept.Concept; bands 1M, 2M</text></a>
+<a href="corpus-databases-explained.html#three-axes"><rect x="345" y="396" width="270" height="58" rx="8" class="box in"/><text x="355" y="414" class="t">axes: snapshots (time),</text><text x="355" y="429" class="t">snapshot_versions (release, git hash),</text><text x="355" y="444" class="t">artifacts (the head)</text></a>
+<a href="corpus-databases-explained.html#kept-forever"><text x="345" y="478" class="t">closed rows kept; no VACUUM</text></a>
+<!-- expresses -->
+<path d="M345,350 C 334,330 334,206 343,192" class="arrow" marker-end="url(#ah)"/>
+<text x="337" y="275" class="lbl" transform="rotate(-90 337 275)" text-anchor="middle">expresses</text>
+
+<!-- right column -->
+<a href="corpus-databases-explained.html#files"><rect x="670" y="100" width="270" height="100" rx="8" class="box z-side"/><text x="685" y="124" class="head">settings.db</text><text x="685" y="144" class="t">declared board columns, board names</text><text x="685" y="159" class="t">profiles, prompts, workflows, agents</text><text x="685" y="174" class="t">analogy policy row (none shipped)</text></a>
+<a href="concept-mapping-explained.html#what-runs-today"><rect x="670" y="215" width="270" height="85" rx="8" class="box z-concept"/><text x="685" y="238" class="head">concept mapping (a workflow)</text><text x="685" y="257" class="t">extract: agents read summaries, name</text><text x="685" y="272" class="t">concepts, write them + expresses edges</text><text x="685" y="287" class="t">judge pairs: harness or direct API</text></a>
+<a href="corpus-databases-explained.html#files"><rect x="670" y="315" width="270" height="85" rx="8" class="box z-side"/><text x="685" y="338" class="head">audit.db</text><text x="685" y="357" class="t">tool calls per agent</text><text x="685" y="372" class="t">model_calls + model_call_bodies</text><text x="685" y="387" class="t">call record for concepts: question 1</text></a>
+<a href="corpus-databases-explained.html#files"><rect x="670" y="415" width="270" height="85" rx="8" class="box z-side"/><text x="685" y="438" class="head">blobs/ (a folder)</text><text x="685" y="457" class="t">raw document bytes by SHA-256</text><text x="685" y="472" class="t">no delete</text></a>
+<!-- flows of concept mapping -->
+<path d="M615,242 H668" class="arrow" marker-end="url(#ah)"/>
+<text x="634" y="236" class="lbl">reads</text>
+<path d="M670,285 H650 V355 H617" class="arrow" marker-end="url(#ah)"/>
+
+<path d="M805,200 V213" class="arrow dash" marker-end="url(#ah)"/>
+<text x="812" y="211" class="lbl">policy</text>
+<path d="M805,300 V313" class="arrow dash" marker-end="url(#ah)"/>
+<text x="812" y="311" class="lbl">open: question 1</text>
+
+<!-- inputs -->
+<a href="board-database-explained.html#move-example"><rect x="20" y="530" width="270" height="45" rx="8" class="box z-side"/><text x="35" y="550" class="t">agents and the developer</text><text x="35" y="565" class="t">(app, MCP, CLI): board actions</text></a>
+<path d="M155,530 V432" class="arrow" marker-end="url(#ah)"/>
+<a href="corpus-databases-explained.html#three-ingests"><rect x="330" y="530" width="300" height="45" rx="8" class="box z-side"/><text x="345" y="550" class="t">git repos and documents</text><text x="345" y="565" class="t">an ingest writes the next snapshot</text></a>
+<path d="M480,530 V502" class="arrow" marker-end="url(#ah)"/>
+<text x="486" y="520" class="lbl">ingest</text>
+<path d="M630,552 H658 V470 H668" class="arrow" marker-end="url(#ah)"/>
+<text x="636" y="546" class="lbl">bytes</text>
+</svg>
+<details id="map-in-words"><summary>The map in words</summary>
+<ul>
+<li><strong>work.db, the board.</strong> Cards, comments, column guards and order lists are nodes; links between them are edges; side tables hold a keyword index, receipts and an embedding queue. All rows use artifact <code>hylla.work</code> and branch <code>main</code> <span class="ev">[code] hylla-work/src/lib.rs:132-133</span>. Board actions from agents and the developer write here. <a href="board-database-explained.html#card-on-disk">Card on disk</a>, <a href="board-database-explained.html#move-example">a move</a></li>
+<li><strong>hylla.db, the corpus.</strong> Ingest of git repos and documents writes code and document nodes and edges at the next snapshot. Enrichment then writes summaries into the open rows. Vectors sit in <code>node_embeddings</code>. Side tables say what a snapshot means: its time, its release and git hash, and the head. <a href="corpus-databases-explained.html#three-ingests">Three ingests</a>, <a href="corpus-databases-explained.html#three-axes">the axes</a></li>
+<li><strong>Concept nodes.</strong> In the corpus scope <code>__corpus__@concepts</code>, by inference inside <code>hylla.db</code>. <code>expresses</code> edges point from code to them. <a href="concept-mapping-explained.html#what-a-concept-is">What a concept is</a></li>
+<li><strong>Concept mapping.</strong> A workflow: agents read summaries, name concepts, and write concept nodes and <code>expresses</code> edges; a judge rates analogy pairs, by harness agents or by a direct model call, and reads an analogy policy row from <code>settings.db</code>. Where its call record goes (<code>audit.db</code> or the corpus) is question 1. <a href="concept-mapping-explained.html#what-runs-today">What runs today</a></li>
+<li><strong>settings.db</strong> also gives the board its declared columns and names. <strong>audit.db</strong> holds tool calls and model calls. <strong>blobs/</strong> holds raw document bytes from ingest, with no delete. <a href="corpus-databases-explained.html#files">Which files exist</a></li>
+<li><strong>Between work.db and hylla.db</strong> no rows cross: same schema and code, separate files. <a href="board-database-explained.html#same-schema">Board, section 1</a></li>
+</ul>
+</details>
+</section>
+
+<section id="pages" aria-labelledby="pages-h">
+<h2 id="pages-h">2. The three pages</h2>
+<div class="cards">
+<div class="pc"><h3><a href="board-database-explained.html">The board database</a></h3><p>What <code>work.db</code> stores, what one card looks like on disk, what each board action writes, and why the file only grows.</p></div>
+<div class="pc"><h3><a href="corpus-databases-explained.html">The corpus databases</a></h3><p>Which files exist, how <code>hylla.db</code> keeps nodes and edges over ingests, the three axes (snapshot, release, git), and why it grows.</p></div>
+<div class="pc"><h3><a href="concept-mapping-explained.html">Concept mapping</a></h3><p>What a concept is and where it sits, what runs today, the routes the research compared, and three questions for the developer.</p></div>
+</div>
+</section>
+
+<section id="shared-ideas" aria-labelledby="shared-h" class="wide">
+<h2 id="shared-h">3. The shared ideas</h2>
+<p>One plain line each, then the section of each page that explains it. "Not on this page" means the page does not explain it.</p>
+<table>
+<caption class="ref">Ideas the pages share, with links</caption>
+<thead><tr><th scope="col">Idea</th><th scope="col">In one line</th><th scope="col">Board</th><th scope="col">Corpus</th><th scope="col">Concepts</th></tr></thead>
+<tbody>
+<tr><th scope="row">Node</th><td>One row in the <code>nodes</code> table: one version of one thing (a card, a function, a concept).</td><td><a href="board-database-explained.html#card-on-disk">A card is one node</a></td><td><a href="corpus-databases-explained.html#node-edge-rows">A node and an edge, as rows</a></td><td><a href="concept-mapping-explained.html#what-a-concept-is">A concept is one node</a></td></tr>
+<tr><th scope="row">Edge</th><td>One row in <code>edges</code>: a link from one node to another, with its own version window.</td><td><a href="board-database-explained.html#tables">Board edges: on, answers, child_of …</a></td><td><a href="corpus-databases-explained.html#node-edge-rows">Edge families and kinds</a></td><td><a href="concept-mapping-explained.html#what-a-concept-is">expresses and analogous-to</a></td></tr>
+<tr><th scope="row">Kind</th><td>A free-text label on a node that says what it is.</td><td><a href="board-database-explained.html#card-on-disk">The 18 work.* kinds</a></td><td><a href="corpus-databases-explained.html#node-edge-rows">code.*, doc.Section, …</a></td><td><a href="concept-mapping-explained.html#what-a-concept-is">concept.Concept and its helpers</a></td></tr>
+<tr><th scope="row">Content</th><td>The text column of a node row.</td><td><a href="board-database-explained.html#card-on-disk">The whole card as JSON</a></td><td><a href="corpus-databases-explained.html#node-edge-rows">The file or section text</a></td><td><a href="concept-mapping-explained.html#what-a-concept-is">The concept's summary</a></td></tr>
+<tr><th scope="row">Version window</th><td><code>[version_start, version_end)</code> on every row; <code>version_end</code> empty means the row is current.</td><td><a href="board-database-explained.html#card-on-disk">Write number on a card row</a></td><td><a href="corpus-databases-explained.html#node-edge-rows">Window on node and edge rows</a></td><td><a href="concept-mapping-explained.html#what-a-concept-is">Snapshot bands (deeper dive)</a></td></tr>
+<tr><th scope="row">Snapshot (write number)</th><td>The number in the window: a multiple of 1,000,000. The board calls it a write number; the corpus calls it a snapshot.</td><td><a href="board-database-explained.html#card-on-disk">Write numbers</a></td><td><a href="corpus-databases-explained.html#three-axes">Snapshot axis</a></td><td><a href="concept-mapping-explained.html#what-a-concept-is">Concepts at bands 1M and 2M</a></td></tr>
+<tr><th scope="row">Version (release)</th><td>A release number per snapshot, in <code>snapshot_versions</code>. Not the same as <code>version_start</code>.</td><td><span class="ev">not on this page</span></td><td><a href="corpus-databases-explained.html#three-axes">Version axis and the naming trap</a></td><td><span class="ev">not on this page</span></td></tr>
+<tr><th scope="row">Snapshots table</th><td>One dated row per snapshot of a scope and branch, made by a trigger.</td><td><a href="board-database-explained.html#tables">snapshots in the table map</a></td><td><a href="corpus-databases-explained.html#three-axes">Wall time</a></td><td><span class="ev">not on this page</span></td></tr>
+<tr><th scope="row">Closed row</th><td>An old version: its <code>version_end</code> is set. It stays in the file; nothing deletes it in normal work.</td><td><a href="board-database-explained.html#kept-forever">What is kept forever (board)</a></td><td><a href="corpus-databases-explained.html#kept-forever">What is kept forever (corpus)</a></td><td><a href="concept-mapping-explained.html#what-a-concept-is">Refine at band 2</a> <span class="ev">[code] closing: mint.rs:29-35</span></td></tr>
+<tr><th scope="row">Reading the current state</th><td>A read keeps the open rows, or the rows open at one snapshot (the pin).</td><td><a href="board-database-explained.html#reader">What a reader does (board)</a></td><td><a href="corpus-databases-explained.html#reader">What a reader does (corpus)</a></td><td><span class="ev">not on this page</span></td></tr>
+<tr><th scope="row">File growth and VACUUM</th><td>No code compacts either file; closed rows, free pages and the WAL stay.</td><td><a href="board-database-explained.html#kept-forever">Board growth</a></td><td><a href="corpus-databases-explained.html#kept-forever">Corpus growth</a></td><td><span class="ev">not on this page</span></td></tr>
+<tr><th scope="row">Summary</th><td>A short text a model writes about a node, kept in <code>enrichment_json</code> of the open row.</td><td><span class="ev">not on this page</span></td><td><a href="corpus-databases-explained.html#three-ingests">Enrichment writes a summary</a></td><td><a href="concept-mapping-explained.html#what-a-concept-is">Concepts are made from summaries</a></td></tr>
+<tr><th scope="row">Embedding (vector)</th><td>A row in <code>node_embeddings</code>, versioned like a node; closed vectors stay.</td><td><a href="board-database-explained.html#kept-forever">Board vectors kept</a></td><td><a href="corpus-databases-explained.html#kept-forever">Corpus vectors per facet</a></td><td><a href="concept-mapping-explained.html#what-runs-today">Embeddings prefilter for the judge</a></td></tr>
+<tr><th scope="row">Keyword index</th><td><code>nodes_fts</code>, a full-text index over name and content; closed rows stay indexed.</td><td><a href="board-database-explained.html#kept-forever">Keyword index (Legacy)</a></td><td><a href="corpus-databases-explained.html#reader">Keyword search</a></td><td><span class="ev">not on this page</span></td></tr>
+<tr><th scope="row">Concept</th><td>A named idea in the corpus-wide scope, linked from code by <code>expresses</code> edges.</td><td><span class="ev">not on this page</span></td><td><a href="corpus-databases-explained.html#node-edge-rows">scope_kind corpus</a></td><td><a href="concept-mapping-explained.html#what-a-concept-is">What a concept is</a></td></tr>
+<tr><th scope="row">Scope</th><td><code>artifact</code> (one repo or document set) or <code>corpus</code> (across repos). First part of every row key.</td><td><a href="board-database-explained.html#same-schema">The row key</a></td><td><a href="corpus-databases-explained.html#node-edge-rows">scope_kind</a></td><td><a href="concept-mapping-explained.html#where-concepts-sit">Where concepts sit</a></td></tr>
+<tr><th scope="row">Artifact</th><td>The repo or document set a row belongs to (<code>artifact_id</code>). The board uses one fixed artifact, <code>hylla.work</code>.</td><td><a href="board-database-explained.html#same-schema">The row key</a></td><td><a href="corpus-databases-explained.html#tables">artifacts table (the head)</a></td><td><a href="concept-mapping-explained.html#question-1">"the artifact's database"</a></td></tr>
+<tr><th scope="row">Branch</th><td>The third part of every row key.</td><td><a href="board-database-explained.html#card-on-disk">branch in the card JSON, on_branch edge</a></td><td><a href="corpus-databases-explained.html#kept-forever">A second branch writes every row again</a></td><td><a href="concept-mapping-explained.html#what-a-concept-is">Empty on concept nodes</a></td></tr>
+<tr><th scope="row">Card</th><td>A unit of work on the board: one <code>work.card</code> node in <code>work.db</code>.</td><td><a href="board-database-explained.html#card-on-disk">What one card looks like</a></td><td><a href="corpus-databases-explained.html#files">work.db in the file list</a></td><td><a href="concept-mapping-explained.html#drop-14">The fourteen concept cards</a></td></tr>
+<tr><th scope="row">Link</th><td>In the board, a card's <code>links</code> list and edges like <code>refers_to</code>; in the corpus and concepts, an edge.</td><td><a href="board-database-explained.html#card-on-disk">links in the card JSON</a></td><td><a href="corpus-databases-explained.html#node-edge-rows">Edges</a></td><td><a href="concept-mapping-explained.html#what-a-concept-is">expresses edges</a></td></tr>
+<tr><th scope="row">Schema stamp and format</th><td><code>PRAGMA user_version</code>: corpus version 3; a board file may be Legacy (same stamp) or Compact (100).</td><td><a href="board-database-explained.html#same-schema">Legacy and Compact</a></td><td><a href="corpus-databases-explained.html#tables">Schema version 3</a></td><td><span class="ev">not on this page</span></td></tr>
+<tr><th scope="row">settings.db</th><td>The settings file beside the stores.</td><td><a href="board-database-explained.html#tables">Board columns and names</a></td><td><a href="corpus-databases-explained.html#files">Which files exist</a></td><td><a href="concept-mapping-explained.html#where-concepts-sit">Analogy policy row</a></td></tr>
+<tr><th scope="row">audit.db and the model-call record</th><td>The audit file; it has <code>model_calls</code> and <code>model_call_bodies</code>.</td><td><span class="ev">not on this page</span></td><td><a href="corpus-databases-explained.html#files">audit.db tables</a></td><td><a href="concept-mapping-explained.html#question-1">Question 1</a></td></tr>
+<tr><th scope="row">Your words beside the code</th><td>Each page ends with the developer's words and what the code does. Nothing there is decided.</td><td><a href="board-database-explained.html#your-words">Board</a></td><td><a href="corpus-databases-explained.html#design-gaps">Corpus</a></td><td><a href="concept-mapping-explained.html#your-words">Concepts</a></td></tr>
+</tbody>
+</table>
+</section>
+
+<section id="misfits" aria-labelledby="misfits-h">
+<h2 id="misfits-h">4. Where the three do not fit together</h2>
+<p>Places where two pages describe one idea differently, or where the code of one part works against another. Each is stated; nothing is decided.</p>
+<div class="misfit" id="misfit-1"><p><strong>1. One number, three words.</strong> The window column holds a number the board page calls a <em>write number</em> and the corpus page calls a <em>snapshot</em>. The corpus page warns that <code>version_start</code> holds a snapshot, not a release. The board page uses "version" for one copy of a row. So "version" means three things: a row copy, a release, and the start column.</p><p class="ref">Pages: <a href="board-database-explained.html#card-on-disk">board: write numbers</a>; <a href="corpus-databases-explained.html#three-axes">corpus: the naming trap</a>. <span class="ev">[pages] both read in code by their pages</span></p></div>
+<div class="misfit" id="misfit-2"><p><strong>2. "Never changed in place".</strong> The board page says a board action never changes a row in place. The corpus page says enrichment writes a summary into the open row in place, with no new row (apply.rs:220-363). Both pages show the write as an upsert <code>ON CONFLICT … DO UPDATE</code>. The board statement is about board actions; the whole system does change some rows in place. A concept submit for an existing concept writes at that concept's existing <code>version_start</code> (hylla-concept submit.rs:502-505, read here); whether that rewrites the row in place: <span class="tag np">not proven</span>.</p><p class="ref">Pages: <a href="board-database-explained.html#one-breath">board: one breath, item 2</a>; <a href="corpus-databases-explained.html#three-ingests">corpus: enrichment in place</a>. <span class="ev">[code] hylla-concept submit.rs:502-505 read for this page</span></p></div>
+<div class="misfit" id="misfit-3"><p><strong>3. "Branch" means three things.</strong> Every board row has artifact <code>hylla.work</code> and branch <code>main</code>, fixed in code. A card names its git branch inside its JSON and by an <code>on_branch</code> edge. In the corpus, branch is the git branch in every key, and nothing is shared between branches. Concept nodes have an empty branch.</p><p class="ref">Pages: <a href="board-database-explained.html#card-on-disk">board</a>; <a href="corpus-databases-explained.html#kept-forever">corpus</a>; <a href="concept-mapping-explained.html#what-a-concept-is">concepts</a>. <span class="ev">[code] hylla-work/src/lib.rs:132-133 (WORK_ARTIFACT_ID, WORK_BRANCH)</span></p></div>
+<div class="misfit" id="misfit-4"><p><strong>4. "The artifact's database" and one corpus file.</strong> The corpus page shows one file, <code>hylla.db</code>, for every repo. Question 1 on the concept page offers "the artifact's own database" and says "the artifact's file grows". The quoted words of the developer say "Same database file, inside the artifact". Which file "the artifact's database" means, when all artifacts share one file, is not said on either page.</p><p class="ref">Pages: <a href="corpus-databases-explained.html#files">corpus: which files exist</a>; <a href="concept-mapping-explained.html#question-1">concepts: question 1</a>. <span class="ev">[pages]</span></p></div>
+<div class="misfit" id="misfit-5"><p><strong>5. Where concepts live, and whether a card can express one.</strong> The concept page puts concepts in <code>hylla.db</code> by inference only. The corpus page's file list says <code>hylla.db</code> holds code and documents and names concepts only as <code>scope_kind corpus</code>. The board page quotes the code: a corpus query cannot see <code>work.db</code>. The concept page leaves open whether a card can be an <code>expresses</code> member. Read together, an expresses source must be a live node of the corpus store, so a card cannot be one: an inference, <span class="tag np">not proven</span>.</p><p class="ref">Pages: <a href="concept-mapping-explained.html#where-concepts-sit">concepts</a>; <a href="corpus-databases-explained.html#files">corpus</a>; <a href="board-database-explained.html#same-schema">board</a>. <span class="ev">[pages]; inference</span></p></div>
+<div class="misfit" id="misfit-6"><p><strong>6. Compaction prepared, never run.</strong> Both pages say no product code compacts a file. The only VACUUM in Rust is a <code>VACUUM INTO</code> in a CLI test that copies a fixture file: <code>crates/hylla-cli/tests/serve_board_channel.rs:2673</code>. Yet the code prepares for one on the board side: a Compact board file is made with <code>auto_vacuum = INCREMENTAL</code>, and a comment says a full VACUUM must drop and refill <code>board_text</code>. The corpus file has neither. So the board format carries a compaction mode that no code uses.</p><p class="ref">Pages: <a href="board-database-explained.html#kept-forever">board</a>; <a href="corpus-databases-explained.html#kept-forever">corpus</a>. <span class="ev">[code] serve_board_channel.rs:2671-2673; hylla-test-support board_format.rs:46; hylla-storage-sqlite board_text.rs:17-18</span></p></div>
+<div class="misfit" id="misfit-7"><p><strong>7. What settings.db holds.</strong> The board page says <code>settings.db</code> holds the declared columns and the board's names. The corpus page's file list says settings, profiles, prompts, workflows and agents. The concept page adds the analogy policy row. No page lists all three.</p><p class="ref">Pages: <a href="board-database-explained.html#tables">board</a>; <a href="corpus-databases-explained.html#files">corpus</a>; <a href="concept-mapping-explained.html#where-concepts-sit">concepts</a>. <span class="ev">[code] hylla-work/src/lib.rs:800, 1729, 6066 name settings.db for column declarations and board names</span></p></div>
+<div class="misfit" id="misfit-8"><p><strong>8. How sure "current" reads are fast.</strong> The corpus page says open rows have partial indexes, so "now" reads do not scan history. The board page says the card indexes are not partial and hold every version, and that reads stay fast is <span class="tag np">not proven</span>. Same index family, two levels of certainty.</p><p class="ref">Pages: <a href="corpus-databases-explained.html#reader">corpus</a>; <a href="board-database-explained.html#reader">board</a>. <span class="ev">[pages]</span></p></div>
+<div class="misfit" id="misfit-9"><p><strong>9. Concept snapshots do not follow ingest snapshots.</strong> A repo's rows take the snapshot of each ingest, and <code>artifacts.latest_version</code> moves each time. Concept rows sit at fixed bands: submit at 1,000,000, refine at 2,000,000. So "as of snapshot N" counts ingests for code and counts submit or refine for concepts.</p><p class="ref">Pages: <a href="corpus-databases-explained.html#three-axes">corpus</a>; <a href="concept-mapping-explained.html#what-a-concept-is">concepts</a>. <span class="ev">[code] hylla-concept submit.rs:59; mint.rs:28-48</span></p></div>
+<div class="misfit" id="misfit-10"><p><strong>10. A call record in audit.db can be pruned.</strong> Question 1, choices B and C, keep the full reply bodies in <code>audit.db</code> for a replay after a crash. The corpus page says <code>audit.db</code> has a retention window. The code keeps the bodies in their own table so retention can remove them with one DELETE. The question does not say what a replay does after its body is pruned.</p><p class="ref">Pages: <a href="concept-mapping-explained.html#question-1">concepts: question 1</a>; <a href="corpus-databases-explained.html#files">corpus: audit.db</a>. <span class="ev">[code] hylla-audit/src/migrate.rs:45, 659-662</span></p></div>
+<div class="misfit" id="misfit-11"><p><strong>11. Board edges in corpus words.</strong> The board page names edge kinds (<code>on</code>, <code>answers</code>, …). The corpus page names edges by family and relation kind. Board edges are written as family <code>depends_on</code> with the board word as relation kind, as concept <code>expresses</code> edges are. Neither storage page says so; this is a gap in wording, not a contradiction.</p><p class="ref">Pages: <a href="board-database-explained.html#tables">board</a>; <a href="corpus-databases-explained.html#node-edge-rows">corpus</a>; <a href="concept-mapping-explained.html#what-a-concept-is">concepts</a>. <span class="ev">[code] hylla-work/src/lib.rs:349 and one write site at 5134 (not every site read); hylla-concept submit.rs:519-520</span></p></div>
+<div class="misfit" id="misfit-12"><p><strong>12. Concept vectors: on no page.</strong> The concept page says the judge uses an embeddings prefilter, and the enrichment prompts ship an <code>embed_input</code> action for concepts. Neither storage page says where concept vectors are kept or whether they follow the corpus vector rules.</p><p class="ref">Pages: <a href="concept-mapping-explained.html#what-runs-today">concepts</a>; <a href="corpus-databases-explained.html#kept-forever">corpus vectors</a>. <span class="ev">[pages]; not proven</span></p></div>
+</section>
+
+<section id="open-questions" aria-labelledby="oq-h">
+<h2 id="oq-h">5. Open questions for the developer</h2>
+<p>Every question or open choice the pages put to the developer, with its section. Only the first three are asked as questions with reply forms; the rest are differences and proposals that wait on him.</p>
+<ol class="qs">
+<li><a href="concept-mapping-explained.html#question-1">Concepts, question 1</a>: Where is the record of each model call kept: in the artifact's database (A), facts there and bodies in audit.db (B), or all in audit.db (C)? Recommended: B.</li>
+<li><a href="concept-mapping-explained.html#question-2">Concepts, question 2</a>: May four of the fourteen DROP 14 cards be dropped as built or duplicate? Recommended: yes.</li>
+<li><a href="concept-mapping-explained.html#question-3">Concepts, question 3</a>: May one paid probe of the OpenRouter preset run, to measure parallel limits and JSON-schema support? Recommended: yes.</li>
+<li><a href="concept-mapping-explained.html#routes-compared">Concepts, routes compared</a>: The hierarchical question: does a broad concept guide the finer pass? Refine waits on it, on every route. Also named there, on other cards: Q-C2 (concept steps inside enrich or a new workflow), Q-C3 (draw concept nodes in the graph or count the side panel), Q-C4 (run-token minting on the CLI or only in the app).</li>
+<li><a href="concept-mapping-explained.html#drop-14">Concepts, the fourteen cards</a>: Proposed fates that need a ruling of yours: post-MVP or not for #2 and #3; drop or keep #11; when to ask on #14; the open question of #12 back to you.</li>
+<li><a href="concept-mapping-explained.html#your-words">Concepts, your words beside the code</a>: Five places where the code differs from your words (harness as default, no spend cap or pause, nothing starts concepts after structural work). Nothing is decided.</li>
+<li><a href="board-database-explained.html#your-words">Board, your words beside the code</a>: Seven places where the board differs from what you meant, each with one other way. Item 6 names a choice outright: whether Compact is the path to the lean board is your call.</li>
+<li><a href="corpus-databases-explained.html#design-gaps">Corpus, where the code is not yet the design</a>: Five gaps, each with one alternative: the three axes per row (ticket 10), the rename to snapshot_start/snapshot_end (ticket 06), commit time stored (ticket 12), copy only what changed (ticket 11), lockfile kinds not embedded; plus a retention rule and an artifact delete that removes rows.</li>
+</ol>
+</section>
+
+<footer>Made read-only from the three topic pages and the code of the main checkout (commit 0a124040b). No database file was opened; nothing was built or run. Written by Claude Opus 5.5 (claude-opus-5-5). The topic pages' facts were not changed; code lines marked [code] were read for this page.</footer>
+</main>
+</body>
+</html>
