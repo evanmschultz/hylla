@@ -1694,6 +1694,81 @@ mod tests {
         assert!(!stale.contains(&id("steady")), "no byte of it changed");
     }
 
+    /// A markdown file's own text is the bytes no section holds: a whole file
+    /// with no headings, or the text above its first heading. That text is cut
+    /// into plain-text chunks under the file, so an edit there owes the chunk
+    /// and, through it, the file a new summary. An edit inside a section owes
+    /// the section and the file, and leaves the chunk above it as it was.
+    #[test]
+    fn a_markdown_files_bytes_outside_every_section_are_its_own_text() {
+        use crate::builder::{
+            MARKDOWN_FILE_KIND, MARKDOWN_SECTION_KIND, plain::PLAIN_TEXT_CHUNK_KIND,
+        };
+        let path = "notes.md";
+        let built = |src: &str| {
+            crate::builder::DocBuilder::new(crate::split::SplitSize::declared(
+                std::num::NonZeroUsize::new(4000).expect("positive"),
+            ))
+            .build_bytes(
+                &artifact(),
+                Snapshot::committed(PIN).expect("committed pin"),
+                Utf8Path::new(path),
+                src.as_bytes(),
+            )
+            .expect("build markdown")
+        };
+        let (file, chunk, section) = (
+            MARKDOWN_FILE_KIND,
+            PLAIN_TEXT_CHUNK_KIND,
+            MARKDOWN_SECTION_KIND,
+        );
+        // (case, before, after, each kind's node and whether it owes)
+        type Row<'a> = (&'a str, &'a str, &'a str, &'a [(&'a str, bool)]);
+        let rows: [Row<'_>; 4] = [
+            (
+                "no headings, text edited",
+                "Intro text.\n",
+                "Other text.\n",
+                &[(file, true), (chunk, true)],
+            ),
+            (
+                "no headings, unchanged",
+                "Intro text.\n",
+                "Intro text.\n",
+                &[(file, false), (chunk, false)],
+            ),
+            (
+                "text above the first heading edited",
+                "Intro.\n\n# A\nBody.\n",
+                "Changed.\n\n# A\nBody.\n",
+                &[(file, true), (chunk, true)],
+            ),
+            (
+                "only a section body changes",
+                "Intro.\n\n# A\nBody.\n",
+                "Intro.\n\n# A\nOther.\n",
+                &[(file, true), (chunk, false), (section, true)],
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (case, before, after, want) in rows {
+            let was = built(before);
+            let is = built(after);
+            let previous = previous_of(was.nodes);
+            let stale = restated(&previous, &was.edges, &is.nodes, &is.edges);
+            for &(kind, owed) in want {
+                match is.nodes.iter().find(|n| n.core.kind.as_str() == kind) {
+                    None => wrong.push(format!("{case}: no {kind} node")),
+                    Some(n) if stale.contains(&n.core.id) != owed => {
+                        wrong.push(format!("{case}: {kind} owes {}", !owed));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// `src` parsed as `name` by the parser a freshly seeded store declares
     /// (its items hold their doc comments, attributes and decorators) and laid
     /// out as the code builder lays it out: the file holder, each block (one
