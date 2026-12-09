@@ -760,6 +760,8 @@ fi
 # the workspace when every tier runs.
 runs gate-tests && step gate-tests env CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run "${GATE_NEXTEST_PROFILE[@]}" -p xtask --no-fail-fast
 
+# This is the local recipe exercised by xtask's tests, not the hosted pull-request workflow.
+# The hosted nightly runs workspace doctests without the local recipe's package filter.
 # NEXTEST DOES NOT RUN DOCTESTS, so a `compile_fail` seal proving an API cannot be
 # misused from outside the crate never executes in the partitions above. Doctests
 # compile as EXTERNAL crates, which is exactly why they are the right instrument
@@ -773,8 +775,8 @@ if runs doctests; then
 fi
 # The plan always skips coverage: `cargo xtask coverage` runs it by hand; the schedule is owed.
 runs coverage && step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
-# No size step: the release-mode LTO build of hylla-cli only reports its size and never fails.
-# A person runs its own command by hand when a stable or a release is built (Check commands above).
+# No size step in this recipe. The hosted nightly reports the release CLI's size in its summary;
+# a person also runs the command when building stable or a release. Size is not a pass/fail limit.
 runs feature-checks && step feature-checks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask feature-checks
 # The partitions above skip crates/hylla-foundation (nextest default-filter): it is red BY DESIGN
 # until the founding behaviours exist. This step is its gate — a listed test that
@@ -1167,7 +1169,8 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   write warns that Hylla could not check who holds a name (`crates/hylla-work/src/queue_holder.rs`),
   and the board specs fail. Each
   job but `docs`, `mac-crates` and `browser-build` calls `cargo xtask ci-job <job>`, the entry
-  point a local run uses; `docs` calls `cargo doc` directly. `browser-build` builds the three
+  point a local run uses; `docs` calls `cargo doc` directly, runs workspace examples with
+  `cargo xtask doctests`, and writes the release CLI's size to the run summary with `cargo xtask size`. `browser-build` builds the three
   programs the browser suite starts (`E2E_BINARY_BUILDS` in `xtask/src/ci_job.rs`, the config's own
   build arguments, which a test holds to that step) once, as an artifact. `browser` runs
   `ci-job e2e-full` as six Playwright shards (`fail-fast: false`, 120 minutes each, the suite
@@ -1422,9 +1425,9 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
 **THERE IS NO PRE-PUSH HOOK:** `.githooks/` holds only `pre-commit`. Main is reached only by
 merging a pull request.
 Process records live on the board, not in the tree; do not add a records tier.
-**The hosted gate covers doctests and `owned-pins`; the real-app tier runs nightly and by hand, not
-per merge.** The size report is not push proof: no gate runs it; a person runs `cargo xtask size`
-by hand when a stable or a release is built.
+**The hosted gate covers `owned-pins`. Workspace doctests and the real-app tier run nightly and
+by hand, not per merge.** The nightly reports CLI size without a size threshold. It is not push
+proof. A person also runs `cargo xtask size` when building stable or a release.
 Coverage runs by `cargo xtask coverage`, outside the push recipe.
 **PDFIUM MUST BE REQUIRED WHERE REAL-PDFIUM TESTS SUPPLY PROOF.** The recipe exports
 `PDFIUM_TEST_LIB_DIR` and `PDFIUM_TEST_REQUIRED`; missing setup must not become a green skip.

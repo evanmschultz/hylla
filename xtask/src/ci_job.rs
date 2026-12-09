@@ -11050,6 +11050,52 @@ pub(crate) mod tests {
         );
     }
 
+    /// The hosted night checks workspace examples and reports the shipped CLI's size. Neither
+    /// command belongs in the hosted pull-request run.
+    #[test]
+    fn hosted_nightly_runs_workspace_examples_and_reports_cli_size() {
+        let workflows = root().join(".github/workflows");
+        let nightly = std::fs::read_to_string(workflows.join("nightly.yml")).unwrap();
+        let gate = std::fs::read_to_string(workflows.join("hosted-gate.yml")).unwrap();
+        let triggers = nightly
+            .split_once("\non:\n")
+            .unwrap()
+            .1
+            .split("\npermissions:")
+            .next()
+            .unwrap();
+        let events: std::collections::BTreeSet<_> = triggers
+            .lines()
+            .filter_map(|line| line.strip_prefix("    "))
+            .filter(|line| !line.starts_with([' ', '#']) && !line.is_empty())
+            .collect();
+        assert_eq!(events, ["schedule:", "workflow_dispatch:"].into());
+        for (command, expected) in [
+            ("cargo xtask doctests", "run: cargo xtask doctests"),
+            (
+                "cargo xtask size",
+                "run: cargo xtask size >> \"$GITHUB_STEP_SUMMARY\"",
+            ),
+        ] {
+            let step = nightly
+                .split("\n            - name: ")
+                .find(|step| step.lines().any(|line| line.trim() == expected))
+                .unwrap_or_else(|| panic!("nightly: {expected}"));
+            assert!(
+                step.lines().any(|line| line.trim()
+                    == "if: ${{ !cancelled() && steps.rust.outcome == 'success' }}"),
+                "{command} must still run after an unrelated docs failure"
+            );
+            assert!(
+                !gate
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with('#'))
+                    .any(|line| line.contains(command)),
+                "pull request: {command}"
+            );
+        }
+    }
+
     /// The nightly's `mac-tauri` builds what `tauri-suites` builds in a step of its own and saves
     /// the build cache when that step passed, so its commands are this job's own, in its order:
     /// the root lock's fetch, each manifest's clippy and its test programs, and the stand-ins the
