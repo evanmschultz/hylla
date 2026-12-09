@@ -42,7 +42,7 @@ impl SqliteStorage {
     /// [`SqliteError::Time`] for a `retrieved_at` outside the years 0000 to
     /// 9999, with nothing written; [`SqliteError::Backend`] on a SQLite
     /// driver/transaction failure — the whole batch rolls back.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn record_external_facts(&self, facts: &[ExternalFact]) -> Result<(), SqliteError> {
         if facts.is_empty() {
@@ -122,7 +122,7 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// [`SqliteError::Backend`] on a SQLite driver failure.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn record_doi_binding(
         &self,
@@ -318,6 +318,7 @@ mod tests {
             )
             .await
             .expect("legacy facts");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
 
         storage.ensure_schema().await.expect("upgrade");
 
@@ -365,6 +366,7 @@ mod tests {
             )
             .await
             .expect("legacy facts");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
         let err = storage
             .ensure_schema()
             .await
