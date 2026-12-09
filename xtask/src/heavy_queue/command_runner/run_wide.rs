@@ -1109,6 +1109,11 @@ pub(super) mod tests {
     #[derive(Default)]
     pub(in crate::heavy_queue::command_runner) struct Table {
         pub(in crate::heavy_queue::command_runner) procs: BTreeMap<i32, RunProc>,
+        /// Events to deliver in order. Exit reparents the leader's children.
+        pub(in crate::heavy_queue::command_runner) events: std::collections::VecDeque<Event>,
+        /// Closes the fake output on the next group listing, independently of notifications.
+        pub(in crate::heavy_queue::command_runner) eof_on_listing:
+            Option<std::sync::mpsc::Sender<std::io::Result<()>>>,
         tokens: BTreeSet<i32>,
         names: BTreeMap<i32, String>,
         fail_children: bool,
@@ -1160,7 +1165,14 @@ pub(super) mod tests {
         }
 
         fn next_event(&mut self, _timeout: Option<Duration>) -> Result<Option<Event>, i32> {
-            Ok(None)
+            let event = self.events.pop_front();
+            if matches!(event, Some(Event::Exit)) {
+                self.procs.remove(&LEADER);
+                for child in self.procs.values_mut().filter(|p| p.ppid == LEADER) {
+                    child.ppid = 1;
+                }
+            }
+            Ok(event)
         }
 
         fn reap(&mut self, _pid: i32) -> Result<Wait, i32> {
@@ -1172,6 +1184,9 @@ pub(super) mod tests {
         }
 
         fn group_pids(&mut self, pgid: i32, _capacity: usize) -> Result<Vec<i32>, i32> {
+            if let Some(end) = self.eof_on_listing.take() {
+                end.send(Ok(())).unwrap();
+            }
             Ok(self
                 .procs
                 .iter()
