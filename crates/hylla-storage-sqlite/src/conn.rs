@@ -250,7 +250,7 @@ impl Conn {
     ///
     /// # Errors
     /// Contention errors as [`with_conn`](Self::with_conn);
-    /// [`SqliteError::SchemaTooNew`] for a stamp this build does not know in
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp in
     /// `role`, and [`SqliteError::NotBuiltForLean`] for a Lean file, with the
     /// transaction left for the pair's clean-up to roll back.
     pub(crate) fn begin_publication(

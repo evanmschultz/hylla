@@ -48,7 +48,7 @@ impl SqliteStorage {
     /// already carries this non-NULL `git_hash` at a DIFFERENT snapshot
     /// (injective hash->ordinal);
     /// [`SqliteError::Backend`] on a SQLite driver failure.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn record_snapshot_version(
         &self,
@@ -897,6 +897,7 @@ mod tests {
             )
             .await
             .expect("seed pre-scheme table");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
 
         storage
             .ensure_schema()
@@ -1065,6 +1066,7 @@ mod tests {
             )
             .await
             .expect("seed pre-existing nodes table");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
 
         // The upgrade.
         storage
