@@ -12,7 +12,7 @@ links = "tauri-plugin-hylla-markup"
 [dependencies]
 tauri = { version = "=2.12.5", features = [] }
 # The viewer's arguments and answer cross to Swift as JSON (iOS only).
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 
 [build-dependencies]
 # WHY: the documented Tauri v2 mobile plugin build — it links the Swift package under ios/ into

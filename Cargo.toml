@@ -27,8 +27,8 @@ tokio = { version = "=1.53.3", features = ["rt-multi-thread", "macros", "sync", 
 futures = "=0.3.34"
 async-trait = "=0.1.92"
 # serde / data
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # schemars 1.x is the line rmcp 2.x derives tool schemas with (bumped from 0.8 at wave-4 pre-step)
 schemars = "=1.2.1"
 toml = "=1.1.6"
@@ -51,7 +51,7 @@ smol_str = { version = "=0.3.6", features = ["serde"] }
 # mobile/src-tauri.
 rusqlite = { version = "=0.41.1", features = ["backup", "bundled", "functions"] }
 # parsing + region-anchored edit (library-first Rust crate) — contract: HYLLA_NODE_CONTRACT.md at this tag
-bage = { git = "https://github.com/hylla-io/bage", tag = "v0.25.0" }
+bage = { git = "https://github.com/hylla-io/bage", tag = "v0.25.2" }
 # graph algorithms (enrichment dep-leveling / SCC collapse, analytics)
 petgraph = "=0.8.3"
 # ids
