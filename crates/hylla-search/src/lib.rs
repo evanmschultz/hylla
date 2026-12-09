@@ -23,6 +23,8 @@
 //!   [`hylla_storage::VectorIndex`].
 //! - [`keyword`] — the top-level [`keyword::search`] entry point that wires
 //!   the above together over [`hylla_storage::Storage::search`].
+//! - [`meaning`] — search by meaning and the mixed search; a meaning search
+//!   that cannot run answers with keyword hits marked [`Limited`].
 //! - [`query`] — ONE composable query mixing keyword, vector and graph
 //!   neighbourhood legs under declared weights.
 //! - [`analytics`] — graphify-parity read-side analytics (`god_nodes`,
@@ -35,6 +37,7 @@ pub mod activation;
 pub mod analytics;
 pub mod imports;
 pub mod keyword;
+pub mod meaning;
 pub mod query;
 pub mod rank;
 pub mod vector;
@@ -42,6 +45,12 @@ pub mod vector;
 pub use activation::decayed;
 pub use imports::imports_find;
 pub use keyword::{search, search_weighted};
+pub use meaning::{
+    EmbedFailure, Limited, LimitedKind, LimitedReason, MatchReason, MatchVia, MeaningAnswer,
+    MeaningHalf, MixedAnswer, MixedPage, MixedRequest, ModeRequest, ModelCall, ModelRoute,
+    PlanError, QueryEmbedder, RankedHit, SearchModeName, SearchPlan, meaning_search, mixed_page,
+    mixed_search,
+};
 pub use query::{
     FusedHit, FusionWeights, GraphLeg, GraphSeeds, HybridQuery, HybridResult, KeywordLeg,
     LegReport, LegScores, VectorLeg, hybrid,
