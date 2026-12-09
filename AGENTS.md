@@ -97,6 +97,7 @@ The crates are too coupled and the build is slow because of it.
   helper, or the session itself, does a small or mechanical piece. Orch runs landing and its own
   git itself.
   (card q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29)
+- A managing orch runs no workflow that builds: "Managing orchs and builders" says what it runs.
 - Why: your context stays small, and the work gets its extra reviews before a verifier session
   sees it.
 - Scout the work-list first. Read the result and check it yourself after. In the ready call, say
@@ -122,6 +123,26 @@ The crates are too coupled and the build is slow because of it.
   q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29)
 - An agent of a Claude Code workflow runs no test unless its brief names it.
 
+## Managing orchs and builders
+
+A managing orch is a session of the orch type that holds a set group of queued tickets and the
+builders working on them. (card 6d2af882-3513-4b7d-a5fb-2c332a8bd5c9, question 36; cards
+5fc83ecb-8ab7-4846-9a83-9eeab64ddad1, 938c2c6c-49c8-49f9-bf18-dfde4ac3351f)
+
+- A managing orch's main work is to keep its builders moving on its group of tickets and to talk
+  to the developer.
+- A managing orch may do a short, simple fix itself or with one helper. It may run its own
+  research workflow, or a research and debate workflow. It runs no workflow that builds: building
+  goes to a builder.
+- A builder is started by its managing orch through the launcher, as an astra session from the
+  stored start profile, for one ticket or one small set the orch names. When the ticket is landed,
+  the orch ends the builder through the board and starts a fresh one for the next ticket. The
+  worktree and its warm build folder stay only as "Git and worktrees" says for its volume.
+- When its group is done, a managing orch writes one hand-off card with the handoff skill, and a
+  new session takes the next group.
+- Until Hylla's own workflows can be seen in the board's graph and flow view, managing orchs start
+  and end builders by hand through the board tools; no cascade does it.
+
 ## Bad code found on the way: report it, do not fix it alone
 
 No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
@@ -146,8 +167,8 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   time, with what we learned.
 - Nothing leaves the queue unless it is done, he deferred it, or he no longer wants it.
 - A row without an assignee and a rank is never handed out. The orch that owns the queue row
-  keeps several ranked rows ahead for each builder, in the order he set, so a builder that finishes
-  sees its next piece at once; orch still cuts its branch.
+  keeps several ranked rows ahead in each managing orch's group, in the order he set, so that the
+  orch starts a fresh builder on the next row when a ticket lands; orch still cuts its branch.
 - Before the work of a queued piece starts, its assignee checks that the ticket is still right and
   good, and asks him where needed. A large or risky piece gets a full research workflow. A
   small or mechanical piece gets a short check: one Sonnet helper reads the ticket against the code
@@ -289,7 +310,7 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
 - Orch starts a branch with `lane cut`, records a lane's owner with `lane own`, merges main into
   lanes with `lane sync` and removes a lane with `lane release`, and gives an existing worktree that
   worktrunk did not make its build settings with `lane prepare`. `lane cut --for <builder>` records
-  the builder as the owner; `--slot <absolute path>` starts the branch in a standing, clean lane.
+  the builder as the owner; `--slot <absolute path>` starts the branch in a standing, clean lane on /Volumes/Theseus.
   `lane sync --all` merges into every lane whose uncommitted and untracked files sit at no path
   main brings, and exits 3 when it skipped or aborted one. `lane land`, after its merge, runs the
   same sync on every other lane and, when the merge changed `.hylla/constitutions.json`, the rules install in the main
@@ -318,8 +339,11 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   `git worktree` command that changes anything: a hook refuses it. `wt list`, `wt config show`,
   `wt config approvals list`, `git worktree list` and `--help` pass. Orch fetches with
   `git fetch origin`, and one fetch serves every worktree.
-- A worktree is a standing slot: the next branch starts in the same folder, so the folder's name
-  is often not its branch. Name a worktree by its absolute path in `lane own`, `lane sync`,
+- A lane on /Volumes/HyllaBuild or /Volumes/HyllaGate finishes the branch it holds and is then
+  released with its build folder. Every new branch is cut into a new lane, whose build folder is
+  on /Volumes/Theseus. A lane on Theseus is a standing slot: the next branch may start in it, so
+  the folder's name is often not its branch. (card 6d2af882-3513-4b7d-a5fb-2c332a8bd5c9,
+  question 39) Name a worktree by its absolute path in `lane own`, `lane sync`,
   `lane release` and every `git -C` command. `wt list --format json` shows the branch and state
   of each.
 - Worktrunk runs the hooks in `.config/wt.toml` unasked only when the developer has approved them
@@ -401,18 +425,25 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   file names, unpacked in your scratch folder and removed when the work is done; never from
   `~/.cargo`, `~/.rustup` or another cache in the home folder. Orch says where to download from.
   (card q-retro-orch-three-proposals-2026-11-23)
+- An agent checks a local explainer page with the repository's own Playwright, headless: pages
+  under `.hylla/explain/site/` or `.hylla/explain/source/` only, screenshots into its
+  scratchpad. This is by design. One page check with one browser is light. Never an outside site, a window on his screen, the
+  `mcp__playwright` tools, his browsers, a login or a download.
+  (card b9a79b21-0fbd-4ff8-9fe8-5e30f15fa781)
 
 ## This Mac: build folders and heavy runs
 
 This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 GiB).
-`/Volumes/HyllaGate` (130 GiB at most) is a second build volume for lanes. (card a62797e3-da9f-46eb-b543-914352be7c02)
+`/Volumes/HyllaGate` (130 GiB at most) is a second build volume for lanes. New lanes build on
+`/Volumes/Theseus`. (card a62797e3-da9f-46eb-b543-914352be7c02)
 
 ### Session and build folders
 
 - The session's environment holds `CASCADE_SCRATCH_ROOT=/Volumes/HyllaBuild`, and `hylla-build` is
   on the path (`~/.cargo/bin/hylla-build`): the hooks need both.
 - A worktree is `lanes/wt-<name>`. Its worktrunk hook claims and marks
-  `/Volumes/HyllaBuild/hylla-build-wt-<name>` and writes it into the worktree's
+  `/Volumes/Theseus/hylla-build-wt-<name>` (a lane on the two older volumes:
+  `/Volumes/HyllaBuild/hylla-build-wt-<name>`) and writes it into the worktree's
   `.hylla/cargo-build.toml`. A plain `cargo ...` in the worktree builds there, with no prefix.
   Cargo makes the `-tauri` and `-mobile` siblings on first build, unmarked. Removing the worktree
   deletes only a build folder that carries its owner marker.
@@ -483,6 +514,10 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
   hosted gate runs them.
   (cards a62797e3-da9f-46eb-b543-914352be7c02, 5e9c5b67-3883-4b21-8c91-22353be0e68f,
   fe132839-6391-4110-87fb-8a5350c2d0c7)
+- A builder may start `cargo xtask check-mine` on its own head at any time, also when an earlier
+  `check-mine` on that head ended without its summary. A run that is still queued or held in the
+  run service is still never sent again under a new key.
+  (card 6d2af882-3513-4b7d-a5fb-2c332a8bd5c9, question 38)
 - A test we are unsure of may run here first, through the run service, so that the hosted run is
   green the first time: mainly a macOS-specific test of a big, uncertain change, such as a session
   hand-over, where the new daemon takes over the processes the old one owned. Run only the tests
