@@ -1,7 +1,7 @@
 [package]
 name = "hylla-fe-api"
 description = "The FE contract: FeApi trait + typed DTOs, shared by the Tauri command shim and the axum dev server (Playwright target)"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
