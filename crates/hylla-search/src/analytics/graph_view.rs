@@ -193,8 +193,9 @@ pub struct GraphView {
 }
 
 /// Why [`graph_view()`] failed, kept apart by source: a failed node or edge
-/// read is a storage fault a caller may branch on, while a refused
-/// concept-group overlay is a search failure.
+/// read is a storage fault a caller may branch on, while a failed
+/// concept-group overlay is a search failure. A concept with no summary is
+/// never one: it is listed with [`ConceptGroup::summary_missing`] set.
 #[derive(Debug, Error)]
 pub enum GraphViewError {
     /// The node or edge read failed.
@@ -218,7 +219,7 @@ pub enum GraphViewError {
 ///
 /// # Errors
 /// [`GraphViewError::Storage`] when the node or edge read fails;
-/// [`GraphViewError::ConceptGroups`] when the overlay is refused.
+/// [`GraphViewError::ConceptGroups`] when the overlay's read fails.
 pub async fn graph_view(
     storage: &dyn Storage,
     scope: &Scope,

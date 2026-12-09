@@ -4334,10 +4334,11 @@ mod tests {
         }
     }
 
-    /// A concept with no grounded summary is bad stored data: the graph view's concept overlay
-    /// refuses with a server fault, and its body names the concept so the page can say which.
+    /// One concept with no grounded summary never takes the page down: the view still returns
+    /// every node and edge, and lists that concept on the wire with `summary_missing` set, beside
+    /// an unenriched code node that keeps `enriched: false`.
     #[tokio::test]
-    async fn graph_view_names_a_concept_with_no_grounded_summary() {
+    async fn graph_view_draws_every_node_beside_a_concept_with_no_grounded_summary() {
         let storage = store().await;
         let api = LiveFeApi::new(storage.clone());
         let artifact = artifact();
@@ -4349,6 +4350,7 @@ mod tests {
             "ungrounded",
         );
         concept.core.scope = Scope::Corpus;
+        let unenriched = node(&artifact, "file.rs#fn", "code.function_item", "fn");
         storage
             .apply(ChangeSet {
                 scope: Scope::Corpus,
@@ -4357,9 +4359,18 @@ mod tests {
                 edges: Vec::new(),
             })
             .await
-            .expect("apply");
+            .expect("concept apply");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![unenriched.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("node apply");
 
-        let error = api
+        let view = api
             .graph_view(GraphViewQuery {
                 scope,
                 kinds: Vec::new(),
@@ -4367,20 +4378,29 @@ mod tests {
                 include_concept_groups: true,
             })
             .await
-            .expect_err("a concept with no grounded summary refuses the overlay");
-        let response = error.into_response();
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("body");
-        let json: serde_json::Value = serde_json::from_slice(&body).expect("json envelope");
+            .expect("an unfinished concept never fails the view");
+        let v = serde_json::to_value(&view).expect("serialize");
         assert_eq!(
-            json["error"],
-            serde_json::json!(format!(
-                "concept `{}` has no grounded summary",
-                concept.core.id
-            )),
-            "{json}"
+            v["nodes"],
+            serde_json::json!([{
+                "id": unenriched.core.id.to_string(),
+                "name": "fn",
+                "kind": "code.function_item",
+                "has_children": false,
+                "enriched": false,
+            }]),
+            "{v}"
+        );
+        assert_eq!(
+            v["concept_groups"],
+            serde_json::json!([{
+                "concept_id": concept.core.id.to_string(),
+                "slug": "ungrounded",
+                "summary": "",
+                "summary_missing": true,
+                "members": [],
+            }]),
+            "{v}"
         );
     }
 

@@ -1,48 +1,73 @@
+import { pressOn } from "./press-on";
 import { expect, test } from "./protocol-capture";
 
 /**
- * A concept with no grounded summary is bad stored data, and the graph page
- * says which concept, in a `[role="alert"]` a person can read.
+ * A concept with no grounded summary yet never takes the graph page down: the
+ * page draws, shows no alert, and the concept's row says its summary is not
+ * finished.
  *
  * The devserver serves an in-memory corpus whose concepts are minted through
  * the production submission handler, which refuses a blank summary, so no
- * request can put one there. The response is therefore answered here, with the
- * exact status and body the backend sends: `hylla-fe-api`'s
- * `graph_view_names_a_concept_with_no_grounded_summary` holds that half against
- * real storage. Everything else on the page is the live devserver's.
+ * request can put one there. The live response is therefore changed here into
+ * the shape the backend sends for such a concept: `summary` empty and
+ * `summary_missing` true. `hylla-fe-api`'s
+ * `graph_view_draws_every_node_beside_a_concept_with_no_grounded_summary`
+ * holds that half against real storage.
  */
 
 const GRAPH_URL =
   "/graph.html?artifact_id=hylla-fixture%2Fe2e-seed&branch=main";
 
-const CONCEPT_ID = "__corpus__@concepts/money-in-minor-units";
-const REFUSAL = `concept \`${CONCEPT_ID}\` has no grounded summary`;
+const SLUG = "money-in-minor-units";
 
 /** Where a run leaves its screenshot, for a person to read. */
 const SHOT = process.env.HYLLA_E2E_SHOT_DIR;
 
-test("the graph page names a concept that has no grounded summary", async ({
+test("the graph page draws a concept that has no summary yet, and says so on its row", async ({
   page,
 }, testInfo) => {
   test.skip(
     testInfo.project.name !== "desktop-1280x800",
-    "one viewport: the subject is the refusal's words",
+    "one viewport: the subject is the page staying up",
   );
-  await page.route("**/graph_view", (route) =>
-    route.fulfill({
-      status: 500,
-      contentType: "application/json",
-      body: JSON.stringify({ error: REFUSAL }),
-    }),
-  );
+  await page.route("**/graph_view", async (route) => {
+    const response = await route.fetch();
+    const view = (await response.json()) as {
+      concept_groups: {
+        slug: string;
+        summary: string;
+        summary_missing: boolean;
+      }[];
+    };
+    for (const group of view.concept_groups) {
+      if (group.slug === SLUG) {
+        group.summary = "";
+        group.summary_missing = true;
+      }
+    }
+    await route.fulfill({ response, json: view });
+  });
   await page.goto(GRAPH_URL);
 
-  const alert = page.getByRole("alert");
-  await expect(alert).toBeVisible({ timeout: 60_000 });
-  // The backend's own words, never the status, the route or the JSON around them.
-  await expect(alert).toContainText(REFUSAL);
-  await expect(alert).not.toContainText("/graph_view");
-  await expect(alert).not.toContainText("{");
+  const pane = page.getByTestId("concept-pane");
+  await expect(pane).toBeAttached({ timeout: 60_000 });
+  const bar = page.getByTestId("graph-bar-concepts");
+  if (
+    (await bar.count()) > 0 &&
+    (await bar.getAttribute("aria-expanded")) !== "true"
+  )
+    await bar.click();
+  await expect(pane).toBeVisible();
+  await expect(page.getByText("Graph unavailable")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  const row = page.getByTestId("concept-row").filter({
+    hasText: "Money in minor units",
+  });
+  await pressOn(page, row.getByText("Money in minor units"));
+  await expect(pane.getByTestId("concept-summary-missing")).toHaveText(
+    "No summary yet.",
+  );
   if (SHOT) {
     await page.screenshot({
       path: `${SHOT}/concept-summary-missing-${process.env.HYLLA_E2E_SHOT_TAG ?? "run"}.png`,
