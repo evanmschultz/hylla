@@ -59,7 +59,11 @@ describe("a terminal the service opened for someone else", () => {
         space: made?.spaceId,
         active: result.current.activeId,
         shown: made?.id === result.current.activeId,
-      }).toEqual({ space: space ?? "work", active: before.active, shown: false });
+      }).toEqual({
+        space: space ?? "work",
+        active: before.active,
+        shown: false,
+      });
     }
   });
 });
