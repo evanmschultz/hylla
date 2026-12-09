@@ -234,7 +234,7 @@ impl SqliteStorage {
     /// outside any `ChangeSet::validate` path rejects a phantom key BEFORE the
     /// transaction opens (zero writes), or [`SqliteError::Backend`] on a SQLite
     /// driver failure — the transaction drops uncommitted (zero writes).
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn reconcile_working_band(
         &self,
@@ -444,7 +444,7 @@ impl SqliteStorage {
     /// outside any `ChangeSet::validate` path rejects a phantom key BEFORE the
     /// transaction opens (zero writes), or [`SqliteError::Backend`] on a SQLite
     /// driver failure — the transaction drops uncommitted (zero writes).
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn abandon_working_band(
         &self,

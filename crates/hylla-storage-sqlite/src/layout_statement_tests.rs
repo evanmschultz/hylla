@@ -296,14 +296,6 @@ fn statements(layout: Layout) -> Vec<(&'static str, String)> {
             crate::schema::snapshot_trigger_sql(layout, "node_embeddings"),
         ),
         (
-            "schema::backfill_snapshot_times_sql(\"nodes\")",
-            crate::schema::backfill_snapshot_times_sql(layout, "nodes"),
-        ),
-        (
-            "schema::backfill_snapshot_times_sql(\"edges\")",
-            crate::schema::backfill_snapshot_times_sql(layout, "edges"),
-        ),
-        (
             "work_changes::edges_sql(closed)",
             crate::work_changes::edges_sql(layout, "idx_edges_closed", "snapshot_end"),
         ),
@@ -1466,38 +1458,6 @@ INSERT INTO snapshots (scope_kind, artifact_id, branch, snapshot, created_at)
                  WHERE scope_kind = NEW.scope_kind AND artifact_id = NEW.artifact_id
                    AND branch = NEW.branch AND snapshot = NEW.snapshot_end));
 END;"#,
-    ),
-    (
-        "schema::backfill_snapshot_times_sql(\"nodes\")",
-        r#"INSERT INTO snapshots
-                     (scope_kind, artifact_id, branch, snapshot, created_at, backfilled)
-                 SELECT scope_kind, artifact_id, branch, snapshot, ?1, 1 FROM (
-                     SELECT scope_kind, artifact_id, branch, snapshot_start AS snapshot
-                         FROM nodes
-                     UNION
-                     SELECT scope_kind, artifact_id, branch, snapshot_end
-                         FROM nodes WHERE snapshot_end IS NOT NULL
-                 ) AS named
-                 WHERE NOT EXISTS (
-                     SELECT 1 FROM snapshots AS s
-                     WHERE s.scope_kind = named.scope_kind AND s.artifact_id = named.artifact_id
-                       AND s.branch = named.branch AND s.snapshot = named.snapshot)"#,
-    ),
-    (
-        "schema::backfill_snapshot_times_sql(\"edges\")",
-        r#"INSERT INTO snapshots
-                     (scope_kind, artifact_id, branch, snapshot, created_at, backfilled)
-                 SELECT scope_kind, artifact_id, branch, snapshot, ?1, 1 FROM (
-                     SELECT scope_kind, artifact_id, branch, snapshot_start AS snapshot
-                         FROM edges
-                     UNION
-                     SELECT scope_kind, artifact_id, branch, snapshot_end
-                         FROM edges WHERE snapshot_end IS NOT NULL
-                 ) AS named
-                 WHERE NOT EXISTS (
-                     SELECT 1 FROM snapshots AS s
-                     WHERE s.scope_kind = named.scope_kind AND s.artifact_id = named.artifact_id
-                       AND s.branch = named.branch AND s.snapshot = named.snapshot)"#,
     ),
     (
         "work_changes::edges_sql(closed)",

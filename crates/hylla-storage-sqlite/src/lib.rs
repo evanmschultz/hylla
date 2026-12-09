@@ -669,6 +669,25 @@ pub enum SqliteError {
         supported: i64,
     },
 
+    /// The file's schema version is older than this build reads, or the file
+    /// holds tables and no version: an older build wrote it, and this build
+    /// keeps no step that brings it up. Nothing was read or written. Mirrors
+    /// [`hylla_storage::StorageError::SchemaTooOld`].
+    #[error(
+        "the {kind} database is at schema version {found}, older than this build reads (the \
+         oldest it reads is {supported}), and this build keeps no step that brings it up; \
+         nothing was read or written"
+    )]
+    SchemaTooOld {
+        /// The file's role: board or corpus.
+        kind: &'static str,
+        /// The version stamped on the file; 0 for a file that holds tables
+        /// and no version.
+        found: i64,
+        /// The oldest version this build reads.
+        supported: i64,
+    },
+
     /// `feature` has no Compact-format storage yet and this board file is
     /// Compact. Nothing was read or written. Mirrors
     /// [`hylla_storage::StorageError::NotBuiltForCompact`].
@@ -1335,6 +1354,15 @@ impl From<SqliteError> for hylla_storage::StorageError {
             SqliteError::SchemaTooNew { found, supported } => {
                 hylla_storage::StorageError::SchemaTooNew { found, supported }
             }
+            SqliteError::SchemaTooOld {
+                kind,
+                found,
+                supported,
+            } => hylla_storage::StorageError::SchemaTooOld {
+                kind,
+                found,
+                supported,
+            },
             SqliteError::NotBuiltForCompact { feature } => {
                 hylla_storage::StorageError::NotBuiltForCompact { feature }
             }
@@ -1699,7 +1727,8 @@ impl SqliteStorage {
     /// never reported kept.
     ///
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, before
+    /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, and
+    /// [`SqliteError::SchemaTooOld`] for one an older build wrote, each before
     /// anything writes it; as [`open_local`](Self::open_local) and
     /// [`configure_write_contention`](Self::configure_write_contention);
     /// contention errors under `policy` while the mode is read back or the
@@ -1786,6 +1815,8 @@ impl SqliteStorage {
     /// # Errors
     /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, or a
     /// Compact or Lean file outside the board role;
+    /// [`SqliteError::SchemaTooOld`] for a file an older build wrote, stamped
+    /// below the corpus version or stamped 0 with tables;
     /// [`SqliteError::WriteAheadLogRefused`] when SQLite keeps another mode;
     /// contention errors under the declared policy.
     pub async fn use_write_ahead_log(&self) -> Result<(), SqliteError> {
@@ -1799,9 +1830,9 @@ impl SqliteStorage {
     async fn switch_to_write_ahead_log(&self) -> Result<(), SqliteError> {
         let role = self.role;
         // On the writer, the connection the switch then runs on. The stamp
-        // read loads no schema, so it adds no early schema load.
+        // read loads no schema; only a file stamped 0 has its table list read.
         self.conn
-            .with_conn(move |conn| crate::schema::read_board_format(conn, role).map(|_format| ()))
+            .with_conn(move |conn| crate::schema::read_open_format(conn, role).map(|_format| ()))
             .await?;
         self.conn.switch_to_write_ahead_log().await
     }
