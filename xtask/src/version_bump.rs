@@ -28,11 +28,14 @@ use crate::ci_job;
 /// them is not a shared bump.
 pub const SHARED_VERSION_JSON: [&str; 2] = ["app/package.json", "app/src-tauri/tauri.conf.json"];
 
-const ROOT_MANIFEST: &str = "Cargo.toml";
+pub(crate) const ROOT_MANIFEST: &str = "Cargo.toml";
 
 /// The desktop app's Tauri crate: outside the workspace, yet it carries the shared version in
 /// its manifest and its own lock. The phone's Tauri crates carry the phone's version.
-const APP_SHELL: &str = "app/src-tauri";
+pub(crate) const APP_SHELL: &str = "app/src-tauri";
+
+/// The locks whose entries for our path packages carry the shared version.
+pub(crate) const LOCKS: [&str; 2] = ["Cargo.lock", "app/src-tauri/Cargo.lock"];
 
 /// One changed file's text at the base and at the head, or why it cannot be read.
 pub type Sides = Result<(String, String), String>;
@@ -58,53 +61,115 @@ pub fn prove_since(root: &Path, base: &str, changed: &[String]) -> Result<Bump, 
     })
 }
 
-/// The names of the workspace members that write their own `version` and so do not inherit the
-/// shared one, read from the manifests in the tree at `root`.
-fn own_version_packages(root: &Path) -> Result<BTreeSet<String>, String> {
-    Ok(member_packages(root)?
+/// The names of the packages that write their own `version` and so do not inherit the shared
+/// one, read from the manifests in the tree at `root`: workspace members, and the desktop app's
+/// Tauri crate, whose lock entry is a path package too.
+pub(crate) fn own_version_packages(root: &Path) -> Result<BTreeSet<String>, String> {
+    let mut own: BTreeSet<String> = member_packages(root)?
         .into_iter()
-        .filter(|(_, _, own_version)| *own_version)
-        .map(|(name, _, _)| name)
-        .collect())
+        .filter(|m| m.version == Versioned::Own)
+        .map(|m| m.name)
+        .collect();
+    let shell = format!("{APP_SHELL}/Cargo.toml");
+    if let Ok(text) = std::fs::read_to_string(root.join(&shell))
+        && let Some(member) = package_of(shell, &text)?
+        && member.version == Versioned::Own
+    {
+        own.insert(member.name);
+    }
+    Ok(own)
 }
 
-/// Every workspace member with a manifest in the tree at `root`: its package name, its folder
-/// and whether it writes its own `version`.
-fn member_packages(root: &Path) -> Result<Vec<(String, std::path::PathBuf, bool)>, String> {
+/// How a package's `[package] version` is given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Versioned {
+    /// A version of its own, which the shared version never moves.
+    Own,
+    /// `version.workspace = true`: the shared version.
+    Shared,
+    /// No version at all.
+    Unset,
+}
+
+/// One package as its manifest declares it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Member {
+    /// The manifest's path from the root, as a change names it.
+    pub(crate) manifest: String,
+    pub(crate) name: String,
+    pub(crate) version: Versioned,
+}
+
+/// The packages of the workspace members in the tree at `root`, by manifest path. A member folder
+/// matched by a glob that has no manifest, or a manifest with no named package, is passed over.
+/// An unreadable manifest stops the scan: it may contain a pin that must move.
+pub(crate) fn member_packages(root: &Path) -> Result<Vec<Member>, String> {
     let text = std::fs::read_to_string(root.join(ROOT_MANIFEST))
         .map_err(|e| format!("the root {ROOT_MANIFEST} cannot be read in the tree: {e}"))?;
-    let mut dirs = Vec::new();
+    let mut manifests = Vec::new();
     for member in members(&text)? {
+        // Cargo takes `crates/a/` and `./crates/a` for `crates/a`, and a member listed twice or
+        // under a glob too; each manifest must come once, or a caller edits one file twice.
+        let member = member.trim_end_matches('/');
+        let member = member.strip_prefix("./").unwrap_or(member);
         match member.strip_suffix("/*") {
             Some(parent) => {
                 let entries = std::fs::read_dir(root.join(parent))
                     .map_err(|e| format!("{parent} cannot be listed: {e}"))?;
-                dirs.extend(entries.flatten().map(|e| e.path()));
+                for entry in entries {
+                    let entry = entry.map_err(|e| format!("{parent} cannot be listed: {e}"))?;
+                    let manifest = format!(
+                        "{parent}/{}/Cargo.toml",
+                        entry.file_name().to_string_lossy()
+                    );
+                    match std::fs::symlink_metadata(root.join(&manifest)) {
+                        Ok(_) => manifests.push(manifest),
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                            ) => {}
+                        Err(e) => return Err(format!("{manifest} cannot be inspected: {e}")),
+                    }
+                }
             }
-            None => dirs.push(root.join(member)),
+            None => manifests.push(format!("{member}/Cargo.toml")),
         }
     }
+    manifests.sort();
+    manifests.dedup();
     let mut out = Vec::new();
-    for dir in dirs {
-        let Ok(text) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
-            continue;
-        };
-        let doc = toml_table(&text, &format!("the manifest in {}", dir.display()))?;
-        let package = doc.get("package").and_then(|p| p.as_table());
-        let name = package.and_then(|p| p.get("name")).and_then(|n| n.as_str());
-        let own_version = package
-            .and_then(|p| p.get("version"))
-            .is_some_and(|v| v.is_str());
-        if let Some(name) = name {
-            out.push((name.to_owned(), dir, own_version));
-        }
+    for manifest in manifests {
+        let text = std::fs::read_to_string(root.join(&manifest))
+            .map_err(|e| format!("{manifest} cannot be read: {e}"))?;
+        out.extend(package_of(manifest, &text)?);
     }
     Ok(out)
 }
 
+/// The package the manifest `text` at `manifest` declares, if it names one.
+fn package_of(manifest: String, text: &str) -> Result<Option<Member>, String> {
+    let doc = toml_table(text, &format!("the manifest {manifest}"))?;
+    let package = doc.get("package").and_then(|p| p.as_table());
+    let Some(name) = package.and_then(|p| p.get("name")).and_then(|n| n.as_str()) else {
+        return Ok(None);
+    };
+    let version = match package.and_then(|p| p.get("version")) {
+        Some(v) if v.is_str() => Versioned::Own,
+        Some(v) if v.get("workspace").and_then(|w| w.as_bool()) == Some(true) => Versioned::Shared,
+        _ => Versioned::Unset,
+    };
+    Ok(Some(Member {
+        manifest,
+        name: name.to_owned(),
+        version,
+    }))
+}
+
 /// Whether the change of `changed` paths, each read as `(old, new)` by `read`, moves the
-/// shared version and nothing else. `own` names the members that write their own version: they
-/// do not move with it. `Err` names the first thing that is not a bump.
+/// shared version and nothing else. `own` names the packages that write their own version, the
+/// members' and the desktop app's Tauri crate's: neither their manifest's `[package] version` nor
+/// their lock entries move with it. `Err` names the first thing that is not a bump.
 pub fn prove(
     changed: &[String],
     own: &BTreeSet<String>,
@@ -144,8 +209,8 @@ pub fn prove(
             || *path == format!("{APP_SHELL}/Cargo.toml")
             || members.iter().any(|m| member_manifest(m, path))
         {
-            manifest(&old, &new, &bump)
-        } else if path == "Cargo.lock" || *path == format!("{APP_SHELL}/Cargo.lock") {
+            manifest(&old, &new, &bump, own)
+        } else if LOCKS.contains(&path.as_str()) {
             lock(&old, &new, &bump, own)
         } else if SHARED_VERSION_JSON.contains(&path.as_str()) {
             json(&old, &new, &bump)
@@ -197,13 +262,13 @@ fn member_manifest(member: &str, path: &str) -> bool {
     }
 }
 
-fn toml_table(text: &str, what: &str) -> Result<toml::Table, String> {
+pub(crate) fn toml_table(text: &str, what: &str) -> Result<toml::Table, String> {
     text.parse::<toml::Table>()
         .map_err(|e| format!("{what} does not parse: {e}"))
 }
 
 /// A version requirement that pins `version` exactly, as our path dependencies write it.
-fn pins(requirement: &str, version: &str) -> bool {
+pub(crate) fn pins(requirement: &str, version: &str) -> bool {
     requirement == version || requirement.strip_prefix('=') == Some(version)
 }
 
@@ -223,7 +288,7 @@ fn restore(new: &mut toml::Table, old: &toml::Table, key: &str, bump: &Bump) {
 
 /// Every dependency table of a manifest, as a path of keys: the top level's, each target's, and
 /// `[workspace.dependencies]`.
-fn dependency_tables(doc: &toml::Table) -> Vec<Vec<String>> {
+pub(crate) fn dependency_tables(doc: &toml::Table) -> Vec<Vec<String>> {
     let mut out = Vec::new();
     for key in ["dependencies", "dev-dependencies", "build-dependencies"] {
         out.push(vec![key.to_owned()]);
@@ -240,7 +305,7 @@ fn dependency_tables(doc: &toml::Table) -> Vec<Vec<String>> {
     out
 }
 
-fn table_at<'a>(doc: &'a toml::Table, keys: &[String]) -> Option<&'a toml::Table> {
+pub(crate) fn table_at<'a>(doc: &'a toml::Table, keys: &[String]) -> Option<&'a toml::Table> {
     keys.iter()
         .try_fold(doc, |t, k| t.get(k).and_then(|v| v.as_table()))
 }
@@ -251,15 +316,23 @@ fn table_at_mut<'a>(doc: &'a mut toml::Table, keys: &[String]) -> Option<&'a mut
 }
 
 /// A manifest may move only `[package] version`, `[workspace.package] version`, and the
-/// `version` of a path dependency, each from the shared version to the new one. Only the root's,
-/// a workspace member's and the desktop app's Tauri crate's manifest are judged here.
-fn manifest(old: &str, new: &str, bump: &Bump) -> Result<(), String> {
+/// `version` of a path dependency, each from the shared version to the new one. The `[package]
+/// version` of an `own` package stays, as its lock entry does. Only the root's, a workspace
+/// member's and the desktop app's Tauri crate's manifest are judged here.
+fn manifest(old: &str, new: &str, bump: &Bump, own: &BTreeSet<String>) -> Result<(), String> {
     let old = toml_table(old, "the base manifest")?;
     let mut new = toml_table(new, "the head manifest")?;
+    let own_package = table_at(&old, &["package".to_owned()])
+        .and_then(|p| p.get("name"))
+        .and_then(|n| n.as_str())
+        .is_some_and(|name| own.contains(name));
     for keys in [
         vec!["package".to_owned()],
         vec!["workspace".to_owned(), "package".to_owned()],
     ] {
+        if keys == ["package"] && own_package {
+            continue;
+        }
         if let (Some(o), Some(n)) = (
             table_at(&old, &keys).cloned(),
             table_at_mut(&mut new, &keys),
@@ -386,8 +459,9 @@ fn split(entries: Vec<toml::Table>) -> Result<(BTreeMap<String, toml::Table>, Th
     Ok((ours, theirs))
 }
 
-/// A JSON file of the shared version may move only its top-level `version`.
-fn json(old: &str, new: &str, bump: &Bump) -> Result<(), String> {
+/// A JSON file of the shared version may move only its top-level `version`. The phone's version
+/// files are held to the same, with the phone's move as `bump`.
+pub(crate) fn json(old: &str, new: &str, bump: &Bump) -> Result<(), String> {
     let parse =
         |text: &str, which: &str| -> Result<serde_json::Map<String, serde_json::Value>, String> {
             match serde_json::from_str(text) {
@@ -629,13 +703,18 @@ mod tests {
         let members = member_packages(&root).unwrap();
         assert!(members.len() > 30, "{} members", members.len());
         let mut wrong = Vec::new();
-        for (name, dir, own_version) in &members {
-            let dir = dir.strip_prefix(&root).unwrap();
+        for member in &members {
+            let dir = Path::new(&member.manifest).parent().unwrap();
             let reads = readers.iter().any(|r| Path::new(r).starts_with(dir));
-            if reads == *own_version {
+            let expected = if reads {
+                Versioned::Shared
+            } else {
+                Versioned::Own
+            };
+            if member.version != expected {
                 wrong.push(format!(
-                    "{name} (reads the version: {reads}, inherits it: {})",
-                    !own_version
+                    "{} (reads the version: {reads}, expected {expected:?}, found {:?})",
+                    member.name, member.version
                 ));
             }
         }
@@ -697,6 +776,60 @@ mod tests {
             got,
             "Cargo.lock: hylla-model does not move from 0.0.1 to 0.0.2"
         );
+    }
+
+    /// A package that writes its own version keeps it in its manifest too, as its lock entry does:
+    /// a manifest that moves it is refused, whether it is a member or the desktop app's Tauri
+    /// crate, and one that keeps it passes.
+    #[test]
+    fn an_own_version_moved_in_its_manifest_is_no_bump() {
+        let own: BTreeSet<String> = ["hylla-recovery", "hylla-remote-link", "mapeq", "hylla-app"]
+            .map(str::to_owned)
+            .into();
+        let manifest =
+            |name: &str, v: &str| format!("[package]\nname = \"{name}\"\nversion = \"{v}\"\n");
+        let cases = [
+            (
+                "the app shell moved",
+                "app/src-tauri/Cargo.toml",
+                "hylla-app",
+                "0.0.2",
+                false,
+            ),
+            (
+                "a member moved",
+                "crates/mapeq/Cargo.toml",
+                "mapeq",
+                "0.0.2",
+                false,
+            ),
+            (
+                "the app shell kept",
+                "app/src-tauri/Cargo.toml",
+                "hylla-app",
+                "0.0.1",
+                true,
+            ),
+        ];
+        for (what, path, name, to, passes) in cases {
+            let mut files = own_version_bump(true);
+            files.insert(
+                path.to_owned(),
+                (manifest(name, "0.0.1"), manifest(name, to)),
+            );
+            let got = judge_with(&files, &own);
+            if passes {
+                assert!(got.is_ok(), "{what}: {got:?}");
+            } else {
+                assert_eq!(
+                    got,
+                    Err(format!(
+                        "{path}: it changes [package] beyond the shared version"
+                    )),
+                    "{what}"
+                );
+            }
+        }
     }
 
     /// A file outside the bump's own kinds, the phone's version files and a manifest of no

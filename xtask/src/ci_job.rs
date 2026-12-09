@@ -1305,6 +1305,11 @@ fn e2e_parity(root: &Path) -> Result<()> {
 /// The label of lint's front-end scans step.
 pub(crate) const FRONT_END_SCANS: &str = "front-end scans";
 
+/// The labels of lint's two document checks. check-mine runs both under its own names, so it
+/// leaves lint's copies out.
+pub(crate) const DOC_COUNTS: &str = "doc-counts";
+pub(crate) const DOC_FOUNDATION: &str = "doc-foundation";
+
 /// The gate map's front-end scans hold their controls on the tree
 /// ([`crate::ts_imports::tree_problems`]), and its app-test tables hold the app tests' folder
 /// walks and path reads ([`gate_map::app_test_problems`]). xtask's tests read the same tree, and
@@ -1447,12 +1452,86 @@ fn workspace_doc() -> Vec<&'static str> {
 /// instead, in its `clippy` and `doctests` tiers.
 pub const LINT_NO_CLIPPY: &str = "lint-no-clippy";
 
-fn is_workspace_build(s: &Step) -> bool {
+/// `ci-job lint-no-doc`: every `lint` step but [`workspace_doc`]. A pull request's hosted lint
+/// runs it, and the hosted `docs` job builds the docs of the packages the change reaches instead
+/// ([`RUSTDOC_PACKAGES`]).
+pub const LINT_NO_DOC: &str = "lint-no-doc";
+
+/// Whether `s` runs `cargo` with exactly `args`.
+fn runs_cargo(s: &Step, cargo_args: &[&str]) -> bool {
     matches!(&s.action, Action::Cmd { program, args, .. }
         if program.as_os_str() == "cargo"
-            && [workspace_clippy(), workspace_doc()]
-                .iter()
-                .any(|build| args.iter().map(String::as_str).eq(build.iter().copied())))
+            && args.iter().map(String::as_str).eq(cargo_args.iter().copied()))
+}
+
+fn is_workspace_build(s: &Step) -> bool {
+    [workspace_clippy(), workspace_doc()]
+        .iter()
+        .any(|build| runs_cargo(s, build))
+}
+
+fn is_workspace_doc(s: &Step) -> bool {
+    runs_cargo(s, &workspace_doc())
+}
+
+/// `ci-job rustdoc-packages <package>...`: the rustdoc check of the named packages, as
+/// [`workspace_doc`] builds them, under [`RUSTDOC_FLAGS`]. `--workspace` alone builds every
+/// workspace package; no package builds nothing. A pull request's hosted `docs` job passes the
+/// gate map's `test_packages`, the packages the change reaches.
+pub const RUSTDOC_PACKAGES: &str = "rustdoc-packages";
+
+/// `cargo doc`'s arguments for the rustdoc check of `names`: [`workspace_doc`] narrowed to them.
+/// `check-mine` builds its rustdoc run from them too.
+pub(crate) fn packages_doc(names: &[String]) -> Vec<String> {
+    let mut args = vec!["doc".to_owned(), "--locked".to_owned()];
+    args.extend(names.iter().flat_map(|n| ["-p".to_owned(), n.clone()]));
+    args.extend(["--all-features".to_owned(), "--no-deps".to_owned()]);
+    args
+}
+
+/// The steps of [`RUSTDOC_PACKAGES`] over `packages`, its arguments. A flag other than a lone
+/// `--workspace` is refused, so no argument reaches cargo as an option.
+fn rustdoc_packages_steps(root: &Path, packages: &[String]) -> Result<Vec<Step>> {
+    match packages {
+        [] => Ok(Vec::new()),
+        [all] if all == "--workspace" => Ok(vec![workspace_doc_step(root)]),
+        names => {
+            if let Some(flag) = names.iter().find(|n| n.starts_with('-')) {
+                bail!(
+                    "ci-job {RUSTDOC_PACKAGES}: '{flag}' is not a package name; \
+                     `--workspace` stands alone"
+                );
+            }
+            let args = packages_doc(names);
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            Ok(vec![with_env(
+                cmd(root, "cargo", &args),
+                "RUSTDOCFLAGS",
+                RUSTDOC_FLAGS,
+            )])
+        }
+    }
+}
+
+/// Runs [`RUSTDOC_PACKAGES`] over `packages`. With no package it says so and passes.
+fn rustdoc_packages(root: &Path, packages: &[String]) -> Result<()> {
+    let steps = rustdoc_packages_steps(root, packages)?;
+    if steps.is_empty() {
+        println!("{RUSTDOC_PACKAGES}: no package was reached, so no rustdoc runs");
+        return Ok(());
+    }
+    run_steps_with(
+        root,
+        RUSTDOC_PACKAGES,
+        &steps,
+        None,
+        &mut CommandRunner {
+            status: &mut Command::status,
+            output: &mut Command::output,
+        },
+        &mut Vec::new(),
+        &mut Vec::new(),
+    )
 }
 
 /// The lint steps that build or run suites, after the manifest-only guards.
@@ -1804,14 +1883,17 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 task("env-guard", env_guard::check),
                 task("board open sites", crate::board_open_sites::check),
                 task("test-doubles-guard", test_doubles_guard::check),
-                // Here rather than only in `cargo xtask ci`: this job's filter is
-                // Always, so it is the one tier that sees a package.json-only
-                // change, and the FE half of the rule is unguarded anywhere else.
+                // Every change that is not prose selects this job, so it sees a
+                // package.json-only change, and the FE half of the rule is unguarded anywhere else.
                 task("exact-pins", exact_pins::check),
                 // The gate map sends a constitution edit here, not to the test tiers, so its digest
                 // and budget are checked wherever it can change.
                 task("constitution check", crate::constitution::check),
                 task("self-ingest shape", crate::self_ingest_shape::check),
+                // A pull request that breaks a document's crate table or founding clauses turns
+                // red here; the gate map sends an edit of those documents to this job.
+                task(DOC_COUNTS, crate::doc_counts::check),
+                task(DOC_FOUNDATION, crate::doc_foundation::check),
             ]);
             // Unused and duplicate dependencies, every graph. Independent: each reads
             // manifests and source alone, so a red one must not hide the others or the build
@@ -2741,6 +2823,16 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
             &|s| !is_workspace_build(s),
             false,
         ),
+        Some(LINT_NO_DOC) => run_jobs_keeping(
+            root,
+            LINT_NO_DOC,
+            &[],
+            &[job("lint").expect("lint is registered")],
+            &[],
+            &|s| !is_workspace_doc(s),
+            false,
+        ),
+        Some(RUSTDOC_PACKAGES) => rustdoc_packages(root, &args[1..]),
         Some("release-check") => release_check(root, keep_going_flag("release-check", &args[1..])?),
         Some(NIGHTLY) => nightly(root, &args[1..]),
         Some("list") => {
@@ -2773,8 +2865,8 @@ fn usage() -> String {
     let names: Vec<_> = JOBS.iter().map(|j| j.name).collect();
     format!(
         "usage: cargo xtask ci-job <{}|all [{KEEP_GOING}]\
-         |changed [--base <rev>] [{KEEP_GOING}] [{NO_REUSE}]|lint-no-clippy\
-         |release-check [{KEEP_GOING}]|{NIGHTLY}|list>",
+         |changed [--base <rev>] [{KEEP_GOING}] [{NO_REUSE}]|{LINT_NO_CLIPPY}|{LINT_NO_DOC}\
+         |{RUSTDOC_PACKAGES} [--workspace | <package>...]|release-check [{KEEP_GOING}]|{NIGHTLY}|list>",
         names.join("|")
     )
 }
@@ -6964,10 +7056,12 @@ pub(crate) mod tests {
     }
 
     /// `run`'s selection modes; a job named after one would be unreachable.
-    const MODES: [&str; 6] = [
+    const MODES: [&str; 8] = [
         "all",
         "changed",
         LINT_NO_CLIPPY,
+        LINT_NO_DOC,
+        RUSTDOC_PACKAGES,
         "release-check",
         NIGHTLY,
         "list",
@@ -8659,8 +8753,103 @@ pub(crate) mod tests {
         );
     }
 
+    /// A pull request's hosted lint drops only lint's whole-workspace rustdoc check, which its
+    /// `docs` job runs over the reached packages instead; the workspace clippy stays.
+    #[test]
+    fn lint_no_doc_drops_only_the_workspace_doc() {
+        let all = steps(job("lint").unwrap(), &root());
+        let dropped: Vec<&String> = all
+            .iter()
+            .filter(|s| is_workspace_doc(s))
+            .map(|s| &s.label)
+            .collect();
+        assert_eq!(
+            dropped,
+            [&workspace_doc_step(&root()).label],
+            "lint-no-doc drops the workspace rustdoc check alone"
+        );
+        let clippy = format!("cargo {}", workspace_clippy().join(" "));
+        assert!(
+            all.iter()
+                .any(|s| s.label == clippy && !is_workspace_doc(s)),
+            "the workspace clippy stays in lint-no-doc"
+        );
+    }
+
+    /// `ci-job rustdoc-packages`: no package runs nothing, `--workspace` runs lint's workspace
+    /// step, names run one `cargo doc` over them with lint's flags, and any other flag is refused.
+    #[test]
+    fn rustdoc_packages_runs_the_doc_check_of_the_named_packages() {
+        let owned = |w: &[&str]| -> Vec<String> { w.iter().map(|s| (*s).to_owned()).collect() };
+        let doc_env = vec![("RUSTDOCFLAGS", RUSTDOC_FLAGS.to_owned())];
+        // (case, arguments, the one step's cargo arguments, or None for no step)
+        type Case<'a> = (&'a str, &'a [&'a str], Option<&'a [&'a str]>);
+        let cases: &[Case] = &[
+            ("no package", &[], None),
+            (
+                "every package",
+                &["--workspace"],
+                Some(&[
+                    "doc",
+                    "--locked",
+                    "--workspace",
+                    "--all-features",
+                    "--no-deps",
+                ]),
+            ),
+            (
+                "two packages",
+                &["hylla-core", "xtask"],
+                Some(&[
+                    "doc",
+                    "--locked",
+                    "-p",
+                    "hylla-core",
+                    "-p",
+                    "xtask",
+                    "--all-features",
+                    "--no-deps",
+                ]),
+            ),
+        ];
+        for (case, packages, want) in cases {
+            let got = rustdoc_packages_steps(&root(), &owned(packages))
+                .unwrap_or_else(|e| panic!("{case}: {e:#}"));
+            match want {
+                None => assert!(got.is_empty(), "{case}: runs a step"),
+                Some(want) => {
+                    assert_eq!(got.len(), 1, "{case}: one step");
+                    let Action::Cmd {
+                        program, args, env, ..
+                    } = &got[0].action
+                    else {
+                        panic!("{case}: not a command");
+                    };
+                    assert_eq!(program.as_os_str(), "cargo", "{case}");
+                    assert_eq!(args, &owned(want), "{case}");
+                    assert_eq!(env, &doc_env, "{case}");
+                }
+            }
+        }
+        for refused in [
+            &["--workspace", "xtask"][..],
+            &["xtask", "--all-targets"][..],
+        ] {
+            assert!(
+                rustdoc_packages_steps(&root(), &owned(refused)).is_err(),
+                "{refused:?} is refused"
+            );
+        }
+        assert_eq!(
+            rustdoc_packages_steps(&root(), &owned(&["--workspace"])).unwrap()[0].label,
+            workspace_doc_step(&root()).label,
+            "--workspace runs lint's own step"
+        );
+    }
+
     /// The gate map sends a constitution edit to lint, not the test tiers, so lint must validate the
-    /// document; in both lint variants, since the local gate runs `lint-no-clippy`.
+    /// document; in every lint variant, since the local gate runs `lint-no-clippy` and a pull
+    /// request's hosted lint runs `lint-no-doc`, which drops less.
     #[test]
     fn lint_validates_the_constitution_document() {
         let all = steps(job("lint").unwrap(), &root());
@@ -8676,8 +8865,8 @@ pub(crate) mod tests {
             "the constitution check step does not run constitution::check"
         );
         assert!(
-            !is_workspace_build(check),
-            "lint-no-clippy must keep the constitution check"
+            !is_workspace_build(check) && !is_workspace_doc(check),
+            "lint-no-clippy and lint-no-doc must keep the constitution check"
         );
     }
 
