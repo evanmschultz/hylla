@@ -83,18 +83,18 @@ fn consume(
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Policy {
+pub(super) enum Policy<'a> {
     Trim,
     Empty,
     /// May run on unlanded or dirty lanes: only day-old unused build output, never source.
-    Prune,
+    Prune(&'a Path),
 }
 
 /// A candidate path only. The installed verifier checks the mount identity and owner,
 /// again under the volume lock, before the worker can act.
 fn policy_volume(root: &Path, policy: Policy) -> bool {
     build_empty::ROOTS.iter().any(|p| Path::new(p) == root)
-        || (matches!(policy, Policy::Prune) && root == Path::new("/Volumes/Theseus"))
+        || (matches!(policy, Policy::Prune(_)) && root == Path::new("/Volumes/Theseus"))
 }
 
 pub(crate) fn run(main: &Path, args: &[String]) -> Result<i32> {
@@ -102,7 +102,7 @@ pub(crate) fn run(main: &Path, args: &[String]) -> Result<i32> {
         bail!("missing cleanup scope");
     };
     let (folders, policy) = match (command.as_str(), rest) {
-        ("object-prune", [target]) if target == base => (rest, Policy::Prune),
+        ("object-prune", [target]) if target == base => (rest, Policy::Prune(Path::new(lane))),
         ("build-trim", [_, delete]) if delete == "--delete" => (&rest[..1], Policy::Trim),
         ("build-empty", [paths @ .., delete, skip])
             if !paths.is_empty() && delete == "--delete" && skip == "--skip-busy" =>
@@ -190,9 +190,74 @@ pub(super) fn guarded_policy(
             Open::Some(who) => bail!("a process has a file open in it: {who}"),
             Open::Unknown(why) => bail!("lsof could not tell: {why}"),
         },
-        Policy::Prune => prune_verified_base(&targets[0])?,
+        Policy::Prune(lane) => {
+            let base = &targets[0];
+            check_prune_base(root, base, lane)?;
+            prune_verified_base(base)?;
+        }
     }
     Ok(0)
+}
+
+/// Only the lane's marked base folder qualifies; its unmarked mobile and Tauri siblings do not.
+fn check_prune_base(root: &Path, base: &Path, lane: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Owner {
+        worktree: PathBuf,
+    }
+    let name = lane
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow::anyhow!("no lane name"))?;
+    anyhow::ensure!(
+        lane.is_absolute()
+            && name.starts_with("wt-")
+            && base == root.join(format!("hylla-build-{}", name.to_ascii_lowercase())),
+        "not the lane's base build folder"
+    );
+    if let Some(why) = build_trim::not_a_build_folder(base) {
+        bail!("{why}");
+    }
+    let marker = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(base.join(build_empty::OWNER_MARKER))?;
+    anyhow::ensure!(marker.metadata()?.is_file(), "not an owner marker file");
+    let owner: Owner = serde_json::from_reader(marker)?;
+    anyhow::ensure!(
+        owner.worktree == lane,
+        "build folder belongs to another lane"
+    );
+    Ok(())
+}
+
+/// A write anywhere in the profile protects it. Directory timestamps and the three
+/// top-level locks are not build output; taking a missing lock creates its file.
+fn newest_profile_write(profile: &Path) -> std::io::Result<Option<std::time::SystemTime>> {
+    let mut newest = None;
+    let mut dirs = vec![profile.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            if dir == profile
+                && crate::object_prune::LOCK_FILES
+                    .iter()
+                    .any(|name| entry.file_name() == std::ffi::OsStr::new(name))
+            {
+                continue;
+            }
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path)?;
+            if meta.is_dir() {
+                dirs.push(path);
+            } else if meta.is_file() {
+                newest = newest.max(Some(meta.modified()?));
+            }
+        }
+    }
+    Ok(newest)
 }
 
 /// The worker must not report a successful cleanup after an incomplete scan or removal.
@@ -209,10 +274,43 @@ fn prune_verified_base(base: &Path) -> Result<()> {
         Err(e) => return Err(e.into()),
         Ok(meta) => anyhow::ensure!(meta.is_dir(), "debug profile is not a directory"),
     }
-    let _locks = hold_cargo_locks(&profile, true)?;
-    let plan = plan(&profile, Duration::from_secs(24 * 3600), SystemTime::now());
+    match Lsof.check(base) {
+        Open::Clear => (),
+        Open::Some(who) => {
+            println!("object files: skipped: files open ({who})");
+            return Ok(());
+        }
+        Open::Unknown(why) => bail!("lsof could not tell: {why}"),
+    }
+    let _locks = match hold_cargo_locks(&profile, true) {
+        Ok(locks) => locks,
+        Err(e) if e.is::<crate::object_prune::LockHeld>() => {
+            println!("object files: skipped: {e}");
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    let now = SystemTime::now();
+    let limit = Duration::from_secs(24 * 3600);
+    let plan = plan(&profile, limit, now);
+    for skipped in &plan.skipped {
+        println!("object files: skipped symlink {}", skipped.display());
+    }
+    for missing in &plan.missing {
+        println!("object files: no {missing} folder");
+    }
     if let Some(error) = plan.errors.first() {
         bail!("incomplete prune scan; nothing removed: {error}");
+    }
+    if let Some(newest) = newest_profile_write(&profile)? {
+        let age = now.duration_since(newest).unwrap_or_default();
+        if age < limit {
+            println!(
+                "object files: skipped: in use: newest write {} seconds ago",
+                age.as_secs()
+            );
+            return Ok(());
+        }
     }
     let removed = delete(&plan);
     if let Some(error) = removed.errors.first() {
@@ -233,6 +331,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scoped_prune_refuses_an_unmarked_base_even_without_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let base = root.join("hylla-build-wt-unmarked");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::write(base.join(build_trim::BUILD_FOLDER_MARK), "{}").unwrap();
+        let result = guarded_policy(
+            &root,
+            &root,
+            &[base],
+            Policy::Prune(Path::new("/wt-unmarked")),
+            || Ok(()),
+        );
+        assert!(
+            result.is_err(),
+            "an unmarked folder must be refused: {result:?}"
+        );
+    }
+
+    #[test]
     fn only_prune_considers_the_fresh_volume_for_verification() {
         for (root, expected) in [
             ("/Volumes/HyllaBuild", [true; 3]),
@@ -240,8 +358,12 @@ mod tests {
             ("/Volumes/other", [false; 3]),
         ] {
             assert_eq!(
-                [Policy::Trim, Policy::Empty, Policy::Prune]
-                    .map(|p| policy_volume(Path::new(root), p)),
+                [
+                    Policy::Trim,
+                    Policy::Empty,
+                    Policy::Prune(Path::new("/wt-test"))
+                ]
+                .map(|p| policy_volume(Path::new(root), p)),
                 expected,
                 "{root}"
             );
@@ -253,6 +375,7 @@ mod tests {
         // A root with no parent stops every accepted form before verification or removal.
         for (tail, accepted) in [
             (&["build-trim", "/", "--delete"][..], true),
+            (&["build-trim", "/", "--wrong"], false),
             (&["build-empty", "/", "--delete", "--skip-busy"], true),
             (&["object-prune", "/"], true),
             (&["object-prune", "/other"], false),
@@ -310,7 +433,7 @@ mod tests {
 
     #[test]
     fn worker_names_the_operation_and_exact_targets_to_the_verifier() {
-        for operation in ["build-trim", "build-empty"] {
+        for operation in ["build-trim", "build-empty", "object-prune"] {
             let cmd = verifier(
                 Path::new("main"),
                 "lane",
