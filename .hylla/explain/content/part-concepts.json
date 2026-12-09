@@ -1,0 +1,3792 @@
+{
+ "cross": [
+  {
+   "from": "concept-mapping",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#one-breath",
+   "why": "The page says it is third, after the board page."
+  },
+  {
+   "from": "concept-mapping",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#one-breath",
+   "why": "The page says it is third, after the corpus page."
+  },
+  {
+   "from": "concept-mapping",
+   "to_page": "hylla-overview.html",
+   "to_anchor": "",
+   "why": "The page nav links the overview page."
+  },
+  {
+   "from": "concept-def",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#node-edge-rows",
+   "why": "A concept is a normal row of the nodes table."
+  },
+  {
+   "from": "concept-ex-summary",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#three-ingests",
+   "why": "Summaries are written by enrichment, explained there."
+  },
+  {
+   "from": "concept-row-location",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#node-edge-rows",
+   "why": "Same nodes and edges tables as code (page 2, section 2)."
+  },
+  {
+   "from": "concept-snapshot-bands",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#three-axes",
+   "why": "Snapshot bands are explained there."
+  },
+  {
+   "from": "concept-file-settings-db",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#files",
+   "why": "settings.db is one of the files explained there."
+  },
+  {
+   "from": "concept-file-work-db",
+   "to_page": "board-database-explained.html",
+   "to_anchor": "#same-schema",
+   "why": "The board is a different file."
+  },
+  {
+   "from": "concept-policy-row",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#files",
+   "why": "The row lives in settings.db."
+  },
+  {
+   "from": "concept-audit-model-calls",
+   "to_page": "corpus-databases-explained.html",
+   "to_anchor": "#files",
+   "why": "audit.db is one of the files explained there."
+  }
+ ],
+ "nodes": [
+  {
+   "id": "concept-mapping",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "Concept mapping",
+   "one_line": "Hylla names the ideas code expresses and links each file or function to them.",
+   "short": "A concept is one more node, linked to code by expresses edges. Two routes exist in code; the research recommends direct API calls from the core daemon. Three questions for the developer are open.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Page: \"Concept mapping, explained\". What a concept is, what runs today, the routes the research compared, and three questions for the developer."
+    },
+    {
+     "type": "text",
+     "text": "Read from the code of the main checkout and from the research; no database file was opened. Written by a helper running on Claude Opus 5.5."
+    },
+    {
+     "type": "text",
+     "text": "Third page of the set, after board-database-explained.html and corpus-databases-explained.html. The four pages: Overview (hylla-overview.html), Board database, Corpus databases, Concept mapping."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "concept-mapping-explained.html header"
+   ],
+   "parent": null
+  },
+  {
+   "id": "concept-page-tags",
+   "area": "concepts",
+   "kind": "rule",
+   "title": "How this page marks evidence",
+   "one_line": "Each claim is tagged: code (checked in code), estimate, or not proven.",
+   "short": "code: checked in code by this page. estimate: a number from the research, never measured. not proven: not settled. \"(scout)\" marks a reference a scout read that this page did not re-read.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "code: checked in code by this page.",
+      "estimate: a number from the research, never measured.",
+      "not proven: not settled.",
+      "\"(scout)\": a reference taken from a scout's reading that this page did not re-read.",
+      "File and line references are under crates/ unless they name another folder."
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "concept-mapping-explained.html header and footer"
+   ],
+   "parent": "concept-mapping"
+  },
+  {
+   "id": "concept-one-breath",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "The whole thing in one breath",
+   "one_line": "Five lines: what a concept is, where it sits, how it is made, what runs, what is next.",
+   "short": "Concept = a node of kind concept.Concept. It sits in __corpus__@concepts, linked by expresses edges. Made from summaries. Today a harness runs it. Research recommends direct API.",
+   "deep": [
+    {
+     "type": "steps",
+     "items": [
+      {
+       "title": "1",
+       "text": "A concept is an idea that code expresses (\"money in minor units\"), stored as one more node, of kind concept.Concept, with a short grounded summary as its text."
+      },
+      {
+       "title": "2",
+       "text": "Concept nodes are not tied to one repo: they sit in a corpus-wide space (__corpus__@concepts), and an expresses edge links each file or function to its concept."
+      },
+      {
+       "title": "3",
+       "text": "Concepts are made from summaries: a model reads one container's summary and its children's summaries and names the concepts; nothing starts until every summary is in."
+      },
+      {
+       "title": "4",
+       "text": "Today the shipped workflow runs this through a harness (agent sessions), and a second, direct-API route exists only for judging analogies between concepts; no starter for either one was found (only the shipped definitions test names the workflow; not proven that nothing starts it)."
+      },
+      {
+       "title": "5",
+       "text": "The research recommends direct API calls from the core daemon as the default, harness as a choice; three questions for you decide the call record, four card drops and one paid probe."
+      }
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "concept-mapping-explained.html #one-breath"
+   ],
+   "parent": "concept-mapping"
+  },
+  {
+   "id": "concept-what-a-concept-is",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "What a concept is",
+   "one_line": "A concept is a named idea, stored as a normal node that code points to.",
+   "short": "Its kind and corpus scope make it a concept. Files and functions point to it with an expresses edge, so a concept is a hub: \"these places all do this one idea\".",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "concept-mapping-explained.html #what-a-concept-is"
+   ],
+   "parent": "concept-mapping"
+  },
+  {
+   "id": "concept-def",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "A concept: name, summary, domain",
+   "one_line": "A concept has a name, a one or two sentence summary, and a one-word domain.",
+   "short": "It is a normal row in the nodes table. What makes it a concept is its kind (concept.Concept) and its scope (corpus). It is a hub that many code places point to.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "A concept is a named idea with a one or two sentence summary and a one-word domain. It is a normal row in the nodes table; what makes it a concept is its kind and its scope. Files and functions point to it with an expresses edge, so a concept is a hub: \"these places all do this one idea\"."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "concept-mapping-explained.html #what-a-concept-is"
+   ],
+   "parent": "concept-what-a-concept-is"
+  },
+  {
+   "id": "concept-example-money",
+   "area": "concepts",
+   "kind": "flow",
+   "title": "Example: Money in minor units",
+   "one_line": "One file, src/pricing.rs, followed to its concept \"Money in minor units\".",
+   "short": "From the test seed fixtures/e2e-seed-concepts.json. Hand-written, not model output. Five steps: the file, its summary, the concept, its node, its edges.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Example from the test seed fixtures/e2e-seed-concepts.json (hand-written, not model output)."
+    }
+   ],
+   "evidence": "test",
+   "refs": [
+    "fixtures/e2e-seed-concepts.json"
+   ],
+   "parent": "concept-what-a-concept-is"
+  },
+  {
+   "id": "concept-ex-file",
+   "area": "concepts",
+   "kind": "step",
+   "title": "The file",
+   "one_line": "The file src/pricing.rs, with functions line_cents and discounted_total.",
+   "short": "It lives in artifact hylla-fixture/e2e-seed@main. An artifact is one repo at one branch.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Step",
+      "What is there"
+     ],
+     "rows": [
+      [
+       "The file",
+       "src/pricing.rs in artifact hylla-fixture/e2e-seed@main, with functions line_cents, discounted_total"
+      ]
+     ]
+    }
+   ],
+   "evidence": "test",
+   "refs": [
+    "fixtures/e2e-seed-concepts.json"
+   ],
+   "parent": "concept-example-money"
+  },
+  {
+   "id": "concept-ex-summary",
+   "area": "concepts",
+   "kind": "step",
+   "title": "Its summary",
+   "one_line": "Enrichment writes a summary first; concept mapping reads only summaries, never code.",
+   "short": "Enrichment is the ingest pass that writes a short summary onto each code node.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Step",
+      "What is there"
+     ],
+     "rows": [
+      [
+       "Its summary",
+       "Written by enrichment first; concept mapping reads only summaries, never the code"
+      ]
+     ]
+    }
+   ],
+   "evidence": "test",
+   "refs": [
+    "fixtures/e2e-seed-concepts.json"
+   ],
+   "parent": "concept-example-money"
+  },
+  {
+   "id": "concept-ex-concept",
+   "area": "concepts",
+   "kind": "step",
+   "title": "The concept",
+   "one_line": "Name \"Money in minor units\", domain commerce, with a two-sentence summary.",
+   "short": "Summary: \"Money is carried as whole minor units so an amount never depends on float formatting. Every member takes or returns a count of cents.\"",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Step",
+      "What is there"
+     ],
+     "rows": [
+      [
+       "The concept",
+       "name \"Money in minor units\", domain commerce, summary \"Money is carried as whole minor units so an amount never depends on float formatting. Every member takes or returns a count of cents.\""
+      ]
+     ]
+    }
+   ],
+   "evidence": "test",
+   "refs": [
+    "fixtures/e2e-seed-concepts.json"
+   ],
+   "parent": "concept-example-money"
+  },
+  {
+   "id": "concept-ex-node",
+   "area": "concepts",
+   "kind": "step",
+   "title": "Its node",
+   "one_line": "Node id __corpus__@concepts/money-in-minor-units, kind concept.Concept.",
+   "short": "Scope corpus, no locator (no file position), summary stored in content.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Step",
+      "What is there"
+     ],
+     "rows": [
+      [
+       "Its node",
+       "id __corpus__@concepts/money-in-minor-units, kind concept.Concept, scope corpus, no locator, summary in content"
+      ]
+     ]
+    }
+   ],
+   "evidence": "test",
+   "refs": [
+    "fixtures/e2e-seed-concepts.json"
+   ],
+   "parent": "concept-example-money"
+  },
+  {
+   "id": "concept-ex-edges",
+   "area": "concepts",
+   "kind": "step",
+   "title": "Its edges",
+   "one_line": "5 expresses edges from functions in 3 files point to the concept.",
+   "short": "From line_cents, discounted_total, extended_cents, total_cents, format_cents (3 files).",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Step",
+      "What is there"
+     ],
+     "rows": [
+      [
+       "Its edges",
+       "5 expresses edges, from line_cents, discounted_total, extended_cents, total_cents, format_cents (3 files)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "test",
+   "refs": [
+    "fixtures/e2e-seed-concepts.json"
+   ],
+   "parent": "concept-example-money"
+  },
+  {
+   "id": "concept-id-rule",
+   "area": "concepts",
+   "kind": "rule",
+   "title": "How a concept id is made",
+   "one_line": "First sense of a name gets id __corpus__@concepts/<slug>, slug from the name.",
+   "short": "\"Binary Search\" becomes binary-search. A second sense with the same name gets an opaque id the caller keeps stable.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "The first sense of a name gets __corpus__@concepts/<slug>; the slug comes from the name (\"Binary Search\" → binary-search). A second sense with the same name gets an opaque id the caller keeps stable. (code)"
+    },
+    {
+     "type": "text",
+     "text": "The slug of the example (money-in-minor-units) follows that rule; the page did not run it. (not proven)"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-model/src/scope.rs:34-55",
+    "hylla-concept/src/handlers/submit.rs:71-77"
+   ],
+   "parent": "concept-what-a-concept-is"
+  },
+  {
+   "id": "concept-row-location",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "Where the concept row lives",
+   "one_line": "Concept rows share the nodes and edges tables with code, marked scope_kind corpus.",
+   "short": "They have empty artifact_id and branch. They sit in hylla.db only by inference: the tools write through one store that also holds code nodes. Not proven.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Same nodes and edges tables as code (page 2, section 2), told apart by scope_kind='corpus' with empty artifact_id and branch. Ref hylla-storage-sqlite/src/lib.rs:2646-2650 (scout)."
+    },
+    {
+     "type": "text",
+     "text": "The MCP tools write through the server's one store, the store that also holds the code nodes, and an expresses source must be a live node of that store; so concepts sit in hylla.db by inference. Refs hylla-mcp/src/lib.rs:1267; submit.rs:455-470."
+    },
+    {
+     "type": "text",
+     "text": "The runtime file was not traced. (not proven)"
+    },
+    {
+     "type": "code",
+     "text": "scope_kind = 'corpus'  AND artifact_id = ''  AND branch = ''",
+     "lang": "sql"
+    }
+   ],
+   "evidence": "not-proven",
+   "refs": [
+    "hylla-storage-sqlite/src/lib.rs:2646-2650 (scout)",
+    "hylla-mcp/src/lib.rs:1267",
+    "hylla-concept/src/handlers/submit.rs:455-470"
+   ],
+   "parent": "concept-what-a-concept-is"
+  },
+  {
+   "id": "concept-expresses-edge",
+   "area": "concepts",
+   "kind": "row-kind",
+   "title": "The expresses edge",
+   "one_line": "An expresses edge runs from a member (code) to its concept.",
+   "short": "Family DependsOn, relation_kind \"expresses\", scope the submitting artifact, provenance human-curated, confidence 1.0, tier Extracted.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Field",
+      "Value"
+     ],
+     "rows": [
+      [
+       "direction",
+       "from the member, to the concept"
+      ],
+      [
+       "family",
+       "DependsOn"
+      ],
+      [
+       "relation_kind",
+       "\"expresses\""
+      ],
+      [
+       "scope",
+       "the submitting artifact"
+      ],
+      [
+       "provenance",
+       "human-curated"
+      ],
+      [
+       "confidence",
+       "1.0"
+      ],
+      [
+       "tier",
+       "Extracted"
+      ]
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-concept/src/handlers/submit.rs:513-528"
+   ],
+   "parent": "concept-what-a-concept-is"
+  },
+  {
+   "id": "concept-members",
+   "area": "concepts",
+   "kind": "rule",
+   "title": "Who is a member",
+   "one_line": "In the seed, functions are members; in the shipped workflow, the container itself is.",
+   "short": "The extract prompt binds to one container and tells the agent to submit empty node_ids: \"each concept is recorded on it\". Containers are modules, packages, files and up.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "In the seed, functions. In the shipped workflow, the container itself: the extract prompt binds to one container and tells the agent to submit empty node_ids, \"each concept is recorded on it\". (code, hylla-workflow/definitions/prompts/workflow.json:90)"
+    },
+    {
+     "type": "text",
+     "text": "Containers are modules, packages, files and up. (hylla-mcp/src/tools/concept_flow.rs:338)"
+    },
+    {
+     "type": "text",
+     "text": "Whether a board card can be a member: not proven."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-workflow/definitions/prompts/workflow.json:90",
+    "hylla-mcp/src/tools/concept_flow.rs:338"
+   ],
+   "parent": "concept-what-a-concept-is"
+  },
+  {
+   "id": "concept-gate",
+   "area": "concepts",
+   "kind": "rule",
+   "title": "The candidate gate",
+   "one_line": "A concept candidate with an empty or useless name, summary or domain is refused.",
+   "short": "Refused: an empty name, a symbol-only name, an empty summary, a summary equal to the name, or an empty domain.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "empty name",
+      "symbol-only name",
+      "empty summary",
+      "summary equal to the name",
+      "empty domain"
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-concept candidate.rs gate (scout)"
+   ],
+   "parent": "concept-what-a-concept-is"
+  },
+  {
+   "id": "concept-other-rows",
+   "area": "concepts",
+   "kind": "row-kind",
+   "title": "Other concept rows",
+   "one_line": "Besides concepts: alias nodes, verdict nodes, done markers, and analogy edges.",
+   "short": "Nodes: concept.ConceptAlias, concept.AnalogyVerdict, concept.ExtractDone, concept.ContainerExtractDone. Edges between concepts: analogous-to and analogous-to-candidate.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Refs mint.rs:44-48,182,222,250-266; verdict.rs:36-48; extract_ready.rs:51,118 (scout)."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "mint.rs:44-48,182,222,250-266 (scout)",
+    "verdict.rs:36-48 (scout)",
+    "extract_ready.rs:51,118 (scout)"
+   ],
+   "parent": "concept-what-a-concept-is"
+  },
+  {
+   "id": "concept-alias-row",
+   "area": "concepts",
+   "kind": "row-kind",
+   "title": "concept.ConceptAlias",
+   "one_line": "An alias node names another name for a concept, linked by an alias-of edge.",
+   "short": "Refine writes it.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "mint.rs (scout)"
+   ],
+   "parent": "concept-other-rows"
+  },
+  {
+   "id": "concept-verdict-row",
+   "area": "concepts",
+   "kind": "row-kind",
+   "title": "concept.AnalogyVerdict",
+   "one_line": "A verdict node records the judge's answer on one pair of concepts.",
+   "short": "",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "verdict.rs:36-48 (scout)"
+   ],
+   "parent": "concept-other-rows"
+  },
+  {
+   "id": "concept-done-markers",
+   "area": "concepts",
+   "kind": "row-kind",
+   "title": "Done markers",
+   "one_line": "concept.ExtractDone and concept.ContainerExtractDone mark extract work as done.",
+   "short": "Submit writes a done marker per container. Today these marks are the only trace concept work leaves in the artifact's file.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "extract_ready.rs:51,118 (scout)"
+   ],
+   "parent": "concept-other-rows"
+  },
+  {
+   "id": "concept-analogous-to",
+   "area": "concepts",
+   "kind": "row-kind",
+   "title": "analogous-to edge",
+   "one_line": "An analogous-to edge joins two concepts the judge accepted as a pair.",
+   "short": "",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "mint.rs (scout)",
+    "verdict.rs (scout)"
+   ],
+   "parent": "concept-other-rows"
+  },
+  {
+   "id": "concept-analogous-candidate",
+   "area": "concepts",
+   "kind": "row-kind",
+   "title": "analogous-to-candidate edge",
+   "one_line": "A model-made analogy edge, kept 0.01 below a human-curated one.",
+   "short": "It is a model edge kept below a human-curated one, lowered by 0.01.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "mint.rs:250-266 (scout)"
+   ],
+   "parent": "concept-other-rows"
+  },
+  {
+   "id": "concept-snapshot-bands",
+   "area": "concepts",
+   "kind": "number",
+   "title": "Snapshot bands: 1 and 2",
+   "one_line": "Submit writes concepts at snapshot 1; refine writes at snapshot 2.",
+   "short": "CONCEPT_VERSION = Snapshot::SCALE, which is snapshot 1. A snapshot is the version axis of a row.",
+   "deep": [
+    {
+     "type": "code",
+     "text": "CONCEPT_VERSION = Snapshot::SCALE",
+     "lang": "rust"
+    },
+    {
+     "type": "list",
+     "items": [
+      "submit.rs:59 (code)",
+      "mint.rs:44 (scout)"
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-concept/src/handlers/submit.rs:59",
+    "mint.rs:44 (scout)"
+   ],
+   "parent": "concept-what-a-concept-is"
+  },
+  {
+   "id": "concept-in-the-app",
+   "area": "concepts",
+   "kind": "file",
+   "title": "Concepts in the app",
+   "one_line": "ConceptPane.tsx lists each concept with its members.",
+   "short": "Data rides graph_view with include_concept_groups, so the phone gets it too. A concept with no grounded summary makes graph_view fail.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "app/src/features/graph/ConceptPane.tsx lists each concept with its members.",
+      "Data rides graph_view with include_concept_groups, so the phone gets it too.",
+      "A concept with no grounded summary makes graph_view fail.",
+      "Thresholds and pair budget are set in ConceptThresholdsPanel.tsx.",
+      "Refs: hylla-fe-api dto.rs:447-453; api.rs:1306, 3200-3243 (scout)."
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "app/src/features/graph/ConceptPane.tsx",
+    "ConceptThresholdsPanel.tsx",
+    "hylla-fe-api dto.rs:447-453 (scout)",
+    "hylla-fe-api api.rs:1306, 3200-3243 (scout)"
+   ],
+   "parent": "concept-what-a-concept-is"
+  },
+  {
+   "id": "concept-where-concepts-sit",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "Where concepts sit",
+   "one_line": "Concepts are made from summaries and live in a corpus-wide space, linked back by edges.",
+   "short": "Code nodes come from ingest; enrichment writes summaries; concepts are made from summaries. That they sit in hylla.db with the code is an inference (not proven). The board is a different file.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Code nodes come from ingest. Summaries are written onto them by enrichment. Concepts are made from the summaries, stored in their own corpus-wide space, and linked back by edges. That they sit in the same corpus file as the code (hylla.db) is an inference from the store the tools share (not proven); section 1's deeper dive gives the evidence. The board is a different file: it holds the cards about this work, not concepts."
+    }
+   ],
+   "evidence": "not-proven",
+   "refs": [
+    "concept-mapping-explained.html #where-concepts-sit"
+   ],
+   "parent": "concept-mapping"
+  },
+  {
+   "id": "concept-sit-flow",
+   "area": "concepts",
+   "kind": "flow",
+   "title": "From code to concepts",
+   "one_line": "The diagram: code nodes, then summaries, then concept nodes, then analogy edges.",
+   "short": "Inside hylla.db (by inference): ingest writes code nodes, enrichment writes summaries, extract writes concepts, expresses edges point back, the judge adds analogous-to.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Diagram text: Inside the corpus file, by inference hylla.db (not proven): code nodes of one artifact, each with a summary written by enrichment. An extract step reads the summaries and writes concept nodes in the corpus-wide space __corpus__@concepts. expresses edges point from code nodes to concepts. analogous-to edges join two concepts. Settings.db holds the analogy policy row and the prompts; the judge reads that row as its rules, and no data moves from it into the concept nodes. The board, work.db, is a separate file and holds no concepts."
+    }
+   ],
+   "evidence": "not-proven",
+   "refs": [
+    "concept-mapping-explained.html #where-concepts-sit diagram"
+   ],
+   "parent": "concept-where-concepts-sit"
+  },
+  {
+   "id": "concept-sit-code",
+   "area": "concepts",
+   "kind": "step",
+   "title": "Ingest writes code nodes",
+   "one_line": "Ingest writes code nodes of one artifact, like src/pricing.rs and line_cents.",
+   "short": "Diagram box: artifact e2e-seed@main, src/pricing.rs, line_cents, …, written by ingest.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "concept-mapping-explained.html diagram"
+   ],
+   "parent": "concept-sit-flow"
+  },
+  {
+   "id": "concept-sit-summaries",
+   "area": "concepts",
+   "kind": "step",
+   "title": "Enrichment writes summaries",
+   "one_line": "Enrichment writes a summary on each code node.",
+   "short": "",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "concept-mapping-explained.html diagram"
+   ],
+   "parent": "concept-sit-flow"
+  },
+  {
+   "id": "concept-sit-extract",
+   "area": "concepts",
+   "kind": "step",
+   "title": "Extract writes concept nodes",
+   "one_line": "An extract step reads the summaries and writes concept nodes in __corpus__@concepts.",
+   "short": "Concept nodes: kind concept.Concept, one space for every repo.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "concept-mapping-explained.html diagram"
+   ],
+   "parent": "concept-sit-flow"
+  },
+  {
+   "id": "concept-sit-expresses",
+   "area": "concepts",
+   "kind": "step",
+   "title": "expresses edges point back",
+   "one_line": "expresses edges point from code nodes to their concepts.",
+   "short": "",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "concept-mapping-explained.html diagram"
+   ],
+   "parent": "concept-sit-flow"
+  },
+  {
+   "id": "concept-sit-judge",
+   "area": "concepts",
+   "kind": "step",
+   "title": "The judge joins concepts",
+   "one_line": "analogous-to edges, set by the judge, join two concepts.",
+   "short": "The judge reads the settings.db analogy policy row as its rules; no data flows from it into concepts.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "concept-mapping-explained.html diagram"
+   ],
+   "parent": "concept-sit-flow"
+  },
+  {
+   "id": "concept-file-hylla-db",
+   "area": "concepts",
+   "kind": "file",
+   "title": "hylla.db, the corpus file",
+   "one_line": "By inference, hylla.db holds code nodes, summaries and concept nodes together.",
+   "short": "This is an inference from the store the tools share, not proven.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "That concept rows are in hylla.db and not work.db is an inference from the store the tools share. (not proven)"
+    }
+   ],
+   "evidence": "not-proven",
+   "refs": [
+    "concept-mapping-explained.html #where-concepts-sit"
+   ],
+   "parent": "concept-where-concepts-sit"
+  },
+  {
+   "id": "concept-file-settings-db",
+   "area": "concepts",
+   "kind": "file",
+   "title": "settings.db",
+   "one_line": "settings.db holds the prompts and the analogy policy row; no default row ships.",
+   "short": "The judge reads that row as its rules. No data moves from it into the concept nodes.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "concept-mapping-explained.html diagram"
+   ],
+   "parent": "concept-where-concepts-sit"
+  },
+  {
+   "id": "concept-file-work-db",
+   "area": "concepts",
+   "kind": "file",
+   "title": "work.db, the board",
+   "one_line": "The board is a different file, work.db: it holds cards about this work, no concepts.",
+   "short": "",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "concept-mapping-explained.html #where-concepts-sit"
+   ],
+   "parent": "concept-where-concepts-sit"
+  },
+  {
+   "id": "concept-policy-row",
+   "area": "concepts",
+   "kind": "row-kind",
+   "title": "The analogy policy row",
+   "one_line": "Analogy thresholds and pair budget are one settings.db row; Hylla ships no default.",
+   "short": "Key CONCEPT_ANALOGY_POLICY_KEY. The judge refuses without it (SettingsRowMissing, AnalogyPolicyUndeclared).",
+   "deep": [
+    {
+     "type": "text",
+     "text": "The analogy thresholds and pair budget are one settings.db row, key CONCEPT_ANALOGY_POLICY_KEY; Hylla ships no default, and the judge refuses without it (SettingsRowMissing, AnalogyPolicyUndeclared). Ref hylla-settings/src/concept_analogy.rs (scout)."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "hylla-settings/src/concept_analogy.rs (scout)"
+   ],
+   "parent": "concept-file-settings-db"
+  },
+  {
+   "id": "concept-corpus-scope-only",
+   "area": "concepts",
+   "kind": "rule",
+   "title": "Only concepts are corpus-scoped",
+   "one_line": "Concept nodes are the only production nodes with corpus scope.",
+   "short": "The code says: \"Concept nodes — the ONLY production corpus-scoped NODES\".",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "Concept nodes — the ONLY production corpus-scoped NODES",
+     "by": "hylla-model/src/scope.rs:35-36"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-model/src/scope.rs:35-36"
+   ],
+   "parent": "concept-where-concepts-sit"
+  },
+  {
+   "id": "concept-expresses-scope",
+   "area": "concepts",
+   "kind": "rule",
+   "title": "expresses edges carry repo scope",
+   "one_line": "An expresses edge has the artifact's scope, so a repo's links travel with that repo.",
+   "short": "The concept is shared across repos; the links to it belong to each repo.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "hylla-concept/src/handlers/submit.rs:521"
+   ],
+   "parent": "concept-where-concepts-sit"
+  },
+  {
+   "id": "concept-what-runs-today",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "What runs today",
+   "one_line": "Two routes exist in code; nothing found starts either one on its own.",
+   "short": "The shipped workflow concepts runs agents through a harness for naming and judging. A separate tool, hylla_link_corpus, calls a model API directly, only for the analogy judge.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "concept-mapping-explained.html #what-runs-today"
+   ],
+   "parent": "concept-mapping"
+  },
+  {
+   "id": "concept-route-workflow",
+   "area": "concepts",
+   "kind": "route",
+   "title": "Workflow concepts, via harness",
+   "one_line": "The shipped workflow concepts runs agent sessions for both naming and judging.",
+   "short": "A harness runs an agent CLI, such as Claude Code, as a session. It retries 2 times, then the step fails. Items are not leased.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "Ref hylla-workflow/definitions/workflows/concepts.json."
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-workflow/definitions/workflows/concepts.json"
+   ],
+   "parent": "concept-what-runs-today"
+  },
+  {
+   "id": "concept-route-direct",
+   "area": "concepts",
+   "kind": "route",
+   "title": "hylla_link_corpus, direct API",
+   "one_line": "hylla_link_corpus calls a model API directly, but only to judge analogies.",
+   "short": "Embeddings prefilter, then a pairwise judge (ChatAnalogyJudge), then analogous-to edges. It ships no default model or provider.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "hylla_link_corpus: embeddings prefilter, then a pairwise judge (ChatAnalogyJudge, generic over a chat model; its test uses an OpenAI-compatible client), then analogous-to edges."
+    },
+    {
+     "type": "text",
+     "text": "Models and providers come from what the user declared; reasoning effort must match the judge model's entry or it refuses (JudgeModelMismatch)."
+    },
+    {
+     "type": "list",
+     "items": [
+      "registry.rs:1349-1355 (code)",
+      "analogy/verdict.rs:157,244 (scout)",
+      "concepts.rs ~1500-1560 (scout)"
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "registry.rs:1349-1355",
+    "analogy/verdict.rs:157,244 (scout)",
+    "concepts.rs ~1500-1560 (scout)"
+   ],
+   "parent": "concept-what-runs-today"
+  },
+  {
+   "id": "concept-today-flow",
+   "area": "concepts",
+   "kind": "flow",
+   "title": "Today's run, six steps",
+   "one_line": "Ingest, extract feed, one agent per container, submit, judge pairs, retry.",
+   "short": "The shipped workflow route, step by step, with where each step lives in code.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Step",
+      "Where"
+     ],
+     "rows": [
+      [
+       "1",
+       "hylla ingest repo (default mode Full) writes code nodes, then summaries",
+       "hylla-cli/src/cmd/ingest.rs:145-160 (scout)"
+      ],
+      [
+       "2",
+       "Extract feed lists containers; empty until every summary is in",
+       "concept_flow.rs:335-345; registry.rs:1384"
+      ],
+      [
+       "3",
+       "Per container: render prompt (container summary + children's summaries, fenced as untrusted), one agent of type concept-extract calls hylla_submit_concepts once",
+       "concepts.json; workflow.json:90; concept_flow.rs:515-560"
+      ],
+      [
+       "4",
+       "Submit writes the concept node and expresses edges; a done marker per container",
+       "submit.rs:505-530"
+      ],
+      [
+       "5",
+       "Per queued analogy pair: one concept-judge agent calls hylla_submit_concept_verdict",
+       "concepts.json; workflow.json:96"
+      ],
+      [
+       "6",
+       "Retry: 2, then the step fails. Items are not leased",
+       "concepts.json; concept_flow.rs:12-15"
+      ]
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "concept-mapping-explained.html #what-runs-today"
+   ],
+   "parent": "concept-what-runs-today"
+  },
+  {
+   "id": "concept-today-1",
+   "area": "concepts",
+   "kind": "step",
+   "title": "Ingest writes nodes, summaries",
+   "one_line": "hylla ingest repo (default mode Full) writes code nodes, then summaries.",
+   "short": "",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "hylla-cli/src/cmd/ingest.rs:145-160 (scout)"
+   ],
+   "parent": "concept-today-flow"
+  },
+  {
+   "id": "concept-today-2",
+   "area": "concepts",
+   "kind": "step",
+   "title": "Extract feed lists containers",
+   "one_line": "The extract feed lists containers; it stays empty until every summary is in.",
+   "short": "",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "concept_flow.rs:335-345",
+    "registry.rs:1384"
+   ],
+   "parent": "concept-today-flow"
+  },
+  {
+   "id": "concept-today-3",
+   "area": "concepts",
+   "kind": "step",
+   "title": "One agent per container",
+   "one_line": "Per container, one concept-extract agent calls hylla_submit_concepts once.",
+   "short": "Its prompt holds the container summary and the children's summaries, fenced as untrusted.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "concepts.json",
+    "workflow.json:90",
+    "concept_flow.rs:515-560"
+   ],
+   "parent": "concept-today-flow"
+  },
+  {
+   "id": "concept-today-4",
+   "area": "concepts",
+   "kind": "step",
+   "title": "Submit writes concept, edges",
+   "one_line": "Submit writes the concept node and expresses edges, and a done marker per container.",
+   "short": "",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "submit.rs:505-530"
+   ],
+   "parent": "concept-today-flow"
+  },
+  {
+   "id": "concept-today-5",
+   "area": "concepts",
+   "kind": "step",
+   "title": "One judge per pair",
+   "one_line": "Per queued analogy pair, one concept-judge agent calls hylla_submit_concept_verdict.",
+   "short": "",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "concepts.json",
+    "workflow.json:96"
+   ],
+   "parent": "concept-today-flow"
+  },
+  {
+   "id": "concept-today-6",
+   "area": "concepts",
+   "kind": "step",
+   "title": "Retry twice, no lease",
+   "one_line": "Retry: 2, then the step fails. Items are not leased.",
+   "short": "No lease means two runs may take the same item, so a duplicate may pay twice.",
+   "deep": [],
+   "evidence": "code",
+   "refs": [
+    "concepts.json",
+    "concept_flow.rs:12-15"
+   ],
+   "parent": "concept-today-flow"
+  },
+  {
+   "id": "concept-no-starter",
+   "area": "concepts",
+   "kind": "misfit",
+   "title": "Nothing found starts it",
+   "one_line": "No call was found that starts the concepts workflow from the app or the CLI.",
+   "short": "The id appears only in the shipped definitions test. Not proven that nothing starts it.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "I found no call that starts concepts from the app or the CLI; the id appears in the shipped definitions test (hylla-workflow/tests/shipped_defaults.rs:21). Not proven that nothing starts it."
+    }
+   ],
+   "evidence": "not-proven",
+   "refs": [
+    "hylla-workflow/tests/shipped_defaults.rs:21"
+   ],
+   "parent": "concept-what-runs-today"
+  },
+  {
+   "id": "concept-harness-defaults",
+   "area": "concepts",
+   "kind": "number",
+   "title": "Harness: 4 runs at once",
+   "one_line": "The runner spawns 4 harness runs at once (spawn_concurrency: 4).",
+   "short": "The shipped claude profile uses subscription (OAuth) auth. --bare is not in it; --bare appears in a test helper only.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "spawn_concurrency: 4 (hylla-config/src/components.rs:256, code)",
+      "Shipped claude profile: subscription (OAuth) auth; --bare not in it; --bare appears in a test helper only (hylla-harness/src/adapters/claude.rs:66-67, 340-344, code)"
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-config/src/components.rs:256",
+    "hylla-harness/src/adapters/claude.rs:66-67, 340-344"
+   ],
+   "parent": "concept-route-workflow"
+  },
+  {
+   "id": "concept-judge-prompts",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "Two judge prompts",
+   "one_line": "The workflow judge and the direct tool's judge use two different prompts.",
+   "short": "Workflow task text: workflow / concept / judge. The tool looks up action analogy_judge in the artifact's enrichment prompt group; group default ships one.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "The workflow step's task text is workflow / concept / judge. The judge context the tool renders looks up action analogy_judge in the artifact's enrichment prompt group; a body with that action ships in group default. (concept_flow.rs:36, 645-667; prompts/rendered.json:3-6, code)"
+    },
+    {
+     "type": "text",
+     "text": "Whether every group a user may pick has an analogy_judge body: not proven."
+    },
+    {
+     "type": "text",
+     "text": "The enrichment prompt file's group default ships concept actions extract, refine, cross_judge, embed_input. (prompts/enrichment.json:239-257)"
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "concept_flow.rs:36, 645-667",
+    "prompts/rendered.json:3-6",
+    "prompts/enrichment.json:239-257"
+   ],
+   "parent": "concept-what-runs-today"
+  },
+  {
+   "id": "concept-refine-tool",
+   "area": "concepts",
+   "kind": "action",
+   "title": "Refine: merge, split, repoint, prune",
+   "one_line": "Refine is a corpus-admin tool, hylla_concept_refine; no loop drives it.",
+   "short": "It merges, splits, repoints and prunes concepts, committed in one transaction.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "concept_flow.rs:1-5",
+    "lib.rs:2038 (scout)"
+   ],
+   "parent": "concept-what-runs-today"
+  },
+  {
+   "id": "concept-main-route-open",
+   "area": "concepts",
+   "kind": "misfit",
+   "title": "Which route leads: unknown",
+   "one_line": "Which route is the main one, and where the drive runs, are not proven.",
+   "short": "Where the workflow drive runs (CLI or daemon): not proven.",
+   "deep": [],
+   "evidence": "not-proven",
+   "refs": [
+    "concept-mapping-explained.html #what-runs-today deeper dive"
+   ],
+   "parent": "concept-what-runs-today"
+  },
+  {
+   "id": "concept-routes-compared",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "The routes the research compared",
+   "one_line": "Research sized three routes for a 12,000-node repo; every number is an estimate.",
+   "short": "A: direct API from the core. B: harness for everything. Mixed: A, plus harness for refine. The refuter judged A the winner on tokens, time, bad answers and where logic lives.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Criterion",
+      "A: direct API from the core",
+      "B: harness for everything",
+      "Mixed: A, plus harness for refine"
+     ],
+     "rows": [
+      [
+       "Tokens",
+       "27–32M in, 4–5M out (estimate)",
+       "~240M in, 4.5M out; too low, see F1 (estimate)",
+       "A + 8–30M (estimate)"
+      ],
+      [
+       "Cost",
+       "$1.40–1.60 (Sail), $3.00–3.60 (Wafer) (estimate)",
+       "~$525 at Sonnet prices, no caching; a subscription's limits apply instead (estimate)",
+       "A + $0.5–6 (estimate)"
+      ],
+      [
+       "Time",
+       "25–40 min at 32 at once (estimate)",
+       "~13 h (19,000 × 10 s ÷ 4) (estimate)",
+       "About A's time plus the refine sessions (not estimated)"
+      ],
+      [
+       "Resume",
+       "Shares today's markers; save-reply-first and one driver still to build. Where the replies are stored conflicts with the audit.db ruling (question 1)",
+       "Ships today; no lease, so a duplicate may pay twice",
+       "both, plus a marker per refine unit"
+      ],
+      [
+       "Refine (broad to narrow)",
+       "Not built: a loop in the core that stops at a fixed point",
+       "Not built: a new for_each step",
+       "Not built: a harness for refine. All three wait on the open hierarchical question"
+      ],
+      [
+       "Build",
+       "80–134 h (estimate)",
+       "70–95 h (estimate)",
+       "90–130 h+ (estimate)"
+      ],
+      [
+       "User setup",
+       "OpenRouter key name, preset, spend cap, a price only when the provider sends no cost, the analogy policy row, an embedding route",
+       "Claude Code or Codex login, the analogy policy row, an embedding route, and a spend cap still to build",
+       "everything from both columns"
+      ],
+      [
+       "Bad answers",
+       "JSON schema, typed parse, 2 retries; Retry-After to build",
+       "Works today",
+       "both"
+      ],
+      [
+       "Where logic lives",
+       "Core, after moving rendering out of hylla-mcp",
+       "Rendering in hylla-mcp, a client crate",
+       "both moves"
+      ],
+      [
+       "Refuter's winner",
+       "A: tokens, time, bad answers, where logic lives. B: build size. Resume: tie (B ships today). Refine: none (not built anywhere). Setup is mixed.",
+       "",
+       ""
+      ]
+     ]
+    }
+   ],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared"
+   ],
+   "parent": "concept-mapping"
+  },
+  {
+   "id": "concept-repo-size",
+   "area": "concepts",
+   "kind": "number",
+   "title": "Sized repo: about 12,000 nodes",
+   "one_line": "The research sized a repo of about 12,000 nodes.",
+   "short": "About 10,500–11,000 summaries, 1,000–1,800 containers, 5,000–9,000 judge pairs. Estimate, nothing measured.",
+   "deep": [],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared"
+   ],
+   "parent": "concept-routes-compared"
+  },
+  {
+   "id": "concept-option-a",
+   "area": "concepts",
+   "kind": "route",
+   "title": "A: direct API from the core",
+   "one_line": "The core daemon calls a model API directly for every concept step.",
+   "short": "Cheapest and fastest by estimate: 27–32M tokens in, $1.40–3.60, 25–40 min. Build 80–134 h. The research recommends it as the default.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "Tokens: 27–32M in, 4–5M out (estimate)",
+      "Cost: $1.40–1.60 (Sail), $3.00–3.60 (Wafer) (estimate)",
+      "Time: 25–40 min at 32 at once (estimate)",
+      "Resume: shares today's markers; save-reply-first and one driver still to build; where replies are stored conflicts with the audit.db ruling (question 1)",
+      "Refine: not built: a loop in the core that stops at a fixed point",
+      "Build: 80–134 h (estimate)",
+      "User setup: OpenRouter key name, preset, spend cap, a price only when the provider sends no cost, the analogy policy row, an embedding route",
+      "Bad answers: JSON schema, typed parse, 2 retries; Retry-After to build",
+      "Where logic lives: core, after moving rendering out of hylla-mcp"
+     ]
+    },
+    {
+     "type": "text",
+     "text": "Route A uses OpenAiCompat with your preset @preset/hylla-b-d, model deepseek/deepseek-v4.1-flash-1017. Prices are orch1's reading, unchecked. The provider's rate limit is unknown and no cap in the code supports 32 at once. A crash after payment loses the reply (refuter F11)."
+    }
+   ],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared"
+   ],
+   "parent": "concept-routes-compared"
+  },
+  {
+   "id": "concept-option-b",
+   "area": "concepts",
+   "kind": "route",
+   "title": "B: harness for everything",
+   "one_line": "Agent sessions through a harness do every concept step, as the shipped workflow does.",
+   "short": "Ships today, but by estimate ~240M tokens in, ~$525 without caching, ~13 h. Build 70–95 h.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "Tokens: ~240M in, 4.5M out; too low, see F1 (estimate)",
+      "Cost: ~$525 at Sonnet prices, no caching; a subscription's limits apply instead (estimate)",
+      "Time: ~13 h (19,000 × 10 s ÷ 4) (estimate)",
+      "Resume: ships today; no lease, so a duplicate may pay twice",
+      "Refine: not built: a new for_each step",
+      "Build: 70–95 h (estimate)",
+      "User setup: Claude Code or Codex login, the analogy policy row, an embedding route, and a spend cap still to build",
+      "Bad answers: works today",
+      "Where logic lives: rendering in hylla-mcp, a client crate"
+     ]
+    }
+   ],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared"
+   ],
+   "parent": "concept-routes-compared"
+  },
+  {
+   "id": "concept-option-mixed",
+   "area": "concepts",
+   "kind": "route",
+   "title": "Mixed: A plus harness refine",
+   "one_line": "Route A for naming and judging, with a harness only for refine.",
+   "short": "Costs A + 8–30M tokens and A + $0.5–6. Build 90–130 h+. Needs everything from both columns.",
+   "deep": [
+    {
+     "type": "list",
+     "items": [
+      "Tokens: A + 8–30M (estimate)",
+      "Cost: A + $0.5–6 (estimate)",
+      "Time: about A's time plus the refine sessions (not estimated)",
+      "Resume: both, plus a marker per refine unit",
+      "Refine: not built: a harness for refine. All three wait on the open hierarchical question",
+      "Build: 90–130 h+ (estimate)",
+      "User setup: everything from both columns",
+      "Bad answers: both",
+      "Where logic lives: both moves"
+     ]
+    }
+   ],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared"
+   ],
+   "parent": "concept-routes-compared"
+  },
+  {
+   "id": "concept-cmp-tokens",
+   "area": "concepts",
+   "kind": "number",
+   "title": "Tokens per full run",
+   "one_line": "A uses 27–32M tokens in; B about 240M; Mixed A plus 8–30M.",
+   "short": "Out: A 4–5M, B 4.5M. B's figure is too low, see F1. All estimates.",
+   "deep": [],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared table row"
+   ],
+   "parent": "concept-routes-compared"
+  },
+  {
+   "id": "concept-cmp-cost",
+   "area": "concepts",
+   "kind": "number",
+   "title": "Cost per full run",
+   "one_line": "A costs $1.40–3.60; B about $525 without caching; Mixed A plus $0.5–6.",
+   "short": "A: $1.40–1.60 (Sail), $3.00–3.60 (Wafer). B is at Sonnet prices; a subscription's limits apply instead. Estimates.",
+   "deep": [],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared table row"
+   ],
+   "parent": "concept-routes-compared"
+  },
+  {
+   "id": "concept-cmp-time",
+   "area": "concepts",
+   "kind": "number",
+   "title": "Time per full run",
+   "one_line": "A takes 25–40 min at 32 at once; B about 13 h.",
+   "short": "B: 19,000 × 10 s ÷ 4. Mixed: about A's time plus the refine sessions, not estimated.",
+   "deep": [],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared table row"
+   ],
+   "parent": "concept-routes-compared"
+  },
+  {
+   "id": "concept-cmp-resume",
+   "area": "concepts",
+   "kind": "number",
+   "title": "Resume after a stop",
+   "one_line": "B resumes today; A shares today's markers but needs more built.",
+   "short": "A needs save-reply-first and one driver; its reply store conflicts with the audit.db ruling (question 1). B has no lease, so a duplicate may pay twice.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared table row"
+   ],
+   "parent": "concept-routes-compared"
+  },
+  {
+   "id": "concept-cmp-refine",
+   "area": "concepts",
+   "kind": "number",
+   "title": "Refine, broad to narrow",
+   "one_line": "Refine is not built on any route; all wait on the hierarchical question.",
+   "short": "A: a core loop that stops at a fixed point. B: a new for_each step. Mixed: a harness for refine.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared table row"
+   ],
+   "parent": "concept-routes-compared"
+  },
+  {
+   "id": "concept-cmp-build",
+   "area": "concepts",
+   "kind": "number",
+   "title": "Build hours",
+   "one_line": "A needs 80–134 h to build; B 70–95 h; Mixed 90–130 h+.",
+   "short": "All estimates.",
+   "deep": [],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared table row"
+   ],
+   "parent": "concept-routes-compared"
+  },
+  {
+   "id": "concept-cmp-setup",
+   "area": "concepts",
+   "kind": "number",
+   "title": "User setup",
+   "one_line": "A needs an OpenRouter key name and spend cap; B a Claude Code or Codex login.",
+   "short": "Both need the analogy policy row and an embedding route. A: preset, spend cap, a price only when the provider sends no cost. B: a spend cap still to build. Mixed: everything from both.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared table row"
+   ],
+   "parent": "concept-routes-compared"
+  },
+  {
+   "id": "concept-cmp-bad-answers",
+   "area": "concepts",
+   "kind": "number",
+   "title": "Bad model answers",
+   "one_line": "A uses JSON schema, typed parse, 2 retries; B works today.",
+   "short": "A still has Retry-After to build. Mixed: both.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared table row"
+   ],
+   "parent": "concept-routes-compared"
+  },
+  {
+   "id": "concept-cmp-logic-home",
+   "area": "concepts",
+   "kind": "number",
+   "title": "Where logic lives",
+   "one_line": "A puts logic in the core, after moving rendering out of hylla-mcp.",
+   "short": "B keeps rendering in hylla-mcp, a client crate. Mixed: both moves.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared table row"
+   ],
+   "parent": "concept-routes-compared"
+  },
+  {
+   "id": "concept-cmp-winner",
+   "area": "concepts",
+   "kind": "number",
+   "title": "Refuter's winner",
+   "one_line": "The refuter picks A on tokens, time, bad answers and where logic lives.",
+   "short": "B wins build size. Resume: tie (B ships today). Refine: none (not built anywhere). Setup is mixed.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared table row"
+   ],
+   "parent": "concept-routes-compared"
+  },
+  {
+   "id": "concept-recorder",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "ModelCallRecorder, a recorder hook",
+   "one_line": "hylla-llm has a recorder trait that OpenAiCompat calls before and after each send.",
+   "short": "No implementation was found outside hylla-llm or in app/src-tauri. Whether a pending record can replay a reply without paying again is not proven.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "hylla-llm already has a recorder trait, ModelCallRecorder, that OpenAiCompat calls before the send and after it. (hylla-llm/src/call_record.rs:110-129; openai_compat.rs:24, 702-716, code)"
+    },
+    {
+     "type": "text",
+     "text": "No implementation of it was found in crates/ outside hylla-llm or in app/src-tauri (an rg search)."
+    },
+    {
+     "type": "text",
+     "text": "Whether a pending record is enough to replay a reply without paying again is not proven."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-llm/src/call_record.rs:110-129",
+    "hylla-llm/src/openai_compat.rs:24, 702-716"
+   ],
+   "parent": "concept-option-a"
+  },
+  {
+   "id": "concept-recommendation",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "Research recommends A",
+   "one_line": "Route A as the default; harness as a route the user picks.",
+   "short": "Refine is designed only after the developer answers card q-concept-mapping-does-a-broad-concept-guide-the-finer-pass-2026-11-17.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared deeper dive"
+   ],
+   "parent": "concept-routes-compared"
+  },
+  {
+   "id": "concept-hier-question",
+   "area": "concepts",
+   "kind": "card",
+   "title": "Does a broad concept guide?",
+   "one_line": "Open card: does a broad concept guide the finer pass? Refine waits on it.",
+   "short": "Card q-concept-mapping-does-a-broad-concept-guide-the-finer-pass-2026-11-17. All three routes wait on this hierarchical question for refine.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "card q-concept-mapping-does-a-broad-concept-guide-the-finer-pass-2026-11-17"
+   ],
+   "parent": "concept-routes-compared"
+  },
+  {
+   "id": "concept-tickets",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "Eleven tickets T1 to T11",
+   "one_line": "The research cuts route A into tickets T1 to T11; sizes are estimates.",
+   "short": "They move rendering, build the driver, retry, records, spend cap, settings, measurement, the default switch, refine (held) and a proof run.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "Ticket",
+      "Work",
+      "Size (estimate)"
+     ],
+     "rows": [
+      [
+       "T1",
+       "move context rendering out of hylla-mcp",
+       "6–10 h"
+      ],
+      [
+       "T2",
+       "finish the api route kind",
+       "4–8 h"
+      ],
+      [
+       "T3",
+       "core driver",
+       "16–24 h"
+      ],
+      [
+       "T4",
+       "retry, Retry-After, parallel cap",
+       "6–10 h"
+      ],
+      [
+       "T5",
+       "per-call record (needs question 1)",
+       "6–10 h"
+      ],
+      [
+       "T6",
+       "spend cap and pause",
+       "8–12 h"
+      ],
+      [
+       "T7",
+       "your settings",
+       "2–4 h"
+      ],
+      [
+       "T8",
+       "measure the provider (needs question 3)",
+       "2–4 h"
+      ],
+      [
+       "T9",
+       "switch the default to API",
+       "4–6 h"
+      ],
+      [
+       "T10",
+       "refine loop, held",
+       "16–30 h"
+      ],
+      [
+       "T11",
+       "proof run",
+       "8–12 h"
+      ]
+     ]
+    }
+   ],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared deeper dive"
+   ],
+   "parent": "concept-routes-compared"
+  },
+  {
+   "id": "concept-t1",
+   "area": "concepts",
+   "kind": "card",
+   "title": "T1: Move rendering out of hylla-mcp",
+   "one_line": "T1 moves context rendering out of hylla-mcp.",
+   "short": "Size: 6–10 h. Estimate.",
+   "deep": [],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared deeper dive"
+   ],
+   "parent": "concept-tickets"
+  },
+  {
+   "id": "concept-t2",
+   "area": "concepts",
+   "kind": "card",
+   "title": "T2: Finish the api route kind",
+   "one_line": "T2 finishes the api route kind.",
+   "short": "Size: 4–8 h. Estimate.",
+   "deep": [],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared deeper dive"
+   ],
+   "parent": "concept-tickets"
+  },
+  {
+   "id": "concept-t3",
+   "area": "concepts",
+   "kind": "card",
+   "title": "T3: Core driver",
+   "one_line": "T3 builds the core driver.",
+   "short": "Size: 16–24 h. Estimate.",
+   "deep": [],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared deeper dive"
+   ],
+   "parent": "concept-tickets"
+  },
+  {
+   "id": "concept-t4",
+   "area": "concepts",
+   "kind": "card",
+   "title": "T4: Retry, Retry-After, parallel cap",
+   "one_line": "T4 adds retry, Retry-After and a parallel cap.",
+   "short": "Size: 6–10 h. Estimate.",
+   "deep": [],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared deeper dive"
+   ],
+   "parent": "concept-tickets"
+  },
+  {
+   "id": "concept-t5",
+   "area": "concepts",
+   "kind": "card",
+   "title": "T5: Per-call record",
+   "one_line": "T5 builds the per-call record; it needs question 1.",
+   "short": "Size: 6–10 h. Estimate.",
+   "deep": [],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared deeper dive"
+   ],
+   "parent": "concept-tickets"
+  },
+  {
+   "id": "concept-t6",
+   "area": "concepts",
+   "kind": "card",
+   "title": "T6: Spend cap and pause",
+   "one_line": "T6 adds a spend cap and pause.",
+   "short": "Size: 8–12 h. Estimate.",
+   "deep": [],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared deeper dive"
+   ],
+   "parent": "concept-tickets"
+  },
+  {
+   "id": "concept-t7",
+   "area": "concepts",
+   "kind": "card",
+   "title": "T7: Your settings",
+   "one_line": "T7 adds the developer's settings.",
+   "short": "Size: 2–4 h. Estimate.",
+   "deep": [],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared deeper dive"
+   ],
+   "parent": "concept-tickets"
+  },
+  {
+   "id": "concept-t8",
+   "area": "concepts",
+   "kind": "card",
+   "title": "T8: Measure the provider",
+   "one_line": "T8 measures the provider; it needs question 3.",
+   "short": "Size: 2–4 h. Estimate.",
+   "deep": [],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared deeper dive"
+   ],
+   "parent": "concept-tickets"
+  },
+  {
+   "id": "concept-t9",
+   "area": "concepts",
+   "kind": "card",
+   "title": "T9: Switch default to API",
+   "one_line": "T9 switches the default to API.",
+   "short": "Size: 4–6 h. Estimate.",
+   "deep": [],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared deeper dive"
+   ],
+   "parent": "concept-tickets"
+  },
+  {
+   "id": "concept-t10",
+   "area": "concepts",
+   "kind": "card",
+   "title": "T10: Refine loop, held",
+   "one_line": "T10 builds the refine loop; it is held.",
+   "short": "Size: 16–30 h. Held until the hierarchical question is answered. Estimate.",
+   "deep": [],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared deeper dive"
+   ],
+   "parent": "concept-tickets"
+  },
+  {
+   "id": "concept-t11",
+   "area": "concepts",
+   "kind": "card",
+   "title": "T11: Proof run",
+   "one_line": "T11 is the proof run.",
+   "short": "Size: 8–12 h. Estimate.",
+   "deep": [],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared deeper dive"
+   ],
+   "parent": "concept-tickets"
+  },
+  {
+   "id": "concept-other-questions",
+   "area": "concepts",
+   "kind": "question",
+   "title": "Other open concept questions",
+   "one_line": "Three more open questions live in linked cards, not on this page.",
+   "short": "Q-C2: concept steps inside enrich or a new workflow. Q-C3: draw concept nodes in the graph or count the side panel. Q-C4: run-token minting on the CLI or only in the app.",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #routes-compared deeper dive"
+   ],
+   "parent": "concept-routes-compared"
+  },
+  {
+   "id": "concept-qc2",
+   "area": "concepts",
+   "kind": "question",
+   "title": "Q-C2: enrich or new workflow",
+   "one_line": "Do concept steps go inside enrich or a new workflow?",
+   "short": "",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "linked cards"
+   ],
+   "parent": "concept-other-questions"
+  },
+  {
+   "id": "concept-qc3",
+   "area": "concepts",
+   "kind": "question",
+   "title": "Q-C3: graph or side panel",
+   "one_line": "Draw concept nodes in the graph, or count the side panel?",
+   "short": "",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "linked cards"
+   ],
+   "parent": "concept-other-questions"
+  },
+  {
+   "id": "concept-qc4",
+   "area": "concepts",
+   "kind": "question",
+   "title": "Q-C4: where run tokens mint",
+   "one_line": "Is run-token minting on the CLI, or only in the app?",
+   "short": "",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "linked cards"
+   ],
+   "parent": "concept-other-questions"
+  },
+  {
+   "id": "concept-refuter",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "What the refuter overturned",
+   "one_line": "A second reader knocked out B's main savings and its cost figure.",
+   "short": "It also found that both routes leave work in client crates and need a policy row nobody ships. Neither research nor refuter measured anything.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Neither the research nor the refuter measured anything. orch1 did not re-read the sources, apart from F1 and F2."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #refuter"
+   ],
+   "parent": "concept-mapping"
+  },
+  {
+   "id": "concept-f1",
+   "area": "concepts",
+   "kind": "misfit",
+   "title": "F1: --bare saving is false",
+   "one_line": "B's --bare saving is false: --bare is test code; shipped is subscription auth.",
+   "short": "",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Finding",
+      "Check"
+     ],
+     "rows": [
+      [
+       "F1",
+       "B's --bare saving is false: --bare is test code; shipped is subscription auth.",
+       "code claude.rs:66-67, 344"
+      ]
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "concept-mapping-explained.html #refuter",
+    "claude.rs:66-67, 344"
+   ],
+   "parent": "concept-refuter"
+  },
+  {
+   "id": "concept-f2",
+   "area": "concepts",
+   "kind": "misfit",
+   "title": "F2: harness parallelism is 4",
+   "one_line": "Harness parallelism is 4, not 8 or 32.",
+   "short": "",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Finding",
+      "Check"
+     ],
+     "rows": [
+      [
+       "F2",
+       "Harness parallelism is 4, not 8 or 32.",
+       "code components.rs:256"
+      ]
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "concept-mapping-explained.html #refuter",
+    "components.rs:256"
+   ],
+   "parent": "concept-refuter"
+  },
+  {
+   "id": "concept-f3",
+   "area": "concepts",
+   "kind": "misfit",
+   "title": "F3: B costs ~$525",
+   "one_line": "B's $170 does not follow from its tokens; ~$525 without caching.",
+   "short": "",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Finding",
+      "Check"
+     ],
+     "rows": [
+      [
+       "F3",
+       "B's $170 does not follow from its tokens; ~$525 without caching.",
+       "estimate"
+      ]
+     ]
+    }
+   ],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #refuter"
+   ],
+   "parent": "concept-refuter"
+  },
+  {
+   "id": "concept-f4",
+   "area": "concepts",
+   "kind": "misfit",
+   "title": "F4: rendering sits in client",
+   "one_line": "Prompt rendering is in hylla-mcp, a client crate; both routes must move it.",
+   "short": "A client crate holds no core logic by rule. T1 moves it.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Finding",
+      "Check"
+     ],
+     "rows": [
+      [
+       "F4",
+       "Prompt rendering is in hylla-mcp, a client crate; both routes must move it.",
+       "code concept_flow.rs:474-560"
+      ]
+     ]
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "concept-mapping-explained.html #refuter",
+    "concept_flow.rs:474-560"
+   ],
+   "parent": "concept-refuter"
+  },
+  {
+   "id": "concept-f5",
+   "area": "concepts",
+   "kind": "misfit",
+   "title": "F5: core drive not proven",
+   "one_line": "Neither route proves the drive runs in the core daemon.",
+   "short": "",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Finding",
+      "Check"
+     ],
+     "rows": [
+      [
+       "F5",
+       "Neither route proves the drive runs in the core daemon.",
+       "not proven"
+      ]
+     ]
+    }
+   ],
+   "evidence": "not-proven",
+   "refs": [
+    "concept-mapping-explained.html #refuter"
+   ],
+   "parent": "concept-refuter"
+  },
+  {
+   "id": "concept-f6",
+   "area": "concepts",
+   "kind": "misfit",
+   "title": "F6: raw replies vs audit.db",
+   "one_line": "A's raw replies in the artifact file clash with the rule: full call bodies in audit.db.",
+   "short": "Rule wording not proven.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Finding",
+      "Check"
+     ],
+     "rows": [
+      [
+       "F6",
+       "A's raw replies in the artifact database conflict with the rule that keeps full call bodies in audit.db.",
+       "rule wording not proven"
+      ]
+     ]
+    }
+   ],
+   "evidence": "not-proven",
+   "refs": [
+    "concept-mapping-explained.html #refuter"
+   ],
+   "parent": "concept-refuter"
+  },
+  {
+   "id": "concept-f7",
+   "area": "concepts",
+   "kind": "misfit",
+   "title": "F7: batching saves little",
+   "one_line": "Batching 10 pairs per call saves only 1–2M tokens; dropped until measured.",
+   "short": "",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Finding",
+      "Check"
+     ],
+     "rows": [
+      [
+       "F7",
+       "Batching 10 pairs per call saves only 1–2M tokens; dropped until measured.",
+       "estimate"
+      ]
+     ]
+    }
+   ],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #refuter"
+   ],
+   "parent": "concept-refuter"
+  },
+  {
+   "id": "concept-f10",
+   "area": "concepts",
+   "kind": "misfit",
+   "title": "F10: B builds in 70–95 h",
+   "one_line": "B's build is about 70–95 h once its missing pieces are added.",
+   "short": "",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Finding",
+      "Check"
+     ],
+     "rows": [
+      [
+       "F10",
+       "B's build is about 70–95 h once its missing pieces are added.",
+       "estimate"
+      ]
+     ]
+    }
+   ],
+   "evidence": "estimate",
+   "refs": [
+    "concept-mapping-explained.html #refuter"
+   ],
+   "parent": "concept-refuter"
+  },
+  {
+   "id": "concept-f11",
+   "area": "concepts",
+   "kind": "misfit",
+   "title": "F11: crash after paying",
+   "one_line": "\"A crash after paying loses the reply\" is a gap of the direct route only.",
+   "short": "The harness does not have it today. hylla-llm's ModelCallRecorder writes a row before the send, which may shrink this gap. Check: research; recorder code call_record.rs:110-129.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Finding",
+      "Check"
+     ],
+     "rows": [
+      [
+       "F11",
+       "\"A crash after paying loses the reply\" is a gap of the direct route only.",
+       "research; recorder code call_record.rs:110-129"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #refuter",
+    "call_record.rs:110-129"
+   ],
+   "parent": "concept-refuter"
+  },
+  {
+   "id": "concept-f9",
+   "area": "concepts",
+   "kind": "misfit",
+   "title": "F9: no policy row ships",
+   "one_line": "No route ships an analogy policy row; both need an embedding route.",
+   "short": "Check: research; scout read the refusal. So the direct route cannot run on a fresh install.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Finding",
+      "Check"
+     ],
+     "rows": [
+      [
+       "F9",
+       "No route ships an analogy policy row; both need an embedding route.",
+       "research; scout read the refusal"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #refuter"
+   ],
+   "parent": "concept-refuter"
+  },
+  {
+   "id": "concept-fmixed",
+   "area": "concepts",
+   "kind": "misfit",
+   "title": "Mixed: against his newer words",
+   "one_line": "A harness as refine default goes against his newer words.",
+   "short": "Cards 4e0803f8, fa1452ff over node 0c526bf4. A reading, not proven.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Finding",
+      "Check"
+     ],
+     "rows": [
+      [
+       "Mixed",
+       "A harness as refine default goes against his newer words.",
+       "a reading not proven"
+      ]
+     ]
+    }
+   ],
+   "evidence": "not-proven",
+   "refs": [
+    "concept-mapping-explained.html #refuter",
+    "cards 4e0803f8, fa1452ff",
+    "node 0c526bf4"
+   ],
+   "parent": "concept-refuter"
+  },
+  {
+   "id": "concept-claude-argv",
+   "area": "concepts",
+   "kind": "example",
+   "title": "The shipped claude command",
+   "one_line": "Shipped claude runs as claude -p --output-format=stream-json --verbose --model={model}.",
+   "short": "With api_auth_mode: subscription. The adapter doc says --bare \"forces API-key auth, and the shipped claude profile is OAuth/subscription\".",
+   "deep": [
+    {
+     "type": "code",
+     "text": "claude -p --output-format=stream-json --verbose --model={model}\napi_auth_mode: subscription",
+     "lang": "text"
+    },
+    {
+     "type": "text",
+     "text": "The argv is per the research; the adapter's module doc confirms -p --output-format=stream-json --verbose and says --bare \"forces API-key auth, and the shipped claude profile is OAuth/subscription\"."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-harness/src/adapters/claude.rs:4-5, 66-67"
+   ],
+   "parent": "concept-refuter"
+  },
+  {
+   "id": "concept-drop-14",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "The fourteen DROP 14 cards",
+   "one_line": "Fourteen older cards touch concepts: build one now, ask to drop four, keep nine later.",
+   "short": "Fates are proposals, not done. Only the developer drops a card. The table is from the research; this page did not open the cards.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "The table is from the research; this page did not open the cards or re-read the code lines they cite. Not checked by anyone yet: E7c, E8, OAuth (for #1), the community-weight benchmark (#6), the audit question (#12). (not proven)"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #drop-14"
+   ],
+   "parent": "concept-mapping"
+  },
+  {
+   "id": "concept-drop-card-1",
+   "area": "concepts",
+   "kind": "card",
+   "title": "#1 Concepts end to end",
+   "one_line": "#1 MVP BIG-3 Concepts end to end: mostly built",
+   "short": "Proposed fate: Check E7c, E8 and OAuth, move any gap onto 82fd8a93, then ask you to drop it as replaced.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Card",
+      "One line",
+      "Proposed fate"
+     ],
+     "rows": [
+      [
+       "1",
+       "19453c31",
+       "MVP BIG-3 Concepts end to end: mostly built",
+       "Check E7c, E8 and OAuth, move any gap onto 82fd8a93, then ask you to drop it as replaced"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "card 19453c31"
+   ],
+   "parent": "concept-drop-14"
+  },
+  {
+   "id": "concept-drop-card-2",
+   "area": "concepts",
+   "kind": "card",
+   "title": "#2 Paper delve",
+   "one_line": "#2 Paper delve",
+   "short": "Proposed fate: Later; ask if post-MVP.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Card",
+      "One line",
+      "Proposed fate"
+     ],
+     "rows": [
+      [
+       "2",
+       "1efac43d",
+       "Paper delve",
+       "Later; ask if post-MVP"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "card 1efac43d"
+   ],
+   "parent": "concept-drop-14"
+  },
+  {
+   "id": "concept-drop-card-3",
+   "area": "concepts",
+   "kind": "card",
+   "title": "#3 Measure denoising",
+   "one_line": "#3 Measure denoising as the corpus grows",
+   "short": "Proposed fate: Later, after concepts work. Ask you for a post-MVP ruling.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Card",
+      "One line",
+      "Proposed fate"
+     ],
+     "rows": [
+      [
+       "3",
+       "237a0646",
+       "Measure denoising as the corpus grows",
+       "Later, after concepts work. Ask you for a post-MVP ruling"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "card 237a0646"
+   ],
+   "parent": "concept-drop-14"
+  },
+  {
+   "id": "concept-drop-card-4",
+   "area": "concepts",
+   "kind": "card",
+   "title": "#4 Community override labels",
+   "one_line": "#4 Community override labels refused across scopes; fault still in communities.rs:95-100",
+   "short": "Proposed fate: Later. Fix before overrides get a settings or MCP surface.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Card",
+      "One line",
+      "Proposed fate"
+     ],
+     "rows": [
+      [
+       "4",
+       "6f4f6d30",
+       "Community override labels refused across scopes; fault still in communities.rs:95-100",
+       "Later. Fix before overrides get a settings or MCP surface"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "card 6f4f6d30"
+   ],
+   "parent": "concept-drop-14"
+  },
+  {
+   "id": "concept-drop-card-5",
+   "area": "concepts",
+   "kind": "card",
+   "title": "#5 Plan concept communities",
+   "one_line": "#5 Plan concept communities",
+   "short": "Proposed fate: Later, prerelease list, never dropped.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Card",
+      "One line",
+      "Proposed fate"
+     ],
+     "rows": [
+      [
+       "5",
+       "721e3685",
+       "Plan concept communities",
+       "Later, prerelease list, never dropped"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "card 721e3685"
+   ],
+   "parent": "concept-drop-14"
+  },
+  {
+   "id": "concept-drop-card-6",
+   "area": "concepts",
+   "kind": "card",
+   "title": "#6 Community edge weights",
+   "one_line": "#6 Community edge weights: built (community_projection.rs:160)",
+   "short": "Proposed fate: Drop; benchmark becomes a line on #4.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Card",
+      "One line",
+      "Proposed fate"
+     ],
+     "rows": [
+      [
+       "6",
+       "7d0ae907",
+       "Community edge weights: built (community_projection.rs:160)",
+       "Drop; benchmark becomes a line on #4"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "card 7d0ae907"
+   ],
+   "parent": "concept-drop-14"
+  },
+  {
+   "id": "concept-drop-card-7",
+   "area": "concepts",
+   "kind": "card",
+   "title": "#7 Corpus-wide concept index",
+   "one_line": "#7 Corpus-wide concept index",
+   "short": "Proposed fate: Later, prerelease, linked to C11.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Card",
+      "One line",
+      "Proposed fate"
+     ],
+     "rows": [
+      [
+       "7",
+       "3a51ff85",
+       "Corpus-wide concept index",
+       "Later, prerelease, linked to C11"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "card 3a51ff85"
+   ],
+   "parent": "concept-drop-14"
+  },
+  {
+   "id": "concept-drop-card-8",
+   "area": "concepts",
+   "kind": "card",
+   "title": "#8 Measure prefilter losses",
+   "one_line": "#8 Measure what the prefilter throws away",
+   "short": "Proposed fate: Build now: show pairs_cut in the C10 proof.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Card",
+      "One line",
+      "Proposed fate"
+     ],
+     "rows": [
+      [
+       "8",
+       "44d54739",
+       "Measure what the prefilter throws away",
+       "Build now: show pairs_cut in the C10 proof"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "card 44d54739"
+   ],
+   "parent": "concept-drop-14"
+  },
+  {
+   "id": "concept-drop-card-9",
+   "area": "concepts",
+   "kind": "card",
+   "title": "#9 Prior-art fact-check duplicate",
+   "one_line": "#9 Duplicate of #10",
+   "short": "Proposed fate: Drop as duplicate.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Card",
+      "One line",
+      "Proposed fate"
+     ],
+     "rows": [
+      [
+       "9",
+       "d0926-owed-fact-check-…-prior-art-doc",
+       "Duplicate of #10",
+       "Drop as duplicate"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "card d0926-owed-fact-check-…-prior-art-doc"
+   ],
+   "parent": "concept-drop-14"
+  },
+  {
+   "id": "concept-drop-card-10",
+   "area": "concepts",
+   "kind": "card",
+   "title": "#10 Fact-check prior art",
+   "one_line": "#10 Fact-check prior art, read-only research",
+   "short": "Proposed fate: Later.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Card",
+      "One line",
+      "Proposed fate"
+     ],
+     "rows": [
+      [
+       "10",
+       "research-fact-check-orgs-prior-art-2026-11-01",
+       "Fact-check prior art, read-only research",
+       "Later"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "card research-fact-check-orgs-prior-art-2026-11-01"
+   ],
+   "parent": "concept-drop-14"
+  },
+  {
+   "id": "concept-drop-card-11",
+   "area": "concepts",
+   "kind": "card",
+   "title": "#11 Settle vocabulary semantics",
+   "one_line": "#11 Settle vocabulary semantics",
+   "short": "Proposed fate: Later, guard on release docs, or ask you to drop it (only you drop).",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Card",
+      "One line",
+      "Proposed fate"
+     ],
+     "rows": [
+      [
+       "11",
+       "a784fdc5",
+       "Settle vocabulary semantics",
+       "Later, guard on release docs, or ask you to drop it (only you drop)"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "card a784fdc5"
+   ],
+   "parent": "concept-drop-14"
+  },
+  {
+   "id": "concept-drop-card-12",
+   "area": "concepts",
+   "kind": "card",
+   "title": "#12 Audit graph",
+   "one_line": "#12 Audit graph",
+   "short": "Proposed fate: Fold into T5 and T6; its open question back to you.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Card",
+      "One line",
+      "Proposed fate"
+     ],
+     "rows": [
+      [
+       "12",
+       "planning-owed-audit-graph-2026-10-31",
+       "Audit graph",
+       "Fold into T5 and T6; its open question back to you"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "card planning-owed-audit-graph-2026-10-31"
+   ],
+   "parent": "concept-drop-14"
+  },
+  {
+   "id": "concept-drop-card-13",
+   "area": "concepts",
+   "kind": "card",
+   "title": "#13 Carried requirement, built",
+   "one_line": "#13 Carried requirement: built (extract_ready.rs:108, verdict.rs:85-86)",
+   "short": "Proposed fate: Drop.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Card",
+      "One line",
+      "Proposed fate"
+     ],
+     "rows": [
+      [
+       "13",
+       "requirement-concepts-carried-dl-carried",
+       "Carried requirement: built (extract_ready.rs:108, verdict.rs:85-86)",
+       "Drop"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "card requirement-concepts-carried-dl-carried"
+   ],
+   "parent": "concept-drop-14"
+  },
+  {
+   "id": "concept-drop-card-14",
+   "area": "concepts",
+   "kind": "card",
+   "title": "#14 Diminishing-returns paper",
+   "one_line": "#14 Diminishing-returns paper",
+   "short": "Proposed fate: Later, for release docs. Ask you then.",
+   "deep": [
+    {
+     "type": "table",
+     "head": [
+      "#",
+      "Card",
+      "One line",
+      "Proposed fate"
+     ],
+     "rows": [
+      [
+       "14",
+       "older-diminishing-returns-paper-2026-11-17",
+       "Diminishing-returns paper",
+       "Later, for release docs. Ask you then"
+      ]
+     ]
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "card older-diminishing-returns-paper-2026-11-17"
+   ],
+   "parent": "concept-drop-14"
+  },
+  {
+   "id": "concept-three-questions",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "Three questions for the developer",
+   "one_line": "Open: where call records live, dropping four cards, and one paid probe.",
+   "short": "Each question stands alone, with reply forms and a recommendation.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Choices and reasons now follow the research's question text closely, lightly reworded; the context line on audit.db tables and the recorder is this page's. Not settled: the exact wording of the audit-body rule the research cites, and the providers' limits. (not proven)"
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #three-questions"
+   ],
+   "parent": "concept-mapping"
+  },
+  {
+   "id": "concept-q1",
+   "area": "concepts",
+   "kind": "question",
+   "title": "Q1: where call records live",
+   "one_line": "Where is the record of each model call kept?",
+   "short": "With direct API calls, the core must record each call (model, tokens, cost, time, reply) before using the reply, so a crash after paying does not pay twice. Recommendation: B.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "With direct API calls, the core must write down each call before it uses the reply: the model, the tokens, the cost, the time, and the reply itself, so that a crash after paying does not pay twice. Two of your earlier answers point to two places."
+    },
+    {
+     "type": "text",
+     "text": "On the ingest design you said the ledger of done work lives in the \"Same database file, inside the artifact, next to the head nodes stuff.\""
+    },
+    {
+     "type": "text",
+     "text": "An older ruling keeps \"Full call bodies … in audit.db\". That second wording comes from a helper's read of the card and was not checked against your original answer."
+    },
+    {
+     "type": "text",
+     "text": "Context from the code: today concept work leaves only \"done\" marks in the artifact's file. hylla-llm has a recorder hook for it, but no implementation was found outside hylla-llm. Ticket T5 builds the record and waits on this answer."
+    },
+    {
+     "type": "text",
+     "text": "Recommendation: B. It keeps both of your rulings as they stand. Reply \"A\", \"B\" or \"C\"."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #question-1"
+   ],
+   "parent": "concept-three-questions"
+  },
+  {
+   "id": "concept-q1-quote-ledger",
+   "area": "concepts",
+   "kind": "quote",
+   "title": "His words: the ledger's home",
+   "one_line": "\"Same database file, inside the artifact, next to the head nodes stuff.\"",
+   "short": "He said this on the ingest design, about where the ledger of done work lives.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "Same database file, inside the artifact, next to the head nodes stuff.",
+     "by": "the developer, on the ingest design"
+    }
+   ],
+   "evidence": "his-words",
+   "refs": [
+    "concept-mapping-explained.html #question-1"
+   ],
+   "parent": "concept-q1"
+  },
+  {
+   "id": "concept-q1-quote-audit",
+   "area": "concepts",
+   "kind": "quote",
+   "title": "Older ruling: bodies in audit.db",
+   "one_line": "An older ruling keeps \"Full call bodies … in audit.db\"; this wording is unchecked.",
+   "short": "It comes from a helper's read of the card and was not checked against his original answer.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "Full call bodies … in audit.db",
+     "by": "older ruling, as read by a helper"
+    }
+   ],
+   "evidence": "not-proven",
+   "refs": [
+    "concept-mapping-explained.html #question-1"
+   ],
+   "parent": "concept-q1"
+  },
+  {
+   "id": "concept-audit-model-calls",
+   "area": "concepts",
+   "kind": "table",
+   "title": "audit.db model_calls tables",
+   "one_line": "audit.db already has model_calls and model_call_bodies; a row is written before the send.",
+   "short": "So \"a call that never finished still has a record\".",
+   "deep": [
+    {
+     "type": "text",
+     "text": "audit.db already has model_calls and model_call_bodies tables, whose row is written before the send so \"a call that never finished still has a record\"."
+    }
+   ],
+   "evidence": "code",
+   "refs": [
+    "hylla-audit/src/migrate.rs:665, 678, 715"
+   ],
+   "parent": "concept-q1"
+  },
+  {
+   "id": "concept-q1-a",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "A: in the artifact's database",
+   "one_line": "A: in the artifact's own database, beside the ledger.",
+   "short": "One file holds the work and its replies; a resume reads one place. The artifact's file grows by the size of every reply.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "A: in the artifact's own database, beside the ledger. One file holds the work and its replies; a resume reads one place. The artifact's file grows by the size of every reply."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #question-1"
+   ],
+   "parent": "concept-q1"
+  },
+  {
+   "id": "concept-q1-b",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "B: facts in ledger, bodies audit",
+   "one_line": "B: the small facts in the artifact's ledger, and the full bodies in audit.db.",
+   "short": "Small facts: model, tokens, cost, time, which item. The artifact stays small; a replay after a crash reads the body from audit.db by its id. Two files must agree.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "B: the small facts (model, tokens, cost, time, which item) in the artifact's ledger, and the full bodies in audit.db. The artifact stays small; a replay after a crash reads the body from audit.db by its id. Two files must agree."
+    },
+    {
+     "type": "text",
+     "text": "Recommended: it keeps both of your rulings as they stand."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #question-1"
+   ],
+   "parent": "concept-q1"
+  },
+  {
+   "id": "concept-q1-c",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "C: everything in audit.db",
+   "one_line": "C: everything in audit.db.",
+   "short": "The artifact's file holds only \"done\" marks, as today.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "C: everything in audit.db. The artifact's file holds only \"done\" marks, as today."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #question-1"
+   ],
+   "parent": "concept-q1"
+  },
+  {
+   "id": "concept-q2",
+   "area": "concepts",
+   "kind": "question",
+   "title": "Q2: drop four DROP 14 cards",
+   "one_line": "May four of the fourteen DROP 14 cards be dropped as built or duplicate?",
+   "short": "The four: 19453c31, 7d0ae907, a prior-art duplicate, and requirement-concepts-carried-dl-carried. Recommendation: yes.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "The four: 19453c31 (Concepts end to end, mostly built and replaced by the new tickets), 7d0ae907 (community edge weights, built), d0926-owed-fact-check-organisations-prior-art-doc (a duplicate of research-fact-check-orgs-prior-art-2026-11-01), requirement-concepts-carried-dl-carried (built)."
+    },
+    {
+     "type": "text",
+     "text": "Three points of 19453c31 were not checked in the code (its parts E7c and E8, and the OAuth proof); any gap moves onto the new concept tickets first."
+    },
+    {
+     "type": "text",
+     "text": "Recommendation: yes. Each is built or said twice; keeping them hides the real open work. Reply \"yes\", \"no\", or the ones to keep."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #question-2"
+   ],
+   "parent": "concept-three-questions"
+  },
+  {
+   "id": "concept-q2-yes",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "Yes: archive the four",
+   "one_line": "Yes: orch archives the four as Done or as a duplicate, each linked to its replacement.",
+   "short": "Nothing is deleted, and an archived card can be opened again.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Yes: orch archives the four as Done or as a duplicate, each linked to what replaces it. Nothing is deleted, and an archived card can be opened again."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #question-2"
+   ],
+   "parent": "concept-q2"
+  },
+  {
+   "id": "concept-q2-no",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "No: they stay",
+   "one_line": "No: they stay. You can also name the ones to keep.",
+   "short": "",
+   "deep": [
+    {
+     "type": "text",
+     "text": "No: they stay. You can also name the ones to keep."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #question-2"
+   ],
+   "parent": "concept-q2"
+  },
+  {
+   "id": "concept-q3",
+   "area": "concepts",
+   "kind": "question",
+   "title": "Q3: one paid provider probe",
+   "one_line": "May one paid probe of your OpenRouter preset run, to measure before we claim times?",
+   "short": "Every time on the page is an estimate. Two facts decide half an hour or hours: calls at once the providers accept, and JSON-schema support on the DeepSeek model. Recommendation: yes.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Every time on this page is an estimate. Two facts decide whether the direct route does a full concept mapping in about half an hour or in hours: how many calls at once your providers accept (Wafer, Sail Research, Together, behind your preset), and whether each of them honours a JSON schema for the reply on the DeepSeek model you chose. Neither is in their documentation as far as the reader found."
+    },
+    {
+     "type": "text",
+     "text": "Recommendation: yes. It replaces guesses with numbers for well under a dollar. Reply \"yes\" or \"no\"."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #question-3"
+   ],
+   "parent": "concept-three-questions"
+  },
+  {
+   "id": "concept-q3-yes",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "Yes: run the probe",
+   "one_line": "Yes: a helper sends a few hundred short calls in rising parallel steps.",
+   "short": "It reads the key by name, never prints or stores it, and writes the measured limits on the card. Under one dollar (estimate). Runs only once the direct route's first piece exists.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Yes: one small helper sends a few hundred short calls through your preset in rising parallel steps. It reads your key by name from your settings and never prints or stores it. It writes the measured limits and the JSON-schema result on the card. The cost is well under one dollar by the listed prices (estimate). It can run only when the direct route's first piece exists, so not tonight."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #question-3"
+   ],
+   "parent": "concept-q3"
+  },
+  {
+   "id": "concept-q3-no",
+   "area": "concepts",
+   "kind": "choice",
+   "title": "No: build on estimates",
+   "one_line": "No: build the direct route on the estimates with a low parallel cap.",
+   "short": "The first real run is the measure.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "No: the direct route is built on the estimates with a low parallel cap, and the first real run is the measure."
+    }
+   ],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #question-3"
+   ],
+   "parent": "concept-q3"
+  },
+  {
+   "id": "concept-your-words",
+   "area": "concepts",
+   "kind": "idea",
+   "title": "His words beside the code",
+   "one_line": "Five of the developer's sentences, each set beside what the code does now.",
+   "short": "Quoted by the research; this page did not re-read them on the board. Nothing here is decided.",
+   "deep": [
+    {
+     "type": "text",
+     "text": "Context rendering lives in a client crate (hylla-mcp), against the rule that clients hold no core logic; T1 moves it. (concept_flow.rs:474-560, code)"
+    }
+   ],
+   "evidence": "his-words",
+   "refs": [
+    "concept-mapping-explained.html #your-words"
+   ],
+   "parent": "concept-mapping"
+  },
+  {
+   "id": "concept-words-default-raw-api",
+   "area": "concepts",
+   "kind": "quote",
+   "title": "Default: raw API, DeepSeek",
+   "one_line": "\"we want default to be raw api, and default will be openrouter deepseek v4 flash.\"",
+   "short": "Code: the shipped concepts workflow runs agents through a harness for both steps. The direct route covers only the analogy judge, and ships no default model or provider.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "we want default to be raw api, and default will be openrouter deepseek v4 flash.",
+     "by": "the developer, as quoted by the research"
+    },
+    {
+     "type": "text",
+     "text": "Code: the shipped concepts workflow runs agents through a harness for both steps. The direct route covers only the analogy judge, and ships no default model or provider."
+    }
+   ],
+   "evidence": "his-words",
+   "refs": [
+    "concept-mapping-explained.html #your-words",
+    "hylla-workflow/definitions/workflows/concepts.json",
+    "registry.rs:1349-1355"
+   ],
+   "parent": "concept-your-words"
+  },
+  {
+   "id": "concept-words-no-harness-default",
+   "area": "concepts",
+   "kind": "quote",
+   "title": "No harness as default",
+   "one_line": "\"we don't want harnesses as the default for summaries and graphs. we want straight …\"",
+   "short": "Code: the harness is the only route that names concepts; the shipped harness profile is a Claude subscription at 4 runs at once. Whether \"graphs\" covers concept mapping is a reading (not proven).",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "we don't want harnesses as the default for summaries and graphs. we want straight api with our own tooling for it.",
+     "by": "the developer, as quoted by the research"
+    },
+    {
+     "type": "text",
+     "text": "Code: the harness is the only route that names concepts; the shipped harness profile is a Claude subscription at 4 runs at once. Whether \"graphs\" covers concept mapping is a reading (not proven)."
+    }
+   ],
+   "evidence": "his-words",
+   "refs": [
+    "concept-mapping-explained.html #your-words",
+    "claude.rs:66-67",
+    "components.rs:256"
+   ],
+   "parent": "concept-your-words"
+  },
+  {
+   "id": "concept-words-harness-optional",
+   "area": "concepts",
+   "kind": "quote",
+   "title": "Harness allowed, API default",
+   "one_line": "\"Users can do it with harnesses if they want , but default needs to be api!\"",
+   "short": "Code: the harness route exists and works; making it a choice instead of the default is T9.",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "Users can do it with harnesses if they want , but default needs to be api!",
+     "by": "the developer, as quoted by the research"
+    },
+    {
+     "type": "text",
+     "text": "Code: the harness route exists and works; making it a choice instead of the default is T9."
+    }
+   ],
+   "evidence": "his-words",
+   "refs": [
+    "concept-mapping-explained.html #your-words"
+   ],
+   "parent": "concept-your-words"
+  },
+  {
+   "id": "concept-words-pause-no-cost",
+   "area": "concepts",
+   "kind": "quote",
+   "title": "Pause when cost unreported",
+   "one_line": "\"ingest pauses until they respond, if the provider isn't reporting the cost.\"",
+   "short": "Code: no spend cap or pause for concept calls, per the research (T6 builds it). This page did not search for one (not proven).",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "ingest pauses until they respond, if the provider isn't reporting the cost.",
+     "by": "the developer, as quoted by the research"
+    },
+    {
+     "type": "text",
+     "text": "Code: no spend cap or pause for concept calls, per the research (T6 builds it). This page did not search for one (not proven)."
+    }
+   ],
+   "evidence": "his-words",
+   "refs": [
+    "concept-mapping-explained.html #your-words"
+   ],
+   "parent": "concept-your-words"
+  },
+  {
+   "id": "concept-words-after-structural",
+   "area": "concepts",
+   "kind": "quote",
+   "title": "Queued after structural work",
+   "one_line": "\"of course this all happens after we get structural done, so it is queued for right …\"",
+   "short": "Code: the extract feed waits for every summary. That is order inside one run, a different matter from his words, which are about queue order. Nothing found starts the concepts workflow after ingest (not proven).",
+   "deep": [
+    {
+     "type": "quote",
+     "text": "of course this all happens after we get structural done, so it is queued for right after structural work.",
+     "by": "the developer, as quoted by the research"
+    },
+    {
+     "type": "text",
+     "text": "Code: the extract feed waits for every summary. That is order inside one run, a different matter from his words, which are about queue order. Nothing found starts the concepts workflow after ingest (not proven)."
+    }
+   ],
+   "evidence": "his-words",
+   "refs": [
+    "concept-mapping-explained.html #your-words",
+    "concept_flow.rs:338"
+   ],
+   "parent": "concept-your-words"
+  },
+  {
+   "id": "concept-words-also-seen",
+   "area": "concepts",
+   "kind": "misfit",
+   "title": "Fresh install cannot judge",
+   "one_line": "The judge refuses without a settings.db policy row, and none ships.",
+   "short": "So the direct route cannot run on a fresh install (F9).",
+   "deep": [],
+   "evidence": "research",
+   "refs": [
+    "concept-mapping-explained.html #your-words"
+   ],
+   "parent": "concept-your-words"
+  }
+ ],
+ "edges": [
+  {
+   "from": "concept-ex-file",
+   "to": "concept-ex-summary",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "concept-ex-summary",
+   "to": "concept-ex-concept",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "concept-ex-concept",
+   "to": "concept-ex-node",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "concept-ex-node",
+   "to": "concept-ex-edges",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "concept-example-money",
+   "to": "concept-def",
+   "kind": "example-of",
+   "label": "a worked concept"
+  },
+  {
+   "from": "concept-ex-node",
+   "to": "concept-id-rule",
+   "kind": "uses",
+   "label": "slug from the name"
+  },
+  {
+   "from": "concept-sit-code",
+   "to": "concept-sit-summaries",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "concept-sit-summaries",
+   "to": "concept-sit-extract",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "concept-sit-extract",
+   "to": "concept-sit-expresses",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "concept-sit-expresses",
+   "to": "concept-sit-judge",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "concept-today-1",
+   "to": "concept-today-2",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "concept-today-2",
+   "to": "concept-today-3",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "concept-today-3",
+   "to": "concept-today-4",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "concept-today-4",
+   "to": "concept-today-5",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "concept-today-5",
+   "to": "concept-today-6",
+   "kind": "next-step",
+   "label": "then"
+  },
+  {
+   "from": "concept-today-flow",
+   "to": "concept-route-workflow",
+   "kind": "explains",
+   "label": "steps of this route"
+  },
+  {
+   "from": "concept-cmp-winner",
+   "to": "concept-option-a",
+   "kind": "uses",
+   "label": "winner on four criteria"
+  },
+  {
+   "from": "concept-recommendation",
+   "to": "concept-option-a",
+   "kind": "uses",
+   "label": "default route"
+  },
+  {
+   "from": "concept-cmp-refine",
+   "to": "concept-hier-question",
+   "kind": "asks-about",
+   "label": "refine waits on it"
+  },
+  {
+   "from": "concept-recommendation",
+   "to": "concept-hier-question",
+   "kind": "asks-about",
+   "label": "refine designed after it"
+  },
+  {
+   "from": "concept-claude-argv",
+   "to": "concept-f1",
+   "kind": "explains",
+   "label": "why --bare is absent"
+  },
+  {
+   "from": "concept-f1",
+   "to": "concept-option-b",
+   "kind": "contradicts",
+   "label": "B's token saving"
+  },
+  {
+   "from": "concept-f2",
+   "to": "concept-harness-defaults",
+   "kind": "same-idea",
+   "label": "4 runs at once"
+  },
+  {
+   "from": "concept-f3",
+   "to": "concept-cmp-cost",
+   "kind": "contradicts",
+   "label": "B's $170 figure"
+  },
+  {
+   "from": "concept-f4",
+   "to": "concept-t1",
+   "kind": "asks-about",
+   "label": "T1 moves rendering"
+  },
+  {
+   "from": "concept-f6",
+   "to": "concept-q1",
+   "kind": "asks-about",
+   "label": "where replies are stored"
+  },
+  {
+   "from": "concept-f11",
+   "to": "concept-recorder",
+   "kind": "uses",
+   "label": "recorder may shrink gap"
+  },
+  {
+   "from": "concept-f9",
+   "to": "concept-policy-row",
+   "kind": "explains",
+   "label": "no default row ships"
+  },
+  {
+   "from": "concept-f10",
+   "to": "concept-cmp-build",
+   "kind": "same-idea",
+   "label": "B's build hours"
+  },
+  {
+   "from": "concept-fmixed",
+   "to": "concept-option-mixed",
+   "kind": "contradicts",
+   "label": "harness as refine default"
+  },
+  {
+   "from": "concept-f5",
+   "to": "concept-main-route-open",
+   "kind": "same-idea",
+   "label": "where the drive runs"
+  },
+  {
+   "from": "concept-drop-card-1",
+   "to": "concept-q2",
+   "kind": "asks-about",
+   "label": "one of the four"
+  },
+  {
+   "from": "concept-drop-card-6",
+   "to": "concept-q2",
+   "kind": "asks-about",
+   "label": "one of the four"
+  },
+  {
+   "from": "concept-drop-card-9",
+   "to": "concept-q2",
+   "kind": "asks-about",
+   "label": "one of the four"
+  },
+  {
+   "from": "concept-drop-card-13",
+   "to": "concept-q2",
+   "kind": "asks-about",
+   "label": "one of the four"
+  },
+  {
+   "from": "concept-drop-card-9",
+   "to": "concept-drop-card-10",
+   "kind": "same-idea",
+   "label": "duplicate of #10"
+  },
+  {
+   "from": "concept-drop-card-6",
+   "to": "concept-drop-card-4",
+   "kind": "feeds",
+   "label": "benchmark becomes a line"
+  },
+  {
+   "from": "concept-drop-card-12",
+   "to": "concept-t5",
+   "kind": "feeds",
+   "label": "folds into T5"
+  },
+  {
+   "from": "concept-drop-card-12",
+   "to": "concept-t6",
+   "kind": "feeds",
+   "label": "folds into T6"
+  },
+  {
+   "from": "concept-drop-card-8",
+   "to": "concept-route-direct",
+   "kind": "asks-about",
+   "label": "prefilter pairs_cut"
+  },
+  {
+   "from": "concept-t5",
+   "to": "concept-q1",
+   "kind": "asks-about",
+   "label": "T5 waits on it"
+  },
+  {
+   "from": "concept-q1",
+   "to": "concept-recorder",
+   "kind": "uses",
+   "label": "recorder hook exists"
+  },
+  {
+   "from": "concept-q1",
+   "to": "concept-done-markers",
+   "kind": "reads",
+   "label": "today only done marks"
+  },
+  {
+   "from": "concept-q1-c",
+   "to": "concept-audit-model-calls",
+   "kind": "uses",
+   "label": "everything in audit.db"
+  },
+  {
+   "from": "concept-q1-b",
+   "to": "concept-audit-model-calls",
+   "kind": "uses",
+   "label": "bodies in audit.db"
+  },
+  {
+   "from": "concept-q2",
+   "to": "concept-drop-14",
+   "kind": "asks-about",
+   "label": "four of the fourteen"
+  },
+  {
+   "from": "concept-t8",
+   "to": "concept-q3",
+   "kind": "asks-about",
+   "label": "T8 needs it"
+  },
+  {
+   "from": "concept-q3",
+   "to": "concept-cmp-time",
+   "kind": "asks-about",
+   "label": "measures the time claim"
+  },
+  {
+   "from": "concept-q3",
+   "to": "concept-option-a",
+   "kind": "asks-about",
+   "label": "direct route's limits"
+  },
+  {
+   "from": "concept-words-default-raw-api",
+   "to": "concept-route-workflow",
+   "kind": "contradicts",
+   "label": "code runs harness"
+  },
+  {
+   "from": "concept-words-default-raw-api",
+   "to": "concept-option-a",
+   "kind": "same-idea",
+   "label": "direct API default"
+  },
+  {
+   "from": "concept-words-no-harness-default",
+   "to": "concept-harness-defaults",
+   "kind": "contradicts",
+   "label": "harness only route naming"
+  },
+  {
+   "from": "concept-words-harness-optional",
+   "to": "concept-t9",
+   "kind": "next-step",
+   "label": "T9 makes it a choice"
+  },
+  {
+   "from": "concept-words-pause-no-cost",
+   "to": "concept-t6",
+   "kind": "next-step",
+   "label": "T6 builds cap and pause"
+  },
+  {
+   "from": "concept-words-after-structural",
+   "to": "concept-no-starter",
+   "kind": "contradicts",
+   "label": "nothing starts after ingest"
+  },
+  {
+   "from": "concept-words-after-structural",
+   "to": "concept-today-2",
+   "kind": "explains",
+   "label": "order inside one run differs"
+  },
+  {
+   "from": "concept-fmixed",
+   "to": "concept-words-harness-optional",
+   "kind": "same-idea",
+   "label": "his newer words"
+  },
+  {
+   "from": "concept-words-also-seen",
+   "to": "concept-f9",
+   "kind": "same-idea",
+   "label": "no policy row ships"
+  },
+  {
+   "from": "concept-words-also-seen",
+   "to": "concept-policy-row",
+   "kind": "reads",
+   "label": "row missing"
+  },
+  {
+   "from": "concept-one-breath",
+   "to": "concept-what-a-concept-is",
+   "kind": "explains",
+   "label": "line 1"
+  },
+  {
+   "from": "concept-one-breath",
+   "to": "concept-where-concepts-sit",
+   "kind": "explains",
+   "label": "line 2"
+  },
+  {
+   "from": "concept-one-breath",
+   "to": "concept-today-flow",
+   "kind": "explains",
+   "label": "line 3"
+  },
+  {
+   "from": "concept-one-breath",
+   "to": "concept-what-runs-today",
+   "kind": "explains",
+   "label": "line 4"
+  },
+  {
+   "from": "concept-one-breath",
+   "to": "concept-recommendation",
+   "kind": "explains",
+   "label": "line 5"
+  },
+  {
+   "from": "concept-one-breath",
+   "to": "concept-three-questions",
+   "kind": "explains",
+   "label": "line 5"
+  },
+  {
+   "from": "concept-ex-concept",
+   "to": "concept-sit-extract",
+   "kind": "same-idea",
+   "label": "a concept written by extract"
+  },
+  {
+   "from": "concept-ex-edges",
+   "to": "concept-expresses-edge",
+   "kind": "example-of",
+   "label": "five expresses edges"
+  },
+  {
+   "from": "concept-expresses-edge",
+   "to": "concept-expresses-scope",
+   "kind": "explains",
+   "label": "scope is the artifact"
+  },
+  {
+   "from": "concept-row-location",
+   "to": "concept-file-hylla-db",
+   "kind": "same-idea",
+   "label": "hylla.db by inference"
+  },
+  {
+   "from": "concept-sit-judge",
+   "to": "concept-policy-row",
+   "kind": "reads",
+   "label": "rules from settings.db"
+  },
+  {
+   "from": "concept-sit-judge",
+   "to": "concept-analogous-to",
+   "kind": "writes",
+   "label": "accepted pairs"
+  },
+  {
+   "from": "concept-sit-expresses",
+   "to": "concept-expresses-edge",
+   "kind": "same-idea",
+   "label": "same edge"
+  },
+  {
+   "from": "concept-today-4",
+   "to": "concept-expresses-edge",
+   "kind": "writes",
+   "label": "expresses edges"
+  },
+  {
+   "from": "concept-today-4",
+   "to": "concept-done-markers",
+   "kind": "writes",
+   "label": "done marker per container"
+  },
+  {
+   "from": "concept-today-3",
+   "to": "concept-members",
+   "kind": "uses",
+   "label": "container is the member"
+  },
+  {
+   "from": "concept-today-3",
+   "to": "concept-gate",
+   "kind": "uses",
+   "label": "candidates pass the gate"
+  },
+  {
+   "from": "concept-today-5",
+   "to": "concept-verdict-row",
+   "kind": "writes",
+   "label": "verdicts"
+  },
+  {
+   "from": "concept-today-5",
+   "to": "concept-judge-prompts",
+   "kind": "uses",
+   "label": "workflow judge prompt"
+  },
+  {
+   "from": "concept-today-6",
+   "to": "concept-cmp-resume",
+   "kind": "explains",
+   "label": "no lease, may pay twice"
+  },
+  {
+   "from": "concept-route-direct",
+   "to": "concept-policy-row",
+   "kind": "reads",
+   "label": "refuses without it"
+  },
+  {
+   "from": "concept-route-direct",
+   "to": "concept-judge-prompts",
+   "kind": "uses",
+   "label": "analogy_judge action"
+  },
+  {
+   "from": "concept-route-direct",
+   "to": "concept-analogous-to",
+   "kind": "writes",
+   "label": "accepted pairs"
+  },
+  {
+   "from": "concept-refine-tool",
+   "to": "concept-alias-row",
+   "kind": "writes",
+   "label": "alias-of on merge"
+  },
+  {
+   "from": "concept-refine-tool",
+   "to": "concept-snapshot-bands",
+   "kind": "writes",
+   "label": "snapshot 2"
+  },
+  {
+   "from": "concept-t10",
+   "to": "concept-refine-tool",
+   "kind": "asks-about",
+   "label": "loop to drive refine"
+  },
+  {
+   "from": "concept-t10",
+   "to": "concept-hier-question",
+   "kind": "asks-about",
+   "label": "held on it"
+  },
+  {
+   "from": "concept-option-b",
+   "to": "concept-route-workflow",
+   "kind": "same-idea",
+   "label": "harness route"
+  },
+  {
+   "from": "concept-option-a",
+   "to": "concept-route-direct",
+   "kind": "same-idea",
+   "label": "direct API, extended"
+  },
+  {
+   "from": "concept-in-the-app",
+   "to": "concept-policy-row",
+   "kind": "same-idea",
+   "label": "thresholds and pair budget"
+  },
+  {
+   "from": "concept-in-the-app",
+   "to": "concept-def",
+   "kind": "reads",
+   "label": "lists concepts, members"
+  },
+  {
+   "from": "concept-t1",
+   "to": "concept-f4",
+   "kind": "explains",
+   "label": "moves rendering"
+  },
+  {
+   "from": "concept-no-starter",
+   "to": "concept-f5",
+   "kind": "same-idea",
+   "label": "starter not found"
+  }
+ ],
+ "tours": [
+  {
+   "id": "concept-tour-first-walk",
+   "title": "Concept mapping in eight steps",
+   "one_line": "What a concept is, where it sits, what runs, the routes, the refuter, the questions.",
+   "steps": [
+    "concept-mapping",
+    "concept-def",
+    "concept-example-money",
+    "concept-sit-flow",
+    "concept-today-flow",
+    "concept-routes-compared",
+    "concept-refuter",
+    "concept-three-questions"
+   ]
+  },
+  {
+   "id": "concept-tour-money",
+   "title": "Example: Money in minor units",
+   "one_line": "One file, src/pricing.rs, followed to its concept.",
+   "steps": [
+    "concept-example-money",
+    "concept-ex-file",
+    "concept-ex-summary",
+    "concept-ex-concept",
+    "concept-ex-node",
+    "concept-ex-edges"
+   ]
+  },
+  {
+   "id": "concept-tour-where-sit",
+   "title": "From code to concepts",
+   "one_line": "Ingest, summaries, extract, expresses edges, the judge.",
+   "steps": [
+    "concept-sit-flow",
+    "concept-sit-code",
+    "concept-sit-summaries",
+    "concept-sit-extract",
+    "concept-sit-expresses",
+    "concept-sit-judge"
+   ]
+  },
+  {
+   "id": "concept-tour-today",
+   "title": "What runs today, six steps",
+   "one_line": "The shipped harness workflow, from ingest to retry.",
+   "steps": [
+    "concept-today-flow",
+    "concept-today-1",
+    "concept-today-2",
+    "concept-today-3",
+    "concept-today-4",
+    "concept-today-5",
+    "concept-today-6"
+   ]
+  },
+  {
+   "id": "concept-tour-decide",
+   "title": "What the developer decides",
+   "one_line": "His words, the code, and the three open questions.",
+   "steps": [
+    "concept-your-words",
+    "concept-words-default-raw-api",
+    "concept-recommendation",
+    "concept-q1",
+    "concept-q2",
+    "concept-q3"
+   ]
+  }
+ ]
+}
