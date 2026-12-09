@@ -21,6 +21,14 @@
 //! [`crate::builder::code::CodeBuilder`]: its parent's id plus the slug its
 //! current title mints. A retitled heading therefore gets a new id: the old
 //! one closes and the new one opens, and its children move with it.
+//!
+//! The text no section holds (the whole file when it has no heading, the
+//! text above the first heading otherwise) is the file's own. It is cut as
+//! plain text is ([`crate::builder::plain`]), at the declared size, into
+//! `plain-text.Chunk` nodes under the file, so it can be found and an edit to
+//! it reaches the file's summary. A stretch of whitespace alone gives no
+//! chunk. A stretch that is not UTF-8 gives no chunk either: the file's
+//! sections are still built, and the ingest names the file as not text.
 
 use bage::hashing::{XxHasher, norm_hash, raw_hash};
 use bage::parser::{Adapter, Lang, Node as MdNode, ParseError, ParserPort as BageParserPort, Tree};
@@ -33,7 +41,9 @@ use hylla_model::{
 use thiserror::Error;
 
 use crate::builder::ids;
+use crate::builder::plain::{self, PLAIN_TEXT_CHUNK_KIND, TextRouteError};
 use crate::plan::MintedKinds;
+use crate::split::SplitSize;
 
 /// The markdown spine's two kinds, named because the prompt taxonomy keys on
 /// them and a guard that re-spells them cannot notice a rename here.
@@ -73,34 +83,52 @@ pub enum DocBuildError {
         #[source]
         source: bage::inspect::InspectError,
     },
+    /// The text no section holds could not be cut as plain text.
+    #[error(transparent)]
+    Text(#[from] TextRouteError),
+    /// A chunk of the text no section holds would carry a heading section's
+    /// id: two nodes cannot share one.
+    #[error(
+        "{path}: the text outside every section cuts into chunk {id}, which a heading's section already is: retitle that heading"
+    )]
+    ChunkIdTaken { path: Utf8PathBuf, id: NodeId },
 }
 
 /// The nodes/edges one markdown file's [`DocBuilder::build_file`] call
 /// produces, ready to fold into a `hylla_model::ChangeSet`.
 #[derive(Debug, Default)]
 pub struct DocBuildOutput {
-    /// The file node and one node per heading section.
+    /// The file node, one node per heading section, and one
+    /// `plain-text.Chunk` node per piece of the text no section holds.
     pub nodes: Vec<Node>,
+    /// Some text no section holds is not UTF-8: it gave no chunk, and the
+    /// ingest names the file as not text.
+    pub outside_not_text: bool,
     /// `contains` (structural) edges.
     pub edges: Vec<Edge>,
     /// Each heading section's node id, in the order of the sections built.
     pub section_ids: Vec<NodeId>,
 }
 
-/// Builds a markdown section chain. It reads no prior state: every id is
-/// the heading's path.
-#[derive(Debug, Default)]
-pub struct DocBuilder;
+/// Builds a markdown section chain, and cuts the text no section holds into
+/// plain-text chunks. It reads no prior state: every id is the heading's path
+/// or the chunk's number.
+#[derive(Debug, Clone, Copy)]
+pub struct DocBuilder {
+    /// The size the text no section holds is cut at.
+    size: SplitSize,
+}
 
 impl DocBuilder {
-    /// Builds a `DocBuilder`.
-    pub fn new() -> Self {
-        Self
+    /// Builds a `DocBuilder` that cuts the text no section holds at `size`.
+    pub fn new(size: SplitSize) -> Self {
+        Self { size }
     }
 
     /// Builds the file node, one node per heading section (nested per the
-    /// Markdown containment tree) and containment edges for the markdown
-    /// file at `file_path`.
+    /// Markdown containment tree), one chunk node per piece of the text no
+    /// section holds, and containment edges for the markdown file at
+    /// `file_path`.
     ///
     /// # Errors
     /// See [`DocBuildError`]'s variants.
@@ -231,20 +259,90 @@ impl DocBuilder {
             resolved_ids.push(id);
         }
 
+        let own = own_text(src, sections);
+        out.outside_not_text = own.not_text;
+        let chunks = plain::plain_text_chunks_of(
+            artifact,
+            version,
+            file_path,
+            src,
+            &own.chunked,
+            self.size,
+        )?;
+        if let Some(taken) = chunks
+            .nodes
+            .iter()
+            .find(|chunk| resolved_ids.contains(&chunk.core.id))
+        {
+            return Err(DocBuildError::ChunkIdTaken {
+                path: file_path.to_owned(),
+                id: taken.core.id.clone(),
+            });
+        }
+        out.nodes.extend(chunks.nodes);
+        out.edges.extend(chunks.edges);
+
         out.section_ids = resolved_ids;
         Ok(out)
     }
 }
 
-/// The kinds [`DocBuilder::build_sections`] stores for `sections`, with
-/// nothing written.
-pub(crate) fn minted_kinds(sections: &[MarkdownSection]) -> MintedKinds {
+/// The byte ranges of a file `len` bytes long that no section of `sections`
+/// holds, in order: the whole file when it has no heading, else the text
+/// above the first heading and any stretch after or between the top-level
+/// sections. None is empty.
+fn outside_sections(len: usize, sections: &[MarkdownSection]) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut at = 0;
+    for section in sections.iter().filter(|s| s.parent.is_none()) {
+        if section.start_byte > at {
+            ranges.push(at..section.start_byte.min(len));
+        }
+        at = at.max(section.end_byte);
+    }
+    if at < len {
+        ranges.push(at..len);
+    }
+    ranges
+}
+
+/// The kinds [`DocBuilder::build_sections`] stores for `src` and its
+/// `sections`, with nothing written.
+pub(crate) fn minted_kinds(src: &[u8], sections: &[MarkdownSection]) -> MintedKinds {
     let mut kinds = MintedKinds::default();
     kinds.fixed.insert(MARKDOWN_FILE_KIND);
     if !sections.is_empty() {
         kinds.fixed.insert(MARKDOWN_SECTION_KIND);
     }
+    if !own_text(src, sections).chunked.is_empty() {
+        kinds.fixed.insert(PLAIN_TEXT_CHUNK_KIND);
+    }
     kinds
+}
+
+/// The text no section holds, sorted for cutting.
+#[derive(Debug, Default)]
+struct OwnText {
+    /// The stretches cut into chunks: UTF-8, and not whitespace alone.
+    chunked: Vec<std::ops::Range<usize>>,
+    /// Some stretch is not UTF-8, so it gives no chunk.
+    not_text: bool,
+}
+
+/// The stretches of `src` no section of `sections` holds, as
+/// [`outside_sections`] finds them: a stretch of whitespace alone holds
+/// nothing to find, summarize or embed, and one that is not UTF-8 cannot be
+/// cut as text, so neither is chunked.
+fn own_text(src: &[u8], sections: &[MarkdownSection]) -> OwnText {
+    let mut own = OwnText::default();
+    for range in outside_sections(src.len(), sections) {
+        match std::str::from_utf8(&src[range.clone()]) {
+            Ok(text) if text.trim().is_empty() => {}
+            Ok(_) => own.chunked.push(range),
+            Err(_) => own.not_text = true,
+        }
+    }
+    own
 }
 
 /// Every heading section of `src`, in source order.
@@ -1055,6 +1153,278 @@ mod tests {
         ];
         for (name, src, want) in cases {
             assert_eq!(anchors(src), *want, "{name}");
+        }
+    }
+
+    fn size(chars: usize) -> SplitSize {
+        SplitSize::declared(std::num::NonZeroUsize::new(chars).expect("positive"))
+    }
+
+    fn built(src: &str, chars: usize) -> DocBuildOutput {
+        DocBuilder::new(size(chars))
+            .build_bytes(
+                &ArtifactRef::new("example/doc", "main").expect("artifact"),
+                Snapshot::committed(1).expect("snapshot"),
+                Utf8Path::new("notes.md"),
+                src.as_bytes(),
+            )
+            .expect("build markdown")
+    }
+
+    /// The text no section holds is cut into plain-text chunks under the file:
+    /// each holds its own bytes and line span, carries the plain-text label,
+    /// and together with the top-level sections the chunks tile the file.
+    #[test]
+    fn the_text_no_section_holds_is_cut_into_chunks_under_the_file() {
+        let rows: &[(&str, &str, usize, &[&str], usize)] = &[
+            (
+                "no heading",
+                "Just prose.\n\nMore prose.\n",
+                4000,
+                &["Just prose.\n\nMore prose.\n"],
+                0,
+            ),
+            (
+                "text above the first heading",
+                "Intro.\n\n# A\nBody.\n",
+                4000,
+                &["Intro.\n\n"],
+                1,
+            ),
+            (
+                "text over the size cuts into several chunks",
+                "First paragraph here.\n\nSecond paragraph here.\n",
+                24,
+                &["First paragraph here.\n\n", "Second paragraph here.\n"],
+                0,
+            ),
+            (
+                "a heading first leaves no chunk",
+                "# A\nBody.\n",
+                4000,
+                &[],
+                1,
+            ),
+            ("an empty file has no chunk", "", 4000, &[], 0),
+        ];
+        let mut wrong = Vec::new();
+        for &(case, src, chars, want, sections) in rows {
+            let out = built(src, chars);
+            let file_id = &out.nodes[0].core.id;
+            let chunks: Vec<&Node> = out
+                .nodes
+                .iter()
+                .filter(|n| n.core.kind.as_str() == PLAIN_TEXT_CHUNK_KIND)
+                .collect();
+            let texts: Vec<&str> = chunks
+                .iter()
+                .map(|n| n.core.content.as_deref().unwrap_or_default())
+                .collect();
+            if texts != want {
+                wrong.push(format!("{case}: chunks {texts:?}"));
+            }
+            if out.section_ids.len() != sections {
+                wrong.push(format!("{case}: {} sections", out.section_ids.len()));
+            }
+            let mut covered = vec![false; src.len()];
+            for (n, chunk) in chunks.iter().enumerate() {
+                let want_id = format!("{file_id}/chunk-{n}");
+                if chunk.core.id.as_str() != want_id
+                    || chunk.core.name.as_str() != format!("chunk-{n}")
+                {
+                    wrong.push(format!("{case}: chunk {n} is {}", chunk.core.id));
+                }
+                if chunk.core.split_label != Some(plain::plain_text_label(size(chars))) {
+                    wrong.push(format!("{case}: chunk {n} has no plain-text label"));
+                }
+                if !out.edges.iter().any(|e| {
+                    e.edge_family == EdgeFamily::Contains
+                        && &e.from == file_id
+                        && e.to == chunk.core.id
+                }) {
+                    wrong.push(format!(
+                        "{case}: no contains edge from the file to chunk {n}"
+                    ));
+                }
+                let at = chunk.core.locator.as_ref().expect("a chunk is located");
+                let (start, end) = (at.start_byte as usize, at.end_byte as usize);
+                if Some(&src[start..end]) != chunk.core.content.as_deref() {
+                    wrong.push(format!(
+                        "{case}: chunk {n} stores bytes other than its range"
+                    ));
+                }
+                let line = 1 + src[..start].matches('\n').count() as u32;
+                let end_line = 1 + src[..end].matches('\n').count() as u32;
+                if (at.start_line, at.end_line) != (line, end_line) {
+                    wrong.push(format!(
+                        "{case}: chunk {n} spans lines {}-{}",
+                        at.start_line, at.end_line
+                    ));
+                }
+                covered[start..end].iter_mut().for_each(|c| *c = true);
+            }
+            for section in out
+                .nodes
+                .iter()
+                .filter(|n| n.core.kind.as_str() == MARKDOWN_SECTION_KIND)
+            {
+                let at = section.core.locator.as_ref().expect("a section is located");
+                covered[at.start_byte as usize..at.end_byte as usize]
+                    .iter_mut()
+                    .for_each(|c| *c = true);
+            }
+            if covered.contains(&false) {
+                wrong.push(format!("{case}: a byte is in no chunk and no section"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The same bytes give the same chunks and ids, and every id is keyed
+    /// on the file's relative path alone.
+    #[test]
+    fn the_same_bytes_give_the_same_chunks() {
+        let src = "Intro paragraph one.\n\nIntro paragraph two.\n\n# A\nBody.\n";
+        let ids = |out: &DocBuildOutput| -> Vec<(String, Option<String>)> {
+            out.nodes
+                .iter()
+                .map(|n| (n.core.id.to_string(), n.core.content.clone()))
+                .collect()
+        };
+        assert_eq!(ids(&built(src, 24)), ids(&built(src, 24)));
+        assert!(
+            ids(&built(src, 24))
+                .iter()
+                .all(|(id, _)| id.starts_with("example/doc@main/notes.md")),
+            "{:?}",
+            ids(&built(src, 24))
+        );
+        assert_eq!(
+            built(src, 24)
+                .nodes
+                .iter()
+                .filter(|n| n.core.kind.as_str() == PLAIN_TEXT_CHUNK_KIND)
+                .count(),
+            2
+        );
+    }
+
+    /// A heading whose slug is a chunk's number would give two nodes one id:
+    /// the file is refused by name rather than one node lost.
+    #[test]
+    fn a_heading_that_takes_a_chunks_id_is_refused() {
+        let error = DocBuilder::new(size(4000))
+            .build_bytes(
+                &ArtifactRef::new("example/doc", "main").expect("artifact"),
+                Snapshot::committed(1).expect("snapshot"),
+                Utf8Path::new("notes.md"),
+                b"Intro.\n\n# Chunk 0\nBody.\n",
+            )
+            .expect_err("a section and a chunk share an id");
+        assert!(
+            matches!(&error, DocBuildError::ChunkIdTaken { id, .. } if id.as_str().ends_with("notes.md/chunk-0")),
+            "{error:?}"
+        );
+    }
+
+    /// Text no section holds that is not UTF-8 gives no chunk and stops
+    /// nothing: the sections are built, the output says that text was left
+    /// out, and the plan names no chunk. A section's own bytes are not read as
+    /// text.
+    #[test]
+    fn text_outside_every_section_that_is_not_utf8_gives_no_chunk() {
+        let rows: [(&str, &[u8], usize, bool); 3] = [
+            ("no heading", b"Caf\xe9 au lait.\n", 0, true),
+            ("above a heading", b"Intro \xff.\n\n# A\nBody.\n", 1, true),
+            ("inside a section only", b"# A\nBody \xff.\n", 1, false),
+        ];
+        let mut wrong = Vec::new();
+        for (case, src, sections, left_out) in rows {
+            let out = match DocBuilder::new(size(4000)).build_bytes(
+                &ArtifactRef::new("example/doc", "main").expect("artifact"),
+                Snapshot::committed(1).expect("snapshot"),
+                Utf8Path::new("notes.md"),
+                src,
+            ) {
+                Ok(out) => out,
+                Err(error) => {
+                    wrong.push(format!("{case}: refused: {error}"));
+                    continue;
+                }
+            };
+            if out.section_ids.len() != sections {
+                wrong.push(format!("{case}: {} sections", out.section_ids.len()));
+            }
+            if out
+                .nodes
+                .iter()
+                .any(|n| n.core.kind.as_str() == PLAIN_TEXT_CHUNK_KIND)
+            {
+                wrong.push(format!("{case}: a chunk was built"));
+            }
+            if out.outside_not_text != left_out {
+                wrong.push(format!("{case}: outside_not_text {}", out.outside_not_text));
+            }
+            let parsed = markdown_sections(src).expect("parse");
+            if minted_kinds(src, &parsed)
+                .fixed
+                .contains(PLAIN_TEXT_CHUNK_KIND)
+            {
+                wrong.push(format!("{case}: the plan names a chunk"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A stretch no section holds that is only whitespace gives no chunk, so
+    /// no summary and no embedding is spent on empty text.
+    #[test]
+    fn text_outside_every_section_that_is_only_whitespace_gives_no_chunk() {
+        let rows = [
+            ("a lone newline above a heading", "\n# A\nBody.\n"),
+            (
+                "blank lines between two sections",
+                "# A\nBody.\n\n\n\n# B\nMore.\n",
+            ),
+            ("blank lines after the last section", "# A\nBody.\n\n\n\n"),
+            ("a file of only spaces", "   "),
+            ("a file of only blank lines", "\n\n\n"),
+        ];
+        let mut wrong = Vec::new();
+        for (case, src) in rows {
+            let chunks: Vec<Option<String>> = built(src, 4000)
+                .nodes
+                .into_iter()
+                .filter(|n| n.core.kind.as_str() == PLAIN_TEXT_CHUNK_KIND)
+                .map(|n| n.core.content)
+                .collect();
+            if !chunks.is_empty() {
+                wrong.push(format!("{case}: chunks {chunks:?}"));
+            }
+            let sections = markdown_sections(src.as_bytes()).expect("parse");
+            if minted_kinds(src.as_bytes(), &sections)
+                .fixed
+                .contains(PLAIN_TEXT_CHUNK_KIND)
+            {
+                wrong.push(format!("{case}: the plan names a chunk"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The plan names the chunk kind exactly when the build makes a chunk.
+    #[test]
+    fn the_planned_kinds_name_a_chunk_only_when_one_is_built() {
+        for src in ["Prose.\n", "Intro.\n\n# A\nBody.\n", "# A\nBody.\n", ""] {
+            let sections = markdown_sections(src.as_bytes()).expect("parse");
+            let planned = minted_kinds(src.as_bytes(), &sections)
+                .fixed
+                .contains(PLAIN_TEXT_CHUNK_KIND);
+            let built_one = built(src, 4000)
+                .nodes
+                .iter()
+                .any(|n| n.core.kind.as_str() == PLAIN_TEXT_CHUNK_KIND);
+            assert_eq!(planned, built_one, "{src:?}");
         }
     }
 
