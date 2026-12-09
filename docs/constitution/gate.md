@@ -470,7 +470,7 @@ and runs only what it selects.
   lines. The root `Cargo.toml` must move `[workspace.package] version`. Beyond it, a workspace
   member's or `app/src-tauri`'s manifest may move only `[package] version` and a path
   dependency's `version`; the root lock and `app/src-tauri/Cargo.lock` only the `version` of
-  their path packages, every one that was at the old version; and `app/package.json` and
+  their path packages, every one that inherits the shared version; and `app/package.json` and
   `app/src-tauri/tauri.conf.json` only their `version`, and both must move. Each moves from the
   old shared version to the new one, the same everywhere. Any other difference, or any other file
   (the phone app's version files and manifests among them), and the change selects as any change
@@ -480,12 +480,14 @@ and runs only what it selects.
   steps (the format checks and the locked reads), `deps-security`, the `build` job (`cargo
   build --locked --workspace --all-features`, then `cargo build --locked` of each app manifest in
   its own sibling folder), and the `test` job for the packages whose tracked Rust files outside
-  `xtask/` name `CARGO_PKG_VERSION`, with their dependents, as the gate map selects them for
-  those files. Those tests stay because a bump is not free of behaviour: `hylla-checks` and
-  `hylla-deps` store the version in the provenance of edges, so the first ingest after a bump
-  rewrites those edges and an ingest checkpoint's digest moves; `hylla-mcp`, `lane` and the
-  launcher report it. No clippy or doc runs; the summary names every other job NOT SELECTED with
-  the bump.
+  `xtask/` read the package version directly or through clap, with their dependents, as the gate
+  map selects them for those files. `hylla-checks` and `hylla-deps` store the version in edge
+  provenance, so the first ingest after a bump rewrites those edges and an ingest checkpoint's
+  digest moves. `hylla-sessions` uses the version for its ingest build stamp. `hylla-cli`,
+  `hylla-mcp` and the launcher report it. Only the readers inherit the shared version; every other
+  workspace member keeps its own fixed version (a test in `xtask/src/version_bump.rs` holds
+  this), so a bump rebuilds only the readers and the members that depend on them. No clippy or
+  doc runs; the summary names every other job NOT SELECTED with the bump.
 - **Unknown runs everything:** a path no rule names, `.github/` and the gate's own code under
   `xtask/` run every tier. The gate's own code is what a hosted job runs or plans with: the module of
   each `cargo xtask` command a hosted workflow starts (`ci-job`, `gate-plan`, `build-trim`), every
