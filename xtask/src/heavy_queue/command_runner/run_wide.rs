@@ -1112,7 +1112,8 @@ pub(super) mod tests {
         /// Events to deliver in order. Exit reparents the leader's children.
         pub(in crate::heavy_queue::command_runner) events: std::collections::VecDeque<Event>,
         /// Closes the fake output on the next group listing, independently of notifications.
-        pub(in crate::heavy_queue::command_runner) eof_on_listing: Option<std::sync::mpsc::Sender<std::io::Result<()>>>,
+        pub(in crate::heavy_queue::command_runner) eof_on_listing:
+            Option<std::sync::mpsc::Sender<std::io::Result<()>>>,
         tokens: BTreeSet<i32>,
         names: BTreeMap<i32, String>,
         fail_children: bool,
