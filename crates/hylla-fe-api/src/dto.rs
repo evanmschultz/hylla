@@ -313,6 +313,13 @@ pub enum FeError {
         /// Which inventoried input vector retrieval had to refuse.
         refusal: VectorRefusal,
     },
+    /// A search request's `mode`, `k` and `scope` do not form a search; the
+    /// text says what to change.
+    #[error("search refused: {reason}")]
+    SearchModeInvalid {
+        /// What to change.
+        reason: &'static str,
+    },
     /// A declared bound was zero. A neighbour count is the caller's explicit
     /// bound, and a defaulted or clamped one is a silent cap, which is
     /// forbidden.
@@ -321,14 +328,6 @@ pub enum FeError {
         /// The wire path of the zero bound.
         field: &'static str,
     },
-    /// Vector retrieval needs the host's declared embedding route to embed the
-    /// query, and this host has none. Hylla chooses no provider, so the only
-    /// honest answer is a refusal — never a keyword answer wearing a vector
-    /// request's 200.
-    #[error(
-        "vector mode needs a content-embedding declaration; this host has none, so the query cannot be embedded"
-    )]
-    VectorModeUndeclaredEmbedding,
     /// Vector retrieval over an artifact whose latest ingest was
     /// structural-only. It holds no embeddings, so an empty answer would read as
     /// "nothing matches" when nothing COULD match.
@@ -350,14 +349,6 @@ pub enum FeError {
         /// Every structural-only artifact@branch in the corpus.
         artifacts: Vec<String>,
     },
-    /// Embedding the query text failed; branch on the wrapped variant.
-    #[error(transparent)]
-    QueryEmbedding(#[from] hylla_llm::LlmError),
-    /// The embedder returned no vector for the query. Order-preserving `embed`
-    /// owes one row per input, so an empty answer is a provider contract
-    /// breach, not an empty result set.
-    #[error("the embedder returned no vector for the query")]
-    EmptyQueryEmbedding,
 }
 
 /// Mints [`VectorRefusal`]'s variants, its iterable inventory and its
@@ -497,7 +488,8 @@ pub struct NodeSourceQuery {
     pub id: NodeId,
 }
 
-/// How many neighbours a declared vector search retrieves.
+/// How many neighbours a declared vector search retrieves: the older spelling
+/// of `"mode": "vector"` with `k` beside it.
 ///
 /// `k` is a REQUIRED plain `u32` with no serde default: a neighbour count is
 /// the caller's explicit bound, and a defaulted one is a forbidden silent
@@ -508,6 +500,65 @@ pub struct NodeSourceQuery {
 pub struct VectorMode {
     /// Nearest-neighbour count to retrieve. Strictly positive.
     pub k: u32,
+}
+
+/// A search mode by name, as the board's search names its modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchModeName {
+    /// Keyword retrieval, paged: the default.
+    Keyword,
+    /// Nearest neighbours by meaning; needs `k`.
+    Vector,
+    /// Keyword and meaning side by side, fused into one ranked page; needs
+    /// `k`.
+    Mixed,
+}
+
+/// A search request's `mode`: a name, or the older `{"k": n}` for vector.
+///
+/// Read by hand rather than as an untagged enum, so a bad value is refused
+/// naming what is wrong in it (an unknown name, a missing or unknown key)
+/// instead of "matches no variant".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum SearchMode {
+    /// `keyword`, `vector` or `mixed`; vector and mixed take `k` beside it.
+    Named(SearchModeName),
+    /// Vector search for `k` neighbours.
+    Vector(VectorMode),
+}
+
+impl<'de> Deserialize<'de> for SearchMode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        match serde_json::Value::deserialize(deserializer)? {
+            name @ serde_json::Value::String(_) => SearchModeName::deserialize(name)
+                .map(Self::Named)
+                .map_err(D::Error::custom),
+            object @ serde_json::Value::Object(_) => VectorMode::deserialize(object)
+                .map(Self::Vector)
+                .map_err(D::Error::custom),
+            other => Err(D::Error::custom(format!(
+                "`mode` is `keyword`, `vector`, `mixed` or {{\"k\": n}}, not {other}"
+            ))),
+        }
+    }
+}
+
+impl SearchMode {
+    /// The mode as the core reads it.
+    #[must_use]
+    pub fn request(self) -> hylla_search::ModeRequest {
+        match self {
+            Self::Named(name) => hylla_search::ModeRequest::Named(match name {
+                SearchModeName::Keyword => hylla_search::SearchModeName::Keyword,
+                SearchModeName::Vector => hylla_search::SearchModeName::Vector,
+                SearchModeName::Mixed => hylla_search::SearchModeName::Mixed,
+            }),
+            Self::Vector(VectorMode { k }) => hylla_search::ModeRequest::VectorK(k),
+        }
+    }
 }
 
 /// A [`crate::api::FeApi::search`] request.
@@ -552,10 +603,15 @@ pub struct SearchRequest {
     /// Resume a previously-truncated page from this cursor.
     #[serde(default)]
     pub after: Option<hylla_model::Cursor>,
-    /// Retrieval mode. Absent = keyword — never a defaulted `k`, and never a
-    /// silently-chosen mode.
+    /// Retrieval mode: `keyword`, `vector` or `mixed`, or the older
+    /// `{"k": n}` for vector. Absent = keyword — never a defaulted `k`, and
+    /// never a silently-chosen mode.
     #[serde(default)]
-    pub mode: Option<VectorMode>,
+    pub mode: Option<SearchMode>,
+    /// Hits a `vector` or `mixed` search returns. Required by them, refused
+    /// by keyword search, which pages.
+    #[serde(default)]
+    pub k: Option<u32>,
 }
 
 impl SearchRequest {
@@ -595,6 +651,39 @@ impl SearchRequest {
             snapshot: self.snapshot,
             after: self.after,
             page_rows: None,
+        }
+    }
+}
+
+/// A [`crate::api::FeApi::search`] answer: one page of hits, and the mark when
+/// its meaning search could not run. The page is flattened, so the wire keeps
+/// `items`, `next_cursor` and `truncated` at the top level. A mixed search's
+/// hits each carry `reasons`: which half found it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SearchAnswer {
+    /// The hits.
+    #[serde(flatten)]
+    pub page: hylla_model::Page<hylla_search::RankedHit>,
+    /// Set when vector or mixed mode could not run its meaning search: the
+    /// hits are then keyword hits, and this says why. Omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limited: Option<hylla_search::Limited>,
+}
+
+impl SearchAnswer {
+    /// An answer of single-mode hits.
+    #[must_use]
+    pub fn of(
+        page: hylla_model::Page<hylla_model::SearchHit>,
+        limited: Option<hylla_search::Limited>,
+    ) -> Self {
+        Self {
+            page: hylla_model::Page {
+                items: page.items.into_iter().map(Into::into).collect(),
+                next_cursor: page.next_cursor,
+                truncated: page.truncated,
+            },
+            limited,
         }
     }
 }
