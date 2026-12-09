@@ -234,13 +234,12 @@ async fn a_work_open_refuses_every_other_stamp_above_the_corpus_version() {
     }
 }
 
-/// A board file at each Legacy stamp opens Legacy in the work role, ends at
-/// the corpus version, and holds exactly the schema the role-free path gives.
+/// At each Legacy stamp the corpus and board schemas differ only by the
+/// two nullable endpoint columns and the incoming endpoint index.
 #[tokio::test]
 async fn a_legacy_board_file_opens_exactly_as_the_corpus_path_opens_it() {
     for found in 0..=CORPUS_SCHEMA_VERSION {
         let dir = tempfile::tempdir().expect("dir");
-        let mut shapes = Vec::new();
         for role in [StoreRole::Corpus, StoreRole::Work] {
             let path = dir.path().join(format!("{role:?}.db"));
             let first = open(&path, role).await;
@@ -261,9 +260,20 @@ async fn a_legacy_board_file_opens_exactly_as_the_corpus_path_opens_it() {
                 !legacy_objects(&path).is_empty(),
                 "a Legacy file keeps its index and projections"
             );
-            shapes.push(master(&path));
         }
-        assert_eq!(shapes[0], shapes[1], "stamp {found}");
+        // Apply precisely the permitted delta to the disposable board fixture.
+        // Plain DDL (no IF NOT EXISTS) also fails if the board already has it.
+        let board_path = dir.path().join(format!("{:?}.db", StoreRole::Work));
+        let board = rusqlite::Connection::open(&board_path).expect("fixture");
+        board
+            .execute_batch(
+                "ALTER TABLE edges ADD COLUMN from_row TEXT;
+             ALTER TABLE edges ADD COLUMN to_row TEXT;
+             CREATE INDEX idx_edges_to_row ON edges(to_row);",
+            )
+            .expect("endpoint columns and index must be absent from the legacy board");
+        let corpus_path = dir.path().join(format!("{:?}.db", StoreRole::Corpus));
+        assert_eq!(master(&corpus_path), master(&board_path), "stamp {found}");
     }
 }
 

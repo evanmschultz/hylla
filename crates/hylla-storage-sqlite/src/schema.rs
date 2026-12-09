@@ -75,51 +75,24 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Sqli
         .any(|name| name == column))
 }
 
-/// The endpoint lookup is independent of the edge's scope. In particular an
-/// artifact member can express a corpus sense. Keep the point lookup indexed
-/// in both fresh batches and single-row writes.
-fn endpoint_row_sql() -> String {
-    let row = |end| {
-        format!(
-            "(SELECT uuid FROM nodes WHERE node_id = NEW.{end}_id
-        AND snapshot_start <= NEW.snapshot_start
-        AND (snapshot_end IS NULL OR NEW.snapshot_start < snapshot_end)
-        ORDER BY snapshot_start DESC LIMIT 1)"
-        )
-    };
-    let fill = format!(
-        "UPDATE edges SET from_row = {}, to_row = {} WHERE uuid = NEW.uuid;",
-        row("from"),
-        row("to")
-    );
-    // Restating an edge at the same start is an upsert, even when only its
-    // provenance changes. The fill itself touches none of the triggering fields.
-    format!(
-        "CREATE INDEX IF NOT EXISTS idx_edges_to_row ON edges(to_row);
-        CREATE INDEX IF NOT EXISTS idx_nodes_endpoint_window ON nodes(node_id, snapshot_start);
-        CREATE TRIGGER IF NOT EXISTS edge_endpoint_insert AFTER INSERT ON edges
-        BEGIN {fill} END;
-        CREATE TRIGGER IF NOT EXISTS edge_endpoint_restate AFTER UPDATE OF
-        from_id, to_id, snapshot_start, algo_provenance ON edges BEGIN {fill} END;"
-    )
-}
+const ENDPOINT_INDEX_SQL: &str = "CREATE INDEX IF NOT EXISTS idx_edges_to_row ON edges(to_row);";
 
 fn endpoint_rows_current(conn: &Connection) -> Result<bool, SqliteError> {
     Ok(columns_present(conn, "edges", ["from_row", "to_row"])?
-        && objects_current(conn, &endpoint_row_sql())?)
+        && objects_current(conn, ENDPOINT_INDEX_SQL)?)
 }
 
 fn ensure_endpoint_rows(conn: &mut Connection) -> Result<(), SqliteError> {
     if endpoint_rows_current(conn)? {
         return Ok(());
     }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (tx, _) = begin_checked_write(conn, StoreRole::Corpus)?;
     for column in ["from_row", "to_row"] {
         if !has_column(&tx, "edges", column)? {
             tx.execute(&format!("ALTER TABLE edges ADD COLUMN {column} TEXT"), ())?;
         }
     }
-    tx.execute_batch(&endpoint_row_sql())?;
+    tx.execute_batch(ENDPOINT_INDEX_SQL)?;
     Ok(tx.commit()?)
 }
 
@@ -4946,9 +4919,10 @@ END;"
                 "idx_edges_high_water",
                 "idx_edges_into",
                 "idx_edges_open_by_to",
-                "idx_edges_opened"
+                "idx_edges_opened",
+                "idx_edges_to_row"
             ],
-            "the legacy index survives and temporal read indexes are added after rebuild"
+            "the rebuild preserves the legacy index and installs the temporal and endpoint indexes"
         );
         let edges = hydrated_edges(&storage, &edge).await;
         assert_eq!(edges.len(), 1, "legacy edge survives the rebuild");

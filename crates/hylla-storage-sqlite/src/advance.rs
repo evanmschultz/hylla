@@ -1239,6 +1239,7 @@ fn validate_and_plan_edge_close(
 /// op in the fold has passed its read-plan leg.
 fn execute_edge_plan(
     tx: &Connection,
+    role: crate::StoreRole,
     layout: Layout,
     op: &WorkingSetOp,
     plan: &EdgePlan,
@@ -1257,7 +1258,7 @@ fn execute_edge_plan(
             let veracity = edge.veracity.map(f64::from);
             let (span_ordinal, span_start, span_end) = crate::apply::span_columns(edge)?;
             tx.execute(
-                edge_rows::INSERT_WORKING_SQL,
+                edge_rows::working_edge_insert_sql(role),
                 rusqlite::params![
                     scope_kind,
                     artifact_id,
@@ -1569,7 +1570,8 @@ impl SqliteStorage {
                             }
                         }
                         OpPlan::Edge(edge_plan) => {
-                            let windows_closed = execute_edge_plan(&tx, layout, op, edge_plan)?;
+                            let windows_closed =
+                                execute_edge_plan(&tx, role, layout, op, edge_plan)?;
                             WorkingAdvanceReport {
                                 new_snapshot: edge_plan.new_snapshot,
                                 // Edge legs never carry a node first-edit (no committed→

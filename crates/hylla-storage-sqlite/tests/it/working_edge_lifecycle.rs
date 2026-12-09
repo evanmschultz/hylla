@@ -140,6 +140,57 @@ async fn edges_at(store: &SqliteStorage, a: &ArtifactRef, pred: SnapshotPredicat
         .await
 }
 
+#[tokio::test]
+async fn working_edge_open_records_present_endpoint_rows_and_keeps_missing_targets() {
+    let (store, a) = fresh().await;
+    let scope = Scope::Artifact(a.clone());
+    let committed = Snapshot::committed(2).unwrap().value();
+    let working = Snapshot::working(2, 1).unwrap().value();
+    store
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: vec![],
+            edges: vec![],
+            nodes: vec![
+                located_node(&a, "src", committed, "source"),
+                located_node(&a, "dst", committed, "target"),
+            ],
+        })
+        .await
+        .unwrap();
+    let src = id_of(&a, "src");
+    let src_row = store.node_windows(&scope, &src).await.unwrap()[0]
+        .uuid
+        .clone();
+    let dst_row = store.node_windows(&scope, &id_of(&a, "dst")).await.unwrap()[0]
+        .uuid
+        .clone();
+    store
+        .advance_working_set(
+            ["dst", "missing"]
+                .map(|to| {
+                    WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                        edge: edge_at(&a, "src", to, working),
+                    })
+                })
+                .into(),
+        )
+        .await
+        .unwrap();
+    for (to, expected) in [("dst", Some(dst_row)), ("missing", None)] {
+        let rows = store
+            .edge_windows(&scope, &src, &id_of(&a, to), "depends_on", Some("imports"))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "working edge to {to} must be written");
+        assert_eq!(
+            store.edge_endpoint_rows(&rows[0].uuid).await.unwrap(),
+            Some((Some(src_row.clone()), expected)),
+            "endpoint pair for {to}"
+        );
+    }
+}
+
 /// mint(EdgeOpen) → promote: an OPEN working edge re-stamps to committed(N+1)
 /// (present at HEAD, no working residue); a CLOSED working edge (open-then-close
 /// mid-session) is DELETED. Folded promote counts include the edge rows.
