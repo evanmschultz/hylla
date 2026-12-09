@@ -371,9 +371,13 @@ jobs:
                           grep -qx "$job=true" "$RUNNER_TEMP/plan" || { echo "::error::the plan of every job left out $job"; exit 1; }
                       done
                       # Docs, the archive and the shards each consume a different plan output.
-                      grep -Fqx 'archive_packages=--workspace' "$RUNNER_TEMP/plan" || { echo '::error::full plan narrowed the archive'; exit 1; }
-                      grep -Fqx 'test_filter=not group(=timing)' "$RUNNER_TEMP/plan" || { echo '::error::full plan narrowed the test filter'; exit 1; }
-                      grep -qx 'test_packages=--workspace' "$RUNNER_TEMP/plan" || { echo "::error::the plan of every job left out a package's docs"; exit 1; }
+                      for expected in 'archive_packages=--workspace' 'test_filter=not group(=timing)' 'test_packages=--workspace'; do
+                          key=${expected%%=*}
+                          if [[ "$(grep "^${key}=" "$RUNNER_TEMP/plan")" != "$expected" ]]; then
+                              echo "::error::the full plan must emit exactly one $expected"
+                              exit 1
+                          fi
+                      done
                       if [[ "$(grep '^frontend_selection=' "$RUNNER_TEMP/plan")" != 'frontend_selection={"app":"full","mobile":"full","real_programs":true}' ]]; then
                           echo "::error::the full plan must run both frontend suites and real-programs"
                           exit 1
