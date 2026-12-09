@@ -170,6 +170,35 @@ fn raw_ask(socket: &Path, body: &[u8]) -> AgentLaunchAnswer {
 }
 
 #[test]
+fn terminal_start_reports_an_old_daemons_unknown_tag_as_too_old() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let listener = UnixListener::bind(&socket).expect("private peer");
+    let peer = thread::spawn(move || {
+        let mut stream = accept_within(&listener);
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        for tag in [Tag::Hello, Tag::TerminalStart] {
+            assert_eq!(proto::read_frame(&mut stream).unwrap().unwrap().0, tag);
+        }
+        let message = "the session daemon cannot read a frame on this connection: unknown frame tag 53; any session keeps running".to_owned();
+        proto::write_json(&mut stream, Tag::Refused, &Refused { message }).unwrap();
+    });
+    let ask = proto::TerminalStartAsk {
+        name: "example".into(),
+        folder: "/".into(),
+        command: proto::TerminalStartCommand::Shell(":".into()),
+        space: None,
+        asker: None,
+    };
+    let answer = hylla_sessions::terminal_start(&socket, &ask, TIMEOUT);
+    peer.join().unwrap();
+    assert!(
+        matches!(answer, Err(AgentLaunchError::TooOld(_))),
+        "{answer:?}"
+    );
+}
+
+#[test]
 fn terminal_start_recognizes_its_own_ask_and_refuses_unknown_fields() {
     use std::io::Write;
 
