@@ -334,12 +334,43 @@ fn command_refused(code: &str, words: impl Into<String>) -> TerminalStartAnswer 
     }
 }
 
+/// Keep the original command for the log, apart from the bytes sent to the terminal.
+fn command_line(
+    command: hylla_sessions::proto::TerminalStartCommand,
+) -> Result<(String, Vec<u8>), TerminalStartAnswer> {
+    use hylla_sessions::proto::TerminalStartCommand;
+
+    let (original, line) = match command {
+        TerminalStartCommand::Shell(line) => (format!("{line:?}"), line.into_bytes()),
+        TerminalStartCommand::Words(words) => {
+            if words.first().is_none_or(String::is_empty) {
+                return Err(command_refused(
+                    "invalid-command",
+                    "the program name must not be empty",
+                ));
+            }
+            let mut line = Vec::new();
+            for word in &words {
+                if !line.is_empty() {
+                    line.push(b' ');
+                }
+                crate::launch_line::quote(&mut line, word.as_bytes());
+            }
+            (format!("{words:?}"), line)
+        }
+    };
+    if let Some(why) = crate::open_and_type::refusal(&line, OPEN_WITHIN) {
+        return Err(command_refused("invalid-command", why.to_string()));
+    }
+    Ok((original, line))
+}
+
 impl Asks {
     fn start_command(
         &self,
         ask: TerminalStartAsk,
     ) -> Result<TerminalStartAnswer, TerminalStartAnswer> {
-        use crate::open_and_type::{Outcome, open_and_type, refusal};
+        use crate::open_and_type::{Outcome, open_and_type};
         let forbidden = ['\0', '\r', '\n'];
         if ask.folder.contains(forbidden) {
             return Err(command_refused(
@@ -360,21 +391,7 @@ impl Asks {
                 "folder must be an existing directory",
             ));
         }
-        if ask.command.contains(forbidden) {
-            return Err(command_refused(
-                "invalid-command",
-                "command cannot contain NUL, CR or LF",
-            ));
-        }
-        if ask.command.trim().is_empty() {
-            return Err(command_refused(
-                "invalid-command",
-                "command must not be blank",
-            ));
-        }
-        if let Some(why) = refusal(ask.command.as_bytes(), OPEN_WITHIN) {
-            return Err(command_refused("invalid-command", why.to_string()));
-        }
+        let (original, line) = command_line(ask.command)?;
         let run = self
             .runtimes
             .runner_within(SETTINGS_WAIT)
@@ -408,13 +425,13 @@ impl Asks {
             terminal_identity(&dirs).map_err(|e| command_refused("no-terminal-id", e))?;
         let mut env = shell_env(&account, &dirs);
         env.push((TERMINAL_IDENTITY_VAR.into(), identity));
-        let mut chars = ask.command.chars();
+        let mut chars = original.chars();
         let mut shown: String = chars.by_ref().take(512).collect();
         if chars.next().is_some() {
             shown.push_str(" [truncated]");
         }
         (self.sink)(&format!(
-            "hylla-core: terminal start: asker={:?} terminal={terminal} name={:?} folder={:?} command={shown:?}",
+            "hylla-core: terminal start: asker={:?} terminal={terminal} name={:?} folder={:?} command={shown}",
             ask.asker.as_deref().unwrap_or("cli"),
             ask.name,
             ask.folder
@@ -431,7 +448,7 @@ impl Asks {
             name: Some(ask.name),
             name_max_chars: Some(bounds.name_max_chars.get()),
         };
-        let outcome = open_and_type(&self.socket, open, ask.command.as_bytes(), OPEN_WITHIN);
+        let outcome = open_and_type(&self.socket, open, &line, OPEN_WITHIN);
         Ok(match outcome {
             Outcome::Typed => TerminalStartAnswer::Opened {
                 terminal,

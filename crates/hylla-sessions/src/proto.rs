@@ -572,13 +572,21 @@ pub struct Refused {
     pub message: String,
 }
 
+/// A board shell line or the literal words supplied to the CLI.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TerminalStartCommand {
+    Shell(String),
+    Words(Vec<String>),
+}
+
 /// Open a named terminal and run a command. `asker` is a label, not a credential.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TerminalStartAsk {
     pub name: String,
     pub folder: String,
-    pub command: String,
+    pub command: TerminalStartCommand,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

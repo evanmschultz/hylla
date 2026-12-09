@@ -255,20 +255,11 @@ fn act(
             command,
         } => {
             use hylla_sessions::{AgentLaunchError, TerminalStartAnswer, TerminalStartAsk};
-            anyhow::ensure!(
-                command.first().is_some_and(|word| !word.is_empty()),
-                "the program name must not be empty"
-            );
-            let line = command
-                .iter()
-                .map(|word| format!("'{}'", word.replace('\'', "'\\''")))
-                .collect::<Vec<_>>()
-                .join(" ");
             let ask = TerminalStartAsk {
                 name,
                 folder,
                 space,
-                command: line,
+                command: hylla_sessions::proto::TerminalStartCommand::Words(command),
                 asker: None,
             };
             match hylla_sessions::terminal_start(socket, &ask, timeout) {

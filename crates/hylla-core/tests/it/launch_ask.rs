@@ -464,7 +464,7 @@ fn a_named_terminal_start_refuses_invalid_input_before_opening_a_tab() {
             } else {
                 rig.root().join(folder).to_str().expect("utf-8").to_owned()
             },
-            command: command.to_owned(),
+            command: hylla_sessions::proto::TerminalStartCommand::Shell(command.to_owned()),
             space: None,
             asker: None,
         };
@@ -494,7 +494,9 @@ fn a_named_terminal_start_runs_each_command_once_and_reports_the_prior_number() 
         let ask = TerminalStartAsk {
             name: "build".to_owned(),
             folder: lane.to_str().expect("utf-8").to_owned(),
-            command: format!("/usr/bin/tty >> \"${{HYLLA_DATA_DIR:?}}/{mark}-commands\""),
+            command: hylla_sessions::proto::TerminalStartCommand::Shell(format!(
+                "/usr/bin/tty >> \"${{HYLLA_DATA_DIR:?}}/{mark}-commands\""
+            )),
             space: None,
             asker: None,
         };
@@ -546,6 +548,38 @@ fn a_named_terminal_start_runs_each_command_once_and_reports_the_prior_number() 
         .expect("list agent records");
     assert!(records.items.is_empty());
     assert!(rig.prompt_files().is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn named_terminal_words_reach_the_accounts_login_shell() {
+    use hylla_sessions::proto::TerminalStartCommand;
+    use hylla_sessions::{TerminalStartAnswer, TerminalStartAsk, terminal_start};
+
+    let rig = Rig::with_shell(true, Shell::Zsh);
+    let recorder = rig.root().join("record words");
+    program(
+        &recorder,
+        "#!/bin/sh\nprintf '<%s>' \"$@\" > words.tmp && /bin/mv words.tmp words\n",
+    );
+    let mut words = vec![recorder.to_str().unwrap().to_owned()];
+    words.extend(["two words", "", "$HOME", "it's", "end\\", "next", ""].map(str::to_owned));
+    let ask = TerminalStartAsk {
+        name: "words".into(),
+        folder: rig.root().to_str().unwrap().into(),
+        command: TerminalStartCommand::Words(words),
+        space: None,
+        asker: None,
+    };
+    let answer = terminal_start(&rig.socket, &ask, CONNECT).expect("terminal start answer");
+    assert!(
+        matches!(answer, TerminalStartAnswer::Opened { .. }),
+        "{answer:?}"
+    );
+    assert_eq!(
+        rig.wait_for("words"),
+        "<two words><><$HOME><it's><end\\><next><>"
+    );
 }
 
 fn code_of(answer: &AgentLaunchAnswer) -> Option<&str> {

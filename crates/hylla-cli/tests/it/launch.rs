@@ -89,18 +89,11 @@ async fn terminal_start_preserves_words_and_reports_same_name_terminals() {
     assert_eq!(ask.space.as_deref(), Some("work"));
     assert_eq!(ask.asker, None);
 
-    // Use a noninteractive interpreter with no inherited environment or terminal. A lexical
-    // split alone would also accept an unquoted $HOME, which a shell expands.
-    let printed = Command::new("/bin/sh")
-        .env_clear()
-        .env("HOME", root.path())
-        .current_dir(&folder)
-        .args(["-c", &ask.command])
-        .output()
-        .expect("interpret the fixture's printf command");
-    let stderr = String::from_utf8_lossy(&printed.stderr);
-    assert!(printed.status.success(), "{stderr}");
-    assert_eq!(printed.stdout, b"<two words><><$HOME><it's>");
+    assert_eq!(
+        serde_json::to_value(&ask.command).expect("command on the wire"),
+        serde_json::json!(["printf", "<%s>", "two words", "", "$HOME", "it's"]),
+        "only the core renders command words for the login shell"
+    );
     let report: Value = serde_json::from_slice(&output.stdout).expect("terminal report");
     assert_eq!(report["terminal"], 57, "{report}");
     assert_eq!(

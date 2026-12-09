@@ -541,7 +541,7 @@ fn start(
     let ask = TerminalStartAsk {
         name: params.name,
         folder: params.folder,
-        command: params.command,
+        command: hylla_sessions::proto::TerminalStartCommand::Shell(params.command),
         space: params.space,
         asker: Some(asker),
     };
