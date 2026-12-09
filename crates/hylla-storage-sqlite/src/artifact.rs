@@ -29,7 +29,7 @@ impl SqliteStorage {
     /// outside any `ChangeSet::validate` path must reject a phantom key BEFORE any
     /// statement runs (ZERO effect), or [`SqliteError::Backend`] on a SQLite driver
     /// failure.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn upsert_artifact(
         &self,
@@ -111,7 +111,7 @@ impl SqliteStorage {
     /// indeterminate. [`SqliteError::CorruptRow`] reports the impossible case where
     /// the single-row `RETURNING` statement yields zero or any count other than one
     /// after its cursor is fully drained.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn advance_artifact_latest_version(
         &self,
@@ -234,7 +234,7 @@ impl SqliteStorage {
     /// outside any `ChangeSet::validate` path must reject a phantom key BEFORE any
     /// statement runs (ZERO effect), or [`SqliteError::Backend`] on a SQLite driver
     /// failure.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), SqliteError> {
         r.validate().map_err(|e| {

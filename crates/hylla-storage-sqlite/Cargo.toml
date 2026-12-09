@@ -26,6 +26,8 @@ thiserror = { workspace = true }
 libc = "=0.2.186"
 
 [dev-dependencies]
+# Schedule a second opener's commit at the table lookup, without timing a race.
+rusqlite = { workspace = true, features = ["hooks"] }
 hylla-test-support = { path = "../hylla-test-support" }
 # WHY the feature: this crate's unit tests arrange and inspect a store with raw statements.
 hylla-sqlite = { path = "../hylla-sqlite", features = ["raw"] }

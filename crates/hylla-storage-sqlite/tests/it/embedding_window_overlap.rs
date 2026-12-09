@@ -135,6 +135,16 @@ async fn second_conn(path: &std::path::Path) -> rusqlite::Connection {
     rusqlite::Connection::open(path).expect("second connection")
 }
 
+/// Stamps a hand-made older table shape at the corpus version, the stamp a
+/// file of that shape carries: a file with tables and no stamp is refused.
+fn stamp_seeded_shape_current(conn: &rusqlite::Connection) {
+    conn.execute_batch(&format!(
+        "PRAGMA user_version = {}",
+        hylla_storage_sqlite::schema::CORPUS_SCHEMA_VERSION
+    ))
+    .expect("stamp the seeded shape current");
+}
+
 /// A stored unit vector at this file's width: each component's little-endian
 /// `f32` bytes, which is the form the adapter itself writes.
 fn stored_unit_vector() -> Vec<u8> {
@@ -460,6 +470,7 @@ async fn migration_leaves_disjoint_embedding_windows() {
              )",
         )
         .expect("seed a clean pre-WG6 table");
+        stamp_seeded_shape_current(&conn);
         for node_id in ["legacy/one", "legacy/two"] {
             conn.execute(
                 "INSERT INTO node_embeddings VALUES \
@@ -538,6 +549,7 @@ async fn a_stale_open_head_is_closed_and_its_successor_opens_abutting() {
              )",
         )
         .expect("seed a clean pre-WG6 table");
+        stamp_seeded_shape_current(&conn);
         conn.execute(
             "INSERT INTO node_embeddings VALUES \
              ('artifact', 'github.com/hylla-io/overlap-reembed', 'main', ?1, ?2)",
