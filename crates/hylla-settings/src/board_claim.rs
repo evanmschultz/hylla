@@ -796,6 +796,11 @@ fn say_holder(file: &mut File, path: &Path) -> Result<(), BoardNameClaimError> {
 /// [`BoardNameClaimError::InvalidName`] for a name no file may carry;
 /// [`BoardNameClaimError::Io`] when the folder or file cannot be used.
 pub fn claim_board_name(dir: &Path, name: &str) -> Result<BoardNameClaim, BoardNameClaimError> {
+    if hylla_config::board_name_refusal(name).is_some() {
+        return Err(BoardNameClaimError::InvalidName {
+            name: name.to_owned(),
+        });
+    }
     let mut file = lock(dir, name)?;
     say_holder(&mut file, &lock_path(dir, name))?;
     Ok(BoardNameClaim {
@@ -979,7 +984,7 @@ where
     Fut: Future<Output = ()>,
 {
     for name in [given, resolved] {
-        if !hylla_config::is_board_name(name) {
+        if hylla_config::board_name_refusal(name).is_some() {
             return Err(BoardNameClaimError::InvalidName {
                 name: name.to_owned(),
             });
@@ -1257,12 +1262,18 @@ mod tests {
                     "serve" => claim_living_board_name(&db, dir.path(), name, name).await,
                     _ => claim_living_agent_name(&db, dir.path(), name, name).await,
                 };
-                assert_eq!(result.is_ok(), name != "system", "{kind} {name}: {result:?}");
+                assert_eq!(
+                    result.is_ok(),
+                    name != "system",
+                    "{kind} {name}: {result:?}"
+                );
             }
         }
         for (given, resolved) in [("system", "helper"), ("helper", "system")] {
-            assert!(matches!(claim_living_agent_name(&db, dir.path(), given, resolved).await,
-                Err(BoardNameClaimError::InvalidName { name }) if name == "system"));
+            assert!(
+                matches!(claim_living_agent_name(&db, dir.path(), given, resolved).await,
+                Err(BoardNameClaimError::InvalidName { name }) if name == "system")
+            );
         }
     }
 

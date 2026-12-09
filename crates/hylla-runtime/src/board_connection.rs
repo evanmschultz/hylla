@@ -420,12 +420,8 @@ async fn resolve_name(
     hylla_work::Author::named(given.to_owned()).map_err(|err| invalid(given, err.to_string()))?;
     let names = settings.board_names().await?;
     let current = names.current(given).to_owned();
-    if !hylla_config::is_board_name(&current) {
-        return Err(invalid(
-            &current,
-            "it holds something other than lowercase ASCII letters, digits, '-', '_' and '.'"
-                .to_owned(),
-        ));
+    if let Some(reason) = hylla_config::board_name_refusal(&current) {
+        return Err(invalid(&current, reason.to_owned()));
     }
     if given == hylla_work::DEVELOPER
         || current == hylla_work::DEVELOPER
@@ -1006,8 +1002,14 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let dirs = data_dirs(&temp);
         let settings = SettingsDb::open_in_memory().await.expect("settings");
-        settings.seed_default_start_rows().await.expect("start rows");
-        settings.seed_default_agent_types().await.expect("agent types");
+        settings
+            .seed_default_start_rows()
+            .await
+            .expect("start rows");
+        settings
+            .seed_default_agent_types()
+            .await
+            .expect("agent types");
         let builder = settings
             .agent_type_list(None)
             .await
@@ -1031,7 +1033,13 @@ mod tests {
         assert!(err.to_string().contains("system"), "{err:?}");
         assert!(!dirs.agent_runs().path.exists());
         assert!(!dirs.board_sessions().path.exists());
-        assert!(settings.board_identity("system").await.expect("identity").is_none());
+        assert!(
+            settings
+                .board_identity("system")
+                .await
+                .expect("identity")
+                .is_none()
+        );
     }
 
     /// A type id no row has is refused before the claim and the run folder. Fails when anything

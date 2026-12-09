@@ -49,10 +49,8 @@ impl BoardAliases {
         let refuse = |reason: String| Err(SettingsError::InvalidBoardNames { reason });
         for (alias, name) in &self.aliases {
             for each in [alias, name] {
-                if !hylla_config::is_board_name(each) {
-                    return refuse(format!(
-                        "{each:?} holds something other than lowercase ASCII letters, digits, '-', '_' and '.'"
-                    ));
+                if let Some(reason) = hylla_config::board_name_refusal(each) {
+                    return refuse(format!("{each:?} {reason}"));
                 }
             }
             if alias == name {
@@ -688,12 +686,10 @@ impl SettingsDb {
         H: Send + 'static,
         W: FnOnce() -> Result<bool, SettingsError> + Send + 'static,
     {
-        if !hylla_config::is_board_name(name) {
+        if let Some(reason) = hylla_config::board_name_refusal(name) {
             return Err(HeldBindError {
                 error: SettingsError::InvalidBoardNames {
-                    reason: format!(
-                        "{name:?} holds something other than lowercase ASCII letters, digits, '-', '_' and '.'"
-                    ),
+                    reason: format!("{name:?} {reason}"),
                 },
                 held: Some(held),
             });
@@ -1067,11 +1063,22 @@ mod tests {
             db.board_aliases_set(sessions.path(), &aliases(&[pair]))
                 .await
                 .expect_err("neither end of an alias may be the core writer");
-            assert_eq!(db.board_aliases().await.expect("aliases"), before, "{pair:?}");
+            assert_eq!(
+                db.board_aliases().await.expect("aliases"),
+                before,
+                "{pair:?}"
+            );
         }
-        assert!(db.board_identity("system").await.expect("identity").is_none());
+        assert!(
+            db.board_identity("system")
+                .await
+                .expect("identity")
+                .is_none()
+        );
         assert_eq!(
-            db.board_author_id("system", "another-id").await.expect("writer"),
+            db.board_author_id("system", "another-id")
+                .await
+                .expect("writer"),
             writer
         );
     }

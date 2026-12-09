@@ -17,9 +17,8 @@ use hylla_settings::{AgentExit, AgentRecord, AgentState, SettingsDb, SettingsErr
 use hylla_work::queue_holder::{HolderObservation, HolderUnknown, observe_session_holder};
 use hylla_work::{Author, EndedHolder, EndedMarks, Reader, Sight, WorkError, WorkGraph};
 
-/// Who writes the marks and the notices of an ended agent's board step: only the core runs it.
-/// No agent may be given this name: the start's check of a given name refuses it.
-pub const CORE_WRITER: &str = "system";
+/// The board's reserved author signs the core's marks and notices.
+pub use hylla_config::BOARD_SYSTEM as CORE_WRITER;
 
 /// Who writes the marks and the notices, and who is told. Both are the caller's choice.
 #[derive(Debug, Clone, Copy)]

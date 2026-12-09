@@ -1769,7 +1769,7 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             return ingest::answer_ingest(id, stream, &core.ingests, ask, INGEST_BEAT);
         }
         Request::AgentEnded(ask) => {
-            // No answer: the handler panicked, and closing tells the asker nothing was taken.
+            // With no answer, the asker cannot know whether the core took the ask.
             let Some(answer) = answer_ended(id, &core.endeds, ask) else {
                 return Ok(());
             };
