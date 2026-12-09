@@ -4316,6 +4316,10 @@ mod tests {
         assert_eq!(code, 1, "{out}");
         assert!(out.contains("FAIL stand-ins"), "{out}");
         assert!(out.contains("SKIP tests"), "{out}");
+        assert!(
+            out.contains("check-mine: 0 passed, 1 failed, 1 skipped"),
+            "{out}"
+        );
     }
 
     #[test]
