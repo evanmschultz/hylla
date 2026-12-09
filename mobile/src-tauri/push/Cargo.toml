@@ -16,4 +16,4 @@ tauri-plugin = { version = "=2.6.3", features = ["build"] }
 
 [dependencies]
 tauri = { version = "=2.12.5", features = [] }
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
