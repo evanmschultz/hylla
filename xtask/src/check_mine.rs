@@ -465,6 +465,18 @@ pub fn derive(
                 .map(str::to_owned)
                 .collect()
         };
+        // These workspace tests ask test support to build a program at run time.
+        if names.iter().any(|n| {
+            matches!(
+                n.as_str(),
+                "hylla-cli" | "hylla-core" | "hylla-fe-api" | "xtask"
+            )
+        }) {
+            checks.push(Check {
+                name: "stand-ins".to_owned(),
+                how: How::Locked(words(&["cargo", "xtask", "stand-ins"]), Vec::new()),
+            });
+        }
         if !names.is_empty() {
             checks.push(Check {
                 name: "tests".to_owned(),
@@ -1332,12 +1344,21 @@ pub fn execute_guarded<D: Borrow<Derived>>(
         let info = format!("the run service client is not at {HEAVY_CLIENT}; nothing ran");
         return stopped(out, CLIENT_CHECK, &info, passed, failed);
     }
+    let mut stand_ins_failed = false;
     for check in &derived.checks {
+        if check.name == "tests" && stand_ins_failed {
+            skipped += 1;
+            writeln!(out, "SKIP tests  0s  the stand-in programs did not build")?;
+            continue;
+        }
         let key = key_for(&check.name, salt);
         let start = Instant::now();
         let outcome = run_one(edge, root, check, &key, &mut online);
         let secs = start.elapsed().as_secs();
         let name = &check.name;
+        if name == "stand-ins" {
+            stand_ins_failed = !matches!(outcome, Outcome::Pass(_));
+        }
         match &outcome {
             Outcome::Pass(info) => {
                 passed += 1;
@@ -1429,7 +1450,10 @@ fn keep_only(derived: &mut Derived, only: &[String]) -> Result<()> {
             known.join(", ")
         );
     }
-    derived.checks.retain(|c| only.contains(&c.name));
+    let tests = only.iter().any(|n| n == "tests");
+    derived
+        .checks
+        .retain(|c| only.contains(&c.name) || (tests && c.name == "stand-ins"));
     Ok(())
 }
 
@@ -1531,6 +1555,7 @@ fn every_name(root: &Path) -> BTreeSet<String> {
     let mut names: BTreeSet<String> = [
         "clippy",
         "rustdoc",
+        "stand-ins",
         "tests",
         "doc-counts",
         "doc-foundation",
@@ -2895,6 +2920,49 @@ mod tests {
         d
     }
 
+    #[test]
+    fn listed_tests_build_stand_ins_first_only_for_reached_consumers() {
+        for (package, needs_build) in [
+            ("hylla-cli", true),
+            ("hylla-core", true),
+            ("hylla-fe-api", true),
+            ("xtask", true),
+            ("unrelated", false),
+        ] {
+            // A whole-gate change tests only the locally changed package.
+            let packages = Packages(
+                vec![pkg(package, "crates/example/", &[])],
+                BTreeMap::new(),
+                BTreeSet::new(),
+            );
+            let mut plan = derived_with(
+                &packages,
+                &[
+                    ".github/workflows/hosted-gate.yml",
+                    "crates/example/src/lib.rs",
+                ],
+                None,
+                &[],
+                |_| {},
+            );
+            keep_only(&mut plan, &strings(&["tests"]))
+                .expect("select tests and their prerequisite");
+            let lines = list_lines(&root(), &plan, "test");
+            let tests = lines
+                .iter()
+                .position(|l| l.starts_with("CHECK tests "))
+                .expect("nextest planned");
+            let build = lines
+                .iter()
+                .position(|l| l.starts_with("CHECK ") && l.ends_with("cargo xtask stand-ins"));
+            if needs_build {
+                assert!(build.is_some_and(|i| i < tests), "{package}: {lines:?}");
+            } else {
+                assert_eq!(build, None, "{package}");
+            }
+        }
+    }
+
     fn heavy_of<'a>(d: &'a Derived, name: &str) -> Option<&'a [String]> {
         d.checks
             .iter()
@@ -2981,6 +3049,7 @@ mod tests {
                         "warnings",
                     ],
                 ),
+                ("stand-ins", &["cargo", "xtask", "stand-ins"]),
                 (
                     "tests",
                     &[
@@ -3054,6 +3123,7 @@ mod tests {
                         "warnings",
                     ],
                 ),
+                ("stand-ins", &["cargo", "xtask", "stand-ins"]),
                 (
                     "tests",
                     &[
@@ -3172,6 +3242,7 @@ mod tests {
                         "warnings",
                     ],
                 ),
+                ("stand-ins", &["cargo", "xtask", "stand-ins"]),
                 (
                     "tests",
                     &[
@@ -3240,6 +3311,7 @@ mod tests {
                         "warnings",
                     ],
                 ),
+                ("stand-ins", &["cargo", "xtask", "stand-ins"]),
                 (
                     "tests",
                     &[
@@ -4231,6 +4303,22 @@ mod tests {
     }
 
     #[test]
+    fn failed_stand_ins_skip_dependent_tests() {
+        let lane = checkout(true);
+        let mut plan = derived(&["xtask/src/gate_map.rs"], None);
+        keep_only(&mut plan, &strings(&["tests"])).expect("tests selected");
+        let mut fake = Fake {
+            ready: true,
+            locked_answers: vec![(1, "build failed".to_owned())],
+            ..Fake::default()
+        };
+        let (code, out) = ran_in(&mut fake, &plan, lane.path());
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("FAIL stand-ins"), "{out}");
+        assert!(out.contains("SKIP tests"), "{out}");
+    }
+
+    #[test]
     fn clippy_and_tests_go_to_the_service_and_rustdoc_to_the_locks_after_them() {
         let lane = checkout(true);
         let d = derived(&["crates/a/src/lib.rs"], None);
@@ -4240,7 +4328,7 @@ mod tests {
                 (Some(0), strings(&["heavy: r1 ok exit 0"])),
                 (Some(0), strings(&["heavy: r2 ok exit 0"])),
             ],
-            locked_answers: vec![(0, String::new())],
+            locked_answers: vec![(0, String::new()); 2],
             ..Fake::default()
         };
         let (code, out) = ran_in(&mut fake, &d, lane.path());
@@ -4257,7 +4345,7 @@ mod tests {
             .collect();
         assert_eq!(
             heavy,
-            ["cm-clippy-s1", "cm-tests-s1", "locked"],
+            ["cm-clippy-s1", "locked", "cm-tests-s1", "locked"],
             "{:?}",
             fake.calls
         );
