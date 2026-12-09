@@ -446,7 +446,9 @@ fn a_named_terminal_start_refuses_invalid_input_before_opening_a_tab() {
     for folder in ["line\nfeed", "carriage\rreturn"] {
         fs::create_dir(rig.root().join(folder)).expect("make the folder with a line break");
     }
+    fs::write(rig.root().join("regular-file"), b"fixture").expect("make a file, not a folder");
     for (case, folder, command, field) in [
+        ("file as folder", "regular-file", ":", "folder"),
         ("relative folder", ".", ":", "folder"),
         ("missing folder", "absent", ":", "folder"),
         ("empty command", "lane", "", "command"),
