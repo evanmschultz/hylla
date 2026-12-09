@@ -101,6 +101,8 @@ impl Holder {
 pub(crate) enum Marked {
     /// It ran to its end and left nothing.
     Done(String),
+    /// The store could not finish the step. A separate end notification may pick it up.
+    StoreFailed(String),
     /// It found the name held: a later try may finish it.
     Again(String),
     /// It failed, found the name held for a cause that stays, gave up for a newer agent of the
@@ -361,7 +363,11 @@ impl Records for Stored {
         let settings = match self.settings().await {
             Ok(Some(settings)) => settings,
             Ok(None) => return not_marked("the settings database is gone"),
-            Err(why) => return not_marked(&why),
+            Err(why) => {
+                return Marked::StoreFailed(format!(
+                    "its unfinished board duties were not marked: {why}"
+                ));
+            }
         };
         match newer_namesake(settings, &ended).await {
             Ok(None) => {}
@@ -371,7 +377,11 @@ impl Records for Stored {
                      duties of that name may be the newer agent's"
                 ));
             }
-            Err(why) => return not_marked(&why),
+            Err(why) => {
+                return Marked::StoreFailed(format!(
+                    "its unfinished board duties were not marked: {why}"
+                ));
+            }
         }
         let marks = self
             .board
@@ -381,6 +391,17 @@ impl Records for Stored {
         match board_step_words(&marks) {
             Ok(words) => Marked::Done(words),
             Err(words) if held => Marked::Again(words),
+            Err(words)
+                if matches!(
+                    marks,
+                    Err(BoardStepError::Open(_)
+                        | BoardStepError::Queue(_)
+                        | BoardStepError::Columns(_)
+                        | BoardStepError::Marks(_))
+                ) =>
+            {
+                Marked::StoreFailed(words)
+            }
             Err(words) => Marked::Left(words),
         }
     }
@@ -530,8 +551,7 @@ fn take_ended<R: Records, P: Pause>(
     run(Box::pin(async move {
         match records.ended_record(short_id.clone()).await {
             Ok(ended) => {
-                mark_with_tries(&*records, &*pause, ASKED, &ended, sink).await;
-                claim.finish();
+                mark_with_tries(&*records, &*pause, ASKED, &ended, sink, claim).await;
             }
             Err(why) => sink(&format!(
                 "hylla-core: BOARD STEP LEFT UNDONE: {ASKED} for the agent record {short_id}, \
@@ -601,8 +621,7 @@ fn tell<R: Records, P: Pause>(
         let ended = holder.ended();
         match running.claim(&ended.short_id) {
             Ok(claim) => {
-                mark_with_tries(&*records, &*pause, &cause, ended, sink).await;
-                claim.finish();
+                mark_with_tries(&*records, &*pause, &cause, ended, sink, claim).await;
             }
             Err(state) => sink(&format!(
                 "hylla-core: {cause}; the board step of the agent record {} of {} {state}, so this end starts no other",
@@ -620,6 +639,7 @@ async fn mark_with_tries<R: Records, P: Pause>(
     cause: &str,
     ended: &Ended,
     sink: fn(&str),
+    claim: Claim,
 ) {
     let mut marked = records.mark_duties(ended.clone()).await;
     let mut tries = 1;
@@ -633,6 +653,9 @@ async fn mark_with_tries<R: Records, P: Pause>(
         tries += 1;
     }
     sink(&marks_line(cause, ended, &marked, tries));
+    if !matches!(marked, Marked::StoreFailed(_)) {
+        claim.finish();
+    }
 }
 
 /// The log line of the end of `session`. An end no record held has its line too, so a settings
@@ -675,7 +698,7 @@ fn marks_line(cause: &str, ended: &Ended, marked: &Marked, tries: usize) -> Stri
         Marked::Done(words) => {
             format!("hylla-core: {cause}, so the agent {name} ({short_id}) has ended: {words}")
         }
-        Marked::Left(words) => format!(
+        Marked::Left(words) | Marked::StoreFailed(words) => format!(
             "hylla-core: BOARD STEP LEFT UNDONE: {cause}, and the agent record {short_id} of \
              {name} stays ended, but {words}"
         ),
@@ -1449,6 +1472,56 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_later_terminal_close_can_mark_after_a_database_failure() {
+        let ended = builder7();
+        let ask = AgentEndedAsk {
+            short_id: ended.short_id.as_str().to_owned(),
+        };
+        let records = Arc::new(Fake::new(
+            Ok(Some(Holder::EndedLately(ended.clone()))),
+            Ok(ended),
+            vec![
+                Marked::StoreFailed("database is locked".to_owned()),
+                Marked::Done("the duty was marked".to_owned()),
+            ],
+        ));
+        let waits = Arc::new(Waits::default());
+        let running = Arc::default();
+        LINES.with(|lines| lines.borrow_mut().clear());
+        let answer = take_ended(Some(here()), &records, &waits, &running, ask, to_lines);
+        assert!(matches!(answer, AgentEndedAnswer::Taken { .. }));
+        LINES.with(|lines| {
+            assert!(
+                lines
+                    .borrow()
+                    .last()
+                    .expect("failure")
+                    .contains("database is locked")
+            )
+        });
+        tell(
+            Some(here()),
+            &records,
+            &waits,
+            &running,
+            "desktop-1",
+            AgentExit::Exited(0),
+            to_lines,
+        );
+        LINES.with(|lines| {
+            assert!(
+                lines
+                    .borrow()
+                    .last()
+                    .expect("catch-up")
+                    .contains("the duty was marked"),
+                "{:?}",
+                lines.borrow()
+            )
+        });
     }
 
     /// Asks the core, as `hylla launch` does, to mark the duties of the record of `root`, with
