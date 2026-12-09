@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Hylla storage: five ways to read it</title>
+<style>
+:root{--bg:#f4f3ef;--panel:#fbfaf8;--fg:#1d1d1f;--muted:#6b6b70;--line:rgba(0,0,0,.09);--accent:#3a5bd9;--hover:rgba(58,91,217,.06);--shadow:0 10px 30px rgba(20,20,40,.07)}
+@media (prefers-color-scheme:dark){:root{--bg:#121215;--panel:#1c1c20;--fg:#ececf0;--muted:#9a9aa3;--line:rgba(255,255,255,.1);--accent:#8ea4ff;--hover:rgba(142,164,255,.08);--shadow:0 10px 30px rgba(0,0,0,.35)}}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg)}
+body{font:16px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:72px 24px}
+main{width:100%;max-width:620px}
+.eyebrow{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin:0 0 10px}
+h1{font:600 clamp(28px,4vw,38px)/1.15 -apple-system,BlinkMacSystemFont,"SF Pro Display",system-ui,sans-serif;letter-spacing:-.02em;margin:0 0 12px}
+.lede{color:var(--muted);margin:0 0 36px;max-width:44ch}
+ul{list-style:none;margin:0;padding:10px;background:var(--panel);border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow)}
+li+li{border-top:1px solid var(--line)}
+a{display:flex;align-items:center;gap:16px;min-height:64px;padding:16px;border-radius:14px;color:inherit;text-decoration:none;transition:background .15s ease}
+a:hover{background:var(--hover)}
+a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.k{flex:none;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:600;color:var(--accent);border:1px solid var(--line)}
+.t{flex:1;min-width:0}
+.n{display:block;font-weight:600;font-size:17px}
+.l{display:block;color:var(--muted);font-size:14px;margin-top:2px}
+.go{color:var(--muted);transition:transform .2s ease}
+a:hover .go{transform:translateX(3px);color:var(--accent)}
+footer{color:var(--muted);font-size:13px;margin-top:20px;text-align:center}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow">Hylla</p>
+  <h1>Storage and concept mapping, five ways</h1>
+  <p class="lede">The same graph in each. Pick one to start; the menu in the corner moves you to another and keeps your place.</p>
+  <nav aria-label="Explainers">
+    <ul>
+      <li><a href="./option-1-learn/index.html"><span class="k">1</span><span class="t"><span class="n">The clear path</span><span class="l">The whole graph on one screen; tap a part and walk it one idea at a time, with lessons and progress.</span></span><span class="go" aria-hidden="true">→</span></a></li>
+      <li><a href="./option-2-atlas/index.html"><span class="k">2</span><span class="t"><span class="n">The atlas</span><span class="l">One map of three lands: zoom is meaning, roads are the links, each tap goes one step deeper.</span></span><span class="go" aria-hidden="true">→</span></a></li>
+      <li><a href="./option-3-walk/index.html"><span class="k">3</span><span class="t"><span class="n">The walk</span><span class="l">Stand on one node like a metro station: parent above, children below, links to the sides.</span></span><span class="go" aria-hidden="true">→</span></a></li>
+      <li><a href="./option-4-machine/index.html"><span class="k">4</span><span class="t"><span class="n">The machine</span><span class="l">Storage as a working machine: inputs, files and readers; press play and watch a run.</span></span><span class="go" aria-hidden="true">→</span></a></li>
+      <li><a href="./option-5-wild/index.html"><span class="k">5</span><span class="t"><span class="n">The surprise</span><span class="l">One index card in the hand, tabs as the ways out, and the whole shelf below it.</span></span><span class="go" aria-hidden="true">→</span></a></li>
+    </ul>
+  </nav>
+  <footer>Works offline. Nothing is fetched.</footer>
+</main>
+<script>
+// Carry a hash on the landing page into whichever option is opened.
+(function(){var h=location.hash;if(!h)return;document.querySelectorAll("nav a").forEach(function(a){a.href=a.getAttribute("href")+h;});})();
+</script>
+</body>
+</html>
