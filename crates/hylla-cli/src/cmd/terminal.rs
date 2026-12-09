@@ -1,4 +1,4 @@
-//! `hylla terminal {list,close}`: the desktop's terminals from a shell, through
+//! `hylla terminal {list,start,close}`: the desktop's terminals from a shell, through
 //! the same terminal service the desktop app, its phone and MCP use.
 //! The service is the one on this data root; another root's terminals are
 //! never reached.
@@ -22,6 +22,18 @@ pub enum TerminalAction {
     /// Lists every terminal: its number, name, the program in its foreground
     /// and that program's folder, its age and how long it has been idle.
     List,
+    /// Starts a named terminal. Pass the program and its arguments after `--`.
+    Start {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        folder: String,
+        #[arg(long)]
+        space: Option<String>,
+        /// Literal words, not a shell expression. The service logs the command.
+        #[arg(last = true, required = true, value_name = "WORD")]
+        command: Vec<String>,
+    },
     /// Ends one terminal by its number. Its shell and everything running in
     /// it are hung up, as when its window closes, and whatever ignores the
     /// hang-up is killed after the declared grace; unsaved work in it is lost.
@@ -59,6 +71,10 @@ pub enum TerminalReport {
         terminals: Vec<TerminalEntry>,
         /// Sessions the service holds that the desktop app did not name.
         other_sessions: Vec<String>,
+    },
+    Started {
+        terminal: u32,
+        other_same_name: Vec<u32>,
     },
     Closed {
         id: u32,
@@ -120,6 +136,20 @@ impl TerminalReport {
                     out.push_str(&format!("\n  (not a desktop terminal) {other}"));
                 }
                 out
+            }
+            Self::Started {
+                terminal,
+                other_same_name,
+            } => {
+                let mut text = format!("started terminal {terminal}");
+                if !other_same_name.is_empty() {
+                    let numbers = other_same_name
+                        .iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>();
+                    text.push_str(&format!("; also named the same: {}", numbers.join(", ")));
+                }
+                text
             }
             Self::Closed {
                 id,
@@ -217,6 +247,52 @@ fn act(
                     .collect(),
                 other_sessions: others.into_iter().map(|l| l.session).collect(),
             })
+        }
+        TerminalAction::Start {
+            name,
+            folder,
+            space,
+            command,
+        } => {
+            use hylla_sessions::{AgentLaunchError, TerminalStartAnswer, TerminalStartAsk};
+            anyhow::ensure!(
+                command.first().is_some_and(|word| !word.is_empty()),
+                "the program name must not be empty"
+            );
+            let line = command
+                .iter()
+                .map(|word| format!("'{}'", word.replace('\'', "'\\''")))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let ask = TerminalStartAsk {
+                name,
+                folder,
+                space,
+                command: line,
+                asker: None,
+            };
+            match hylla_sessions::terminal_start(socket, &ask, timeout) {
+                Ok(TerminalStartAnswer::Opened {
+                    terminal,
+                    other_same_name,
+                }) => Ok(TerminalReport::Started {
+                    terminal,
+                    other_same_name,
+                }),
+                Ok(TerminalStartAnswer::Refused { code, words }) => {
+                    anyhow::bail!("{code}: {words}")
+                }
+                Ok(TerminalStartAnswer::Unknown {
+                    terminal, words, ..
+                }) => anyhow::bail!(
+                    "terminal {terminal}: {words}; check `hylla terminal list` before starting again"
+                ),
+                Err(AgentLaunchError::MayHaveStarted(e)) => anyhow::bail!(
+                    "command may have started: {e}; check `hylla terminal list` before starting again"
+                ),
+                Err(e) => Err(anyhow::Error::new(e)
+                    .context(format!("the terminal service on {}", socket.display()))),
+            }
         }
         TerminalAction::Close { id, yes } => {
             if !yes {
