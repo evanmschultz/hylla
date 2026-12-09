@@ -4196,6 +4196,7 @@ mod tests {
             .execute_batch(&vector_schema_sql(NonZeroU32::new(8).unwrap()))
             .await
             .expect("seed a width-8 node_embeddings table");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
         // Now configure a DIFFERENT width and ensure — must reject.
         storage
             .configure_embedding_dim(NonZeroU32::new(3).unwrap())
@@ -4381,6 +4382,7 @@ mod tests {
             )
             .await
             .expect("seed a lowercase width-8 node_embeddings table");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
         storage
             .configure_embedding_dim(NonZeroU32::new(3).unwrap())
             .expect("configure");
@@ -4546,6 +4548,7 @@ mod tests {
             )
             .await
             .expect("seed a drifted aux-column-first table");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
         storage
             .configure_embedding_dim(NonZeroU32::new(8).unwrap())
             .expect("configure");
@@ -4577,6 +4580,7 @@ mod tests {
             )
             .await
             .expect("seed a present-but-unparseable table");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
         storage
             .configure_embedding_dim(NonZeroU32::new(8).unwrap())
             .expect("configure");
@@ -4674,7 +4678,7 @@ mod tests {
         b.configure_embedding_dim(NonZeroU32::new(16).unwrap())
             .expect("configure b @ 16");
 
-        a.ensure_vector_schema().await.expect("a wins, creates @ 8");
+        a.ensure_schema().await.expect("a initializes the file @ 8");
         let err = b.ensure_vector_schema().await.unwrap_err();
         assert!(
             matches!(
@@ -4979,6 +4983,7 @@ mod tests {
             ))
             .await
             .expect("seed a drifted no-PK table");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
         // Two rows for the SAME identity — the impossible-backfill collision.
         for blob in [AXIS_0_BLOB, AXIS_1_BLOB] {
             storage
@@ -5063,6 +5068,7 @@ mod tests {
             ))
             .await
             .expect("seed a partial WG6 table (no snapshot_end)");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
         storage
             .configure_embedding_dim(NonZeroU32::new(8).unwrap())
             .expect("configure");
@@ -5093,6 +5099,7 @@ mod tests {
             ))
             .await
             .expect("seed snapshot_start-outside-PK table");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
         storage
             .configure_embedding_dim(NonZeroU32::new(8).unwrap())
             .expect("configure");

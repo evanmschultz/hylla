@@ -1455,6 +1455,11 @@ const OPENERS_WITHOUT_THE_FORMAT_CHECK: &[(&str, &str, &str)] = &[
     ),
     (
         "schema.rs",
+        "read_open_format",
+        "a read only: the stamp and presence of tables must come from the same snapshot",
+    ),
+    (
+        "schema.rs",
         "stamp_fresh_file",
         "the open's stamp of a fresh file; it reads the stamp under its own lock",
     ),
