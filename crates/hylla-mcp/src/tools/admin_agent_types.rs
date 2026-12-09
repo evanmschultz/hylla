@@ -1406,8 +1406,8 @@ mod tests {
     }
 
     /// The text before the program in the shipped claude-code start profile.
-    const CLAUDE_BEFORE: &str = "CLAUDE_CONFIG_DIR=$HOME/.claude-hylla \
-        CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000";
+    const CLAUDE_BEFORE: &str =
+        "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000";
     /// The developer's example: fable9, a builder, with a neutral board path.
     const FABLE9_BOARD: &str = "/s/fable9.mcp.json";
     const FIRST_PROMPT: &str = "Read your newest hand-off card.";
