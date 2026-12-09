@@ -217,6 +217,28 @@ mod tests {
     use super::*;
     use crate::{CargoManifestParser, ManifestParser};
 
+    fn check_lock_candidates(
+        file: &str,
+        ecosystem: &str,
+        pin: &LockedDep,
+        other: LockedDep,
+        identity: &str,
+        relative: &str,
+    ) {
+        for (second, expected) in [(pin.clone(), true), (other, false)] {
+            for pins in [[pin.clone(), second.clone()], [second.clone(), pin.clone()]] {
+                assert_eq!(
+                    map_package_file(Path::new(file), ecosystem, &pins, &[]),
+                    expected.then(|| PackageFile {
+                        identity: identity.into(),
+                        path: relative.into()
+                    }),
+                    "{file}: {pins:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn maps_cargo_git_checkout_file() {
         let pins = CargoManifestParser
@@ -229,7 +251,35 @@ source = "git+https://example.org/team/widgets.git#abcd1234567890abcdef123456789
 "#,
             )
             .unwrap();
+        let mut other = pins[0].clone();
+        if let crate::LockSource::Git { url, .. } = &mut other.source {
+            *url = "https://elsewhere.example/team/widgets.git".into();
+        }
+        check_lock_candidates(
+            "/cache/git/checkouts/widgets-0123456789abcdef/abcd123/core/src/lib.rs",
+            "cargo",
+            &pins[0],
+            other,
+            "example.org/team/widgets@abcd1234567890abcdef1234567890abcdef1234",
+            "core/src/lib.rs",
+        );
         for (file, expected) in [
+            (
+                "/cache/git/checkouts/widgets-0123456789abcdef/abcd12/core/src/lib.rs",
+                false,
+            ),
+            (
+                "/cache/git/checkouts/widgets-0123456789abcdef/abcd1234/core/src/lib.rs",
+                true,
+            ),
+            (
+                "/cache/git/checkouts/widgets-0123456789abcde/abcd123/core/src/lib.rs",
+                false,
+            ),
+            (
+                "/cache/git/checkouts/widgets-0123456789abcdez/abcd123/core/src/lib.rs",
+                false,
+            ),
             (
                 "/cache/git/checkouts/widgets-0123456789abcdef/abcd123/core/src/lib.rs",
                 true,
@@ -308,6 +358,17 @@ source = "git+https://example.org/team/widgets.git#abcd1234567890abcdef123456789
         let pins = PoetryManifestParser
             .parse_lock("[[package]]\nname = \"sample-project\"\nversion = \"2.0\"\n")
             .unwrap();
+        let mut other = pins[0].clone();
+        other.source =
+            crate::LockSource::Registry(crate::RegistryId::Named("private.example".into()));
+        check_lock_candidates(
+            "/venv/lib/python3.12/site-packages/sample_project-2.0.dist-info/METADATA",
+            "pypi",
+            &pins[0],
+            other,
+            "pypi.org/sample-project@2.0",
+            "sample_project-2.0.dist-info/METADATA",
+        );
         for (file, expected) in [
             (
                 "/venv/lib/python3.12/site-packages/sample_project-2.0.dist-info/METADATA",
@@ -335,6 +396,18 @@ source = "git+https://example.org/team/widgets.git#abcd1234567890abcdef123456789
         let pins = GoManifestParser
             .parse_lock("github.com/BurntSushi/toml v1.4.0 h1:abc\n")
             .unwrap();
+        let other = GoManifestParser
+            .parse_lock("cache.example/github.com/BurntSushi/toml v1.4.0 h1:def\n")
+            .unwrap()
+            .remove(0);
+        check_lock_candidates(
+            "/custom-cache/cache.example/github.com/!burnt!sushi/toml@v1.4.0/internal/parser.go",
+            "go",
+            &pins[0],
+            other,
+            "go/github.com/BurntSushi/toml@v1.4.0",
+            "internal/parser.go",
+        );
         for (file, expected) in [
             (
                 "/custom-cache/github.com/!burnt!sushi/toml@v1.4.0/internal/parser.go",
@@ -364,7 +437,26 @@ source = "git+https://example.org/team/widgets.git#abcd1234567890abcdef123456789
     fn maps_node_modules_files() {
         use crate::NpmManifestParser;
         let pins = NpmManifestParser.parse_lock(r#"{"lockfileVersion":3,"packages":{"node_modules/@scope/widget":{"version":"2.1.0","resolved":"https://registry.npmjs.org/@scope/widget/-/widget-2.1.0.tgz"}}}"#).unwrap();
+        let mut other = pins[0].clone();
+        other.version = "2.2.0".into();
+        check_lock_candidates(
+            "/project/node_modules/@scope/widget/dist/index.js",
+            "npm",
+            &pins[0],
+            other,
+            "npmjs.org/@scope/widget@2.1.0",
+            "dist/index.js",
+        );
         for (file, expected) in [
+            ("/project/node_modules/@scope/widget", false),
+            (
+                "/project/node_modules/.pnpm/@scope+widget@2.1.0_peer@1/node_modules/@scope/widget/dist/index.js",
+                true,
+            ),
+            (
+                "/project/node_modules/.pnpm/@scope+widget@2.1.0(peer@1)/node_modules/@scope/widget/dist/index.js",
+                true,
+            ),
             ("/project/node_modules/@scope/widget/dist/index.js", true),
             (
                 "/project/node_modules/.pnpm/@scope+widget@2.1.0/node_modules/@scope/widget/dist/index.js",
@@ -400,15 +492,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 "#,
             )
             .unwrap();
-        let file = Path::new(
-            "/cache/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/lib.rs",
-        );
-        assert_eq!(
-            map_package_file(file, "cargo", &pins, &[]),
-            Some(PackageFile {
-                identity: "crates.io/serde@1.0.228".into(),
-                path: "src/lib.rs".into(),
-            })
-        );
+        let pin = &pins[0];
+        for (dir, package, copies, matches) in [
+            ("index.crates.io-1949cf8c6b5b557f", "serde-1.0.228", 1, true),
+            ("crates.io-1949cf8c6b5b557f", "serde-1.0.228", 2, true),
+            ("other.example-1949cf8c6b5b557f", "serde-1.0.228", 1, false),
+            (
+                "index.crates.io-1949cf8c6b5b557f",
+                "serde-1.0.227",
+                1,
+                false,
+            ),
+            ("index.crates.io-1949cf8c6b5b557", "serde-1.0.228", 1, false),
+            (
+                "index.crates.io-1949cf8c6b5b557z",
+                "serde-1.0.228",
+                1,
+                false,
+            ),
+        ] {
+            let file = format!("/cache/registry/src/{dir}/{package}/src/lib.rs");
+            assert_eq!(
+                map_package_file(Path::new(&file), "cargo", &vec![pin.clone(); copies], &[]),
+                matches.then(|| PackageFile {
+                    identity: "crates.io/serde@1.0.228".into(),
+                    path: "src/lib.rs".into()
+                }),
+                "{file}"
+            );
+        }
     }
 }
