@@ -1667,6 +1667,7 @@ mod tests {
                 | LlmError::NonObjectRequestExtra { .. }
                 | LlmError::RequestExtraCollision { .. }
                 | LlmError::RequestExtraHoldsApiKey
+                | LlmError::ApiKeyUnavailable { .. }
                 | LlmError::Recorder { .. }
                 | LlmError::EmbeddingAdmission(_)
                 | LlmError::EmbeddingObserver { .. }

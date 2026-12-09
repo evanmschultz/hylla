@@ -735,6 +735,9 @@ async fn main() -> Result<(), BoxError> {
         eprintln!("{e}");
         std::process::exit(1);
     }
+    // An embedding key this process lacks is read from a new terminal (card
+    // 82aac4a9-1203-46f7-8272-88dd3d0837ad).
+    hylla_fe_api::read_keys_from_terminal(hylla_config::EnvThenLoginShell::login_shell());
 
     // ONE cascade for the whole process: the bind address AND the corpus vector
     // width resolve off the identical layer stack, so two independently-built

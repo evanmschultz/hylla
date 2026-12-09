@@ -52,6 +52,11 @@ pub fn serve_main(args: Vec<OsString>) -> Option<ExitCode> {
 /// Parses `args` (program first) as the `hylla` command line and runs it to its exit.
 #[must_use]
 pub fn main_with(args: Vec<OsString>) -> ExitCode {
+    // A host program, never a test: an embedding key this process lacks is read from a new
+    // terminal (card 82aac4a9-1203-46f7-8272-88dd3d0837ad).
+    hylla_ingest::content_runtime::read_keys_from_terminal(
+        hylla_config::EnvThenLoginShell::login_shell(),
+    );
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

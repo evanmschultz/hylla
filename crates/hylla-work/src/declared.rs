@@ -332,6 +332,7 @@ async fn vectors(
             }
         }
     }
+    hylla_ingest::content_runtime::ask_key_off_runtime(cascade, algo).await;
     let embedder = BoardEmbedder::resolve(cascade, algo)?;
     if work.vector_index_width().await?.is_none() {
         return Err(BoardSearchRefusal::GettingReady { mode });
@@ -606,6 +607,7 @@ pub async fn declare_board_search(
     if let Some((algo, min_similarity)) = declared.embedding()? {
         let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
         let current = settings.current_cascade(cascade).await?;
+        hylla_ingest::content_runtime::ask_key_off_runtime(&current, algo).await;
         let embedder = BoardEmbedder::resolve(&current, algo)?;
         BoardVectors::open(work, &current, embedder, min_similarity).await?;
     }
@@ -629,6 +631,7 @@ pub async fn declare_board_search_unready(
     if let Some((algo, min_similarity)) = declared.embedding()? {
         let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
         let current = settings.current_cascade(cascade).await?;
+        hylla_ingest::content_runtime::ask_key_off_runtime(&current, algo).await;
         BoardEmbedder::resolve(&current, algo)?;
         crate::embed::cosine(min_similarity)?;
     }
