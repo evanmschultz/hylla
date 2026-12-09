@@ -22,7 +22,7 @@ libfuzzer-sys = "=0.4.13"
 # the versions the repo-root Cargo.lock resolves — the fuzz harness must parse
 # through exactly the serde the suite does, or a corpus finding is about another
 # parser. This workspace keeps no lockfile of its own, so the pin IS its lock.
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 serde-sarif = "=0.8.0"
 
 [dependencies.hylla-findings]
