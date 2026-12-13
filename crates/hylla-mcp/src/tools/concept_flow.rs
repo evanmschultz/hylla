@@ -92,7 +92,7 @@ pub struct ExtractTotals {
     pub pairs_cut: u64,
     /// Containers offered now.
     pub ready: u64,
-    /// Summary units the artifact still owes whose kinds the caller may see;
+    /// Visible nodes in the artifact still owed a summary;
     /// while non-zero nothing is ready.
     pub summaries_owed: u64,
 }
@@ -495,8 +495,9 @@ impl HyllaServer {
         // Visibility is judged on the pinned row before the row is judged as a
         // target: a hidden node is never offered, and no refusal may say what
         // its kind is.
-        // A missing node gets the same reply, so the reply never says a
-        // hidden one exists.
+        // Hidden and missing nodes get the same reply. Filtering after the
+        // read does not guarantee equal timing here or in submit's target
+        // and source checks (card 39446309-fb7a-4584-a46d-eddd0b36b29d).
         let target = match hylla_enrich::handlers::context::read_node_at(
             &adapter, &scope, &node_id, bounded.at,
         )

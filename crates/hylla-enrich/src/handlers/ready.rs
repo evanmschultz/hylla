@@ -48,6 +48,8 @@ pub struct AuthorizationReadySnapshot {
     pub summarizable: BTreeSet<NodeId>,
     /// The members of [`Self::summarizable`] already carrying a summary.
     pub summarized: BTreeSet<NodeId>,
+    /// Nodes still owed a summary, including blocked nodes and carried summaries due for review.
+    pub unsatisfied: BTreeSet<NodeId>,
 }
 
 /// Store-backed logic for `hylla_enrichment_ready`: streams every node plus
@@ -93,6 +95,7 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
     let mut never_summarized: HashSet<NodeId> = HashSet::new();
     let mut summarizable: BTreeSet<NodeId> = BTreeSet::new();
     let mut summarized: BTreeSet<NodeId> = BTreeSet::new();
+    let mut unsatisfied = BTreeSet::new();
     while let Some(node) = node_stream.next().await {
         let node = node.map_err(HandlerError::Store)?;
         // Skip in-flight working rows: a bounded frontier is over committed
@@ -115,6 +118,8 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
         // the dependency graph; the emission-side filter below is the fix.
         if ineligible || (enriched && !carried_due) {
             state.mark_satisfied(node.core.id.clone());
+        } else {
+            unsatisfied.insert(node.core.id.clone());
         }
         // An ineligible node never carries a summary, so nothing accumulates
         // across it and it adds no step to a dependant's level. An ENRICHED
@@ -200,6 +205,7 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
         node_cores,
         summarizable,
         summarized,
+        unsatisfied,
     })
 }
 

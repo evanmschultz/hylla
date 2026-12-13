@@ -147,7 +147,7 @@ pub struct ContainerFrontier {
     /// Analogy pairs the declared prefilter budget cut, summed over the
     /// extractions still current. Never queued, so never judged.
     pub pairs_cut: u64,
-    /// Summary units the artifact still owes whose kinds the caller may see.
+    /// Visible nodes in the artifact still owed a summary.
     pub summary_frontier_remaining: u64,
 }
 
@@ -292,8 +292,8 @@ pub async fn extract_containers(
 
 /// [`extract_containers`] over the containers whose kind `visible` admits. A
 /// container it refuses is neither offered nor counted, and neither are the
-/// pairs its extract cut. Only an owed summary unit whose every member's kind
-/// `visible` admits is counted, so only such a unit holds the feed back.
+/// pairs its extract cut. Every visible node still owed a summary holds the
+/// feed back, even if its dependencies keep it off the ready list.
 async fn visible_containers(
     store: &dyn Storage,
     policy: &dyn EligibilityPolicy,
@@ -307,14 +307,12 @@ async fn visible_containers(
         hylla_enrich::handlers::ready::enrichment_ready_snapshot(&adapter, policy, &scope, at)
             .await?;
     let remaining = owed
-        .candidates
+        .unsatisfied
         .iter()
-        .filter(|unit| {
-            unit.original_member_ids.iter().all(|id| {
-                owed.node_cores
-                    .get(id)
-                    .is_some_and(|core| visible(core.kind.as_str()))
-            })
+        .filter(|id| {
+            owed.node_cores
+                .get(*id)
+                .is_some_and(|core| visible(core.kind.as_str()))
         })
         .count() as u64;
     let found = containers_at(store, policy, artifact, at).await?;
@@ -772,10 +770,38 @@ mod tests {
     /// One summarized file holding one summarized function: the file is owed
     /// an extract.
     async fn one_ready_file(artifact: &ArtifactRef) -> SqliteStorage {
+        file_with_child(artifact, FileSummary::Current, true, false).await
+    }
+
+    enum FileSummary {
+        Current,
+        Missing,
+        DueForReview,
+    }
+
+    async fn file_with_child(
+        artifact: &ArtifactRef,
+        file_summary: FileSummary,
+        child_summarized: bool,
+        cycle: bool,
+    ) -> SqliteStorage {
         let store = SqliteStorage::open_in_memory().await.expect("open");
         store.ensure_schema().await.expect("schema");
-        let file = node(artifact, "f.rs", "file.Source");
-        let function = node(artifact, "f.rs/f", "code.function");
+        let mut file = node(artifact, "f.rs", "file.Source");
+        let mut function = node(artifact, "f.rs/f", "code.function");
+        match file_summary {
+            FileSummary::Current => {}
+            FileSummary::Missing => file.enrichment = None,
+            FileSummary::DueForReview => {
+                file.enrichment
+                    .as_mut()
+                    .expect("carried summary")
+                    .review_due = true;
+            }
+        }
+        if !child_summarized {
+            function.enrichment = None;
+        }
         let contains = Edge {
             from: file.core.id.clone(),
             to: function.core.id.clone(),
@@ -789,12 +815,20 @@ mod tests {
             span: None,
             version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
         };
+        let mut edges = vec![contains];
+        if cycle {
+            edges.push(Edge {
+                from: function.core.id.clone(),
+                to: file.core.id.clone(),
+                ..edges[0].clone()
+            });
+        }
         store
             .apply(ChangeSet {
                 scope: Scope::Artifact(artifact.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: vec![file, function],
-                edges: vec![contains],
+                edges,
             })
             .await
             .expect("seed");
@@ -1029,6 +1063,44 @@ mod tests {
             .expect(case);
             assert_eq!(frontier.containers, offered.len() as u64, "{case}");
             assert_eq!(frontier.ready, offered, "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn visible_file_debt_holds_the_scoped_feed() {
+        let artifact = ArtifactRef::new("github.com/me/feed", "main").expect("artifact");
+        let host = FakeHost::new(Some(serde_json::json!({
+            "thresholds": {EMBED_MODEL: {"embed": 0.5, "judge": 0.5}},
+            "budget": 4,
+        })));
+        for (case, summary, child_summarized, cycle) in [
+            (
+                "cycle with a summarized hidden member",
+                FileSummary::Missing,
+                true,
+                true,
+            ),
+            (
+                "visible file waiting on a hidden child",
+                FileSummary::Missing,
+                false,
+                false,
+            ),
+            (
+                "carried file summary awaiting review",
+                FileSummary::DueForReview,
+                false,
+                false,
+            ),
+        ] {
+            let store = file_with_child(&artifact, summary, child_summarized, cycle).await;
+            let frontier = extract_feed(&host, &store, &eligibility(), &artifact, pin(), &|kind| {
+                kind != "code.function"
+            })
+            .await
+            .expect(case);
+            assert_eq!(frontier.summary_frontier_remaining, 1, "{case}");
+            assert!(frontier.ready.is_empty(), "{case}");
         }
     }
 
