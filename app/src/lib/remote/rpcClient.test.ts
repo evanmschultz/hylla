@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { createHash } from "node:crypto";
+import { tauriInvoke } from "@/lib/hylla/transport";
+import { installRpcLink } from "@/mobile/ipc/link";
 import { Channel, transformCallback } from "@tauri-apps/api/core";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -470,6 +472,52 @@ describe("rpc client", () => {
     }
     return { result: await result, parts };
   }
+
+  it.each([
+    0, 72,
+  ])("completes a slow board read from write %i across multiple deadlines", async (since) => {
+    vi.useFakeTimers();
+    const client = createRpcClient(socket, BOUND);
+    installRpcLink(client);
+    const cmd = "hylla_kanban_board_since";
+    mockIPC((name, args) => client.invoke(name, args));
+    try {
+      const result = tauriInvoke(cmd, { request: { since } });
+      const value = { since, at: 90 };
+      const body = new TextEncoder().encode(JSON.stringify(value));
+      const width = Math.ceil(body.byteLength / 3);
+      await vi.advanceTimersByTimeAsync(0);
+      socket.deliver({
+        kind: "OK_SPLIT",
+        id: socket.sent[0].id,
+        split: {
+          token: 5,
+          kind: "json",
+          total_bytes: body.length,
+          part_bytes: width,
+          sha256: createHash("sha256").update(body).digest("hex"),
+        },
+      });
+      for (let offset = 0; offset < body.length; offset += width) {
+        await vi.advanceTimersByTimeAsync(6000);
+        const ask = socket.sent[socket.sent.length - 1];
+        expect(ask).toMatchObject({
+          cmd: "rpc_part",
+          args: { token: 5, offset },
+        });
+        socket.deliver({
+          kind: "OK_RAW",
+          id: ask.id,
+          bytes: body.slice(offset, offset + width),
+        });
+      }
+      expect(await result).toEqual(value);
+      expect(socket.sent.filter((f) => f.cmd === cmd)).toHaveLength(1);
+    } finally {
+      client.close();
+      vi.useRealTimers();
+    }
+  });
 
   it("an answer held on the desktop is read part by part, checked, and resolves as the call's own answer", async () => {
     const value = { cards: Array.from({ length: 300 }, (_, i) => `card ${i}`) };

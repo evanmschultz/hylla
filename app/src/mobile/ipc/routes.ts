@@ -227,6 +227,11 @@ export function setRemoteInvoker(invoker: Invoker | null): void {
   }
 }
 
+/** On the phone link the board read is timed one reply part at a time. */
+export function boardUsesPhoneLink(): boolean {
+  return remote !== disconnected;
+}
+
 /** Forgets every desktop listener, as a fresh page starts. */
 export function forgetDesktopListeners(): void {
   desktopListeners.clear();

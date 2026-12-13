@@ -10,7 +10,7 @@
  * layer surfaces `.message` via a `[role="alert"]`/`[data-tone="error"]` node.
  */
 
-import { isLinkFailure } from "@/mobile/ipc/routes";
+import { boardUsesPhoneLink, isLinkFailure } from "@/mobile/ipc/routes";
 import { invoke } from "@tauri-apps/api/core";
 
 /**
@@ -539,6 +539,13 @@ export async function tauriInvoke<T>(
   args?: Record<string, unknown>,
   timeoutMs: number = HTTP_TIMEOUT_MS,
 ): Promise<T> {
+  if (command === "hylla_kanban_board_since" && boardUsesPhoneLink()) {
+    try {
+      return await invoke<T>(command, args);
+    } catch (cause) {
+      throw invokeFailure(cause);
+    }
+  }
   return watchedTauriInvoke<T>(command, args, timeoutMs).answer;
 }
 

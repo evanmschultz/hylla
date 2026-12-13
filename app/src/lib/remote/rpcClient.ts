@@ -22,6 +22,26 @@ import {
 
 /** The desktop's call that hands over one part of an answer it holds. */
 const PART_CMD = "rpc_part";
+const BOARD_CMD = "hylla_kanban_board_since";
+const BOARD_PAGE_WAIT_MS = 10_000;
+
+/** A stalled page must not hold the board reader or stop other link traffic. */
+async function boardPage<T>(answer: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      answer,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("The board page took too long to answer.")),
+          BOARD_PAGE_WAIT_MS,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 /**
  * The call that tells the desktop this client reads split answers. Until it,
  * the desktop answers whole, as to a phone built before splits.
@@ -173,6 +193,11 @@ export function createRpcClient(
   /** Live channel to the index its next message takes, so a link that drops can end it in order. */
   const channels = new Map<number, number>();
   const closeListeners: ((reason: RemoteError) => void)[] = [];
+  let boardStart: {
+    id: number;
+    expired: boolean;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
   let nextId = 1;
   let ended: RemoteError | null = null;
 
@@ -181,6 +206,8 @@ export function createRpcClient(
   const end = (reason: RemoteError) => {
     if (ended) return;
     ended = reason;
+    if (boardStart) clearTimeout(boardStart.timer);
+    boardStart = null;
     const calls = [...pending.values()];
     const live = [...channels.entries()];
     pending.clear();
@@ -206,6 +233,10 @@ export function createRpcClient(
       return undefined;
     }
     pending.delete(id);
+    if (boardStart?.id === id) {
+      clearTimeout(boardStart.timer);
+      boardStart = null;
+    }
     return p;
   };
 
@@ -230,13 +261,24 @@ export function createRpcClient(
     const body = new Uint8Array(split.total_bytes);
     let at = 0;
     while (at < split.total_bytes) {
-      const part = new Uint8Array(
-        await invoke<ArrayBuffer>(
-          PART_CMD,
-          { token: split.token, offset: at },
-          send,
-        ),
+      const page = invoke<ArrayBuffer>(
+        PART_CMD,
+        { token: split.token, offset: at },
+        send,
       );
+      let part: Uint8Array;
+      try {
+        part = new Uint8Array(
+          await (cmd === BOARD_CMD ? boardPage(page) : page),
+        );
+      } catch (error) {
+        if (cmd === BOARD_CMD && !ended) {
+          await boardPage(
+            invoke("rpc_parts_cancel", { token: split.token }, send),
+          );
+        }
+        throw error;
+      }
       if (
         part.length === 0 ||
         part.length > split.part_bytes ||
@@ -273,7 +315,14 @@ export function createRpcClient(
         settle(f.id, f.kind)?.resolve(f.value);
         return;
       case "OK_SPLIT": {
+        const expired = boardStart?.id === f.id && boardStart.expired;
         const p = settle(f.id, f.kind);
+        if (expired) {
+          void boardPage(
+            invoke("rpc_parts_cancel", { token: f.split.token }, p?.send),
+          ).catch((e: unknown) => console.warn("board: cancel failed", e));
+          return;
+        }
         if (p) readSplit(p, f.split).then(p.resolve, p.reject);
         return;
       }
@@ -417,6 +466,23 @@ export function createRpcClient(
     const send: SendOptions | undefined =
       invokeOptions?.pace === "quiet" ? { pace: "quiet" } : undefined;
     return new Promise<T>((resolve, reject) => {
+      if (cmd === BOARD_CMD) {
+        if (boardStart !== null) {
+          reject(
+            new Error("The previous board request is still at the computer."),
+          );
+          return;
+        }
+        boardStart = {
+          id,
+          expired: false,
+          timer: setTimeout(() => {
+            if (boardStart?.id !== id) return;
+            boardStart.expired = true;
+            reject(new Error("The board took too long to answer."));
+          }, BOARD_PAGE_WAIT_MS),
+        };
+      }
       pending.set(id, {
         resolve: resolve as (value: unknown) => void,
         reject,
@@ -429,6 +495,10 @@ export function createRpcClient(
         socket.send(bytes, send);
       } catch (e) {
         pending.delete(id);
+        if (boardStart?.id === id) {
+          clearTimeout(boardStart.timer);
+          boardStart = null;
+        }
         reject(
           new RemoteError(
             "disconnected",
