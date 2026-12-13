@@ -49,10 +49,8 @@ impl BoardAliases {
         let refuse = |reason: String| Err(SettingsError::InvalidBoardNames { reason });
         for (alias, name) in &self.aliases {
             for each in [alias, name] {
-                if !hylla_config::is_board_name(each) {
-                    return refuse(format!(
-                        "{each:?} holds something other than lowercase ASCII letters, digits, '-', '_' and '.'"
-                    ));
+                if let Some(reason) = hylla_config::board_name_refusal(each) {
+                    return refuse(format!("{each:?} {reason}"));
                 }
             }
             if alias == name {
@@ -255,7 +253,17 @@ fn parsed_aliases(value: Json) -> Result<BoardAliases, SettingsError> {
     let corrupt = |e: &dyn std::fmt::Display| {
         SettingsError::CorruptRow(format!("settings `{BOARD_ALIASES_KEY}`: {e}"))
     };
-    let declared: BoardAliases = serde_json::from_value(value).map_err(|e| corrupt(&e))?;
+    let mut declared: BoardAliases = serde_json::from_value(value).map_err(|e| corrupt(&e))?;
+    // Older declarations may name the system writer. Ignore those mappings without
+    // rewriting the row or letting them redirect a notice to another author.
+    let count = declared.aliases.len();
+    declared.aliases.retain(|alias, name| {
+        alias != hylla_config::BOARD_SYSTEM && name != hylla_config::BOARD_SYSTEM
+    });
+    if declared.aliases.len() != count {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| eprintln!("hylla-settings: ignoring aliases to or from 'system' in settings row '{BOARD_ALIASES_KEY}'; remove those mappings. The stored row has not changed."));
+    }
     declared.check().map_err(|e| corrupt(&e))?;
     Ok(declared)
 }
@@ -688,12 +696,10 @@ impl SettingsDb {
         H: Send + 'static,
         W: FnOnce() -> Result<bool, SettingsError> + Send + 'static,
     {
-        if !hylla_config::is_board_name(name) {
+        if let Some(reason) = hylla_config::board_name_refusal(name) {
             return Err(HeldBindError {
                 error: SettingsError::InvalidBoardNames {
-                    reason: format!(
-                        "{name:?} holds something other than lowercase ASCII letters, digits, '-', '_' and '.'"
-                    ),
+                    reason: format!("{name:?} {reason}"),
                 },
                 held: Some(held),
             });
@@ -1046,6 +1052,85 @@ mod tests {
             .expect("edit");
         db.seed_default_board_aliases().await.expect("reseed");
         assert_eq!(db.board_aliases().await.expect("read"), edited);
+    }
+
+    #[tokio::test]
+    async fn legacy_system_alias_does_not_redirect_authors_or_hide_other_names() {
+        for pair in [("system", "builder"), ("builder", "system")] {
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            let stored = serde_json::to_value(aliases(&[pair, ("old", "planner")])).expect("row");
+            db.setting_set(BOARD_ALIASES_KEY, &stored)
+                .await
+                .expect("legacy row");
+            let names = db.board_names().await.expect("read other names");
+            for (given, expected) in [
+                ("system", "system"),
+                ("builder", "builder"),
+                ("old", "planner"),
+            ] {
+                assert_eq!(names.current(given), expected, "{pair:?}");
+            }
+            for (name, id) in [("builder", "builder-id"), ("system", "core-id")] {
+                assert_eq!(
+                    db.board_author_id(name, id).await.expect("author"),
+                    id,
+                    "{pair:?}"
+                );
+            }
+            assert_eq!(
+                db.setting_get(BOARD_ALIASES_KEY)
+                    .await
+                    .expect("read")
+                    .expect("row kept")
+                    .value,
+                stored
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn reserved_system_name_cannot_be_bound_or_aliased_in_either_direction() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let sessions = tempfile::tempdir().expect("sessions");
+        let before = aliases(&[("old", "builder")]);
+        db.board_aliases_set(sessions.path(), &before)
+            .await
+            .expect("ordinary alias");
+        let writer = db
+            .board_author_id("system", "core-id")
+            .await
+            .expect("core writer");
+        db.board_identity_bind("system", "session-id")
+            .await
+            .expect_err("a session must not take the core writer's name");
+        for pair in [("system", "builder"), ("builder", "system")] {
+            let why = db
+                .board_aliases_set(sessions.path(), &aliases(&[pair]))
+                .await
+                .expect_err("neither end of an alias may be the core writer");
+            assert!(
+                why.to_string()
+                    .contains("reserved for Hylla's own board notices"),
+                "{why}"
+            );
+            assert_eq!(
+                db.board_aliases().await.expect("aliases"),
+                before,
+                "{pair:?}"
+            );
+        }
+        assert!(
+            db.board_identity("system")
+                .await
+                .expect("identity")
+                .is_none()
+        );
+        assert_eq!(
+            db.board_author_id("system", "another-id")
+                .await
+                .expect("writer"),
+            writer
+        );
     }
 
     /// A self-alias, an alias of an alias, a name outside the set, and an
