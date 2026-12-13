@@ -371,6 +371,7 @@ impl HyllaServer {
                 language: hit.language.map(|l| l.to_string()),
                 score: hit.score,
                 explored: hit.explored,
+                reasons: Vec::new(),
             })
             .collect();
 
@@ -379,6 +380,7 @@ impl HyllaServer {
             truncated: page.truncated,
             next_cursor: page.next_cursor.map(|c| c.to_string()),
             approximate: false,
+            limited: None,
         })
     }
 }

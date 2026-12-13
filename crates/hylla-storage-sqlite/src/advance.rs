@@ -1389,8 +1389,8 @@ impl SqliteStorage {
     /// - [`SqliteError::Validation`] on any advance's/open's invalid node or
     ///   edge fields; [`SqliteError::Snapshot`] on seq exhaustion;
     ///   [`SqliteError::Backend`]/[`SqliteError::Json`] on a backend failure.
-    /// - [`SqliteError::SchemaTooNew`] for a file stamp this build does not
-    ///   know, read again under the write lock; nothing is written.
+    /// - [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported
+    ///   stamp, read again under the write lock; nothing is written.
     pub async fn advance_working_set(
         &self,
         ops: Vec<WorkingSetOp>,

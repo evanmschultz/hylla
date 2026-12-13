@@ -135,8 +135,8 @@ impl SqliteStorage {
     /// - [`SqliteError::Backend`]/[`SqliteError::Json`] on a SQLite or
     ///   locator/enrichment serialization failure — the transaction is
     ///   dropped without committing, rolling back any partial work.
-    /// - [`SqliteError::SchemaTooNew`] for a file stamp this build does not
-    ///   know, read again under the write lock; nothing is written.
+    /// - [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported
+    ///   stamp, read again under the write lock; nothing is written.
     pub async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, SqliteError> {
         self.apply_landing(cs, Landing::Anywhere).await
     }
@@ -149,7 +149,7 @@ impl SqliteStorage {
     /// Every error [`apply`](Self::apply) raises, plus
     /// [`SqliteError::CasDrift`] with [`CasDriftCause::StaleSnapshot`] naming
     /// the lowest-landing row when it opens or closes at or below that mark.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, SqliteError> {
         self.apply_landing(cs, Landing::AboveHighWater).await
@@ -272,8 +272,8 @@ impl SqliteStorage {
     ///   [`WriteContention`](crate::WriteContention) attempts. Each attempt is a
     ///   FRESH transaction, so a racer that waited out the
     ///   winner re-reads committed state and reports `CasDrift`, never the lock.
-    /// - [`SqliteError::SchemaTooNew`] for a file stamp this build does not
-    ///   know, read again under the write lock; nothing is written.
+    /// - [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported
+    ///   stamp, read again under the write lock; nothing is written.
     pub async fn apply_cas(
         &self,
         cs: ChangeSet,
@@ -292,7 +292,7 @@ impl SqliteStorage {
     /// [`SqliteError::CasDrift`] with [`CasDriftCause::StaleSnapshot`] naming
     /// the gated node when a row the batch writes opens or closes at or below
     /// that mark.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn apply_cas_forward(
         &self,
@@ -321,7 +321,7 @@ impl SqliteStorage {
     /// [`SqliteError::EmbeddingDimensionMismatch`],
     /// [`SqliteError::EmbeddingNonFinite`] or the vectorless-store refusal
     /// before the transaction opens.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn apply_enrichment_submit(
         &self,
@@ -387,8 +387,8 @@ impl SqliteStorage {
     ///   still has live `expresses` membership once the batches have landed.
     /// - Every error [`SqliteStorage::apply`] can raise, plus
     ///   [`SqliteError::WriteContention`].
-    /// - [`SqliteError::SchemaTooNew`] for a file stamp this build does not
-    ///   know, read again under the write lock; nothing is written.
+    /// - [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported
+    ///   stamp, read again under the write lock; nothing is written.
     pub async fn apply_concept_refine(
         &self,
         write: ConceptRefineWrite,
@@ -596,7 +596,7 @@ impl SqliteStorage {
     }
 
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn apply_work_receipts_forward(
         &self,
@@ -617,7 +617,7 @@ impl SqliteStorage {
     }
 
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn apply_work_addressed_forward(
         &self,
