@@ -285,7 +285,9 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24)
 - A decision of the developer is held only when a contract, a ticket or a rule carries it. A
   ticket or a contract quotes him and links his answer; a rule states the decision and names the
-  card. A "settled" list holds nothing. The orch that owns the audit row runs the audit of his
+  card. A "settled" list holds nothing. The first line of every ticket card is his own sentence,
+  quoted, with a link to where he said it; a verifier's first check is that the work stays inside
+  that sentence. The orch that owns the audit row runs the audit of his
   words once a day and after every long answer of his: each answer traced to where it lives now.
 - Before a restart or a close, use the handoff skill: one hand-off card that names the session
   that gets it. No hand-off is written for a compaction. A session that starts or resumes reads the
@@ -367,7 +369,9 @@ No bad code stays, even if old. (card afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   `lane land --hosted --batch <lane> <lane> ...` opens one pull request of all of them merged
   onto main, and the green `gate` check on that pull request's exact head commit is the proof for
   each. When main moves under a batch where the batch reaches, the tool makes a new one. A red batch
-  lands nothing; orch drops it (`--drop --batch`) and lands them one at a time. No gate round
+  lands nothing; orch drops it (`--drop --batch`). When the failed jobs show which piece is at fault
+  and it is fixed, the pieces may go into one new batch. When they do not show it, or the new batch
+  is red too, they land one at a time. No gate round
   runs on this Mac. A docs or rules change, the install script and a tooling change land with no
   `gate` check, as the bullets below say. (cards
   a62797e3-da9f-46eb-b543-914352be7c02, 24e55a62-e4d6-48f7-9cc9-9f9ec417096d)
@@ -476,7 +480,7 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
 - Heavy: any cargo build, check, test, clippy or doc; a Tauri build; an end-to-end suite; a
   simulator; `pnpm knip`; a vitest run of a folder or of the whole suite; any `cargo xtask ci-job`.
   Light: the Vite dev server with one browser, the type check, biome, vitest unit tests of one
-  file.
+  file. Compiling xtask itself, to run a `cargo xtask` command, needs no route: run it plainly.
 - The developer wants the machine at its edge. The service judges load; you send.
 - Route 1, the run service, whenever it takes the command. It is one program, `heavy serve`, that
   the developer starts in a Ghostty window with `sh /Volumes/HyllaBuild/serve.sh`. Its own files
@@ -495,7 +499,7 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
     `heavy: <id> ok exit 0` or `failed exit N` is the end line. The service removes a run's
     folder 48 hours after the run ended, and its output sooner when the run folders pass 1 GiB.
 - Route 2, the old two locks, only for what the service does not take yet: `cargo xtask ci-job ...`,
-  Playwright, vitest suites, knip, a Tauri build, and a cargo call the service refused for a flag.
+  Playwright, knip, a Tauri build, and a cargo call the service refused for a flag.
   Use it for nothing the service takes. It runs two at a time, on the locks
   `/Volumes/HyllaBuild/fable-heavy-1.lock` and `fable-heavy-2.lock`; `cargo xtask heavy-run --status`
   says who holds each. It needs `.hylla/heavy-run.toml` with `lock_root = "/Volumes/HyllaBuild"` in
@@ -716,7 +720,7 @@ Never put secret values in argv or stored configuration. Persist key names only;
 
 Never signal the stable app or its session daemon. A graceful quit of the stable app needs the developer naming stable, or an orch's install after a green merge. The daemon stays untouched.
 
-For other authorized stops, recheck exact PID, command and ownership; never `pkill -f`. Test apps never steal focus. Permission for an owned test process does not cover another agent's work or the developer's apps.
+For other authorized stops, recheck exact PID, command and ownership; never `pkill -f`. A test ends only a process it started and holds a handle to. A process a test's daemon started ends through the fixture (a rollback, or a channel the test closes), never by a signal to a process number found in a list. Test apps never steal focus. Permission for an owned test process does not cover another agent's work or the developer's apps.
 
 ## shared: do not publish hosted artifacts without approval
 
