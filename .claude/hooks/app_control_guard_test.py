@@ -866,7 +866,7 @@ def cargo_terminal_cases(failures: list[str]) -> None:
                     got = through_fail_closed(event, guards, role='builder', with_reason=True)
                     if got != want:
                         failures.append(f'{cwd} {text}: expected {want!r}, got {got!r}')
-            for prefix, separator in [('rustup run stable cargo', ' -- ')]:
+            for prefix, separator in [('rustup run stable cargo', ' -- '), ('cargo', ' ')]:
                 for role, package, tail, want in [('builder', 'hylla-cli', action, denial),
                                                   ('builder', 'other', action, ''),
                                                   ('builder', 'hylla-cli', 'status', ''),

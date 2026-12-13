@@ -336,15 +336,25 @@ _CARGO_VALUES = {'--config', '--color', '-Z', '-C', '--features', '-F', '--profi
 
 
 def _cargo_run(words: list[str]):
-    """Read the Cargo side of the argument separator, never the program's arguments."""
+    """Split run options from program arguments; never read program options as Cargo's.
+
+    Cargo Book: https://doc.rust-lang.org/cargo/commands/cargo-run.html (SYNOPSIS).
+    Treat the first positional argument after run as program input even without `--`.
+    """
     opts = {}
-    operands = []
+    run = False
     i = int(bool(words) and words[0].startswith('+'))
     while i < len(words):
         word = words[i]
         i += 1
+        if word == '--':
+            return (opts, words[i:]) if run else None
         if not word.startswith('-'):
-            operands.append(word)
+            if run:
+                return opts, words[i - 1:]
+            if word not in ('run', 'r'):
+                return None
+            run = True
             continue
         key, eq, value = word.partition('=')
         if not word.startswith('--'):
@@ -361,21 +371,21 @@ def _cargo_run(words: list[str]):
                 value = words[i]
                 i += 1
             opts['--package' if key == '-p' else key] = value
-    return opts if operands == ['run'] or operands == ['r'] else None
+    return None
 
 
 def _terminal_args(name: str, args: list[str], here: str) -> list[str]:
     if name == "hylla":
         return args
-    if name != 'cargo' or '--' not in args:
+    parsed = _cargo_run(args) if name == 'cargo' else None
+    if parsed is None:
         return []
-    end = args.index('--')
-    opts = _cargo_run(args[:end])
-    if opts is None or '--example' in opts:
+    opts, program_args = parsed
+    if '--example' in opts:
         return []
     if opts.get('--package', 'hylla-cli') != 'hylla-cli' or opts.get('--bin', 'hylla') != 'hylla':
         return []
-    action = tuple(arg for arg in args[end + 1:] if arg != '--json')
+    action = tuple(arg for arg in program_args if arg != '--json')
     if not any(action[:len(path)] == path for path in TERMINAL_TOOLS):
         return []
     here = _landed(opts.get('-C', '.'), here)
@@ -394,7 +404,7 @@ def _terminal_args(name: str, args: list[str], here: str) -> list[str]:
     root = os.path.realpath(os.path.join(os.path.dirname(__file__), "../.."))
     cli = os.path.join(root, 'crates/hylla-cli')
     if directory == cli:
-        return args[end + 1:]
+        return program_args
     if '--package' not in opts and '--bin' not in opts:
         return []
     import tomllib
@@ -402,12 +412,12 @@ def _terminal_args(name: str, args: list[str], here: str) -> list[str]:
     member = pathlib.Path(directory)
     workspace = pathlib.Path(root)
     if member == workspace:
-        return args[end + 1:]
+        return program_args
     if not member.is_relative_to(workspace):
         return []
     with (workspace / 'Cargo.toml').open('rb') as file:
         layout = tomllib.load(file)['workspace']
-    for field, result in [('exclude', []), ('members', args[end + 1:])]:
+    for field, result in [('exclude', []), ('members', program_args)]:
         if any(member == entry for pattern in layout.get(field, []) for entry in workspace.glob(pattern)):
             return result
     return []
