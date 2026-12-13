@@ -4,7 +4,7 @@
 # boundary instead — see H8).
 [package]
 name = "hylla-harness"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
