@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="light dark"><title>Which call survives a change?</title><style>:root {
+  color-scheme:light dark;
+  --bg:light-dark(#f5f3ee,#0d141d); --grid:light-dark(#28344612,#8cb4e610);
+  --panel:light-dark(#fbfaf7,#111a25); --card:light-dark(#fff,#16212e);
+  --ink:light-dark(#1b222c,#e8eef6); --ink-2:light-dark(#3c4654,#c3cedb);
+  --muted:light-dark(#5f6b7a,#a4b2c5); --line:light-dark(#d9d4c9,#37485b);
+  --line-2:light-dark(#e8e4db,#273648); --accent:light-dark(#2f5fd0,#8bb1ff);
+  --writes:light-dark(#19764c,#5ad49a); --closes:light-dark(#8f5300,#f2b155);
+  --reads:light-dark(#2b64c9,#79a9ff); --feeds:light-dark(#8a3fc4,#cf9bff);
+  --question:light-dark(#b8430d,#ff9a66); --corpus:light-dark(#12867a,#4fd1bf);
+  --concepts:light-dark(#8a4fd6,#c29bff); --board:light-dark(#4f5bd5,#8f98ff);
+  --accent-soft:color-mix(in srgb,var(--accent) 14%,transparent);
+  --shadow:0 1px 2px #141e2d10,0 6px 20px #141e2d10;
+  --ease:cubic-bezier(.2,.8,.2,1); --serif:'New York',ui-serif,'Iowan Old Style',Palatino,Georgia,serif;
+  --sans:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif; --mono:ui-monospace,'SF Mono',Menlo,monospace;
+}
+:root[data-theme=dark]{color-scheme:dark} :root[data-theme=light]{color-scheme:light}
+*{box-sizing:border-box} [hidden]{display:none!important}
+body{margin:0;color:var(--ink);font:16px/1.5 var(--sans);background:radial-gradient(var(--grid) 1.2px,transparent 1.3px) 0 0/22px 22px,var(--bg);-webkit-text-size-adjust:100%}
+a{color:var(--accent);text-underline-offset:.18em}button{font:inherit;color:inherit;text-align:start;background:none;border:0;cursor:pointer;min-height:44px;padding:6px 12px;border-radius:10px}
+button:disabled{opacity:.4;cursor:default}button:enabled:hover{background-color:var(--accent-soft)}:focus-visible{outline:2.5px solid var(--accent);outline-offset:2px}
+header,.top{display:flex;align-items:center;gap:12px;min-height:calc(64px + env(safe-area-inset-top));padding:env(safe-area-inset-top) calc(66px + env(safe-area-inset-right)) 0 calc(20px + env(safe-area-inset-left));border-bottom:1px solid var(--line-2);background:var(--panel);font:600 22px/1.2 var(--serif)}
+header em,.sub{font:italic 16px var(--serif);color:var(--muted)}.tools,.theme{margin-left:auto}.tool,.theme{font:500 16px var(--sans);background:var(--card);border:1px solid var(--line)}
+.mark{display:inline-grid;grid-template-columns:repeat(3,6px);height:20px;align-items:end;gap:3px}.mark>*{border-radius:2px;height:12px;background:var(--board)}.mark>:nth-child(2){height:20px;background:var(--corpus)}.mark>:last-child{height:15px;background:var(--concepts)}
+main{min-width:0}.body,.workspace,.layout{display:flex;align-items:flex-start;min-width:0}.stage-col,.stage{min-width:0;flex:1}.stage,.home,.frame{padding:18px clamp(14px,2vw,28px) 20px}.stage .home,.stage .frame{padding:0}.frame,.stage>nav,.stage>.hint,.stage>h1,.stage>.lead{max-width:1180px;margin-inline:auto}
+.home{margin:clamp(18px,6vh,64px) auto;width:min(calc(100% - 28px),720px);border:1px solid var(--line);border-left:4px solid var(--corpus);border-radius:14px;background:var(--card);box-shadow:var(--shadow);padding:clamp(20px,3vw,36px)}
+h1,.title{font:600 clamp(26px,3vw,42px)/1.15 var(--serif);letter-spacing:-.018em;margin:.3em 0;text-wrap:balance}.lead,.one{font-size:18px;line-height:1.45;max-width:64ch;margin:.5em 0 1em}h2,h4,small,.kind{font:700 12px/1.4 var(--sans);text-transform:uppercase;letter-spacing:.07em;color:var(--muted)}h3{font:600 19px/1.25 var(--serif);margin:.3em 0}.hint{color:var(--muted)}
+.machine{position:relative;isolation:isolate;display:grid;grid-template-areas:'lever drawing reader';grid-template-columns:minmax(8rem,1fr) minmax(0,3fr) minmax(9rem,1.2fr);align-items:center;gap:18px;max-width:1080px;margin:0 auto;border-radius:22px}.machine>*{min-width:0}.machine:not(.at-whole)::before{content:'';position:absolute;inset:50% 8% auto;height:3px;background:var(--accent)}.lever{grid-area:lever}.reader{grid-area:reader}.station>*{display:block}.phase[aria-pressed=true],.depth[aria-pressed=true]{background:var(--accent-soft);color:var(--accent)}.drawing{grid-area:drawing;position:relative;background:var(--card);border:1px solid var(--line);border-top:3px solid var(--corpus);border-radius:16px;box-shadow:var(--shadow);overflow:auto}.machine.at-whole{grid-template-areas:'drawing';grid-template-columns:1fr}.fx-v{color:var(--tone)}
+.lever,.reader,.store,.station,.snapshot,.cell{position:relative;z-index:1;background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);transition:border-color .3s,box-shadow .3s,background-color .3s}.lever{border-left:4px solid var(--corpus)}.reader{border-right:4px solid var(--corpus)}.store-head,.storehead,.part-main,.part-row{display:flex;align-items:center;gap:10px}.part-main{min-height:48px;width:100%;padding:10px 14px}.fname,.cell-l,.row b,.call,code{font-family:var(--mono)}.runs,.chips,.tags,.controls,.bar,.p-top,.p-bot,.p-ctl,.depthbar,nav,.cbar,.navbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.runs button,.run,.btn,.chip,.cb{display:inline-flex;align-items:center;gap:8px;min-height:44px;border-radius:12px;padding:6px 14px;font-weight:600;background:var(--accent-soft);color:var(--accent)}.link,nav button,.back,.nlink,.p-open{color:var(--accent)}
+.wires{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:2}.wires.back{z-index:0}.pipe,.lnk,.trail{fill:none;stroke-linecap:round}.pipe{stroke:var(--accent);stroke-width:2;transition:opacity .2s,stroke-width .2s}.pipe.dash,.pipe.history{stroke:var(--muted);stroke-dasharray:4 5}.pipe.lit,.pipe.connected{stroke:var(--accent);stroke-width:3}.pipe.dim{opacity:.22}.lnk{stroke:var(--accent);stroke-dasharray:2 5;opacity:.6}
+.t-writes,.hit-writes{--tone:var(--writes)}.t-closes,.hit-closes{--tone:var(--closes)}.t-reads,.hit-reads{--tone:var(--reads)}.t-feeds,.hit-feeds{--tone:var(--feeds)}.t-travel{--tone:var(--accent)}
+.trail{stroke:var(--tone,var(--accent));stroke-width:3;animation:appear .35s ease-out}.pdot{fill:var(--tone,var(--accent));stroke:var(--card);stroke-width:2}.lens{position:absolute;pointer-events:none;z-index:3;left:0;top:0;width:0;height:0;opacity:0;border:2px solid var(--accent);border-radius:18px;box-shadow:0 0 0 6px var(--accent-soft);transition:transform .5s var(--ease),width .5s var(--ease),height .5s var(--ease),opacity .3s}.lens.on,.lens.active{opacity:1}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.station{padding:12px}.storehead{justify-content:space-between}.snapshot,.cell{padding:10px 12px}.row{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;padding:5px 8px;border:1px solid var(--line-2);border-radius:8px;margin-block:4px;background:var(--panel);font-size:14px}.linked,.connected{border-color:var(--accent);box-shadow:0 0 0 1.5px color-mix(in srgb,var(--accent) 55%,transparent)}.history,.was-hit,.tag.past{color:var(--muted);border-color:var(--line);border-style:dashed;background:var(--panel)}.focus,.hit,.hit-writes,.hit-closes,.hit-reads,.hit-feeds{border-color:var(--tone,var(--accent));box-shadow:0 0 0 2px var(--tone,var(--accent)),var(--shadow);background-color:color-mix(in srgb,var(--tone,var(--accent)) 10%,var(--card))}
+.tag,.fx{color:var(--tone,var(--ink));background:color-mix(in srgb,var(--tone,var(--muted)) 12%,transparent)}.tag{display:inline-flex;padding:2px 7px;border-radius:999px;font:500 12px/1.35 var(--sans);animation:tagin .45s var(--ease)}.tag.past{animation:none;background:var(--line-2)}.fx{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 8px;padding:6px 10px;border-radius:10px}.fx-where{grid-column:1/-1;font-family:var(--mono)}
+svg:not(.wires){max-width:100%}svg text{fill:var(--ink);font:600 16px var(--sans)}svg .node :is(circle,rect,ellipse),svg :is(circle,rect,ellipse).node{fill:var(--card);stroke:var(--muted);stroke-width:2}svg .node:is(.linked,.connected,.focus,.hit,[class*='hit-']) :is(circle,rect,ellipse),svg :is(circle,rect,ellipse).node:is(.linked,.connected,.focus,.hit,[class*='hit-']){stroke:var(--tone,var(--accent));stroke-width:3;fill:color-mix(in srgb,var(--tone,var(--accent)) 12%,var(--card))}svg .node.history :is(circle,rect,ellipse),svg :is(circle,rect,ellipse).node.history{stroke:var(--muted);fill:var(--panel);stroke-dasharray:4 3}svg .history text{fill:var(--muted)}
+.side{flex:0 0 clamp(320px,32vw,440px);min-width:0;position:sticky;top:0;max-height:100dvh;overflow:auto;padding:0 0 env(safe-area-inset-bottom);border-left:1px solid var(--line-2);background:var(--panel);overflow-wrap:anywhere}.insp,.detail{padding:14px 24px 36px}.side .title,.side h1{font-size:26px}.navbar{position:sticky;z-index:4;top:0;background:var(--panel);padding:6px 10px;border-bottom:1px solid var(--line-2)}.navbar .x{margin-left:auto}.short{padding-left:12px;border-left:2px solid var(--accent-soft);color:var(--ink-2)}.reveal{display:grid;grid-template-rows:0fr;visibility:hidden;transition:grid-template-rows .4s var(--ease),visibility .4s}.reveal.on,.reveal.open{grid-template-rows:1fr;visibility:visible}.reveal-in{min-height:0;overflow:hidden}.depthbar{margin:14px 0 4px}.depth-dots{margin-left:auto;display:flex;gap:4px}.depth-dots>*{width:18px;height:4px;border-radius:2px;background:var(--line)}.depth-dots>.on{background:var(--accent)}
+.ev{display:inline-flex;align-items:center;gap:3px;font:600 12px/1.2 var(--sans);padding:3px 6px;border:1px solid currentColor;border-radius:6px}.ev-code{color:var(--writes)}.ev-test{color:var(--reads)}.ev-estimate{color:var(--closes)}.ev-research{color:var(--muted)}.ev-his-words{color:var(--concepts)}.ev-not-proven{color:var(--question);border-style:dashed}blockquote{margin:12px 0;padding:10px 14px;border-left:3px solid var(--concepts);background:color-mix(in srgb,var(--concepts) 7%,transparent);font:italic 17px/1.45 var(--serif)}cite{display:block;font:14px var(--sans);color:var(--muted)}
+.player{position:sticky;bottom:calc(8px + env(safe-area-inset-bottom));z-index:5;display:grid;gap:2px;width:min(760px,calc(100% - 16px));margin:12px auto 14px;padding:6px 10px 8px 16px;background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:0 18px 50px #0a142338;animation:rise .45s var(--ease)}.p-title,.bar strong{font:600 16px/1.3 var(--serif)}.p-kind,.bar small{padding:5px 8px;border-radius:6px;color:var(--accent);background:var(--accent-soft);text-transform:uppercase;font-weight:700}.p-count,.bar>span,.p-ctl{margin-left:auto;font-variant-numeric:tabular-nums}.x{width:44px;height:44px;flex:none;display:grid;place-items:center;color:var(--muted);font-size:22px}.controls{justify-content:flex-end}.controls button,.btn{border:1px solid var(--line)}.primary,.btn:not(.ghost){color:var(--card);background:var(--accent)}.p-track,.track{display:flex;overflow-x:auto}.pt,.track button{flex:1;min-width:0;padding:0 2px;height:44px;display:grid;align-items:center}.pt span,.track button:before{content:'';display:block;width:100%;height:4px;background:var(--line);border-radius:2px}.pt.done span{background:color-mix(in srgb,var(--accent) 45%,var(--line))}.pt.on span,.track [aria-current=step]:before{height:8px;background:var(--accent)}
+.peek,#peek{position:fixed;z-index:50;pointer-events:none;width:max-content;max-width:min(310px,calc(100vw - 16px));padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--card);box-shadow:0 10px 30px #0003;animation:appear .15s ease-out}
+@keyframes rise{from{opacity:0;transform:translateY(18px)}}@keyframes tagin{from{opacity:0;transform:translateY(4px)}}@keyframes appear{from{opacity:0}}
+@media(max-width:899px){.body,.workspace,.layout{flex-direction:column;align-items:stretch}.side{flex:auto;position:relative;max-height:none;border-left:0;border-top:1px solid var(--line)}.machine{column-gap:14px}}
+@media(max-width:620px){header,.top{gap:8px;padding-left:calc(12px + env(safe-area-inset-left))}.stage,.frame{padding-inline:calc(12px + env(safe-area-inset-left)) calc(12px + env(safe-area-inset-right))}.machine,.pair{grid-template-columns:minmax(0,1fr);gap:12px}.machine>.wires{grid-column:auto}.insp,.detail{padding:12px 16px calc(24px + env(safe-area-inset-bottom))}.controls>*{flex:1;text-align:center}.home{margin-block:18px}.p-title{overflow-wrap:anywhere}.player{padding:6px 10px}.row,.fname{overflow-wrap:anywhere}body :is(small,em,cite,code,kbd,label,li,th,td,summary,button,a,span,b,strong,p,h2,h3,h4,.hint,.tag,.ev,.fx,.row,.peek,#peek,.cap,.kind,.p-kind,.p-count,.p-step){font-size:max(16px,1rem)}}
+.body>.side{position:fixed;inset:calc(64px + env(safe-area-inset-top)) 0 0 auto;width:min(440px,100%);z-index:32}.side h2{font:600 26px/1.2 var(--serif);text-transform:none;letter-spacing:normal;color:var(--ink)}.insp>.x{margin-left:auto}.station-head{justify-content:space-between}.pt:before{display:none!important}.run .play{width:0;height:0;border-block:5px solid transparent;border-left:8px solid currentColor}.does{margin-top:12px}.fx .nlink{grid-column:2;justify-self:start}.graph-node .node-state{font-size:13px;fill:var(--muted)}.stage .home{width:100%;max-width:1180px}.at-whole>.snapshot{width:min(100%,520px);justify-self:center}.machine.at-whole{box-shadow:none}.peek p{margin:.35em 0}.peek .pk-go{margin-top:.25em}
+.lever .phase{display:flex;align-items:baseline;flex-wrap:wrap;gap:.4em;width:100%}.phase span{font-family:var(--mono);color:var(--muted)}.drawing::after,.drawing::before{content:'';position:absolute;width:10px;height:10px;border-color:var(--corpus);border-style:solid;pointer-events:none}.drawing::before{top:5px;left:5px;border-width:2px 0 0 2px}.drawing::after{right:5px;bottom:5px;border-width:0 2px 2px 0}
+.pdot{animation:write-dot 1.1s ease-out both}@keyframes write-dot{from{offset-distance:0;opacity:1}90%{opacity:1}to{offset-distance:100%;opacity:0}}
+svg .graph-node ellipse.lens{fill:none;stroke:var(--tone,var(--accent));width:auto;height:auto}
+@media(min-width:900px){.body>.side{position:sticky;inset:auto;top:64px;width:440px;flex:0 0 440px;max-height:calc(100dvh - 64px)}.body:has(>.side) .machine:not(.at-whole){grid-template-areas:'lever reader' 'drawing drawing';grid-template-columns:1fr 1fr}.body:has(>.side) .machine:not(.at-whole)::before{inset:15% 25% 20%;height:auto;border:3px solid var(--accent);background:none}}
+@media(max-width:899px){.machine:not(.at-whole){grid-template-areas:'lever' 'drawing' 'reader';grid-template-columns:minmax(0,1fr)}.machine:not(.at-whole)::before{inset:8% auto 8% 50%;width:3px;height:auto}.lever,.reader{justify-self:center;width:min(100%,22rem)}.lever>*{display:inline-flex}.reader{text-align:center}.reader .nlink{margin-inline:auto}}
+.drawing .wires{max-width:420px;margin-inline:auto}
+@media(max-width:899px){.drawing svg text,.drawing .graph-node .node-state{font-size:22px}.drawing svg{min-width:310px}.drawing .wires{overflow:visible}body :is(small,em,cite,.tag,.ev,.kind,.p-kind){font-size:max(16px,1rem)}}
+@media(min-width:900px){.body:has(>.side) .drawing svg text,.body:has(>.side) .drawing .graph-node .node-state{font-size:18px}}
+.drawing .pipe.wire-closed{stroke:var(--closes);stroke-dasharray:4 5}
+@media(prefers-reduced-motion:no-preference){.pipe.wire-closed{animation:wire-retires .68s ease-out}@keyframes wire-retires{from{opacity:.45;stroke-width:5;stroke-dasharray:12 0}to{stroke-width:2;stroke-dasharray:4 5}}}
+@media(min-width:900px){.stage,.insp,.player{padding-left:calc(var(--gutter) + env(safe-area-inset-left));padding-right:calc(var(--gutter) + env(safe-area-inset-right))}.stage{--gutter:clamp(14px,2vw,28px)}.insp{--gutter:24px}.player{--gutter:16px}}
+.drawing .pipe.wire-written{stroke:var(--writes);stroke-width:3}
+.drawing .graph-node:not(.history) > .row-body{stroke:var(--tone,var(--accent))}
+.row-writes{--tone:var(--writes)}.row-feeds{--tone:var(--feeds)}
+@media(prefers-reduced-motion:no-preference){
+  .row-body{transform-box:fill-box;transform-origin:center}
+  .row-writes > .row-body{animation:row-arrives .56s ease-out}
+  .row-closes > .row-body{animation:row-retires .68s ease-out}
+  .row-feeds > .row-body{animation:row-adopted .56s ease-out}
+  @keyframes row-arrives{from{transform:scale(.75);opacity:.35;fill:var(--writes)}to{transform:scale(1);opacity:1}}
+  @keyframes row-retires{from{stroke:var(--closes);stroke-width:5;stroke-dasharray:10 0;fill:var(--closes)}to{stroke:var(--muted);stroke-width:2;stroke-dasharray:4 3;fill:var(--panel)}}
+  @keyframes row-adopted{from{transform:scale(.9);fill:var(--feeds);stroke-width:5}to{transform:scale(1);stroke-width:2}}
+}
+@media(min-width:621px) and (max-width:899px){.stage,.insp{padding-left:calc(18px + env(safe-area-inset-left));padding-right:calc(18px + env(safe-area-inset-right))}}
+@media(min-width:900px){.body>.side{top:calc(64px + env(safe-area-inset-top));max-height:calc(100dvh - 64px - env(safe-area-inset-top))}}
+@media(max-height:520px){.player{position:relative;bottom:auto}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}.pdot:has(animateMotion){display:none}}
+</style></head><body><div id="app"></div><div id="peek-root"></div><noscript>Enable JavaScript to play the runs.</noscript><script type="application/json" id="data">{"meta":{"title":"Which call survives a change?","legend":"A calls B. A1 and A2 name different stored rows for A, not releases. These frames tell the story one change at a time. They do not show ingest write order or promise an intermediate snapshot can be read. ‘history’ means not live in this view. On a branch, ‘main’ and ‘branch’ name the views that see a row."},"sources":{"ruling":{"title":"Open edges on closed node versions after ingest","card":"64263a5f-afae-48de-a0b2-459997a56f58","comment":"7d945860-7941-4abe-a1c5-d96b43cfc2a4"},"original":{"title":"Six decisions that the fixes to the model wait for","card":"b2f83ee5-c0c5-4476-b361-e7369da22b04"}},"states":{"no-call":{"nodes":[{"id":"A1","path":"A","state":"live"},{"id":"B1","path":"B","state":"live"}],"edges":[]},"row-a":{"nodes":[{"id":"A1","path":"A","state":"history"},{"id":"A2","path":"A","state":"live"},{"id":"B1","path":"B","state":"live"}],"edges":[{"id":"E1","from":"A1","to":"B1"}]},"row-b":{"nodes":[{"id":"A1","path":"A","state":"live"},{"id":"B1","path":"B","state":"history"},{"id":"B2","path":"B","state":"live"}],"edges":[{"id":"E1","from":"A1","to":"B1"}]},"pair":{"nodes":[{"id":"A1","path":"A","state":"live"},{"id":"B1","path":"B","state":"live"}],"edges":[{"id":"E1","from":"A1","to":"B1"}]},"new-a":{"nodes":[{"id":"A1","path":"A","state":"history"},{"id":"A2","path":"A","state":"live"},{"id":"B1","path":"B","state":"live"}],"edges":[{"id":"E1","from":"A1","to":"B1"},{"id":"E2","from":"A2","to":"B1"}]},"new-b":{"nodes":[{"id":"A1","path":"A","state":"live"},{"id":"B1","path":"B","state":"history"},{"id":"B2","path":"B","state":"live"}],"edges":[{"id":"E1","from":"A1","to":"B1"},{"id":"E2","from":"A1","to":"B2"}]},"deleted":{"nodes":[{"id":"A1","path":"A","state":"history"},{"id":"B1","path":"B","state":"live"}],"edges":[{"id":"E1","from":"A1","to":"B1"}]},"fork":{"nodes":[{"id":"A1","path":"A","state":"main"},{"id":"Af","path":"A","state":"branch"},{"id":"B1","path":"B","state":"main + branch"}],"edges":[{"id":"E1","from":"A1","to":"B1"},{"id":"Ef","from":"Af","to":"B1"}]},"adopt":{"nodes":[{"id":"A1","path":"A","state":"history"},{"id":"Af","path":"A","state":"main"},{"id":"B1","path":"B","state":"main"}],"edges":[{"id":"E1","from":"A1","to":"B1"},{"id":"Ef","from":"Af","to":"B1"}]},"conflict":{"nodes":[{"id":"Am","path":"A","state":"main"},{"id":"Af","path":"A","state":"branch"},{"id":"B1","path":"B","state":"main + branch"}],"edges":[{"id":"Em","from":"Am","to":"B1"},{"id":"Ef","from":"Af","to":"B1"}]},"resolved":{"nodes":[{"id":"Am","path":"A","state":"history"},{"id":"Af","path":"A","state":"history"},{"id":"Ar","path":"A","state":"main"},{"id":"B1","path":"B","state":"main"}],"edges":[{"id":"Em","from":"Am","to":"B1"},{"id":"Ef","from":"Af","to":"B1"},{"id":"Er","from":"Ar","to":"B1"}]},"path-start":{"nodes":[{"id":"A1","path":"A","state":"live"},{"id":"B1","path":"B","state":"live"}],"edges":[{"id":"P1","from":"A","to":"B","window":[1,null]}]},"path-new-a":{"nodes":[{"id":"A1","path":"A","state":"history"},{"id":"A2","path":"A","state":"live"},{"id":"B1","path":"B","state":"live"}],"edges":[{"id":"P1","from":"A","to":"B","window":[1,2]},{"id":"P2","from":"A","to":"B","window":[2,null]}]},"path-new-b":{"nodes":[{"id":"A1","path":"A","state":"live"},{"id":"B1","path":"B","state":"history"},{"id":"B2","path":"B","state":"live"}],"edges":[{"id":"P1","from":"A","to":"B","window":[1,null]}]}},"nodes":[{"id":"all-hylla","area":"overview","kind":"idea","parent":null,"title":"Which call survives a change?","one_line":"Under the ruling, you see a call only when you see both exact rows it joins.","short":"Follow one call from A to B. The first four tours show the ruling and its consequences. The last shows what ingest stores today.","deep":[{"type":"quote","by":"Developer","text":"An edge is a connection to the EXACT nodes that call each other."},{"type":"quote","by":"Developer","text":"edges don’t hold versioning. they are just edges!"},{"type":"question","by":"Developer, asking about edge lifetime","text":"The simple is edges don’t hold “versions” right? They just connect? That is simplest and solves this?"}],"evidence":"his-words","refs":["ruling","original"]},{"id":"corpus-row-a","parent":"all-hylla","area":"corpus","kind":"step","title":"Edit the caller","one_line":"A2 replaces A1 in the live view. E1 still starts at A1.","short":"B1 has not changed. Follow the row first, then the new call. These are two frames of one example, not two readable snapshots.","deep":[{"type":"quote","by":"Developer","text":"A is updated, B stays the same with the same “inf” ends."}],"evidence":"his-words","refs":["original"],"station":{"before":"pair","after":"row-a","focus":"A2"}},{"id":"corpus-row-b","parent":"all-hylla","area":"corpus","kind":"step","title":"Edit the callee","one_line":"B2 replaces B1 in the live view. E1 still ends at B1.","short":"A1 has not changed. We draw B’s edit on its own so you can see why E1 cannot reach B2. This frame is not a promised intermediate snapshot.","deep":[],"evidence":"research","refs":["original","ruling"],"station":{"before":"pair","after":"row-b","focus":"B2"}},{"id":"corpus-first-call","parent":"all-hylla","area":"corpus","kind":"step","title":"Follow the first call","one_line":"Before the deletion, A1 calls B1. E1 joins those two rows.","short":"Start with the two rows before the call is recorded. Add E1, then follow that same edge through the deletion. This example illustrates the rule; it is not an ingest trace.","deep":[],"evidence":"research","refs":["original"],"station":{"before":"no-call","after":"pair","focus":"A1","newEdge":"E1"}},{"id":"corpus-a-edit","parent":"all-hylla","area":"corpus","kind":"step","title":"Record A2’s call","one_line":"A2 still calls B1. It needs a new edge; the old edge stays with A1.","short":"A read before the edit sees A1 → B1. A read now sees A2 → B1. Nothing on the first edge had to close.","deep":[{"type":"quote","by":"Developer","text":"A is updated, B stays the same with the same “inf” ends. well, there needs to be a NEW edge connecting to B from that new “version” of A."}],"refs":["original","ruling"],"evidence":"his-words","station":{"before":"row-a","after":"new-a","focus":"A2","newEdge":"E2"}},{"id":"corpus-b-edit","parent":"all-hylla","area":"corpus","kind":"step","title":"Record the call to B2","one_line":"If A1 still calls B, a new edge joins A1 to B2.","short":"This is orch’s inference from exact endpoints, not a separate developer answer. The old edge still ends at B1. The example does not decide how ingest finds the new call.","deep":[],"refs":["ruling"],"evidence":"research","station":{"before":"row-b","after":"new-b","focus":"B2","newEdge":"E2"}},{"id":"corpus-deleted","parent":"all-hylla","area":"corpus","kind":"step","title":"Delete the caller","one_line":"No call is visible now. E1 is history only: its caller A1 is gone from the live view.","short":"Worked example, not a measured deletion: before deletion you can follow E1 to B1. After deletion only the earlier view shows E1, because only that view includes A1.","deep":[{"type":"text","text":"This follows from the exact-endpoint rule. It does not establish which writes ingest makes on deletion."}],"refs":["ruling"],"evidence":"research","station":{"before":"pair","after":"deleted","focus":"A1"}},{"id":"corpus-merge","parent":"all-hylla","area":"corpus","kind":"flow","title":"Adopt the branch row","one_line":"Main adopts the branch rows. In this example, Ef is visible on main; E1 is history only.","short":"Worked example, not a measured merge: only the branch edited A. Main adopts Af and its existing call Ef; neither is copied.","deep":[{"type":"text","text":"The recommendation: adopt the branch rows where main did not change the same node. Make fresh rows for a same-node conflict."},{"type":"quote","by":"Developer","text":"Your recs are right"},{"type":"text","text":"The reply accepts the recommendation. Adoption is case A. The row names above illustrate the result; they are not part of the reply."}],"refs":["ruling","original"],"evidence":"his-words","station":{"before":"fork","after":"adopt","focus":"Af"}},{"id":"corpus-conflict","parent":"corpus-merge","area":"corpus","kind":"step","title":"If both sides changed A","one_line":"Resolve both edits into Ar. Its call Er is visible on main; Em and Ef stay in history.","short":"Worked example, not a measured merge: main edited A to Am; the branch edited A to Af. Suppose the resolved A still calls B. Its fresh row Ar needs its own edge to B1.","deep":[{"type":"text","text":"The recommendation: adopt the branch rows where main did not change the same node. Make fresh rows for a same-node conflict."},{"type":"quote","by":"Developer","text":"Your recs are right"},{"type":"text","text":"The reply accepts case B for a conflict on the same node. Ar and Er illustrate that case; the reply does not name them."}],"refs":["ruling","original"],"evidence":"his-words","station":{"before":"conflict","after":"resolved","focus":"Ar","newEdge":"Er"}},{"id":"corpus-code","parent":"all-hylla","area":"corpus","kind":"flow","title":"Today: edit A","one_line":"Ingest replaces A’s outgoing call, but both edge rows name paths A and B.","short":"On an ordinary update that restates A, its unchanged call is written again. The old window closes at snapshot 2 and the replacement opens. This route does not demonstrate a stale open call.","deep":[{"type":"text","text":"Read, not run here. Compare from_id and to_id with the node row’s uuid. The edge has its own snapshot_start and snapshot_end; null means open. Schematic row names are not UUID values from a run."}],"refs":["crates/hylla-storage-sqlite/src/schema.rs:167-227","crates/hylla-ingest/src/unchanged.rs:162-233","crates/hylla-storage-sqlite/src/apply.rs:5692-5728"],"evidence":"code","station":{"before":"path-start","after":"path-new-a","focus":"A2","newEdge":"P2"}},{"id":"corpus-kept","parent":"corpus-code","area":"corpus","kind":"step","title":"Today: keep A, edit B","one_line":"B’s row changes, but the update keeps the same open path-to-path call.","short":"The test edits only B. In this update, A has no stored summary and keeps its row. B gets a new UUID. The test expects one call row, still open with its old UUID. It spans two different B rows.","deep":[{"type":"text","text":"Read, not run here. This is stale by exact-row identity, not a missing path: the B path still exists. The test also covers a different, full restatement that replaces the caller and call; do not confuse it with this update."}],"refs":["crates/hylla-ingest/tests/it/pipeline.rs:262-266,323-353,370-421"],"evidence":"test","station":{"before":"path-start","after":"path-new-b","focus":"B2"}}],"edges":[{"from":"corpus-row-a","to":"corpus-a-edit","kind":"next-step","label":"follow the new caller"},{"from":"corpus-row-b","to":"corpus-b-edit","kind":"next-step","label":"follow the new callee"},{"from":"corpus-first-call","to":"corpus-deleted","kind":"next-step","label":"delete the caller"},{"from":"all-hylla","to":"corpus-a-edit","kind":"explains","label":"edit A"},{"from":"all-hylla","to":"corpus-b-edit","kind":"explains","label":"edit B"},{"from":"all-hylla","to":"corpus-deleted","kind":"explains","label":"delete A"},{"from":"all-hylla","to":"corpus-merge","kind":"explains","label":"merge a branch"},{"from":"corpus-merge","to":"corpus-conflict","kind":"next-step","label":"compare a conflict"},{"from":"corpus-code","to":"corpus-kept","kind":"next-step","label":"compare a kept caller"},{"from":"corpus-kept","to":"corpus-b-edit","kind":"contradicts","label":"keeps path, not exact pair"},{"from":"corpus-code","to":"corpus-a-edit","kind":"explains","label":"compare endpoint identities"}],"tours":[{"id":"a-changes","title":"A changes","one_line":"Follow a caller that still makes the call.","steps":["corpus-row-a","corpus-a-edit"]},{"id":"b-changes","title":"B changes","one_line":"Keep the caller; replace the callee.","steps":["corpus-row-b","corpus-b-edit"]},{"id":"deletion","title":"Deletion","one_line":"Compare history with the live view.","steps":["corpus-first-call","corpus-deleted"]},{"id":"branch-merge","title":"Branch merge","one_line":"Compare adoption with a same-node conflict.","steps":["corpus-merge","corpus-conflict"]},{"id":"code-today","title":"Code today","one_line":"Contrast the changed caller with the kept caller.","steps":["corpus-code","corpus-kept"]}]}</script><script>/* Preact
+The MIT License (MIT)
+
+Copyright (c) 2015-present Jason Miller
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+*/
+const Preact=(()=>{var A,Kn,X,an,Fe,$n,Be,Vn,un,sn,Gn,Ge=Symbol.for("pv"),Ue={},je=[],St=/^m(i|n|o|s|text|space)$/,bn=Array.isArray,Jn=je.slice,re=Object.assign;function se(e){e&&e.parentNode&&e.remove()}function Me(e,n,o,a,r){var s={type:e,props:n,key:o,ref:a,__k:null,__:null,__b:0,__e:null,__c:null,constructor:Ge,__v:r||++Kn,__i:-1,__u:0};return!r&&A.vnode&&A.vnode(s),s}function ee(e){return e.children}function We(e,n){this.props=e,this.context=n,this.__g=0}function ne(e,n){if(n==null)return e.__&&ne(e.__,e.__i+1);for(var o;n<e.__k.length;n++)if((o=e.__k[n])&&o.__e)return o.__e;return typeof e.type!="function"||e.props.__P?null:ne(e)}function Et(e){var n,o=e.__v,a=o.__e,r=[],s=[],i=e.__P;i&&((n=re({constructor:Ge},o)).__v=o.__v+1,A.vnode&&A.vnode(n),fn(i,n,o,e.__n,i.namespaceURI,32&o.__u?[a]:null,r,a||ne(o),32&o.__u,s),n.__v=o.__v,n.__.__k[n.__i]=n,tt(r,n,s),o.__=o.__e=null,n.__e!=a&&Yn(n))}function Yn(e){if((e=e.__)&&e.__c&&!e.props.__P)return e.__e=null,e.__k.some(function(n){return n&&(e.__e=n.__e)}),Yn(e)}function rn(e){(8&e.__g||(e.__g|=8,X.push(e),Fe++))&&an==A.debounceRendering||((an=A.debounceRendering)||queueMicrotask)(Xn)}function Xn(){try{for(var e,n=1;X.length;)X.length>n&&X.sort($n),e=X.shift(),n=X.length,8&e.__g&&Et(e)}finally{(Fe=X.length)&&(an||queueMicrotask)(Xn)}}function Zn(e,n,o,a,r,s,i,d,p,u,l){var h,m,c,f,x,v,w=a.__k||je,k=n.length;for(p=Nt(o,n,w,p,k),h=0;h<k;h++)(c=o.__k[h])!=null&&(m=~c.__i&&w[c.__i]||Ue,c.__i=h,v=fn(e,c,m,r,s,i,d,p,u,l),f=c.__e,(m.ref!=c.ref||8&m.__u)&&(m.ref&&wn(m.ref,null,c,m),c.ref&&l.push(c.ref,c.__c||f,c)),x=x||f,4&c.__u?(p=et(c,p,e,!m.__v),m.__e&&(m.__e=null)):typeof c.type=="function"&&v!==void 0?p=v:f&&(p=f.nextSibling),c.__u&=-21);return o.__e=x,p}function Nt(e,n,o,a,r){var s,i,d,p,u,l,h,m,c,f=o.length,x=f,v=0,w=0,k=e.__k=Array(r);for(s=0;s<r;s++)(i=n[s])!=null&&typeof i!="boolean"&&typeof i!="function"?(typeof i!="object"||i.constructor===String?i=k[s]=Me(null,i):bn(i)?i=k[s]=Me(ee,{children:i}):i.constructor===Ge&&i.__b?i=k[s]=Me(i.type,i.props,i.key,i.ref,i.__v):k[s]=i,p=s+v,i.__=e,i.__b=e.__b+1,d=null,~(u=i.__i=Ot(i,o,p,x))&&(x--,(d=o[u])&&(d.__u|=2)),d&&d.__v?(i.__u|=16,u==p-1?v--:u==p+1?v++:u!=p&&(u>p?v--:v++,w=1)):(~u||(r>f?v--:r<f&&v++),typeof i.type!="function"&&(i.__u|=4))):k[s]=null;if(w){for(l=[],h=[],s=0;s<r;s++)if((i=k[s])&&16&i.__u){for(v=0,m=l.length;v<m;)l[c=v+m>>1]<i.__i?v=c+1:m=c;l[v]=i.__i,h[s]=v+1}for(v=l.length;s--;)h[s]&&(h[s]==v?v--:k[s].__u|=4)}if(x)for(s=0;s<f;s++)!(d=o[s])||2&d.__u||(d.__e==a&&(a=ne(d)),gn(d,d));return a}function et(e,n,o,a){var r,s,i,d;if(typeof e.type=="function"){if(e.props.__P)return n;if(r=e.__k)for(s=0;s<r.length;s++)r[s]&&(r[s].__=e,n=et(r[s],n,o,!1));return n}for(n&&!n.parentNode&&(n=ne(e))&&!n.parentNode&&(n=null),i=e.__e,d=n;d&&d.nodeType==8;)d=d.nextSibling;for(i!=d&&(!a&&o.moveBefore&&i.parentNode?o.moveBefore(i,n):o.insertBefore(i,n||null)),n=i;(n=n&&n.nextSibling)&&n.nodeType==8&&!n.data.startsWith("$s"););return n}function Ot(e,n,o,a){var r,s=e.key,i=e.type,d=n[o],p=d&&!(2&d.__u);if(d===null&&s==null||p&&s==d.key&&i==d.type)return o;if(a>(p?1:0)){for(r=o-1;r>=0;r--)if((d=n[r])&&!(2&d.__u)&&s==d.key&&i==d.type)return r;for(r=o+1;r<n.length;r++)if((d=n[r])&&!(2&d.__u)&&s==d.key&&i==d.type)return r}return-1}function Nn(e,n,o){o==null&&(o=""),n[0]=="-"?e.setProperty(n,o):e[n]=o}function Le(e,n,o,a,r){var s,i;if(n=="style")if(typeof o=="string")e.style.cssText=o;else{if(typeof a=="string"&&(e.style.cssText=a=""),a)for(n in a)o&&n in o||Nn(e.style,n);if(o)for(n in o)a&&o[n]==a[n]||Nn(e.style,n,o[n])}else if(n[0]=="o"&&n[1]=="n")typeof o!="function"&&(o=null),typeof a!="function"&&(a=null),(e.__e||(e.__e={}))[n]=o,o&&a||(i=sn[n]||(sn[n]=Lt(n)),(e.__a||(e.__a={}))[n]=un,s=n!=(n=n.replace(Vn,"$1")),(n=n.slice(2))[0]<"a"&&(n=n.toLowerCase()),o?e.addEventListener(n,i,s):e.removeEventListener(n,i,s));else{if(r=="http://www.w3.org/2000/svg")n=n.replace(/xlink(H|:h)/,"h").replace(/sName$/,"s");else if(n!="width"&&n!="height"&&n!="href"&&n!="list"&&n!="form"&&n!="tabIndex"&&n!="download"&&n!="rowSpan"&&n!="colSpan"&&n!="role"&&n!="popover"&&n in e)try{return void(e[n]=o??"")}catch{}if(typeof o=="function")return;o==null||o===!1&&n[4]!="-"?e.removeAttribute(n):e.setAttribute(n,n=="popover"&&o==1?"":o)}}function Lt(e){return function(n){var o=this.__e;if(o){if(o=o[e],n[Be]==null)n[Be]=un++;else if(n[Be]<this.__a[e])return;return o(A.event?A.event(n):n)}}}function fn(e,n,o,a,r,s,i,d,p,u){var l,h,m,c,f,x,v,w,k,q,T,we,ge,$,B,ce,D,W,U=n.type;if(n.constructor!==Ge)return null;128&o.__u&&(p=32&o.__u,l=o.__c.__z)&&(n.__u|=p,h=s=[],l.nodeType==8?d=Pe(l,s):s.push(l),d=s[0]||d),(l=A.__b)&&l(n);e:if(typeof U=="function"){m=i.length;try{if(w=n.props,k=(l=U.prototype)&&l.render,q=(l=U.contextType)&&a[l.__c],T=l?q?q.props.value:l.__:a,(c=o.__c)?(n.__c=c,2&c.__g&&(c.__g|=1)):(k?n.__c=c=new U(w,T):(n.__c=c=new We(w,T),c.constructor=U,c.render=Rt),q&&q.sub(c),c.state||(c.state={}),c.__n=a,c.__g|=8,c.__h=[],c.__k=[]),k&&(c.__s||(c.__s=c.state),U.getDerivedStateFromProps&&(c.__s==c.state&&(c.__s=re({},c.__s)),re(c.__s,U.getDerivedStateFromProps(w,c.__s)))),f=c.props,x=c.state,c.__v=n,o.__c){if(w!==f&&k&&!U.getDerivedStateFromProps&&c.componentWillReceiveProps&&c.componentWillReceiveProps(w,T),n.__v==o.__v&&!(8&c.__g)||!(4&c.__g)&&c.shouldComponentUpdate&&c.shouldComponentUpdate(w,c.__s,T)===!1){n.__v!=o.__v&&(c.props=w,c.state=c.__s,c.__g&=-9),n.__e=o.__e,n.__k=o.__k,n.__k.some(function(I){I&&(I.__=n)}),je.push.apply(c.__h,c.__k),c.__k=[],c.__h.length&&i.push(c),d=ne(o);break e}c.componentWillUpdate&&c.componentWillUpdate(w,c.__s,T),k&&c.componentDidUpdate&&c.__h.push(function(){c.componentDidUpdate(f,x,v)})}else k&&!U.getDerivedStateFromProps&&c.componentWillMount&&c.componentWillMount(),k&&c.componentDidMount&&c.__h.push(c.componentDidMount);c.context=T,c.props=w,c.__P=e,c.__g&=-5,we=A.__r,ge=k?25:0;do c.__g&=-9,we&&we(n),l=c.render(c.props,c.state=c.__s,c.context);while(8&c.__g&&++ge<25);k&&(je.push.apply(c.__h,c.__k),c.__k=[]),c.state=c.__s,c.getChildContext&&(a=re({},a,c.getChildContext())),k&&o.__c&&c.getSnapshotBeforeUpdate&&(v=c.getSnapshotBeforeUpdate(f,x)),$=l&&l.type===ee&&l.key==null?l.props.children:l,w.__P&&(l=d,r=(e=w.__P).namespaceURI,p=s=null,o.props&&o.props.__P!=e&&(o.__k.some(function(I){I&&gn(I,I)}),o.__k=null),d=o.__k?ne(o,0):null),d=Zn(e,bn($)?$:[$],n,o,a,r,s,i,d,p,u),w.__P&&(n.__e=null,d=l),n.__u&=-161,h&&h.some(se),c.__h.length&&i.push(c),1&c.__g&&(c.__g&=-4)}catch(I){if(i.length=m,n.__v=null,p||s)if(I&&I.then){if(n.__u|=128|p,s){for(~(D=s.indexOf(d||void 0))||(D=s.length);(W=s[D-1])&&W.nodeType==8;)D--;for(;D<s.length;D++)if(W=s[D])if(s[D]=null,B){if(W==ce)break}else{if(W.nodeType!=8)break;W.data.startsWith("$s")&&(ce=Pe(B=W))}}if(!B){for(;d&&d.nodeType==8&&d.nextSibling;)d=d.nextSibling;B=d}(l=Pe(B=n.__c.__z||(n.__c.__z=B)))?(n.__e=B,d=l):n.__e=d,d=d&&d.nextSibling}else s&&s.some(se);else n.__e=o.__e;n.__k||(n.__k=o.__k||[]),I&&I.then||nt(n),A.__e(I,n,o)}}else d=n.__e=It(o.__e,n,o,a,r,s,i,p,u,e);return(l=A.diffed)&&l(n),d}function Pe(e,n){if(e&&e.nodeType==8&&e.data.startsWith("$s"))for(var o=1;e=e.nextSibling;){if(e.nodeType==8){if(e.data.startsWith("$s"))o++;else if(e.data.startsWith("/$s")&&!--o)return e}n&&n.push(e)}}function nt(e){e&&(e.__c&&(e.__c.__g|=4),e.__k&&e.__k.some(nt))}function tt(e,n,o){for(var a=0;a<o.length;)wn(o[a++],o[a++],o[a++]);A.__c&&A.__c(n,e),e.some(function(r){try{e=r.__h,r.__h=[],e.some(function(s){s.call(r)})}catch(s){A.__e(s,r.__v)}})}function It(e,n,o,a,r,s,i,d,p,u){var l,h,m,c,f,x,v,w,k=o.props||Ue,q=n.props,T=n.type;if(T=="svg"?r="http://www.w3.org/2000/svg":T=="math"?r="http://www.w3.org/1998/Math/MathML":r||(r="http://www.w3.org/1999/xhtml"),s){for(l=0;l<s.length;l++)if((f=s[l])&&(T?f.localName==T:f.nodeType==3)){e=f,s[l]=null;break}}if(!e){if(w=u.ownerDocument||document,!T)return w.createTextNode(q);e=w.createElementNS(r,T,q.is?q:u),d&&(A.__m&&A.__m(n,s),d=!1),s=null}if(T){if(u=T=="template"&&e.content||e,s=T=="textarea"&&q.defaultValue!=null?null:s&&Jn.call(u.childNodes),!d&&s)for(k={},l=0;l<e.attributes.length;l++)k[(f=e.attributes[l]).name]=f.value;for(l in k)f=k[l],l=="dangerouslySetInnerHTML"?m=f:l=="children"||l in q||l=="value"&&"defaultValue"in q||l=="checked"&&"defaultChecked"in q||Le(e,l,null,f,r);for(l in q)f=q[l],l=="children"?c=f:l=="dangerouslySetInnerHTML"?h=f:l=="value"?x=f:l=="checked"?v=f:d&&typeof f!="function"||k[l]===f||Le(e,l,f,k[l],r);h?(d||m&&(h.__html==m.__html||h.__html==e.innerHTML)||(e.innerHTML=h.__html),n.__k=[]):(m&&(e.textContent=""),(T=="foreignObject"||r=="http://www.w3.org/1998/Math/MathML"&&St.test(T))&&(r="http://www.w3.org/1999/xhtml"),Zn(u,bn(c)?c:[c],n,o,a,r,s,i,s?s[0]:o.__k&&ne(o,0),d,p),s&&s.some(se)),d&&T!="textarea"||(l="value",T=="progress"&&x==null?e.removeAttribute(l):x==null||x===e[l]&&(T!="progress"||x)||Le(e,l,x,k[l],r),l="checked",v!=null&&v!=e[l]&&Le(e,l,v,k[l],r))}else k===q||d&&e.data==q||(e.data=q);return e}function wn(e,n,o,a){try{typeof e=="function"?n?n.__x=e(n)||1:a&&(a=a.__c||a.__e)&&(n=a.__x)&&(a.__x=null,typeof n=="function"?n():e(null)):e.current=n}catch(r){A.__e(r,o)}}function gn(e,n,o){var a,r,s,i;if(A.unmount&&A.unmount(e),!(a=e.ref)||a.current&&a.current!=e.__e||wn(a,null,n,e),a=e.__c){if(a.componentWillUnmount)try{a.componentWillUnmount()}catch(d){A.__e(d,n)}a.__P=a.__n=null}if(a=e.__k)for(i=0;i<a.length;i++)a[i]&&gn(a[i],n,typeof e.type!="function"||o&&!e.props.__P);!o&&(a=e.__c)&&(a=a.__z)&&(r=Pe(a,s=[]))&&(a==e.__e&&s.some(se),se(r),se(a)),o||se(e.__e),e.__e=e.__c=e.__=null}function Rt(e,n,o){return this.constructor(e,o)}function Bt(e,n){var o,a,r,s;A.__&&A.__(e,n),n.nodeType==9&&(n=n.documentElement),a=(o=e&&32&e.__u)?null:n.__k,n.__k=Me(ee,{children:[e]}),r=[],s=[],fn(n,n.__k,a||Ue,Ue,n.namespaceURI,a?null:n.firstChild?Jn.call(n.childNodes):null,r,a?a.__e:n.firstChild,o,s),tt(r,n.__k,s),n.__k.props.children=null}function Mt(e){function n(o){var a,r;return this.getChildContext||(a=new Set,(r={})[n.__c]=this,this.getChildContext=function(){return r},this.shouldComponentUpdate=function(s){this.props.value!=s.value&&a.forEach(function(i){i.__g|=4,rn(i)})},this.sub=function(s){a.add(s);var i=s.componentWillUnmount;s.componentWillUnmount=function(){a.delete(s),i&&i.call(s)}}),o.children}return n.__c="__cC"+Gn++,n.__=e,n.Provider=(n.Consumer=function(o,a){return o.children(a)}).contextType=n,n}A={__e:function(e,n,o,a){for(var r,s,i;n=n.__;)if((r=n.__c)&&!(1&r.__g)){r.__g|=4;try{if((i=(s=r.constructor)&&s.getDerivedStateFromError)&&r.setState(s.getDerivedStateFromError(e)),r.componentDidCatch&&(r.componentDidCatch(e,a||{}),i=1),i&&8&r.__g)return void(r.__g|=2)}catch(d){e=d}}throw Fe=0,e}},Kn=0,We.prototype.setState=function(e,n){var o=this.__s;o&&o!=this.state||(o=this.__s=re({},this.state)),typeof e=="function"&&(e=e(re({},o),this.props)),e&&(re(o,e),this.__v&&(n&&this.__k.push(n),rn(this)))},We.prototype.forceUpdate=function(e){this.__v&&(this.__g|=4,e&&this.__h.push(e),rn(this))},We.prototype.render=ee,X=[],Fe=0,$n=function(e,n){return e.__v.__b-n.__v.__b},Be=Symbol(),Vn=/(PointerCapture)$|Capture$/i,un=0,sn={},Gn=0;var Wt=Symbol.for("pv"),Pt=0;function t(e,n,o,a,r,s){n||(n={});var i,d,p=n;if("ref"in p&&typeof e!="function")for(d in p={},n)d=="ref"?i=n[d]:p[d]=n[d];var u={type:e,props:p,key:o,ref:i,__k:null,__:null,__b:0,__e:null,__c:null,constructor:Wt,__v:--Pt,__i:-1,__u:0};return A.vnode&&A.vnode(u),u};return {jsx:t,render:Bt}})();
+"use strict";
+function rowEffect(row, prior) {
+    const old = prior.nodes.find(r => r.id === row.id);
+    if (!old)
+        return { tone: 'writes', label: `New ${row.path} row · ${row.id}` };
+    if (old.state === row.state)
+        return;
+    if (row.state === 'history')
+        return { tone: 'closes', label: `${row.id} leaves the live view` };
+    if (old.state === 'branch' && row.state === 'main')
+        return { tone: 'feeds', label: `Main adopts ${row.id}` };
+}
+function diagramModel(state) {
+    const ports = [];
+    const paths = state.edges.some(e => e.window);
+    for (const side of ['A', 'B']) {
+        const rows = state.nodes.filter(r => r.path === side), x = side === 'A' ? 96 : 324;
+        if (paths)
+            ports.push({ id: side, path: side, state: 'path', x, y: 48 });
+        rows.forEach((row, i) => ports.push({ ...row, x, y: (paths ? 132 : 66) + i * 84 }));
+    }
+    const wires = state.edges.map((e, i) => {
+        const from = ports.find(p => p.id === e.from), to = ports.find(p => p.id === e.to);
+        const lift = paths && state.edges.length > 1 ? (i ? 24 : -24) : 0;
+        const d = `M${from.x},${from.y} C176,${from.y + lift} 244,${to.y + lift} ${to.x},${to.y}`;
+        return { ...e, from, to, d, labelY: (from.y + to.y) / 2 + .75 * lift, history: e.window ? e.window[1] !== null : [from, to].some(p => p.state === 'history') };
+    });
+    return { ports, wires, height: Math.max(...ports.map(p => p.y + (p.state === 'main + branch' ? 64 : 42))) };
+}
+const h = (tag, props, ...children) => Preact.jsx(tag, { ...props, children }, props?.key);
+const evidence = { 'his-words': 'Developer ruling', research: 'Inference', code: 'Code · read, not run', test: 'Test source · read, not run', 'not-proven': 'Not proven' };
+function mount(data) {
+    const root = data.nodes.find(n => !n.parent), idea = (id) => data.nodes.find(n => n.id === id);
+    const app = document.getElementById('app'), portal = document.getElementById('peek-root');
+    let tour = null, step = 0, side = null, depth = 0, sideTrail = [];
+    let touch = false, tapped = null, event = 0, animated = false;
+    const wide = matchMedia('(min-width:900px)');
+    let clock, hover, exit, theme = 0;
+    let opener = null;
+    let peek = null;
+    const media = matchMedia('(hover:hover) and (pointer:fine)'), reduce = matchMedia('(prefers-reduced-motion:reduce)');
+    const current = () => tour ? idea(tour.steps[step]) : root;
+    const focus = (el) => { if (el?.isConnected && 'focus' in el)
+        el.focus({ preventScroll: true }); };
+    const button = (s, fn, cls = '', props = {}) => h('button', { type: 'button', class: cls, onClick: fn, ...props }, s);
+    let paused = false;
+    function stop() { window.clearTimeout(clock); clock = undefined; paused = false; }
+    function hide() { tapped = null; clearTimeout(hover); clearTimeout(exit); if (peek) {
+        peek.owner.removeAttribute('aria-describedby');
+        peek = null;
+        Preact.render(null, portal);
+        draw();
+    } }
+    function preview(p) {
+        if (!p.owner.isConnected)
+            return;
+        hide();
+        peek = p;
+        p.owner.setAttribute('aria-describedby', 'peek');
+        draw();
+        const r = p.owner.getBoundingClientRect();
+        Preact.render(h('div', { id: 'peek', class: 'peek touch', role: 'group', 'aria-label': p.title, style: { position: 'fixed', pointerEvents: 'auto', zIndex: 85 }, onPointerEnter: () => clearTimeout(exit), onPointerLeave: () => leave() }, h('div', { class: 'pk-head' }, h('b', null, p.title)), h('p', null, p.text), button('Go in', () => { hide(); p.go(); }, 'btn pk-go')), portal);
+        const el = portal.firstElementChild;
+        el.style.left = Math.max(8, Math.min(innerWidth - el.offsetWidth - 8, r.left)) + 'px';
+        el.style.top = (r.bottom + el.offsetHeight + 12 <= innerHeight ? r.bottom + 4 : Math.max(8, r.top - el.offsetHeight - 4)) + 'px';
+    }
+    function leave() { clearTimeout(hover); clearTimeout(exit); if (peek)
+        exit = window.setTimeout(hide, 220); }
+    function interact(title, text, go, phase, id) {
+        function descriptor(el) { return { owner: el, title, text, phase, id, go: () => go(el) }; }
+        return { 'aria-label': title, onFocus: (e) => { const el = e.currentTarget; if (media.matches && el.matches(':focus-visible') && el.closest('svg')) {
+                clearTimeout(hover);
+                hover = window.setTimeout(() => preview(descriptor(el)), 100);
+            } }, onBlur: leave, onPointerDown: (e) => { touch = e.pointerType === 'touch' || e.pointerType === 'pen'; clearTimeout(exit); clearTimeout(hover); }, onPointerEnter: (e) => { if (!media.matches || e.pointerType === 'touch' || e.pointerType === 'pen')
+                return; const p = descriptor(e.currentTarget); clearTimeout(hover); clearTimeout(exit); hover = window.setTimeout(() => preview(p), 100); }, onPointerLeave: (e) => { if (e.pointerType === 'mouse')
+                leave(); }, onClick: (e) => { const el = e.currentTarget; if (e.detail !== 0 && (touch || !media.matches) && tapped !== el) {
+                preview(descriptor(el));
+                tapped = el;
+                return;
+            } hide(); go(el); } };
+    }
+    function inspect(n, el) { stop(); hide(); if (side)
+        sideTrail.push({ node: side, depth });
+    else
+        opener = el; side = n; depth = 0; draw(); focus(app.querySelector('.side h2')); }
+    function closeSide() { hide(); side = null; depth = 0; sideTrail = []; draw(); focus(opener); }
+    function endRun() { const index = tour ? data.tours.indexOf(tour) : 0; stop(); hide(); side = null; sideTrail = []; tour = null; step = 0; draw(); focus(app.querySelectorAll('.run')[index]); }
+    function back() { hide(); if (side && depth) {
+        depth--;
+        draw();
+        focus(app.querySelector('.depthbar button[aria-pressed=true]'));
+        return;
+    } if (side && sideTrail.length) {
+        const prev = sideTrail.pop();
+        side = prev.node;
+        depth = prev.depth;
+        draw();
+        focus(app.querySelector('.side h2'));
+    }
+    else if (side)
+        closeSide();
+    else if (tour)
+        endRun(); }
+    let phase = 'After';
+    function select(i, p) { hide(); side = null; sideTrail = []; if (step !== i || phase !== p) {
+        event++;
+        animated = p === 'After' && !reduce.matches;
+    } step = i; phase = p; draw(); }
+    function start(t) { stop(); tour = t; step = -1; select(0, 'Before'); focus(app.querySelector('h1')); }
+    function setStep(i) { stop(); select(i, 'Before'); }
+    function move(forward) {
+        if (!tour)
+            return;
+        if (forward && phase === 'After' && step === tour.steps.length - 1 || !forward && phase === 'Before' && step === 0)
+            return;
+        stop();
+        if (forward)
+            select(phase === 'Before' ? step : step + 1, phase === 'Before' ? 'After' : 'Before');
+        else
+            select(phase === 'After' ? step : step - 1, phase === 'After' ? 'Before' : 'After');
+    }
+    function play() {
+        if (!tour)
+            return;
+        if (clock !== undefined) {
+            stop();
+            paused = true;
+            draw();
+            return;
+        }
+        const last = tour.steps.length - 1;
+        function tick() {
+            clock = undefined;
+            if (phase === 'Before') {
+                if (step < last)
+                    clock = window.setTimeout(tick, 2800);
+                select(step, 'After');
+            }
+            else {
+                clock = window.setTimeout(tick, 1000);
+                select(step + 1, 'Before');
+            }
+        }
+        if (paused) {
+            paused = false;
+            clock = window.setTimeout(tick, phase === 'Before' ? 1000 : 2800);
+            draw();
+            return;
+        }
+        clock = window.setTimeout(tick, 1000);
+        select(step === last && phase === 'After' ? 0 : step, 'Before');
+    }
+    function snapshot(key, phase, n, prior) {
+        const state = data.states[key], graph = diagramModel(state), hot = peek?.phase === phase ? peek.id : undefined;
+        const lit = (w) => [w.id, w.from.id, w.to.id].includes(hot ?? '');
+        const focusId = prior ? n.station?.focus : undefined, written = prior ? n.station?.newEdge : undefined;
+        const closed = state.edges.filter(e => e.window?.[1] != null && prior?.edges.some(old => old.id === e.id && old.window && old.window[1] === null));
+        const changes = new Map(state.nodes.map(row => [row.id, prior && rowEffect(row, prior)]));
+        function action(title, text, id) { const attrs = interact(title, text, el => inspect(n, el), phase, id); return { ...attrs, tabindex: 0, role: 'button', onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                inspect(n, e.currentTarget);
+            } } }; }
+        return h('section', { class: 'drawing snapshot' }, h('div', { class: 'store-head station-head' }, h('h3', null, phase), h('small', null, state.edges.some(e => e.window) ? 'Path endpoints' : 'Exact rows')), h('svg', { class: 'wires', viewBox: `0 0 420 ${graph.height}`, width: '100%', role: 'group', 'aria-label': `${phase}: stored node rows and calls`, style: { position: 'relative', display: 'block', height: 'auto', pointerEvents: 'auto' } }, h('defs', null, ...['live', 'past'].map(kind => h('marker', { id: `arrow-${phase.replaceAll(' ', '-')}-${kind}`, viewBox: '0 0 8 8', refX: 8, refY: 4, markerWidth: 4, markerHeight: 4, orient: 'auto' }, h('path', { d: 'M0 0 L8 4 L0 8 Z', fill: kind === 'past' ? 'var(--muted)' : 'var(--accent)' })))), ...['A', 'B'].map((p, i) => h('text', { x: i ? 360 : 60, y: 20, 'text-anchor': 'middle', fill: 'currentColor', class: 'node-title' }, `${p} · ${i ? 'callee' : 'caller'}`)), ...graph.wires.map(w => {
+            const off = hot && !lit(w);
+            const span = w.window ? ` [${w.window[0]}, ${w.window[1] ?? '∞'})` : '';
+            const title = `${w.id}: ${w.from.id} → ${w.to.id}${span}${w.history ? ' · history' : ''}`;
+            return h('g', { key: w.id, ...action(title, n.short, w.id), class: `wire ${w.history ? 'history' : ''}`, opacity: off ? .24 : 1, style: { cursor: 'pointer' } }, h('path', { 'data-wire': w.id, class: `pipe ${written === w.id ? 'wire-written' : closed.some(e => e.id === w.id) ? 'wire-closed' : ''} ${w.history ? 'history dash' : ''} ${hot ? lit(w) ? 'lit' : 'dim' : ''}`, d: w.d, fill: 'none', stroke: w.history ? 'var(--muted)' : 'var(--accent)', 'stroke-width': 2, 'marker-end': `url(#arrow-${phase.replaceAll(' ', '-')}-${w.history ? 'past' : 'live'})` }), w.id === written && animated && h('circle', { key: `write-${event}`, class: 'pdot t-writes', 'data-wire': w.id, r: 4, style: { offsetPath: `path("${w.d}")` } }), h('path', { d: w.d, fill: 'none', stroke: 'transparent', 'stroke-width': 18 }), h('text', { class: 'wire-label', x: 210, y: w.labelY - 6, 'text-anchor': 'middle', fill: 'currentColor' }, w.id + span));
+        }), ...graph.ports.map(p => {
+            const path = p.state === 'path', history = p.state === 'history', selected = p.id === focusId;
+            const related = !hot || hot === p.id || graph.wires.some(w => lit(w) && [w.from.id, w.to.id].includes(p.id));
+            const tone = changes.get(p.id)?.tone;
+            const x = p.path === 'A' ? p.x - 34 : p.x + 34;
+            return h('g', { key: tone ? `${p.id}-${event}` : p.id, ...action(`${p.id} · ${p.state}`, path ? 'This call names the path, not an individual stored row.' : `Stored row ${p.id} for path ${p.path}. ${n.short}`, p.id), class: `node graph-node ${hot && related ? 'connected' : ''} ${history ? 'history' : ''} ${tone ? 'row-' + tone : ''} ${selected && tone ? 'hit-' + tone : ''}`, opacity: related ? 1 : .3, style: { cursor: 'pointer' } }, selected && h('ellipse', { class: 'lens', cx: x, cy: p.y, rx: 39, ry: 23, fill: 'none', stroke: 'var(--accent)', style: { opacity: 1, fill: 'none' } }), h('ellipse', { class: 'row-body', cx: x, cy: p.y, rx: 34, ry: 18, fill: 'var(--card)', stroke: history ? 'var(--muted)' : 'var(--accent)', 'stroke-width': 2, 'stroke-dasharray': history ? '4 3' : undefined }), h('text', { x, y: p.y + 5, 'text-anchor': 'middle', fill: 'currentColor' }, p.id), h('text', { class: 'node-state', x, y: p.y + 32, 'text-anchor': 'middle', 'font-size': 12, fill: 'var(--muted)' }, p.state === 'main + branch' ? [h('tspan', { x }, 'main +'), h('tspan', { x, dy: '1em' }, 'branch')] : p.state));
+        })), prior && h('div', { class: 'tags' }, ...state.nodes.map(r => { const change = changes.get(r.id); return change && h('span', { class: `tag t-${change.tone}` }, `${r.id} · ${r.state}`); }), ...closed.map(e => h('span', { class: 'tag t-closes wire-closed', 'data-wire': e.id }, `${e.id} · closed at ${e.window[1]}`)), written && h('span', { class: 'tag t-writes wire-written', 'data-wire': written }, `${written} · new call`)));
+    }
+    function details(n) {
+        const isQuestion = (d) => d.type === 'question';
+        const renderDetail = (d) => d.type === 'quote' || isQuestion(d) ? h('blockquote', null, d.text, h('cite', null, d.by)) : h('p', null, d.text);
+        const label = evidence[n.evidence];
+        return h('aside', { class: 'side', role: wide.matches ? 'complementary' : 'dialog', 'aria-label': n.title, 'aria-modal': wide.matches ? undefined : true }, h('div', { class: 'insp' }, !wide.matches && button('‹ Back', back, 'back'), button('×', closeSide, 'x', { 'aria-label': 'Close details' }), h('small', { class: `ev ev-${n.evidence}` }, n.deep.some(isQuestion) ? 'Developer ruling and question' : label), h('h2', { tabIndex: -1 }, n.title), h('div', { class: 'depthbar' }, ...['Short', 'Expanded', 'Evidence & related'].map((label, i) => button(label, () => { depth = i; draw(); }, 'depth', { 'aria-pressed': depth === i }))), h('p', { class: 'one' }, n.one_line), depth === 1 && h('div', { class: 'expanded' }, h('p', { class: 'short' }, n.short), h('p', null, data.meta.legend)), depth === 2 && h('section', { class: 'evidence' }, n.deep.length > 0 && h('section', { 'aria-label': label }, h('h3', null, label), ...n.deep.filter(d => !isQuestion(d)).map(renderDetail)), ...n.deep.filter(isQuestion).map(d => h('section', { 'aria-label': 'Question' }, h('h3', null, 'Question'), renderDetail(d))), h('h3', null, 'Sources'), h('ul', null, ...n.refs.map(ref => { const src = data.sources[ref]; return h('li', null, src ? [src.title, src.card, src.comment].filter(Boolean).join(' · ') : ref); })), h('h3', null, 'Related'), ...data.edges.filter(e => e.from === n.id || e.to === n.id).map(e => { const next = idea(e.from === n.id ? e.to : e.from); return h('button', { class: 'chip', ...interact(next.title, next.one_line, el => inspect(next, el)) }, `${e.label} · ${next.title}`); }))));
+    }
+    function controls(t) { const last = t.steps.length - 1; return h('section', { class: 'player', 'aria-label': 'Run controls' }, h('div', { class: 'p-top bar' }, h('small', { class: 'p-kind' }, 'Run'), h('strong', { class: 'p-title' }, t.title), h('span', { class: 'p-count' }, `${step + 1} / ${last + 1}`), button('×', endRun, 'x', { 'aria-label': 'Close run' })), h('div', { class: 'p-track track' }, ...t.steps.map((id, j) => h('button', { class: `pt ${j === step ? 'on' : j < step ? 'done' : ''}`, 'aria-label': idea(id).title, 'aria-current': j === step ? 'step' : 'false', onClick: () => setStep(j) }, h('span', null)))), h('div', { class: 'p-ctl controls' }, button('Previous', () => move(false), 'btn ghost', { disabled: step === 0 && phase === 'Before' }), button(clock ? 'Pause' : 'Play', play, 'btn primary'), button('Next', () => move(true), 'btn ghost', { disabled: step === last && phase === 'After' }))); }
+    function effect(s) {
+        const before = data.states[s.before], after = data.states[s.after];
+        const row = after.nodes.find(r => r.id === s.focus);
+        const newWire = after.edges.find(e => e.id === s.newEdge);
+        if (newWire)
+            return { tone: 'writes', label: `New call ${newWire.id} · ${newWire.from} → ${newWire.to}` };
+        return rowEffect(row, before) ?? { tone: 'reads', label: `Same call ${after.edges[0].id} · ${after.edges[0].from} → ${after.edges[0].to}` };
+    }
+    function comparison(s) {
+        return h('section', { class: 'lever station', 'aria-label': 'Compare before and after' }, h('small', null, 'Snapshots'), ...['Before', 'After'].map(p => {
+            const state = data.states[p === 'Before' ? s.before : s.after];
+            return h('button', { class: 'phase', 'aria-pressed': phase === p, onClick: () => { stop(); select(step, p); } }, h('b', null, p), h('span', null, state.edges.map(e => e.id).join(' · ') || 'No calls'));
+        }));
+    }
+    function draw() {
+        const n = current(), s = n.station;
+        Preact.render(h('div', { class: 'app' }, h('header', { class: 'top', inert: side && !wide.matches ? true : undefined, style: { position: 'sticky', top: 0, zIndex: 40 } }, (tour || side) && !(side && !wide.matches) && button('‹ Back', back, 'back'), h('div', { class: 'brand', style: { display: 'flex', gap: '8px', alignItems: 'center' } }, h('span', { class: 'mark', 'aria-hidden': true }, h('i', null), h('i', null), h('i', null)), h('strong', null, 'Hylla'), h('em', { class: 'sub' }, 'The edge machine')), h('div', { class: 'tools' }, button(['Auto', 'Light', 'Dark'][theme], () => { theme = (theme + 1) % 3; const mode = ['', 'light', 'dark'][theme]; if (mode)
+            document.documentElement.dataset.theme = mode;
+        else
+            delete document.documentElement.dataset.theme; draw(); }, 'tool theme', { 'aria-label': `Theme: ${['system', 'light', 'dark'][theme]}. Change theme.` }))), h('main', { class: 'body' }, h('div', { class: 'stage-col', inert: side && !wide.matches ? true : undefined }, h('section', { class: 'stage' }, h('article', { class: tour ? 'frame' : 'home', style: tour ? undefined : { padding: 'clamp(14px,3vw,32px)' } }, h('small', { class: 'eyebrow' }, tour ? `Edge machine / ${tour.title}` : 'Corpus / Edge machine'), h('h1', { tabIndex: -1 }, n.title), h('p', { class: 'lead' }, n.one_line), s ? h('div', { class: 'machine' }, comparison(s), snapshot(phase === 'After' ? s.after : s.before, phase, n, phase === 'After' ? data.states[s.before] : undefined), h('section', { class: `reader station t-${effect(s).tone}` }, h('small', null, 'Change readout'), h('strong', { class: 'fx-v' }, phase === 'After' ? effect(s).label : 'Before the change'), h('button', { class: 'nlink', ...interact(n.title, n.short, el => inspect(n, el)) }, 'Inspect this change'))) : h('div', { class: 'machine at-whole' }, snapshot('pair', 'One call', n)), !s && h('section', { class: 'run-bank' }, h('h2', null, 'Choose a run'), h('div', { class: 'runs' }, ...data.tours.map(t => h('button', { class: 'run', ...interact(t.title, t.one_line, () => start(t)) }, h('span', { class: 'play', 'aria-hidden': true }), t.title))), h('button', { class: 'link', ...interact(root.title, root.short, el => inspect(root, el)) }, 'Read the ruling')))), tour && controls(tour)), side && !wide.matches && h('div', { class: 'sheet-scrim scrim', style: { position: 'fixed', inset: 0, zIndex: 31, background: 'rgb(10 16 24 / .28)' }, onClick: closeSide }), side && details(side))), app);
+    }
+    document.addEventListener('pointerdown', e => { const target = e.target; if (peek && !portal.contains(target) && !peek.owner.contains(target))
+        hide(); });
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape') {
+            if (peek)
+                hide();
+            else if (side)
+                closeSide();
+            else if (tour)
+                endRun();
+            return;
+        }
+        if (!tour || side || peek || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)
+            return;
+        const target = e.target instanceof Element ? e.target : null;
+        if (target?.closest('input,textarea,select,[contenteditable],dialog,[role=dialog]'))
+            return;
+        if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            move(true);
+        }
+        else if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            move(false);
+        }
+        else if (e.key === ' ' && !target?.closest('button,a,[role=button]')) {
+            e.preventDefault();
+            if (!e.repeat)
+                play();
+        }
+    });
+    window.addEventListener('resize', hide);
+    window.addEventListener('scroll', hide, true);
+    wide.addEventListener('change', draw);
+    reduce.addEventListener('change', () => { animated = false; draw(); });
+    draw();
+}
+if (typeof document !== 'undefined')
+    mount(JSON.parse(document.getElementById('data').textContent));
+</script></body></html>
