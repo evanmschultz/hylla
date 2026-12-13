@@ -3737,15 +3737,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn large_scope_vectorless_count_plan_and_timing() {
+    async fn vectorless_count_uses_scoped_indexes() {
         let storage = store().await;
         let artifact = ArtifactRef::new("fixture", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
-        let nodes: Vec<_> = (0..4096)
-            .map(|i| eligible_node(&artifact, &format!("item{i}"), s1()))
-            .collect();
-        let first = nodes[0].core.id.clone();
-        apply_nodes(&storage, scope.clone(), nodes).await;
         let sql = vectorless_count_sql(true, storage.layout());
         let plan_scope = scope.clone();
         let plan = storage
@@ -3759,25 +3754,11 @@ mod tests {
             })
             .await
             .unwrap();
-        eprintln!("scoped count plan: {plan:?}");
-        for expected in [Some(4096), None] {
-            if expected.is_none() {
-                storage
-                    .upsert_node_embedding(&scope, &first, s1(), &[1.0; TEST_DIM])
-                    .await
-                    .unwrap();
-            }
-            let mut times = Vec::new();
-            for _ in 0..21 {
-                let start = std::time::Instant::now();
-                let got = storage.vectorless_node_count(Some(&scope)).await.unwrap();
-                times.push(start.elapsed());
-                assert_eq!(got, expected);
-            }
-            times.sort_unstable();
-            eprintln!(
-                "4096 nodes, count={expected:?}, median of 21: {:?}",
-                times[10]
+        for index in ["sqlite_autoindex_node_embeddings_2", "idx_nodes_review_due"] {
+            assert!(
+                plan.iter().any(|step| step.contains(index)
+                    && step.contains("scope_kind=? AND artifact_id=? AND branch=?")),
+                "missing scoped lookup on {index}: {plan:?}"
             );
         }
     }

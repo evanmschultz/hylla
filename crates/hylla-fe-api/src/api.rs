@@ -1229,8 +1229,7 @@ impl LiveFeApi {
             now,
         )
         .await?;
-        let approximate = answer.limited.is_none() && self.vector_search.is_approximate();
-        Ok(SearchAnswer::of(answer.page, answer.limited, approximate))
+        Ok(SearchAnswer::from_meaning(answer, self.vector_search))
     }
 
     /// Mixed retrieval: keyword and meaning side by side in one scope, fused
@@ -1265,11 +1264,7 @@ impl LiveFeApi {
             |_| true,
         )
         .await?;
-        Ok(SearchAnswer {
-            page: answer.page,
-            approximate: answer.approximate,
-            limited: answer.limited,
-        })
+        Ok(answer.into())
     }
 
     /// The whole refusal-producing body of [`FeApi::ingest_start`], split out so

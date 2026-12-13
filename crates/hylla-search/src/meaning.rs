@@ -276,8 +276,8 @@ pub struct MixedAnswer {
 /// Search by meaning: embed `query.query`, then the weighted nearest-neighbour
 /// search over `query.scope`, cut to `k`.
 ///
-/// When the meaning search cannot run (the store holds no vectors, or the
-/// query cannot be embedded), it answers with the keyword hits the same
+/// With a configured index, a vectorless scope and an unavailable model report
+/// the model failure. When meaning search cannot run, it answers with the keyword hits the same
 /// `query` finds, at most `k` rows, and marks the answer [`Limited`]. That
 /// page hands out no cursor: the same request, a meaning search, takes none.
 ///
@@ -339,8 +339,8 @@ pub struct MeaningHalf {
 /// Mixed search: `query` with a meaning leg on `meaning.text`, fused by
 /// [`hybrid`]. The meaning leg is built here, so `query.vector` is replaced.
 ///
-/// When the meaning half cannot run (the store holds no vectors, checked
-/// first, or the text cannot be embedded), the rest of `query` runs alone and
+/// When the meaning half cannot run, the same cause is reported as for
+/// [`meaning_search`]. The rest of `query` runs alone and
 /// the answer is marked [`Limited`]. A query with no keyword leg then gets one
 /// on `meaning.text`, weighed as the meaning leg was, so no search comes back
 /// empty because a model is down.

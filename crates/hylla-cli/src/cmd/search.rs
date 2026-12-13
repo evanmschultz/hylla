@@ -200,7 +200,9 @@ async fn execute_mixed<E: hylla_search::QueryEmbedder + Sync + ?Sized>(
     let artifact = ArtifactRef::new(artifact_id, branch).context("--artifact-id/--branch")?;
     match storage.get_artifact(&artifact).await {
         Ok(meta) if meta.structural_only => {
-            anyhow::bail!("{artifact} was ingested structural-only; use --mode keyword")
+            anyhow::bail!(
+                "`{artifact}` was ingested structural-only: it has no embeddings, so vector search cannot answer. Use keyword search, or ingest it again with embeddings. For keyword search, use --mode keyword."
+            )
         }
         Ok(_) | Err(hylla_storage::StorageError::ArtifactNotFound(_)) => {}
         Err(error) => return Err(error).context("read artifact metadata for mixed search"),
