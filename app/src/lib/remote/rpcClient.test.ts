@@ -8,7 +8,7 @@ import { installRpcLink } from "@/mobile/ipc/link";
 import { Channel, transformCallback } from "@tauri-apps/api/core";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BoardRequestPending, boardTransfer } from "./boardTransfer";
+import { boardTransfer } from "./boardTransfer";
 import type { SendOptions, SocketEventMap, WebSocketLike } from "./connection";
 import { SHIPPED_MAX_FRAME } from "./frameBound.test-support";
 import { CLOSE } from "./frames";
@@ -525,19 +525,6 @@ describe("rpc client", () => {
       client.close();
       vi.useRealTimers();
     }
-  });
-
-  it.each([
-    ["hylla_kanban_board_since", "The board is busy.", true],
-    ["hylla_kanban_board_since", "The board is busy", false],
-    ["hylla_kanban_board_mark", "The board is busy.", false],
-  ] as const)("classifies the ERR for %s: %s", async (cmd, message, pending) => {
-    const client = createRpcClient(socket, BOUND);
-    const reply = client.invoke(cmd);
-    socket.deliver({ kind: "ERR", id: socket.sent[0].id, message });
-    if (pending)
-      await expect(reply).rejects.toBeInstanceOf(BoardRequestPending);
-    else await expect(reply).rejects.toBe(message);
   });
 
   it("stops after a missing first reply and manual retry sends a fresh request", async () => {

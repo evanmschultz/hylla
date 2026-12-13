@@ -389,16 +389,9 @@ export function createRpcClient(
       case "OK_RAW":
         settle(f.id, f.kind)?.resolve(f.bytes.slice().buffer);
         return;
-      case "ERR": {
-        const call = settle(f.id, f.kind);
-        if (!call) return;
-        call.reject(
-          call.cmd === BOARD_CMD && f.message === "The board is busy."
-            ? new BoardRequestPending()
-            : f.message,
-        );
+      case "ERR":
+        settle(f.id, f.kind)?.reject(f.message);
         return;
-      }
       case "CH_JSON":
         if (route(f.channel, f.kind)) {
           channels.set(f.channel, f.index + 1);
