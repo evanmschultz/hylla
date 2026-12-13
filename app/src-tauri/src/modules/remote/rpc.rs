@@ -257,6 +257,14 @@ impl Held {
         Ok(token)
     }
 
+    /// A reader can give back the space for an unfinished answer on its own connection.
+    fn cancel(&self, token: u32) {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(reply) = inner.replies.remove(&token) {
+            inner.bytes -= reply.body.len();
+        }
+    }
+
     /// The part of held answer `token` at `offset`; reading its last byte
     /// lets the answer go.
     fn part(&self, token: u32, offset: u64) -> Result<Vec<u8>, PartError> {
@@ -361,6 +369,7 @@ const NEEDS_SPLIT_WHY: &str = "This phone app does not read answers sent in part
 
 /// The call that reads one part of a held answer.
 const PART_CMD: &str = "rpc_part";
+const CANCEL_PARTS_CMD: &str = "rpc_parts_cancel";
 
 /// The call a phone makes, first on a connection, to say it reads split
 /// answers. Answered with the part size; taken before any later call on the
@@ -372,7 +381,10 @@ const SPLIT_ACCEPT_CMD: &str = "rpc_split_accept";
 /// let through, on the same connection, so no list can leave an answer
 /// unreadable.
 fn link_own(cmd: &str) -> bool {
-    cmd == PART_CMD || cmd == SPLIT_ACCEPT_CMD || cmd == ROUTES_CMD
+    matches!(
+        cmd,
+        PART_CMD | CANCEL_PARTS_CMD | SPLIT_ACCEPT_CMD | ROUTES_CMD
+    )
 }
 
 /// The call a phone makes once admitted to learn where to dial this desktop
@@ -406,6 +418,18 @@ fn register_routes<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
 /// `rpc_part { token, offset }`: one part of an answer this connection holds,
 /// as raw bytes. Reads nothing another connection holds.
 fn register_parts(table: &mut Table) {
+    table.add(CANCEL_PARTS_CMD, |args: Args, out: Outbound| async move {
+        let Args::Json(map) = args else {
+            return Err("rpc_parts_cancel expects a token".to_owned());
+        };
+        let token = map
+            .get("token")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| "rpc_parts_cancel expects an unsigned 32-bit token".to_owned())?;
+        out.held.cancel(token);
+        Ok(Reply::Json(Value::Null))
+    });
     table.add(PART_CMD, |args: Args, out: Outbound| async move {
         let Args::Json(map) = args else {
             return Err("`rpc_part` takes {token, offset}, not a raw body".to_owned());
@@ -1999,6 +2023,36 @@ mod tests {
                 Answer::Closed(4005, "outbound_full".to_owned())
             ))
         );
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_unfinished_answer_frees_space_for_the_next_answer() {
+        let _fresh = testing::fresh();
+        let size = 512 * 1024;
+        let small = super::PartLimits {
+            held_bytes: size,
+            ..parts()
+        };
+        let (_bare, mut phone) = puller(sized(64, small)).await;
+        let ask = serde_json::json!({"bytes": size, "raw": true});
+        let DesktopFrame::OkSplit { split, .. } =
+            phone.ask("sized", ask.clone()).await.expect("reply")
+        else {
+            panic!("expected a split reply");
+        };
+        assert!(phone
+            .whole("sized", ask.clone())
+            .await
+            .expect_err("still held")
+            .starts_with("held_reply_full"));
+        phone
+            .whole(
+                "rpc_parts_cancel",
+                serde_json::json!({"token": split.token}),
+            )
+            .await
+            .expect("cancel");
+        assert_eq!(phone.whole("sized", ask).await, Ok(pattern(size)));
     }
 
     /// Past the declared ceiling of held bytes an answer is refused by name,
