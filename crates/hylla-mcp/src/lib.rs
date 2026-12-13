@@ -366,8 +366,10 @@ impl TrustGate {
 }
 
 /// This server cannot embed: the embedding declaration it started with did
-/// not resolve. Every tool that needs an embedding refuses with it, before it
-/// reads or writes, so nothing is published vector-less and nothing falls back.
+/// not resolve. Every tool that writes an embedding refuses with it before it
+/// reads or writes, so nothing is published vector-less. A search is the
+/// exception: `hylla_search` by vector or mixed and `hylla_query`'s vector
+/// part answer without the meaning search, marked limited, naming this cause.
 /// The message carries the whole cause chain, so it names the missing key or
 /// variable.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -1277,6 +1279,7 @@ impl HyllaServer {
     /// # Errors
     /// [`EmbeddingUnavailable`] carrying the declaration's typed reason; every
     /// tool that needs an embedding asks here first, before it reads or writes.
+    /// A search turns the refusal into a limited keyword answer instead.
     pub(crate) fn content_embedding(
         &self,
     ) -> Result<&hylla_ingest::embedding::ContentEmbeddingRuntime, EmbeddingUnavailable> {
