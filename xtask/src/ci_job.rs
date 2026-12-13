@@ -118,7 +118,7 @@ const CARGO_SHEAR: Tool = Tool {
 /// [`PYTHON_PIN`] as a literal, so the tool's words below are built from the same one place.
 macro_rules! python_pin {
     () => {
-        "3.14.10"
+        "3.14.11"
     };
 }
 
