@@ -4610,15 +4610,16 @@ pub(crate) mod tests {
         let pid_file = dir.path().join("pid");
         let helper = LeftHelper::new(pid_file.clone());
         let control = dir.path().join("control");
-        let status = std::process::Command::new(SH)
-            .arg("-c")
-            .arg(format!(
-                "{}wait $!",
-                leaving_child_start(&control, &dir.path().join("control-pid"), false, 0)
-            ))
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let mut shell = std::process::Command::new(SH);
+        shell.arg("-c").arg(format!(
+            "{}wait $!",
+            leaving_child_start(&control, &dir.path().join("control-pid"), false, 0)
+        ));
+        let mut child = {
+            let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+            shell.spawn().unwrap()
+        };
+        assert!(child.wait().unwrap().success());
         assert!(
             control.with_extension("expired").is_file(),
             "natural exit was not recorded"
