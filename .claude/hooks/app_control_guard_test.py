@@ -850,6 +850,16 @@ def cargo_terminal_cases(failures: list[str]) -> None:
         for action, tool in [('launch', 'hylla_agent_launch'),
                              ('terminal close', 'hylla_terminal_close'),
                              ('terminal start', 'hylla_terminal_start')]:
+            denial = f"Refused (agent type 'builder'). Use the board tool {tool} instead."
+            for cwd, prefix, expected in [(REPO / 'crates/hylla-core', 'run -p hylla-cli', denial),
+                                          (REPO / 'crates/hylla-cli', 'run', denial),
+                                          (other, 'run --bin hylla', '')]:
+                for tail, want in [(action, expected), ('terminal list', '')]:
+                    text = f'cargo {prefix} -- {tail}'
+                    event = {'tool_name': 'Bash', 'tool_input': {'command': text}, 'cwd': str(cwd)}
+                    got = through_fail_closed(event, guards, role='builder', with_reason=True)
+                    if got != want:
+                        failures.append(f'{cwd} {text}: expected {want!r}, got {got!r}')
             for invocation in ('run -p hylla-cli', 'run --package hylla-cli', 'run --bin hylla',
                                '+stable --color always r -qphylla-cli --locked',
                                '--quiet run --release --package=hylla-cli', 'r --bin=hylla -q',

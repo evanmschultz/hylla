@@ -212,7 +212,7 @@ def refusal(command: str, cwd: str, *, helper: bool = False) -> str | None:
     role = os.environ.get("HYLLA_AGENT_TYPE")
     restriction = ("a helper" if helper else "HYLLA_AGENT_TYPE is absent or empty" if not role
                    else f"agent type {role!r}" if role != TERMINAL_ROLE else None)
-    if not (any(TRIGGER.search(plain) or (restriction and "hylla" in plain and
+    if not (any(TRIGGER.search(plain) or (restriction and ("hylla" in plain or "cargo" in plain) and
                 ("launch" in plain or "terminal" in plain)) for plain in map(_plain, texts))
             or ".app/" in cwd.casefold()):
         return None
@@ -385,8 +385,24 @@ def _terminal_args(name: str, args: list[str], here: str) -> list[str]:
         directory = parent
     root = os.path.realpath(os.path.join(os.path.dirname(__file__), "../.."))
     cli = os.path.join(root, 'crates/hylla-cli')
-    selected = '--package' in opts or '--bin' in opts or directory == cli
-    return args[end + 1:] if selected and directory in (root, cli) else []
+    if directory == cli:
+        return args[end + 1:]
+    if '--package' not in opts and '--bin' not in opts:
+        return []
+    import tomllib
+    import pathlib
+    member = pathlib.Path(directory)
+    workspace = pathlib.Path(root)
+    if member == workspace:
+        return args[end + 1:]
+    if not member.is_relative_to(workspace):
+        return []
+    with (workspace / 'Cargo.toml').open('rb') as file:
+        layout = tomllib.load(file)['workspace']
+    for field, result in [('exclude', []), ('members', args[end + 1:])]:
+        if any(member == entry for pattern in layout.get(field, []) for entry in workspace.glob(pattern)):
+            return result
+    return []
 
 
 def _judge_words(words: list[str], cwd: str, depth: int, heredocs: dict, here: str,
