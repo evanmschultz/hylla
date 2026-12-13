@@ -364,7 +364,7 @@ def _cargo_run(words: list[str]):
 def _terminal_args(name: str, args: list[str], here: str) -> list[str]:
     if name == "hylla":
         return args
-    if name != 'cargo' or '--' not in args or not here:
+    if name != 'cargo' or '--' not in args:
         return []
     end = args.index('--')
     opts = _cargo_run(args[:end])
@@ -372,8 +372,13 @@ def _terminal_args(name: str, args: list[str], here: str) -> list[str]:
         return []
     if opts.get('--package', 'hylla-cli') != 'hylla-cli' or opts.get('--bin', 'hylla') != 'hylla':
         return []
+    action = tuple(arg for arg in args[end + 1:] if arg != '--json')
+    if not any(action[:len(path)] == path for path in TERMINAL_TOOLS):
+        return []
     here = _landed(opts.get('-C', '.'), here)
     manifest = _landed(opts['--manifest-path'], here) if '--manifest-path' in opts else None
+    if manifest == '' or (manifest is None and not here):
+        raise ValueError('cannot determine the Cargo workspace directory')
     if manifest is not None and os.path.basename(manifest) != 'Cargo.toml':
         return []
     # A same-named package in another workspace is not this CLI.

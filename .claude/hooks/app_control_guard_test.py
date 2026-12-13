@@ -844,6 +844,12 @@ def cargo_terminal_cases(failures: list[str]) -> None:
     if not guards or 'app_control_guard.py' not in guards:
         failures.append('Cargo cases require the wired Bash guard')
         return
+    for action, unknown in [('terminal start', True), ('terminal list', False)]:
+        text = f'cd "$folder" && cargo run -p hylla-cli -- {action}'
+        event = {'tool_name': 'Bash', 'tool_input': {'command': text}, 'cwd': str(REPO)}
+        got = through_fail_closed(event, guards, role='builder', with_reason=True)
+        if ('cannot determine the Cargo workspace directory' not in got) if unknown else bool(got):
+            failures.append(f'{text}: unexpected decision {got!r}')
     with tempfile.TemporaryDirectory() as temp:
         other = Path(temp)
         (other / 'Cargo.toml').write_text('[package]\nname="hylla"\nversion="0.1.0"\n')
