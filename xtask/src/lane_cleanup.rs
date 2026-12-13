@@ -214,6 +214,57 @@ mod tests {
     }
 
     #[test]
+    fn a_cleanup_request_is_busy_only_while_a_child_holds_its_lock() {
+        use std::os::unix::fs::MetadataExt as _;
+        use std::process::{Command, Stdio};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path();
+        let lock = main.join("lane.lock");
+        let args = ["lane", "base", "build-trim", "base", "--delete"].map(str::to_owned);
+        let record = serde_json::to_string(&("fresh", 10, main, &args)).unwrap();
+        for inherit in [false, true] {
+            std::fs::write(&lock, format!("free\n{record}")).unwrap();
+            let held = std::fs::File::open(&lock).unwrap();
+            held.try_lock().unwrap();
+            let inode = held.metadata().unwrap();
+            let stdout = if inherit {
+                Stdio::from(held.try_clone().unwrap())
+            } else {
+                Stdio::null()
+            };
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", "read -r line || :"])
+                .stdin(Stdio::piped())
+                .stdout(stdout)
+                .spawn()
+                .unwrap();
+            drop(held);
+            let result = consume(&lock, "fresh", main, &args, || Ok(11));
+            // wait closes the child's stdin before reaping it.
+            let status = child.wait().unwrap();
+            assert!(status.success());
+            let named = lock.metadata().unwrap();
+            assert_eq!((inode.dev(), inode.ino()), (named.dev(), named.ino()));
+            eprintln!(
+                "consume/try_lock dev={} ino={} child={} inherit={inherit}: {result:?}",
+                inode.dev(),
+                inode.ino(),
+                child.id()
+            );
+            if inherit {
+                assert!(matches!(
+                    result.unwrap_err().downcast_ref::<std::fs::TryLockError>(),
+                    Some(std::fs::TryLockError::WouldBlock)
+                ));
+                consume(&lock, "fresh", main, &args, || Ok(11)).unwrap();
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn worker_names_the_operation_and_exact_targets_to_the_verifier() {
         for operation in ["build-trim", "build-empty"] {
             let cmd = verifier(
