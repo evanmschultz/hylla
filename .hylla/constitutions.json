@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "d2d8449b36cfbe42602b730f814d109700e12dc41e82f00be4c6b690982a7ee0",
+  "digest": "486821baf3498f963d931b35f9d2cfd1478ce63bcf6647d750a74e0a2f12ba83",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -319,7 +319,7 @@
         {
           "id": "builder-run-meaningful-work-as-workflows",
           "title": "Builder: run meaningful work as Claude Code workflows",
-          "body": "Run meaningful work as a Claude Code workflow, as AGENTS.md says. A builder may hold several related cards and stays until all are closed and the verifier approves. Tests run once: report their result on the card so the verifier reads it, not runs it again.",
+          "body": "Run meaningful work as a Claude Code workflow, as AGENTS.md says. When your orch writes on your ticket that it is built without a workflow, follow AGENTS.md \"Managing orchs and builders\". A builder may hold several related cards and stays until all are closed and the verifier approves. Tests run once: report their result on the card so the verifier reads it, not runs it again.",
           "source": "card q-clean-up-13-of-14-2026-11-15"
         },
         {
