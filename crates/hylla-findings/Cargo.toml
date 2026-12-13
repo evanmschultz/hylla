@@ -1,7 +1,7 @@
 [package]
 name = "hylla-findings"
 description = "Falsifiable findings + SARIF 2.1.0 interchange"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
