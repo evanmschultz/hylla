@@ -3291,7 +3291,7 @@ mod remote_host_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_pairing_qr_decodes_to_exactly_the_link_the_panel_shows() {
+    async fn the_camera_qr_opens_the_app_with_the_same_offer_the_panel_shows() {
         let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let host = host(dir.path(), "3600");
@@ -3305,14 +3305,9 @@ mod remote_host_tests {
         let first_link = link(first_view);
         let after_link = link(after_view);
 
-        assert_eq!(
-            (
-                first_scan.as_bytes(),
-                after_scan.as_bytes(),
-                after_scan != first_scan,
-            ),
-            (first_link.as_bytes(), after_link.as_bytes(), true),
-        );
+        assert!(first_scan.strip_prefix("hylla://pair#") == Some(first_link.as_str()));
+        assert!(after_scan.strip_prefix("hylla://pair#") == Some(after_link.as_str()));
+        assert!(after_scan != first_scan);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

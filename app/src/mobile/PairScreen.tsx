@@ -123,7 +123,10 @@ export function PairScreen({
       setScanProblem(blocked ? "blocked" : "failed");
       return;
     }
-    await pair(link);
+    const cameraPrefix = "hylla://pair#";
+    await pair(
+      link.startsWith(cameraPrefix) ? link.slice(cameraPrefix.length) : link,
+    );
   }
 
   async function submit(e: React.FormEvent): Promise<void> {

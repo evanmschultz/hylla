@@ -211,7 +211,7 @@ describe("PairingPanel: the first screen", () => {
     }).toEqual({
       src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(QR_SVG)}`,
       reveal: null,
-      next: "On your iPhone or iPad, open Hylla and tap Scan QR code.No camera?Copy link",
+      next: "Scan with Camera to open Hylla, or scan inside the app.No camera?Copy link",
     });
   });
 

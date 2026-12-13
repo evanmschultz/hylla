@@ -277,7 +277,7 @@ function ScanCode({
         className="size-56 rounded-lg bg-white p-3"
       />
       <p className="text-body">
-        On your iPhone or iPad, open Hylla and tap Scan QR code.
+        Scan with Camera to open Hylla, or scan inside the app.
       </p>
       <p className="flex flex-wrap items-center gap-x-2 text-body text-muted-foreground">
         <span>No camera?</span>
