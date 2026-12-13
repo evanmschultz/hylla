@@ -1,6 +1,7 @@
 //! The integration tests of `hylla-sessions`, one test program. Each module
 //! keeps the `#![cfg]` its file starts with.
 
+mod agent_ended;
 mod agent_launch;
 mod r#break;
 mod common;
