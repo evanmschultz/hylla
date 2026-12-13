@@ -273,6 +273,23 @@ pub async fn submit_selected_concepts(
     edge_version: Snapshot,
     requests: Vec<SelectedSubmitConceptRequest>,
 ) -> Result<Vec<SubmitConceptOutcome>, SubmitConceptsError> {
+    submit_visible_concepts(store, artifact, edge_version, requests, &|_| true).await
+}
+
+/// [`submit_selected_concepts`] for a caller that may see only the kinds
+/// `visible` admits. A source of another kind gets the refusal a missing
+/// source gets, at the same point of the checks, so the reply never tells a
+/// hidden node from a missing one.
+///
+/// # Errors
+/// As [`submit_selected_concepts`].
+pub(crate) async fn submit_visible_concepts(
+    store: &dyn Storage,
+    artifact: &ArtifactRef,
+    edge_version: Snapshot,
+    requests: Vec<SelectedSubmitConceptRequest>,
+    visible: &(dyn Fn(&str) -> bool + Sync),
+) -> Result<Vec<SubmitConceptOutcome>, SubmitConceptsError> {
     let gated = requests
         .into_iter()
         .map(gate_request)
@@ -282,7 +299,7 @@ pub async fn submit_selected_concepts(
         plans.push(plan_request(store, request).await?);
     }
     reconcile_batch_plans(&plans)?;
-    preflight_sources(store, artifact, &plans).await?;
+    preflight_sources(store, artifact, &plans, visible).await?;
 
     let mut outcomes = Vec::with_capacity(plans.len());
     for plan in plans {
@@ -452,6 +469,7 @@ async fn preflight_sources(
     store: &dyn Storage,
     artifact: &ArtifactRef,
     plans: &[SubmissionPlan],
+    visible: &(dyn Fn(&str) -> bool + Sync),
 ) -> Result<(), SubmitConceptsError> {
     let mut distinct = HashSet::new();
     for source_id in plans
@@ -461,7 +479,7 @@ async fn preflight_sources(
     {
         let required_scope = Scope::Artifact(artifact.clone());
         match store.get_node(&required_scope, source_id).await {
-            Ok(node) if node.core.scope == required_scope => {}
+            Ok(node) if node.core.scope == required_scope && visible(node.core.kind.as_str()) => {}
             Ok(_) | Err(StorageError::NodeNotFound { .. }) => {
                 return Err(SubmitConceptsError::InvalidSourceNode {
                     node_id: source_id.clone(),
