@@ -10,6 +10,11 @@
 //! would for any change. When it holds, `ci-job changed` runs the first steps (format and locked
 //! reads), `deps-security`, the `build` job and the tests of the packages that compile the version
 //! in, and no clippy or doc (`version_only_partition` in `xtask/src/ci_job.rs`).
+//!
+//! Only the packages that compile the version in (`version_readers` in `xtask/src/ci_job.rs`)
+//! inherit the shared version. Every other member keeps its own fixed version, which no bump
+//! moves: Cargo builds a package again when its version or a dependency's version changes, so a
+//! bump rebuilds only the readers and the packages that depend on them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -686,6 +691,35 @@ mod tests {
             let got = judge(&files).expect_err(what);
             assert!(got.starts_with(want), "{what}: {got}");
         }
+    }
+
+    /// Only the packages that compile the version in inherit the shared one, and each of them
+    /// does: every other member writes its own fixed version, so a bump leaves its build, and the
+    /// builds of the members below the readers, as they were.
+    #[test]
+    fn only_the_packages_that_read_the_version_inherit_it() {
+        let root = crate::workspace_root().expect("the test binary runs inside the workspace");
+        let readers = ci_job::version_readers(&root).unwrap();
+        let members = member_packages(&root).unwrap();
+        assert!(members.len() > 30, "{} members", members.len());
+        let mut wrong = Vec::new();
+        for member in &members {
+            let dir = Path::new(&member.manifest).parent().unwrap();
+            let reads = readers.iter().any(|r| Path::new(r).starts_with(dir));
+            let expected = if reads {
+                Versioned::Shared
+            } else {
+                Versioned::Own
+            };
+            if member.version != expected {
+                wrong.push(format!(
+                    "{} (reads the version: {reads}, expected {expected:?}, found {:?})",
+                    member.name, member.version
+                ));
+            }
+        }
+        wrong.sort();
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// A bump from 0.0.1 to 0.0.2 with three members that write their own version `0.0.1`: the
