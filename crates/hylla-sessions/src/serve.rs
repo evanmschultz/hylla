@@ -18,8 +18,8 @@ use clap::{Parser, Subcommand};
 
 use crate::ingest::IngestSlot;
 use crate::proto::{
-    AgentEndedAnswer, AgentEndedAsk, AgentLaunchAnswer, AgentLaunchAsk, Exited, TerminalStartAnswer,
-    TerminalStartAsk,
+    AgentEndedAnswer, AgentEndedAsk, AgentLaunchAnswer, AgentLaunchAsk, Exited,
+    TerminalStartAnswer, TerminalStartAsk,
 };
 
 /// The first argument that turns an app's executable into the daemon; what
