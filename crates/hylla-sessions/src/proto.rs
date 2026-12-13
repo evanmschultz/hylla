@@ -236,6 +236,14 @@ pub enum Tag {
     TerminalStart = 53,
     /// Daemon → client: [`TerminalStartAnswer`], then the connection closes.
     TerminalStarted = 54,
+    /// Client → daemon, the request after `Hello`: [`AgentEndedAsk`]; the daemon hands it to
+    /// the ended handler its host set, answers [`Tag::AgentEndAnswer`] and closes. A daemon with
+    /// no handler answers a refusal coded [`NOT_HOSTED_CODE`]. A daemon that predates it cannot
+    /// read the tag and refuses the connection.
+    AgentEnded = 55,
+    /// Daemon → client, the whole answer to [`Tag::AgentEnded`]: [`AgentEndedAnswer`], then the
+    /// connection closes.
+    AgentEndAnswer = 56,
 }
 
 impl Tag {
@@ -266,6 +274,8 @@ impl Tag {
             52 => Self::IngestCancel,
             53 => Self::TerminalStart,
             54 => Self::TerminalStarted,
+            55 => Self::AgentEnded,
+            56 => Self::AgentEndAnswer,
             1 => Self::Open,
             2 => Self::Input,
             3 => Self::Resize,
@@ -709,6 +719,30 @@ pub const AGENT_LAUNCH_BOUND: Duration = Duration::from_secs(60);
 /// The code of the refusal a daemon whose host set no launch handler answers.
 pub const NOT_HOSTED_CODE: &str = "core-not-hosted";
 
+/// Tell the core that the program of the agent whose record has `short_id` has ended and its
+/// record was marked ended, so the core marks that agent's unfinished board duties. It names
+/// the record alone: the record need hold no terminal.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentEndedAsk {
+    /// The ended record's short id.
+    pub short_id: String,
+}
+
+/// What became of an [`AgentEndedAsk`]. `words` is for a person, `code` for a program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum AgentEndedAnswer {
+    /// The core took the board step, which runs after this answer; its log says how it went.
+    Taken { words: String },
+    /// The core runs no board step for this ask.
+    Refused { code: String, words: String },
+}
+
+/// How long a client waits, with nothing arriving, for the answer to a sent [`AgentEndedAsk`].
+/// The core answers before it runs the step, so the answer is quick.
+pub const AGENT_ENDED_BOUND: Duration = Duration::from_secs(10);
+
 /// Ingest a repository through the daemon's own ingest code and its kept
 /// language servers. It carries only resolved, non-secret inputs: never a key
 /// or a token. No `Debug` derive is needed by the wire, and none is given, so
@@ -1105,9 +1139,9 @@ mod tests {
         assert_eq!(Tag::from_byte(49), Some(Tag::IngestAsk));
     }
 
-    /// Ingest and terminal start must not claim each other's wire bytes.
+    /// Ingest, terminal start and agent end must not claim each other's wire bytes.
     #[test]
-    fn ingest_and_terminal_start_tags_read_back_and_leave_the_next_byte_free() {
+    fn ingest_terminal_start_and_agent_end_tags_read_back_and_leave_the_next_byte_free() {
         let tags = [
             Tag::IngestAsk,
             Tag::IngestProgress,
@@ -1115,12 +1149,41 @@ mod tests {
             Tag::IngestCancel,
             Tag::TerminalStart,
             Tag::TerminalStarted,
+            Tag::AgentEnded,
+            Tag::AgentEndAnswer,
         ];
         for tag in tags {
             assert_eq!(Tag::from_byte(tag as u8), Some(tag));
         }
-        assert_eq!(tags.map(|tag| tag as u8), [49, 50, 51, 52, 53, 54]);
-        assert_eq!(Tag::from_byte(55), None);
+        assert_eq!(tags.map(|tag| tag as u8), [49, 50, 51, 52, 53, 54, 55, 56]);
+        assert_eq!(Tag::from_byte(57), None);
+    }
+
+    /// It fails when the ended ask or its answers lose a field on the wire, or when an unknown
+    /// key in the ask is read rather than refused.
+    #[test]
+    fn an_ended_ask_and_its_answers_round_trip_and_an_unknown_key_is_refused() {
+        let ask: AgentEndedAsk = parse(Tag::AgentEnded, br#"{"short_id":"abc234"}"#).unwrap();
+        assert_eq!(ask.short_id, "abc234");
+        let sent = serde_json::to_vec(&ask).unwrap();
+        assert_eq!(parse::<AgentEndedAsk>(Tag::AgentEnded, &sent).unwrap(), ask);
+        let extra = br#"{"short_id":"abc234","name":"builder7"}"#;
+        assert!(parse::<AgentEndedAsk>(Tag::AgentEnded, extra).is_err());
+        for answer in [
+            AgentEndedAnswer::Taken {
+                words: "taken".into(),
+            },
+            AgentEndedAnswer::Refused {
+                code: NOT_HOSTED_CODE.into(),
+                words: "no core".into(),
+            },
+        ] {
+            let sent = serde_json::to_vec(&answer).unwrap();
+            assert_eq!(
+                parse::<AgentEndedAnswer>(Tag::AgentEndAnswer, &sent).unwrap(),
+                answer
+            );
+        }
     }
 
     /// It fails when an ingest ask loses a field on the way through the wire,
