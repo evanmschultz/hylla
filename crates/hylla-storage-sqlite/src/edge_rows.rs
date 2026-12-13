@@ -49,11 +49,17 @@ pub(crate) const EDGE_COLUMNS: usize = 16;
 /// the row-reference columns existed.
 fn endpoint_row(column: &str) -> String {
     format!(
-        "(SELECT n.uuid FROM nodes n
+        "(SELECT CASE WHEN n.snapshot_end IS NULL OR n.snapshot_end > e.snapshot_start
+                    OR (n.snapshot_end >= {scale} AND n.snapshot_end % {scale} <> 0
+                        AND (e.snapshot_start % {scale} = 0 OR n.snapshot_end / {scale} <> e.snapshot_start / {scale}))
+                   THEN n.uuid END
+          FROM nodes n
           WHERE n.scope_kind = e.scope_kind AND n.artifact_id = e.artifact_id AND n.branch = e.branch
             AND n.node_id = e.{column} AND n.snapshot_start <= e.snapshot_start
-            AND (n.snapshot_end IS NULL OR e.snapshot_start < n.snapshot_end)
-          ORDER BY n.snapshot_start DESC LIMIT 1)"
+            AND (n.snapshot_start < {scale} OR n.snapshot_start % {scale} = 0
+                 OR (e.snapshot_start % {scale} <> 0 AND n.snapshot_start / {scale} = e.snapshot_start / {scale}))
+          ORDER BY n.snapshot_start DESC LIMIT 1)",
+        scale = hylla_model::Snapshot::SCALE,
     )
 }
 
@@ -67,6 +73,7 @@ fn corpus_edge_insert(values: &str) -> String {
     )
 }
 
+/// Plain working-edge insert: duplicate opens must fail rather than upsert.
 pub(crate) fn working_edge_insert_sql(role: crate::StoreRole) -> &'static str {
     static CORPUS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         corpus_edge_insert(
@@ -79,6 +86,7 @@ pub(crate) fn working_edge_insert_sql(role: crate::StoreRole) -> &'static str {
     }
 }
 
+/// Batch upsert for the requested row count; only corpus edges carry row references.
 pub(crate) fn edge_upsert_rows_sql(role: crate::StoreRole, rows: usize) -> String {
     let row = format!("({})", vec!["?"; EDGE_COLUMNS].join(", "));
     let values = vec![row; rows].join(", ");
@@ -93,6 +101,7 @@ pub(crate) fn edge_upsert_rows_sql(role: crate::StoreRole, rows: usize) -> Strin
     }
 }
 
+/// Reuse statement text for the two recurring batch sizes: one row or a full chunk.
 pub(crate) fn cached_edge_sql(role: crate::StoreRole, full: bool) -> &'static str {
     use crate::StoreRole::{Corpus, Work};
     use std::sync::LazyLock;

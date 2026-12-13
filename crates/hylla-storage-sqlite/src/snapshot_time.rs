@@ -69,7 +69,8 @@ impl SqliteStorage {
     }
 
     /// The stored endpoint node-row UUIDs for one corpus edge-row UUID.
-    /// A missing edge has no pair; a missing endpoint has no UUID in its pair.
+    /// A missing edge has no pair. A NULL endpoint is unresolved: foreign, absent
+    /// in the edge's visible snapshot, or stored before endpoint columns existed.
     ///
     /// # Errors
     /// Returns a backend error if the corpus edge table cannot be read.

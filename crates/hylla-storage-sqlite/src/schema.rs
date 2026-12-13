@@ -606,7 +606,8 @@ const EDGE_REBUILD_TABLE: &str = "edges_span_rebuild";
 
 /// The full schema DDL, run as one `execute_batch` call inside the one
 /// operation that owns the store's connection, so no reader of this store sees
-/// it half created.
+/// it half created. Corpus and legacy board files share this CREATE text; the
+/// corpus-only endpoint columns belong to the separate role-checked schema step.
 pub(crate) const SCHEMA_SQL: PerLayout = per_layout!(|w| concat!(
     r#"
 CREATE TABLE IF NOT EXISTS artifacts "#,

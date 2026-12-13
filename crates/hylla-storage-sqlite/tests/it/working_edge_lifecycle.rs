@@ -264,8 +264,8 @@ async fn promote_never_leaves_an_edge_pointing_at_a_deleted_node_row() {
     );
 }
 
-/// A separately written edge can outlast the snapshot being discarded. Both
-/// directions must follow the exact deleted row, even outside the swept band.
+/// A committed edge cannot depend on a discarded working row. Undoing an
+/// unpublished candidate instead removes all edges of that candidate.
 #[tokio::test]
 async fn discarding_node_rows_removes_incident_edges_outside_the_swept_snapshot() {
     use hylla_storage::{INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestDigest};
@@ -353,7 +353,10 @@ async fn discarding_node_rows_removes_incident_edges_outside_the_swept_snapshot(
                 .unwrap();
             assert_eq!(
                 (pair.0.as_ref(), pair.1.as_ref()),
-                ((index == 0).then_some(uuid), (index == 1).then_some(uuid)),
+                (
+                    (undo && index == 0).then_some(uuid),
+                    (undo && index == 1).then_some(uuid)
+                ),
                 "{name}"
             );
         }
@@ -382,7 +385,7 @@ async fn discarding_node_rows_removes_incident_edges_outside_the_swept_snapshot(
                 .await
                 .unwrap();
             // Undo removes the whole unpublished candidate, including its unrelated edge.
-            if rows.len() != usize::from(!undo && index == 2) {
+            if rows.len() != usize::from(!undo) {
                 leftover.push((name, index, rows.len()));
             }
         }
@@ -601,6 +604,81 @@ async fn reconcile_edge_band_swept_and_not_false_flagged_ahead_of_stale_floor() 
         "the working edge leg is still swept + counted (no silent cap)"
     );
     assert!(!report.is_clean(), "a swept row ⇒ not clean");
+}
+
+#[tokio::test]
+async fn ingest_refuses_a_working_edit_and_plain_apply_keeps_the_committed_endpoint_across_abandon()
+{
+    use hylla_storage::{
+        INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestDigest, StorageError,
+    };
+    let (store, a) = fresh().await;
+    let scope = Scope::Artifact(a.clone());
+    let c2 = Snapshot::committed(2).unwrap();
+    let c3 = Snapshot::committed(3).unwrap();
+    seed_committed_head(&store, &a, 2).await;
+    let target = id_of(&a, "anchor");
+    let original = store.node_windows(&scope, &target).await.unwrap()[0]
+        .uuid
+        .clone();
+    store
+        .advance_working(WorkingAdvance {
+            node: located_node(&a, "anchor", 0, "edited"),
+            expected_snapshot: c2,
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        })
+        .await
+        .unwrap();
+    let edge = edge_at(&a, "source", "anchor", c3.value());
+    let changes = ChangeSet {
+        scope: scope.clone(),
+        nodes: vec![],
+        edges: vec![edge.clone()],
+        evict_file_paths: vec![],
+    };
+    let candidate = Storage::apply_ingest_candidate(
+        &store,
+        IngestCandidateApply {
+            artifact: a.clone(),
+            expected_base: Some(c2),
+            expected_mutation_epoch: store.artifact_mutation_epoch(&a).await.unwrap(),
+            candidate: c3,
+            publication_mapping: None,
+            request_digest: IngestDigest::new("a".repeat(64)).unwrap(),
+            write_digest: IngestDigest::new("b".repeat(64)).unwrap(),
+            changes: changes.clone(),
+            embeddings: vec![],
+            payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
+            receipt_seed: vec![1],
+        },
+    )
+    .await;
+    assert!(
+        matches!(candidate, Err(StorageError::IngestWorkingStateDrift { .. })),
+        "{candidate:?}"
+    );
+    store.apply(changes).await.unwrap();
+    for after_abandon in [false, true] {
+        if after_abandon {
+            store.abandon_working_band(&a).await.unwrap();
+        }
+        let rows = store
+            .edge_windows(&scope, &edge.from, &target, "depends_on", Some("imports"))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "after abandon: {after_abandon}");
+        assert_eq!(
+            store
+                .edge_endpoint_rows(&rows[0].uuid)
+                .await
+                .unwrap()
+                .unwrap()
+                .1
+                .as_deref(),
+            Some(original.as_str()),
+            "after abandon: {after_abandon}"
+        );
+    }
 }
 
 /// mint(node first-edit + EdgeOpen) → abandon: ALL working rows (nodes AND
