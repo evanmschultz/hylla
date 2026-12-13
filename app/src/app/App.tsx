@@ -1,6 +1,7 @@
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useBoardNews } from "@/features/kanban/boardNews";
+import { AddressLoss } from "@/features/pairing/AddressLoss";
 import { PairApproval } from "@/features/pairing/PairApproval";
 import { GddTrustPrompt } from "@/features/trust/GddTrustPrompt";
 import { RunWorkflowDialog } from "@/features/workflow/RunWorkflowDialog";
@@ -2134,7 +2135,12 @@ export default function App() {
           <Toaster position="bottom-right" />
           <SettingsSheet />
           {/* The desktop answers phones; the phone build runs this App too. */}
-          {isPhoneBuild() ? null : <PairApproval />}
+          {isPhoneBuild() ? null : (
+            <>
+              <AddressLoss />
+              <PairApproval />
+            </>
+          )}
           {/* Agents edit through the desktop's settings.db; the desktop asks. */}
           {isPhoneBuild() ? null : <GddTrustPrompt />}
           {/* An update quits the desktop by itself; it names who asked, and

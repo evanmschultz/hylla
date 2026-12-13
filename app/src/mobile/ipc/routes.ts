@@ -34,6 +34,7 @@ const LOCAL_COMMANDS = new Set([
   // The phone's own sealed link: routed to the desktop, `link_send` would ride itself.
   "link_pair",
   "link_pair_cancel",
+  "link_pair_validate",
   "link_open",
   "link_path",
   "link_repin",
@@ -225,6 +226,11 @@ export function setRemoteInvoker(invoker: Invoker | null): void {
       );
     });
   }
+}
+
+/** On the phone link the board read is timed one reply part at a time. */
+export function boardUsesPhoneLink(): boolean {
+  return remote !== disconnected;
 }
 
 /** Forgets every desktop listener, as a fresh page starts. */

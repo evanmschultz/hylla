@@ -1193,13 +1193,20 @@ describe("the phone reconnects by itself", () => {
 
   it("a desktop that keeps refusing is redialled only the declared number of times, then says it refused", async () => {
     desktop.link.refusing = REFUSED;
-    boot();
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        loadApp={async () => Stub}
+        onPairAgain={() => {}}
+      />,
+    );
 
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "The computer refused this device",
+        "The computer refused this device; it may no longer be paired",
       ),
     );
+    expect(screen.getByRole("button", { name: "Pair again" })).toBeTruthy();
     expect(desktop.dials).toBe(1 + POLICY.attempts);
     await sleep(POLICY.maxMs * 4);
     expect(desktop.dials).toBe(1 + POLICY.attempts);
@@ -3249,6 +3256,70 @@ describe("the phone reconnects by itself", () => {
 describe("a held link says what is true, and what to do about it", () => {
   const UNLOCK = "Unlock this device to connect.";
   const DIALLING = "Connecting to the computer…";
+
+  it("offers both exits while waiting for a saved computer to answer", async () => {
+    const release = holdDials();
+    const pair = vi.fn();
+    const forget = vi.fn();
+    try {
+      render(
+        <PhoneDesktop
+          desktop={PINNED}
+          onPairAgain={pair}
+          onForget={forget}
+          loadApp={async () => Stub}
+        />,
+      );
+      await screen.findByText(DIALLING);
+      fireEvent.click(screen.getByRole("button", { name: "Pair again" }));
+      expect(pair).toHaveBeenCalled();
+      expect(forget).not.toHaveBeenCalled();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Forget this computer" }),
+      );
+      expect(forget).toHaveBeenCalled();
+    } finally {
+      release();
+    }
+  });
+
+  it("does not blame an admitted computer while its app is loading", async () => {
+    vi.useFakeTimers();
+    const view = render(
+      <PhoneDesktop desktop={PINNED} loadApp={() => new Promise(() => {})} />,
+    );
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(desktop.link.live).toBe(true);
+      expect(screen.queryByText(/may have removed this device/i)).toBeNull();
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("explains a slow reply without claiming the saved pairing is invalid", async () => {
+    vi.useFakeTimers();
+    const release = holdDials();
+    const view = render(phone(false));
+    const hint = /may not be listening, or it may have removed this device/i;
+    try {
+      expect(screen.queryByText(hint)).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(screen.getByText(hint)).toBeTruthy();
+    } finally {
+      view.unmount();
+      await act(async () => {
+        release();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      vi.useRealTimers();
+    }
+  });
 
   it("a phone held by its lock says it is locked, not that it is connecting", async () => {
     render(phone(true));

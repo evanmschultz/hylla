@@ -1,0 +1,14 @@
+{
+  "helpers": ["recording_lsp_server", "refusing_board_mcp", "scripted_enrichment_agent", "scripted_node_agent"],
+  "cases": [
+    {"case":"#783 full", "packages":"--workspace", "archive":"--workspace", "parts":"[1,2,3,4,5,6]", "filter":"not group(=timing)"},
+    {"case":"#785 named", "packages":"hylla-cli hylla-foundation hylla-gdd hylla-mcp xtask", "archive":"hylla-cli hylla-foundation hylla-gdd hylla-mcp xtask hylla-stand-ins", "parts":"[1,2,3,4,5,6]", "filter":"(package(=hylla-cli) | package(=hylla-foundation) | package(=hylla-gdd) | package(=hylla-mcp) | package(=xtask)) & not group(=timing)"},
+    {"case":"four tests plus helpers still use one shard", "packages":"a b c d", "archive":"a b c d hylla-stand-ins", "parts":"[1]", "filter":"(package(=a) | package(=b) | package(=c) | package(=d)) & not group(=timing)"},
+    {"case":"helper package selected once", "packages":"hylla-stand-ins", "archive":"hylla-stand-ins", "parts":"[1]", "filter":"(package(=hylla-stand-ins)) & not group(=timing)"},
+    {"case":"missing selection", "packages":""},
+    {"case":"blank selection", "packages":" "},
+    {"case":"unexpected flag", "packages":"xtask --workspace"},
+    {"case":"not a package name", "packages":"hylla-*"},
+    {"case":"duplicate", "packages":"xtask xtask"}
+  ]
+}

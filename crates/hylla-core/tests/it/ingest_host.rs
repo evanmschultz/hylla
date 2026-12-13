@@ -497,6 +497,47 @@ fn a_real_orphan_with_its_mark_is_ended_and_records_without_it_signal_nothing() 
     assert_eq!(record_files(&records), Vec::new());
 }
 
+#[test]
+fn a_server_with_closed_output_exits_before_the_reap() {
+    let state = tempfile::TempDir::new().expect("a data root");
+    let records = records_in(&state);
+    let place = Place::new();
+    let mark = nonce();
+    let mut child = Command::new(&place.stand_in)
+        .arg(place.dump())
+        .env(LANGUAGE_SERVER_MARK_VAR, mark_value(&gone_daemon(), &mark))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start the stand-in");
+    let pid = child.id();
+    let mut input = child.stdin.take().expect("the server's input");
+    drop(child.stdout.take().expect("the server's output"));
+    let ended = reaped_when_it_ends(child);
+    records
+        .write(&gone_record(pid, &mark))
+        .expect("write a record");
+    let shutdown = r#"{"jsonrpc":"2.0","id":1,"method":"shutdown"}"#;
+    write!(
+        input,
+        "Content-Length: {}\r\n\r\n{shutdown}",
+        shutdown.len()
+    )
+    .expect("send shutdown");
+    let status = ended
+        .recv_timeout(BOUND)
+        .expect("the server exits with its input still open")
+        .expect("the server's status");
+    assert!(status.code().is_some() && !status.success(), "{status}");
+    let reaped = reap_as_next_daemon(&records);
+    assert_eq!(reaped.stale, vec![pid], "{reaped:?}");
+    assert!(
+        reaped.ended.is_empty() && reaped.killed.is_empty(),
+        "{reaped:?}"
+    );
+}
+
 /// A launcher that execs the real server, as a toolchain proxy or an `env` script does, keeps
 /// its pid and its environment, so the server after the exec carries the launcher's mark and a
 /// gone daemon's record of the launcher ends it. The exec makes a new instance: the instance read
@@ -542,12 +583,13 @@ fn a_server_that_execs_again_keeps_its_mark_and_its_leftover_is_ended() {
     std::thread::spawn(move || {
         let mut first = [0u8; 16];
         // The test reads it; a test that already failed reads nothing.
-        let _ = answered.send(output.read(&mut first).map(|n| n > 0));
+        let _ = answered.send((output.read(&mut first), output));
     });
-    assert!(
-        matches!(answer.recv_timeout(BOUND), Ok(Ok(true))),
-        "the stand-in never answered"
-    );
+    // Keep the read end open while the stand-in finishes writing its reply.
+    let (first_read, _output) = answer
+        .recv_timeout(BOUND)
+        .expect("the stand-in must answer");
+    assert!(first_read.expect("read the answer") > 0, "empty answer");
     let server = SystemProcesses
         .instance(pid)
         .expect("the server's instance");
@@ -563,8 +605,8 @@ fn a_server_that_execs_again_keeps_its_mark_and_its_leftover_is_ended() {
         .unwrap_or_else(|_| panic!("the server still ran: {reaped:?}"))
         .expect("the server's status");
     use std::os::unix::process::ExitStatusExt;
-    assert_eq!(status.signal(), Some(libc::SIGTERM), "{reaped:?}");
-    assert_eq!(reaped.ended, vec![pid], "{reaped:?}");
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}; {reaped:?}");
+    assert_eq!(reaped.ended, vec![pid], "{status}; {reaped:?}");
     assert_eq!(record_files(&records), Vec::new());
     drop(input);
 }

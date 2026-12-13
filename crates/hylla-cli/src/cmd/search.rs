@@ -1,5 +1,10 @@
 //! `hylla search`: keyword retrieval over the corpus from a shell, without
-//! standing up an MCP client.
+//! standing up an MCP client. `--mode mixed` runs keyword and meaning side by
+//! side instead, through the core's [`hylla_search::mixed_page`]: one ranked
+//! top-`--limit` page at the latest snapshot, each hit naming the half that
+//! found it, marked `limited` when the meaning half could not run.
+//!
+//! The read rules below are keyword mode's.
 //!
 //! THREE read rules this surface owes, all of them the project's standing ones:
 //!
@@ -30,6 +35,16 @@ use hylla_storage::Storage;
 use serde::Serialize;
 
 use crate::cmd::common;
+
+/// How `hylla search` matches the query, as the board's search names its modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum SearchModeArg {
+    /// Keyword retrieval, drained.
+    #[default]
+    Keyword,
+    /// Keyword and meaning side by side, fused into one ranked page.
+    Mixed,
+}
 
 /// `hylla search` arguments.
 #[derive(Debug, clap::Args)]
@@ -62,6 +77,12 @@ pub struct SearchArgs {
     /// drain every hit.
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
     pub limit: Option<u64>,
+    /// `keyword` (the default) or `mixed`: keyword and meaning side by side,
+    /// one ranked page at the latest snapshot. Mixed needs `--limit`, the
+    /// number of hits, and `--artifact-id` with `--branch`; it takes no
+    /// `--snapshot`, `--kind` or `--imports`.
+    #[arg(long, value_enum, default_value_t = SearchModeArg::Keyword)]
+    pub mode: SearchModeArg,
 }
 
 /// One hit, flattened for `--json`.
@@ -82,6 +103,10 @@ pub struct SearchHitEntry {
     /// mirroring [`hylla_model::SearchHit::explored`] on the wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explored: Option<bool>,
+    /// Mixed mode: which half found this hit, one reason via `keyword`, one
+    /// via `vector`, or one of each. Absent in keyword mode.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<hylla_search::MatchReason>,
 }
 
 /// `hylla search`'s typed result.
@@ -95,14 +120,131 @@ pub struct SearchCliReport {
     pub truncated: bool,
     /// The snapshot pin the read ran at; `null` means open windows only.
     pub snapshot: Option<i64>,
+    /// Mixed mode: set when the meaning half could not run, so the hits are
+    /// keyword hits; says why and, where the store counts it, how many nodes
+    /// have no vector yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limited: Option<hylla_search::Limited>,
 }
 
 /// Runs a search against the corpus `env` and its rows declare, ranked by the
 /// declared `weights`.
 pub async fn run(env: &common::HostEnv, args: SearchArgs) -> anyhow::Result<SearchCliReport> {
-    let (storage, cascade, _width) = common::open_corpus_with_cascade(env).await?;
+    let (storage, cascade, width) = common::open_corpus_with_cascade(env).await?;
     let weights = common::resolve_weights(&cascade)?;
-    execute(&storage, &weights, args).await
+    match args.mode {
+        SearchModeArg::Keyword => execute(&storage, &weights, args).await,
+        SearchModeArg::Mixed => {
+            let runtime = match &width {
+                Some(dim) => hylla_ingest::resolve_content_embedding_runtime(&cascade, dim)
+                    .map_err(|error| {
+                        format!(
+                            "this host's content-embedding declaration cannot be resolved: {}",
+                            error.explain()
+                        )
+                    }),
+                None => Err("this host has no content-embedding declaration".to_owned()),
+            };
+            let route = hylla_search::ModelRoute::new(
+                runtime
+                    .as_ref()
+                    .map(|runtime| {
+                        move |text: String| {
+                            let embedder = runtime.embedder();
+                            async move { embedder.embed(&[text.as_str()]).await }
+                        }
+                    })
+                    .map_err(Clone::clone),
+            );
+            let mode = match hylla_config::resolve_vector_search(&cascade)
+                .context("resolve the search.vector declaration")?
+                .mode
+            {
+                hylla_config::VectorSearchDeclaration::Exact => {
+                    hylla_model::VectorSearchMode::Exact
+                }
+                hylla_config::VectorSearchDeclaration::Approximate { candidates, .. } => {
+                    hylla_model::VectorSearchMode::Approximate { candidates }
+                }
+            };
+            execute_mixed(&storage, &weights, &route, mode, args).await
+        }
+    }
+}
+
+/// Runs a mixed search against an already-open store (the testable core):
+/// one ranked page of at most `--limit` hits in one artifact, at its latest
+/// snapshot.
+async fn execute_mixed<E: hylla_search::QueryEmbedder + Sync + ?Sized>(
+    storage: &dyn Storage,
+    weights: &hylla_config::WeightsConfig,
+    embedder: &E,
+    mode: hylla_model::VectorSearchMode,
+    args: SearchArgs,
+) -> anyhow::Result<SearchCliReport> {
+    let k = args
+        .limit
+        .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+        .and_then(std::num::NonZeroU32::new)
+        .context("--mode mixed needs --limit, the number of hits: it ranks one page")?;
+    if args.snapshot.is_some() || args.kind.is_some() || args.imports.is_some() {
+        anyhow::bail!(
+            "--mode mixed reads the latest snapshot with no filter: drop --snapshot, --kind and --imports"
+        );
+    }
+    let (Some(artifact_id), Some(branch)) = (args.artifact_id, args.branch) else {
+        anyhow::bail!(
+            "--mode mixed needs --artifact-id and --branch: it ranks within one artifact"
+        );
+    };
+    let scope =
+        Scope::Artifact(ArtifactRef::new(artifact_id, branch).context("--artifact-id/--branch")?);
+    let now = Snapshot::new(
+        storage
+            .graph_head(Some(scope.clone()))
+            .await
+            .context("graph_head for the latest snapshot")?
+            .max_snapshot,
+    );
+    let answer = hylla_search::mixed_page(
+        storage,
+        embedder,
+        hylla_search::MixedRequest {
+            scope,
+            query: SearchQuery {
+                query: args.query,
+                ..Default::default()
+            },
+            k,
+            mode,
+            now,
+        },
+        &blend_weights(weights),
+        |_| true,
+    )
+    .await
+    .context("mixed search")?;
+    let hits: Vec<SearchHitEntry> = answer
+        .page
+        .items
+        .into_iter()
+        .map(|ranked| SearchHitEntry {
+            id: ranked.hit.id.to_string(),
+            kind: ranked.hit.kind.to_string(),
+            name: ranked.hit.name.to_string(),
+            language: ranked.hit.language.map(|l| l.to_string()),
+            score: ranked.hit.score,
+            explored: ranked.hit.explored,
+            reasons: ranked.reasons,
+        })
+        .collect();
+    Ok(SearchCliReport {
+        total_drained: hits.len(),
+        hits,
+        truncated: answer.page.truncated,
+        snapshot: None,
+        limited: answer.limited,
+    })
 }
 
 /// Drives the search against an already-open store (the testable core).
@@ -173,6 +315,7 @@ async fn execute(
             language: hit.language.map(|l| l.to_string()),
             score: hit.score,
             explored: hit.explored,
+            reasons: Vec::new(),
         })
         .collect();
 
@@ -181,6 +324,7 @@ async fn execute(
         total_drained,
         truncated,
         snapshot: args.snapshot,
+        limited: None,
     })
 }
 
@@ -234,17 +378,7 @@ async fn blend(
         .total_retrievals()
         .await
         .context("read the corpus-wide UCB trial count for the rank blend")?;
-    let weights = hylla_search::BlendWeights {
-        veracity_weight: weights.veracity_weight.value,
-        activation_weight: weights.activation_weight.value,
-        ucb_c: weights.ucb_c.value,
-        decay_half_life_snapshots: weights.decay_half_life_snapshots.value,
-        decay_floor: weights.decay_floor.value,
-        base_scale: weights.base_scale.value,
-        relevance_half_saturation: weights.relevance_half_saturation.value,
-        explore_tail_fraction: weights.explore_tail_fraction.value,
-        retrieve_depth: weights.retrieve_depth.value,
-    };
+    let weights = blend_weights(weights);
     let staged = hylla_search::Normalized::from_relevance(
         hits,
         weights.relevance_half_saturation,
@@ -258,6 +392,21 @@ async fn blend(
         total_retrievals,
         &weights,
     ))
+}
+
+/// The declared weights as the rank blend reads them.
+fn blend_weights(weights: &hylla_config::WeightsConfig) -> hylla_search::BlendWeights {
+    hylla_search::BlendWeights {
+        veracity_weight: weights.veracity_weight.value,
+        activation_weight: weights.activation_weight.value,
+        ucb_c: weights.ucb_c.value,
+        decay_half_life_snapshots: weights.decay_half_life_snapshots.value,
+        decay_floor: weights.decay_floor.value,
+        base_scale: weights.base_scale.value,
+        relevance_half_saturation: weights.relevance_half_saturation.value,
+        explore_tail_fraction: weights.explore_tail_fraction.value,
+        retrieve_depth: weights.retrieve_depth.value,
+    }
 }
 
 #[cfg(test)]
@@ -337,6 +486,7 @@ mod tests {
             imports: None,
             snapshot: None,
             limit: None,
+            mode: SearchModeArg::Keyword,
         }
     }
 
@@ -650,6 +800,132 @@ mod tests {
         ] {
             let err = Cli::try_parse_from(argv).expect_err("half a scope must be refused");
             assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        }
+    }
+
+    /// `--mode mixed` parses through the real command tree; keyword is the
+    /// default.
+    #[test]
+    fn parses_the_mixed_mode_and_defaults_to_keyword() {
+        let mode = |argv: &[&str]| match Cli::parse_from(argv).command {
+            Commands::Search(args) => args.mode,
+            other => panic!("expected Search, got {other:?}"),
+        };
+        assert_eq!(mode(&["hylla", "search", "q"]), SearchModeArg::Keyword);
+        assert_eq!(
+            mode(&["hylla", "search", "q", "--mode", "mixed"]),
+            SearchModeArg::Mixed
+        );
+        assert!(Cli::try_parse_from(["hylla", "search", "q", "--mode", "vector"]).is_err());
+    }
+
+    /// A route with no model: the meaning half cannot run.
+    type NoCall = fn(String) -> std::future::Ready<Result<Vec<Vec<f32>>, String>>;
+
+    fn no_route() -> hylla_search::ModelRoute<NoCall> {
+        hylla_search::ModelRoute::new(Err("no content-embedding declaration".to_owned()))
+    }
+
+    fn mixed_args(query: &str) -> SearchArgs {
+        SearchArgs {
+            artifact_id: Some(artifact().artifact_id.to_string()),
+            branch: Some(artifact().branch.to_string()),
+            limit: Some(5),
+            mode: SearchModeArg::Mixed,
+            ..args(query)
+        }
+    }
+
+    /// A mixed search whose meaning half cannot run answers with the keyword
+    /// hits, marked limited with the kind of the cause, on the report and its
+    /// JSON: a store with vectors and no route, and a store with no vectors.
+    #[tokio::test]
+    async fn a_mixed_search_that_cannot_run_its_meaning_half_answers_keyword_hits_marked_limited() {
+        let with_vectors = SqliteStorage::open_in_memory().await.expect("open");
+        with_vectors
+            .configure_embedding_dim(std::num::NonZeroU32::new(4).unwrap())
+            .expect("vector width");
+        with_vectors.ensure_schema().await.expect("ensure_schema");
+        with_vectors
+            .ensure_search_schema()
+            .await
+            .expect("ensure_search_schema");
+        let start = Snapshot::committed(1).expect("committed 1");
+        for (case, storage, kind) in [
+            (
+                "no route",
+                with_vectors,
+                hylla_search::LimitedKind::DeclarationBroken,
+            ),
+            (
+                "no vectors",
+                store().await,
+                hylla_search::LimitedKind::NoVectors,
+            ),
+        ] {
+            write(&storage, vec![node("mixed", "mixedtok one", start)]).await;
+            let report = execute_mixed(
+                &storage,
+                &weights(),
+                &no_route(),
+                hylla_model::VectorSearchMode::Exact,
+                mixed_args("mixedtok"),
+            )
+            .await
+            .unwrap_or_else(|err| panic!("{case}: never refused: {err:#}"));
+            let names: Vec<&str> = report.hits.iter().map(|hit| hit.name.as_str()).collect();
+            assert_eq!(names, vec!["mixedtok one"], "{case}");
+            assert!(
+                report.hits[0]
+                    .reasons
+                    .iter()
+                    .all(|reason| reason.via == hylla_search::MatchVia::Keyword),
+                "{case}: {:?}",
+                report.hits
+            );
+            let limited = report.limited.as_ref().expect("limited");
+            assert_eq!(limited.kind, kind, "{case}");
+            let json = serde_json::to_value(&report).expect("json");
+            assert_eq!(json["limited"]["kind"], kind.as_str(), "{case}: {json}");
+        }
+    }
+
+    /// Mixed mode refuses what it cannot carry, saying what to change: no
+    /// `--limit`, no artifact, a pin or a filter.
+    #[tokio::test]
+    async fn the_mixed_mode_refuses_what_it_cannot_carry() {
+        let storage = store().await;
+        type Case = (&'static str, fn(&mut SearchArgs), &'static str);
+        let cases: [Case; 4] = [
+            ("no limit", |a| a.limit = None, "--limit"),
+            (
+                "no artifact",
+                |a| {
+                    a.artifact_id = None;
+                    a.branch = None;
+                },
+                "--artifact-id",
+            ),
+            ("a pin", |a| a.snapshot = Some(1), "--snapshot"),
+            (
+                "a kind",
+                |a| a.kind = Some("code.Function".into()),
+                "--kind",
+            ),
+        ];
+        for (case, mutate, needle) in cases {
+            let mut args = mixed_args("q");
+            mutate(&mut args);
+            let err = execute_mixed(
+                &storage,
+                &weights(),
+                &no_route(),
+                hylla_model::VectorSearchMode::Exact,
+                args,
+            )
+            .await
+            .expect_err(case);
+            assert!(format!("{err:#}").contains(needle), "{case}: {err:#}");
         }
     }
 

@@ -164,8 +164,9 @@ pub fn core_hook_with(limits: HostLimits) -> ServeHook {
 ///
 /// Besides the host, the hook sets the daemon's launch handler: each launch ask opens a tab and
 /// launches an agent in it while the host runs, and is refused while it does not. The handler
-/// holds no share of the host, so a host the daemon dropped is not kept alive by it. It also
-/// starts the ingest host.
+/// holds no share of the host, so a host the daemon dropped is not kept alive by it. It sets
+/// the exit handler and the ended handler, which end agent records and mark their board duties
+/// (see `terminal_end`). It also starts the ingest host.
 #[doc(hidden)]
 #[must_use]
 pub fn core_hook_with_account(limits: HostLimits, account: AccountFn) -> ServeHook {
@@ -186,25 +187,42 @@ pub fn core_hook_with_account(limits: HostLimits, account: AccountFn) -> ServeHo
         );
         if context
             .launch_slot()
-            .answer_with(asks.into_handler())
+            .answer_with(asks.clone().into_handler())
             .is_err()
         {
             (context.log_sink())(
                 "hylla-core: a launch handler was already set; this one is not used",
             );
         }
+        if context
+            .terminal_start_slot()
+            .answer_with(Box::new(asks))
+            .is_err()
+        {
+            (context.log_sink())(
+                "hylla-core: a terminal start handler was already set; this one is not used",
+            );
+        }
         match terminal_end::Stored::of(context.socket()) {
             Ok(records) => terminal_end::answer_once_settled(
                 &host,
                 context.exit_slot(),
+                &context.ended_slot(),
                 records,
                 context.log_sink(),
             ),
-            Err(why) => terminal_end::set(
-                &context.exit_slot(),
-                terminal_end::unwritable(why, context.log_sink()),
-                context.log_sink(),
-            ),
+            Err(why) => {
+                terminal_end::set_ended(
+                    &context.ended_slot(),
+                    terminal_end::unwritable_ended(why.clone()),
+                    context.log_sink(),
+                );
+                terminal_end::set(
+                    &context.exit_slot(),
+                    terminal_end::unwritable(why, context.log_sink()),
+                    context.log_sink(),
+                );
+            }
         }
         let ingest = ingest_host::in_daemon(context.socket(), context.log_sink());
         if let Some(host) = &ingest {
@@ -419,6 +437,18 @@ pub(crate) type Runner = Arc<dyn Fn(RecordJob) + Send + Sync>;
 pub(crate) struct Runtimes(Weak<Shared>);
 
 impl Runtimes {
+    /// A terminal ask may arrive as soon as the daemon listens, before the host has started.
+    pub(crate) fn runner_within(&self, wait: Duration) -> Option<Runner> {
+        let shared = self.0.upgrade()?;
+        drop(
+            shared
+                .changed
+                .wait_timeout_while(shared.lock(), wait, |state| !state.ended && !state.dropped)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        self.runner()
+    }
+
     /// A runner on the host's runtime, or `None` while no host runs: before it started, after its
     /// tries ended without one, after its loop died, or once the daemon dropped it. The lock is
     /// held only while the runtime's handle is taken.

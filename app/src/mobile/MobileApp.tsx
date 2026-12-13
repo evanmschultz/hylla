@@ -214,7 +214,9 @@ function PairedPhone({
   removed,
   onForget,
   onPairAgain,
+  cameraOffer,
 }: {
+  cameraOffer: string | null;
   desktop: Paired;
   removed: boolean;
   onForget: () => void;
@@ -251,6 +253,9 @@ function PairedPhone({
   }, []);
 
   const open = gate.kind === "open";
+  React.useEffect(() => {
+    if (open && !covered && cameraOffer) onPairAgain();
+  }, [open, covered, cameraOffer, onPairAgain]);
   React.useEffect(() => {
     if (open) setShown(true);
   }, [open]);
@@ -436,7 +441,13 @@ function LeftOnDevice({
   );
 }
 
-export function MobileApp(): React.ReactElement {
+export function MobileApp({
+  cameraOffer = null,
+  clearCameraOffer,
+}: {
+  cameraOffer?: string | null;
+  clearCameraOffer?: () => void;
+} = {}): React.ReactElement {
   usePhoneZoom();
   const [state, setState] = React.useState<State>({ kind: "loading" });
   // Pairing and its failures draw with no app behind them to follow the mode.
@@ -473,7 +484,7 @@ export function MobileApp(): React.ReactElement {
         // never shows "Connecting" on the way to saying so.
         const removed = desktop ? await removedBy(desktop.fingerprint) : false;
         // Before the first paint too: the lock screen and the first screen
-        // name the computer as it named itself (DL-686 item 3).
+        // name the computer as it named itself.
         if (desktop) await loadKeptComputerName(desktop.fingerprint);
         if (!live) return;
         setState(
@@ -492,23 +503,18 @@ export function MobileApp(): React.ReactElement {
   }, []);
 
   async function pair(link: string, label: string): Promise<void> {
+    clearCameraOffer?.();
+    const back = state.kind === "unpaired" ? state.back : undefined;
     if (isV1Link(link)) {
-      setState({ kind: "unpaired", error: V1_LINK_MESSAGE });
+      setState({ kind: "unpaired", error: V1_LINK_MESSAGE, back });
       return;
     }
-    // Opened with Pair again, the old pairing is let go only now, as the new
-    // one starts and he has said yes to its ask: until then Back reached it,
-    // its board and all. First, so a drop that fails leaves that pairing
-    // still marked removed: unmarked, it would dial a computer that already
-    // said no, and say "Connecting".
-    const back = state.kind === "unpaired" ? state.back : undefined;
+    // Back preserves the old computer until the replacement link has parsed and the person consents.
     if (back !== undefined) {
       try {
         await dropPairing(back.desktop);
       } catch (e) {
-        // The old pairing is still pinned and readable, so this is no damaged
-        // link: the pair screen stays, Back still reaches it, and a retry
-        // drops it again.
+        // A failed forget is not a broken link: keep Back and the old removal mark.
         console.error("hylla: the old pairing could not be let go:", e);
         setState({
           kind: "unpaired",
@@ -588,8 +594,15 @@ export function MobileApp(): React.ReactElement {
    * it the unsent text, so it asks as Forget computer does. A v1 link is
    * refused before anything is forgotten, so it asks nothing.
    */
-  function askBeforePair(link: string): Promise<boolean> {
-    if (isV1Link(link)) return Promise.resolve(true);
+  async function askBeforePair(link: string): Promise<boolean> {
+    if (isV1Link(link)) return true;
+    try {
+      await invoke("link_pair_validate", { link });
+    } catch (e) {
+      const error = pairFailure(e, await appName());
+      setState((was) => (was.kind === "unpaired" ? { ...was, error } : was));
+      return false;
+    }
     return new Promise((resolve) => {
       answerPairAsk.current = resolve;
       setAskingPair(true);
@@ -647,6 +660,7 @@ export function MobileApp(): React.ReactElement {
       return (
         <>
           <PairScreen
+            cameraOffer={cameraOffer}
             onPair={pair}
             onCancel={cancelPair}
             error={state.error}
@@ -660,6 +674,7 @@ export function MobileApp(): React.ReactElement {
                 : {
                     label: state.back.saved ? "Back to saved board" : "Back",
                     onBack: () => {
+                      clearCameraOffer?.();
                       if (state.back) void goBack(state.back);
                     },
                   }
@@ -677,6 +692,7 @@ export function MobileApp(): React.ReactElement {
       return (
         <>
           <PairedPhone
+            cameraOffer={cameraOffer}
             desktop={state.desktop}
             removed={state.removed}
             onForget={() => setAsking(true)}

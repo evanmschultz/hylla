@@ -10,6 +10,11 @@ import {
   type InvokeOptions,
   SERIALIZE_TO_IPC_FN,
 } from "@tauri-apps/api/core";
+import {
+  BoardRequestPending,
+  BoardTransferError,
+  beginBoardTransfer,
+} from "./boardTransfer";
 import type { SendOptions, WebSocketLike } from "./connection";
 import { CLOSE, type CloseInfo, decodeClose } from "./frames";
 import {
@@ -22,6 +27,30 @@ import {
 
 /** The desktop's call that hands over one part of an answer it holds. */
 const PART_CMD = "rpc_part";
+const BOARD_CMD = "hylla_kanban_board_since";
+const BOARD_PAGE_WAIT_MS = 10_000;
+class BoardPageTimeout extends BoardTransferError {}
+
+/** A stalled page must not hold the board reader or stop other link traffic. */
+async function boardPage<T>(answer: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      answer,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new BoardPageTimeout("The board page took too long to answer."),
+            ),
+          BOARD_PAGE_WAIT_MS,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 /**
  * The call that tells the desktop this client reads split answers. Until it,
  * the desktop answers whole, as to a phone built before splits.
@@ -103,6 +132,7 @@ interface Pending {
   reject(reason: unknown): void;
   /** What was called, so an answer read in parts can name it. */
   cmd: string;
+  abandoned?: boolean;
   /** The call's pace, which its parts share: they are the rest of its answer. */
   send: SendOptions | undefined;
 }
@@ -170,9 +200,15 @@ export function createRpcClient(
     );
   }
   const pending = new Map<number, Pending>();
+  let explicitRelease = false;
+  let boardStartWaitMs = BOARD_PAGE_WAIT_MS;
   /** Live channel to the index its next message takes, so a link that drops can end it in order. */
   const channels = new Map<number, number>();
   const closeListeners: ((reason: RemoteError) => void)[] = [];
+  let boardStart: {
+    id: number;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
   let nextId = 1;
   let ended: RemoteError | null = null;
 
@@ -181,6 +217,8 @@ export function createRpcClient(
   const end = (reason: RemoteError) => {
     if (ended) return;
     ended = reason;
+    if (boardStart) clearTimeout(boardStart.timer);
+    boardStart = null;
     const calls = [...pending.values()];
     const live = [...channels.entries()];
     pending.clear();
@@ -206,6 +244,10 @@ export function createRpcClient(
       return undefined;
     }
     pending.delete(id);
+    if (boardStart?.id === id) {
+      clearTimeout(boardStart.timer);
+      boardStart = null;
+    }
     return p;
   };
 
@@ -226,17 +268,55 @@ export function createRpcClient(
   const readSplit = async (
     { cmd, send }: Pending,
     split: RpcSplit,
+    progress?: (received: number | null) => void,
   ): Promise<unknown> => {
+    const retain = cmd === BOARD_CMD && explicitRelease;
     const body = new Uint8Array(split.total_bytes);
     let at = 0;
     while (at < split.total_bytes) {
-      const part = new Uint8Array(
-        await invoke<ArrayBuffer>(
+      const ask = () =>
+        invoke<ArrayBuffer>(
           PART_CMD,
-          { token: split.token, offset: at },
+          {
+            token: split.token,
+            offset: at,
+            ...(retain && { keep_until_release: true }),
+          },
           send,
-        ),
-      );
+        );
+      const page = ask();
+      let part: Uint8Array;
+      try {
+        part = new Uint8Array(
+          await (cmd === BOARD_CMD
+            ? boardPage(page).catch((error: unknown) => {
+                if (!(error instanceof BoardPageTimeout) || ended) throw error;
+                // Replies arrive in order. Another request for this offset can
+                // only queue behind the original and delay the next part.
+                return boardPage(page);
+              })
+            : page),
+        );
+      } catch (error) {
+        if (cmd === BOARD_CMD && !ended) {
+          const cleanup = boardPage(
+            invoke("rpc_parts_cancel", { token: split.token }, send),
+          );
+          void cleanup.catch((cause: unknown) =>
+            console.warn(
+              "board: could not release the unfinished reply",
+              cause,
+            ),
+          );
+          if (!retain) {
+            const why = error instanceof Error ? error.message : String(error);
+            throw new BoardTransferError(
+              `${why} Update the desktop app so this device can release unfinished board replies.`,
+            );
+          }
+        }
+        throw error;
+      }
       if (
         part.length === 0 ||
         part.length > split.part_bytes ||
@@ -249,13 +329,27 @@ export function createRpcClient(
       }
       body.set(part, at);
       at += part.length;
+      progress?.(at);
     }
-    if ((await sha256Hex(body)) !== split.sha256) {
+    const hash = await sha256Hex(body);
+    if (hash !== split.sha256) {
+      if (retain)
+        void boardPage(
+          invoke("rpc_parts_cancel", { token: split.token }, send),
+        ).catch((cause: unknown) =>
+          console.warn("board: could not release the damaged reply", cause),
+        );
       throw new RemoteError(
         "protocol",
         `\`${cmd}\`: the ${split.total_bytes} bytes read in parts do not match the answer the desktop held`,
       );
     }
+    if (retain)
+      void boardPage(
+        invoke("rpc_parts_cancel", { token: split.token }, send),
+      ).catch((cause: unknown) =>
+        console.warn("board: could not release the verified reply", cause),
+      );
     if (split.kind === "raw") return body.buffer;
     try {
       return JSON.parse(utf8Strict.decode(body));
@@ -273,8 +367,23 @@ export function createRpcClient(
         settle(f.id, f.kind)?.resolve(f.value);
         return;
       case "OK_SPLIT": {
+        const expired = pending.get(f.id)?.abandoned;
         const p = settle(f.id, f.kind);
-        if (p) readSplit(p, f.split).then(p.resolve, p.reject);
+        if (expired) {
+          void boardPage(
+            invoke("rpc_parts_cancel", { token: f.split.token }, p?.send),
+          ).catch((e: unknown) => console.warn("board: cancel failed", e));
+          return;
+        }
+        if (p) {
+          const progress =
+            p.cmd === BOARD_CMD
+              ? beginBoardTransfer(f.split.total_bytes)
+              : undefined;
+          readSplit(p, f.split, progress)
+            .finally(() => progress?.(null))
+            .then(p.resolve, p.reject);
+        }
         return;
       }
       case "OK_RAW":
@@ -417,6 +526,24 @@ export function createRpcClient(
     const send: SendOptions | undefined =
       invokeOptions?.pace === "quiet" ? { pace: "quiet" } : undefined;
     return new Promise<T>((resolve, reject) => {
+      if (cmd === BOARD_CMD) {
+        if (boardStart !== null) {
+          reject(new BoardRequestPending());
+          return;
+        }
+        boardStart = {
+          id,
+          timer: setTimeout(() => {
+            if (boardStart?.id !== id) return;
+            const call = pending.get(id);
+            if (call) call.abandoned = true;
+            boardStart = null;
+            reject(
+              new BoardTransferError("The board took too long to answer."),
+            );
+          }, boardStartWaitMs),
+        };
+      }
       pending.set(id, {
         resolve: resolve as (value: unknown) => void,
         reject,
@@ -429,6 +556,10 @@ export function createRpcClient(
         socket.send(bytes, send);
       } catch (e) {
         pending.delete(id);
+        if (boardStart?.id === id) {
+          clearTimeout(boardStart.timer);
+          boardStart = null;
+        }
         reject(
           new RemoteError(
             "disconnected",
@@ -445,12 +576,22 @@ export function createRpcClient(
     // First on the link, so the desktop takes it before any later call: an
     // answer to a call sent right after may already come split. A desktop
     // built before splits refuses it by name and answers whole, as before.
-    invoke(SPLIT_ACCEPT_CMD, {}).catch((e: unknown) => {
-      if (e instanceof RemoteError && e.kind === "disconnected") return;
-      console.warn(
-        `link: the desktop does not read split answers, so an answer larger than one frame is refused: ${e instanceof Error ? e.message : String(e)}`,
-      );
-    });
+    invoke<{ explicit_release?: boolean; board_start_wait_ms?: number }>(
+      SPLIT_ACCEPT_CMD,
+      {},
+    )
+      .then((reply) => {
+        explicitRelease = reply?.explicit_release === true;
+        const wait = reply?.board_start_wait_ms;
+        if (typeof wait === "number" && Number.isSafeInteger(wait) && wait > 0)
+          boardStartWaitMs = Math.min(wait, 2_147_483_647);
+      })
+      .catch((e: unknown) => {
+        if (e instanceof RemoteError && e.kind === "disconnected") return;
+        console.warn(
+          `link: the desktop does not read split answers, so an answer larger than one frame is refused: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      });
   }
 
   return {
