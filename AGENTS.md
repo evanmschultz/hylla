@@ -493,7 +493,7 @@ This Mac has 12 cores and 64 GB. The build volume is `/Volumes/HyllaBuild` (279 
     `heavy: <id> ok exit 0` or `failed exit N` is the end line. The service removes a run's
     folder 48 hours after the run ended, and its output sooner when the run folders pass 1 GiB.
 - Route 2, the old two locks, only for what the service does not take yet: `cargo xtask ci-job ...`,
-  Playwright, a whole vitest suite run by hand, knip, a Tauri build, and a cargo call the service refused for a flag.
+  Playwright, knip, a Tauri build, and a cargo call the service refused for a flag.
   Use it for nothing the service takes. It runs two at a time, on the locks
   `/Volumes/HyllaBuild/fable-heavy-1.lock` and `fable-heavy-2.lock`; `cargo xtask heavy-run --status`
   says who holds each. It needs `.hylla/heavy-run.toml` with `lock_root = "/Volumes/HyllaBuild"` in
