@@ -41,7 +41,7 @@ focaccia = "=2.0.0"
 
 # The board sessions folder is held open, and each lock file read relative to it.
 [target.'cfg(unix)'.dependencies]
-libc = "=0.2.186"
+libc = "=0.2.191"
 
 [dev-dependencies]
 # The unit-rule oracle parses real samples with the grammar ingest uses.
