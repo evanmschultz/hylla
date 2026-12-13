@@ -67,7 +67,9 @@ fn number(text: &str) -> Option<u32> {
 /// exactly one non-blank `id`; under the `terminal` host, exactly one `id` and
 /// one `pid`, each a plain number; nothing else.
 pub fn parse(url: &Url, scheme: &str) -> OpenedLink {
-    if url.scheme() == scheme {
+    // External pairing waits for the scheme decision on card 5fbc6208-10d7-43e3-beb2-da0128ad0348.
+    const EXTERNAL_PAIRING_ENABLED: bool = false;
+    if EXTERNAL_PAIRING_ENABLED && url.scheme() == scheme {
         if let Some(link) = url.as_str().strip_prefix(&format!("{scheme}://pair#")) {
             return match hylla_remote_link::link::PairingLink::parse(link) {
                 Ok(pair) => OpenedLink::Pair {
@@ -175,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn camera_offer_requires_a_valid_pairing_link_and_never_debugs_its_secret() {
+    fn even_a_valid_external_pairing_offer_is_unknown() {
         let http = format!(
             "http://192.168.1.20:4953/#v=2&k={}&p={}&h=5000",
             "a".repeat(64),
@@ -183,8 +185,7 @@ mod tests {
         );
         let raw = url(&format!("hylla://pair#{http}"));
         let read = parse(&raw, "hylla");
-        assert_eq!(format!("{read:?}"), "Pair(<redacted>)");
-        assert_eq!(read, OpenedLink::Pair { link: http });
+        assert_eq!(read, OpenedLink::Unknown);
         assert_eq!(parse(&raw, "other"), OpenedLink::Unknown);
         assert_eq!(
             parse(&url("hylla://pair#invalid"), "hylla"),
