@@ -998,7 +998,8 @@ pub fn candidates(
         .chain(choices.iter().filter_map(|c| {
             let route = route_of(c.kind)?;
             let addr = std::net::SocketAddr::from((c.ip, listen.port()));
-            let allowed = own.is_some() || (!listen.ip().is_loopback() && route == Route::Tailscale);
+            let allowed =
+                own.is_some() || (!listen.ip().is_loopback() && route == Route::Tailscale);
             (addr != listen && allowed).then_some((addr, Some(route)))
         }))
         .collect()
