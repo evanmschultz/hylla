@@ -80,7 +80,7 @@ pub struct ConceptUnitDto {
 /// Where the extract feed stands.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ExtractTotals {
-    /// Containers in the artifact.
+    /// The containers in the artifact the caller may see.
     pub containers: u64,
     /// Containers extracted from the grounding they hold now.
     pub done: u64,
@@ -92,7 +92,8 @@ pub struct ExtractTotals {
     pub pairs_cut: u64,
     /// Containers offered now.
     pub ready: u64,
-    /// Summary units the artifact still owes; while non-zero nothing is ready.
+    /// Summary units the artifact still owes whose kinds the caller may see;
+    /// while non-zero nothing is ready.
     pub summaries_owed: u64,
 }
 
@@ -335,7 +336,7 @@ impl HyllaServer {
     /// Lists the containers of an artifact owed a concept-extract agent.
     #[tool(
         name = "hylla_concept_extract_feed",
-        description = "Lists the containers (modules, packages, files and up) of an artifact that are owed a concept-extract agent: none until every summary is in, and a container once only. It refuses and lists nothing when no concept analogy policy is set, or the policy has no thresholds for the embedding model in use. claim bounds the count; items are not leased."
+        description = "Lists the containers (modules, packages, files and up) of an artifact that are owed a concept-extract agent: none until every summary the caller may see is in, and a container once only. It refuses and lists nothing when no concept analogy policy is set, or the policy has no thresholds for the embedding model in use. claim bounds the count; items are not leased."
     )]
     async fn hylla_concept_extract_feed_tool(
         &self,
@@ -494,37 +495,50 @@ impl HyllaServer {
         // Visibility is judged on the pinned row before the row is judged as a
         // target: a hidden node is never offered, and no refusal may say what
         // its kind is.
-        let target =
-            hylla_enrich::handlers::context::read_node_at(&adapter, &scope, &node_id, bounded.at)
-                .await
-                .map_err(hylla_concept::handlers::ExtractReadyError::from)?;
-        if !visible(target.core.kind.as_str()) {
-            return Err(ConceptToolError::NotOffered {
-                item: params.node_id,
-                feed: "hylla_concept_extract_feed",
-            });
-        }
-        let ctx = hylla_enrich::handlers::context::enrichment_context_from_pinned_target(
-            &adapter,
-            self.eligibility()?,
-            &scope,
-            target,
-            bounded.at,
+        // A missing node gets the same reply, so the reply never says a
+        // hidden one exists.
+        let target = match hylla_enrich::handlers::context::read_node_at(
+            &adapter, &scope, &node_id, bounded.at,
         )
         .await
-        .map_err(hylla_concept::handlers::ExtractReadyError::from)?;
+        {
+            Ok(target) if visible(target.core.kind.as_str()) => target,
+            Ok(_) | Err(hylla_enrich::HandlerError::NotFound { .. }) => {
+                return Err(ConceptToolError::NotOffered {
+                    item: params.node_id,
+                    feed: "hylla_concept_extract_feed",
+                });
+            }
+            Err(err) => return Err(hylla_concept::handlers::ExtractReadyError::from(err).into()),
+        };
+        let policy = self.eligibility()?;
         // The feed offers containers alone; anything else asked for here was
-        // never an item.
-        let is_container = self
-            .eligibility()?
-            .is_container(&ctx.node.core)
-            .map_err(hylla_concept::handlers::ExtractReadyError::from)?;
+        // never an item, so its context is never built.
+        let is_container = policy
+            .is_container(&target.core)
+            .map_err(|err| self.undeclared(err))?;
         if !is_container {
             return Err(ConceptToolError::NotOffered {
                 item: params.node_id,
                 feed: "hylla_concept_extract_feed",
             });
         }
+        // Past the target a failure is told in fixed words, as the enrichment
+        // context tells it: its raw detail may name rows the caller may not see.
+        let ctx = match hylla_enrich::handlers::context::enrichment_context_from_pinned_target(
+            &adapter, policy, &scope, target, bounded.at,
+        )
+        .await
+        {
+            Ok(ctx) => ctx,
+            Err(err @ hylla_enrich::HandlerError::TargetIneligible { .. }) => {
+                return Err(super::enrich::EnrichToolError::Handler(err).into());
+            }
+            Err(hylla_enrich::HandlerError::Eligibility(err)) => {
+                return Err(self.undeclared(err).into());
+            }
+            Err(_) => return Err(super::enrich::EnrichToolError::ContextUnavailable.into()),
+        };
 
         let Some(group) = self
             .enrichment_prompt_profile(&bounded.artifact_ref)
@@ -589,6 +603,21 @@ impl HyllaServer {
                 params.version_range.as_deref(),
             )
             .await?;
+        let (max, released) = limit(params.claim.as_ref());
+        // Every pair joins two concepts, so a caller that may not see concepts
+        // is handed none and counts none.
+        if !super::search::visible(self.scope(), CONCEPT_KIND, None) {
+            return Ok(VerdictReadyOutput {
+                units: Vec::new(),
+                released,
+                totals: VerdictTotals {
+                    pending: 0,
+                    judged: 0,
+                    stale: 0,
+                    landed: 0,
+                },
+            });
+        }
         let queue = pending_pairs(self.storage(), Some(&bounded.artifact_ref)).await?;
         // A verdict whose writer stopped after its record is already decided;
         // its edge is finished here from the record, never re-judged.
@@ -600,7 +629,6 @@ impl HyllaServer {
         } else {
             0
         };
-        let (max, released) = limit(params.claim.as_ref());
         Ok(VerdictReadyOutput {
             totals: VerdictTotals {
                 pending: queue.pending.len() as u64,
@@ -673,6 +701,12 @@ impl HyllaServer {
                 params.version_range.as_deref(),
             )
             .await?;
+        if !super::search::visible(self.scope(), CONCEPT_KIND, None) {
+            return Err(ConceptToolError::NotOffered {
+                item: params.node_id,
+                feed: "hylla_concept_verdict_ready",
+            });
+        }
         let ctx = self
             .scoped_pair(&params.node_id, &bounded.artifact_ref)
             .await?;
@@ -1258,6 +1292,268 @@ mod tests {
         );
     }
 
+    /// A node the caller may not see is refused before anything is written,
+    /// in the reply a node missing from the artifact gets, at the same point
+    /// of the checks: as the pinned container, as an `expresses` target,
+    /// behind a missing target, beside an invalid concept, and when the node
+    /// is live only at head.
+    #[tokio::test]
+    async fn a_hidden_node_is_refused_as_a_missing_one_and_writes_nothing() {
+        type Build = fn(&ArtifactRef, &str) -> SubmitConceptsParams;
+        let cases: [(&str, &str, bool, &str, &str, &str, Build); 5] = [
+            (
+                "a hidden target live only at head",
+                "code.Function",
+                true,
+                "lib.rs/h",
+                "lib.rs/gone",
+                "concept-source-invalid",
+                |a, t| submit(a, None, "Bisection", vec![id(a, t).to_string()]),
+            ),
+            (
+                "a hidden pinned container",
+                "file.Source",
+                false,
+                "lib.rs",
+                "gone.rs",
+                "item-not-offered",
+                |a, t| submit(a, Some(t), "Bisection", Vec::new()),
+            ),
+            (
+                "a hidden expresses target",
+                "code.Function",
+                false,
+                "lib.rs/f",
+                "lib.rs/gone",
+                "concept-source-invalid",
+                |a, t| submit(a, None, "Bisection", vec![id(a, t).to_string()]),
+            ),
+            (
+                "a hidden target behind a missing one",
+                "code.Function",
+                false,
+                "lib.rs/f",
+                "lib.rs/gone",
+                "concept-source-invalid",
+                |a, t| {
+                    submit(
+                        a,
+                        None,
+                        "Bisection",
+                        vec![id(a, "lib.rs/absent").to_string(), id(a, t).to_string()],
+                    )
+                },
+            ),
+            (
+                "a hidden target of an invalid concept",
+                "code.Function",
+                false,
+                "lib.rs/f",
+                "lib.rs/gone",
+                "concept-candidate-invalid",
+                |a, t| submit(a, None, "", vec![id(a, t).to_string()]),
+            ),
+        ];
+        for (case, hidden_kind, working, hidden, missing, tag, build) in cases {
+            let (server, _, paper) = server_with(true, hiding(hidden_kind)).await;
+            if working {
+                let mut at_head = node(&paper, hidden, hidden_kind);
+                at_head.version = SnapshotWindow::open(Snapshot::working(1, 1).unwrap());
+                server
+                    .storage()
+                    .advance_working_set(vec![hylla_storage::WorkingSetOp::Open(
+                        hylla_storage::WorkingOpen { node: at_head },
+                    )])
+                    .await
+                    .expect("open the working row");
+            }
+            let hidden_wire = rmcp::ErrorData::from(
+                server
+                    .run_submit_concepts(build(&paper, hidden))
+                    .await
+                    .expect_err(case),
+            );
+            let missing_wire = rmcp::ErrorData::from(
+                server
+                    .run_submit_concepts(build(&paper, missing))
+                    .await
+                    .expect_err(case),
+            );
+
+            assert_eq!(hidden_wire.code, missing_wire.code, "{case}");
+            assert_eq!(
+                hidden_wire.data.clone().expect("tag")["hylla_error"],
+                tag,
+                "{case}"
+            );
+            assert_eq!(hidden_wire.data, missing_wire.data, "{case}");
+            assert_eq!(
+                hidden_wire.message.replace(
+                    &id(&paper, hidden).to_string(),
+                    &id(&paper, missing).to_string()
+                ),
+                missing_wire.message,
+                "{case}"
+            );
+            let corpus: Vec<Node> = server
+                .storage()
+                .nodes(NodeQuery {
+                    scope: Some(Scope::Corpus),
+                    ..Default::default()
+                })
+                .try_collect()
+                .await
+                .expect("corpus nodes");
+            assert!(corpus.is_empty(), "{case}: {corpus:?}");
+            let expresses: Vec<Edge> = server
+                .storage()
+                .edges(EdgeQuery {
+                    scope: Some(Scope::Artifact(paper.clone())),
+                    kinds: vec!["expresses".into()],
+                    ..Default::default()
+                })
+                .try_collect()
+                .await
+                .expect("expresses edges");
+            assert!(expresses.is_empty(), "{case}: {expresses:?}");
+        }
+    }
+
+    /// A context asked for a node the caller may not see gets the reply a
+    /// node missing from the artifact gets.
+    #[tokio::test]
+    async fn a_hidden_node_s_context_is_refused_as_a_missing_one() {
+        let (server, _, paper) = server_with(true, hiding("file.Source")).await;
+        let hidden = id(&paper, "lib.rs").to_string();
+        let missing = id(&paper, "gone.rs").to_string();
+
+        let hidden_wire = rmcp::ErrorData::from(
+            server
+                .run_concept_extract_context(context(&paper, &hidden))
+                .await
+                .expect_err("a hidden node"),
+        );
+        let missing_wire = rmcp::ErrorData::from(
+            server
+                .run_concept_extract_context(context(&paper, &missing))
+                .await
+                .expect_err("a missing node"),
+        );
+
+        assert_eq!(hidden_wire.code, missing_wire.code);
+        assert_eq!(
+            hidden_wire.data.clone().expect("tag")["hylla_error"],
+            "item-not-offered"
+        );
+        assert_eq!(hidden_wire.data, missing_wire.data);
+        assert_eq!(
+            hidden_wire.message.replace(&hidden, &missing),
+            missing_wire.message
+        );
+    }
+
+    /// A caller that may not see concepts is handed no pair and counts none,
+    /// and a pair's prompt is refused it as never offered.
+    #[tokio::test]
+    async fn a_caller_that_may_not_see_concepts_is_handed_no_pair() {
+        let (server, code, paper) = server(true).await;
+        server
+            .run_submit_concepts(submit(&paper, Some("lib.rs"), "Bisection", Vec::new()))
+            .await
+            .expect("first extract");
+        server
+            .run_submit_concepts(submit(&code, Some("lib.rs"), "Binary Search", Vec::new()))
+            .await
+            .expect("second extract");
+        let pair = items(
+            &server
+                .run_concept_verdict_ready(feed(&code, None))
+                .await
+                .expect("verdict feed")
+                .units,
+        )
+        .remove(0);
+        let hidden = HyllaServer::new(hiding("concept.Concept"), server.storage.clone())
+            .with_settings(settings(true).await)
+            .with_prompt_profile(hylla_settings::DEFAULT_PROFILE.clone());
+
+        let ready = hidden
+            .run_concept_verdict_ready(feed(&code, None))
+            .await
+            .expect("verdict feed");
+        assert!(ready.units.is_empty(), "{:?}", items(&ready.units));
+        let VerdictTotals {
+            pending,
+            judged,
+            stale,
+            landed,
+        } = ready.totals;
+        assert_eq!((pending, judged, stale, landed), (0, 0, 0, 0));
+
+        let err = hidden
+            .run_concept_verdict_context(context(&code, &pair))
+            .await
+            .expect_err("a pair of hidden concepts");
+        assert!(
+            matches!(
+                err,
+                ConceptToolError::NotOffered {
+                    feed: "hylla_concept_verdict_ready",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            rmcp::ErrorData::from(err).data.expect("tag")["hylla_error"],
+            "item-not-offered"
+        );
+    }
+
+    /// A container whose context cannot be built is refused in fixed words
+    /// that name nothing the build read.
+    #[tokio::test]
+    async fn a_context_that_cannot_be_built_is_refused_in_fixed_words() {
+        let (server, _, paper) = server(true).await;
+        dangle(&server, &paper, "lib.rs").await;
+
+        let err = server
+            .run_concept_extract_context(context(&paper, &id(&paper, "lib.rs").to_string()))
+            .await
+            .expect_err("a dangling child");
+        let wire = rmcp::ErrorData::from(err);
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+        assert_eq!(wire.message, "enrichment context unavailable");
+        assert!(wire.data.is_none(), "{:?}", wire.data);
+    }
+
+    /// A node that is not a container is refused as never offered before its
+    /// context is built: a build that would fail is never reached.
+    #[tokio::test]
+    async fn a_non_container_is_refused_before_its_context_is_built() {
+        let (server, _, paper) = server(true).await;
+        dangle(&server, &paper, "lib.rs/f").await;
+
+        let err = server
+            .run_concept_extract_context(context(&paper, &id(&paper, "lib.rs/f").to_string()))
+            .await
+            .expect_err("a unit");
+        assert!(
+            matches!(
+                err,
+                ConceptToolError::NotOffered {
+                    feed: "hylla_concept_extract_feed",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            rmcp::ErrorData::from(err).data.expect("tag")["hylla_error"],
+            "item-not-offered"
+        );
+    }
+
     /// An extract bound to a unit is refused before anything is written: only
     /// a container is ever an extract item.
     #[tokio::test]
@@ -1362,6 +1658,21 @@ mod tests {
             matches!(err, ConceptToolError::NotOffered { .. }),
             "{err:?}"
         );
+    }
+
+    /// A containment edge from `from` to a child no row holds, so building
+    /// `from`'s context fails.
+    async fn dangle(server: &HyllaServer, a: &ArtifactRef, from: &str) {
+        server
+            .storage()
+            .apply(ChangeSet {
+                scope: Scope::Artifact(a.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: vec![contains(a, from, &format!("{from}/ghost"))],
+            })
+            .await
+            .expect("seed the dangling edge");
     }
 
     /// A binding that hides a kind.
