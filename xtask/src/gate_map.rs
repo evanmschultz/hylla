@@ -540,11 +540,6 @@ pub const RULES: &[Rule] = &[
         why: "the local scratch root's check, which no hosted job runs",
     },
     Rule {
-        pat: Pat::File("xtask/src/size.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask size`, the release-time size report",
-    },
-    Rule {
         pat: Pat::File("xtask/src/version_set.rs"),
         effects: &[PackageAt("xtask/"), LocalTool],
         why: "`cargo xtask version-set`, which orch runs by hand to bump versions",
