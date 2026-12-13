@@ -68,6 +68,10 @@ const NOT_A_TAURI_COMMAND: &[&str] = &[
     "plugin:event|unlisten",
     "remote_pty_attach",
     "remote_sessions",
+    // Only the sealed link serves split answers and owns their held bytes.
+    "rpc_part",
+    "rpc_parts_cancel",
+    "rpc_split_accept",
     // The link's own call that tells a phone where to dial next time.
     "rpc_routes",
 ];
