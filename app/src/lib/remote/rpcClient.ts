@@ -299,9 +299,21 @@ export function createRpcClient(
         );
       } catch (error) {
         if (cmd === BOARD_CMD && !ended) {
-          await boardPage(
+          const cleanup = boardPage(
             invoke("rpc_parts_cancel", { token: split.token }, send),
           );
+          void cleanup.catch((cause: unknown) =>
+            console.warn(
+              "board: could not release the unfinished reply",
+              cause,
+            ),
+          );
+          if (!retain) {
+            const why = error instanceof Error ? error.message : String(error);
+            throw new Error(
+              `${why} Update the desktop app so the phone can release unfinished board replies.`,
+            );
+          }
         }
         throw error;
       }
@@ -319,14 +331,20 @@ export function createRpcClient(
       at += part.length;
     }
     const hash = await sha256Hex(body);
-    if (retain)
-      await boardPage(invoke("rpc_parts_cancel", { token: split.token }, send));
     if (hash !== split.sha256) {
+      if (retain)
+        void boardPage(
+          invoke("rpc_parts_cancel", { token: split.token }, send),
+        ).catch((cause: unknown) =>
+          console.warn("board: could not release the damaged reply", cause),
+        );
       throw new RemoteError(
         "protocol",
         `\`${cmd}\`: the ${split.total_bytes} bytes read in parts do not match the answer the desktop held`,
       );
     }
+    if (retain)
+      await boardPage(invoke("rpc_parts_cancel", { token: split.token }, send));
     if (split.kind === "raw") return body.buffer;
     try {
       return JSON.parse(utf8Strict.decode(body));

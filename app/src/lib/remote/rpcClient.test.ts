@@ -545,6 +545,42 @@ describe("rpc client", () => {
     }
   });
 
+  it("keeps the failed board read visible when cancellation is unavailable on an old desktop", async () => {
+    const client = createRpcClient(socket, BOUND);
+    try {
+      const result = client.invoke("hylla_kanban_board_since").catch(String);
+      socket.deliver({
+        kind: "OK_SPLIT",
+        id: socket.sent[0].id,
+        split: {
+          kind: "json",
+          token: 5,
+          total_bytes: 4,
+          part_bytes: 2,
+          sha256: "0".repeat(64),
+        },
+      });
+      socket.deliver({
+        kind: "ERR",
+        id: socket.sent[1].id,
+        message: "The board part is no longer available.",
+      });
+      await vi.waitFor(() =>
+        expect(socket.sent[2]?.cmd).toBe("rpc_parts_cancel"),
+      );
+      socket.deliver({
+        kind: "ERR",
+        id: socket.sent[2].id,
+        message: "rpc_parts_cancel is not declared in this desktop",
+      });
+      expect(await result).toMatch(
+        /board part is no longer available.*update the desktop app/i,
+      );
+    } finally {
+      client.close();
+    }
+  });
+
   it("retries a stalled last part at its offset and accepts the original reply after the desktop freed it", async () => {
     vi.useFakeTimers();
     const client = createRpcClient(socket, BOUND);
