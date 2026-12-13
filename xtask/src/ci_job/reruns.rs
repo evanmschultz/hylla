@@ -505,11 +505,11 @@ mod tests {
             unreachable!()
         };
         let err = command_with(&step, args, None, &|_| {
-            Err("no CPython 3.14.10 found; install CPython 3.14.10".to_owned())
+            Err("no CPython 3.14.11 found; install CPython 3.14.11".to_owned())
         })
         .unwrap_err()
         .to_string();
-        assert!(err.contains("3.14.10"), "{err}");
+        assert!(err.contains("3.14.11"), "{err}");
         assert!(err.contains("python3 -B suite_test.py"), "{err}");
     }
 
