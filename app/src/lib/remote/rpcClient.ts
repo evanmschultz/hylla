@@ -313,7 +313,7 @@ export function createRpcClient(
           if (!retain) {
             const why = error instanceof Error ? error.message : String(error);
             throw new Error(
-              `${why} Update the desktop app so the phone can release unfinished board replies.`,
+              `${why} Update the desktop app so this device can release unfinished board replies.`,
             );
           }
         }
