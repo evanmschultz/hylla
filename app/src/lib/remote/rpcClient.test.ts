@@ -6,6 +6,7 @@ import { installRpcLink } from "@/mobile/ipc/link";
 import { Channel, transformCallback } from "@tauri-apps/api/core";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { boardTransfer } from "./boardTransfer";
 import type { SendOptions, SocketEventMap, WebSocketLike } from "./connection";
 import { SHIPPED_MAX_FRAME } from "./frameBound.test-support";
 import { CLOSE } from "./frames";
@@ -500,6 +501,10 @@ describe("rpc client", () => {
       });
       for (let offset = 0; offset < body.length; offset += width) {
         await vi.advanceTimersByTimeAsync(6000);
+        expect(boardTransfer.snapshot()).toEqual({
+          received: offset,
+          total: body.length,
+        });
         const ask = socket.sent[socket.sent.length - 1];
         expect(ask).toMatchObject({
           cmd: "rpc_part",
@@ -512,6 +517,7 @@ describe("rpc client", () => {
         });
       }
       expect(await result).toEqual(value);
+      expect(boardTransfer.snapshot()).toBeNull();
       expect(socket.sent.filter((f) => f.cmd === cmd)).toHaveLength(1);
     } finally {
       client.close();

@@ -10,6 +10,7 @@ import {
   type InvokeOptions,
   SERIALIZE_TO_IPC_FN,
 } from "@tauri-apps/api/core";
+import { beginBoardTransfer } from "./boardTransfer";
 import type { SendOptions, WebSocketLike } from "./connection";
 import { CLOSE, type CloseInfo, decodeClose } from "./frames";
 import {
@@ -263,6 +264,7 @@ export function createRpcClient(
   const readSplit = async (
     { cmd, send }: Pending,
     split: RpcSplit,
+    progress?: (received: number | null) => void,
   ): Promise<unknown> => {
     const retain = cmd === BOARD_CMD && explicitRelease;
     const body = new Uint8Array(split.total_bytes);
@@ -329,6 +331,7 @@ export function createRpcClient(
       }
       body.set(part, at);
       at += part.length;
+      progress?.(at);
     }
     const hash = await sha256Hex(body);
     if (hash !== split.sha256) {
@@ -370,7 +373,15 @@ export function createRpcClient(
           ).catch((e: unknown) => console.warn("board: cancel failed", e));
           return;
         }
-        if (p) readSplit(p, f.split).then(p.resolve, p.reject);
+        if (p) {
+          const progress =
+            p.cmd === BOARD_CMD
+              ? beginBoardTransfer(f.split.total_bytes)
+              : undefined;
+          readSplit(p, f.split, progress)
+            .finally(() => progress?.(null))
+            .then(p.resolve, p.reject);
+        }
         return;
       }
       case "OK_RAW":

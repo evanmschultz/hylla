@@ -129,6 +129,7 @@ import {
   openOn,
   useSeenQuestions,
 } from "./seen";
+import { BoardTransferStatus } from "./BoardTransferStatus";
 import { useBoardFlowDirection } from "./useBoardFlowDirection";
 import { useBoardLayout } from "./useBoardLayout";
 import { useBoardSearch } from "./useBoardSearch";
@@ -1344,6 +1345,7 @@ export default function KanbanPage({
         {/* With a card shown it is said inside the card's own scrolling part
           instead: above the card it takes the room the thread and the reply
           box need, and on a small phone pushes the box off the screen. */}
+        <BoardTransferStatus />
         {(!cardShown || retryStopped) && (
           <LoadError
             stopped={retryStopped}
