@@ -94,7 +94,7 @@ function SwipeShell({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-describe("back on the pair screen (DL-556 item 4)", () => {
+describe("back on the pair screen", () => {
   it("is the swipe in from the left edge as well as the arrow", () => {
     const onBack = vi.fn();
     render(
@@ -239,6 +239,19 @@ describe("the pair screen a reader meets first", () => {
       after: "",
       sent: [first, second],
     });
+  });
+
+  it("uses the same pairing offer when scanning the Camera QR inside Hylla", async () => {
+    const link = "http://192.168.1.20:4953/#v=2&k=key&p=secret&h=5000";
+    const onPair = vi.fn(async () => {});
+    show({
+      onPair,
+      scanner: camera({ scan: async () => `hylla://pair#${link}` }),
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Scan QR code" }));
+    });
+    expect(onPair).toHaveBeenCalledWith(link, expect.any(String));
   });
 
   it("scans even with the name cleared, sending the platform name instead", async () => {
