@@ -20,6 +20,7 @@ import {
   HyllaClientError,
   type Scope,
   type SearchHit,
+  type SearchLimited,
 } from "@/lib/hylla";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -70,6 +71,9 @@ export interface SearchState {
   error: SearchFailure | null;
   /** The query string behind the current `hits` (empty-state messaging). */
   query: string;
+  /** The answer's `limited` mark: its meaning search could not run, so the
+   * hits are keyword hits. `null` when the answer carries none. */
+  limited: SearchLimited | null;
 }
 
 /** The resting state before any query — no hits, nothing in flight, no error. */
@@ -81,6 +85,7 @@ export const IDLE_SEARCH_STATE: SearchState = {
   truncated: false,
   error: null,
   query: "",
+  limited: null,
 };
 
 /**
@@ -271,6 +276,7 @@ export class SearchRunner {
             nextCursor: null,
             truncated: false,
             query: "",
+            limited: null,
           },
     );
     try {
@@ -292,6 +298,7 @@ export class SearchRunner {
         truncated: page.truncated,
         error: null,
         query: params.query,
+        limited: page.limited ?? null,
       });
     } catch (err) {
       if (ac.signal.aborted) return; // aborted flights never surface an error.
@@ -306,6 +313,7 @@ export class SearchRunner {
         nextCursor: null,
         truncated: false,
         query: "",
+        limited: null,
       });
     }
   }

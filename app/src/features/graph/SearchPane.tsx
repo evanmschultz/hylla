@@ -19,7 +19,9 @@
  * the list opens under the row.
  *
  * NO SILENT CAPS: a truncated result page shows an explicit
- * load-more with honest counts; a drained page shows none. Empty results render
+ * load-more with honest counts; a drained page shows none. An answer marked
+ * `limited` (its meaning search could not run) says so in one line, with
+ * the cause and the count of nodes with no vector when there is one. Empty results render
  * an explicit empty state (never a blank panel), and a backend failure surfaces
  * as a `[role="alert"]`/`[data-tone="error"]` node, never console-only.
  *
@@ -253,6 +255,7 @@ export function SearchPane({
     truncated,
     error,
     query: resultQuery,
+    limited,
     submit,
     loadMore,
   } = useSearch();
@@ -486,6 +489,16 @@ export function SearchPane({
               data-testid="search-empty"
             >
               No matches for “{resultQuery}”.
+            </p>
+          )}
+
+          {status === "loaded" && limited !== null && (
+            <p
+              className="px-1 text-small text-muted-foreground"
+              role="status"
+              data-testid="search-limited"
+            >
+              {limited.message}
             </p>
           )}
 
