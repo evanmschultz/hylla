@@ -855,26 +855,7 @@ fn spawn_new(
     Ok((ours, child))
 }
 
-#[cfg(debug_assertions)]
-fn mark_step(action: &str, step: &Step) {
-    let name = match step {
-        Step::Ready { .. } => "Ready",
-        Step::Watch { .. } => "Watch",
-        Step::Watching { .. } => "Watching",
-        Step::Manifest { .. } => "Manifest",
-        Step::Fds { .. } => "Fds",
-        Step::Restored => "Restored",
-        Step::Commit => "Commit",
-        Step::Owned => "Owned",
-        Step::Released => "Released",
-        Step::Abort { .. } => "Abort",
-    };
-    crate::fixture::mark(&format!("{action} {name}"));
-}
-
 fn send(channel: &UnixStream, step: &Step, deadline: Instant) -> Result<(), ChannelError> {
-    #[cfg(debug_assertions)]
-    mark_step("sending", step);
     let body = serde_json::to_vec(step)
         .map_err(|e| ChannelError::Failed(format!("encoding {step:?}: {e}")))?;
     write(channel, Tag::Step, &body, deadline)
@@ -938,14 +919,9 @@ fn read_step_raw(channel: &UnixStream, deadline: Instant) -> Result<Step, Channe
         at: deadline,
     };
     let failed = ChannelError::Failed;
-    #[cfg(debug_assertions)]
-    crate::fixture::mark("waiting for peer step");
     match proto::read_frame(&mut reader) {
         Ok(Some((Tag::Step, body))) => {
-            let step = proto::parse(Tag::Step, &body).map_err(|e| failed(e.to_string()))?;
-            #[cfg(debug_assertions)]
-            mark_step("received", &step);
-            Ok(step)
+            proto::parse(Tag::Step, &body).map_err(|e| failed(e.to_string()))
         }
         Ok(Some((tag, _))) => Err(failed(format!(
             "a {tag:?} frame where a handover step was due"

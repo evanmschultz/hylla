@@ -333,18 +333,8 @@ pub(crate) struct Exe {
 
 impl Exe {
     pub(crate) fn current() -> Option<Self> {
-        #[cfg(debug_assertions)]
-        crate::fixture::mark("before identity current_exe");
-        let path = std::env::current_exe();
-        #[cfg(debug_assertions)]
-        crate::fixture::mark("after identity current_exe");
-        let path = path.ok()?;
-        #[cfg(debug_assertions)]
-        crate::fixture::mark("before executable metadata");
-        let meta = fs::metadata(&path);
-        #[cfg(debug_assertions)]
-        crate::fixture::mark("after executable metadata");
-        let meta = meta.ok()?;
+        let path = std::env::current_exe().ok()?;
+        let meta = fs::metadata(&path).ok()?;
         Some(Self {
             path,
             dev: meta.dev(),

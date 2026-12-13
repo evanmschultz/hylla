@@ -27,16 +27,6 @@ const CLOSED: i32 = 3;
 /// Set once this daemon holds the channel.
 static ADOPTED: OnceLock<()> = OnceLock::new();
 
-/// Mark a boundary without opening a file on the executable's volume.
-pub(crate) fn mark(label: &str) {
-    if crate::handover::fault("trace-handover") {
-        crate::daemon::log_line(&format!(
-            "[handover-trace] pid={} {label}",
-            std::process::id()
-        ));
-    }
-}
-
 /// Whether this daemon holds the channel, so a daemon it starts gets it too.
 pub(crate) fn adopted() -> bool {
     ADOPTED.get().is_some()
