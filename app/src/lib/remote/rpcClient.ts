@@ -194,6 +194,7 @@ export function createRpcClient(
     );
   }
   const pending = new Map<number, Pending>();
+  let explicitRelease = false;
   /** Live channel to the index its next message takes, so a link that drops can end it in order. */
   const channels = new Map<number, number>();
   const closeListeners: ((reason: RemoteError) => void)[] = [];
@@ -262,11 +263,20 @@ export function createRpcClient(
     { cmd, send }: Pending,
     split: RpcSplit,
   ): Promise<unknown> => {
+    const retain = cmd === BOARD_CMD && explicitRelease;
     const body = new Uint8Array(split.total_bytes);
     let at = 0;
     while (at < split.total_bytes) {
       const ask = () =>
-        invoke<ArrayBuffer>(PART_CMD, { token: split.token, offset: at }, send);
+        invoke<ArrayBuffer>(
+          PART_CMD,
+          {
+            token: split.token,
+            offset: at,
+            ...(retain && { keep_until_release: true }),
+          },
+          send,
+        );
       const page = ask();
       let part: Uint8Array;
       try {
@@ -307,7 +317,10 @@ export function createRpcClient(
       body.set(part, at);
       at += part.length;
     }
-    if ((await sha256Hex(body)) !== split.sha256) {
+    const hash = await sha256Hex(body);
+    if (retain)
+      await boardPage(invoke("rpc_parts_cancel", { token: split.token }, send));
+    if (hash !== split.sha256) {
       throw new RemoteError(
         "protocol",
         `\`${cmd}\`: the ${split.total_bytes} bytes read in parts do not match the answer the desktop held`,
@@ -530,12 +543,16 @@ export function createRpcClient(
     // First on the link, so the desktop takes it before any later call: an
     // answer to a call sent right after may already come split. A desktop
     // built before splits refuses it by name and answers whole, as before.
-    invoke(SPLIT_ACCEPT_CMD, {}).catch((e: unknown) => {
-      if (e instanceof RemoteError && e.kind === "disconnected") return;
-      console.warn(
-        `link: the desktop does not read split answers, so an answer larger than one frame is refused: ${e instanceof Error ? e.message : String(e)}`,
-      );
-    });
+    invoke<{ explicit_release?: boolean }>(SPLIT_ACCEPT_CMD, {})
+      .then((reply) => {
+        explicitRelease = reply?.explicit_release === true;
+      })
+      .catch((e: unknown) => {
+        if (e instanceof RemoteError && e.kind === "disconnected") return;
+        console.warn(
+          `link: the desktop does not read split answers, so an answer larger than one frame is refused: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      });
   }
 
   return {
