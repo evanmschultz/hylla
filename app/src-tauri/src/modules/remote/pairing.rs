@@ -187,9 +187,8 @@ impl Pairing {
         // no smudge or tear; the extra recovery would grow the version and
         // shrink each module at the same panel size, which is what makes a
         // camera miss a screen.
-        let camera = format!("hylla://pair#{}", link.to_link_string());
-        let qr =
-            QrCode::with_error_correction_level(camera, EcLevel::M).map_err(PairingError::Qr)?;
+        let qr = QrCode::with_error_correction_level(link.to_link_string(), EcLevel::M)
+            .map_err(PairingError::Qr)?;
         Ok(Self {
             fingerprint: fingerprint(link.desktop_key()).map_err(PairingError::Fingerprint)?,
             qr_svg: qr.render::<svg::Color>().build(),
