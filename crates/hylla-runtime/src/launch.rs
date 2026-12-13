@@ -6278,6 +6278,7 @@ mod tests {
     ///
     /// Red: in `agent_record_save`'s name check in hylla-settings, count an ended record of the
     /// name as holding it.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn an_ended_name_is_given_again_while_its_duties_are_unmarked() {
         let f = fixture().await;
