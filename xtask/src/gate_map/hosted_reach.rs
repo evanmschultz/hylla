@@ -29,14 +29,13 @@ const HOSTED_COMMANDS: [(&str, &str, &str); 6] = [
 /// The top-level xtask modules that are local tools: no hosted command reaches them, and each of
 /// their files is a local tool in [`RULES`], but the run service's files the gate takes items
 /// from ([`RUN_SERVICE_ITEMS`]). `bin` is the folder of xtask's other programs.
-const LOCAL_TOOL_MODULES: [&str; 18] = [
+const LOCAL_TOOL_MODULES: [&str; 17] = [
     "bin",
     "board_db_report",
     "build_empty",
     "check_mine",
     "coverage",
     "doctor",
-    "explain_serve",
     "feature_checks",
     "gate_overlap",
     "gate_proof",
