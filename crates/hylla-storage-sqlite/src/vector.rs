@@ -2199,32 +2199,13 @@ impl VectorIndex for SqliteStorage {
         &self,
         scope: Option<&Scope>,
     ) -> Result<Option<u64>, StorageError> {
-        // CASE avoids reading any nodes once the existence probe finds a vector.
-        macro_rules! count_if_vectorless {
-            ($filter:literal) => {
-                per_layout!(|w| concat!(
-                    "SELECT CASE WHEN EXISTS (SELECT 1 FROM node_embeddings WHERE ",
-                    $filter,
-                    w::open!(),
-                    ") THEN NULL ELSE (SELECT count(*) FROM nodes WHERE ",
-                    $filter,
-                    w::open!(),
-                    ") END"
-                ))
-            };
-        }
-        const SCOPED: PerLayout =
-            count_if_vectorless!("scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND ");
-        const ALL: PerLayout = count_if_vectorless!("");
-        let layout = self.layout();
+        let sql = vectorless_count_sql(scope.is_some(), self.layout());
         let scope = scope.cloned();
         self.conn
             .with_read(move |conn| {
                 let count: Option<i64> = match scope.as_ref() {
-                    Some(scope) => {
-                        conn.query_row(SCOPED.get(layout), scope_columns(scope), |row| row.get(0))?
-                    }
-                    None => conn.query_row(ALL.get(layout), [], |row| row.get(0))?,
+                    Some(scope) => conn.query_row(sql, scope_columns(scope), |row| row.get(0))?,
+                    None => conn.query_row(sql, [], |row| row.get(0))?,
                 };
                 count.map(crate::reads::row_count).transpose()
             })
@@ -2300,6 +2281,31 @@ impl VectorIndex for SqliteStorage {
         self.apply_embedding_outcomes_admitting(scope, writes, Some(deadline))
             .await
             .map_err(StorageError::from)
+    }
+}
+
+/// CASE skips the node count as soon as the existence probe finds an open vector.
+fn vectorless_count_sql(scoped: bool, layout: Layout) -> &'static str {
+    macro_rules! count_if_vectorless {
+        ($filter:literal) => {
+            per_layout!(|w| concat!(
+                "SELECT CASE WHEN EXISTS (SELECT 1 FROM node_embeddings WHERE ",
+                $filter,
+                w::open!(),
+                ") THEN NULL ELSE (SELECT count(*) FROM nodes WHERE ",
+                $filter,
+                w::open!(),
+                ") END"
+            ))
+        };
+    }
+    const SCOPED: PerLayout =
+        count_if_vectorless!("scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND ");
+    const ALL: PerLayout = count_if_vectorless!("");
+    if scoped {
+        SCOPED.get(layout)
+    } else {
+        ALL.get(layout)
     }
 }
 
@@ -3726,6 +3732,52 @@ mod tests {
             assert_eq!(
                 storage.vectorless_node_count(filter).await.unwrap(),
                 expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn large_scope_vectorless_count_plan_and_timing() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("fixture", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let nodes: Vec<_> = (0..4096)
+            .map(|i| eligible_node(&artifact, &format!("item{i}"), s1()))
+            .collect();
+        let first = nodes[0].core.id.clone();
+        apply_nodes(&storage, scope.clone(), nodes).await;
+        let sql = vectorless_count_sql(true, storage.layout());
+        let plan_scope = scope.clone();
+        let plan = storage
+            .conn
+            .with_read(move |conn| {
+                let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                let details = stmt
+                    .query_map(scope_columns(&plan_scope), |r| r.get::<_, String>(3))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(details)
+            })
+            .await
+            .unwrap();
+        eprintln!("scoped count plan: {plan:?}");
+        for expected in [Some(4096), None] {
+            if expected.is_none() {
+                storage
+                    .upsert_node_embedding(&scope, &first, s1(), &[1.0; TEST_DIM])
+                    .await
+                    .unwrap();
+            }
+            let mut times = Vec::new();
+            for _ in 0..21 {
+                let start = std::time::Instant::now();
+                let got = storage.vectorless_node_count(Some(&scope)).await.unwrap();
+                times.push(start.elapsed());
+                assert_eq!(got, expected);
+            }
+            times.sort_unstable();
+            eprintln!(
+                "4096 nodes, count={expected:?}, median of 21: {:?}",
+                times[10]
             );
         }
     }
