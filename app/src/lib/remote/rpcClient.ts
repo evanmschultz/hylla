@@ -10,7 +10,11 @@ import {
   type InvokeOptions,
   SERIALIZE_TO_IPC_FN,
 } from "@tauri-apps/api/core";
-import { BoardRequestPending, beginBoardTransfer } from "./boardTransfer";
+import {
+  BoardRequestPending,
+  BoardTransferError,
+  beginBoardTransfer,
+} from "./boardTransfer";
 import type { SendOptions, WebSocketLike } from "./connection";
 import { CLOSE, type CloseInfo, decodeClose } from "./frames";
 import {
@@ -25,7 +29,7 @@ import {
 const PART_CMD = "rpc_part";
 const BOARD_CMD = "hylla_kanban_board_since";
 const BOARD_PAGE_WAIT_MS = 10_000;
-class BoardPageTimeout extends Error {}
+class BoardPageTimeout extends BoardTransferError {}
 
 /** A stalled page must not hold the board reader or stop other link traffic. */
 async function boardPage<T>(answer: Promise<T>): Promise<T> {
@@ -128,6 +132,7 @@ interface Pending {
   reject(reason: unknown): void;
   /** What was called, so an answer read in parts can name it. */
   cmd: string;
+  abandoned?: boolean;
   /** The call's pace, which its parts share: they are the rest of its answer. */
   send: SendOptions | undefined;
 }
@@ -202,7 +207,6 @@ export function createRpcClient(
   const closeListeners: ((reason: RemoteError) => void)[] = [];
   let boardStart: {
     id: number;
-    expired: boolean;
     timer: ReturnType<typeof setTimeout>;
   } | null = null;
   let nextId = 1;
@@ -306,7 +310,7 @@ export function createRpcClient(
           );
           if (!retain) {
             const why = error instanceof Error ? error.message : String(error);
-            throw new Error(
+            throw new BoardTransferError(
               `${why} Update the desktop app so this device can release unfinished board replies.`,
             );
           }
@@ -363,7 +367,7 @@ export function createRpcClient(
         settle(f.id, f.kind)?.resolve(f.value);
         return;
       case "OK_SPLIT": {
-        const expired = boardStart?.id === f.id && boardStart.expired;
+        const expired = pending.get(f.id)?.abandoned;
         const p = settle(f.id, f.kind);
         if (expired) {
           void boardPage(
@@ -529,11 +533,14 @@ export function createRpcClient(
         }
         boardStart = {
           id,
-          expired: false,
           timer: setTimeout(() => {
             if (boardStart?.id !== id) return;
-            boardStart.expired = true;
-            reject(new Error("The board took too long to answer."));
+            const call = pending.get(id);
+            if (call) call.abandoned = true;
+            boardStart = null;
+            reject(
+              new BoardTransferError("The board took too long to answer."),
+            );
           }, boardStartWaitMs),
         };
       }

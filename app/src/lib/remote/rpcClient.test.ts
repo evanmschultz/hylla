@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { createHash } from "node:crypto";
+import { desktop } from "@/features/kanban/desktop.test-support";
+import { BoardReader } from "@/lib/boardReader";
 import { tauriInvoke } from "@/lib/hylla/transport";
 import { installRpcLink } from "@/mobile/ipc/link";
 import { Channel, transformCallback } from "@tauri-apps/api/core";
@@ -521,6 +523,36 @@ describe("rpc client", () => {
       expect(socket.sent.filter((f) => f.cmd === cmd)).toHaveLength(1);
     } finally {
       client.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops after a missing first reply and manual retry sends a fresh request", async () => {
+    vi.useFakeTimers();
+    const rpc = createRpcClient(socket, BOUND);
+    installRpcLink(rpc);
+    const cmd = "hylla_kanban_board_since";
+    const d = desktop({
+      hylla_kanban_board_since: (args) => rpc.invoke(cmd, args),
+    });
+    const reader = new BoardReader(d.client);
+    const stop = reader.watch(() => {}, 1000);
+    try {
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(reader.current.retryStopped).toBe(true);
+      const count = socket.sent.length;
+      const next = reader.refresh();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(socket.sent).toHaveLength(count + 1);
+      socket.deliver({
+        kind: "ERR",
+        id: socket.sent[count].id,
+        message: "Test stopped the new read",
+      });
+      await next;
+    } finally {
+      stop();
+      rpc.close();
       vi.useRealTimers();
     }
   });

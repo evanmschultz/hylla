@@ -10,6 +10,7 @@
  * layer surfaces `.message` via a `[role="alert"]`/`[data-tone="error"]` node.
  */
 
+import { BoardTransferError } from "@/lib/remote/boardTransfer";
 import { boardUsesPhoneLink, isLinkFailure } from "@/mobile/ipc/routes";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -513,7 +514,7 @@ function invokeFailure(cause: unknown): HyllaClientError {
       ? cause
       : isLinkFailure(cause)
         ? LINK_DOWN
-        : cause instanceof Error && cause.message.trim()
+        : cause instanceof BoardTransferError && cause.message.trim()
           ? cause.message
           : UNWORDED);
   return new HyllaClientError("tauri", message, { cause, body });

@@ -1,4 +1,6 @@
-export class BoardRequestPending extends Error {
+export class BoardTransferError extends Error {}
+
+export class BoardRequestPending extends BoardTransferError {
   constructor() {
     super("The previous board request is still at the computer.");
   }
