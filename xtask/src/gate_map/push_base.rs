@@ -656,6 +656,42 @@ mod tests {
         let written = at("cat \"$RUNNER_TEMP/plan\" >> \"$GITHUB_OUTPUT\"");
         assert!(at("plan_code='") < read && read < unread && unread < every);
         assert!(every < check && check < carry && carry < written);
+        let guards = &step[step[check..].find("done\n").unwrap() + check + 5
+            ..at("if [[ \"$(grep '^frontend_selection='")];
+        let dir = tempfile::tempdir().unwrap();
+        for (archive, filter, docs, accept) in [
+            ("--workspace", "not group(=timing)", "--workspace", true),
+            ("xtask", "not group(=timing)", "--workspace", false),
+            ("--workspace", "package(=xtask)", "--workspace", false),
+            (
+                "--workspace\narchive_packages=xtask",
+                "not group(=timing)",
+                "--workspace",
+                false,
+            ),
+            (
+                "--workspace",
+                "not group(=timing)\ntest_filter=package(=xtask)",
+                "--workspace",
+                false,
+            ),
+            (
+                "--workspace",
+                "not group(=timing)",
+                "--workspace\ntest_packages=xtask",
+                false,
+            ),
+        ] {
+            let plan =
+                format!("archive_packages={archive}\ntest_filter={filter}\ntest_packages={docs}\n");
+            std::fs::write(dir.path().join("plan"), &plan).unwrap();
+            let output = std::process::Command::new("bash")
+                .args(["-eu", "-c", guards])
+                .env("RUNNER_TEMP", dir.path())
+                .output()
+                .unwrap();
+            assert_eq!(output.status.success(), accept, "{plan}");
+        }
         let re = |path: &str| grep_finds(&pattern, path);
         for path in [
             ".github/workflows/hosted-gate.yml",
@@ -810,10 +846,19 @@ mod tests {
                     ),
                     None => ("", String::new()),
                 };
-                let guard = format!(
-                    "if: ${{{{ {status}steps.{id}.outcome == 'success' && {unfailed}env.SAVE_CACHE == 'true' }}}}"
-                );
                 for step in steps {
+                    // Downloads do not record any crate as built. Only target/ and its
+                    // commit marker need the whole-workspace guard.
+                    let build_state = step.iter().any(|line| line.trim() == "target/")
+                        || has(step, "> target/.ci-cache-marker");
+                    let scope = if *job == "rust-build" && build_state {
+                        "steps.build.outputs.workspace == 'true' && "
+                    } else {
+                        ""
+                    };
+                    let guard = format!(
+                        "if: ${{{{ {status}steps.{id}.outcome == 'success' && {unfailed}{scope}env.SAVE_CACHE == 'true' }}}}"
+                    );
                     if has(step, "uses: actions/cache/save@")
                         || has(step, "> target/.ci-cache-marker")
                     {
