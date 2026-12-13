@@ -125,6 +125,7 @@ describe("mobile invoke routing", () => {
       "plugin:event|emit_to",
       "link_pair",
       "link_pair_cancel",
+      "link_pair_validate",
       "link_open",
       "link_path",
       "link_repin",
