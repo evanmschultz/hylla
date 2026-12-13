@@ -58,7 +58,7 @@ rusqlite.workspace = true
 # heavy-run's process table reads; the same exact pin as hylla-work,
 # hylla-harness and hylla-sessions.
 [target.'cfg(target_os = "macos")'.dependencies]
-libc = "=0.2.186"
+libc = "=0.2.191"
 
 [dev-dependencies]
 tempfile.workspace = true
