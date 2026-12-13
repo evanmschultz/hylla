@@ -131,6 +131,30 @@ async fn settings_accepts_a_model_less_type_when_only_an_optional_component_uses
     );
 }
 
+#[test]
+fn settings_refuses_a_missing_type_and_non_json_profile_input() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    let key = "agent_types/builder";
+    settings_set(data, key, r#"{"start_profile":"codex"}"#);
+    for (target, patch, reason) in [
+        (
+            "agent_types/no-such-type",
+            r#"{"start_profile":"claude-code"}"#,
+            "no agent type",
+        ),
+        (key, "not JSON", "give only start_profile as a string"),
+    ] {
+        let error = refused(data, target, patch);
+        assert!(error.contains(reason), "{error}");
+        let got = json_out(data, &["get", key]);
+        assert_eq!(
+            field(&got, "agent_types/builder.start_profile")["value"],
+            "codex"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_type_profile_settings_round_trip() {
     let dir = tempfile::tempdir().expect("tempdir");

@@ -1406,6 +1406,51 @@ async fn agent_type_profile_settings_select_the_default_preview() {
     assert_eq!(root.records().await.0, 0);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_get_shows_the_type_profile_while_preview_uses_the_project_choice() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    let set = root.run(&[
+        "settings",
+        "set",
+        "agent_types/builder",
+        r#"{"start_profile":"codex"}"#,
+    ]);
+    assert!(set.status.success(), "{}", stderr_of(&set));
+    let builder = root
+        .settings()
+        .agent_type_get_by_name("builder")
+        .await
+        .unwrap()
+        .unwrap();
+    // No CLI command sets the project's choice of profile for a type.
+    rusqlite::Connection::open(root.data_dir().join("settings.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO project_type_profiles (project, agent_type, profile, updated_at)
+             VALUES (?1, ?2, 'claude-code', '2026-01-01T00:00:00Z')",
+            [project_of(&root), builder.id],
+        )
+        .unwrap();
+    let get = root.run(&["--json", "settings", "get", "agent_types/builder"]);
+    assert!(get.status.success(), "{}", stderr_of(&get));
+    let got: Value = serde_json::from_slice(&get.stdout).unwrap();
+    let profile = got["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["key"] == "agent_types/builder.start_profile")
+        .unwrap();
+    assert_eq!(profile["value"], "codex");
+    let out = root.run(&["--json", "launch", "builder", "--name=ana", "--preview"]);
+    assert!(out.status.success(), "{}", stderr_of(&out));
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["outcome"], "preview");
+    assert_eq!(report["profile"], "claude-code");
+    assert_eq!(report["type_profile"], "claude-code");
+    assert_eq!(root.records().await.0, 0);
+}
+
 /// A preview with `--profile` shows the words of the profile named, says which it used in place
 /// of the type's own, in the text and in the JSON, and saves nothing. The stand-in is only
 /// `claude`, so the codex line finds no program and exits 1. A profile no row has stops the
