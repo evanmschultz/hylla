@@ -223,6 +223,7 @@ fn output_only(keep: usize) -> Limits {
 }
 
 #[cfg(target_os = "macos")]
+// One process per test: a sibling thread's child can inherit the locked descriptor.
 #[test]
 fn scoped_policies_trim_then_empty_only_the_selected_build() {
     let tmp = tempfile::tempdir().unwrap();
@@ -260,9 +261,7 @@ fn scoped_policies_trim_then_empty_only_the_selected_build() {
         if !empty {
             assert!(all_exist(&old));
         }
-        let code = run(true)
-            .map_err(|e| crate::lane_cleanup::explain_lock_error(&root, e))
-            .unwrap();
+        let code = run(true).unwrap();
         assert_eq!(code, 0);
         assert!(none_exist(&old));
         if empty {

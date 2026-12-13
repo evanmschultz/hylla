@@ -179,61 +179,10 @@ pub(super) fn guarded_policy(
 }
 
 #[cfg(test)]
-pub(crate) fn explain_lock_error(path: &Path, error: anyhow::Error) -> anyhow::Error {
-    use std::fmt::Write as _;
-    use std::process::Command;
-    if !matches!(
-        error.downcast_ref::<std::fs::TryLockError>(),
-        Some(std::fs::TryLockError::WouldBlock)
-    ) {
-        return error;
-    }
-    // These probes run only after an unexpected lock failure, outside any spawn guard.
-    let mut report = format!(
-        "{error}; candidate openers of {} (not proof of ownership):",
-        path.display()
-    );
-    match Command::new("/usr/sbin/lsof")
-        .args(["-nP", "-Fpcfl", "--"])
-        .arg(path)
-        .output()
-    {
-        Ok(list) => {
-            let fields = String::from_utf8_lossy(&list.stdout);
-            let _ = write!(report, "\nlsof {}: {fields}", list.status);
-            for pid in fields
-                .lines()
-                .filter_map(|line| line.strip_prefix('p')?.parse::<u32>().ok())
-            {
-                match Command::new("/bin/ps")
-                    .args(["-o", "pid=,ppid=,comm=", "-p", &pid.to_string()])
-                    .output()
-                {
-                    Ok(row) => {
-                        let _ = write!(
-                            report,
-                            "\nps {pid} {}: {}",
-                            row.status,
-                            String::from_utf8_lossy(&row.stdout).trim()
-                        );
-                    }
-                    Err(e) => {
-                        let _ = write!(report, "\nps {pid}: {e}");
-                    }
-                }
-            }
-        }
-        Err(e) => {
-            let _ = write!(report, "\nlsof: {e}");
-        }
-    }
-    error.context(report)
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
+    // One process per test: a sibling thread's child can inherit the locked descriptor.
     #[test]
     fn cleanup_request_accepts_only_the_exact_scope_once() {
         let tmp = tempfile::tempdir().unwrap();
@@ -256,9 +205,7 @@ mod tests {
         assert!(consume(&lock, "first", main, &args, || Ok(11)).is_err());
         assert!(consume(&lock, "replacement", main, &args, || Ok(11)).is_err());
         issue("fresh");
-        let held = consume(&lock, "fresh", main, &args, || Ok(11))
-            .map_err(|e| explain_lock_error(&lock, e))
-            .unwrap();
+        let held = consume(&lock, "fresh", main, &args, || Ok(11)).unwrap();
         assert!(matches!(
             std::fs::File::open(&lock).unwrap().try_lock(),
             Err(std::fs::TryLockError::WouldBlock)
@@ -267,9 +214,9 @@ mod tests {
         assert!(consume(&lock, "fresh", main, &args, || Ok(11)).is_err());
     }
 
+    // One process per test: a sibling thread's child can inherit the locked descriptor.
     #[test]
     fn a_cleanup_request_is_busy_only_while_a_child_holds_its_lock() {
-        use std::os::unix::fs::MetadataExt as _;
         use std::process::{Command, Stdio};
 
         let tmp = tempfile::tempdir().unwrap();
@@ -280,10 +227,7 @@ mod tests {
         for inherit in [false, true] {
             std::fs::write(&lock, format!("free\n{record}")).unwrap();
             let held = std::fs::File::open(&lock).unwrap();
-            held.try_lock()
-                .map_err(|e| explain_lock_error(&lock, e.into()))
-                .unwrap();
-            let inode = held.metadata().unwrap();
+            held.try_lock().unwrap();
             let stdout = if inherit {
                 Stdio::from(held.try_clone().unwrap())
             } else {
@@ -296,32 +240,16 @@ mod tests {
                 .spawn()
                 .unwrap();
             drop(held);
-            let result = consume(&lock, "fresh", main, &args, || Ok(11)).map_err(|e| {
-                if inherit {
-                    e
-                } else {
-                    explain_lock_error(&lock, e)
-                }
-            });
+            let result = consume(&lock, "fresh", main, &args, || Ok(11));
             // wait closes the child's stdin before reaping it.
             let status = child.wait().unwrap();
             assert!(status.success());
-            let named = lock.metadata().unwrap();
-            assert_eq!((inode.dev(), inode.ino()), (named.dev(), named.ino()));
-            eprintln!(
-                "consume/try_lock dev={} ino={} child={} inherit={inherit}: {result:?}",
-                inode.dev(),
-                inode.ino(),
-                child.id()
-            );
             if inherit {
                 assert!(matches!(
                     result.unwrap_err().downcast_ref::<std::fs::TryLockError>(),
                     Some(std::fs::TryLockError::WouldBlock)
                 ));
-                consume(&lock, "fresh", main, &args, || Ok(11))
-                    .map_err(|e| explain_lock_error(&lock, e))
-                    .unwrap();
+                consume(&lock, "fresh", main, &args, || Ok(11)).unwrap();
             } else {
                 result.unwrap();
             }
