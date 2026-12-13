@@ -107,7 +107,7 @@ impl SqliteStorage {
     /// is left as it was; [`SqliteError::WorkNoticesNeedCompact`] on a Legacy
     /// file or one whose format was never read; [`SqliteError::NotBuiltForLean`]
     /// on a Lean file; storage failure.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn work_notice_insert(&self, row: &WorkNoticeRow) -> Result<(), SqliteError> {
         self.refuse_notices_unless_compact()?;
@@ -178,7 +178,7 @@ impl SqliteStorage {
     /// # Errors
     /// [`SqliteError::WorkNoticesNeedCompact`] on a Legacy file or one whose
     /// format was never read; [`SqliteError::NotBuiltForLean`] on a Lean file; storage failure.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn work_notices_mark_read(
         &self,
@@ -214,7 +214,7 @@ impl SqliteStorage {
     /// # Errors
     /// [`SqliteError::WorkNoticesNeedCompact`] on a Legacy file or one whose
     /// format was never read; [`SqliteError::NotBuiltForLean`] on a Lean file; storage failure.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn work_notices_delete(&self, keys: &[[u8; 16]]) -> Result<usize, SqliteError> {
         self.refuse_notices_unless_compact()?;

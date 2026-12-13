@@ -405,7 +405,7 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// An epoch that would pass its range; storage failure.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn board_embed_claim(
         &self,
@@ -457,7 +457,7 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn board_embed_renew(
         &self,
@@ -487,7 +487,7 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn board_embed_release(
         &self,
@@ -519,7 +519,7 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn board_embed_release_owner(
         &self,
@@ -569,7 +569,7 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn board_embed_provider_failed(
         &self,
@@ -609,7 +609,7 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Storage failure.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn board_embed_provider_recovered(
         &self,

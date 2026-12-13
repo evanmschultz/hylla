@@ -88,7 +88,7 @@ impl SqliteStorage {
     /// [`SqliteError::WorkReceiptsNeedArtifactScope`] before any statement;
     /// [`SqliteError::WorkReceiptStampInvalid`] for an empty recipient or time;
     /// [`SqliteError::Backend`] on a SQLite failure, the batch rolled back.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn stamp_work_receipts(
         &self,
@@ -192,7 +192,7 @@ impl SqliteStorage {
     }
 
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn publish_work_addressed_routes(
         &self,
@@ -219,7 +219,7 @@ impl SqliteStorage {
     }
 
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn publish_work_receipt_routes(
         &self,
