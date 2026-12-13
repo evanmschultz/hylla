@@ -82,6 +82,7 @@ mod tests {
     const NEWER: &str = "lead-b";
     const LIST: &str = "hylla_terminal_list";
     const CLOSE: &str = "hylla_terminal_close";
+    const START: &str = "hylla_terminal_start";
     const LAUNCH: &str = "hylla_agent_launch";
 
     /// The shipped agent types, and the limit and type `lister`, which keep the list of
@@ -182,7 +183,7 @@ mod tests {
     async fn only_the_exact_name_a_record_of_a_keeping_type_holds_passes() {
         const NO_RECORD: &str = "no agent record of a type holds this session's name";
         const DROPPED: &str = "does not keep";
-        const ALL: [&str; 3] = [LIST, CLOSE, LAUNCH];
+        const ALL: [&str; 4] = [LIST, CLOSE, START, LAUNCH];
         // Each case: its name; the type and state of the record that holds [`AGENT`]; whether
         // [`AGENT`] is declared an older spelling of [`NEWER`]; the name the session holds;
         // the tools that pass; and the words each refusal carries.

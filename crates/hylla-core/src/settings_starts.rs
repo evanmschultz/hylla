@@ -753,6 +753,7 @@ mod tests {
                 socket: self.root.join("s.sock"),
                 session: SESSION.into(),
                 space: "space-7".into(),
+                requested_space: Some("space-7".into()),
                 agent_type: agent_type.into(),
                 name: None,
                 start_folder: self.start.clone(),
