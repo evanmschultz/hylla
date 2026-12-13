@@ -1000,6 +1000,17 @@ export function PhoneDesktop({
   // cannot act on.
   const offerReconnect = aliveOff !== null;
   const body = bodyOf(state);
+  const waitingForComputer =
+    !App && (state.kind === "connecting" || state.kind === "retrying");
+  const [slowReply, setSlowReply] = React.useState(false);
+  React.useEffect(() => {
+    if (!waitingForComputer) {
+      setSlowReply(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setSlowReply(true), 3000);
+    return () => window.clearTimeout(timer);
+  }, [waitingForComputer]);
   const lost = React.useSyncExternalStore(onLinkNotices, linkNotices);
   const done = React.useSyncExternalStore(onLinkInfos, linkInfos);
 
@@ -1236,7 +1247,32 @@ export function PhoneDesktop({
           </AppCrash>
         </div>
       ) : body === null ? null : (
-        <p className="p-4 text-body text-muted-foreground">{body}</p>
+        <div className="space-y-2 p-4 text-body">
+          <p className="text-muted-foreground">{body}</p>
+          {slowReply && waitingForComputer ? (
+            <p role="status">
+              Waiting for your saved computer to answer. It may not be
+              listening, or it may have removed this device. You can keep
+              waiting or pair again.
+            </p>
+          ) : null}
+          {waitingForComputer ||
+          state.kind === "awaiting" ||
+          state.kind === "live" ? (
+            <div className="flex flex-wrap gap-2">
+              {onPairAgain && (
+                <Button size="touch" onClick={onPairAgain}>
+                  Pair again
+                </Button>
+              )}
+              {onForget && (
+                <Button size="touch" variant="outline" onClick={onForget}>
+                  Forget this computer
+                </Button>
+              )}
+            </div>
+          ) : null}
+        </div>
       )}
     </div>
   );
