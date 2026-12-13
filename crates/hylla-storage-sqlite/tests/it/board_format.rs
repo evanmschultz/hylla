@@ -261,6 +261,19 @@ async fn a_legacy_board_file_opens_exactly_as_the_corpus_path_opens_it() {
     }
     // Plain DDL also fails if the board already has one of the corpus-only objects.
     let board_path = dir.path().join(format!("{:?}.db", StoreRole::Work));
+    // Before endpoint rows, stamp-4 corpus and Legacy board files shared this schema.
+    let previous = dir.path().join("previous-corpus.db");
+    rusqlite::Connection::open(&board_path)
+        .expect("legacy fixture")
+        .execute("VACUUM INTO ?1", [previous.to_str().unwrap()])
+        .expect("copy the complete pre-endpoint schema");
+    assert_eq!(stamp(&previous), 4);
+    assert_eq!(master(&previous), master(&board_path));
+    let reopened = open(&previous, StoreRole::Corpus).await;
+    Storage::ensure_schema(&reopened)
+        .await
+        .expect("open stamp-4 corpus");
+    drop(reopened);
     rusqlite::Connection::open(&board_path)
         .expect("fixture")
         .execute_batch(
@@ -275,6 +288,8 @@ END;",
         .expect("the legacy board must lack all corpus-only endpoint objects");
     let corpus_path = dir.path().join(format!("{:?}.db", StoreRole::Corpus));
     assert_eq!(master(&corpus_path), master(&board_path));
+    assert_eq!(master(&previous), master(&board_path));
+    assert_eq!(stamp(&previous), 4);
 }
 
 /// The bell's table exactly as SQLite keeps its definition: the `IF NOT

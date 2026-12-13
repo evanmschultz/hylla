@@ -264,6 +264,86 @@ async fn promote_never_leaves_an_edge_pointing_at_a_deleted_node_row() {
     );
 }
 
+#[tokio::test]
+async fn promote_keeps_open_edge_to_reopened_target() {
+    let (store, a) = fresh().await;
+    let scope = Scope::Artifact(a.clone());
+    seed_committed_head(&store, &a, 2).await;
+    let at = |seq| Snapshot::working(2, seq).unwrap();
+    let open = |seq, name| {
+        WorkingSetOp::Open(hylla_storage::WorkingOpen {
+            node: located_node(&a, "target", at(seq).value(), name),
+        })
+    };
+    let edge = edge_at(&a, "anchor", "target", at(3).value());
+    store
+        .advance_working_set(vec![open(2, "first")])
+        .await
+        .unwrap();
+    store
+        .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            edge: edge.clone(),
+        })])
+        .await
+        .unwrap();
+    let windows =
+        || store.edge_windows(&scope, &edge.from, &edge.to, "depends_on", Some("imports"));
+    let original = windows().await.unwrap().remove(0);
+    let first = store
+        .node_windows(&scope, &edge.to)
+        .await
+        .unwrap()
+        .remove(0);
+    let (source, target) = store
+        .edge_endpoint_rows(&original.uuid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(target.as_deref(), Some(first.uuid.as_str()));
+    store
+        .advance_working_set(vec![WorkingSetOp::Close(hylla_storage::WorkingClose {
+            scope: scope.clone(),
+            id: edge.to.clone(),
+            expected_snapshot: at(2),
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        })])
+        .await
+        .unwrap();
+    store
+        .advance_working_set(vec![open(7, "replacement")])
+        .await
+        .unwrap();
+    let report = store
+        .promote_working(PromoteWorking {
+            artifact: a.clone(),
+            band: 2,
+            version: None,
+            label: None,
+            git_hash: None,
+        })
+        .await
+        .unwrap();
+    let remaining = windows().await.unwrap();
+    assert_eq!(
+        remaining.len(),
+        1,
+        "open edge to a reopened target must survive promotion"
+    );
+    assert_eq!(remaining[0].uuid, original.uuid);
+    let live = store.node_windows(&scope, &edge.to).await.unwrap();
+    assert_eq!(live.len(), 1);
+    assert_ne!(live[0].uuid, first.uuid);
+    assert_eq!(
+        store.edge_endpoint_rows(&original.uuid).await.unwrap(),
+        Some((source, Some(live[0].uuid.clone())))
+    );
+    assert_eq!(
+        report.rows_promoted, 2,
+        "one replacement node and one open edge"
+    );
+    assert_eq!(report.residue_deleted, 1, "only the closed node row");
+}
+
 /// A committed edge cannot depend on a discarded working row. Undoing an
 /// unpublished candidate instead removes all edges of that candidate.
 #[tokio::test]

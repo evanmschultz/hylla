@@ -73,6 +73,34 @@ fn corpus_edge_insert(values: &str) -> String {
     )
 }
 
+/// A promoted edge starts at the new committed boundary. A known endpoint
+/// replaced in this band must name the row promoted to that same boundary.
+/// Leave unresolved endpoints and edges outside this promotion untouched.
+macro_rules! relink_promoted_endpoint {
+    ($row:literal, $id:literal) => {
+        concat!(
+            "UPDATE edges SET ",
+            $row,
+            " = live.uuid FROM nodes AS live
+             WHERE edges.scope_kind = ?1 AND edges.artifact_id = ?2 AND edges.branch = ?3
+               AND edges.snapshot_start > ?4 AND edges.snapshot_start < ?5
+               AND edges.snapshot_end IS NULL
+               AND live.scope_kind = ?1 AND live.artifact_id = ?2 AND live.branch = ?3
+               AND live.node_id = edges.",
+            $id,
+            " AND live.snapshot_start = ?5
+               AND live.snapshot_end IS NULL AND edges.",
+            $row,
+            " <> live.uuid"
+        )
+    };
+}
+
+pub(crate) const RELINK_PROMOTED_ENDPOINTS: [&str; 2] = [
+    relink_promoted_endpoint!("from_row", "from_id"),
+    relink_promoted_endpoint!("to_row", "to_id"),
+];
+
 /// Plain working-edge insert: duplicate opens must fail rather than upsert.
 pub(crate) fn working_edge_insert_sql(role: crate::StoreRole) -> &'static str {
     static CORPUS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {

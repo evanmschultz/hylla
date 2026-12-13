@@ -378,6 +378,16 @@ impl SqliteStorage {
                     edge_rows::DELETE_WORKING_RESIDUE_SQL.get(layout),
                     (scope_kind, artifact_id, branch, band_scale, next_scale),
                 )?;
+                // A reopened endpoint survives at next_scale. Move its open working
+                // edges there before deleting the closed row they used to name.
+                if role == crate::StoreRole::Corpus && !promoted_ids.is_empty() {
+                    for statement in edge_rows::RELINK_PROMOTED_ENDPOINTS {
+                        tx.execute(
+                            statement,
+                            (scope_kind, artifact_id, branch, band_scale, next_scale),
+                        )?;
+                    }
+                }
                 let residue_ids = returned_node_ids(
                     &tx,
                     node_rows::DELETE_WORKING_RESIDUE_SQL.get(layout),
