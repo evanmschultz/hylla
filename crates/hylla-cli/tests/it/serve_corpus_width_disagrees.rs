@@ -5,7 +5,8 @@
 //! The corpus opens without vectors and its vector history stays as it was:
 //! nothing is rebuilt at the declared width. The board works, the startup
 //! notice names both widths, and each embedding feature refuses with the typed
-//! cause. That a delete through this open still closes a retired node's
+//! cause; a vector search answers with keyword hits marked limited, as the
+//! store opened holds no vectors. That a delete through this open still closes a retired node's
 //! embedding windows is proven where the open is, in `cmd::common`.
 
 use serde_json::{Value, json};
@@ -161,8 +162,9 @@ fn assert_the_board_works(env: &Env, vars: &[(&str, &str)]) {
     );
 }
 
-/// An embeddings ingest and a vector search each refuse with the width cause,
-/// naming both widths, and write nothing.
+/// An embeddings ingest refuses with the width cause naming both widths, a
+/// vector search answers with keyword hits marked limited because the corpus
+/// opened without vectors, and nothing is written.
 fn assert_embedding_features_refuse(env: &Env, vars: &[(&str, &str)]) {
     let nodes = serve_embed::node_count(&env.data_dir, ARTIFACT);
     let vectors = vector_rows(env);
@@ -183,11 +185,20 @@ fn assert_embedding_features_refuse(env: &Env, vars: &[(&str, &str)]) {
     );
     let search = served.responses.remove(1);
     let ingest = served.responses.remove(0);
-    for (name, response) in [("hylla_ingest", &ingest), ("hylla_search", &search)] {
-        serve_embed::assert_refusal_reason(name, response, "corpus-width-disagrees");
-        for needle in [CORPUS_WIDTH.to_string(), DECLARED_WIDTH.to_string()] {
-            serve_embed::assert_embedding_refusal(name, response, &needle);
-        }
+    serve_embed::assert_refusal_reason("hylla_ingest", &ingest, "corpus-width-disagrees");
+    assert!(
+        search.get("error").is_none() && search["result"]["isError"] != json!(true),
+        "hylla_search: {search}"
+    );
+    let limited = &search["result"]["structuredContent"]["limited"];
+    assert_eq!(
+        limited["reason"],
+        json!("meaning-search-failed"),
+        "{search}"
+    );
+    assert_eq!(limited["kind"], json!("no-vectors"), "{search}");
+    for needle in [CORPUS_WIDTH.to_string(), DECLARED_WIDTH.to_string()] {
+        serve_embed::assert_embedding_refusal("hylla_ingest", &ingest, &needle);
     }
     assert_eq!(serve_embed::node_count(&env.data_dir, ARTIFACT), nodes);
     assert_eq!(vector_rows(env), vectors, "no vector was written");

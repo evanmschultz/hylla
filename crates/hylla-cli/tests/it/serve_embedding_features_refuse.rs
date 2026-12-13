@@ -1,7 +1,9 @@
 //! Integration test: through the real binary, with the declared embedding
 //! key absent from the server's environment, every feature that needs an
 //! embedding refuses loudly when it is used: the caller's error, tagged,
-//! naming the missing variable, and nothing written.
+//! naming the missing variable, and nothing written. A search by meaning is
+//! the exception: a vector search, and a query's vector part, answer without
+//! it, marked limited, naming the variable.
 //!
 //! Each refusal has a control: the same call with the key present gets past
 //! the embedding check, so the refusal is the key's and nothing else's.
@@ -111,37 +113,100 @@ fn a_summary_submit_refuses_before_reading_an_item() {
     not_refused_for_embeddings(&env, "hylla_submit_summary", args);
 }
 
+/// The ids of a search answer's hits, sorted.
+fn hit_ids(answer: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = answer["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("items: {answer}"))
+        .iter()
+        .map(|hit| hit["id"].as_str().expect("hit id").to_owned())
+        .collect();
+    ids.sort();
+    ids
+}
+
 #[test]
-fn a_vector_search_refuses() {
+fn a_vector_search_answers_keyword_hits_marked_limited() {
+    const K: usize = 5;
     let env = declared();
-    structural_ingest(&env);
-    let args = json!({"artifact_id": ARTIFACT, "branch": "main", "query": "herons",
-        "mode": {"k": 5}});
-    refused(&env, "hylla_search", args.clone());
-    // Keyword search on the same server is not an embedding feature.
+    // Ingested with the key, so the artifact has vectors to search.
     serve_embed::ok(
+        &env.data_dir,
+        Some(DUMMY_TOKEN),
+        "hylla_ingest",
+        serve_embed::ingest_args(&env, ARTIFACT, "embeddings"),
+    );
+    let vector = json!({"artifact_id": ARTIFACT, "branch": "main", "query": "herons",
+        "mode": {"k": K}});
+    let keyword = serve_embed::ok(
         &env.data_dir,
         None,
         "hylla_search",
         json!({"artifact_id": ARTIFACT, "branch": "main", "query": "herons"}),
     );
-    not_refused_for_embeddings(&env, "hylla_search", args);
+    assert!(keyword.get("limited").is_none(), "{keyword}");
+    let keyword_ids = hit_ids(&keyword);
+    assert!(
+        !keyword_ids.is_empty() && keyword_ids.len() <= K,
+        "precondition: one page of keyword hits under k: {keyword}"
+    );
+
+    let limited = serve_embed::ok(&env.data_dir, None, "hylla_search", vector.clone());
+    assert_eq!(
+        limited["limited"]["reason"],
+        json!("meaning-search-failed"),
+        "{limited}"
+    );
+    assert_eq!(
+        limited["limited"]["kind"],
+        json!("declaration-broken"),
+        "{limited}"
+    );
+    let cause = limited["limited"]["cause"].as_str().expect("a named cause");
+    assert!(cause.contains(KEY_VAR), "{limited}");
+    assert_eq!(
+        hit_ids(&limited),
+        keyword_ids,
+        "the keyword hits: {limited}"
+    );
+
+    // Control: with the key present the meaning search runs, unmarked.
+    let embedded = serve_embed::ok(&env.data_dir, Some(DUMMY_TOKEN), "hylla_search", vector);
+    assert!(embedded.get("limited").is_none(), "{embedded}");
 }
 
+/// `hylla_query` with a vector part does not refuse for the key: it drops the
+/// vector part, answers with the rest, and marks the answer limited naming the
+/// variable. With the key present the vector part runs, unmarked.
 #[test]
-fn a_query_with_a_vector_part_refuses() {
+fn a_query_with_a_vector_part_drops_it_and_is_marked_limited() {
     let env = declared();
-    structural_ingest(&env);
-    let args = json!({"artifact_id": ARTIFACT, "branch": "main",
-        "keyword": {"text": "herons"}, "vector": {}});
-    refused(&env, "hylla_query", args.clone());
+    // Ingested with the key, so the artifact has vectors to search.
     serve_embed::ok(
         &env.data_dir,
-        None,
-        "hylla_query",
-        json!({"artifact_id": ARTIFACT, "branch": "main", "keyword": {"text": "herons"}}),
+        Some(DUMMY_TOKEN),
+        "hylla_ingest",
+        serve_embed::ingest_args(&env, ARTIFACT, "embeddings"),
     );
-    not_refused_for_embeddings(&env, "hylla_query", args);
+    let args = json!({"artifact_id": ARTIFACT, "branch": "main",
+        "keyword": {"text": "herons"}, "vector": {}});
+    let limited = serve_embed::ok(&env.data_dir, None, "hylla_query", args.clone());
+    assert_eq!(
+        limited["limited"]["kind"],
+        json!("declaration-broken"),
+        "{limited}"
+    );
+    let cause = limited["limited"]["cause"].as_str().expect("a named cause");
+    assert!(cause.contains(KEY_VAR), "{limited}");
+    assert!(
+        limited.get("vector").is_none(),
+        "the vector part did not run: {limited}"
+    );
+
+    // Control: with the key present the vector part runs, unmarked.
+    let embedded = serve_embed::ok(&env.data_dir, Some(DUMMY_TOKEN), "hylla_query", args);
+    assert!(embedded.get("limited").is_none(), "{embedded}");
+    assert!(embedded.get("vector").is_some(), "{embedded}");
 }
 
 #[test]
