@@ -23,6 +23,10 @@ const SLUG = "money-in-minor-units";
 /** Where a run leaves its screenshot, for a person to read. */
 const SHOT = process.env.HYLLA_E2E_SHOT_DIR;
 
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
 test("the graph page draws a concept that has no summary yet, and says so on its row", async ({
   page,
 }, testInfo) => {
@@ -31,7 +35,9 @@ test("the graph page draws a concept that has no summary yet, and says so on its
     "one viewport: the subject is the page staying up",
   );
   await page.route("**/graph_view", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
     const response = await route.fetch();
+    if (!response.ok()) return route.fallback();
     const view = (await response.json()) as {
       concept_groups: {
         slug: string;
