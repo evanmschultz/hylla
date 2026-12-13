@@ -1882,6 +1882,76 @@ fn check_profile_in(
     }
 }
 
+impl SettingsDb {
+    /// Changes only the named type's start profile, after checking the stored launch line.
+    ///
+    /// # Errors
+    /// A malformed patch, an unknown type or profile, an unusable line, or a storage error.
+    pub async fn agent_type_settings_set(
+        &self,
+        name: &str,
+        patch: &str,
+    ) -> Result<serde_json::Value, StartRowsError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Patch {
+            start_profile: String,
+        }
+        let patch: Patch =
+            serde_json::from_str(patch).map_err(|_| StartRowsError::Declaration {
+                row: "profile",
+                reason: "give only start_profile as a string".to_owned(),
+            })?;
+        let profile = declaration::row_name(declaration::Row::Profile, &patch.start_profile)?;
+        self.write_type_profile(name, Some(profile)).await
+    }
+
+    /// Restores the shipped profile by type name. An exact shipped ID keeps its whole-row reset.
+    ///
+    /// # Errors
+    /// An unknown type, a custom type without a shipped profile, or the write's own refusal.
+    pub async fn agent_type_settings_reset(&self, name: &str) -> Result<(), StartRowsError> {
+        if crate::agent_types::shipped_type_profile(name)?.is_some() {
+            self.agent_type_reset_to_shipped(name).await?;
+        } else {
+            self.write_type_profile(name, None).await?;
+        }
+        Ok(())
+    }
+
+    async fn write_type_profile(
+        &self,
+        name: &str,
+        requested: Option<ProfileName>,
+    ) -> Result<serde_json::Value, StartRowsError> {
+        let name = name.to_owned();
+        self.conn().with_conn(move |conn| {
+            let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+            let mut row = agent_type_on(&tx, AgentTypeKey::Name(&name))?.ok_or_else(|| SettingsError::AgentTypeNotFound { id: name.clone() })?;
+            let profile = match requested {
+                Some(profile) => profile,
+                None => {
+                    let shipped = crate::agent_types::shipped_type_profile(&row.id)?.ok_or_else(|| StartRowsError::Declaration {
+                        row: "profile", reason: format!("this type has no shipped start profile; use hylla settings set agent_types/{name} '{{\"start_profile\":\"…\"}}' instead"),
+                    })?;
+                    declaration::row_name(declaration::Row::Profile, &shipped)?
+                }
+            };
+            let (stored, words) = profile_with_words(&tx, &profile)?;
+            if let Some(fault) = profile_fault(&stored.before, &stored.components, &words)? {
+                return Err(StartRowsError::Profile { profile, fault });
+            }
+            if stored.model.is_empty() && row.declaration.model.is_empty() && words.values().flatten().flatten().any(|part| matches!(part, StartPart::Slot(slot) if slot == "model")) {
+                return Err(StartRowsError::Declaration { row: "profile", reason: "the start line needs a model, and neither the profile nor the agent type names one".to_owned() });
+            }
+            row.declaration.profile = profile.as_str().to_owned();
+            crate::agent_types::write_declaration(&tx, Some(&row.id), &row.declaration, util::now_rfc3339()?)?;
+            commit_with_lock_retry(tx)?;
+            Ok(serde_json::json!({"start_profile": profile.as_str()}))
+        }).await
+    }
+}
+
 /// The agent type read, the start profile its line is made from, and the profile the type
 /// starts with in the scope read with where that is set.
 type TypeAndProfile = (AgentTypeRow, ProfileName, Option<(ProfileName, RowHome)>);

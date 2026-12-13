@@ -177,6 +177,7 @@ fn shell(session: &str, folder: &Path) -> Open {
         space: None,
         name: None,
         name_max_chars: None,
+        requested_space: None,
     }
 }
 

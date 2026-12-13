@@ -169,6 +169,73 @@ fn raw_ask(socket: &Path, body: &[u8]) -> AgentLaunchAnswer {
     }
 }
 
+#[test]
+fn terminal_start_reports_an_old_daemons_unknown_tag_as_too_old() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let listener = UnixListener::bind(&socket).expect("private peer");
+    let peer = thread::spawn(move || {
+        let mut stream = accept_within(&listener);
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        for tag in [Tag::Hello, Tag::TerminalStart] {
+            assert_eq!(proto::read_frame(&mut stream).unwrap().unwrap().0, tag);
+        }
+        let message = "the session daemon cannot read a frame on this connection: unknown frame tag 53; any session keeps running".to_owned();
+        proto::write_json(&mut stream, Tag::Refused, &Refused { message }).unwrap();
+    });
+    let ask = proto::TerminalStartAsk {
+        name: "example".into(),
+        folder: "/".into(),
+        command: proto::TerminalStartCommand::Shell(":".into()),
+        space: None,
+        asker: None,
+    };
+    let answer = hylla_sessions::terminal_start(&socket, &ask, TIMEOUT);
+    peer.join().unwrap();
+    assert!(
+        matches!(answer, Err(AgentLaunchError::TooOld(_))),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn terminal_start_recognizes_its_own_ask_and_refuses_unknown_fields() {
+    use std::io::Write;
+
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let _daemon = Binary::spawn(&socket, None);
+    let plain = serde_json::json!({"name":"check", "command":"pwd", "folder":"/"});
+    let mut scoped = plain.clone();
+    scoped["space"] = "work".into();
+    scoped["asker"] = "builder".into();
+    let mut unknown = plain.clone();
+    unknown["prompt"] = "not an agent launch".into();
+
+    for (case, ask, expected) in [
+        ("plain", plain, NOT_HOSTED_CODE),
+        ("scoped", scoped, NOT_HOSTED_CODE),
+        ("unknown field", unknown, "ask-unreadable"),
+    ] {
+        let mut stream = UnixStream::connect(&socket).expect("connect");
+        stream.set_read_timeout(Some(TIMEOUT)).expect("timeout");
+        proto::write_json(&mut stream, Tag::Hello, &Hello { protocol: PROTOCOL }).expect("hello");
+        // Send the public wire bytes, independent of the client's choice of tag.
+        let body = serde_json::to_vec(&ask).unwrap();
+        let mut frame = vec![53];
+        frame.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
+        frame.extend_from_slice(&body);
+        stream.write_all(&frame).expect("terminal start ask");
+        let (tag, answer) = proto::read_frame(&mut stream)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{case}: no terminal start answer"));
+        assert_eq!(tag as u8, 54, "{case}: not a terminal start answer");
+        let answer: serde_json::Value = proto::parse(tag, &answer).unwrap();
+        assert_eq!(answer["outcome"], "refused", "{case}");
+        assert_eq!(answer["code"], expected, "{case}");
+    }
+}
+
 /// It fails when a field of the ask is dropped or swapped on the way to the handler, when the
 /// handler's answer is changed on the way back, or when an ask with no space no longer reads.
 #[test]

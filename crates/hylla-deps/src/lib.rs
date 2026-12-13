@@ -21,6 +21,7 @@
 pub mod bun;
 pub mod drift;
 pub mod join;
+pub mod local_path;
 pub mod manifest;
 pub mod nav;
 pub mod npm;

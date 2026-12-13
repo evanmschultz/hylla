@@ -1,7 +1,7 @@
 [
   {
     "name": "claude-concept",
-    "note": "Claude Code concept agent: no builtin tool, no inherited settings, a few turns. Only the concept write reaches Hylla. Board-only by default: Hylla's agents talk only through the board (DL-348 item 18), so SendMessage and ListAgents are denied and crossSessionInbound is refuse; a floor you declare may turn messaging back on. argv_allow is what a declaration may carry, not the capability boundary.",
+    "note": "Claude Code concept agent: no builtin tool, no inherited settings, a few turns. Only the concept write reaches Hylla. Board-only by default: Hylla's agents talk only through the board, so SendMessage and ListAgents are denied and crossSessionInbound is refuse; a floor you declare may turn messaging back on. argv_allow is what a declaration may carry, not the capability boundary.",
     "deny_set": {
       "deny": [
         "Bash",
@@ -57,7 +57,7 @@
   },
   {
     "name": "claude-default",
-    "note": "Claude Code default: nothing inherited, no builtin tool. The agent keeps the sealed Hylla MCP, its prompt and the seeded protocol. Board-only by default: Hylla's agents talk only through the board (DL-348 item 18), so SendMessage and ListAgents are denied and crossSessionInbound is refuse; a floor you declare may turn messaging back on. argv_allow is what a declaration may carry, not the capability boundary.",
+    "note": "Claude Code default: nothing inherited, no builtin tool. The agent keeps the sealed Hylla MCP, its prompt and the seeded protocol. Board-only by default: Hylla's agents talk only through the board, so SendMessage and ListAgents are denied and crossSessionInbound is refuse; a floor you declare may turn messaging back on. argv_allow is what a declaration may carry, not the capability boundary.",
     "deny_set": {
       "deny": [
         "Bash",
@@ -100,7 +100,7 @@
   },
   {
     "name": "claude-gdd",
-    "note": "Claude Code GDD agent: no builtin file or shell tool; it edits through Hylla's GDD tools. Default prompt, effort and turns. Board-only by default: Hylla's agents talk only through the board (DL-348 item 18), so SendMessage and ListAgents are denied and crossSessionInbound is refuse; a floor you declare may turn messaging back on. argv_allow is what a declaration may carry, not the capability boundary.",
+    "note": "Claude Code GDD agent: no builtin file or shell tool; it edits through Hylla's GDD tools. Default prompt, effort and turns. Board-only by default: Hylla's agents talk only through the board, so SendMessage and ListAgents are denied and crossSessionInbound is refuse; a floor you declare may turn messaging back on. argv_allow is what a declaration may carry, not the capability boundary.",
     "deny_set": {
       "deny": [
         "Bash",
@@ -155,7 +155,7 @@
   },
   {
     "name": "claude-summary",
-    "note": "Claude Code summary agent: no builtin tool, no memory, hook, skill or subagent, at most 4 turns. Only the summary write reaches Hylla. Board-only by default: Hylla's agents talk only through the board (DL-348 item 18), so SendMessage and ListAgents are denied and crossSessionInbound is refuse; a floor you declare may turn messaging back on. argv_allow is what a declaration may carry, not the capability boundary.",
+    "note": "Claude Code summary agent: no builtin tool, no memory, hook, skill or subagent, at most 4 turns. Only the summary write reaches Hylla. Board-only by default: Hylla's agents talk only through the board, so SendMessage and ListAgents are denied and crossSessionInbound is refuse; a floor you declare may turn messaging back on. argv_allow is what a declaration may carry, not the capability boundary.",
     "deny_set": {
       "deny": [
         "Bash",
