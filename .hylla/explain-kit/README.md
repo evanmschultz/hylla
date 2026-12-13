@@ -88,8 +88,7 @@ In any text, a pair of backticks marks code. Text is never read as HTML.
 
 ## meta.json
 
-`{ "title", "card", "card_title", "date", "slug" }`: the index shows the title, the date and the
-card. `date` is `YYYY-MM-DD`; the index sorts by it, newest first.
+The index shows `title`, `date` (`YYYY-MM-DD`) and `summary`: one plain sentence of about 120 characters or less that says what the page explains. Keep card names and keys out of the summary. Dated pages come first, newest first; folder names break ties. `card` and `card_title` identify the source in the JSON index, not on the home page. `slug` names the page folder. Set `form` to `"model"` only for one of the five model pages; omit it or use `null` otherwise.
 
 ## The checklist a page passes (card a9360c76)
 
