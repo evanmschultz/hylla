@@ -76,7 +76,7 @@
         {
           "id": "serve",
           "kind": "step",
-          "label": "`cargo xtask explain-serve`",
+          "label": "`bun tools/explain/serve.ts`",
           "hover": {
             "text": "Serves the site folder and lists every page at /. Each request reads the file again."
           },
@@ -89,11 +89,11 @@
               ],
               "rows": [
                 [
-                  "`cargo xtask explain-serve`",
+                  "`bun tools/explain/serve.ts`",
                   "this Mac only (127.0.0.1)"
                 ],
                 [
-                  "`cargo xtask explain-serve --lan`",
+                  "`bun tools/explain/serve.ts --lan --tailscale`",
                   "the network too, such as an iPad"
                 ]
               ]
@@ -176,7 +176,7 @@
         {
           "type": "code",
           "paths": [
-            "xtask/src/explain_serve.rs",
+            "tools/explain/serve.ts",
             ".hylla/explain-kit/build.mjs"
           ]
         }
