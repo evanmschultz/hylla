@@ -10,7 +10,8 @@
  * layer surfaces `.message` via a `[role="alert"]`/`[data-tone="error"]` node.
  */
 
-import { isLinkFailure } from "@/mobile/ipc/routes";
+import { BoardTransferError } from "@/lib/remote/boardTransfer";
+import { boardUsesPhoneLink, isLinkFailure } from "@/mobile/ipc/routes";
 import { invoke } from "@tauri-apps/api/core";
 
 /**
@@ -513,7 +514,9 @@ function invokeFailure(cause: unknown): HyllaClientError {
       ? cause
       : isLinkFailure(cause)
         ? LINK_DOWN
-        : UNWORDED);
+        : cause instanceof BoardTransferError && cause.message.trim()
+          ? cause.message
+          : UNWORDED);
   return new HyllaClientError("tauri", message, { cause, body });
 }
 
@@ -539,6 +542,13 @@ export async function tauriInvoke<T>(
   args?: Record<string, unknown>,
   timeoutMs: number = HTTP_TIMEOUT_MS,
 ): Promise<T> {
+  if (command === "hylla_kanban_board_since" && boardUsesPhoneLink()) {
+    try {
+      return await invoke<T>(command, args);
+    } catch (cause) {
+      throw invokeFailure(cause);
+    }
+  }
   return watchedTauriInvoke<T>(command, args, timeoutMs).answer;
 }
 
