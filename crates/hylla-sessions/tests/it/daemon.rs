@@ -17,14 +17,48 @@ use hylla_sessions::{Client, ClientError, Event, Open};
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 
+use hylla_test_support::daemon_fixture::Program;
+
+fn daemon_command() -> (Program, Command) {
+    let program = Program::new(Path::new(BIN));
+    let command = Command::new(program.path());
+    (program, command)
+}
+
+/// Check the executable selected for the initial start without launching it:
+/// an incorrect selection must not itself put a consent prompt on screen.
+#[cfg(target_os = "macos")]
+#[test]
+fn daemon_program_is_staged_on_the_user_temp_volume_before_spawn() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+
+    let (_copy, selected) = daemon_command();
+    let temp = Command::new("/usr/bin/getconf")
+        .arg("DARWIN_USER_TEMP_DIR")
+        .output()
+        .expect("ask Darwin for the user's temporary directory");
+    assert!(temp.status.success(), "getconf: {:?}", temp.stderr);
+    let dir = std::ffi::OsStr::from_bytes(temp.stdout.strip_suffix(b"\n").unwrap_or(&temp.stdout));
+    let actual = std::fs::metadata(selected.get_program()).expect("selected executable");
+    let expected = std::fs::metadata(dir).expect("Darwin user temporary directory");
+    assert_eq!(
+        actual.dev(),
+        expected.dev(),
+        "daemon executable is not on the Darwin user temporary volume"
+    );
+}
+
 struct Daemon {
+    _copy: Program,
     child: Child,
     socket: PathBuf,
 }
 
 impl Daemon {
     fn start(socket: &Path) -> Self {
-        let child = Command::new(BIN)
+        let (copy, mut command) = daemon_command();
+        let child = command
             .args(["serve", "--socket"])
             .arg(socket)
             .args(hang_bounds())
@@ -40,6 +74,7 @@ impl Daemon {
             thread::sleep(Duration::from_millis(10));
         }
         Self {
+            _copy: copy,
             child,
             socket: socket.to_owned(),
         }
@@ -190,7 +225,8 @@ fn a_daemon_that_is_still_starting_is_never_replaced_by_a_second() {
     let starting = std::fs::File::create(dir.path().join("s.sock.lock")).expect("lock file");
     starting.try_lock().expect("take the start lock");
 
-    let mut second = Command::new(BIN)
+    let (_copy, mut command) = daemon_command();
+    let mut second = command
         .args(["serve", "--socket"])
         .arg(&socket)
         .args(hang_bounds())
@@ -242,10 +278,11 @@ fn a_signal_to_the_launchers_process_group_reaches_neither_the_daemon_nor_its_sh
     let socket = dir.path().join("s.sock");
     // The launcher leads its own group, and the daemon starts as an ordinary
     // member of it, as a child of the app would.
+    let copy = Program::new(Path::new(BIN));
     let mut launcher = Command::new("/bin/sh")
         .arg("-c")
         .arg(r#""$0" serve --socket "$1" --client-write-timeout-ms "$2" --open-timeout-ms "$2" --input-timeout-ms "$2" & echo $!; wait"#)
-        .arg(BIN)
+        .arg(copy.path())
         .arg(&socket)
         .arg(HANG.as_millis().to_string())
         .process_group(0)
@@ -384,7 +421,8 @@ fn a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang() {
     let limit = Duration::from_secs(5);
 
     // A second daemon on a live socket refuses rather than splitting sessions.
-    let Output { status, stderr, .. } = Command::new(BIN)
+    let (_copy, mut command) = daemon_command();
+    let Output { status, stderr, .. } = command
         .args(["serve", "--socket"])
         .arg(&socket)
         .args(hang_bounds())
@@ -470,7 +508,7 @@ fn a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang() {
 fn a_daemon_launched_with_sigchld_ignored_still_reports_the_exit_code() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
-    let mut serve = Command::new(BIN);
+    let (copy, mut serve) = daemon_command();
     serve
         .args(["serve", "--socket"])
         .arg(&socket)
@@ -488,6 +526,7 @@ fn a_daemon_launched_with_sigchld_ignored_still_reports_the_exit_code() {
     }
     let child = serve.spawn().expect("spawn hylla-sessions");
     let daemon = Daemon {
+        _copy: copy,
         child,
         socket: socket.clone(),
     };
