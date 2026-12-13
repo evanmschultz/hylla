@@ -37,6 +37,7 @@ use hylla_sessions::ids::{self, IdFile};
 use hylla_sessions::serve::LaunchHandler;
 use hylla_sessions::terminals;
 use hylla_sessions::{AGENT_LAUNCH_BOUND, AgentLaunchAnswer, AgentLaunchAsk, NOT_HOSTED_CODE};
+use hylla_sessions::{Open, TerminalStartAnswer, TerminalStartAsk};
 use hylla_settings::{
     LaunchCall, OpenLockBudget, ProfileName, SettingsDb, StartRowsError, TerminalSessionBounds,
 };
@@ -130,6 +131,7 @@ const SETTINGS_UNREADABLE_WORDS: &str = "settings.db could not be read; nothing 
 pub type AccountFn = Arc<dyn Fn() -> Result<Account, AccountError> + Send + Sync>;
 
 /// What answers this daemon's launch asks.
+#[derive(Clone)]
 pub(crate) struct Asks {
     runtimes: Runtimes,
     /// The socket the daemon serves. Its folder is the data root.
@@ -219,14 +221,7 @@ impl Asks {
             .map_err(|error| refused("data-root-refused", error.to_string()))?;
         let root = dirs.root.path.clone();
         let shell = account.shell.to_string();
-        let mut env = vec![
-            ("HOME".to_owned(), account.home.to_string()),
-            ("USER".to_owned(), account.user.clone()),
-            ("LOGNAME".to_owned(), account.user.clone()),
-            ("SHELL".to_owned(), shell.clone()),
-            ("TERM".to_owned(), TERM.to_owned()),
-            (DATA_DIR_VAR.to_owned(), root.to_string()),
-        ];
+        let mut env = shell_env(&account, &dirs);
         let search_path = login_search_path(&shell, &env, self.fork_lock)
             .ok_or_else(|| refused("path-unread", "the login shell gave no PATH"))?;
         // Told apart from an unreadable file. The open itself never makes the file either.
@@ -249,12 +244,7 @@ impl Asks {
                 "the board sessions folder could not be made; nothing was started",
             )
         })?;
-        let id_file = IdFile::at(root.as_std_path());
-        let id = ids::allocate(&AtomicU32::new(FIRST_ID), &id_file)
-            .map_err(|error| refused("no-terminal-id", error))?;
-        let identity = id_file
-            .identity(id)
-            .map_err(|error| refused("no-terminal-id", error))?;
+        let (id, identity) = terminal_identity(&dirs).map_err(|e| refused("no-terminal-id", e))?;
         env.push((TERMINAL_IDENTITY_VAR.to_owned(), identity));
         let one = OneStart {
             settings: read.settings,
@@ -275,7 +265,8 @@ impl Asks {
         let request = LaunchRequest {
             socket: self.socket.clone(),
             session: terminals::session_name(id),
-            space: tab_space(space),
+            space: tab_space(space.clone()),
+            requested_space: space,
             agent_type: read.type_id,
             name: Some(name),
             start_folder: PathBuf::from(folder),
@@ -296,6 +287,191 @@ impl Asks {
         };
         let starts = SettingsStarts::new(one, &request);
         Ok(answer_of(launch_in_tab(request, &starts)))
+    }
+}
+
+fn terminal_identity(dirs: &DataDirs) -> Result<(u32, String), String> {
+    let file = IdFile::at(dirs.root.path.as_std_path());
+    let number = ids::allocate(&AtomicU32::new(FIRST_ID), &file)?;
+    Ok((number, file.identity(number)?))
+}
+
+fn shell_env(account: &Account, dirs: &DataDirs) -> Vec<(String, String)> {
+    vec![
+        ("HOME".into(), account.home.to_string()),
+        ("USER".into(), account.user.clone()),
+        ("LOGNAME".into(), account.user.clone()),
+        ("SHELL".into(), account.shell.to_string()),
+        ("TERM".into(), TERM.into()),
+        (DATA_DIR_VAR.into(), dirs.root.path.to_string()),
+    ]
+}
+
+async fn terminal_bounds(
+    settings: &SettingsDb,
+) -> Result<TerminalSessionBounds, (&'static str, &'static str)> {
+    settings
+        .terminal_sessions()
+        .await
+        .map_err(|_| ("settings-unreadable", SETTINGS_UNREADABLE_WORDS))?
+        .ok_or((
+            "no-terminal-bounds",
+            "settings.db holds no bounds for terminals; nothing was started",
+        ))
+}
+
+impl hylla_sessions::serve::TerminalStartHost for Asks {
+    fn terminal_start(&self, ask: TerminalStartAsk) -> TerminalStartAnswer {
+        match self.start_command(ask) {
+            Ok(answer) | Err(answer) => answer,
+        }
+    }
+}
+
+fn command_refused(code: &str, words: impl Into<String>) -> TerminalStartAnswer {
+    TerminalStartAnswer::Refused {
+        code: code.into(),
+        words: words.into(),
+    }
+}
+
+/// Keep the original command for the log, apart from the bytes sent to the terminal.
+fn command_line(
+    command: hylla_sessions::proto::TerminalStartCommand,
+) -> Result<(String, Vec<u8>), TerminalStartAnswer> {
+    use hylla_sessions::proto::TerminalStartCommand;
+
+    let (original, line) = match command {
+        TerminalStartCommand::Shell(line) => (format!("{line:?}"), line.into_bytes()),
+        TerminalStartCommand::Words(words) => {
+            if words.first().is_none_or(String::is_empty) {
+                return Err(command_refused(
+                    "invalid-command",
+                    "the program name must not be empty",
+                ));
+            }
+            let mut line = Vec::new();
+            for word in &words {
+                if !line.is_empty() {
+                    line.push(b' ');
+                }
+                crate::launch_line::quote(&mut line, word.as_bytes());
+            }
+            (format!("{words:?}"), line)
+        }
+    };
+    if let Some(why) = crate::open_and_type::refusal(&line, OPEN_WITHIN) {
+        return Err(command_refused("invalid-command", why.to_string()));
+    }
+    Ok((original, line))
+}
+
+impl Asks {
+    fn start_command(
+        &self,
+        ask: TerminalStartAsk,
+    ) -> Result<TerminalStartAnswer, TerminalStartAnswer> {
+        use crate::open_and_type::{Outcome, open_and_type};
+        let forbidden = ['\0', '\r', '\n'];
+        if ask.folder.contains(forbidden) {
+            return Err(command_refused(
+                "invalid-folder",
+                "folder cannot contain NUL, CR or LF",
+            ));
+        }
+        let folder = std::path::Path::new(&ask.folder);
+        if !folder.is_absolute() {
+            return Err(command_refused(
+                "invalid-folder",
+                "folder must be an absolute path",
+            ));
+        }
+        if !folder.is_dir() {
+            return Err(command_refused(
+                "invalid-folder",
+                "folder must be an existing directory",
+            ));
+        }
+        let (original, line) = command_line(ask.command)?;
+        let run = self
+            .runtimes
+            .runner_within(SETTINGS_WAIT)
+            .ok_or_else(|| command_refused(NOT_HOSTED_CODE, NOT_HOSTED_WORDS))?;
+        let dirs = DataDirs::of_terminal_sessions_socket(&self.socket)
+            .map_err(|e| command_refused("data-root-refused", e.to_string()))?;
+        let path = dirs.settings_db.path.clone();
+        let (sent, heard) = mpsc::sync_channel(1);
+        run(Box::pin(async move {
+            let result =
+                match SettingsDb::open_existing_with_lock_budget(&path, open_budget()).await {
+                    Ok(settings) => terminal_bounds(&settings).await,
+                    Err(_) => Err(("settings-unreadable", SETTINGS_UNREADABLE_WORDS)),
+                };
+            let _ = sent.try_send(result);
+        }));
+        let bounds = heard
+            .recv_timeout(SETTINGS_WAIT)
+            .map_err(|_| command_refused("settings-unreadable", SETTINGS_UNREADABLE_WORDS))?
+            .map_err(|(code, words)| command_refused(code, words))?;
+        hylla_sessions::daemon::check_name(&ask.name, bounds.name_max_chars.get())
+            .map_err(|why| command_refused("invalid-name", why))?;
+        if let Some(space) = &ask.space {
+            hylla_sessions::daemon::check_space(space)
+                .map_err(|why| command_refused("invalid-space", why))?;
+        }
+        let account =
+            (self.account)().map_err(|e| command_refused("account-unreadable", e.to_string()))?;
+        let mut other_same_name: Vec<u32> = hylla_sessions::list(&self.socket, WAIT)
+            .map_err(|e| command_refused("listing-unavailable", e.to_string()))?
+            .into_iter()
+            .filter(|tab| tab.name.as_deref() == Some(ask.name.as_str()))
+            .filter_map(|tab| terminals::id_of(&tab.session))
+            .collect();
+        other_same_name.sort_unstable();
+        let (terminal, identity) =
+            terminal_identity(&dirs).map_err(|e| command_refused("no-terminal-id", e))?;
+        let mut env = shell_env(&account, &dirs);
+        env.push((TERMINAL_IDENTITY_VAR.into(), identity));
+        let mut chars = original.chars();
+        let mut shown: String = chars.by_ref().take(512).collect();
+        if chars.next().is_some() {
+            shown.push_str(" [truncated]");
+        }
+        (self.sink)(&format!(
+            "hylla-core: terminal start: asker={:?} terminal={terminal} name={:?} folder={:?} command={shown}",
+            ask.asker.as_deref().unwrap_or("cli"),
+            ask.name,
+            ask.folder
+        ));
+        let open = Open {
+            session: terminals::session_name(terminal),
+            argv: vec![account.shell.to_string(), "-l".into()],
+            env,
+            cwd: Some(ask.folder),
+            cols: COLS,
+            rows: ROWS,
+            ring_bytes: RING_BYTES,
+            space: Some(tab_space(ask.space.clone())),
+            requested_space: ask.space,
+            name: Some(ask.name),
+            name_max_chars: Some(bounds.name_max_chars.get()),
+        };
+        let outcome = open_and_type(&self.socket, open, &line, OPEN_WITHIN);
+        Ok(match outcome {
+            Outcome::Typed => TerminalStartAnswer::Opened {
+                terminal,
+                other_same_name,
+            },
+            Outcome::Unknown(_) => TerminalStartAnswer::Unknown {
+                terminal,
+                other_same_name,
+                words: outcome.to_string(),
+            },
+            Outcome::NotTyped(_)
+            | Outcome::NotTried(_)
+            | Outcome::NotCreated(_)
+            | Outcome::Existing => command_refused("terminal-not-started", outcome.to_string()),
+        })
     }
 }
 
@@ -339,16 +515,9 @@ async fn read_rows(
     let settings = SettingsDb::open_existing_with_lock_budget(&settings_db.path, open_budget())
         .await
         .map_err(unreadable)?;
-    let bounds = settings
-        .terminal_sessions()
+    let bounds = terminal_bounds(&settings)
         .await
-        .map_err(unreadable)?
-        .ok_or_else(|| {
-            refused(
-                "no-terminal-bounds",
-                "settings.db holds no bounds for terminals; nothing was started",
-            )
-        })?;
+        .map_err(|(code, words)| refused(code, words))?;
     let row = settings
         .agent_type_get_by_name(&type_name)
         .await
