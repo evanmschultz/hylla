@@ -59,7 +59,7 @@ for(const [i,t] of data.tours.entries()){
  for(const [j,id] of t.steps.entries()){
   click(cls('pt')[j]);
   const text=v=>Array.isArray(v)?v.map(text).join(' '):v&&typeof v==='object'?text(v.props.children):String(v??'');
-  assert.match(text(cls('legend')[0]),/illustration frames.*not.*snapshots.*ingest order/i);
+  assert.match(text(cls('legend')[0]),id==='corpus-read-deletion'?/Read example.*Only visibility changes/:/illustration frames.*not.*snapshots.*ingest order/i);
   assert.ok(text(cls('lead')[0]).trim());assert.doesNotMatch(text(cls('lead')[0]),/After:/);
   assert.equal(cls('phase')[0].props['aria-pressed'],true);click(cls('ghost')[1]);assert.equal(cls('phase')[1].props['aria-pressed'],true);assert.equal(cls('on').filter(v=>v.props['aria-current']==='step').length,1);
   const n=data.nodes.find(n=>n.id===id),s=n.station,before=data.states[s.before],after=data.states[s.after];
@@ -71,7 +71,7 @@ for(const [i,t] of data.tours.entries()){
    assert.deepEqual(tables.map(v=>cells(v,'caption')[0]),['Nodes','Edges']);
    assert.deepEqual(cells(tables[0],'td'),state.nodes.flatMap(r=>[r.id,r.state,span(state.nodeWindows?.[r.id])]));
    assert.deepEqual(cells(tables[1],'td'),state.edges.length?state.edges.flatMap(e=>[e.id,e.from,e.to,...(t.id==='code-today'?[span(e.window)]:[])]):['No calls']);
-   if(!k && id==='corpus-first-call')assert.match(text(cls('cell')[0]),/No call joins them yet/);
+   assert.doesNotMatch(text(cls('lead')[0]),/undefined/);assert.match(text(cls('cell')[0]),/Interpretation/);
    if(state.reads)assert.equal(text(cls('reads')[0]),state.reads);
    if(k && id==='corpus-kept')for(const surface of [cls('lead')[0],cls('cell')[1]])assert.match(text(surface),/test source · read, not run.*test expects/i);
   }

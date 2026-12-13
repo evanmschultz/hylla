@@ -19,8 +19,11 @@ async function check(browser, width, height, origin) {
       await page.keyboard.press('Enter');
       const next = page.getByRole('button', {name: 'Next', exact: true});
       // Use the controls as a reader would. Never scroll the result into view for the check.
-      while (await next.isEnabled()) {
-        await next.click();
+      let before;
+      while (true) {
+        const frame=await page.locator('.machine').boundingBox();
+        if(await page.locator('.phase').nth(0).getAttribute('aria-pressed')==='true')before=frame;
+        else if(Math.abs(before.height-frame.height)>1)failures.push(`run ${i+1}: toggle resized frame`);
         const issue = await page.evaluate(() => {
           const drawing = document.querySelector('.drawing svg').getBoundingClientRect();
           const readout = document.querySelector('.fx-v').getBoundingClientRect();
@@ -28,10 +31,17 @@ async function check(browser, width, height, origin) {
           const top = Math.max(0, stage.top, document.querySelector('.top').getBoundingClientRect().bottom);
           const bottom = Math.min(innerHeight, stage.bottom, document.querySelector('.player').getBoundingClientRect().top);
           const fits = box => box.top >= top - 1 && box.bottom <= bottom + 1 && box.left >= -1 && box.right <= innerWidth + 1;
-          return [!fits(drawing) && 'drawing', !fits(readout) && 'readout', document.documentElement.scrollWidth !== innerWidth && 'page width'].filter(Boolean).join(', ');
+          const lever=document.querySelector('.lever').getBoundingClientRect(), tables=document.querySelector('.tables').getBoundingClientRect(), why=document.querySelector('.why').getBoundingClientRect();
+          return [document.querySelector('.brand .sub').getBoundingClientRect().right>document.querySelector('.tools').getBoundingClientRect().left&&'brand under Appearance',lever.bottom>tables.top+1&&'switch covers tables',!fits(why)&&'Why control',!fits(drawing) && 'drawing', !fits(readout) && 'readout', document.documentElement.scrollWidth !== innerWidth && 'page width'].filter(Boolean).join(', ');
         });
         if (issue) failures.push(`run ${i+1}, ${await page.locator('.p-count').innerText()}: ${issue}`);
+        if(!await next.isEnabled())break;
+        await next.click();
       }
+      await page.getByRole('button',{name:'Play',exact:true}).click();
+      await page.locator('.why').click();
+      if(!await page.getByRole('button',{name:'Play',exact:true}).count())failures.push('Why left playback running');
+      if(!await page.evaluate(()=>document.activeElement.matches('.model-comparison')&&[...document.querySelectorAll('.cell')].every(e=>e.getBoundingClientRect().height>0)&&document.querySelector('.stage').scrollTop>0))failures.push('Why did not reveal both claims');
       await page.keyboard.press('Escape');
     }
     return failures.map(s => `${width}×${height}: ${s}`);

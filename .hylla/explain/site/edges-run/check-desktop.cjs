@@ -6,7 +6,7 @@ const local = require('node:fs').readFileSync(require('node:path').join(__dirnam
   const browser = await chromium.launch({headless:true});
   const issues=[];
   try {
-    for (const [width,height] of [[1440,900],[1280,800],[1024,768],[820,1180],[1180,820],[390,844],[844,390]]) {
+    for (const [width,height] of [[1440,900],[1280,800],[1024,768],[900,900],[820,1180],[1180,820],[390,844],[844,390]]) {
       const page=await browser.newPage({viewport:{width,height},reducedMotion:'reduce'});
       await page.goto(`${url.origin}/edges-run/`);
       const served=await page.locator('style,script').allTextContents();
@@ -22,7 +22,37 @@ const local = require('node:fs').readFileSync(require('node:path').join(__dirnam
       await page.evaluate(()=>document.querySelector('.nlink').click());
       assert.equal(await page.locator('.side').count(),1);
       if (JSON.stringify(geometryBefore)!==JSON.stringify(await geometry())) issue('inspector moved or resized stage/drawing or changed its font');
+      if(!await page.evaluate(()=>document.activeElement.matches('.side h2')&&getComputedStyle(document.activeElement).outlineStyle==='none'))issue('inspector heading focus or outline');
+      if(width>=900) for(const msg of await page.evaluate(()=>{
+        const panel=document.querySelector('.side').getBoundingClientRect();
+        return ['.drawing svg','.cell:last-child','.reader','.controls button:last-child'].filter(s=>{const r=document.querySelector(s).getBoundingClientRect();return Math.min(innerWidth,r.right,panel.right)>Math.max(0,r.left,panel.left)&&Math.min(innerHeight,r.bottom,panel.bottom)>Math.max(0,r.top,panel.top)}).map(s=>`inspector covers ${s}`);
+      })) issue(msg);
       await page.keyboard.press('Escape');
+      if(width===1440){
+        await page.keyboard.press('Escape');
+        for(let run=0;run<5;run++){
+          await page.locator('.run').nth(run).focus();await page.keyboard.press('Enter');
+          const count=await page.locator('.pt').count();
+          for(let j=0;j<count;j++){
+            await page.locator('.pt').nth(j).click();let before;
+            for(const phase of ['Before','After']){
+              await page.getByRole('button',{name:phase,exact:true}).click();
+              const result=await page.evaluate(()=>{
+                const d=JSON.parse(document.querySelector('#data').textContent), cell=document.querySelector('.cell'),quote=cell.querySelector('q')?.textContent;
+                const ruled=d.nodes.flatMap(n=>n.deep.filter(p=>p.type==='quote').map(p=>p.text));
+                const positions=['.machine','.cell'].flatMap(s=>{const r=document.querySelector(s).getBoundingClientRect();return [r.y,...(s==='.machine'?[r.height]:[])]});
+                const bottom=document.querySelector('.stage').getBoundingClientRect().bottom;
+                return {positions,authentic:ruled.includes(quote)&&cell.textContent.includes('Developer ruling')&&cell.textContent.includes('Interpretation'),visible:[...document.querySelectorAll('.cell p,.cell cite')].every(el=>el.getBoundingClientRect().bottom<=bottom+1)};
+              });
+              if(!result.authentic)issue(`run ${run+1}.${j+1} ${phase}: no sourced quote separate from interpretation`);
+              if(!result.visible)issue(`run ${run+1}.${j+1} ${phase}: claim or source below fold`);
+              if(before&&JSON.stringify(before)!==JSON.stringify(result.positions))issue(`run ${run+1}.${j+1}: toggle shifted frame ${before} → ${result.positions}`);
+              before=result.positions;
+            }
+          }
+          if(run<4)await page.keyboard.press('Escape');
+        }
+      }
       const obscured=await page.evaluate(()=>{
         const stage=document.querySelector('.stage'),player=document.querySelector('.player');
         stage.scrollTop=stage.scrollHeight;
