@@ -244,7 +244,9 @@ pub(crate) fn opens_of(repo_root: &Utf8Path) -> u64 {
 
 /// [`open_worktree`] without the count, for an opener that counted itself.
 fn open_hardened(repo_root: &Utf8Path) -> Result<gix::Repository, GitError> {
-    let options = gix::open::Options::isolated().filter_config_section(deny_repo_local_config);
+    let options = gix::open::Options::isolated()
+        .filter_config_section(deny_repo_local_config)
+        .config_overrides(["core.useReplaceRefs=false"]);
     // Open cause is deliberately dropped: any failure to open a worktree repo at
     // `root` collapses to the single boolean "not a git repo" verdict the old
     // `rev-parse --is-inside-work-tree` probe produced (fail-loud, typed).
@@ -276,12 +278,7 @@ fn open_hardened(repo_root: &Utf8Path) -> Result<gix::Repository, GitError> {
 /// [`GitError::NotAGitRepo`] / [`GitError::ShallowClone`] on a bad root;
 /// [`GitError::Command`] for an unknown/unpeelable `rev` or a rev-walk failure.
 pub fn first_parent_ordinal(repo_root: &Utf8Path, rev: &str) -> Result<i64, GitError> {
-    let repo = open_worktree(repo_root)?;
-    if repo.is_shallow() {
-        return Err(GitError::ShallowClone {
-            root: repo_root.to_owned(),
-        });
-    }
+    let repo = open_full_history(repo_root)?;
 
     let tip = repo
         .rev_parse_single(rev)
@@ -373,9 +370,8 @@ struct Pending {
 /// thread's stack.
 ///
 /// Parents are read from each commit object as written. The hardened open
-/// admits no repository-local config, so no `refs/replace/` replacement
-/// applies whether `core.useReplaceRefs` is absent or set; gix never reads
-/// `info/grafts`. Tests hold each.
+/// disables `refs/replace/` even when local config enables it. The walk does
+/// not read `info/grafts`.
 pub struct CommitDates {
     repo: gix::Repository,
     memo: std::collections::HashMap<gix::ObjectId, Dated>,
@@ -551,7 +547,10 @@ impl CommitDates {
 /// a cut history gives a wrong date.
 fn open_full_history(repo_root: &Utf8Path) -> Result<gix::Repository, GitError> {
     let repo = open_worktree(repo_root)?;
-    if repo.is_shallow() {
+    if repo
+        .is_shallow()
+        .map_err(|e| op_failed("read shallow history", e))?
+    {
         return Err(GitError::ShallowClone {
             root: repo_root.to_owned(),
         });
@@ -757,8 +756,8 @@ pub fn branch_base<K: Ord + Copy>(
     let head = resolve_commit(&repo, branch_head)?;
     let main_tip = resolve_commit(&repo, main)?;
     let merge_base = match repo.merge_base(head, main_tip) {
-        Ok(id) => id.detach().to_string(),
-        Err(gix::repository::merge_base::Error::NotFound { .. }) => return Ok(None),
+        Ok(Some(id)) => id.detach().to_string(),
+        Ok(None) => return Ok(None),
         Err(e) => return Err(op_failed(format!("merge-base {branch_head} {main}"), e)),
     };
     let snapshot = newest_held_snapshot(&RepoHistory { repo }, &merge_base, snapshots)?;
@@ -810,14 +809,14 @@ impl std::fmt::Display for CheckedOut {
 pub fn checked_out_branch(repo_root: &Utf8Path) -> Result<CheckedOut, GitError> {
     let repo = open_worktree(repo_root)?;
     let head = repo.head().map_err(|e| op_failed("read HEAD", e))?;
-    Ok(checked_out_of(head.kind))
+    Ok(checked_out_of(head.detach_repo()))
 }
 
-fn checked_out_of(kind: gix::head::Kind) -> CheckedOut {
+fn checked_out_of(kind: gix::HeadOwned) -> CheckedOut {
     let name = match kind {
-        gix::head::Kind::Symbolic(reference) => reference.name,
-        gix::head::Kind::Unborn(name) => name,
-        gix::head::Kind::Detached { target, .. } => {
+        gix::HeadOwned::Symbolic(reference) => reference.name,
+        gix::HeadOwned::Unborn(name) => name,
+        gix::HeadOwned::Detached { target, .. } => {
             return CheckedOut::Detached {
                 commit: target.to_string(),
             };
@@ -1138,7 +1137,10 @@ pub fn blob_at(
         .try_find_object(oid)
         .map_err(|e| unreadable("find the commit", &e))?;
     let Some(object) = object else {
-        return Err(if repo.is_shallow() {
+        let shallow = repo
+            .is_shallow()
+            .map_err(|e| unreadable("read shallow history", &e))?;
+        return Err(if shallow {
             PinnedGitError::Shallow {
                 root: repo_root.to_owned(),
                 commit: commit.to_owned(),
@@ -1292,7 +1294,7 @@ pub fn head_state(repo_root: &Utf8Path) -> Result<HeadState, PinnedGitError> {
     let commit = head.id().map(|id| id.detach().to_string());
     Ok(HeadState {
         commit,
-        checked_out: checked_out_of(head.kind),
+        checked_out: checked_out_of(head.detach_repo()),
     })
 }
 
@@ -1449,7 +1451,7 @@ mod tests {
         let mut idx = repo
             .index_from_tree(tree.as_ref())
             .expect("index from tree");
-        idx.write(gix::index::write::Options::default())
+        idx.write(gix::index::write::Options::default(), Default::default())
             .expect("write index");
     }
 
@@ -1777,17 +1779,18 @@ mod tests {
             .objects
             .write_buf(gix::objs::Kind::Commit, raw.as_bytes())
             .expect("write raw commit");
-        let got = corrected_commit_date(&root, &huge.to_string());
+        let huge = huge.to_string();
+        let got = corrected_commit_date(&root, &huge);
         assert!(
-            matches!(got, Err(GitError::CommitTime { ref commit, .. }) if *commit == huge.to_string()),
+            matches!(got, Err(GitError::CommitTime { ref commit, .. }) if *commit == huge),
             "a time past i64 is refused: {got:?}"
         );
 
         let newest = commit_at(&repo, i64::MAX, &[]);
-        let child = commit_at(&repo, 1, &[newest]);
-        let got = corrected_commit_date(&root, &child.to_string());
+        let child = commit_at(&repo, 1, &[newest]).to_string();
+        let got = corrected_commit_date(&root, &child);
         assert!(
-            matches!(got, Err(GitError::CommitTime { ref commit, .. }) if *commit == child.to_string()),
+            matches!(got, Err(GitError::CommitTime { ref commit, .. }) if *commit == child),
             "one past i64::MAX is refused: {got:?}"
         );
     }
@@ -1810,16 +1813,12 @@ mod tests {
         std::fs::create_dir_all(info.as_std_path()).expect("info");
         std::fs::write(info.join("grafts").as_std_path(), format!("{c2} {newer}\n"))
             .expect("write grafts");
-        // gix applies replace refs only when it finds this key set.
-        append_git_config(&root, "[core]\n\tuseReplaceRefs = false\n");
+        append_git_config(&root, "[core]\n\tuseReplaceRefs = true\n");
 
         // Control: an open that does honour the replacement sees it, so the
         // fixture would change the date if the hardened open honoured it.
-        let honouring = gix::open_opts(
-            root.as_std_path(),
-            gix::open::Options::isolated().config_overrides(["core.useReplaceRefs=false"]),
-        )
-        .expect("open honouring replacements");
+        let honouring = gix::open_opts(root.as_std_path(), gix::open::Options::isolated())
+            .expect("open honouring replacements");
         let seen = honouring.find_commit(c1).expect("c1");
         assert_eq!(
             seen.decode()
