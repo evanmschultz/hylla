@@ -76,7 +76,7 @@ type Link =
    * Resume reaches this phone at once with nothing tapped here.
    */
   | { kind: "awaiting" }
-  | { kind: "connecting" }
+  | { kind: "connecting"; admitted?: boolean }
   | { kind: "live"; route: LinkRoute | null }
   /** Down, with a redial already scheduled inside the declared bounds. */
   | { kind: "retrying"; reason: string }
@@ -245,7 +245,7 @@ const STOPPED_TITLE: Record<Stopped, string> = {
   // away listens nowhere, so this is also what a removed phone sees.
   unreachable: "Can't reach the computer",
   paused: "The computer paused this link",
-  refused: "The computer refused this device",
+  refused: "The computer refused this device; it may no longer be paired",
   removed: "This computer removed this device",
   phone: "This device can't start the link",
   unknown: "The link stopped",
@@ -670,6 +670,9 @@ export function PhoneDesktop({
         return;
       }
       const link = dialled;
+      setState((prev) =>
+        prev.kind === "connecting" ? { ...prev, admitted: true } : prev,
+      );
       installRpcLink(link);
       client.current = link;
       void registerPush(link)
@@ -1001,7 +1004,9 @@ export function PhoneDesktop({
   const offerReconnect = aliveOff !== null;
   const body = bodyOf(state);
   const waitingForComputer =
-    !App && (state.kind === "connecting" || state.kind === "retrying");
+    !App &&
+    ((state.kind === "connecting" && !state.admitted) ||
+      state.kind === "retrying");
   const [slowReply, setSlowReply] = React.useState(false);
   React.useEffect(() => {
     if (!waitingForComputer) {
@@ -1140,7 +1145,9 @@ export function PhoneDesktop({
               back: the button says the same. A saved board under the band is
               read-only, so the button is no wrong reach there; only tabs a
               live link brought up this launch keep it off. */}
-          {!everLive.current && onPairAgain && state.stopped !== "removed" ? (
+          {(!everLive.current || state.stopped === "refused") &&
+          onPairAgain &&
+          state.stopped !== "removed" ? (
             <Button size="touch" variant="outline" onClick={onPairAgain}>
               Pair again
             </Button>
@@ -1253,12 +1260,12 @@ export function PhoneDesktop({
             <p role="status">
               Waiting for your saved computer to answer. It may not be
               listening, or it may have removed this device. You can keep
-              waiting or pair again.
+              waiting, pair again, or forget this computer.
             </p>
           ) : null}
-          {waitingForComputer ||
-          state.kind === "awaiting" ||
-          state.kind === "live" ? (
+          {state.kind === "connecting" ||
+          state.kind === "retrying" ||
+          state.kind === "awaiting" ? (
             <div className="flex flex-wrap gap-2">
               {onPairAgain && (
                 <Button size="touch" onClick={onPairAgain}>
