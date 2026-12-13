@@ -18,7 +18,7 @@ use crate::handlers::extract_ready::{
 };
 use crate::handlers::submit::{
     SelectedSubmitConceptRequest, SubmitConceptOutcome, SubmitConceptsError,
-    submit_selected_concepts,
+    submit_visible_concepts,
 };
 use crate::handlers::verdict::{
     AnalogyPairId, AnalogyPairIdError, AnalogyQueueError, PairContext, PrefilterRun, QueueOutcome,
@@ -162,9 +162,11 @@ pub enum ConceptSubmitError<H> {
 /// when the call names a container, marks it extracted.
 ///
 /// The container is checked first, then each concept in request order: its
-/// selection, its sources, and its pin. Concepts land before the prefilter
-/// runs over them, and the container is marked last, so a container is
-/// marked only once its concepts and their candidate pairs are durable.
+/// selection, its sources, and its pin. A node whose kind `visible` refuses
+/// is refused as a missing one, at the point a missing one is. Concepts land
+/// before the prefilter runs over them, and the container is marked last, so
+/// a container is marked only once its concepts and their candidate pairs are
+/// durable.
 ///
 /// # Errors
 /// Any [`ConceptSubmitError`]; a failure after the concepts land leaves them
@@ -173,6 +175,7 @@ pub async fn submit_concept_batch<H: ConceptHost>(
     store: &dyn Storage,
     host: &H,
     batch: ConceptBatch<H::Error>,
+    visible: &(dyn Fn(&str) -> bool + Sync),
 ) -> Result<ConceptBatchOutcome, ConceptSubmitError<H::Error>> {
     let ConceptBatch {
         artifact,
@@ -200,6 +203,7 @@ pub async fn submit_concept_batch<H: ConceptHost>(
                 &artifact,
                 container,
                 ceiling,
+                visible,
             )
             .await?,
         ),
@@ -239,7 +243,8 @@ pub async fn submit_concept_batch<H: ConceptHost>(
         })
         .collect::<Result<_, ConceptSubmitError<H::Error>>>()?;
 
-    let outcomes = submit_selected_concepts(store, &artifact, edge_snapshot, requests).await?;
+    let outcomes =
+        submit_visible_concepts(store, &artifact, edge_snapshot, requests, visible).await?;
 
     // The prefilter runs over what just landed, so a sense first minted by
     // this call is compared too. A failure here leaves the senses written
