@@ -554,7 +554,10 @@ describe("rpc client", () => {
   it("keeps the failed board read visible when cancellation is unavailable on an old desktop", async () => {
     const client = createRpcClient(socket, BOUND);
     try {
-      const result = client.invoke("hylla_kanban_board_since").catch(String);
+      installRpcLink(client);
+      mockIPC((cmd, args) => client.invoke(cmd, args));
+      const result = tauriInvoke("hylla_kanban_board_since").catch(String);
+      await vi.waitFor(() => expect(socket.sent).toHaveLength(1));
       socket.deliver({
         kind: "OK_SPLIT",
         id: socket.sent[0].id,
@@ -587,7 +590,61 @@ describe("rpc client", () => {
     }
   });
 
-  it("retries a stalled last part at its offset and accepts the original reply after the desktop freed it", async () => {
+  it.each([
+    true,
+    false,
+  ])("negotiated release is best effort; valid payload: %s", async (valid) => {
+    const client = createRpcClient(socket, { ...BOUND, acceptSplits: true });
+    try {
+      socket.deliver({
+        kind: "OK_JSON",
+        id: socket.sent[0].id,
+        value: { explicit_release: true },
+      });
+      await Promise.resolve();
+      const result = client.invoke("hylla_kanban_board_since").catch(String);
+      const bytes = new TextEncoder().encode("1");
+      socket.deliver({
+        kind: "OK_SPLIT",
+        id: socket.sent[1].id,
+        split: {
+          kind: "json",
+          token: 7,
+          total_bytes: 1,
+          part_bytes: 1,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+        },
+      });
+      expect(socket.sent[2]).toMatchObject({
+        cmd: "rpc_part",
+        args: { keep_until_release: true },
+      });
+      if (valid)
+        socket.deliver({ kind: "OK_RAW", id: socket.sent[2].id, bytes });
+      else
+        socket.deliver({
+          kind: "ERR",
+          id: socket.sent[2].id,
+          message: "Original part error",
+        });
+      await vi.waitFor(() =>
+        expect(socket.sent[3]).toMatchObject({
+          cmd: "rpc_parts_cancel",
+          args: { token: 7 },
+        }),
+      );
+      socket.deliver({
+        kind: "ERR",
+        id: socket.sent[3].id,
+        message: "Release failed",
+      });
+      expect(await result).toEqual(valid ? 1 : "Original part error");
+    } finally {
+      client.close();
+    }
+  });
+
+  it("waits for the original final part without queuing a duplicate", async () => {
     vi.useFakeTimers();
     const client = createRpcClient(socket, BOUND);
     try {
@@ -611,12 +668,7 @@ describe("rpc client", () => {
       });
       await vi.advanceTimersByTimeAsync(10_001);
       const original = socket.sent[2];
-      const retry = socket.sent[3];
-      expect(retry).toMatchObject({
-        cmd: "rpc_part",
-        args: { token: 7, offset: 2 },
-      });
-      socket.deliver({ kind: "ERR", id: retry.id, message: "held_reply_gone" });
+      expect(socket.sent).toHaveLength(3);
       socket.deliver({
         kind: "OK_RAW",
         id: original.id,

@@ -1,9 +1,38 @@
 // @vitest-environment jsdom
 import { desktop } from "@/features/kanban/desktop.test-support";
+import { BoardRequestPending } from "@/lib/remote/boardTransfer";
 import { setRemoteInvoker } from "@/mobile/ipc/routes";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { expect, it, vi } from "vitest";
 import { BoardReader } from "./boardReader";
+
+it("does not exhaust retries when the previous board request is still pending", async () => {
+  vi.useFakeTimers();
+  let busy = true;
+  const d = desktop({
+    hylla_kanban_board: () => {
+      if (busy) throw new BoardRequestPending();
+      return { columns: [], runs: [], cards: [], free_cards: [] };
+    },
+  });
+  setRemoteInvoker(async () => {
+    throw new Error("unused");
+  });
+  const reader = new BoardReader(d.client);
+  const stop = reader.watch(() => {}, 1000);
+  try {
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(reader.current.misses).toBe(0);
+    busy = false;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reader.current.reads).toBe(1);
+  } finally {
+    stop();
+    setRemoteInvoker(null);
+    clearMocks();
+    vi.useRealTimers();
+  }
+});
 
 it("stops polling after three failed phone reads and resumes on manual retry", async () => {
   vi.useFakeTimers();
@@ -28,6 +57,8 @@ it("stops polling after three failed phone reads and resumes on manual retry", a
     await vi.advanceTimersByTimeAsync(60_000);
     expect(d.calls("hylla_kanban_board_since")).toHaveLength(3);
     expect(reader.current.retryStopped).toBe(true);
+    await expect(reader.read()).rejects.toBeInstanceOf(Error);
+    expect(d.calls("hylla_kanban_board_since")).toHaveLength(4);
     down = false;
     expect(await reader.refresh()).toBe(true);
     expect(reader.current.board?.columns[0]?.name).toBe("Ready");

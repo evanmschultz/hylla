@@ -513,7 +513,9 @@ function invokeFailure(cause: unknown): HyllaClientError {
       ? cause
       : isLinkFailure(cause)
         ? LINK_DOWN
-        : UNWORDED);
+        : cause instanceof Error && cause.message.trim()
+          ? cause.message
+          : UNWORDED);
   return new HyllaClientError("tauri", message, { cause, body });
 }
 

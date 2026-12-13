@@ -10,7 +10,7 @@ import {
   type InvokeOptions,
   SERIALIZE_TO_IPC_FN,
 } from "@tauri-apps/api/core";
-import { beginBoardTransfer } from "./boardTransfer";
+import { BoardRequestPending, beginBoardTransfer } from "./boardTransfer";
 import type { SendOptions, WebSocketLike } from "./connection";
 import { CLOSE, type CloseInfo, decodeClose } from "./frames";
 import {
@@ -287,15 +287,9 @@ export function createRpcClient(
           await (cmd === BOARD_CMD
             ? boardPage(page).catch((error: unknown) => {
                 if (!(error instanceof BoardPageTimeout) || ended) throw error;
-                // The final part frees the token. Its late original can still win
-                // when the retry finds the desktop has already released it.
-                const retry = ask();
-                return boardPage(
-                  Promise.race([
-                    page.catch(() => retry),
-                    retry.catch(() => page),
-                  ]),
-                );
+                // Replies arrive in order. Another request for this offset can
+                // only queue behind the original and delay the next part.
+                return boardPage(page);
               })
             : page),
         );
@@ -347,7 +341,11 @@ export function createRpcClient(
       );
     }
     if (retain)
-      await boardPage(invoke("rpc_parts_cancel", { token: split.token }, send));
+      void boardPage(
+        invoke("rpc_parts_cancel", { token: split.token }, send),
+      ).catch((cause: unknown) =>
+        console.warn("board: could not release the verified reply", cause),
+      );
     if (split.kind === "raw") return body.buffer;
     try {
       return JSON.parse(utf8Strict.decode(body));
@@ -526,9 +524,7 @@ export function createRpcClient(
     return new Promise<T>((resolve, reject) => {
       if (cmd === BOARD_CMD) {
         if (boardStart !== null) {
-          reject(
-            new Error("The previous board request is still at the computer."),
-          );
+          reject(new BoardRequestPending());
           return;
         }
         boardStart = {

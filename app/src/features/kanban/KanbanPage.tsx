@@ -1346,7 +1346,7 @@ export default function KanbanPage({
           instead: above the card it takes the room the thread and the reply
           box need, and on a small phone pushes the box off the screen. */}
         <BoardTransferStatus />
-        {(!cardShown || retryStopped) && (
+        {!cardShown && (
           <LoadError
             stopped={retryStopped}
             onRetry={retryStopped ? () => void refresh() : undefined}
@@ -1652,6 +1652,7 @@ export default function KanbanPage({
           boardError={boardError}
           savedStatus={savedStatus}
           loadFailed={boardDown}
+          retryBoard={retryStopped ? () => void refresh() : undefined}
           feedFailed={feedDown}
           writesOff={writesOff}
         />

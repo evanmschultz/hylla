@@ -1,3 +1,9 @@
+export class BoardRequestPending extends Error {
+  constructor() {
+    super("The previous board request is still at the computer.");
+  }
+}
+
 type Progress = { received: number; total: number };
 let current: Progress | null = null;
 let owner: symbol | null = null;
