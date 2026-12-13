@@ -1,0 +1,100 @@
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import * as React from "react";
+
+type Loss = { address: string; tailscale: boolean };
+const openPairing = () => openSettingsWindow("pairing");
+export function AddressLoss({
+  changeAddress = openPairing,
+}: {
+  changeAddress?: () => Promise<void>;
+}) {
+  const [loss, setLoss] = React.useState<Loss | null>(null);
+  const [dismissed, setDismissed] = React.useState<string | null>(null);
+  const [problem, setProblem] = React.useState(false);
+  const button = React.useRef<HTMLButtonElement>(null);
+  React.useEffect(() => {
+    let live = true;
+    let revision = 0;
+    async function refresh() {
+      const mine = ++revision;
+      const view = await invoke<{ addressLoss: Loss | null }>(
+        "remote_link_settings_show",
+      );
+      if (!live || mine !== revision) return;
+      setLoss(view.addressLoss ?? null);
+      if (!view.addressLoss) {
+        setDismissed(null);
+        setProblem(false);
+      }
+    }
+    const read = () => {
+      void refresh().catch(() =>
+        console.warn("Could not read phone link address status"),
+      );
+    };
+    const stop = listen("hylla://phone-address-changed", read);
+    void stop.then(
+      () => {
+        if (live) read();
+      },
+      () => {
+        if (live) read();
+      },
+    );
+    return () => {
+      live = false;
+      void stop.then(
+        (off) => off(),
+        () => {},
+      );
+    };
+  }, []);
+  if (!loss || dismissed === loss.address) return null;
+  return (
+    <AlertDialog
+      open
+      onOpenChange={(open) => {
+        if (!open) setDismissed(loss.address);
+      }}
+    >
+      <AlertDialogContent
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          button.current?.focus();
+        }}
+      >
+        <AlertDialogTitle>This computer’s address changed</AlertDialogTitle>
+        <AlertDialogDescription>
+          The phone link can no longer use {loss.address}.{" "}
+          {loss.tailscale
+            ? "Paired devices can still connect over Tailscale."
+            : "The phone link is not listening on Tailscale."}{" "}
+          Choose a new address in Pairing settings.
+        </AlertDialogDescription>
+        {problem && (
+          <p role="alert">Could not open Pairing settings. Try again.</p>
+        )}
+        <Button
+          ref={button}
+          onClick={() => {
+            void changeAddress().then(
+              () => setDismissed(loss.address),
+              () => setProblem(true),
+            );
+          }}
+        >
+          Change address
+        </Button>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}

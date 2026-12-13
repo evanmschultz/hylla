@@ -356,6 +356,7 @@ struct Slot {
     /// Why the declared address could not be listened on when something
     /// needed it; cleared once it is, or once nothing needs it.
     bind_fault: Option<String>,
+    address_loss: Option<AddressLoss>,
 }
 
 impl Slot {
@@ -374,6 +375,7 @@ impl Slot {
             listen: None,
             candidates: Vec::new(),
             bind_fault: None,
+            address_loss: None,
         }
     }
 
@@ -671,6 +673,15 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         self.server.lock().await.applied.as_ref() != Some(&read)
     }
 
+    fn address_loss(&self, slot: &mut Slot, loss: Option<AddressLoss>) {
+        if slot.address_loss != loss {
+            slot.address_loss = loss;
+            if let Err(e) = self.app.emit("hylla://phone-address-changed", ()) {
+                log::warn!("phone link: could not announce address change: {e}");
+            }
+        }
+    }
+
     /// Reads the row and applies it when it differs from what is served. An
     /// absent row is the link off; an unreadable one takes the link down.
     async fn load(&self) -> Result<(), HostError> {
@@ -705,6 +716,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
             slot.listen = None;
             slot.candidates = Vec::new();
             slot.bind_fault = None;
+            self.address_loss(&mut slot, None);
             slot.applied_count = slot.applied_count.wrapping_add(1);
             if slot.settings_poll.is_none() {
                 slot.settings_poll = shipped_settings_poll();
@@ -749,6 +761,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         slot.listen = None;
         slot.candidates = Vec::new();
         slot.bind_fault = None;
+        self.address_loss(&mut slot, None);
         slot.applied_count = slot.applied_count.wrapping_add(1);
         slot.cascade = hylla_config::Cascade::new();
         let Some(link) = link else {
@@ -950,6 +963,16 @@ impl<R: tauri::Runtime> RemoteHost<R> {
                 .candidates
                 .iter()
                 .any(|(addr, route)| *addr == listen && route.is_some());
+        let loss = unrouted.then(|| {
+            let bound = server.bound();
+            AddressLoss {
+                address: listen,
+                tailscale: slot.candidates.iter().any(|(addr, route)| {
+                    *route == Some(hylla_settings::Route::Tailscale) && bound.contains(addr)
+                }),
+            }
+        });
+        self.address_loss(slot, loss);
         slot.bind_fault = None;
         let fault = match fault {
             Some(failed) => HostError::Remote(Box::new(failed)),
@@ -1719,6 +1742,12 @@ fn remote_pair_answered_in(
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+struct AddressLoss {
+    address: std::net::SocketAddr,
+    tailscale: bool,
+}
+
 /// The phone link as settings.db holds it, and the choices the panel offers.
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1736,6 +1765,7 @@ struct PhoneLinkSettingsView {
     /// A listener came up for this row and is gone: it stopped, rather than
     /// never started.
     stopped: bool,
+    address_loss: Option<AddressLoss>,
     /// Why a link that is on is not listening, in words for the switch's line.
     problem: Option<String>,
     /// What the shipped row holds, for a panel with no row to start from.
@@ -1804,9 +1834,14 @@ impl<R: tauri::Runtime> RemoteHost<R> {
             }
             Err(e) => return Err(SaveRefused::one(e)),
         };
-        let (listening, listened, bind_fault) = {
+        let (listening, listened, bind_fault, address_loss) = {
             let slot = self.server.lock().await;
-            (slot.listening(), slot.listened, slot.bind_fault.clone())
+            (
+                slot.listening(),
+                slot.listened,
+                slot.bind_fault.clone(),
+                slot.address_loss.clone(),
+            )
         };
         let asked = settings.as_ref().is_some_and(|s| s.enabled);
         let stopped = asked && listened && !listening && bind_fault.is_none();
@@ -1822,6 +1857,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         Ok(PhoneLinkSettingsView {
             settings,
             missing_shipped,
+            address_loss,
             unreadable,
             listening,
             stopped,
