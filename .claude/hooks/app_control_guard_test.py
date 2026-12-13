@@ -775,12 +775,21 @@ def wired_guards(matcher_has: str) -> list[str] | None:
     return None
 
 
-def through_fail_closed(event: dict, guards: list[str]) -> str:
+def through_fail_closed(event: dict, guards: list[str], *, role: str | None = None,
+                        with_reason: bool = False) -> str:
     # Without these the runner would send a real attention alert to the terminal running the suite.
     env = {k: v for k, v in os.environ.items() if k not in ("HYLLA_TERMINAL", "TMUX", "TMUX_PANE")}
+    if role is not None:
+        env['HYLLA_AGENT_TYPE'] = role
     run = subprocess.run([sys.executable, "-B", str(FAIL_CLOSED), *guards],
                          input=json.dumps(event), capture_output=True, text=True, timeout=60,
                          env=env)
+    if with_reason and run.returncode == 0:
+        if not run.stdout.strip():
+            return ''
+        decision = json.loads(run.stdout)['hookSpecificOutput']
+        if decision['permissionDecision'] == 'deny':
+            return decision['permissionDecisionReason']
     if run.returncode == 2 or (run.returncode == 0 and '"deny"' in run.stdout):
         return "deny"
     if run.returncode == 0 and not run.stdout.strip():
@@ -831,6 +840,10 @@ def wiring_cases(d: Data, failures: list[str]) -> None:
 
 
 def cargo_terminal_cases(failures: list[str]) -> None:
+    guards = wired_guards('Bash')
+    if not guards or 'app_control_guard.py' not in guards:
+        failures.append('Cargo cases require the wired Bash guard')
+        return
     with tempfile.TemporaryDirectory() as temp:
         other = Path(temp)
         (other / 'Cargo.toml').write_text('[package]\nname="hylla"\nversion="0.1.0"\n')
@@ -847,7 +860,8 @@ def cargo_terminal_cases(failures: list[str]) -> None:
                     ('builder', REPO, f'cargo run -p other -- {action}', ''),
                     ('builder', REPO, f'cargo run {selector} -- terminal list', ''),
                 ]:
-                    got = reason(text, cwd=cwd, env={**os.environ, 'HYLLA_AGENT_TYPE': role})
+                    event = {'tool_name': 'Bash', 'tool_input': {'command': text}, 'cwd': str(cwd)}
+                    got = through_fail_closed(event, guards, role=role, with_reason=True)
                     if got != want:
                         failures.append(f'{role} {cwd} {text}: expected {want!r}, got {got!r}')
 
