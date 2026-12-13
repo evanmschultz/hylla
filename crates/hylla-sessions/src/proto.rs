@@ -232,6 +232,10 @@ pub enum Tag {
     /// Client → daemon after an [`Tag::IngestAsk`], no payload: stop the
     /// ingest. Its answer still comes. A connection that closes stops it too.
     IngestCancel = 52,
+    /// Client → daemon after `Hello`: [`TerminalStartAsk`].
+    TerminalStart = 53,
+    /// Daemon → client: [`TerminalStartAnswer`], then the connection closes.
+    TerminalStarted = 54,
 }
 
 impl Tag {
@@ -260,6 +264,8 @@ impl Tag {
             50 => Self::IngestProgress,
             51 => Self::IngestAnswer,
             52 => Self::IngestCancel,
+            53 => Self::TerminalStart,
+            54 => Self::TerminalStarted,
             1 => Self::Open,
             2 => Self::Input,
             3 => Self::Resize,
@@ -367,6 +373,9 @@ pub struct Open {
     /// across a handover too. `None` for an ordinary terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
+    /// The destination the launch asked for; absent leaves the choice to the desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_space: Option<String>,
     /// The person's own name for the session, held to the rule a [`Rename`]
     /// is held to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -512,6 +521,9 @@ pub struct Listed {
     /// ordinary terminal.
     #[serde(default)]
     pub space: Option<String>,
+    /// The destination the launch asked for, independent of the space holding the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_space: Option<String>,
     /// The project it is nested in; `None` for this computer's one project.
     #[serde(default)]
     pub project: Option<String>,
@@ -564,6 +576,47 @@ pub struct Exited {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refused {
     pub message: String,
+}
+
+/// A board shell line or the literal words supplied to the CLI.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TerminalStartCommand {
+    Shell(String),
+    Words(Vec<String>),
+}
+
+/// Open a named terminal and run a command. `asker` is a label, not a credential.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalStartAsk {
+    pub name: String,
+    pub folder: String,
+    pub command: TerminalStartCommand,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asker: Option<String>,
+}
+
+/// What the host knows about the command. A refusal means nothing started.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum TerminalStartAnswer {
+    Opened {
+        terminal: u32,
+        other_same_name: Vec<u32>,
+    },
+    Refused {
+        code: String,
+        words: String,
+    },
+    /// The terminal opened, but the host cannot confirm the command started.
+    Unknown {
+        terminal: u32,
+        other_same_name: Vec<u32>,
+        words: String,
+    },
 }
 
 /// Start an agent of a type in a new tab. No `Debug`: the prompt must never
@@ -1052,22 +1105,22 @@ mod tests {
         assert_eq!(Tag::from_byte(49), Some(Tag::IngestAsk));
     }
 
-    /// It fails when a tag of the ingest ask is not read back as itself, when
-    /// one takes a byte another tag already has, or when the first byte after
-    /// them is read as a tag.
+    /// Ingest and terminal start must not claim each other's wire bytes.
     #[test]
-    fn the_ingest_tags_read_back_and_the_first_free_byte_is_not_a_tag() {
+    fn ingest_and_terminal_start_tags_read_back_and_leave_the_next_byte_free() {
         let tags = [
             Tag::IngestAsk,
             Tag::IngestProgress,
             Tag::IngestAnswer,
             Tag::IngestCancel,
+            Tag::TerminalStart,
+            Tag::TerminalStarted,
         ];
         for tag in tags {
             assert_eq!(Tag::from_byte(tag as u8), Some(tag));
         }
-        assert_eq!(tags.map(|tag| tag as u8), [49, 50, 51, 52]);
-        assert_eq!(Tag::from_byte(53), None);
+        assert_eq!(tags.map(|tag| tag as u8), [49, 50, 51, 52, 53, 54]);
+        assert_eq!(Tag::from_byte(55), None);
     }
 
     /// It fails when an ingest ask loses a field on the way through the wire,

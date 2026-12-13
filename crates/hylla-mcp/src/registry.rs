@@ -854,6 +854,17 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     ToolSpec {
+        wire_name: "hylla_terminal_start",
+        summary: "Starts a command in a named desktop terminal in an absolute folder. The log \
+                  retains the command; do not include literal secrets. Returns its number and \
+                  the numbers of other terminals with that name. Only a session whose locked \
+                  board name belongs to an agent of a type that keeps this tool may call it.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
         wire_name: "hylla_terminal_close",
         summary: "Ends one of the desktop's terminals by its number. Its shell and everything \
                   running in it are hung up, as when its window closes, and whatever ignores the \
@@ -1876,6 +1887,7 @@ mod tests {
             "hylla_admin_phone_link_network_check_get",
             "hylla_admin_phone_link_network_check_set",
             "hylla_terminal_list",
+            "hylla_terminal_start",
             "hylla_terminal_close",
             "hylla_agent_launch",
             "hylla_board_get",
@@ -2078,6 +2090,7 @@ mod tests {
             ("hylla_admin_phone_link_network_check_get", Sm),
             ("hylla_admin_phone_link_network_check_set", Sm),
             ("hylla_terminal_list", Sm),
+            ("hylla_terminal_start", Sm),
             ("hylla_terminal_close", Sm),
             ("hylla_agent_launch", Sm),
             ("hylla_card_get", O),
