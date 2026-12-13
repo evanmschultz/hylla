@@ -382,6 +382,7 @@ const CANCEL_PARTS_CMD: &str = "rpc_parts_cancel";
 /// answers. Answered with the part size; taken before any later call on the
 /// connection is read, so every answer after it may be split.
 const SPLIT_ACCEPT_CMD: &str = "rpc_split_accept";
+const BOARD_READ_CMD: &str = "hylla_kanban_board_since";
 
 /// True for the calls that belong to the link itself rather than to a
 /// command: they read or shape only answers to calls the allowlist already
@@ -792,10 +793,20 @@ async fn run_call(rpc: Arc<Dispatcher>, call: PhoneFrame, out: Outbound) {
             body,
         } => (id, cmd, Args::Raw { headers, body }),
     };
-    let outcome = AssertUnwindSafe(rpc.dispatch(&cmd, args, out.clone()))
-        .catch_unwind()
-        .await
-        .unwrap_or_else(|_| Err(format!("{cmd:?} panicked on the desktop")));
+    let dispatch = rpc.dispatch(&cmd, args, out.clone());
+    let outcome = AssertUnwindSafe(async {
+        if cmd == BOARD_READ_CMD {
+            let wait = std::time::Duration::from_millis(rpc.parts.board_start_wait_ms as u64);
+            tokio::time::timeout(wait, dispatch)
+                .await
+                .unwrap_or_else(|_| Err("The board took too long to answer.".to_owned()))
+        } else {
+            dispatch.await
+        }
+    })
+    .catch_unwind()
+    .await
+    .unwrap_or_else(|_| Err(format!("{cmd:?} panicked on the desktop")));
     answer(&out, id, outcome);
 }
 
@@ -943,7 +954,7 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
         }
         let board_slot = match &call {
             PhoneFrame::Call { id, cmd, .. } | PhoneFrame::CallRaw { id, cmd, .. }
-                if cmd == "hylla_kanban_board_since" =>
+                if cmd == BOARD_READ_CMD =>
             {
                 if board_task.upgrade().is_some() {
                     answer(&out, *id, Err("The board is busy.".to_owned()));
@@ -1641,6 +1652,26 @@ mod tests {
         assert!(replies.contains(&ok(3, "released")) && replies.contains(&ok(1, "waited")));
         gates.gate.notify_one();
         assert_eq!(call(&mut ws, plain(4, BOARD)).await, ok(4, "waited"));
+    }
+
+    #[tokio::test]
+    async fn a_stalled_board_call_expires_and_the_same_connection_can_read_again() {
+        const BOARD: &str = "hylla_kanban_board_since";
+        let _fresh = testing::fresh();
+        let (mut rpc, gates) = gated(CallLimits {
+            outbound_frames: 4,
+            concurrent_calls: 2,
+        });
+        rpc.parts.board_start_wait_ms = 100;
+        let wait = rpc.arms.remove("wait").expect("the gated handler");
+        rpc.arms.insert(BOARD, wait);
+        rpc.allow.exact.insert(BOARD.to_owned());
+        let bare = serve_bare(rpc).await;
+        let mut ws = bare.phone().await;
+        let expired = call(&mut ws, plain(1, BOARD)).await;
+        assert!(err_naming(&expired, 1, &["too long"]), "{expired:?}");
+        gates.gate.notify_one();
+        assert_eq!(call(&mut ws, plain(2, BOARD)).await, ok(2, "waited"));
     }
 
     #[tokio::test]
