@@ -49,7 +49,7 @@
     ":host{all:initial}",
     ".wrap{--bg:rgba(255,255,255,.86);--panel:#fbfaf8;--fg:#1d1d1f;--muted:#6b6b70;--line:rgba(0,0,0,.09);--accent:#3a5bd9;--hover:rgba(58,91,217,.07);--shadow:0 18px 48px rgba(20,20,40,.16),0 2px 6px rgba(20,20,40,.08);",
     "font:15px/1.4 -apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',system-ui,sans-serif;color:var(--fg);-webkit-font-smoothing:antialiased}",
-    "@media (prefers-color-scheme:dark){.wrap{--bg:rgba(32,32,36,.82);--panel:#1c1c20;--fg:#ececf0;--muted:#9a9aa3;--line:rgba(255,255,255,.1);--accent:#8ea4ff;--hover:rgba(142,164,255,.1);--shadow:0 18px 48px rgba(0,0,0,.5),0 2px 6px rgba(0,0,0,.4)}}",
+    ".wrap.dark{--bg:rgba(32,32,36,.82);--panel:#1c1c20;--fg:#ececf0;--muted:#9a9aa3;--line:rgba(255,255,255,.1);--accent:#8ea4ff;--hover:rgba(142,164,255,.1);--shadow:0 18px 48px rgba(0,0,0,.5),0 2px 6px rgba(0,0,0,.4)}",
     ".scrim{display:none;position:fixed;inset:0;z-index:2147483645;background:transparent;-webkit-tap-highlight-color:transparent;touch-action:none}",
     ".open .scrim{display:block}",
     "button.btn{position:fixed;top:max(10px,env(safe-area-inset-top));right:max(10px,env(safe-area-inset-right));z-index:2147483646;width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:var(--bg);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);box-shadow:0 2px 10px rgba(0,0,0,.08);display:grid;place-items:center;cursor:pointer;padding:0;color:var(--fg);-webkit-tap-highlight-color:transparent;transition:box-shadow .2s ease}",
@@ -90,6 +90,16 @@
     const root                           = host.attachShadow ? host.attachShadow({ mode: "closed" }) : host;
     const style = el("style", null, CSS);
     const wrap = el("div", { "class": "wrap" });
+    const scheme = matchMedia('(prefers-color-scheme: dark)');
+    function syncScheme()       {
+      const theme = document.documentElement.dataset.theme;
+      const dark = theme === 'dark' || (theme !== 'light' && scheme.matches);
+      wrap.classList.toggle('dark', dark);
+      host.style.colorScheme = dark ? 'dark' : 'light';
+    }
+    syncScheme();
+    new MutationObserver(syncScheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    scheme.addEventListener('change', syncScheme);
     const scrim = el("div", { "class": "scrim", "aria-hidden": "true" });
 
     const btn = el("button", { "class": "btn", type: "button", "aria-label": "Switch explainer", "aria-expanded": "false", "aria-controls": "hylla-switcher-panel", "aria-haspopup": "true" });
@@ -113,6 +123,7 @@
     const homeA = el("a", { href: "../index.html" }, "All five, side by side");
     home.appendChild(homeA);
     panel.appendChild(home);
+    panel.appendChild(el('slot', { name: 'appearance' }));
 
     function syncHash()       {
       links.forEach(function (a) { a.href = "../" + a.getAttribute("data-folder") + "/index.html" + (location.hash || ""); });
