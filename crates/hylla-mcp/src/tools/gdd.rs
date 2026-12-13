@@ -5101,7 +5101,7 @@ impl HyllaServer {
     ) -> Result<(), GddToolError> {
         let repo = gix::open_opts(
             std::path::Path::new(repo_path),
-            gix::open::Options::isolated(),
+            gix::open::Options::isolated().config_overrides(["core.useReplaceRefs=false"]),
         )
         .map_err(|e| match e {
             err if repo_not_found(&err) => GddToolError::NotAGitRepo {
@@ -5710,7 +5710,7 @@ fn git_commit_session(
     // as an absent worktree (wrap-with-context, never discard the cause).
     let repo = gix::open_opts(
         std::path::Path::new(repo_path),
-        gix::open::Options::isolated(),
+        gix::open::Options::isolated().config_overrides(["core.useReplaceRefs=false"]),
     )
     .map_err(|e| match e {
         err if repo_not_found(&err) => GddToolError::NotAGitRepo {
@@ -6092,7 +6092,7 @@ fn git_restore_session(
 ) -> Result<Vec<String>, GddToolError> {
     let repo = gix::open_opts(
         std::path::Path::new(repo_path),
-        gix::open::Options::isolated(),
+        gix::open::Options::isolated().config_overrides(["core.useReplaceRefs=false"]),
     )
     .map_err(|e| match e {
         err if repo_not_found(&err) => GddToolError::NotAGitRepo {
@@ -8009,6 +8009,72 @@ mod tests {
             .await
             .expect("session-1 edit → working(1, 1)");
         (server, dir, artifact, id)
+    }
+
+    #[tokio::test]
+    async fn tools_gdd_commit_preserves_untouched_head_blob() {
+        let (server, dir, artifact, _) = commit_fixture().await;
+        let git = gix::open(dir.path()).unwrap();
+        let empty = git.head_tree_id_or_empty().unwrap().detach();
+        let kept = git.write_blob(b"keep me\n").unwrap().detach();
+        let mut editor = git.edit_tree(empty).unwrap();
+        editor
+            .upsert("notes.txt", gix::object::tree::EntryKind::Blob, kept)
+            .unwrap();
+        let original = editor.write().unwrap().detach();
+        let sig = gix::actor::SignatureRef {
+            name: "Test".into(),
+            email: "test@example.invalid".into(),
+            time: "0 +0000",
+        };
+        let head = git
+            .commit_as(
+                sig,
+                sig,
+                "HEAD",
+                "base",
+                original,
+                Vec::<gix::ObjectId>::new(),
+            )
+            .unwrap()
+            .detach();
+        git.commit_as(
+            sig,
+            sig,
+            format!("refs/replace/{head}").as_str(),
+            "alternate view",
+            empty,
+            Vec::<gix::ObjectId>::new(),
+        )
+        .unwrap();
+        let control = gix::open_opts(dir.path(), gix::open::Options::isolated()).unwrap();
+        assert_eq!(
+            control
+                .find_commit(head)
+                .unwrap()
+                .tree_id()
+                .unwrap()
+                .detach(),
+            empty
+        );
+
+        let mut params = commit_params(&artifact, &repo(&dir));
+        params.allow_dirty = true;
+        let out = server.run_gdd_commit(params).await.unwrap();
+        let hash: gix::ObjectId = out.commit.unwrap().parse().unwrap();
+        let tree = git.find_commit(hash).unwrap().tree().unwrap();
+        assert_eq!(tree.find_entry("notes.txt").unwrap().object_id(), kept);
+    }
+
+    #[tokio::test]
+    async fn tools_gdd_commit_reports_non_repository_root() {
+        let (server, dir, artifact, _) = commit_fixture().await;
+        std::fs::rename(dir.path().join(".git"), dir.path().join("saved-git")).unwrap();
+        let err = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, GddToolError::NotAGitRepo { .. }), "{err:?}");
     }
 
     /// HAPPY PATH: edit → commit records the hash → the band promotes to

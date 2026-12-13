@@ -37,7 +37,7 @@ pub(crate) struct Pinned {
     pub path: Option<OsString>,
 }
 
-/// `3.14` of the pin `3.14.10`.
+/// `3.14` of the pin `3.14.11`.
 fn minor(pin: &str) -> &str {
     pin.rsplit_once('.').map_or(pin, |(minor, _)| minor)
 }
@@ -77,7 +77,7 @@ fn candidates(pin: &str, path: Option<&OsStr>, known: &[PathBuf]) -> Vec<PathBuf
 }
 
 /// The interpreter a candidate's report names, when the version it reports is `pin` exactly: a
-/// prefix such as `3.14.1` of `3.14.10`, or `3.14.100`, is another version.
+/// prefix such as `3.14.1` of `3.14.11`, or `3.14.110`, is another version.
 pub(crate) fn read_report(stdout: &[u8], pin: &str) -> Option<PathBuf> {
     let text = std::str::from_utf8(stdout).ok()?;
     let mut lines = text.lines();
@@ -254,7 +254,7 @@ mod tests {
 
     use super::*;
 
-    const PIN: &str = "3.14.10";
+    const PIN: &str = "3.14.11";
 
     /// An executable file at `dir/name`, so a candidate there counts as present.
     fn exe(dir: &Path, name: &str) -> PathBuf {
@@ -348,10 +348,10 @@ mod tests {
             .find(Some(&path), std::slice::from_ref(&known))
             .unwrap_err();
         for want in [
-            "CPython 3.14.10",
+            "CPython 3.14.11",
             &other.display().to_string(),
             &known.display().to_string(),
-            "install CPython 3.14.10",
+            "install CPython 3.14.11",
             "python@3.14",
             "lint",
         ] {
@@ -375,17 +375,17 @@ mod tests {
     fn only_an_exact_version_with_an_absolute_interpreter_is_the_pin() {
         let read = |text: &str| read_report(text.as_bytes(), PIN);
         assert_eq!(
-            read("3.14.10\n/opt/x/bin/python3.14\n"),
+            read("3.14.11\n/opt/x/bin/python3.14\n"),
             Some(PathBuf::from("/opt/x/bin/python3.14"))
         );
         for refused in [
-            "3.14.100\n/opt/x/bin/python3.14\n",
+            "3.14.110\n/opt/x/bin/python3.14\n",
             "3.14.1\n/opt/x/bin/python3.14\n",
             "3.14.9\n/opt/x/bin/python3.14\n",
-            "Python 3.14.10\n/opt/x/bin/python3.14\n",
-            "3.14.10\nbin/python3.14\n",
-            "3.14.10\n\n",
-            "3.14.10\n",
+            "Python 3.14.11\n/opt/x/bin/python3.14\n",
+            "3.14.11\nbin/python3.14\n",
+            "3.14.11\n\n",
+            "3.14.11\n",
             "",
         ] {
             assert_eq!(read(refused), None, "{refused:?}");
@@ -404,7 +404,7 @@ mod tests {
             ));
             Ok(Output {
                 status: std::process::ExitStatus::from_raw(0),
-                stdout: b"3.14.10\n/real/python3.14\n".to_vec(),
+                stdout: b"3.14.11\n/real/python3.14\n".to_vec(),
                 stderr: Vec::new(),
             })
         };
@@ -421,7 +421,7 @@ mod tests {
         let mut output = |_: &mut Command| {
             Ok(Output {
                 status: std::process::ExitStatus::from_raw(1 << 8),
-                stdout: b"3.14.10\n/real/python3.14\n".to_vec(),
+                stdout: b"3.14.11\n/real/python3.14\n".to_vec(),
                 stderr: Vec::new(),
             })
         };
@@ -519,7 +519,7 @@ mod tests {
             &program.display().to_string(),
             &a.display().to_string(),
             &gone.display().to_string(),
-            "install CPython 3.14.10",
+            "install CPython 3.14.11",
         ] {
             assert!(why.contains(want), "{want}: {why}");
         }
