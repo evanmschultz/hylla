@@ -34,6 +34,7 @@ export function LoadError({
   title,
   error,
   waiting = false,
+  stopped = false,
   onRetry,
 }: {
   testId: string;
@@ -41,6 +42,7 @@ export function LoadError({
   /** Why the read failed, or null where it did not. */
   error: string | null;
   waiting?: boolean;
+  stopped?: boolean;
   onRetry?: () => void;
 }): ReactElement | null {
   if (error === null && waiting)
@@ -57,7 +59,9 @@ export function LoadError({
       <AlertDescription>
         {waiting
           ? `${endSentence(error)} Still waiting for an answer.`
-          : `${error} — retrying…`}
+          : stopped
+            ? `${endSentence(error)} Automatic retries stopped. Try again when you’re ready.`
+            : `${error} — retrying…`}
       </AlertDescription>
       {onRetry !== undefined && !waiting && (
         <Button
