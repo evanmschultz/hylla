@@ -23,7 +23,7 @@ thiserror = { workspace = true }
 
 # The ingest's writer cache is sized by the machine's physical memory.
 [target.'cfg(unix)'.dependencies]
-libc = "=0.2.186"
+libc = "=0.2.191"
 
 [dev-dependencies]
 # Schedule a second opener's commit at the table lookup, without timing a race.
