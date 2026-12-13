@@ -79,6 +79,21 @@ pub fn validate_board_channel_author(value: &str) -> Result<(), ConfigError> {
 /// The board name of the person the board notifies. It is never a session's name.
 pub const BOARD_PERSON: &str = "developer";
 
+/// The author of Hylla's own board notices, never a session or an alias.
+pub const BOARD_SYSTEM: &str = "system";
+
+/// Why a spelling cannot be bound, claimed or used as a board alias.
+#[must_use]
+pub fn board_name_refusal(name: &str) -> Option<&'static str> {
+    if name == BOARD_SYSTEM {
+        Some("is reserved for Hylla's own board notices")
+    } else if !is_board_name(name) {
+        Some("holds something other than lowercase ASCII letters, digits, '-', '_' and '.'")
+    } else {
+        None
+    }
+}
+
 /// Whether `c` may stand in a board name: an agent's, a person's, or an alias
 /// of either. One set everywhere, so no name can imitate another with
 /// look-alike or invisible characters.
