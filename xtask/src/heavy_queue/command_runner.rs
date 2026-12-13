@@ -2651,9 +2651,9 @@ fn poll_exit(
     }
 }
 
-/// One look of a [`Boundary::Run`] run's owner while its leader lives: the tracked set grows,
-/// what the leader's group signals already reached is noted from that reading, and once the run is
-/// being stopped each straggler gets its own SIGTERM, and its SIGKILL after the grace when a
+/// The owner of a [`Boundary::Run`] scans before signalling so it can track children while their
+/// leader lives. After a group signal, `watch_run` scans again to check which children are still
+/// in the group. Once the run is stopping, each straggler gets its own SIGTERM, and its SIGKILL after the grace when a
 /// SIGKILL of the run is armed or was tried, an operator's stop was accepted, or the run limit
 /// passed. A run is being stopped once its group had its SIGTERM, a cancel was accepted, or the
 /// output bound or the run limit acted, so its stragglers are stopped even when the group's
@@ -5678,6 +5678,32 @@ pub(crate) mod tests {
             Some(&mut run),
         );
         assert_eq!(ended.end, Final::Cancelled(Some(0)));
+        assert_eq!(table.sent, [(1001, libc::SIGTERM)]);
+    }
+
+    #[test]
+    fn a_group_sigterm_reaches_the_stayer_but_the_child_that_left_needs_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, output, _output_end) = held_file(&dir, 0);
+        let (mut table, mut run) = leader_alone();
+        table.procs.insert(1001, proc(LEADER, LEADER, 11));
+        table.procs.insert(1002, proc(LEADER, LEADER, 12));
+        run.scan(&mut table, false);
+        table.procs.insert(1001, proc(LEADER, 1001, 11));
+        let seen = Seen {
+            signals: 1,
+            termed_at: Some(Instant::now()),
+            ..Seen::default()
+        };
+        watch_run(
+            &mut table,
+            &mut run,
+            &seen,
+            &kill_due_only(),
+            &output,
+            KILL_ONLY,
+            true,
+        );
         assert_eq!(table.sent, [(1001, libc::SIGTERM)]);
     }
 
