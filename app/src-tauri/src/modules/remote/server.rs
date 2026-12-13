@@ -252,7 +252,10 @@ impl RemoteServer {
 
     /// Every address listened on now.
     pub fn bound(&self) -> Vec<SocketAddr> {
-        self.held().iter().map(|(addr, _)| *addr).collect()
+        self.held()
+            .iter()
+            .filter_map(|(addr, task)| (!task.is_finished()).then_some(*addr))
+            .collect()
     }
 
     /// The further addresses listened on now, beside the bind.
