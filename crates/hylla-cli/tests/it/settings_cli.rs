@@ -103,6 +103,35 @@ async fn get_reads_a_shipped_agent_type_from_an_existing_unseeded_store() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn settings_accepts_a_model_less_type_when_only_an_optional_component_uses_model() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    seeded(data, true).await;
+    let db = SettingsDb::open(&settings_db(data)).await.unwrap();
+    let builder = db.agent_type_get_by_name("builder").await.unwrap().unwrap();
+    let mut edited = builder.declaration.stated();
+    edited.model = Some(String::new());
+    db.agent_type_upsert(Some(&builder.id), &edited)
+        .await
+        .unwrap();
+    let profile = json!({"before_text":"", "components":[
+        {"component":"claude-program", "optional":false},
+        {"component":"claude-model", "optional":true}
+    ]});
+    settings_set(data, "start_profiles/optional-model", &profile.to_string());
+    settings_set(
+        data,
+        "agent_types/builder",
+        r#"{"start_profile":"optional-model"}"#,
+    );
+    let got = json_out(data, &["get", "agent_types/builder"]);
+    assert_eq!(
+        field(&got, "agent_types/builder.start_profile")["value"],
+        "optional-model"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn agent_type_profile_settings_round_trip() {
     let dir = tempfile::tempdir().expect("tempdir");
     let key = "agent_types/builder";

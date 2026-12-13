@@ -1941,7 +1941,14 @@ impl SettingsDb {
             if let Some(fault) = profile_fault(&stored.before, &stored.components, &words)? {
                 return Err(StartRowsError::Profile { profile, fault });
             }
-            if stored.model.is_empty() && row.declaration.model.is_empty() && words.values().flatten().flatten().any(|part| matches!(part, StartPart::Slot(slot) if slot == "model")) {
+            if stored.model.is_empty()
+                && row.declaration.model.is_empty()
+                && stored.components.iter().filter(|entry| !entry.optional).any(|entry| {
+                    words[&entry.component].iter().flatten().any(|part| {
+                        matches!(part, StartPart::Slot(slot) if slot == "model")
+                    })
+                })
+            {
                 return Err(StartRowsError::Declaration { row: "profile", reason: "the start line needs a model, and neither the profile nor the agent type names one".to_owned() });
             }
             row.declaration.profile = profile.as_str().to_owned();
