@@ -137,6 +137,7 @@ pub fn failure_class(error: &LlmError) -> ModelFailure {
             request("the provider's answer could not be read")
         }
         LlmError::WidthMismatch { .. } => wide("the provider's vectors are not the declared width"),
+        LlmError::ApiKeyUnavailable { .. } => wide("the embedding API key is missing"),
         LlmError::EmbeddingAdmission(_) => ModelFailure::NotSent,
         LlmError::EmbeddingObserver { .. } => wide("the request count could not be kept"),
         _ => wide("the embedding route failed"),

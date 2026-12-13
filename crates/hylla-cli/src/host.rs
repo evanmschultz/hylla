@@ -56,6 +56,7 @@ pub fn main_with(args: Vec<OsString>) -> ExitCode {
     // terminal (card 82aac4a9-1203-46f7-8272-88dd3d0837ad).
     hylla_ingest::content_runtime::read_keys_from_terminal(
         hylla_config::EnvThenLoginShell::login_shell(),
+        hylla_sessions::fork_lock(),
     );
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

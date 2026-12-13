@@ -803,7 +803,7 @@ impl HyllaServer {
         // prefilter, so a server that cannot embed refuses it before the
         // refine lands rather than after.
         if matches!(op, RefineOp::Split { .. } | RefineOp::Repoint { .. }) {
-            self.content_embedding()?;
+            self.content_embedding().await?;
         }
         let outcome = refine_concepts(self.storage(), &op, at).await?;
         // A pair joins senses no artifact expresses both of. A live sense that

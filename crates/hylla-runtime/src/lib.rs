@@ -22,6 +22,8 @@
 //! variants — never primitives, never a match arm here. A missing or malformed declaration is a
 //! typed [`RuntimeError`] surfacing the real cause upward; never a default, never a fallback.
 
+pub use hylla_sessions::fork_lock;
+
 pub mod admission;
 
 /// Agent end: an ended agent's record is ended, then its unfinished duties are marked.

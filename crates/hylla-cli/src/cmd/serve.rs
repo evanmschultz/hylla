@@ -540,11 +540,12 @@ async fn build_parts(
     // serve whatever the declaration's state, and each tool that does refuses
     // with this typed reason when it is called. A vector-less corpus
     // has nowhere for an embedding to land, so it holds that reason too.
-    let content_embedding = width
-        .and_then(|corpus_dim| {
-            hylla_ingest::resolve_content_embedding_runtime(&cascade, &corpus_dim)
-        })
-        .map_err(|why| why.naming_unreadable(&unreadable));
+    let (content_embedding, pending_key) = match width.and_then(|corpus_dim| {
+        hylla_ingest::content_runtime::content_runtime_with_key_read(&cascade, &corpus_dim)
+    }) {
+        Ok((runtime, pending)) => (Ok(runtime), pending),
+        Err(why) => (Err(why.naming_unreadable(&unreadable)), None),
+    };
     // The durable, config-resolved WAL root. Every serve on this data dir
     // shares it, so this one claims its own locked directory under it and
     // recovery replays only the logs of serves that are gone (G2).
@@ -802,6 +803,16 @@ async fn build_parts(
     let server =
         HyllaServer::claiming_gdd_wal(scope, Arc::new(storage), &wal_root, content_embedding)
             .with_context(|| format!("claim this serve's GDD write-ahead log under {wal_root}"))?;
+    let server = match pending_key {
+        Some(key) => server.with_content_key_read(async move {
+            key.ready().await.inspect_err(|cause| {
+                for line in embedding_notice(&BTreeMap::new(), Some(cause), None) {
+                    eprintln!("{line}");
+                }
+            })
+        }),
+        None => server,
+    };
     let server = server
         .with_weights(weights)
         .with_vector_search(vector_search.mode)

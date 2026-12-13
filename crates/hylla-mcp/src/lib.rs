@@ -379,6 +379,9 @@ impl TrustGate {
 )]
 pub struct EmbeddingUnavailable(pub std::sync::Arc<hylla_ingest::ContentRuntimeError>);
 
+type ContentKeyReady =
+    futures::future::Shared<futures::future::BoxFuture<'static, Result<(), EmbeddingUnavailable>>>;
+
 impl EmbeddingUnavailable {
     /// The JSON-RPC refusal: caller-readable, tagged so a client branches on
     /// the tag and never on the sentence, with the typed cause's own name as
@@ -598,6 +601,7 @@ pub struct HyllaServer {
         hylla_ingest::embedding::ContentEmbeddingRuntime,
         std::sync::Arc<hylla_ingest::ContentRuntimeError>,
     >,
+    key_ready: Option<ContentKeyReady>,
     /// The language-server sessions every ingest served here leases, shared by
     /// every per-connection clone so a branch's servers stay warm between
     /// ingests for as long as the declared pool policy allows.
@@ -848,6 +852,7 @@ impl HyllaServer {
             vector_search: hylla_model::VectorSearchMode::Exact,
             commit_identity: None,
             content_embedding: content_embedding.map_err(std::sync::Arc::new),
+            key_ready: None,
             lsp_session_pool: hylla_ingest::LspSessionPool::new(),
             gdd_write_locks: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::HashMap::new(),
@@ -1272,6 +1277,24 @@ impl HyllaServer {
         self.storage.as_ref()
     }
 
+    /// Observe the host's key read in the background, even if no embedding tool is called.
+    #[must_use]
+    pub fn with_content_key_read(
+        mut self,
+        read: impl Future<Output = Result<(), hylla_ingest::ContentRuntimeError>> + Send + 'static,
+    ) -> Self {
+        use futures::FutureExt;
+        let ready = async move {
+            read.await
+                .map_err(|cause| EmbeddingUnavailable(cause.into()))
+        }
+        .boxed()
+        .shared();
+        tokio::spawn(ready.clone());
+        self.key_ready = Some(ready);
+        self
+    }
+
     /// The ONE resolved embedding declaration this server serves. Summary and
     /// content facets share it, so neither can drift to a second provider,
     /// model or width behind the other.
@@ -1280,9 +1303,12 @@ impl HyllaServer {
     /// [`EmbeddingUnavailable`] carrying the declaration's typed reason; every
     /// tool that needs an embedding asks here first, before it reads or writes.
     /// A search turns the refusal into a limited keyword answer instead.
-    pub(crate) fn content_embedding(
+    pub(crate) async fn content_embedding(
         &self,
     ) -> Result<&hylla_ingest::embedding::ContentEmbeddingRuntime, EmbeddingUnavailable> {
+        if let Some(ready) = &self.key_ready {
+            ready.clone().await?;
+        }
         self.content_embedding
             .as_ref()
             .map_err(|cause| EmbeddingUnavailable(std::sync::Arc::clone(cause)))
@@ -1292,7 +1318,18 @@ impl HyllaServer {
     /// reports at startup, before any tool is called.
     #[must_use]
     pub fn embedding_unavailable(&self) -> Option<&hylla_ingest::ContentRuntimeError> {
-        self.content_embedding.as_ref().err().map(AsRef::as_ref)
+        self.content_embedding
+            .as_ref()
+            .err()
+            .map(AsRef::as_ref)
+            .or_else(|| {
+                self.key_ready
+                    .as_ref()?
+                    .peek()?
+                    .as_ref()
+                    .err()
+                    .map(|cause| cause.0.as_ref())
+            })
     }
 
     /// An owned, `'static` clone of the storage handle — what
@@ -2590,7 +2627,10 @@ mod tests {
             Ok(declared.clone()),
         );
 
-        let held = server.content_embedding().expect("a resolved runtime");
+        let held = server
+            .content_embedding()
+            .await
+            .expect("a resolved runtime");
         assert!(server.embedding_unavailable().is_none());
         assert_eq!(held.model(), CALLER_MODEL);
         assert_eq!(held.dimension().get(), CALLER_DIMENSION);
@@ -2638,6 +2678,7 @@ mod tests {
         assert!(why.explain().contains(ABSENT_KEY), "{}", why.explain());
         let refusal = server
             .content_embedding()
+            .await
             .expect_err("no runtime to hand out");
         assert!(refusal.to_string().contains(ABSENT_KEY), "{refusal}");
     }
@@ -2649,6 +2690,7 @@ mod tests {
         let server = unembeddable().await;
         let data = server
             .content_embedding()
+            .await
             .expect_err("refused")
             .error_data();
         assert_eq!(data.code, rmcp::model::ErrorCode::INVALID_PARAMS);

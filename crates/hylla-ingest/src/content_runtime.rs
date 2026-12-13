@@ -14,6 +14,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use futures::FutureExt;
 use hylla_config::login_shell::{LOOKED_IN_THIS_PROCESS, TerminalAnswer};
 use hylla_config::{
     Cascade, ConfigError, EnvThenLoginShell, EnvVarName, ModelEntry, Provenance, Resolved,
@@ -475,6 +476,7 @@ pub struct DeclaredEmbedder {
     pub wire_model: String,
     /// The whole resolved `models.<algo>` entry.
     pub entry: ModelEntry,
+    pending_key: Option<Arc<KeyFromTerminal>>,
 }
 
 /// `models.<algo>` and the provider it names, as declared. The one place an
@@ -523,7 +525,7 @@ const STOPGAP_CARD: &str = "82aac4a9-1203-46f7-8272-88dd3d0837ad";
 /// this process's environment holds wins on every read, as it holds it.
 pub struct KeyReader {
     /// The terminal asked for a key this process lacks; unset, nothing is asked.
-    terminal: OnceLock<EnvThenLoginShell>,
+    terminal: OnceLock<(EnvThenLoginShell, &'static Mutex<()>)>,
     /// One cell per variable name. Held only to find or add a cell, never
     /// across a terminal read.
     cells: Mutex<HashMap<String, Arc<KeyCell>>>,
@@ -534,7 +536,11 @@ pub struct KeyReader {
 struct KeyCell {
     state: Mutex<CellState>,
     changed: Condvar,
+    startup: OnceLock<KeyRead>,
 }
+
+type KeyRead =
+    futures::future::Shared<futures::channel::oneshot::Receiver<Result<String, &'static str>>>;
 
 #[derive(Default)]
 struct CellState {
@@ -599,9 +605,9 @@ impl KeyReader {
 
     /// Reads a key this process lacks from `terminal` too. The first call
     /// wins; a later one changes nothing. It starts no shell itself.
-    pub fn read_from_terminal(&self, terminal: EnvThenLoginShell) {
+    pub fn read_from_terminal(&self, terminal: EnvThenLoginShell, fork_lock: &'static Mutex<()>) {
         // WHY: a second call keeps the first terminal, so one process asks one.
-        let _ = self.terminal.set(terminal);
+        let _ = self.terminal.set((terminal, fork_lock));
     }
 
     fn cell(&self, name: &EnvVarName) -> Arc<KeyCell> {
@@ -626,38 +632,38 @@ impl KeyReader {
         if let Ok(value) = resolve_secret_from_env(name) {
             return KeyNow::Value(value);
         }
-        let Some(terminal) = self.terminal.get() else {
+        let Some((terminal, _)) = self.terminal.get() else {
             return KeyNow::Missing(LOOKED_IN_THIS_PROCESS);
         };
         if let Some(looked_in) = terminal.no_terminal() {
             return KeyNow::Missing(looked_in);
         }
-        let read = self.cell(name).lock().read.clone();
-        match read {
-            Some(Ok(value)) => KeyNow::Value(value),
+        let cell = self.cell(name);
+        let state = cell.lock();
+        match &state.read {
+            Some(Ok(value)) => KeyNow::Value(value.clone()),
             Some(Err(looked_in)) => KeyNow::Missing(looked_in),
-            None => KeyNow::Pending,
+            None => state.unread.map_or(KeyNow::Pending, KeyNow::Missing),
         }
     }
 
-    /// As [`Self::held`], and when the terminal is still to be read and no
-    /// thread reads it, starts that read on a thread of its own, so the caller
-    /// never waits for it.
-    fn now(self: &Arc<Self>, name: &EnvVarName) -> KeyNow {
-        let now = self.held(name);
-        if now == KeyNow::Pending && !self.cell(name).lock().asking {
-            let reader = Arc::clone(self);
-            let name = name.clone();
-            // WHY: a thread that cannot start leaves the read to the first
-            // request that needs the key, which reads it itself.
-            let _ = std::thread::Builder::new()
-                .name("hylla-key-read".into())
-                .spawn(move || {
-                    // WHY: the answer is kept in the reader; this thread only starts it.
-                    let _ = reader.ask(&name);
-                });
-        }
-        now
+    /// Join the route's startup read, starting it once without blocking callers.
+    fn startup_read(self: &Arc<Self>, name: &EnvVarName) -> KeyRead {
+        self.cell(name)
+            .startup
+            .get_or_init(|| {
+                let reader = Arc::clone(self);
+                let name = name.clone();
+                let (send, read) = futures::channel::oneshot::channel();
+                // A failed spawn or panic drops the sender and wakes every waiter.
+                let _ = std::thread::Builder::new()
+                    .name("hylla-key-read".into())
+                    .spawn(move || {
+                        let _ = send.send(reader.read(&name, false));
+                    });
+                read.shared()
+            })
+            .clone()
     }
 
     /// The value of `name`: this process's own, else the terminal's. It may
@@ -668,10 +674,14 @@ impl KeyReader {
     /// # Errors
     /// Where it looked, as a refusal names it, when no value was found.
     pub fn ask(&self, name: &EnvVarName) -> Result<String, &'static str> {
+        self.read(name, true)
+    }
+
+    fn read(&self, name: &EnvVarName, retry_unread: bool) -> Result<String, &'static str> {
         if let Ok(value) = resolve_secret_from_env(name) {
             return Ok(value);
         }
-        let Some(terminal) = self.terminal.get() else {
+        let Some((terminal, fork_lock)) = self.terminal.get() else {
             return Err(LOOKED_IN_THIS_PROCESS);
         };
         if let Some(looked_in) = terminal.no_terminal() {
@@ -683,6 +693,9 @@ impl KeyReader {
         loop {
             if let Some(read) = &state.read {
                 return read.clone();
+            }
+            if !retry_unread && let Some(reason) = state.unread {
+                return Err(reason);
             }
             if !state.asking {
                 if let (Some(round), Some(unread)) = (waited_on, state.unread)
@@ -701,10 +714,8 @@ impl KeyReader {
         state.asking = true;
         drop(state);
         let asking = Asking(&cell);
-        let answer = terminal.ask_terminal(name);
+        let answer = terminal.ask_terminal(name, fork_lock);
         let mut state = cell.lock();
-        state.asking = false;
-        state.ended += 1;
         let read = match answer {
             TerminalAnswer::Value(value) => {
                 tracing::warn!(
@@ -738,8 +749,8 @@ static KEYS: LazyLock<Arc<KeyReader>> = LazyLock::new(|| Arc::new(KeyReader::new
 /// until then, and in every program that never calls it, keys are read from
 /// this process's environment alone. It starts no shell: the first route that
 /// needs the key starts the read on a thread of its own.
-pub fn read_keys_from_terminal(terminal: EnvThenLoginShell) {
-    KEYS.read_from_terminal(terminal);
+pub fn read_keys_from_terminal(terminal: EnvThenLoginShell, fork_lock: &'static Mutex<()>) {
+    KEYS.read_from_terminal(terminal, fork_lock);
 }
 
 /// The value of the key variable `name` this process knows now, from its
@@ -767,37 +778,51 @@ async fn ask_off_runtime(keys: Arc<KeyReader>, cascade: &Cascade, algo: &str) {
     if keys.held(&name) != KeyNow::Pending {
         return;
     }
-    // WHY: a join error means the read panicked; the resolve after this reads
-    // again and the request that needs the key names why it has none.
-    let _ = tokio::task::spawn_blocking(move || keys.ask(&name)).await;
+    let _ = keys.startup_read(&name).await;
 }
 
-/// A key the terminal is still to give, read when the first request needs it.
+/// The outcome of the route's already-started read. Waiting never starts a shell.
 struct KeyFromTerminal {
-    keys: Arc<KeyReader>,
+    read: KeyRead,
     name: EnvVarName,
     algo: String,
+}
+
+impl KeyFromTerminal {
+    async fn value(&self) -> Result<String, ContentRuntimeError> {
+        self.read
+            .clone()
+            .await
+            .unwrap_or(Err(
+                "this process's environment; the terminal read did not finish",
+            ))
+            .map_err(|looked_in| ContentRuntimeError::ApiKeyEnvVarUnset {
+                algo: self.algo.clone(),
+                var: self.name.as_str().to_owned(),
+                looked_in,
+            })
+    }
+}
+
+/// A route's outstanding key read, exposing only its availability.
+pub struct PendingContentKey(Arc<KeyFromTerminal>);
+
+impl PendingContentKey {
+    /// # Errors
+    /// Names the missing variable and where the read looked.
+    pub async fn ready(self) -> Result<(), ContentRuntimeError> {
+        self.0.value().await.map(drop)
+    }
 }
 
 #[async_trait::async_trait]
 impl ApiKeyLater for KeyFromTerminal {
     async fn api_key(&self) -> Result<String, LlmError> {
-        let keys = Arc::clone(&self.keys);
-        let name = self.name.clone();
-        let looked_in = match tokio::task::spawn_blocking(move || keys.ask(&name)).await {
-            Ok(Ok(value)) => return Ok(value),
-            Ok(Err(looked_in)) => looked_in,
-            // WHY: a read that panicked found nothing; the next request reads again.
-            Err(_) => LOOKED_IN_THIS_PROCESS,
-        };
-        Err(LlmError::ApiKeyUnavailable {
-            reason: ContentRuntimeError::ApiKeyEnvVarUnset {
-                algo: self.algo.clone(),
-                var: self.name.as_str().to_owned(),
-                looked_in,
-            }
-            .to_string(),
-        })
+        self.value()
+            .await
+            .map_err(|cause| LlmError::ApiKeyUnavailable {
+                reason: cause.to_string(),
+            })
     }
 }
 
@@ -857,7 +882,7 @@ fn resolve_declared_embedder_observing(
     // 82aac4a9-1203-46f7-8272-88dd3d0837ad); see [`KeyReader`].
     let (api_key, key_later) = match &resolved.provider.key_env_var {
         None => (None, None),
-        Some(name) => match keys.now(&name.value) {
+        Some(name) => match keys.held(&name.value) {
             KeyNow::Value(value) => (Some(value), None),
             KeyNow::Missing(looked_in) => {
                 return Err(ContentRuntimeError::ApiKeyEnvVarUnset {
@@ -867,8 +892,8 @@ fn resolve_declared_embedder_observing(
                 });
             }
             KeyNow::Pending => {
-                let later: Arc<dyn ApiKeyLater> = Arc::new(KeyFromTerminal {
-                    keys: Arc::clone(keys),
+                let later = Arc::new(KeyFromTerminal {
+                    read: keys.startup_read(&name.value),
                     name: name.value.clone(),
                     algo: algo.to_owned(),
                 });
@@ -896,12 +921,13 @@ fn resolve_declared_embedder_observing(
         width: dim.value,
         request: entry.request_dimensions.as_ref().is_some_and(|r| r.value),
     };
-    let embedder = match key_later {
+    let embedder = match key_later.clone() {
         Some(later) => embedder.into_bounded_with_key_later(declared_width, later),
         None => embedder.into_bounded(declared_width),
     };
     let (guard, counter) = declared_guard(cascade, algo, &entry)?;
     Ok(DeclaredEmbedder {
+        pending_key: key_later,
         embedder,
         guard,
         counter,
@@ -933,16 +959,19 @@ pub fn resolve_content_embedding_runtime(
     cascade: &Cascade,
     corpus_dim: &Resolved<NonZeroU32>,
 ) -> Result<ContentEmbeddingRuntime, ContentRuntimeError> {
-    content_runtime_reading(cascade, corpus_dim, &KEYS)
+    content_runtime_with_key_read(cascade, corpus_dim).map(|(runtime, _)| runtime)
 }
 
-/// [`resolve_content_embedding_runtime`], reading the key variable from `keys`.
-fn content_runtime_reading(
+/// Resolves the content runtime and returns any outstanding key read for a host
+/// that reports availability before a model request.
+///
+/// # Errors
+/// The same declaration errors as [`resolve_content_embedding_runtime`].
+pub fn content_runtime_with_key_read(
     cascade: &Cascade,
     corpus_dim: &Resolved<NonZeroU32>,
-    keys: &Arc<KeyReader>,
-) -> Result<ContentEmbeddingRuntime, ContentRuntimeError> {
-    let declared = resolve_declared_embedder_observing(cascade, EMBED_CONTENT_ALGO, None, keys)?;
+) -> Result<(ContentEmbeddingRuntime, Option<PendingContentKey>), ContentRuntimeError> {
+    let declared = resolve_declared_embedder(cascade, EMBED_CONTENT_ALGO)?;
     if declared.dim.value != corpus_dim.value {
         return Err(ContentRuntimeError::DimensionMismatch {
             entry_dim: declared.dim.value,
@@ -960,7 +989,10 @@ fn content_runtime_reading(
         corpus_dim.value,
         fallback,
     )?;
-    bind_declared_split_size(cascade, runtime)
+    Ok((
+        bind_declared_split_size(cascade, runtime)?,
+        declared.pending_key.map(PendingContentKey),
+    ))
 }
 
 /// Binds the declared split size under either fallback, so an over-size unit
@@ -1017,6 +1049,12 @@ pub(crate) fn shipped_split_chars() -> NonZeroUsize {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    fn fixture_terminal(reader: &KeyReader, terminal: EnvThenLoginShell) {
+        static FORK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        reader.read_from_terminal(terminal, &FORK_LOCK);
+    }
+
     use std::error::Error as _;
 
     use hylla_config::{
@@ -1382,7 +1420,7 @@ mod tests {
     #[cfg(unix)]
     fn terminal_exporting(dir: &std::path::Path, exports: &[(&str, &str)]) -> Arc<KeyReader> {
         let reader = Arc::new(KeyReader::new());
-        reader.read_from_terminal(stand_in_shell(dir, "", exports));
+        fixture_terminal(&reader, stand_in_shell(dir, "", exports));
         reader
     }
 
@@ -1953,7 +1991,7 @@ connect_timeout_ms = 5000
         const ABSENT: &str = "CONTENT_RUNTIME_TEST_NO_SHELL_KEY";
         assert!(std::env::var_os(ABSENT).is_none(), "{ABSENT} must be unset");
         let keys = Arc::new(KeyReader::new());
-        keys.read_from_terminal(EnvThenLoginShell::login_shell());
+        fixture_terminal(&keys, EnvThenLoginShell::login_shell());
         let prior = std::env::var_os("SHELL");
         // SAFETY: nextest runs each test in a process of its own, so no other
         // thread reads the environment while this one writes it.
@@ -2037,11 +2075,10 @@ connect_timeout_ms = 5000
         assert!(std::env::var_os(KEY).is_none(), "{KEY} must be unset");
         let dir = tempfile::tempdir().expect("tempdir");
         let keys = Arc::new(KeyReader::new());
-        keys.read_from_terminal(stand_in_shell(
-            dir.path(),
-            &held_for(dir.path(), KEY),
-            &[(KEY, SECRET)],
-        ));
+        fixture_terminal(
+            &keys,
+            stand_in_shell(dir.path(), &held_for(dir.path(), KEY), &[(KEY, SECRET)]),
+        );
         let (base_url, seen) = hylla_test_support::fixture_server::spawn_recording_fixture_server(
             200,
             br#"{"object":"list","data":[{"object":"embedding","embedding":[0,0,0,0,0,0,0,1]}]}"#
@@ -2105,6 +2142,24 @@ connect_timeout_ms = 5000
         assert_eq!(shells_started(dir.path()), 0);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_unread_terminal_refuses_the_next_embedder_resolve() {
+        const KEY: &str = "CONTENT_RUNTIME_TEST_UNREAD_RESOLVE_KEY";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let keys = Arc::new(KeyReader::new());
+        fixture_terminal(&keys, stand_in_shell(dir.path(), "exit 0", &[]));
+        let reason = keys.ask(&key_name(KEY)).expect_err("unread terminal");
+        let declared = keyed_route(KEY, "http://127.0.0.1:1/v1");
+        for _ in 0..2 {
+            let got = resolve_declared_embedder_observing(&declared, BOARD, None, &keys);
+            assert!(
+                matches!(got, Err(ContentRuntimeError::ApiKeyEnvVarUnset { looked_in, .. }) if looked_in == reason)
+            );
+        }
+        assert_eq!(shells_started(dir.path()), 1);
+    }
+
     /// Only a terminal that was read is kept, the key or its absence; a
     /// terminal that could not be read is asked again, and the refusal says it
     /// could not be read.
@@ -2139,7 +2194,7 @@ connect_timeout_ms = 5000
         for (case, first, exports, started, refusal) in cases {
             let dir = tempfile::tempdir().expect("tempdir");
             let keys = Arc::new(KeyReader::new());
-            keys.read_from_terminal(stand_in_shell(dir.path(), first, exports));
+            fixture_terminal(&keys, stand_in_shell(dir.path(), first, exports));
             for read in 1..=3 {
                 let got = keys.ask(&key_name(KEY));
                 match refusal {
@@ -2163,11 +2218,14 @@ connect_timeout_ms = 5000
         const QUICK: &str = "CONTENT_RUNTIME_TEST_QUICK_KEY";
         let dir = tempfile::tempdir().expect("tempdir");
         let keys = Arc::new(KeyReader::new());
-        keys.read_from_terminal(stand_in_shell(
-            dir.path(),
-            &held_for(dir.path(), SLOW),
-            &[(SLOW, "sk-fake-held"), (QUICK, "sk-fake-quick")],
-        ));
+        fixture_terminal(
+            &keys,
+            stand_in_shell(
+                dir.path(),
+                &held_for(dir.path(), SLOW),
+                &[(SLOW, "sk-fake-held"), (QUICK, "sk-fake-quick")],
+            ),
+        );
         let read_slow = || {
             let keys = Arc::clone(&keys);
             std::thread::spawn(move || keys.ask(&key_name(SLOW)))

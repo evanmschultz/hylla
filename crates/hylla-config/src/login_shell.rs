@@ -416,7 +416,11 @@ impl EnvThenLoginShell {
     /// What a new terminal holds for `name`, whatever this process holds. It starts a shell
     /// each time and may block on it for up to [`CAPTURE_TIMEOUT`].
     #[must_use]
-    pub fn ask_terminal(&self, name: &EnvVarName) -> TerminalAnswer {
+    pub fn ask_terminal(
+        &self,
+        name: &EnvVarName,
+        fork_lock: &std::sync::Mutex<()>,
+    ) -> TerminalAnswer {
         #[cfg(unix)]
         {
             let Some(shell) = self.shell.clone().or_else(account_shell) else {
@@ -430,7 +434,7 @@ impl EnvThenLoginShell {
                 };
             };
             let unread = |looked_in| TerminalAnswer::Unread { looked_in };
-            match markers_outcome(&mut terminal_shell(&shell, &body), None) {
+            match markers_outcome(&mut terminal_shell(&shell, &body), Some(fork_lock)) {
                 Err(Unanswered::NotStarted) => unread(LOOKED_IN_SHELL_NOT_STARTED),
                 Err(Unanswered::TimedOut) => unread(LOOKED_IN_SHELL_TIMED_OUT),
                 Err(Unanswered::Unreadable) => unread(LOOKED_IN_UNREAD_SHELL),
@@ -784,6 +788,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_terminal_key_shell_waits_for_the_hosts_fork_lock() {
+        use std::sync::{Mutex, mpsc};
+        use std::time::Duration;
+
+        static LOCK: Mutex<()> = Mutex::new(());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let started = dir.path().join("started");
+        let shell = path_shell(dir.path(), &format!(": > '{}'", started.display()));
+        let held = LOCK.lock().expect("hold the host lock");
+        let (ready, asking) = mpsc::sync_channel(0);
+        let (done, answered) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let name = EnvVarName::parse("embed", "LS_LOCK_TEST".to_owned()).unwrap();
+            ready.send(()).unwrap();
+            let _ = EnvThenLoginShell::shell(shell).ask_terminal(&name, &LOCK);
+            done.send(()).unwrap();
+        });
+        asking.recv_timeout(CAPTURE_TIMEOUT).expect("worker ready");
+        let waited = matches!(
+            answered.recv_timeout(Duration::from_millis(300)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        let started_while_locked = started.exists();
+        drop(held);
+        worker.join().expect("key reader");
+        assert!(
+            waited && !started_while_locked,
+            "shell started while host held its fork lock"
+        );
+        assert!(started.exists(), "shell starts after release");
+    }
+
     /// It fails when the fork lock is held past the shell's start, while its answer is read.
     #[test]
     fn the_fork_lock_is_free_while_the_shell_answers() {
@@ -1110,7 +1147,8 @@ mod tests {
             ),
         ];
         for (case, shell, want) in cases {
-            let got = EnvThenLoginShell::shell(shell).ask_terminal(&name);
+            let got =
+                EnvThenLoginShell::shell(shell).ask_terminal(&name, &std::sync::Mutex::new(()));
             assert_eq!(got, want, "{case}");
             assert!(!format!("{got:?}").contains("sk-fake"), "{case}: {got:?}");
         }
@@ -1153,7 +1191,7 @@ mod tests {
         );
         let name = EnvVarName::parse("embed", "LS_SESSION_KEY".to_owned()).expect("a name");
 
-        let _ = EnvThenLoginShell::shell(shell).ask_terminal(&name);
+        let _ = EnvThenLoginShell::shell(shell).ask_terminal(&name, &std::sync::Mutex::new(()));
 
         let recorded = std::fs::read_to_string(&ids).expect("the shell ran");
         let mut parts = recorded.split_whitespace();
