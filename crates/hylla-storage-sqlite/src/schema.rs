@@ -75,8 +75,7 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Sqli
         .any(|name| name == column))
 }
 
-const ENDPOINT_INDEX_SQL: &str = "CREATE INDEX IF NOT EXISTS idx_edges_to_row ON edges(to_row);
-CREATE INDEX IF NOT EXISTS idx_nodes_endpoint ON nodes(node_id, snapshot_start DESC);";
+const ENDPOINT_INDEX_SQL: &str = "CREATE INDEX IF NOT EXISTS idx_edges_to_row ON edges(to_row);";
 
 fn endpoint_rows_current(conn: &Connection) -> Result<bool, SqliteError> {
     Ok(columns_present(conn, "edges", ["from_row", "to_row"])?
