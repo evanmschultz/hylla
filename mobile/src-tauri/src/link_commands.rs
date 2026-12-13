@@ -616,6 +616,14 @@ pub async fn link_pair(
     describe(&pin)
 }
 
+/// Checks an offer before a replacement can discard the saved computer. No key or socket is opened.
+#[tauri::command]
+pub fn link_pair_validate(link: String) -> Result<(), LinkCommandError> {
+    PairingLink::parse(&link)
+        .map(drop)
+        .map_err(LinkCommandError::BadLink)
+}
+
 /// Ends a `link_pair` still waiting for the owner. Nothing waiting is not an error: the wait may
 /// have ended the same instant.
 #[tauri::command]

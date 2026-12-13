@@ -32,11 +32,18 @@ if (!mobileRoot) {
   );
 }
 
+function Phone(): React.ReactElement {
+  const [offer, setOffer] = React.useState<string | null>(null);
+  return (
+    <MobileShell>
+      <QuestionLinks onPair={setOffer} />
+      <MobileApp cameraOffer={offer} clearCameraOffer={() => setOffer(null)} />
+    </MobileShell>
+  );
+}
+
 ReactDOM.createRoot(mobileRoot).render(
   <React.StrictMode>
-    <MobileShell>
-      <QuestionLinks />
-      <MobileApp />
-    </MobileShell>
+    <Phone />
   </React.StrictMode>,
 );
