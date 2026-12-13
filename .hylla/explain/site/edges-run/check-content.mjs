@@ -6,7 +6,7 @@ const tours = ['a-changes', 'b-changes', 'deletion', 'branch-merge', 'code-today
 need(JSON.stringify(g.tours.map(t => t.id)) === JSON.stringify(tours), 'Expected the five edge tours');
 need(g.meta.ruling === "An edge is a connection to the EXACT nodes that call each other … there needs to be a NEW edge connecting to B from that new 'version' of A … edges don't hold versioning. they are just edges!", 'Missing public endpoint ruling');
 for (const tour of g.tours) {
-  need(tour.steps.length > 2, `Show the setup and changes: ${tour.id}`);
+  need(tour.steps.length >= 2, `Show the setup and changes: ${tour.id}`);
   need(tour.current?.text && (/^crates\/[^:]+:\d/.test(tour.current.ref) || tour.current.ref === 'Not proven'), `Source the comparison: ${tour.id}`);
   need(new Set(tour.steps).size >= 2, `Run needs two distinct events: ${tour.id}`);
   const changes = tour.steps.map(id => g.nodes.find(n => n.id === id)?.station);
@@ -63,8 +63,8 @@ for (const [key, changed, same] of [['new-a','A','B'],['new-b','B','A']]) {
 for (const tour of g.tours.slice(0,4)) for (const id of tour.steps) for (const k of ['before','after']) need(g.states[byId.get(id).station[k]].edges.every(e=>!('window' in e)),`Ruled edge has a window: ${id}`);
 for (const key of ['adopt','resolved']) need(g.states[key].nodes.find(r=>r.id==='B1').state==='main + branch',`B1 remains visible in both views after ${key}`);
 need(g.tours.find(t=>t.id==='branch-merge').steps[0]==='corpus-create-branch','Show branch creation before its edit');
-const [made, removed] = g.tours.find(t => t.id === 'deletion').steps.slice(-2).map(id => byId.get(id).station);
-need(g.states[made.before].edges.length === 0 && made.after === removed.before && g.states[made.after].edges[0].id === 'E1' && JSON.stringify(g.states[made.after].edges) === JSON.stringify(g.states[removed.after].edges), 'Deletion hides A1 without writing the edge');
+const [removed, read] = g.tours.find(t => t.id === 'deletion').steps.map(id => byId.get(id).station);
+need(removed.before==='pair' && removed.after===read.before && read.after==='old-read' && [removed.after,read.after].every(k=>JSON.stringify(g.states.pair.edges)===JSON.stringify(g.states[k].edges)), 'Deletion and the earlier read keep the original edge');
 const root = byId.get('all-hylla');
 need(root.deep.some(d => d.by === 'Developer, asking about edge lifetime' && d.text === 'The simple is edges don’t hold “versions” right? They just connect? That is simplest and solves this?'), 'Distinguish the lifetime question from the ruling');
 for (const text of ['An edge is a connection to the EXACT nodes that call each other.', 'edges don’t hold versioning. they are just edges!']) need(root.deep.some(d => d.by === 'Developer' && d.text === text), `Missing ruling: ${text}`);

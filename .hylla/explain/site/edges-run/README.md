@@ -6,6 +6,10 @@ From this directory run `node build.mjs` and then `node smoke.mjs`. Build inputs
 
 The static smoke check reads the built page and checks its diagram model against each step’s two states. It also invokes the built player’s handlers on its Preact nodes, capturing render requests to check the step controls and navigation without a DOM. It does not open a browser, judge layout or exercise input devices. It does not run ingest. `node check-content.mjs` is a separate content graph check.
 
+## Check the served lane page
+
+From this directory, run `bun "$(git rev-parse --git-common-dir)/main/tools/explain/serve.ts" --root "$(pwd)/.." --port 0` in a terminal. Use the printed loopback origin, including its port, with `node check-desktop.cjs http://127.0.0.1:PORT` and `node check-phone.cjs http://127.0.0.1:PORT`. These headless checks use the lane artifact with the server’s Appearance control. Stop this temporary server with Ctrl-C.
+
 ## Preact license
 
 The MIT License (MIT)
