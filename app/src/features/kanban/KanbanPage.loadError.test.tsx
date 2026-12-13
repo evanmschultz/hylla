@@ -252,9 +252,13 @@ const BOARD: KanbanBoard = {
 };
 
 /** A desktop whose board and workflow feed read until `down` is called. */
-function goingDown() {
+function goingDown(pollMs = POLL_INTERVAL_MS) {
   let up = true;
   const d = desktop({
+    hylla_board_sync_settings: () => ({
+      ...TEST_BOARD_SYNC,
+      mark_poll_ms: pollMs,
+    }),
     hylla_kanban_board: () => {
       if (up) return BOARD;
       throw BOARD_DOWN;
@@ -270,6 +274,9 @@ function goingDown() {
   });
   return {
     client: d.client,
+    up: () => {
+      up = true;
+    },
     down: () => {
       up = false;
     },
@@ -291,6 +298,34 @@ async function openCard() {
  * open they are said inside the card's scrolling part instead.
  */
 describe("KanbanPage with a card open when the board cannot be read", () => {
+  it("offers manual retry only in the open card after automatic retries stop", async () => {
+    const { setRemoteInvoker } = await import("@/mobile/ipc/routes");
+    const d = goingDown(30);
+    setRemoteInvoker(async () => {
+      throw new Error("unused");
+    });
+    try {
+      render(<KanbanPage client={d.client} />);
+      const body = await openCard();
+      d.down();
+      const retry = await within(body).findByRole(
+        "button",
+        { name: "Try again" },
+        { timeout: POLL_INTERVAL_MS * 15 },
+      );
+      expect(
+        within(body).getByTestId("kanban-card-load-error").textContent,
+      ).toContain("Automatic retries stopped");
+      expect(screen.queryByTestId("kanban-error")).toBeNull();
+      d.up();
+      fireEvent.click(retry);
+      await waitFor(() =>
+        expect(within(body).queryByTestId("kanban-card-load-error")).toBeNull(),
+      );
+    } finally {
+      setRemoteInvoker(null);
+    }
+  });
   it("says why inside the card's scrolling part, and nothing above the card", async () => {
     const d = goingDown();
     render(<KanbanPage client={d.client} />);
