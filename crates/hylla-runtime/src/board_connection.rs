@@ -420,12 +420,8 @@ async fn resolve_name(
     hylla_work::Author::named(given.to_owned()).map_err(|err| invalid(given, err.to_string()))?;
     let names = settings.board_names().await?;
     let current = names.current(given).to_owned();
-    if !hylla_config::is_board_name(&current) {
-        return Err(invalid(
-            &current,
-            "it holds something other than lowercase ASCII letters, digits, '-', '_' and '.'"
-                .to_owned(),
-        ));
+    if let Some(reason) = hylla_config::board_name_refusal(&current) {
+        return Err(invalid(&current, reason.to_owned()));
     }
     if given == hylla_work::DEVELOPER
         || current == hylla_work::DEVELOPER
@@ -998,6 +994,51 @@ mod tests {
                 given: "orchestrator".to_owned(),
                 current: "orch".to_owned(),
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn reserved_system_name_cannot_start_a_board_session() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dirs = data_dirs(&temp);
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_start_rows()
+            .await
+            .expect("start rows");
+        settings
+            .seed_default_agent_types()
+            .await
+            .expect("agent types");
+        let builder = settings
+            .agent_type_list(None)
+            .await
+            .expect("agent types")
+            .items
+            .into_iter()
+            .find(|row| row.declaration.name == "builder")
+            .expect("builder");
+        let err = mint_board_connection(&BoardConnectionRequest {
+            settings: &settings,
+            dirs: &dirs,
+            type_id: &builder.id,
+            name: "system",
+            short_id: &ShortId::parse("aaaaaa").expect("short id"),
+            program: &program(),
+            server_name: SERVER,
+            probe_timeout: Duration::from_secs(1),
+        })
+        .await
+        .expect_err("the core writer cannot start a board session");
+        assert!(err.to_string().contains("system"), "{err:?}");
+        assert!(!dirs.agent_runs().path.exists());
+        assert!(!dirs.board_sessions().path.exists());
+        assert!(
+            settings
+                .board_identity("system")
+                .await
+                .expect("identity")
+                .is_none()
         );
     }
 
