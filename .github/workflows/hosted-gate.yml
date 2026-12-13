@@ -751,7 +751,7 @@ jobs:
                   set -euo pipefail
                   # One word per package, on purpose.
                   # shellcheck disable=SC2086
-                  cargo xtask ci-job rustdoc-packages $PACKAGES
+                  bash .github/cargo-fingerprints.sh docs cargo xtask ci-job rustdoc-packages $PACKAGES
 
     rust-build:
         name: rust build
@@ -838,7 +838,7 @@ jobs:
                       selection=()
                       for package in "${packages[@]}"; do selection+=(-p "$package"); done
                   fi
-                  cargo nextest archive --locked --all-features "${selection[@]}" \
+                  bash .github/cargo-fingerprints.sh archive cargo nextest archive --locked --all-features "${selection[@]}" \
                       --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
                   if [[ $PACKAGES == --workspace ]]; then echo 'workspace=true' >> "$GITHUB_OUTPUT"; fi
                   df -h /
