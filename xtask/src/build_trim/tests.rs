@@ -223,6 +223,7 @@ fn output_only(keep: usize) -> Limits {
 }
 
 #[cfg(target_os = "macos")]
+// One process per test: a sibling thread's child can inherit the locked descriptor.
 #[test]
 fn scoped_policies_trim_then_empty_only_the_selected_build() {
     let tmp = tempfile::tempdir().unwrap();

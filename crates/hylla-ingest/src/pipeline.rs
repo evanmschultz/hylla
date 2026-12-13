@@ -5496,7 +5496,7 @@ mod tests {
             .detach();
         repo.index_from_tree(tree.as_ref())
             .expect("index from tree")
-            .write(gix::index::write::Options::default())
+            .write(gix::index::write::Options::default(), Default::default())
             .expect("write index");
     }
 
@@ -5615,7 +5615,7 @@ mod tests {
             .detach();
         repo.index_from_tree(tree.as_ref())
             .expect("index from tree")
-            .write(gix::index::write::Options::default())
+            .write(gix::index::write::Options::default(), Default::default())
             .expect("write index");
         let head = head.to_string();
         let artifact = ArtifactRef::new("github.com/me/same-commit", "main").unwrap();

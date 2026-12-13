@@ -5107,7 +5107,7 @@ impl HyllaServer {
             gix::open::Options::isolated(),
         )
         .map_err(|e| match e {
-            gix::open::Error::NotARepository { .. } => GddToolError::NotAGitRepo {
+            err if repo_not_found(&err) => GddToolError::NotAGitRepo {
                 path: repo_path.to_string(),
             },
             other => GddToolError::Git {
@@ -5656,6 +5656,13 @@ struct GitCommitOutcome {
     reused_head: bool,
 }
 
+fn repo_not_found(err: &gix::Error) -> bool {
+    // A nested not-found cause can mean bad config in an existing repository.
+    err.error()
+        .downcast_ref::<gix::error::Message>()
+        .is_some_and(|message| message.class == Some(gix::error::Class::NotFound))
+}
+
 /// D5b commit leg: gix-commits the session-touched paths and returns the commit
 /// hash. Product code NEVER shells out to git — the whole pipeline is in-process
 /// gix with [`gix::open::Options::isolated`] (drops env-borne config /
@@ -5709,7 +5716,7 @@ fn git_commit_session(
         gix::open::Options::isolated(),
     )
     .map_err(|e| match e {
-        gix::open::Error::NotARepository { .. } => GddToolError::NotAGitRepo {
+        err if repo_not_found(&err) => GddToolError::NotAGitRepo {
             path: repo_path.to_string(),
         },
         other => GddToolError::Git {
@@ -5969,9 +5976,15 @@ fn git_commit_session(
         pre_index = match repo.open_index() {
             Ok(index) => PreIndex::Present(Box::new(index)),
             // Absent index file: restore-by-deletion on rollback (see `PreIndex`).
-            Err(gix::worktree::open_index::Error::IndexFile(
-                gix::index::file::init::Error::Io(io),
-            )) if io.kind() == std::io::ErrorKind::NotFound => PreIndex::Absent,
+            Err(e)
+                if e.downcast_any_ref::<gix::index::file::init::OpenError>()
+                    .is_some_and(|err| {
+                        err.path == repo.index_path()
+                            && err.source.kind() == std::io::ErrorKind::NotFound
+                    }) =>
+            {
+                PreIndex::Absent
+            }
             // Any decode/IO fault: refuse LOUD (pre-mutation), never proceed to a
             // base-tree rollback that would clobber undecodable staged content.
             Err(e) => return Err(git_err("open_index", &e)),
@@ -5980,7 +5993,7 @@ fn git_commit_session(
             .index_from_tree(&tree)
             .map_err(|e| git_err("index_from_tree", &e))?;
         index
-            .write(gix::index::write::Options::default())
+            .write(gix::index::write::Options::default(), Default::default())
             .map_err(|e| git_err("index_write", &e))?;
     }
 
@@ -6085,7 +6098,7 @@ fn git_restore_session(
         gix::open::Options::isolated(),
     )
     .map_err(|e| match e {
-        gix::open::Error::NotARepository { .. } => GddToolError::NotAGitRepo {
+        err if repo_not_found(&err) => GddToolError::NotAGitRepo {
             path: repo_path.to_string(),
         },
         other => GddToolError::Git {
@@ -6216,7 +6229,7 @@ enum PreIndex {
 fn restore_index_best_effort(repo: &gix::Repository, pre_index: PreIndex) {
     match pre_index {
         PreIndex::Present(mut index) => {
-            let _ = index.write(gix::index::write::Options::default());
+            let _ = index.write(gix::index::write::Options::default(), Default::default());
         }
         PreIndex::Absent => {
             // Restore absence: remove the index the refresh minted. NotFound is the
@@ -9658,7 +9671,7 @@ mod tests {
         grepo
             .index_from_tree(&tree_v2)
             .unwrap()
-            .write(gix::index::write::Options::default())
+            .write(gix::index::write::Options::default(), Default::default())
             .unwrap();
 
         // Precondition: the index stages v2 (blob_v2) while disk is still v1.
@@ -9938,7 +9951,7 @@ mod tests {
         grepo
             .index_from_tree(&tree_v2)
             .unwrap()
-            .write(gix::index::write::Options::default())
+            .write(gix::index::write::Options::default(), Default::default())
             .unwrap();
 
         // A GDD edit writes v3 to DISK (a tree-changing edit → the MINT path).
@@ -10258,7 +10271,7 @@ mod tests {
         grepo
             .index_from_tree(&staged_tree)
             .unwrap()
-            .write(gix::index::write::Options::default())
+            .write(gix::index::write::Options::default(), Default::default())
             .unwrap();
 
         // Session edits ONLY main.go; commit with allow_dirty (unrelated.txt drift
