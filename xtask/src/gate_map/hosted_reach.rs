@@ -17,11 +17,13 @@ use super::{
 };
 
 /// Each `cargo xtask` command a hosted workflow starts, and the module `main.rs` hands it to.
-const HOSTED_COMMANDS: [(&str, &str); 4] = [
-    ("build-trim", "build_trim"),
-    ("ci-job", "ci_job"),
-    ("gate-plan", "gate_map"),
-    ("stand-ins", "stand_ins"),
+const HOSTED_COMMANDS: [(&str, &str, &str); 6] = [
+    ("build-trim", "build_trim", "run"),
+    ("ci-job", "ci_job", "run"),
+    ("doctests", "doctests", "run"),
+    ("gate-plan", "gate_map", "run"),
+    ("size", "size", "size"),
+    ("stand-ins", "stand_ins", "run"),
 ];
 
 /// The top-level xtask modules that are local tools: no hosted command reaches them, and each of
@@ -44,7 +46,6 @@ const LOCAL_TOOL_MODULES: [&str; 18] = [
     "nightly_timer",
     "reclaim",
     "scratch",
-    "size",
     "version_set",
 ];
 
@@ -339,7 +340,7 @@ fn reach(root: &Path) -> Reach {
     let mut modules: BTreeSet<String> = BTreeSet::new();
     let mut queue: Vec<String> = HOSTED_COMMANDS
         .iter()
-        .map(|(_, m)| (*m).to_owned())
+        .map(|(_, module, _)| (*module).to_owned())
         .collect();
     let mut files = Vec::new();
     let mut run_service_paths = BTreeSet::new();
@@ -557,7 +558,7 @@ fn every_xtask_command_a_hosted_workflow_starts_is_traced() {
     let root = root();
     let traced: BTreeSet<String> = HOSTED_COMMANDS
         .iter()
-        .map(|(c, _)| (*c).to_owned())
+        .map(|(command, _, _)| (*command).to_owned())
         .collect();
     assert_eq!(
         hosted_xtask_commands(&root),
@@ -565,8 +566,8 @@ fn every_xtask_command_a_hosted_workflow_starts_is_traced() {
         "the hosted workflows' xtask commands"
     );
     let main = std::fs::read_to_string(root.join("xtask/src/main.rs")).unwrap();
-    for (command, module) in HOSTED_COMMANDS {
-        let dispatch = format!("Some(\"{command}\") => {module}::run(");
+    for (command, module, function) in HOSTED_COMMANDS {
+        let dispatch = format!("Some(\"{command}\") => {module}::{function}(");
         assert!(
             main.contains(&dispatch),
             "main.rs no longer has `{dispatch}`"
@@ -580,7 +581,7 @@ fn every_xtask_command_a_hosted_workflow_starts_is_traced() {
 fn no_hosted_job_reaches_a_narrowed_xtask_file() {
     let root = root();
     let reach = reach(&root);
-    for (command, module) in HOSTED_COMMANDS {
+    for (command, module, _) in HOSTED_COMMANDS {
         assert!(
             reach.modules.contains(module),
             "{command}: {module} was not read"
@@ -854,7 +855,7 @@ fn the_hosted_plan_leaves_out_local_tools() {
             target,
         )
     };
-    let out = |p: &super::Plan| github_output(&root(), &pkgs, p, &MacRule::Every);
+    let out = |p: &super::Plan| github_output(&root(), &pkgs, p, &MacRule::Every).unwrap();
     let local_checks = [
         "lint=true",
         "test=true",
