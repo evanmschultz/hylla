@@ -264,6 +264,135 @@ async fn promote_never_leaves_an_edge_pointing_at_a_deleted_node_row() {
     );
 }
 
+/// A separately written edge can outlast the snapshot being discarded. Both
+/// directions must follow the exact deleted row, even outside the swept band.
+#[tokio::test]
+async fn discarding_node_rows_removes_incident_edges_outside_the_swept_snapshot() {
+    use hylla_storage::{INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestDigest};
+    enum Removal {
+        Reconcile,
+        Abandon,
+        UndoCandidate,
+    }
+    let mut leftover = Vec::new();
+    for (name, route) in [
+        ("reconcile", Removal::Reconcile),
+        ("abandon", Removal::Abandon),
+        ("undo candidate", Removal::UndoCandidate),
+    ] {
+        let (store, a) = fresh().await;
+        let scope = Scope::Artifact(a.clone());
+        let candidate = Snapshot::committed(1).unwrap();
+        let node = |at: Snapshot| located_node(&a, "target", at.value(), "temporary");
+        let undo = matches!(route, Removal::UndoCandidate);
+        let at = if undo {
+            candidate
+        } else {
+            Snapshot::committed(3).unwrap()
+        }
+        .value();
+        let edges = [
+            edge_at(&a, "target", "other", at),
+            edge_at(&a, "other", "target", at),
+            edge_at(&a, "unrelated", "other", at),
+        ];
+        if undo {
+            store
+                .apply_ingest_candidate(IngestCandidateApply {
+                    artifact: a.clone(),
+                    expected_base: None,
+                    expected_mutation_epoch: store.artifact_mutation_epoch(&a).await.unwrap(),
+                    candidate,
+                    publication_mapping: None,
+                    request_digest: IngestDigest::new("a".repeat(64)).unwrap(),
+                    write_digest: IngestDigest::new("b".repeat(64)).unwrap(),
+                    changes: ChangeSet {
+                        scope: scope.clone(),
+                        evict_file_paths: vec![],
+                        nodes: vec![node(candidate)],
+                        edges: edges.to_vec(),
+                    },
+                    embeddings: vec![],
+                    payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
+                    receipt_seed: vec![1],
+                })
+                .await
+                .unwrap();
+        } else {
+            seed_committed_head(&store, &a, 2).await;
+            store
+                .advance_working_set(vec![WorkingSetOp::Open(hylla_storage::WorkingOpen {
+                    node: node(Snapshot::working(2, 1).unwrap()),
+                })])
+                .await
+                .unwrap();
+            store
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    nodes: vec![],
+                    evict_file_paths: vec![],
+                    edges: edges.to_vec(),
+                })
+                .await
+                .unwrap();
+        }
+        let target = id_of(&a, "target");
+        let target_rows = store.node_windows(&scope, &target).await.unwrap();
+        assert_eq!(target_rows.len(), 1, "{name}");
+        let uuid = &target_rows[0].uuid;
+        for (index, e) in edges.iter().enumerate() {
+            let rows = store
+                .edge_windows(&scope, &e.from, &e.to, "depends_on", Some("imports"))
+                .await
+                .unwrap();
+            assert_eq!(rows.len(), 1, "{name}");
+            let pair = store
+                .edge_endpoint_rows(&rows[0].uuid)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (pair.0.as_ref(), pair.1.as_ref()),
+                ((index == 0).then_some(uuid), (index == 1).then_some(uuid)),
+                "{name}"
+            );
+        }
+        match route {
+            Removal::Reconcile => {
+                store.reconcile_working_band(&a, 2).await.unwrap();
+            }
+            Removal::Abandon => {
+                store.abandon_working_band(&a).await.unwrap();
+            }
+            Removal::UndoCandidate => {
+                store.abandon_ingest_candidate(&a, candidate).await.unwrap();
+            }
+        }
+        assert!(
+            store
+                .node_windows(&scope, &target)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{name}"
+        );
+        for (index, e) in edges.iter().enumerate() {
+            let rows = store
+                .edge_windows(&scope, &e.from, &e.to, "depends_on", Some("imports"))
+                .await
+                .unwrap();
+            // Undo removes the whole unpublished candidate, including its unrelated edge.
+            if rows.len() != usize::from(!undo && index == 2) {
+                leftover.push((name, index, rows.len()));
+            }
+        }
+    }
+    assert!(
+        leftover.is_empty(),
+        "wrong surviving edge counts: {leftover:?}"
+    );
+}
+
 /// mint(EdgeOpen) → promote: an OPEN working edge re-stamps to committed(N+1)
 /// (present at HEAD, no working residue); a CLOSED working edge (open-then-close
 /// mid-session) is DELETED. Folded promote counts include the edge rows.

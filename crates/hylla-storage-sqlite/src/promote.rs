@@ -372,6 +372,12 @@ impl SqliteStorage {
                 // then-delete states that never commit). The re-stamped rows are now at
                 // `snapshot_start = next_scale` (NOT < next_scale) and open, so they can
                 // never match this closed-row delete.
+                // Count closed working edges before node deletion cascades to them.
+                let edge_residue_deleted = returned_rows(
+                    &tx,
+                    edge_rows::DELETE_WORKING_RESIDUE_SQL.get(layout),
+                    (scope_kind, artifact_id, branch, band_scale, next_scale),
+                )?;
                 let residue_ids = returned_node_ids(
                     &tx,
                     node_rows::DELETE_WORKING_RESIDUE_SQL.get(layout),
@@ -448,14 +454,6 @@ impl SqliteStorage {
                         band_scale,
                         Snapshot::SCALE,
                     ),
-                )?;
-
-                // DELETE CLOSED working edge residue of band N (a mid-session
-                // create-then-delete relationship that never commits).
-                let edge_residue_deleted = returned_rows(
-                    &tx,
-                    edge_rows::DELETE_WORKING_RESIDUE_SQL.get(layout),
-                    (scope_kind, artifact_id, branch, band_scale, next_scale),
                 )?;
 
                 // After every window leg: no row names band N's working snapshots

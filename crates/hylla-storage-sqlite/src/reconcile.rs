@@ -361,23 +361,16 @@ impl SqliteStorage {
                     (scope_kind, artifact_id, branch, scale),
                 )?;
 
-                // DELETE every GDD working row (band `>= 1`, off a committed boundary):
-                // open edits AND closed residue. The `>= SCALE` guard spares legacy raw
-                // sub-`SCALE` committed rows; the rows re-opened above have a committed
-                // `snapshot_start`, so they can never match this delete.
-                let working_nodes_removed = returned_rows(
-                    &tx,
-                    DELETE_WORKING_NODES_SQL,
-                    (scope_kind, artifact_id, branch, scale),
-                )?;
-
-                // DELETE every stranded working EDGE row (open + closed). The committed
-                // edges the reopen leg above restored carry a committed `snapshot_start`, so
-                // they can never match this delete; the `>= SCALE` guard spares legacy raw
-                // sub-`SCALE` committed edges exactly as it does for nodes.
+                // Count working edges before deleting their nodes: the node-delete
+                // trigger can otherwise remove them outside this statement's RETURNING.
                 let working_edges_removed = returned_rows(
                     &tx,
                     DELETE_WORKING_EDGES_SQL,
+                    (scope_kind, artifact_id, branch, scale),
+                )?;
+                let working_nodes_removed = returned_rows(
+                    &tx,
+                    DELETE_WORKING_NODES_SQL,
                     (scope_kind, artifact_id, branch, scale),
                 )?;
                 crate::snapshot_time::forget_unnamed_working_snapshots(
@@ -506,15 +499,15 @@ impl SqliteStorage {
                     (scope_kind, artifact_id, branch, scale),
                 )?;
 
-                let nodes_removed = returned_rows(
-                    &tx,
-                    DELETE_WORKING_NODES_SQL,
-                    (scope_kind, artifact_id, branch, scale),
-                )?;
-
+                // Count working edges before node deletion cascades to incident rows.
                 let edges_removed = returned_rows(
                     &tx,
                     DELETE_WORKING_EDGES_SQL,
+                    (scope_kind, artifact_id, branch, scale),
+                )?;
+                let nodes_removed = returned_rows(
+                    &tx,
+                    DELETE_WORKING_NODES_SQL,
                     (scope_kind, artifact_id, branch, scale),
                 )?;
                 // The discarded session's working snapshots no row names now.

@@ -75,11 +75,15 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Sqli
         .any(|name| name == column))
 }
 
-const ENDPOINT_INDEX_SQL: &str = "CREATE INDEX IF NOT EXISTS idx_edges_to_row ON edges(to_row);";
+const ENDPOINT_SCHEMA_SQL: &str = "CREATE INDEX IF NOT EXISTS idx_edges_to_row ON edges(to_row);
+CREATE INDEX IF NOT EXISTS idx_edges_from_row ON edges(from_row);
+CREATE TRIGGER IF NOT EXISTS nodes_delete_incident_edges AFTER DELETE ON nodes BEGIN
+    DELETE FROM edges WHERE from_row = OLD.uuid OR to_row = OLD.uuid;
+END;";
 
 fn endpoint_rows_current(conn: &Connection) -> Result<bool, SqliteError> {
     Ok(columns_present(conn, "edges", ["from_row", "to_row"])?
-        && objects_current(conn, ENDPOINT_INDEX_SQL)?)
+        && objects_current(conn, ENDPOINT_SCHEMA_SQL)?)
 }
 
 fn ensure_endpoint_rows(conn: &mut Connection) -> Result<(), SqliteError> {
@@ -92,7 +96,7 @@ fn ensure_endpoint_rows(conn: &mut Connection) -> Result<(), SqliteError> {
             tx.execute(&format!("ALTER TABLE edges ADD COLUMN {column} TEXT"), ())?;
         }
     }
-    tx.execute_batch(ENDPOINT_INDEX_SQL)?;
+    tx.execute_batch(ENDPOINT_SCHEMA_SQL)?;
     Ok(tx.commit()?)
 }
 
@@ -4916,6 +4920,7 @@ END;"
             edge_index_names(&storage).await,
             [
                 "idx_edges_closed",
+                "idx_edges_from_row",
                 "idx_edges_high_water",
                 "idx_edges_into",
                 "idx_edges_open_by_to",
