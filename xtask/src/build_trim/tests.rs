@@ -425,6 +425,7 @@ fn scoped_prune_keeps_a_held_build_and_removes_only_unused_day_old_units() {
 }
 
 #[cfg(target_os = "macos")]
+// One process per test: a sibling thread's child can inherit the locked descriptor.
 #[test]
 fn scoped_policies_trim_then_empty_only_the_selected_build() {
     let tmp = tempfile::tempdir().unwrap();

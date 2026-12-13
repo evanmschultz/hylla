@@ -1,7 +1,7 @@
 [package]
 name = "hylla-core"
 description = "The one core daemon's entry: the terminal daemon with the core's host started inside it"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -32,7 +32,7 @@ tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # The signals that end a recorded server. Same pin hylla-sessions takes, so the lock gains nothing.
-libc = "=0.2.186"
+libc = "=0.2.191"
 
 [features]
 # A panic at the host's start, on when HYLLA_CORE_START_FAULT is "panic": the proof that a release

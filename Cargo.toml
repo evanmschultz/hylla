@@ -7,6 +7,9 @@ members = ["crates/*", "xtask", ".hylla/launcher"]
 exclude = ["app/src-tauri", "mobile/src-tauri"]
 
 [workspace.package]
+# WHY only some members inherit it: it is the version of the `hylla` program and the Mac app. Only
+# the members that compile it in inherit it; every other member keeps its own fixed version, so a bump
+# rebuilds only the readers and what depends on them (xtask/src/version_bump.rs holds this).
 version = "0.0.22"
 edition = "2024"
 # WHY equal to rust-toolchain.toml: the only compiler we build and test with is the declared floor.
@@ -71,7 +74,7 @@ ignore = "=0.4.28"
 # pure-Rust git (isolated, no subprocess): ingest reader + GDD commit leg
 # default-features off: the legs here need only commit_as (headless), write_blob, edit_tree and
 # index_from_tree, so the default feature set is surface we would carry without calling.
-gix = { version = "=0.85.0", default-features = false }
+gix = { version = "=0.91.0", default-features = false }
 # OpenAI BPE token pre-count (Em1 embed guard). cl100k only: naming o200k would link its vocab
 # asset (~+3.6MiB) for an encoding no consumer requests.
 tiktoken-rs = { version = "=0.12.0", default-features = false }

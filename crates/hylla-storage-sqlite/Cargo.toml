@@ -1,7 +1,7 @@
 [package]
 name = "hylla-storage-sqlite"
 description = "Embedded storage adapter (SQLite, in-process, no Docker) implementing the hylla-storage trait"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -23,7 +23,7 @@ thiserror = { workspace = true }
 
 # The ingest's writer cache is sized by the machine's physical memory.
 [target.'cfg(unix)'.dependencies]
-libc = "=0.2.186"
+libc = "=0.2.191"
 
 [dev-dependencies]
 # Schedule a second opener's commit at the table lookup, without timing a race.
