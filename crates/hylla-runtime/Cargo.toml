@@ -56,6 +56,14 @@ tokio = { workspace = true, features = ["process", "signal"] }
 # storage reads are streams.
 futures = { workspace = true }
 libc = "=0.2.186"
+# The client of the core's socket: once its program ends, a launch asks the core to mark the
+# agent's board duties. A leaf over hylla-config, so it adds no cycle.
+hylla-sessions = { path = "../hylla-sessions" }
+
+[features]
+# A board with duties on it (`agent_end::test_board`), for the tests of crates that call the
+# ended agent's board step. Off by default; only dev-dependencies turn it on.
+test-support = []
 
 [dev-dependencies]
 # The round-trip lock drives the REAL `RunDir::seed()` (async, tokio::fs) and the REAL
