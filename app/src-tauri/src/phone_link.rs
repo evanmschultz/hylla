@@ -856,6 +856,40 @@ fn tailscale_ip4(
     status.success().then(|| answer_addresses(&out))
 }
 
+/// A route probe cannot see secondary interfaces. Ask the OS without opening a port.
+#[cfg(unix)]
+pub fn interface_holds(ip: std::net::Ipv4Addr) -> Option<bool> {
+    let mut first = std::ptr::null_mut();
+    // SAFETY: getifaddrs initializes the pointer on success. Its list and socket
+    // addresses stay valid until the matching freeifaddrs below.
+    unsafe {
+        if libc::getifaddrs(&mut first) != 0 || first.is_null() {
+            return None;
+        }
+        let mut node = first;
+        let mut held = false;
+        while !node.is_null() {
+            let addr = (*node).ifa_addr;
+            if !addr.is_null() && i32::from((*addr).sa_family) == libc::AF_INET {
+                let inet = &*addr.cast::<libc::sockaddr_in>();
+                if inet.sin_addr.s_addr.to_ne_bytes() == ip.octets() {
+                    held = true;
+                    break;
+                }
+            }
+            node = (*node).ifa_next;
+        }
+        libc::freeifaddrs(first);
+        Some(held)
+    }
+}
+
+/// Without an interface inventory the desktop cannot assert address loss.
+#[cfg(not(unix))]
+pub fn interface_holds(_: std::net::Ipv4Addr) -> Option<bool> {
+    None
+}
+
 /// The source address the OS would use to reach `probe`. A UDP connect only
 /// consults the routing table; no packet leaves the machine.
 fn route_source(probe: std::net::SocketAddrV4) -> Option<std::net::Ipv4Addr> {
@@ -2134,6 +2168,13 @@ mod tests {
             ),
             (None, 2_097_152, 256)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_interface_need_not_be_a_route_candidate_to_hold_an_address() {
+        // Loopback is on this machine but never offered as a phone network.
+        assert_eq!(interface_holds(std::net::Ipv4Addr::LOCALHOST), Some(true));
     }
 
     fn ip(s: &str) -> std::net::Ipv4Addr {

@@ -855,13 +855,17 @@ impl<R: tauri::Runtime> RemoteHost<R> {
                 return alone;
             }
         };
-        match tauri::async_runtime::spawn_blocking(move || phone_link::address_choices(&order))
-            .await
-        {
-            Ok(Ok(choices)) => {
-                let missing = !choices.is_empty() && !choices.iter().any(|choice| choice.ip == ip);
+        match tauri::async_runtime::spawn_blocking(move || {
+            phone_link::address_choices(&order).map(|choices| {
+                let missing = !choices.is_empty()
+                    && !choices.iter().any(|choice| choice.ip == ip)
+                    && phone_link::interface_holds(ip) == Some(false);
                 (phone_link::candidates(listen, &choices), missing)
-            }
+            })
+        })
+        .await
+        {
+            Ok(Ok(result)) => result,
             Ok(Err(e)) => {
                 log::warn!("remote terminal: {listen} alone, on no network: {e}");
                 alone

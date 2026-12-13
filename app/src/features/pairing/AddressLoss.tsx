@@ -36,7 +36,7 @@ export function AddressLoss({
           "input, textarea, [contenteditable=true], .xterm",
         );
         const dialog = document.querySelector(
-          '[role="dialog"], [role="alertdialog"]',
+          '[role="dialog"], [role="alertdialog"]:not([data-phone-address-loss])',
         );
         if (editing || dialog) setDeferred(true);
       } else setDeferred(false);
@@ -68,15 +68,25 @@ export function AddressLoss({
       );
     };
   }, []);
-  if (!loss || dismissed === loss.address) return null;
+  const announcement = (
+    <p role="status" className="sr-only">
+      {loss && deferred && dismissed !== loss.address
+        ? "This computer’s phone link address changed."
+        : ""}
+    </p>
+  );
+  if (!loss || dismissed === loss.address) return <>{announcement}</>;
   if (deferred)
     return (
-      <aside className="fixed bottom-4 right-4 z-40 rounded-lg border bg-background p-3">
-        <p role="status">This computer’s phone link address changed.</p>
-        <Button onClick={() => setDeferred(false)}>
-          Review address change
-        </Button>
-      </aside>
+      <>
+        {announcement}
+        <aside className="fixed bottom-4 right-4 z-40 rounded-lg border bg-background p-3">
+          <p>This computer’s phone link address changed.</p>
+          <Button onClick={() => setDeferred(false)}>
+            Review address change
+          </Button>
+        </aside>
+      </>
     );
   return (
     <AlertDialog
@@ -86,6 +96,7 @@ export function AddressLoss({
       }}
     >
       <AlertDialogContent
+        data-phone-address-loss=""
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           button.current?.focus();

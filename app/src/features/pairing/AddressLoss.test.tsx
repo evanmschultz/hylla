@@ -60,6 +60,14 @@ it("shows address loss on launch and again after recovery, without claiming an a
   expect(dialog.textContent).toContain("can still connect over Tailscale");
   const button = within(dialog).getByRole("button", { name: "Change address" });
   await waitFor(() => expect(document.activeElement).toBe(button));
+  addressLoss = { ...addressLoss, tailscale: false };
+  await emit("hylla://phone-address-changed");
+  await waitFor(() =>
+    expect(screen.getByRole("alertdialog").textContent).toContain(
+      "not listening on Tailscale",
+    ),
+  );
+  expect(document.activeElement).toBe(button);
   fireEvent.click(button);
   await waitFor(() => expect(change).toHaveBeenCalled());
   addressLoss = null;
