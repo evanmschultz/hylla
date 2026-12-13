@@ -260,31 +260,6 @@ describe("KanbanPage when a device board reply fails", () => {
     }
   });
 
-  it("shows the desktop overload and offers Try again after three refused board reads", async () => {
-    vi.useFakeTimers();
-    const { wire, close } = renderLinkedBoard();
-    const overload = "Too many board requests are waiting. Try again.";
-    try {
-      for (const [index, polls] of [0, 2, 4].entries()) {
-        await act(() => vi.advanceTimersByTimeAsync(polls * POLL_INTERVAL_MS));
-        expect(wire.sent).toHaveLength(index + 1);
-        expect(wire.sent[index].cmd).toBe(boardRead);
-        await act(async () => wire.refuse(overload));
-      }
-      const alert = screen.getByTestId("kanban-error");
-      expect(alert.textContent).toContain(overload);
-      expect(alert.textContent).toContain("Automatic retries stopped.");
-      expect(
-        within(alert).getByRole("button", { name: "Try again" }),
-      ).toBeTruthy();
-
-      await act(() => vi.advanceTimersByTimeAsync(16 * POLL_INTERVAL_MS));
-      expect(wire.sent).toHaveLength(3);
-    } finally {
-      close();
-    }
-  });
-
   it("shows the failed part and update guidance in the alert when the desktop refuses cancellation", async () => {
     const { wire, close } = renderLinkedBoard();
     try {

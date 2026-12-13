@@ -390,6 +390,7 @@ export function createRpcClient(
         settle(f.id, f.kind)?.resolve(f.bytes.slice().buffer);
         return;
       case "ERR":
+        // Tauri rejects with the command's serialized error, which is this string.
         settle(f.id, f.kind)?.reject(f.message);
         return;
       case "CH_JSON":

@@ -382,7 +382,6 @@ const CANCEL_PARTS_CMD: &str = "rpc_parts_cancel";
 /// answers. Answered with the part size; taken before any later call on the
 /// connection is read, so every answer after it may be split.
 const SPLIT_ACCEPT_CMD: &str = "rpc_split_accept";
-const BOARD_READ_CMD: &str = "hylla_kanban_board_since";
 
 /// True for the calls that belong to the link itself rather than to a
 /// command: they read or shape only answers to calls the allowlist already
@@ -584,7 +583,6 @@ impl Outbound {
     dead_code,
     reason = "each group's arms read the shapes their commands take"
 )]
-#[derive(Clone, PartialEq)]
 enum Args {
     Json(Map<String, Value>),
     Raw {
@@ -597,7 +595,6 @@ enum Args {
     dead_code,
     reason = "raw replies are built by the groups whose commands return bytes"
 )]
-#[derive(Clone)]
 enum Reply {
     Json(Value),
     Raw(Vec<u8>),
@@ -858,128 +855,6 @@ impl WriteOrder {
     }
 }
 
-struct BoardWaiter {
-    id: u32,
-    args: Args,
-    until: tokio::time::Instant,
-    in_snapshot: bool,
-}
-
-const BOARD_TIMEOUT: &str = "The board took too long to answer.";
-
-enum BoardCompletion {
-    Snapshot(Result<Reply, String>),
-    TimedOut,
-}
-
-/// A caller's wait ends independently of the computation warming the board cache.
-/// Only this connection owns the task; no finished reply is cached here.
-#[derive(Default)]
-struct BoardCalls {
-    task: JoinSet<BoardCompletion>,
-    waiting: Vec<BoardWaiter>,
-}
-
-impl BoardCalls {
-    fn expire(&mut self, out: &Outbound) {
-        let now = tokio::time::Instant::now();
-        self.waiting.retain(|w| {
-            if w.until > now {
-                return true;
-            }
-            answer(out, w.id, Err(BOARD_TIMEOUT.into()));
-            false
-        });
-    }
-
-    fn admit(&mut self, id: u32, args: Args, rpc: &Arc<Dispatcher>, out: &Outbound) {
-        // Reap a completed computation before admitting a new caller so an
-        // earlier hard timeout cannot discard the new request.
-        if let Some(result) = self.task.try_join_next() {
-            self.finish(result, rpc, out);
-        }
-        self.expire(out);
-        if self.waiting.len() >= rpc.limits.concurrent_calls {
-            answer(
-                out,
-                id,
-                Err("Too many board requests are waiting. Try again.".into()),
-            );
-            return;
-        }
-        let until = tokio::time::Instant::now()
-            + std::time::Duration::from_millis(rpc.parts.board_start_wait_ms as u64);
-        self.waiting.push(BoardWaiter {
-            id,
-            args,
-            until,
-            in_snapshot: false,
-        });
-        self.start(rpc, out);
-    }
-
-    fn start(&mut self, rpc: &Arc<Dispatcher>, out: &Outbound) {
-        if !self.task.is_empty() {
-            return;
-        }
-        let Some(first) = self.waiting.first() else {
-            return;
-        };
-        let args = first.args.clone();
-        // A later request can follow an acknowledged write, even with identical arguments.
-        for waiter in &mut self.waiting {
-            waiter.in_snapshot = waiter.args == args;
-        }
-        let limit = std::time::Duration::from_millis(
-            (rpc.parts.board_start_wait_ms as u64).saturating_mul(4),
-        );
-        let (rpc, out) = (rpc.clone(), out.clone());
-        self.task.spawn(async move {
-            match tokio::time::timeout(limit, rpc.dispatch(BOARD_READ_CMD, args, out)).await {
-                Ok(result) => BoardCompletion::Snapshot(result),
-                Err(_) => BoardCompletion::TimedOut,
-            }
-        });
-    }
-
-    fn finish(
-        &mut self,
-        result: Result<BoardCompletion, tokio::task::JoinError>,
-        rpc: &Arc<Dispatcher>,
-        out: &Outbound,
-    ) {
-        self.expire(out);
-        let result = match result {
-            Ok(BoardCompletion::TimedOut) => {
-                for waiter in self.waiting.drain(..) {
-                    answer(out, waiter.id, Err(BOARD_TIMEOUT.into()));
-                }
-                return;
-            }
-            Ok(BoardCompletion::Snapshot(result)) => result,
-            Err(_) => Err(format!("{BOARD_READ_CMD:?} ended on the desktop")),
-        };
-        let mut ids = Vec::new();
-        self.waiting.retain(|w| {
-            if !w.in_snapshot {
-                return true;
-            }
-            ids.push(w.id);
-            false
-        });
-        // Each split reserves held bytes: give the newest waiter first claim.
-        let mut newest_first = ids.into_iter().rev();
-        if let Some(oldest) = newest_first.next_back() {
-            for id in newest_first {
-                answer(out, id, result.clone());
-            }
-            answer(out, oldest, result);
-        }
-        self.expire(out);
-        self.start(rpc, out);
-    }
-}
-
 /// Each call runs as its own task and answers by id when it finishes. Leaving
 /// the loop drops `calls`, which aborts whatever is still running.
 async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: Revocation) {
@@ -1003,17 +878,13 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
         share::device_back(key, out.connection);
     }
     let mut calls = JoinSet::new();
-    let mut boards = BoardCalls::default();
     let mut writes = WriteOrder::default();
     let last = loop {
         let admit = calls.len() < rpc.limits.concurrent_calls;
         // Unbiased, so streamed output never starves the phone's input and a
         // busy phone never starves the output.
-        let deadline = boards.waiting.iter().map(|w| w.until).min();
         let traffic = async {
             tokio::select! {
-                Some(result) = boards.task.join_next() => Step::BoardDone(result),
-                () = async { if let Some(at) = deadline { tokio::time::sleep_until(at).await; } }, if deadline.is_some() => Step::BoardDeadline,
                 Some(bytes) = queued.recv() => Step::Send(bytes),
                 Some(finished) = calls.join_next() => Step::Finished(finished),
                 // Past the limit the phone's next frame waits unread.
@@ -1039,14 +910,6 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
                 if sent.is_err() {
                     break LastWord::Quiet;
                 }
-                continue;
-            }
-            Step::BoardDone(result) => {
-                boards.finish(result, &rpc, &out);
-                continue;
-            }
-            Step::BoardDeadline => {
-                boards.expire(&out);
                 continue;
             }
             Step::Finished(finished) => {
@@ -1075,22 +938,6 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
         if matches!(&call, PhoneFrame::Call { cmd, .. } if cmd == SPLIT_ACCEPT_CMD) {
             out.held.accept();
         }
-        let call = match call {
-            PhoneFrame::Call { id, cmd, args } if cmd == BOARD_READ_CMD => {
-                boards.admit(id, Args::Json(args), &rpc, &out);
-                continue;
-            }
-            PhoneFrame::CallRaw {
-                id,
-                cmd,
-                headers,
-                body,
-            } if cmd == BOARD_READ_CMD => {
-                boards.admit(id, Args::Raw { headers, body }, &rpc, &out);
-                continue;
-            }
-            other => other,
-        };
         let (before, over) = writes.place(&call).unzip();
         let (rpc, out) = (rpc.clone(), out.clone());
         calls.spawn(async move {
@@ -1103,7 +950,6 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
             drop(over);
         });
     };
-    drop(boards);
     drop(calls);
     drop(present);
     match last {
@@ -1114,8 +960,6 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
 }
 
 enum Step {
-    BoardDone(Result<BoardCompletion, tokio::task::JoinError>),
-    BoardDeadline,
     Send(Vec<u8>),
     Finished(Result<(), tokio::task::JoinError>),
     Received(Incoming),
@@ -1752,221 +1596,6 @@ mod tests {
                 true,
             )
         );
-    }
-
-    #[derive(Debug)]
-    struct BoardRead {
-        since: u64,
-        finish: tokio::sync::mpsc::Sender<&'static str>,
-    }
-
-    async fn board_link(wait_ms: usize) -> (Bare, Ws, tokio::sync::mpsc::Receiver<BoardRead>) {
-        let (started, reads) = tokio::sync::mpsc::channel(8);
-        let mut table = Table::default();
-        let mark = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let written = mark.clone();
-        table.add("write", move |_, _| {
-            written.store(true, Ordering::SeqCst);
-            async { Ok(Reply::Json(serde_json::json!("written"))) }
-        });
-        table.add(super::BOARD_READ_CMD, move |args, _| {
-            let marked = mark.load(Ordering::SeqCst);
-            let started = started.clone();
-            async move {
-                let super::Args::Json(args) = args else {
-                    return Err("expected a board request".to_owned());
-                };
-                let since = args["request"]["since"].as_u64().expect("a revision");
-                let (finish, mut result) = tokio::sync::mpsc::channel(1);
-                started
-                    .try_send(BoardRead { since, finish })
-                    .expect("room for the read");
-                let delta = result.recv().await.expect("the test supplies the delta");
-                Ok(Reply::Json(serde_json::json!(if marked {
-                    "updated board"
-                } else {
-                    delta
-                })))
-            }
-        });
-        table.add("ping", |_, _| async {
-            Ok(Reply::Json(serde_json::json!("pong")))
-        });
-        let bare = serve_bare(Dispatcher {
-            allow: super::Allowlist {
-                exact: [super::BOARD_READ_CMD, "ping", "write"]
-                    .map(str::to_owned)
-                    .into(),
-                prefixes: Vec::new(),
-            },
-            arms: table.arms,
-            limits: CallLimits {
-                outbound_frames: 8,
-                concurrent_calls: 2,
-            },
-            parts: super::PartLimits {
-                board_start_wait_ms: wait_ms,
-                ..parts()
-            },
-            max_frame: max_frame(),
-        })
-        .await;
-        let ws = bare.phone().await;
-        (bare, ws, reads)
-    }
-
-    fn board_since(id: u32, since: u64) -> PhoneFrame {
-        with_args(
-            id,
-            super::BOARD_READ_CMD,
-            serde_json::json!({"request": {"since": since}}),
-        )
-    }
-
-    async fn started_read(
-        reads: &mut tokio::sync::mpsc::Receiver<BoardRead>,
-        since: u64,
-    ) -> BoardRead {
-        let read = tokio::time::timeout(Duration::from_secs(5), reads.recv())
-            .await
-            .expect("board computation started")
-            .expect("the dispatcher is live");
-        assert_eq!(read.since, since);
-        read
-    }
-
-    #[tokio::test]
-    async fn board_retries_after_an_acknowledged_write_share_only_the_new_snapshot() {
-        let _fresh = testing::fresh();
-        let (_bare, mut ws, mut reads) = board_link(1_000).await;
-        send(&mut ws, board_since(1, 7)).await;
-        let first = started_read(&mut reads, 7).await;
-        let expired = next(&mut ws).await;
-        assert!(err_naming(&expired, 1, &["too long"]), "{expired:?}");
-
-        assert_eq!(call(&mut ws, plain(6, "write")).await, ok(6, "written"));
-        send(&mut ws, board_since(2, 7)).await;
-        send(&mut ws, board_since(3, 7)).await;
-        // The ping follows both waiters on the wire and must pass before the board is released.
-        assert_eq!(call(&mut ws, plain(4, "ping")).await, ok(4, "pong"));
-        first
-            .finish
-            .try_send("first delta")
-            .expect("the original computation is live");
-        started_read(&mut reads, 7)
-            .await
-            .finish
-            .try_send("second delta")
-            .expect("new snapshot");
-        assert_eq!(next(&mut ws).await, ok(3, "updated board"));
-        assert_eq!(next(&mut ws).await, ok(2, "updated board"));
-        assert!(
-            matches!(
-                reads.try_recv(),
-                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-            ),
-            "retries must not compute another delta"
-        );
-
-        send(&mut ws, board_since(5, 7)).await;
-        started_read(&mut reads, 7)
-            .await
-            .finish
-            .try_send("fresh delta")
-            .expect("fresh read");
-        assert_eq!(next(&mut ws).await, ok(5, "updated board"));
-    }
-
-    #[tokio::test]
-    async fn overlapping_board_reads_with_different_arguments_get_their_own_deltas() {
-        let _fresh = testing::fresh();
-        let (_bare, mut ws, mut reads) = board_link(10_000).await;
-        send(&mut ws, board_since(1, 7)).await;
-        let first = started_read(&mut reads, 7).await;
-        send(&mut ws, board_since(2, 8)).await;
-        assert_eq!(call(&mut ws, plain(3, "ping")).await, ok(3, "pong"));
-        first.finish.try_send("since seven").expect("first read");
-        started_read(&mut reads, 8)
-            .await
-            .finish
-            .try_send("since eight")
-            .expect("second read");
-        let replies = [next(&mut ws).await, next(&mut ws).await];
-        assert!(
-            replies.contains(&ok(1, "since seven")) && replies.contains(&ok(2, "since eight")),
-            "{replies:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn board_waiter_limit_refuses_only_the_excess_request() {
-        let _fresh = testing::fresh();
-        let (_bare, mut ws, mut reads) = board_link(10_000).await;
-        send(&mut ws, board_since(1, 0)).await;
-        let first = started_read(&mut reads, 0).await;
-        send(&mut ws, board_since(2, 0)).await;
-        let refused = call(&mut ws, board_since(3, 0)).await;
-        assert!(
-            err_naming(
-                &refused,
-                3,
-                &["Too many board requests are waiting. Try again."]
-            ),
-            "{refused:?}"
-        );
-        assert_eq!(call(&mut ws, plain(4, "ping")).await, ok(4, "pong"));
-        first
-            .finish
-            .try_send("shared")
-            .expect("computation still live");
-        assert_eq!(next(&mut ws).await, ok(1, "shared"));
-        started_read(&mut reads, 0)
-            .await
-            .finish
-            .try_send("next")
-            .expect("second snapshot");
-        assert_eq!(next(&mut ws).await, ok(2, "next"));
-    }
-
-    #[tokio::test]
-    async fn stalled_board_computation_releases_the_same_connection_at_its_hard_limit() {
-        let _fresh = testing::fresh();
-        let (_bare, mut ws, mut reads) = board_link(200).await;
-        send(&mut ws, board_since(1, 0)).await;
-        let stalled = started_read(&mut reads, 0).await;
-        assert!(err_naming(&next(&mut ws).await, 1, &["too long"]));
-        assert!(
-            !stalled.finish.is_closed(),
-            "one caller deadline must not cancel warming"
-        );
-        tokio::time::timeout(Duration::from_secs(2), stalled.finish.closed())
-            .await
-            .expect("four waits bound the computation");
-        send(&mut ws, board_since(2, 0)).await;
-        started_read(&mut reads, 0)
-            .await
-            .finish
-            .try_send("recovered")
-            .expect("fresh read");
-        assert_eq!(next(&mut ws).await, ok(2, "recovered"));
-    }
-
-    #[tokio::test]
-    async fn disconnect_drops_board_computation_after_its_caller_expires() {
-        let _fresh = testing::fresh();
-        let (_bare, mut ws, mut reads) = board_link(100).await;
-        send(&mut ws, board_since(1, 7)).await;
-        let read = started_read(&mut reads, 7).await;
-        let expired = next(&mut ws).await;
-        assert!(err_naming(&expired, 1, &["too long"]), "{expired:?}");
-        assert!(
-            !read.finish.is_closed(),
-            "caller expiry dropped the computation"
-        );
-        drop(ws);
-        tokio::time::timeout(Duration::from_secs(5), read.finish.closed())
-            .await
-            .expect("disconnect must drop the outstanding computation");
     }
 
     #[tokio::test]
