@@ -73,33 +73,55 @@ fn corpus_edge_insert(values: &str) -> String {
     )
 }
 
-/// A promoted edge starts at the new committed boundary. A known endpoint
-/// replaced in this band must name the row promoted to that same boundary.
-/// Leave unresolved endpoints and edges outside this promotion untouched.
+/// The old UUID must name unpublished residue, not retained committed history.
 macro_rules! relink_promoted_endpoint {
     ($row:literal, $id:literal) => {
-        concat!(
+        per_layout!(|w| concat!(
             "UPDATE edges SET ",
             $row,
             " = live.uuid FROM nodes AS live
              WHERE edges.scope_kind = ?1 AND edges.artifact_id = ?2 AND edges.branch = ?3
                AND edges.snapshot_start > ?4 AND edges.snapshot_start < ?5
-               AND edges.snapshot_end IS NULL
+               AND ",
+            w::open!("edges."),
+            "
                AND live.scope_kind = ?1 AND live.artifact_id = ?2 AND live.branch = ?3
                AND live.node_id = edges.",
             $id,
             " AND live.snapshot_start = ?5
-               AND live.snapshot_end IS NULL AND edges.",
+               AND ",
+            w::open!("live."),
+            " AND EXISTS (
+                   SELECT 1 FROM nodes old WHERE old.uuid = edges.",
             $row,
-            " <> live.uuid"
-        )
+            "
+                   AND old.scope_kind = live.scope_kind AND old.artifact_id = live.artifact_id
+                   AND old.branch = live.branch AND old.node_id = live.node_id
+                   AND old.snapshot_start > ?4 AND old.snapshot_start < ?5
+                   AND ",
+            w::closed!("old."),
+            " AND ",
+            w::not_open_end!("old."),
+            ")"
+        ))
     };
 }
 
-pub(crate) const RELINK_PROMOTED_ENDPOINTS: [&str; 2] = [
+pub(crate) const RELINK_PROMOTED_ENDPOINTS: [PerLayout; 2] = [
     relink_promoted_endpoint!("from_row", "from_id"),
     relink_promoted_endpoint!("to_row", "to_id"),
 ];
+
+/// Count each remaining incident edge once, even if both endpoints will be deleted.
+pub(crate) const COUNT_RESIDUE_INCIDENT_EDGES: PerLayout = per_layout!(|w| concat!(
+    "SELECT COUNT(DISTINCT e.uuid) FROM nodes n JOIN edges e
+        ON e.from_row = n.uuid OR e.to_row = n.uuid
+      WHERE n.scope_kind = ?1 AND n.artifact_id = ?2 AND n.branch = ?3
+        AND n.snapshot_start > ?4 AND n.snapshot_start < ?5 AND ",
+    w::closed!("n."),
+    " AND +",
+    w::not_open_end!("n.")
+));
 
 /// Plain working-edge insert: duplicate opens must fail rather than upsert.
 pub(crate) fn working_edge_insert_sql(role: crate::StoreRole) -> &'static str {

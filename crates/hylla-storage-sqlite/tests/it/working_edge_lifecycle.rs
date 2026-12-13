@@ -237,7 +237,7 @@ async fn promote_never_leaves_an_edge_pointing_at_a_deleted_node_row() {
         })])
         .await
         .unwrap();
-    store
+    let report = store
         .promote_working(PromoteWorking {
             artifact: a,
             band: 2,
@@ -247,6 +247,8 @@ async fn promote_never_leaves_an_edge_pointing_at_a_deleted_node_row() {
         })
         .await
         .unwrap();
+    assert_eq!(report.rows_promoted, 0);
+    assert_eq!(report.residue_deleted, 2, "one node and its open edge");
     assert!(
         store
             .node_windows(&scope, &target)
@@ -313,6 +315,34 @@ async fn promote_keeps_open_edge_to_reopened_target() {
         .advance_working_set(vec![open(7, "replacement")])
         .await
         .unwrap();
+    store
+        .advance_working_set(vec![WorkingSetOp::Close(hylla_storage::WorkingClose {
+            scope: scope.clone(),
+            id: edge.to.clone(),
+            expected_snapshot: at(7),
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        })])
+        .await
+        .unwrap();
+    store
+        .advance_working_set(vec![open(10, "last replacement")])
+        .await
+        .unwrap();
+    // The source was committed before this band: its original row stays as history.
+    let committed_source = store
+        .node_windows(&scope, &edge.from)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(source.as_deref(), Some(committed_source.uuid.as_str()));
+    store
+        .advance_working(WorkingAdvance {
+            node: located_node(&a, "anchor", 0, "edited source"),
+            expected_snapshot: Snapshot::committed(2).unwrap(),
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        })
+        .await
+        .unwrap();
     let report = store
         .promote_working(PromoteWorking {
             artifact: a.clone(),
@@ -337,11 +367,8 @@ async fn promote_keeps_open_edge_to_reopened_target() {
         store.edge_endpoint_rows(&original.uuid).await.unwrap(),
         Some((source, Some(live[0].uuid.clone())))
     );
-    assert_eq!(
-        report.rows_promoted, 2,
-        "one replacement node and one open edge"
-    );
-    assert_eq!(report.residue_deleted, 1, "only the closed node row");
+    assert_eq!(report.rows_promoted, 3, "two live nodes and one open edge");
+    assert_eq!(report.residue_deleted, 2, "both unpublished target rows");
 }
 
 /// A committed edge cannot depend on a discarded working row. Undoing an

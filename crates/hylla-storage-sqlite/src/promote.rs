@@ -378,16 +378,24 @@ impl SqliteStorage {
                     edge_rows::DELETE_WORKING_RESIDUE_SQL.get(layout),
                     (scope_kind, artifact_id, branch, band_scale, next_scale),
                 )?;
-                // A reopened endpoint survives at next_scale. Move its open working
-                // edges there before deleting the closed row they used to name.
+                // An edge keeps its UUID only across an unpublished replacement (card 26ea8a9d-8c5e-4cfb-bd83-ddb735d1de7d; hylla.work@main/answer/e3c9ad75-7fe5-4519-abcb-8853ceb7404a).
                 if role == crate::StoreRole::Corpus && !promoted_ids.is_empty() {
                     for statement in edge_rows::RELINK_PROMOTED_ENDPOINTS {
                         tx.execute(
-                            statement,
+                            statement.get(layout),
                             (scope_kind, artifact_id, branch, band_scale, next_scale),
                         )?;
                     }
                 }
+                let cascade_count: u64 = if role == crate::StoreRole::Corpus {
+                    tx.query_row(
+                        edge_rows::COUNT_RESIDUE_INCIDENT_EDGES.get(layout),
+                        (scope_kind, artifact_id, branch, band_scale, next_scale),
+                        |row| row.get::<_, i64>(0),
+                    )? as u64
+                } else {
+                    0
+                };
                 let residue_ids = returned_node_ids(
                     &tx,
                     node_rows::DELETE_WORKING_RESIDUE_SQL.get(layout),
@@ -532,7 +540,7 @@ impl SqliteStorage {
                     // a new field on that cross-crate port type); both tables' rows are
                     // reported, never dropped.
                     rows_promoted: rows_promoted + edge_rows_promoted,
-                    residue_deleted: residue_deleted + edge_residue_deleted,
+                    residue_deleted: residue_deleted + edge_residue_deleted + cascade_count,
                     // Any OTHER live working band co-resident at commit
                     // time, ascending + deduped — never silently promoted/swept.
                     other_working_bands,
