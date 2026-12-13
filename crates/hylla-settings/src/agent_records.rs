@@ -583,6 +583,83 @@ impl SettingsDb {
             .await
     }
 
+    /// The ended agent whose record held `terminal` and was ended at or after `since`: of
+    /// several, the one ended last. `Ok(None)` when none was. It only reads.
+    ///
+    /// The end times are compared after the read, on the parsed times: their stored text is not
+    /// ordered.
+    ///
+    /// # Errors
+    /// As [`crate::SettingsDb::agent_record_get`].
+    pub async fn agent_record_ended_on_terminal_since(
+        &self,
+        terminal: &str,
+        since: OffsetDateTime,
+    ) -> Result<Option<AgentRecord>, SettingsError> {
+        let ended = util::list_drained_params(
+            self.conn(),
+            &format!(
+                "SELECT {COLUMNS} FROM agent_records \
+                 WHERE terminal = ?1 AND state = ?2 AND holds_name = 0 ORDER BY short_id"
+            ),
+            vec![
+                Value::Text(terminal.to_owned()),
+                Value::Text(AgentState::Ended.as_str().to_owned()),
+            ],
+            None,
+            row_to_agent_record,
+        )
+        .await?;
+        Ok(ended
+            .items
+            .into_iter()
+            .filter(|record| record.ended_at.is_some_and(|at| at >= since))
+            .max_by_key(|record| record.ended_at))
+    }
+
+    /// An agent other than `not` whose name is one of `names`, the spellings of one name, and
+    /// whose record started after `after`, in any state: of several, the one started first.
+    /// `Ok(None)` when none did. It only reads.
+    ///
+    /// The start times are compared after the read, on the parsed times: their stored text is
+    /// not ordered.
+    ///
+    /// # Errors
+    /// As [`crate::SettingsDb::agent_record_get`].
+    pub async fn agent_record_namesake_started_after(
+        &self,
+        names: &[String],
+        not: &ShortId,
+        after: OffsetDateTime,
+    ) -> Result<Option<AgentRecord>, SettingsError> {
+        if names.is_empty() {
+            return Ok(None);
+        }
+        let slots = (2..=names.len() + 1)
+            .map(|at| format!("?{at}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let params = std::iter::once(Value::Text(not.as_str().to_owned()))
+            .chain(names.iter().map(|name| Value::Text(name.clone())))
+            .collect();
+        let named = util::list_drained_params(
+            self.conn(),
+            &format!(
+                "SELECT {COLUMNS} FROM agent_records \
+                 WHERE short_id != ?1 AND name IN ({slots}) ORDER BY short_id"
+            ),
+            params,
+            None,
+            row_to_agent_record,
+        )
+        .await?;
+        Ok(named
+            .items
+            .into_iter()
+            .filter(|record| record.agent.started_at > after)
+            .min_by_key(|record| record.agent.started_at))
+    }
+
     /// Lists every agent: those that hold their name first, then by start
     /// time and short id. Drained, or truncated and reported.
     ///
@@ -1919,6 +1996,158 @@ mod tests {
             assert_eq!(ended, None, "{terminal}");
         }
         assert_eq!(both_tables(&db).await, before, "a miss wrote");
+    }
+
+    /// Of the agents whose records held a terminal, the read gives the one ended last at or
+    /// after the time asked, never one that still holds it or one of another terminal, and
+    /// writes nothing.
+    ///
+    /// Red: in `agent_record_ended_on_terminal_since`, change `.max_by_key(...)` to `.next()`
+    /// over the unfiltered rows.
+    #[tokio::test]
+    async fn agent_record_the_agent_ended_last_on_a_terminal_since_a_time_is_found() {
+        let (db, type_id) = db_with_type().await;
+        // Saved one after another: a terminal is held by one record at a time.
+        for (short_id, name, terminal, ended) in [
+            ("bbbbbb", "builder-2", "term-1", Some(1_800_000_300)),
+            ("aaaaaa", "builder-1", "term-1", Some(1_800_000_100)),
+            ("dddddd", "builder-4", "term-2", Some(1_800_000_400)),
+            ("cccccc", "builder-3", "term-1", None),
+        ] {
+            let agent = new_agent(short_id, name, &type_id, terminal);
+            db.agent_record_save(&agent).await.expect("save");
+            db.agent_record_mark_living(&agent.short_id)
+                .await
+                .expect("living");
+            if let Some(ended) = ended {
+                db.agent_record_mark_ended(&agent.short_id, at(ended))
+                    .await
+                    .expect("ended");
+            }
+        }
+        let before = both_tables(&db).await;
+        for (case, terminal, since, want) in [
+            (
+                "the one ended last",
+                "term-1",
+                1_800_000_050,
+                Some("bbbbbb"),
+            ),
+            (
+                "its end time itself",
+                "term-1",
+                1_800_000_300,
+                Some("bbbbbb"),
+            ),
+            ("none ended since", "term-1", 1_800_000_301, None),
+            ("another terminal", "term-2", 1_800_000_050, Some("dddddd")),
+            ("a terminal never held", "term-9", 1_800_000_050, None),
+        ] {
+            let found = db
+                .agent_record_ended_on_terminal_since(terminal, at(since))
+                .await
+                .expect("the read");
+            assert_eq!(
+                found.as_ref().map(|record| record.agent.short_id.as_str()),
+                want,
+                "{case}"
+            );
+            if let Some(record) = found {
+                assert_eq!(record.state, AgentState::Ended, "{case}");
+            }
+        }
+        assert_eq!(both_tables(&db).await, before, "a read wrote");
+    }
+
+    /// Of the agents under any of the spellings asked, the read gives the one started first
+    /// after the time asked, ended or not, never the agent the read leaves out, one started at
+    /// that time or before it, nor one of another name, and writes nothing.
+    ///
+    /// Red: in `agent_record_namesake_started_after`, change `>` to `>=`, `.min_by_key(...)` to
+    /// `.max_by_key(...)`, or remove the filter on `not`.
+    #[tokio::test]
+    async fn agent_record_a_namesake_started_after_a_time_is_found() {
+        let (db, type_id) = db_with_type().await;
+        // Each record but the last is ended before the next takes its name.
+        for (short_id, name, started, ended) in [
+            ("aaaaaa", "builder-1", 1_800_000_100, true),
+            ("cccccc", "builder-1", 1_800_000_300, true),
+            ("bbbbbb", "builder-1", 1_800_000_200, true),
+            ("dddddd", "builder-2", 1_800_000_400, false),
+        ] {
+            let mut agent = new_agent(short_id, name, &type_id, short_id);
+            agent.started_at = at(started);
+            db.agent_record_save(&agent).await.expect("save");
+            if ended {
+                db.agent_record_mark_living(&agent.short_id)
+                    .await
+                    .expect("living");
+                db.agent_record_mark_ended(&agent.short_id, at(started + 50))
+                    .await
+                    .expect("ended");
+            }
+        }
+        let before = both_tables(&db).await;
+        let one = ["builder-1"].as_slice();
+        for (case, names, not, after, want) in [
+            (
+                "the first after",
+                one,
+                "zzzzzz",
+                1_800_000_150,
+                Some("bbbbbb"),
+            ),
+            ("not its own start", one, "zzzzzz", 1_800_000_300, None),
+            ("all after", one, "zzzzzz", 1_800_000_000, Some("aaaaaa")),
+            (
+                "the one left out",
+                one,
+                "aaaaaa",
+                1_800_000_000,
+                Some("bbbbbb"),
+            ),
+            (
+                "a starting one",
+                ["builder-2"].as_slice(),
+                "zzzzzz",
+                1_800_000_000,
+                Some("dddddd"),
+            ),
+            (
+                "another spelling",
+                ["builder-9", "builder-2"].as_slice(),
+                "zzzzzz",
+                1_800_000_000,
+                Some("dddddd"),
+            ),
+            (
+                "the first of two spellings",
+                ["builder-2", "builder-1"].as_slice(),
+                "zzzzzz",
+                1_800_000_000,
+                Some("aaaaaa"),
+            ),
+            (
+                "no such name",
+                ["builder-9"].as_slice(),
+                "zzzzzz",
+                1_800_000_000,
+                None,
+            ),
+            ("no spelling", [].as_slice(), "zzzzzz", 1_800_000_000, None),
+        ] {
+            let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+            let found = db
+                .agent_record_namesake_started_after(&names, &id(not), at(after))
+                .await
+                .expect("the read");
+            assert_eq!(
+                found.as_ref().map(|record| record.agent.short_id.as_str()),
+                want,
+                "{case}"
+            );
+        }
+        assert_eq!(both_tables(&db).await, before, "a read wrote");
     }
 
     /// A row whose state is a word this build does not know fails every read
