@@ -42,6 +42,7 @@ runInContext('Preact.render=capture; mount(data)',vm);
 const nodes=(v)=>!v||typeof v!=='object'?[]:Array.isArray(v)?v.flatMap(nodes):[v,...nodes(v.props.children)];
 const cls=c=>nodes(tree).filter(v=>String(v.props.class??'').split(' ').includes(c));
 const click=v=>v.props.onClick({detail:0,currentTarget:{}});
+assert.equal(cls('endpoint-ruling')[0].props.children[0],data.meta.ruling);
 const first=owner(),second=owner();
 for(const [i,target] of [[0,first],[1,second]]){
  cls('run')[i].props.onPointerDown({pointerType:'touch'});listeners.pointerdown({target});
@@ -56,11 +57,25 @@ for(const [i,t] of data.tours.entries()){
  click(cls('primary')[0]);assert.equal(timers.size,0);click(cls('primary')[0]);assert.equal(cls('phase')[1].props['aria-pressed'],true);
  tick();assert.equal(cls('pt')[1].props['aria-current'],'step');
  for(const [j,id] of t.steps.entries()){
-  click(cls('pt')[j]);assert.equal(cls('phase')[0].props['aria-pressed'],true);click(cls('ghost')[1]);assert.equal(cls('phase')[1].props['aria-pressed'],true);assert.equal(cls('on').filter(v=>v.props['aria-current']==='step').length,1);
+  click(cls('pt')[j]);
+  const text=v=>Array.isArray(v)?v.map(text).join(' '):v&&typeof v==='object'?text(v.props.children):String(v??'');
+  assert.match(text(cls('lever')[0]),/illustration frames.*not.*snapshots.*ingest order/i);
+  assert.match(text(cls('lead')[0]),/After:/);
+  if(id==='corpus-kept')for(const surface of [cls('lead')[0],cls('cell')[1]]) assert.match(text(surface),/test source · read, not run.*test expects/i);
+  if((id==='corpus-a-edit'||id==='corpus-b-edit')) assert.match(text(cls('phase')[1]),/\[1, 2\).*\[2, ∞\)|\[2, ∞\).*\[1, 2\)/);
+  assert.equal(cls('phase')[0].props['aria-pressed'],true);click(cls('ghost')[1]);assert.equal(cls('phase')[1].props['aria-pressed'],true);assert.equal(cls('on').filter(v=>v.props['aria-current']==='step').length,1);
   const n=data.nodes.find(n=>n.id===id),s=n.station,before=data.states[s.before],after=data.states[s.after];
+  assert.equal(cls('model-comparison').length,1);
+  for(const [k,state] of [before,after].entries()){
+   const rows=cls('node-rows')[k].props.children[0],edges=cls('edge-rows')[k].props.children[0];
+   for(const row of state.nodes){const w=state.nodeWindows?.[row.id];assert.ok(rows.includes(`${row.id} (${row.state})${w?` [${w[0]}, ${w[1]??'∞'})`:''}`));}
+   if(state.reads)assert.ok(text(cls('phase')[k]).includes(state.reads));
+   for(const edge of state.edges)assert.ok(edges.includes(`${edge.id}: ${edge.from} → ${edge.to}`));
+   if(!state.edges.length)assert.ok(edges.includes('none'));
+  }
   assert.equal(cls('drawing').length,1);assert.equal(cls('lever').length,1);assert.equal(cls('reader').length,1);
   assert.deepEqual(cls('pdot').map(v=>v.props['data-wire']),after.edges.filter(e=>!before.edges.some(b=>b.id===e.id)).map(e=>e.id));
-  const changes=after.nodes.flatMap(row=>{const old=before.nodes.find(r=>r.id===row.id);return old?.state===row.state || (old?.state==='main + branch' && row.state==='main')?[]:[[row.id,!old?'writes':row.state==='history'?'closes':'feeds']];});
+  const changes=after.nodes.flatMap(row=>{const old=before.nodes.find(r=>r.id===row.id);return old?.state===row.state?[]:[[row.id,!old?'writes':row.state==='history'?'closes':'feeds']];});
   const rowKeys=()=>Object.fromEntries(cls('graph-node').map(v=>[v.props['aria-label'].split(' · ')[0],v.key]));
   const checkEffects=()=>{
    for(const tone of ['writes','closes','feeds']){
@@ -87,7 +102,7 @@ for(const [i,t] of data.tours.entries()){
 const key=k=>listeners.keydown({key:k,preventDefault(){}});
 click(cls('run')[0]);key('ArrowRight');assert.equal(cls('phase')[1].props['aria-pressed'],true);
 key('ArrowRight');assert.equal(cls('pt')[1].props['aria-current'],'step');key('ArrowLeft');assert.equal(cls('pt')[0].props['aria-current'],'step');
-key(' ');assert.equal(cls('primary')[0].props.children[0],'Pause');key(' ');assert.equal(cls('primary')[0].props.children[0],'Play');key('Escape');assert.equal(cls('player').length,0);
+key(' ');assert.equal(cls('phase')[1].props['aria-pressed'],true,'Playing from After must not rewind');assert.equal(cls('primary')[0].props.children[0],'Pause');key(' ');assert.equal(cls('primary')[0].props.children[0],'Play');key('Escape');assert.equal(cls('player').length,0);
 click(cls('link')[0]);click(cls('depth')[2]);
 const groups=nodes(cls('evidence')[0]).filter(v=>v.type==='section');
 const quotes=label=>nodes(groups.find(v=>v.props['aria-label']===label)).filter(v=>v.type==='blockquote').map(v=>v.props.children[0]);

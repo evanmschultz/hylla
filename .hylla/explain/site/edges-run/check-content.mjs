@@ -4,7 +4,10 @@ const g = JSON.parse(readFileSync(new URL('./content.json', import.meta.url), 'u
 function need(value, why) { if (!value) throw Error(why); }
 const tours = ['a-changes', 'b-changes', 'deletion', 'branch-merge', 'code-today'];
 need(JSON.stringify(g.tours.map(t => t.id)) === JSON.stringify(tours), 'Expected the five edge tours');
+need(g.meta.ruling === "An edge is a connection to the EXACT nodes that call each other … there needs to be a NEW edge connecting to B from that new 'version' of A … edges don't hold versioning. they are just edges!", 'Missing public endpoint ruling');
 for (const tour of g.tours) {
+  need(tour.steps.length > 2, `Show the setup and changes: ${tour.id}`);
+  need(tour.current?.text && (/^crates\/[^:]+:\d/.test(tour.current.ref) || tour.current.ref === 'Not proven'), `Source the comparison: ${tour.id}`);
   need(new Set(tour.steps).size >= 2, `Run needs two distinct events: ${tour.id}`);
   const changes = tour.steps.map(id => g.nodes.find(n => n.id === id)?.station);
   need(new Set(changes.map(s => JSON.stringify([g.states[s.before], g.states[s.after]]))).size === changes.length, `Repeated transition: ${tour.id}`);
@@ -41,7 +44,7 @@ for (const id of ['corpus-b-edit','corpus-deleted']) need(byId.get(id).evidence 
 for (const id of ['corpus-merge','corpus-conflict']) need(byId.get(id).deep.some(d => d.type === 'quote' && d.by === 'Developer' && d.text === 'Your recs are right'), `Missing branch answer: ${id}`);
 need(byId.get('corpus-kept').evidence === 'test' && byId.get('corpus-kept').deep.some(d => /read, not run/i.test(d.text)), 'Mark the retained caller as test source read, not run');
 for (const [tourId, row] of [['a-changes','A2'], ['b-changes','B2']]) {
-  const [edit, call] = g.tours.find(t => t.id === tourId).steps.map(id => byId.get(id).station);
+  const [edit, call] = g.tours.find(t => t.id === tourId).steps.slice(-2).map(id => byId.get(id).station);
   need(edit.after === call.before && edit.focus === row, `Follow the new row in ${tourId}`);
   const start = g.states[edit.before], middle = g.states[edit.after], end = g.states[call.after];
   need(!start.nodes.some(n => n.id === row) && middle.nodes.some(n => n.id === row), `Missing row change: ${tourId}`);
@@ -49,7 +52,18 @@ for (const [tourId, row] of [['a-changes','A2'], ['b-changes','B2']]) {
   const edge = end.edges[1];
   need(end.edges.length === 2 && edge.id === 'E2' && edge.from === (row === 'A2' ? 'A2':'A1') && edge.to === (row === 'B2' ? 'B2':'B1'), `Wrong new call: ${tourId}`);
 }
-const [made, removed] = g.tours.find(t => t.id === 'deletion').steps.map(id => byId.get(id).station);
+for (const [key, changed, same] of [['new-a','A','B'],['new-b','B','A']]) {
+  const s=g.states[key];
+  for (const [row,window] of Object.entries({[changed+'1']:[1,2],[changed+'2']:[2,null],[same+'1']:[1,null]})) need(JSON.stringify(s.nodeWindows?.[row])===JSON.stringify(window), `Show worked node windows: ${key}/${row}`);
+  for (const at of [1,2]) {
+    const live=id=>{const [lo,hi]=s.nodeWindows[id];return lo<=at && (hi===null||at<hi);};
+    need(s.edges.filter(e=>live(e.from)&&live(e.to)).map(e=>e.id).join()===`E${at}`, `Read at ${at}: ${key}`);
+  }
+}
+for (const tour of g.tours.slice(0,4)) for (const id of tour.steps) for (const k of ['before','after']) need(g.states[byId.get(id).station[k]].edges.every(e=>!('window' in e)),`Ruled edge has a window: ${id}`);
+for (const key of ['adopt','resolved']) need(g.states[key].nodes.find(r=>r.id==='B1').state==='main + branch',`B1 remains visible in both views after ${key}`);
+need(g.tours.find(t=>t.id==='branch-merge').steps[0]==='corpus-create-branch','Show branch creation before its edit');
+const [made, removed] = g.tours.find(t => t.id === 'deletion').steps.slice(-2).map(id => byId.get(id).station);
 need(g.states[made.before].edges.length === 0 && made.after === removed.before && g.states[made.after].edges[0].id === 'E1' && JSON.stringify(g.states[made.after].edges) === JSON.stringify(g.states[removed.after].edges), 'Deletion hides A1 without writing the edge');
 const root = byId.get('all-hylla');
 need(root.deep.some(d => d.by === 'Developer, asking about edge lifetime' && d.text === 'The simple is edges don’t hold “versions” right? They just connect? That is simplest and solves this?'), 'Distinguish the lifetime question from the ruling');

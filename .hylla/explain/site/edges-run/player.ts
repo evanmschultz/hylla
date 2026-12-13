@@ -1,16 +1,18 @@
 type Row = {id:string; path:string; state:string};
 type Edge = {id:string; from:string; to:string; window?:[number,number|null]};
-type Snapshot = {nodes:Row[]; edges:Edge[]};
+type Snapshot = {nodes:Row[]; edges:Edge[]; nodeWindows?:Record<string,[number,number|null]>; reads?:string};
 type Idea = {id:string; parent:string|null; title:string; one_line:string; short:string; evidence:string; refs:string[]; deep:{type:string;text:string;by?:string}[]; station?:{before:string;after:string;focus:string;newEdge?:string}};
-type Tour = {id:string; title:string; one_line:string; steps:string[]};
-type Content = {nodes:Idea[]; tours:Tour[]; states:Record<string,Snapshot>; edges:{from:string;to:string;label:string}[]; sources:Record<string,{title:string;card?:string;comment?:string}>;meta:{legend:string}};
+type Tour = {id:string; title:string; one_line:string; current:{text:string;ref:string}; steps:string[]};
+type Content = {nodes:Idea[]; tours:Tour[]; states:Record<string,Snapshot>; edges:{from:string;to:string;label:string}[]; sources:Record<string,{title:string;card?:string;comment?:string}>;meta:{legend:string;ruling:string}};
 type Port = {id:string; x:number; y:number; state:string; path:string};
 function rowEffect(row:Row,prior:Snapshot){
  const old=prior.nodes.find(r=>r.id===row.id);
  if(!old)return {tone:'writes',label:`New ${row.path} row · ${row.id}`};
  if(old.state===row.state)return;
  if(row.state==='history')return {tone:'closes',label:`${row.id} leaves the live view`};
- if(old.state==='branch'&&row.state==='main')return {tone:'feeds',label:`Main adopts ${row.id}`};
+ if(old.state==='live'&&row.state.includes('main'))return {tone:'feeds',label:`${row.id} · ${row.state}`};
+ if(old.state==='branch'&&row.state.includes('main'))return {tone:'feeds',label:`Main adopts ${row.id}`};
+ if(old.state==='main + branch' && row.state==='main')return {tone:'feeds',label:`${row.id} stays on main`};
 }
 function diagramModel(state:Snapshot){
  const ports:Port[]=[];
@@ -34,6 +36,7 @@ const h=(tag:string,props:Record<string,unknown>|null,...children:unknown[])=>Pr
 const evidence:Record<string,string>={'his-words':'Developer ruling',research:'Inference',code:'Code · read, not run',test:'Test source · read, not run','not-proven':'Not proven'};
 function mount(data:Content){
  const root=data.nodes.find(n=>!n.parent)!,idea=(id:string)=>data.nodes.find(n=>n.id===id)!;
+ const mainComparison=data.tours.find(t=>t.id==='code-today')!.current;
  const app=document.getElementById('app')!,portal=document.getElementById('peek-root')!;
  let tour:Tour|null=null,step=0,side:Idea|null=null,depth=0,sideTrail:{node:Idea;depth:number}[]=[];
  let touch=false,tapped:Element|null=null,event=0,animated=false;
@@ -46,8 +49,7 @@ function mount(data:Content){
  const current=()=>tour?idea(tour.steps[step]):root;
  const focus=(el:Element|null)=>{if(el?.isConnected && 'focus' in el)(el as HTMLElement).focus({preventScroll:true});};
  const button=(s:string,fn:()=>void,cls='',props:Record<string,unknown>={})=>h('button',{type:'button',class:cls,onClick:fn,...props},s);
- let paused=false;
- function stop(){window.clearTimeout(clock);clock=undefined;paused=false;}
+ function stop(){window.clearTimeout(clock);clock=undefined;}
  function hide(){tapped=null;clearTimeout(hover);clearTimeout(exit);if(peek){peek.owner.removeAttribute('aria-describedby');peek=null;Preact.render(null,portal);draw();}}
  function preview(p:Peek){if(!p.owner.isConnected)return;hide();peek=p;p.owner.setAttribute('aria-describedby','peek');draw();
   const r=p.owner.getBoundingClientRect();Preact.render(h('div',{id:'peek',class:'peek touch',role:'group','aria-label':p.title,style:{position:'fixed',pointerEvents:'auto',zIndex:85},onPointerEnter:()=>clearTimeout(exit),onPointerLeave:()=>leave()},h('div',{class:'pk-head'},h('b',null,p.title)),h('p',null,p.text),button('Go in',()=>{hide();p.go();},'btn pk-go')),portal);
@@ -73,12 +75,12 @@ function mount(data:Content){
   if(forward)select(phase==='Before'?step:step+1,phase==='Before'?'After':'Before');
   else select(phase==='After'?step:step-1,phase==='After'?'Before':'After');
  }
- function play(){if(!tour)return;if(clock!==undefined){stop();paused=true;draw();return;}
+ function play(){if(!tour)return;if(clock!==undefined){stop();draw();return;}
   const last=tour.steps.length-1;
   function tick(){clock=undefined;if(phase==='Before'){if(step<last)clock=window.setTimeout(tick,2800);select(step,'After');}
    else {clock=window.setTimeout(tick,1000);select(step+1,'Before');}}
-  if(paused){paused=false;clock=window.setTimeout(tick,phase==='Before'?1000:2800);draw();return;}
-  clock=window.setTimeout(tick,1000);select(step===last&&phase==='After'?0:step,'Before');
+  if(step===last&&phase==='After')select(0,'Before');
+  clock=window.setTimeout(tick,phase==='Before'?1000:2800);draw();
  }
  function snapshot(key:string,phase:string,n:Idea,prior?:Snapshot){
   const state=data.states[key],graph=diagramModel(state),hot=peek?.phase===phase?peek.id:undefined;
@@ -87,7 +89,7 @@ function mount(data:Content){
   const closed=state.edges.filter(e=>e.window?.[1]!=null && prior?.edges.some(old=>old.id===e.id && old.window && old.window[1]===null));
   const changes=new Map(state.nodes.map(row=>[row.id,prior&&rowEffect(row,prior)]));
   function action(title:string,text:string,id:string){const attrs=interact(title,text,el=>inspect(n,el),phase,id);return {...attrs,tabindex:0,role:'button',onKeyDown:(e:KeyboardEvent)=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();inspect(n,e.currentTarget as Element);}}};}
-  return h('section',{class:'drawing snapshot'},h('div',{class:'store-head station-head'},h('h3',null,phase),h('small',null,state.edges.some(e=>e.window)?'Path endpoints':'Exact rows')),
+  return h('section',{class:'drawing snapshot'},h('div',{class:'store-head station-head'},h('h3',null,phase),h('small',null,!state.edges.length?'No calls':state.edges.some(e=>e.window)?'Path endpoints':'Exact rows')),
    h('svg',{class:'wires',viewBox:`0 0 420 ${graph.height}`,width:'100%',role:'group','aria-label':`${phase}: stored node rows and calls`,style:{position:'relative',display:'block',height:'auto',pointerEvents:'auto'}},
    h('defs',null,...['live','past'].map(kind=>h('marker',{id:`arrow-${phase.replaceAll(' ','-')}-${kind}`,viewBox:'0 0 8 8',refX:8,refY:4,markerWidth:4,markerHeight:4,orient:'auto'},h('path',{d:'M0 0 L8 4 L0 8 Z',fill:kind==='past'?'var(--muted)':'var(--accent)'})))),
    ...['A','B'].map((p,i)=>h('text',{x:i?360:60,y:20,'text-anchor':'middle',fill:'currentColor',class:'node-title'},`${p} · ${i?'callee':'caller'}`)),
@@ -114,7 +116,7 @@ function mount(data:Content){
   const isQuestion=(d:Idea['deep'][number])=>d.type==='question';
   const renderDetail=(d:Idea['deep'][number])=>d.type==='quote'||isQuestion(d)?h('blockquote',null,d.text,h('cite',null,d.by)):h('p',null,d.text);
   const label=evidence[n.evidence];
-  return h('aside',{class:'side',role:wide.matches?'complementary':'dialog','aria-label':n.title,'aria-modal':wide.matches?undefined:true},h('div',{class:'insp'},!wide.matches&&button('‹ Back',back,'back'),button('×',closeSide,'x',{'aria-label':'Close details'}),h('small',{class:`ev ev-${n.evidence}`},n.deep.some(isQuestion)?'Developer ruling and question':label),h('h2',{tabIndex:-1},n.title),h('div',{class:'depthbar'},...['Short','Expanded','Evidence & related'].map((label,i)=>button(label,()=>{depth=i;draw();},'depth',{'aria-pressed':depth===i}))),h('p',{class:'one'},n.one_line),depth===1&&h('div',{class:'expanded'},h('p',{class:'short'},n.short),h('p',null,data.meta.legend)),depth===2&&h('section',{class:'evidence'},n.deep.length>0&&h('section',{'aria-label':label},h('h3',null,label),...n.deep.filter(d=>!isQuestion(d)).map(renderDetail)),...n.deep.filter(isQuestion).map(d=>h('section',{'aria-label':'Question'},h('h3',null,'Question'),renderDetail(d))),h('h3',null,'Sources'),h('ul',null,...n.refs.map(ref=>{const src=data.sources[ref];return h('li',null,src?[src.title,src.card,src.comment].filter(Boolean).join(' · '):ref);})),h('h3',null,'Related'),...data.edges.filter(e=>e.from===n.id||e.to===n.id).map(e=>{const next=idea(e.from===n.id?e.to:e.from);return h('button',{class:'chip',...interact(next.title,next.one_line,el=>inspect(next,el))},`${e.label} · ${next.title}`);}))));}
+  return h('aside',{class:'side',role:wide.matches?'complementary':'dialog','aria-label':n.title,'aria-modal':wide.matches?undefined:true},h('div',{class:'insp'},!wide.matches&&button('‹ Back',back,'back'),button('×',closeSide,'x',{'aria-label':'Close details'}),h('small',{class:`ev ev-${n.evidence}`},n.deep.some(isQuestion)?'Developer ruling and question':label),h('h2',{tabIndex:-1},n.title),h('div',{class:'depthbar'},...['Short','Expanded','Evidence & related'].map((label,i)=>button(label,()=>{depth=i;draw();},'depth',{'aria-pressed':depth===i}))),h('p',{class:'one'},outcome(n)),depth===1&&h('div',{class:'expanded'},h('p',{class:'short'},n.short),h('p',null,data.meta.legend)),depth===2&&h('section',{class:'evidence'},n.deep.length>0&&h('section',{'aria-label':label},h('h3',null,label),...n.deep.filter(d=>!isQuestion(d)).map(renderDetail)),...n.deep.filter(isQuestion).map(d=>h('section',{'aria-label':'Question'},h('h3',null,'Question'),renderDetail(d))),h('h3',null,'Sources'),h('ul',null,...n.refs.map(ref=>{const src=data.sources[ref];return h('li',null,src?[src.title,src.card,src.comment].filter(Boolean).join(' · '):ref);})),h('h3',null,'Related'),...data.edges.filter(e=>e.from===n.id||e.to===n.id).map(e=>{const next=idea(e.from===n.id?e.to:e.from);return h('button',{class:'chip',...interact(next.title,outcome(next),el=>inspect(next,el))},`${e.label} · ${next.title}`);}))));}
  function controls(t:Tour){const last=t.steps.length-1;return h('section',{class:'player','aria-label':'Run controls'},h('div',{class:'p-top bar'},h('small',{class:'p-kind'},'Run'),h('strong',{class:'p-title'},t.title),h('span',{class:'p-count'},`${step+1} / ${last+1}`),button('×',endRun,'x',{'aria-label':'Close run'})),h('div',{class:'p-track track'},...t.steps.map((id,j)=>h('button',{class:`pt ${j===step?'on':j<step?'done':''}`,'aria-label':idea(id).title,'aria-current':j===step?'step':'false',onClick:()=>setStep(j)},h('span',null)))),h('div',{class:'p-ctl controls'},button('Previous',()=>move(false),'btn ghost',{disabled:step===0&&phase==='Before'}),button(clock?'Pause':'Play',play,'btn primary'),button('Next',()=>move(true),'btn ghost',{disabled:step===last&&phase==='After'})));}
  function effect(s:NonNullable<Idea['station']>){
   const before=data.states[s.before],after=data.states[s.after];
@@ -123,13 +125,16 @@ function mount(data:Content){
   if(newWire)return {tone:'writes',label:`New call ${newWire.id} · ${newWire.from} → ${newWire.to}`};
   return rowEffect(row,before)??{tone:'reads',label:`Same call ${after.edges[0].id} · ${after.edges[0].from} → ${after.edges[0].to}`};
  }
- function comparison(s:NonNullable<Idea['station']>){return h('section',{class:'lever station','aria-label':'Compare before and after'},h('small',null,'Snapshots'),...(['Before','After'] as const).map(p=>{
-  const state=data.states[p==='Before'?s.before:s.after];return h('button',{class:'phase','aria-pressed':phase===p,onClick:()=>{stop();select(step,p);}},h('b',null,p),h('span',null,state.edges.map(e=>e.id).join(' · ')||'No calls'));
+ function comparison(s:NonNullable<Idea['station']>){return h('section',{class:'lever station','aria-label':'Compare before and after'},h('small',null,'Illustration frames · not readable snapshots or ingest order'),...(['Before','After'] as const).map(p=>{
+  const state=data.states[p==='Before'?s.before:s.after];return h('button',{class:'phase','aria-pressed':phase===p,onClick:()=>{stop();select(step,p);}},h('b',null,p),h('span',{class:'node-rows'},'Nodes: '+state.nodes.map(r=>{const w=state.nodeWindows?.[r.id];return `${r.id} (${r.state})${w?` [${w[0]}, ${w[1]??'∞'})`:''}`;}).join('; ')),h('span',{class:'edge-rows'},'Edges: '+(state.edges.map(e=>`${e.id}: ${e.from} → ${e.to}${e.window?` [${e.window[0]}, ${e.window[1]??'∞'})`:''}`).join('; ')||'none')),state.reads&&h('span',{class:'edge-rows-read'},state.reads));
  }));}
- function draw(){const n=current(),s=n.station;
+ function outcome(n:Idea){return n.station?`${n.evidence==='test'?evidence.test+' · ':''}After: ${n.one_line}`:n.one_line;}
+ function draw(){const n=current(),s=n.station,result=outcome(n);
   Preact.render(h('div',{class:'app'},h('header',{class:'top',inert:side&&!wide.matches?true:undefined,style:{position:'sticky',top:0,zIndex:40}},(tour||side)&&!(side&&!wide.matches)&&button('‹ Back',back,'back'),h('div',{class:'brand',style:{display:'flex',gap:'8px',alignItems:'center'}},h('span',{class:'mark','aria-hidden':true},h('i',null),h('i',null),h('i',null)),h('strong',null,'Hylla'),h('em',{class:'sub'},'The edge machine')),h('div',{class:'tools'},button(['Auto','Light','Dark'][theme],()=>{theme=(theme+1)%3;const mode=['','light','dark'][theme];if(mode)document.documentElement.dataset.theme=mode;else delete document.documentElement.dataset.theme;draw();},'tool theme',{'aria-label':`Theme: ${['system','light','dark'][theme]}. Change theme.`}))),
-   h('main',{class:'body'},h('div',{class:'stage-col',inert:side&&!wide.matches?true:undefined},h('section',{class:'stage'},h('article',{class:tour?'frame':'home',style:tour?undefined:{padding:'clamp(14px,3vw,32px)'}},h('small',{class:'eyebrow'},tour?`Edge machine / ${tour.title}`:'Corpus / Edge machine'),h('h1',{tabIndex:-1},n.title),h('p',{class:'lead'},n.one_line),
+   h('main',{class:'body'},h('div',{class:'stage-col',inert:side&&!wide.matches?true:undefined},h('section',{class:'stage'},h('article',{class:tour?'frame':'home',style:tour?undefined:{padding:'clamp(14px,3vw,32px)'}},h('small',{class:'eyebrow'},tour?`Edge machine / ${tour.title}`:'Corpus / Edge machine'),h('h1',{tabIndex:-1},n.title),h('p',{class:'lead'},result),
    s?h('div',{class:'machine'},comparison(s),snapshot(phase==='After'?s.after:s.before,phase,n,phase==='After'?data.states[s.before]:undefined),h('section',{class:`reader station t-${effect(s).tone}`},h('small',null,'Change readout'),h('strong',{class:'fx-v'},phase==='After'?effect(s).label:'Before the change'),h('button',{class:'nlink',...interact(n.title,n.short,el=>inspect(n,el))},'Inspect this change'))):h('div',{class:'machine at-whole'},snapshot('pair','One call',n)),
+   s&&tour&&h('section',{class:'pair model-comparison','aria-label':'Target and main code'},h('div',{class:'cell'},h('h2',null,'Target · exact rows'),h('p',null, tour.id==='code-today'?root.one_line+' The edge has no window.':result),h('small',null,tour.id==='code-today'?'Developer ruling':evidence[n.evidence])),h('div',{class:'cell'},h('h2',null,'Main · code today'),h('p',null,tour.id==='code-today'?result+' '+mainComparison.text:tour.current.text),h('cite',{style:{overflowWrap:'anywhere'}},...(tour.id==='code-today'?[...new Set([...n.refs,mainComparison.ref])]:[tour.current.ref]).map(ref=>h('span',{style:{display:'block'}},ref))))),
+   !s&&h('section',{class:'pair','aria-label':'Ruling and main code'},h('div',null,h('h2',null,'Target · developer ruling'),h('blockquote',{class:'endpoint-ruling'},data.meta.ruling,h('cite',null,`${data.sources.original.title} · ${data.sources.ruling.title}`))),h('div',null,h('h2',null,'Main · code today'),h('p',null,mainComparison.text),h('cite',{style:{overflowWrap:'anywhere'}},mainComparison.ref))),
    !s&&h('section',{class:'run-bank'},h('h2',null,'Choose a run'),h('div',{class:'runs'},...data.tours.map(t=>h('button',{class:'run',...interact(t.title,t.one_line,()=>start(t))},h('span',{class:'play','aria-hidden':true}),t.title))),h('button',{class:'link',...interact(root.title,root.short,el=>inspect(root,el))},'Read the ruling')))),tour&&controls(tour)),side&&!wide.matches&&h('div',{class:'sheet-scrim scrim',style:{position:'fixed',inset:0,zIndex:31,background:'rgb(10 16 24 / .28)'},onClick:closeSide}),side&&details(side))),app);
  }
  document.addEventListener('pointerdown',e=>{const target=e.target as Element;if(peek&&!portal.contains(target)&&!peek.owner.contains(target))hide();});
