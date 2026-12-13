@@ -68,5 +68,21 @@ svg .graph-node ellipse.lens{fill:none;stroke:var(--tone,var(--accent));width:au
 }
 @media(min-width:621px) and (max-width:899px){.stage,.insp{padding-left:calc(18px + env(safe-area-inset-left));padding-right:calc(18px + env(safe-area-inset-right))}}
 @media(min-width:900px){.body>.side{top:calc(64px + env(safe-area-inset-top));max-height:calc(100dvh - 64px - env(safe-area-inset-top))}}
-@media(max-height:520px){.player{position:relative;bottom:auto}}
+@media(max-width:899px){
+  .top{padding-right:calc(10px + env(safe-area-inset-right));gap:6px}
+  .top .back{white-space:nowrap;padding-inline:5px}
+  .top .brand{min-width:0}.top .mark{flex-shrink:0}
+  .top .sub{font-size:14px;line-height:1.15}
+  .top .tools{flex:none}
+  .app:has(.player){height:100dvh;display:flex;flex-direction:column}
+  .app:has(.player) .body,.stage-col:has(.player){min-height:0;flex:1}
+  .stage-col:has(.player){display:flex;flex-direction:column}
+  .stage-col:has(.player) .stage{min-height:0;overflow:auto}
+  .player{position:static;flex:none;margin-block:4px}
+  .drawing .graph-node .node-state{font-size:16px;transform:translateY(8px)}
+  .drawing .wire-label{font-size:16px;transform:translateY(-8px)}
+  .drawing .wire:has(.pipe.wire-written) .wire-label{transform:translateY(36px)}
+}
+@media(max-width:420px){.top .brand{column-gap:4px!important}.top .brand strong{font-size:18px}.top .mark{display:none}}
+@media(max-height:520px){.player{padding-block:2px}.player .track button,.player .x{min-height:28px;height:28px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}.pdot:has(animateMotion){display:none}}
