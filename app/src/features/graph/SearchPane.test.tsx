@@ -10,7 +10,7 @@
  * and on the RENDERED TEXT, because that is what the person typing sees.
  */
 
-import type { SearchHit } from "@/lib/hylla";
+import type { SearchHit, SearchLimited } from "@/lib/hylla";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   cleanup,
@@ -40,12 +40,21 @@ import { SEARCH_DEBOUNCE_MS } from "./useSearch";
  * client run for real. Any other command is refused, so a pane that starts
  * asking for something new fails loud.
  */
-function desktop(answer: { hits?: SearchHit[]; refusal?: string }): void {
+function desktop(answer: {
+  hits?: SearchHit[];
+  refusal?: string;
+  limited?: SearchLimited;
+}): void {
   mockWindows("main");
   mockIPC((cmd) => {
     if (cmd !== "hylla_search") throw `the test's desktop has no ${cmd}`;
     if (answer.refusal !== undefined) throw answer.refusal;
-    return { items: answer.hits ?? [], next_cursor: null, truncated: false };
+    return {
+      items: answer.hits ?? [],
+      next_cursor: null,
+      truncated: false,
+      ...(answer.limited === undefined ? {} : { limited: answer.limited }),
+    };
   });
 }
 
@@ -112,6 +121,64 @@ describe("SearchPane failure copy", () => {
     expect(screen.getByTestId("search-error-detail").textContent).toBe(
       "request to /search failed",
     );
+  });
+});
+
+describe("SearchPane limited mark", () => {
+  it("says in one line that the answer is limited, with the cause and the count", async () => {
+    vi.useFakeTimers();
+    const message =
+      "The meaning search could not run (this store serves no vectors). These are keyword hits. 3 nodes have no vector to search by.";
+    desktop({
+      hits: [
+        {
+          id: "local/m@main/src/a.rs/alpha",
+          name: "alpha",
+          kind: "code.function_item",
+          language: null,
+          score: 1,
+        },
+      ],
+      limited: {
+        reason: "meaning-search-failed",
+        kind: "no-vectors",
+        cause: "this store serves no vectors",
+        message,
+        not_embedded_yet: 3,
+      },
+    });
+
+    render(<SearchPane focusNode={() => true} />);
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Search query"), {
+        target: { value: "alpha" },
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 10);
+    });
+
+    const line = screen.getByTestId("search-limited");
+    expect(line.getAttribute("role")).toBe("status");
+    expect(line.textContent).toBe(message);
+    expect(line.textContent).toContain("3 nodes");
+    expect(screen.getAllByTestId("search-hit")).toHaveLength(1);
+  });
+
+  it("shows no limited line for an answer that carries no mark", async () => {
+    vi.useFakeTimers();
+    desktop({ hits: [] });
+    render(<SearchPane focusNode={() => true} />);
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Search query"), {
+        target: { value: "alpha" },
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 10);
+    });
+    expect(screen.getByTestId("search-empty")).toBeTruthy();
+    expect(screen.queryByTestId("search-limited")).toBeNull();
   });
 });
 

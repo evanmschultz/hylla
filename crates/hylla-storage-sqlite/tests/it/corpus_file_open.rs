@@ -183,30 +183,61 @@ async fn a_rival_holding_a_lock_leaves_the_old_mode_and_the_next_open_switches()
     }
 }
 
-/// The switch writes the file, so a file a newer build stamped is refused
-/// before it, with its bytes and its folder unchanged.
+/// The switch writes the file, so a file this build cannot read is refused
+/// before it, with its bytes, its mode and its folder unchanged: one a newer
+/// build stamped, one an older build stamped, and one an older build wrote
+/// before stamps (stamp 0, tables). An older file's refusal does not tell the
+/// user to ingest it again: a board file cannot be.
 #[tokio::test]
-async fn a_newer_corpus_file_is_refused_with_its_bytes_and_folder_unchanged() {
-    let dir = tempfile::tempdir().expect("dir");
-    let path = dir.path().join("hylla.db");
-    let newer = hylla_storage_sqlite::schema::CORPUS_SCHEMA_VERSION + 1;
-    rollback_corpus_file(&path, Some(newer)).await;
-    let bytes = std::fs::read(&path).expect("bytes before");
-    let names = listing(dir.path());
-    assert_eq!(names, vec!["hylla.db".to_owned()], "no side file before");
+async fn a_corpus_file_this_build_cannot_read_is_refused_with_its_bytes_and_folder_unchanged() {
+    let current = hylla_storage_sqlite::schema::CORPUS_SCHEMA_VERSION;
+    let cases: [(&str, i64); 3] = [
+        ("a newer stamp", current + 1),
+        ("stamp 0 with tables", 0),
+        ("an older stamp", 1),
+    ];
+    for (case, stamp) in cases {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("hylla.db");
+        rollback_corpus_file(&path, Some(stamp)).await;
+        let bytes = std::fs::read(&path).expect("bytes before");
+        let names = listing(dir.path());
+        assert_eq!(
+            names,
+            vec!["hylla.db".to_owned()],
+            "{case}: no side file before"
+        );
 
-    let refused = SqliteStorage::open_corpus_file(&path, policy()).await;
+        let refused = SqliteStorage::open_corpus_file(&path, policy()).await;
 
-    assert!(
-        matches!(refused, Err(SqliteError::SchemaTooNew { found, .. }) if found == newer),
-        "{:?}",
-        refused.err()
-    );
-    assert!(
-        std::fs::read(&path).expect("bytes after") == bytes,
-        "the refused file's bytes changed"
-    );
-    assert_eq!(listing(dir.path()), names, "no -wal, -shm or -journal file");
+        match refused {
+            Err(SqliteError::SchemaTooNew { found, .. }) if stamp > current => {
+                assert_eq!(found, stamp, "{case}");
+            }
+            Err(
+                ref error @ SqliteError::SchemaTooOld {
+                    found,
+                    supported,
+                    kind: "corpus",
+                },
+            ) if stamp < current => {
+                assert_eq!((found, supported), (stamp, current), "{case}");
+                let text = error.to_string();
+                assert!(!text.contains("ingest"), "{case}: {text}");
+            }
+            other => panic!("{case}: {:?}", other.err()),
+        }
+        assert!(
+            std::fs::read(&path).expect("bytes after") == bytes,
+            "{case}: the refused file's bytes changed"
+        );
+        assert_eq!(journal_mode(&path), "delete", "{case}");
+        assert_eq!(
+            listing(dir.path()),
+            names,
+            "{case}: no -wal, -shm or -journal file"
+        );
+    }
 }
 
 /// A read-only open has no leave to change the file, so it is never switched.

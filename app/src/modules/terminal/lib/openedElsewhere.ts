@@ -13,11 +13,12 @@ const ADOPTING_WINDOW = "main";
 
 /**
  * A terminal the desktop opened that no window asked for, and its shell.
- * `replaces`: the kept tab a phone started it in place of (DL-661).
+ * `replaces`: the kept tab a phone started it in place of.
  */
 export type OpenedElsewhere = {
   id: number;
   shellPid: number;
+  space?: string;
   replaces?: number;
 };
 
@@ -56,7 +57,7 @@ export async function hearOpenedElsewhere(): Promise<void> {
 /**
  * Hands `take` every terminal opened elsewhere: those heard before it came,
  * then each as it opens. Every such terminal is a desktop terminal like any
- * other (DL-653 item 1), so the page gives it a tab.
+ * other, so the page gives it a tab.
  */
 export function takeOpenedElsewhere(
   take: (opened: OpenedElsewhere) => void,

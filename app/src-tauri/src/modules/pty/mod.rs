@@ -178,11 +178,14 @@ pub(crate) const OPENED_EVENT: &str = "hylla:pty-opened";
 
 /// A terminal that opened: [`OPENED_EVENT`]'s payload, and what a phone's
 /// `pty_open` answers, so it can attach knowing which shell it reaches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Opened {
     pub id: u32,
     pub shell_pid: u32,
+    /// The destination the launch asked for. Without one the window uses its active space.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
     /// The kept tab this shell was started in place of: from a phone's "Start
     /// a new shell", the desktop window puts it in that tab, not a new one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -418,6 +421,7 @@ pub(crate) async fn open<R: tauri::Runtime>(
     let opened = Opened {
         id,
         shell_pid: session.shell_pid,
+        space: None,
         replaces,
     };
     state.sessions.write_map().insert(id, session);
@@ -463,7 +467,7 @@ pub(crate) async fn open<R: tauri::Runtime>(
     tell_listed(&told, id);
     // After the insert, so a window that hears it can bind the terminal.
     if !asked_by_a_window {
-        if let Err(e) = told.emit(OPENED_EVENT, opened) {
+        if let Err(e) = told.emit(OPENED_EVENT, &opened) {
             log::warn!("pty {id}: telling the windows it opened: {e}");
         }
     }
@@ -669,6 +673,7 @@ fn take_news<R: tauri::Runtime>(
     let opened = Opened {
         id,
         shell_pid,
+        space: found.requested_space.clone(),
         replaces: None,
     };
     if let Err(e) = app.emit(OPENED_EVENT, opened) {
@@ -2504,9 +2509,11 @@ mod tests {
         let fills = Opened {
             id: 9,
             shell_pid: 1,
+            space: None,
             replaces: Some(7),
         };
         let fresh = Opened {
+            space: Some("work".into()),
             replaces: None,
             ..fills
         };
@@ -2517,7 +2524,7 @@ mod tests {
             ],
             [
                 serde_json::json!({ "id": 9, "shellPid": 1, "replaces": 7 }),
-                serde_json::json!({ "id": 9, "shellPid": 1 }),
+                serde_json::json!({ "id": 9, "shellPid": 1, "space": "work" }),
             ]
         );
     }
@@ -3587,6 +3594,7 @@ mod tests {
                     space: Some("default".into()),
                     name: None,
                     name_max_chars: None,
+                    requested_space: None,
                 },
                 link.timeout(),
             )
