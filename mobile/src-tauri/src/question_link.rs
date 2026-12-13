@@ -31,15 +31,28 @@ const PID: &str = "pid";
 
 /// What an opened link asks for. The raw URL never reaches the webview: a
 /// link it cannot use is only `unknown`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OpenedLink {
+    /// Offer the validated QR link; the phone still asks before replacing a pairing.
+    Pair { link: String },
     /// Open this work-graph question.
     Question { id: String },
     /// Open the desktop's terminal session `id`, running shell `pid`.
     Terminal { id: u32, pid: u32 },
     /// Not a link this build opens.
     Unknown,
+}
+
+impl std::fmt::Debug for OpenedLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Pair { .. } => "Pair(<redacted>)",
+            Self::Terminal { .. } => "Terminal",
+            Self::Question { .. } => "Question",
+            Self::Unknown => "Unknown",
+        })
+    }
 }
 
 /// A plain decimal `u32`: digits only, so no sign, space or `+` gets through.
@@ -54,6 +67,16 @@ fn number(text: &str) -> Option<u32> {
 /// exactly one non-blank `id`; under the `terminal` host, exactly one `id` and
 /// one `pid`, each a plain number; nothing else.
 pub fn parse(url: &Url, scheme: &str) -> OpenedLink {
+    if url.scheme() == scheme {
+        if let Some(link) = url.as_str().strip_prefix(&format!("{scheme}://pair#")) {
+            return match hylla_remote_link::link::PairingLink::parse(link) {
+                Ok(pair) => OpenedLink::Pair {
+                    link: pair.to_link_string(),
+                },
+                Err(_) => OpenedLink::Unknown,
+            };
+        }
+    }
     if url.scheme() != scheme || !matches!(url.path(), "" | "/") || url.fragment().is_some() {
         return OpenedLink::Unknown;
     }
@@ -123,8 +146,9 @@ fn hold<R: Runtime>(app: &tauri::AppHandle<R>, link: OpenedLink) {
     *app.state::<Pending>()
         .0
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(link.clone());
-    if let Err(e) = app.emit(EVENT, link) {
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(link);
+    // Only the consuming phone view takes the offer. Never broadcast the QR secret.
+    if let Err(e) = app.emit(EVENT, ()) {
         // The link stays pending, so the webview's next take still gets it.
         eprintln!("question link: announcing an opened link failed: {e}");
     }
@@ -148,6 +172,24 @@ mod tests {
 
     fn url(s: &str) -> Url {
         s.parse().expect("test url parses")
+    }
+
+    #[test]
+    fn camera_offer_requires_a_valid_pairing_link_and_never_debugs_its_secret() {
+        let http = format!(
+            "http://192.168.1.20:4953/#v=2&k={}&p={}&h=5000",
+            "a".repeat(64),
+            "b".repeat(64)
+        );
+        let raw = url(&format!("hylla://pair#{http}"));
+        let read = parse(&raw, "hylla");
+        assert_eq!(format!("{read:?}"), "Pair(<redacted>)");
+        assert_eq!(read, OpenedLink::Pair { link: http });
+        assert_eq!(parse(&raw, "other"), OpenedLink::Unknown);
+        assert_eq!(
+            parse(&url("hylla://pair#invalid"), "hylla"),
+            OpenedLink::Unknown
+        );
     }
 
     /// Exactly the form `question_url` in `crates/hylla-mcp/src/notify.rs` sends.

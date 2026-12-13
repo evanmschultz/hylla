@@ -19,15 +19,22 @@ export const QUESTION_LINK_EVENT = "hylla://question-link";
 
 /** `OpenedLink` in `mobile/src-tauri/src/question_link.rs`. */
 type OpenedLink =
+  | { kind: "pair"; link: string }
   | { kind: "question"; id: string }
   | { kind: "terminal"; id: number; pid: number }
   | { kind: "unknown" };
 
 function isOpenedLink(v: unknown): v is OpenedLink {
-  const l = v as { kind?: unknown; id?: unknown; pid?: unknown } | null;
+  const l = v as {
+    kind?: unknown;
+    id?: unknown;
+    pid?: unknown;
+    link?: unknown;
+  } | null;
   if (typeof l !== "object" || l === null) return false;
   return (
     l.kind === "unknown" ||
+    (l.kind === "pair" && typeof l.link === "string") ||
     (l.kind === "question" && typeof l.id === "string") ||
     (l.kind === "terminal" && Number.isInteger(l.id) && Number.isInteger(l.pid))
   );
@@ -48,7 +55,11 @@ export const OPENING_TERMINAL =
  * read on mount and a warm one on its event; both take through one command, so
  * neither is handled twice.
  */
-export function QuestionLinks(): React.ReactElement | null {
+export function QuestionLinks({
+  onPair,
+}: {
+  onPair?: (link: string) => void;
+} = {}): React.ReactElement | null {
   const [unknown, setUnknown] = React.useState(false);
   const linked = useLinkedQuestion();
   const terminal = useLinkedTerminal();
@@ -64,7 +75,8 @@ export function QuestionLinks(): React.ReactElement | null {
             return;
           }
           setUnknown(false);
-          if (link.kind === "terminal") requestTerminal(link.id, link.pid);
+          if (link.kind === "pair") onPair?.(link.link);
+          else if (link.kind === "terminal") requestTerminal(link.id, link.pid);
           else requestQuestion(link.id);
         },
         (e: unknown) => {
@@ -73,13 +85,17 @@ export function QuestionLinks(): React.ReactElement | null {
         },
       );
     };
-    take();
-    const unlisten = listen(QUESTION_LINK_EVENT, take);
+    const unlisten = listen(QUESTION_LINK_EVENT, () => {
+      if (live) take();
+    });
+    void unlisten.then(() => {
+      if (live) take();
+    });
     return () => {
       live = false;
       void unlisten.then((stop) => stop());
     };
-  }, []);
+  }, [onPair]);
 
   if (unknown) {
     return (

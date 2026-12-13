@@ -42,6 +42,7 @@ type Props = {
   errorDetail?: string | null;
   /** Shown while waiting; the computer's Allow card carries the same code. */
   matchCode?: string | null;
+  cameraOffer?: string | null;
   scanner?: Scanner;
   /**
    * The way back to the pairing this screen was opened from, still in place
@@ -70,6 +71,7 @@ export function PairScreen({
   error,
   errorDetail = null,
   matchCode = null,
+  cameraOffer,
   scanner = camera,
   back,
   beforePair,
@@ -85,7 +87,7 @@ export function PairScreen({
   const trimmed = code.trim();
   const name = label.trim() || thisDevice();
   // The swipe in from the left edge is the same back as the arrow, exactly
-  // while the arrow shows and no ask covers it (DL-556 item 4).
+  // while the arrow shows and no ask covers it.
   useBack(() => back?.onBack(), back !== undefined && !waiting && !asking);
 
   /** Whether the link was tried: a no to `beforePair` tries nothing. */
@@ -191,6 +193,16 @@ export function PairScreen({
 
       {notice}
 
+      {cameraOffer && (
+        <Button
+          type="button"
+          size="touch"
+          disabled={asking || waiting}
+          onClick={() => void pair(cameraOffer)}
+        >
+          Use the code from Camera
+        </Button>
+      )}
       <Button type="button" size="touch" onClick={() => void scanAndPair()}>
         Scan QR code
       </Button>

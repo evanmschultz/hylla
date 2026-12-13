@@ -214,7 +214,9 @@ function PairedPhone({
   removed,
   onForget,
   onPairAgain,
+  cameraOffer,
 }: {
+  cameraOffer: string | null;
   desktop: Paired;
   removed: boolean;
   onForget: () => void;
@@ -251,6 +253,9 @@ function PairedPhone({
   }, []);
 
   const open = gate.kind === "open";
+  React.useEffect(() => {
+    if (open && !covered && cameraOffer) onPairAgain();
+  }, [open, covered, cameraOffer, onPairAgain]);
   React.useEffect(() => {
     if (open) setShown(true);
   }, [open]);
@@ -436,7 +441,13 @@ function LeftOnDevice({
   );
 }
 
-export function MobileApp(): React.ReactElement {
+export function MobileApp({
+  cameraOffer = null,
+  clearCameraOffer,
+}: {
+  cameraOffer?: string | null;
+  clearCameraOffer?: () => void;
+} = {}): React.ReactElement {
   usePhoneZoom();
   const [state, setState] = React.useState<State>({ kind: "loading" });
   // Pairing and its failures draw with no app behind them to follow the mode.
@@ -473,7 +484,7 @@ export function MobileApp(): React.ReactElement {
         // never shows "Connecting" on the way to saying so.
         const removed = desktop ? await removedBy(desktop.fingerprint) : false;
         // Before the first paint too: the lock screen and the first screen
-        // name the computer as it named itself (DL-686 item 3).
+        // name the computer as it named itself.
         if (desktop) await loadKeptComputerName(desktop.fingerprint);
         if (!live) return;
         setState(
@@ -492,6 +503,7 @@ export function MobileApp(): React.ReactElement {
   }, []);
 
   async function pair(link: string, label: string): Promise<void> {
+    clearCameraOffer?.();
     if (isV1Link(link)) {
       setState({ kind: "unpaired", error: V1_LINK_MESSAGE });
       return;
@@ -647,6 +659,7 @@ export function MobileApp(): React.ReactElement {
       return (
         <>
           <PairScreen
+            cameraOffer={cameraOffer}
             onPair={pair}
             onCancel={cancelPair}
             error={state.error}
@@ -660,6 +673,7 @@ export function MobileApp(): React.ReactElement {
                 : {
                     label: state.back.saved ? "Back to saved board" : "Back",
                     onBack: () => {
+                      clearCameraOffer?.();
                       if (state.back) void goBack(state.back);
                     },
                   }
@@ -677,6 +691,7 @@ export function MobileApp(): React.ReactElement {
       return (
         <>
           <PairedPhone
+            cameraOffer={cameraOffer}
             desktop={state.desktop}
             removed={state.removed}
             onForget={() => setAsking(true)}
