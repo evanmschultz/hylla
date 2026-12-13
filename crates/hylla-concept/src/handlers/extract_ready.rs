@@ -135,9 +135,9 @@ pub fn container_extract_marker_id(container: &NodeId) -> NodeId {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ContainerFrontier {
     /// Containers ready for an extract agent now, in id order. Empty while
-    /// any summary is owed.
+    /// any summary the caller may see is owed.
     pub ready: Vec<NodeId>,
-    /// Every container in the artifact.
+    /// The containers in the artifact the caller may see.
     pub containers: u64,
     /// Containers extracted from the grounding they hold now.
     pub done: u64,
@@ -147,7 +147,7 @@ pub struct ContainerFrontier {
     /// Analogy pairs the declared prefilter budget cut, summed over the
     /// extractions still current. Never queued, so never judged.
     pub pairs_cut: u64,
-    /// Summary units the artifact still owes.
+    /// Summary units the artifact still owes whose kinds the caller may see.
     pub summary_frontier_remaining: u64,
 }
 
@@ -176,6 +176,8 @@ fn summary_hash(node: &Node) -> Option<HashHex> {
         .map(|e| content_fingerprint("summary", "", Some(&e.summary), None))
 }
 
+// The digest also covers children the caller may not see. A rare edge, left
+// as it is: card e55382ea-104c-4940-b5aa-5fce40d3832c.
 async fn containers_at(
     store: &dyn Storage,
     policy: &dyn EligibilityPolicy,
@@ -290,7 +292,8 @@ pub async fn extract_containers(
 
 /// [`extract_containers`] over the containers whose kind `visible` admits. A
 /// container it refuses is neither offered nor counted, and neither are the
-/// pairs its extract cut. The summaries owed stay the whole artifact's count.
+/// pairs its extract cut. Only an owed summary unit whose every member's kind
+/// `visible` admits is counted, so only such a unit holds the feed back.
 async fn visible_containers(
     store: &dyn Storage,
     policy: &dyn EligibilityPolicy,
@@ -300,10 +303,20 @@ async fn visible_containers(
 ) -> Result<ContainerFrontier, ExtractReadyError> {
     let scope = Scope::Artifact(artifact.clone());
     let adapter = EnrichAdapter(store);
-    let remaining = enrichment_ready(&adapter, policy, &scope, at)
-        .await?
-        .units
-        .len() as u64;
+    let owed =
+        hylla_enrich::handlers::ready::enrichment_ready_snapshot(&adapter, policy, &scope, at)
+            .await?;
+    let remaining = owed
+        .candidates
+        .iter()
+        .filter(|unit| {
+            unit.original_member_ids.iter().all(|id| {
+                owed.node_cores
+                    .get(id)
+                    .is_some_and(|core| visible(core.kind.as_str()))
+            })
+        })
+        .count() as u64;
     let found = containers_at(store, policy, artifact, at).await?;
     let marks = container_marks(store).await?;
 
@@ -345,9 +358,10 @@ pub enum ExtractFeedError<E> {
 }
 
 /// The extract feed: the containers of `artifact` owed an extract agent, AS
-/// OF `at`, as [`extract_containers`] finds them, once the prefilter's
-/// declaration reads back. Only a container whose kind `visible` admits is
-/// offered or counted: the caller is never handed an item it may not read.
+/// OF `at`, once the prefilter's declaration reads back. Only a container
+/// whose kind `visible` admits is offered or counted, and only summaries owed
+/// on kinds it admits hold the feed back: the caller is never handed an item
+/// it may not read, nor held behind one.
 ///
 /// Every concept an extract agent submits is compared against the corpus
 /// with the host's embedder, under the threshold the analogy policy declares
@@ -390,34 +404,40 @@ impl ContainerGrounding {
 }
 
 /// Reads `container`'s grounding AS OF `at`, refusing a node that is not a
-/// live container of `artifact` — before any extract result is written.
+/// live container of `artifact` — before any extract result is written. A
+/// node whose kind `visible` refuses is refused as one not live, so a caller
+/// never tells a hidden node from a missing one.
 ///
 /// # Errors
 /// [`ExtractReadyError::NotInArtifact`] when `container` is not live in
-/// `artifact` at `at`; [`ExtractReadyError::NotAContainer`] when it is live
-/// and not a container; a kind the rules do not class; a storage failure.
+/// `artifact` at `at`, or its kind is not visible;
+/// [`ExtractReadyError::NotAContainer`] when it is live and not a container;
+/// a kind the rules do not class; a storage failure.
 pub async fn container_grounding(
     store: &dyn Storage,
     policy: &dyn EligibilityPolicy,
     artifact: &ArtifactRef,
     container: &NodeId,
     at: SnapshotPredicate,
+    visible: &(dyn Fn(&str) -> bool + Sync),
 ) -> Result<ContainerGrounding, ExtractReadyError> {
     let found = containers_at(store, policy, artifact, at).await?;
-    match found.grounding.get(container) {
-        Some(digest) => Ok(ContainerGrounding {
+    let seen = found
+        .live
+        .get(container)
+        .filter(|kind| visible(kind.as_str()));
+    match (seen, found.grounding.get(container)) {
+        (Some(_), Some(digest)) => Ok(ContainerGrounding {
             container: container.clone(),
             digest: digest.clone(),
         }),
-        None => Err(match found.live.get(container) {
-            Some(kind) => ExtractReadyError::NotAContainer {
-                node_id: container.clone(),
-                kind: kind.clone(),
-            },
-            None => ExtractReadyError::NotInArtifact {
-                node_id: container.clone(),
-                artifact: artifact.clone(),
-            },
+        (Some(kind), None) => Err(ExtractReadyError::NotAContainer {
+            node_id: container.clone(),
+            kind: kind.clone(),
+        }),
+        (None, _) => Err(ExtractReadyError::NotInArtifact {
+            node_id: container.clone(),
+            artifact: artifact.clone(),
         }),
     }
 }
@@ -1008,6 +1028,65 @@ mod tests {
             .await
             .expect(case);
             assert_eq!(frontier.containers, offered.len() as u64, "{case}");
+            assert_eq!(frontier.ready, offered, "{case}");
+        }
+    }
+
+    /// A summary the caller may not see neither holds the feed back nor shows
+    /// in its count; one it may see still does both.
+    #[tokio::test]
+    async fn only_a_visible_owed_summary_holds_the_feed_back() {
+        let artifact = ArtifactRef::new("github.com/me/feed", "main").expect("artifact");
+        let file = NodeIdBuilder::new(&artifact).segment("f.rs").build();
+        for (case, hidden, owed, offered) in [
+            (
+                "the owed summary's kind is hidden",
+                "code.function",
+                0,
+                vec![file.clone()],
+            ),
+            (
+                "the owed summary's kind is visible",
+                "code.Other",
+                1,
+                Vec::new(),
+            ),
+        ] {
+            let store = one_ready_file(&artifact).await;
+            let mut unsummarized = node(&artifact, "f.rs/g", "code.function");
+            unsummarized.enrichment = None;
+            let contains = Edge {
+                from: file.clone(),
+                to: unsummarized.core.id.clone(),
+                edge_family: EdgeFamily::Contains,
+                relation_kind: None,
+                scope: Scope::Artifact(artifact.clone()),
+                algo_provenance: "structural-ingest@v1".into(),
+                confidence: 1.0,
+                confidence_tier: ConfidenceTier::Extracted,
+                veracity: None,
+                span: None,
+                version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
+            };
+            store
+                .apply(ChangeSet {
+                    scope: Scope::Artifact(artifact.clone()),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![unsummarized],
+                    edges: vec![contains],
+                })
+                .await
+                .expect("seed the owed summary");
+            let host = FakeHost::new(Some(serde_json::json!({
+                "thresholds": {EMBED_MODEL: {"embed": 0.5, "judge": 0.5}},
+                "budget": 4,
+            })));
+            let frontier = extract_feed(&host, &store, &eligibility(), &artifact, pin(), &|kind| {
+                kind != hidden
+            })
+            .await
+            .expect(case);
+            assert_eq!(frontier.summary_frontier_remaining, owed, "{case}");
             assert_eq!(frontier.ready, offered, "{case}");
         }
     }
