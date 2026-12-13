@@ -48,7 +48,7 @@ export function AddressLoss({
     }
     const read = () => {
       void refresh().catch(() =>
-        console.warn("Could not read phone link address status"),
+        console.warn("Could not read the address status for paired devices"),
       );
     };
     const stop = listen("hylla://phone-address-changed", read);
@@ -71,7 +71,7 @@ export function AddressLoss({
   const announcement = (
     <p role="status" className="sr-only">
       {loss && deferred && dismissed !== loss.address
-        ? "This computer’s phone link address changed."
+        ? "The address paired devices use to reach this computer has changed."
         : ""}
     </p>
   );
@@ -81,7 +81,9 @@ export function AddressLoss({
       <>
         {announcement}
         <aside className="fixed bottom-4 right-4 z-40 rounded-lg border bg-background p-3">
-          <p>This computer’s phone link address changed.</p>
+          <p>
+            The address paired devices use to reach this computer has changed.
+          </p>
           <Button onClick={() => setDeferred(false)}>
             Review address change
           </Button>
@@ -104,10 +106,10 @@ export function AddressLoss({
       >
         <AlertDialogTitle>This computer’s address changed</AlertDialogTitle>
         <AlertDialogDescription>
-          The phone link can no longer use {loss.address}.{" "}
+          Paired devices can no longer reach this computer at {loss.address}.{" "}
           {loss.tailscale
             ? "Paired devices can still connect over Tailscale."
-            : "The phone link is not listening on Tailscale."}{" "}
+            : "This computer is not listening on Tailscale for paired devices."}{" "}
           Choose a new address in Pairing settings.
         </AlertDialogDescription>
         {problem && (
