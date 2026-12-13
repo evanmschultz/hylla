@@ -162,29 +162,73 @@ fn search_refuses_an_unknown_wire_key_naming_it() {
     );
 }
 
-/// The worst shape in the product: a caller declares vector retrieval and is
-/// handed keyword hits under a 200. `hylla_search` already promises the
-/// opposite in its own tool description, so this leg is the one that breaks it.
+/// A declared vector mode whose query cannot be embedded answers with keyword
+/// hits, and says so: the body carries the `limited` mark naming the failure.
 #[test]
-fn search_never_answers_a_declared_vector_mode_with_keyword_hits() {
+fn search_answers_a_vector_mode_the_model_cannot_embed_with_keyword_hits_marked_limited() {
     let server = start_devserver();
     let (status, body) = server.request(
         "POST",
         "/search",
         Some(r#"{"query":"probe","fields":[],"mode":{"k":5}}"#),
     );
-    assert_ne!(
+    assert_eq!(
         status, 200,
-        "a declared vector mode was answered 200 by the KEYWORD path: {body}"
+        "a model that is down never empties a search: {body}"
     );
     // The declaration this harness gives the devserver routes to a dead port, so
-    // the vector leg's own embed is what fails. That the failure is an LLM
-    // TRANSPORT error is the evidence the request reached vector retrieval at
-    // all: a keyword answer could never produce it.
-    assert!(
-        body.contains("llm transport error"),
-        "the vector leg must fail on its OWN embed, never fall back to keyword: {body}"
+    // the vector leg's own embed is what fails. That the named cause is an LLM
+    // TRANSPORT error is the evidence the request reached vector retrieval
+    // before it fell back: a plain keyword answer could never produce it.
+    let answer: serde_json::Value = serde_json::from_str(&body).expect("a JSON answer");
+    assert_eq!(
+        answer["limited"]["reason"], "meaning-search-failed",
+        "{body}"
     );
+    assert_eq!(answer["limited"]["kind"], "model-unreachable", "{body}");
+    assert!(
+        answer["limited"]["cause"]
+            .as_str()
+            .is_some_and(|cause| cause.contains("llm transport error")),
+        "the mark must name the embed's own failure: {body}"
+    );
+    assert!(
+        answer["items"].is_array(),
+        "the hits stay a flat page: {body}"
+    );
+}
+
+/// `"mode": "mixed"` reaches the API, and a mode and `k` that name no search
+/// are refused as a bad request saying what to change.
+#[test]
+fn search_reads_the_mode_by_name_and_refuses_one_that_names_no_search() {
+    let server = start_devserver();
+    for (case, payload, needle) in [
+        (
+            "mixed with no scope",
+            r#"{"query":"probe","mode":"mixed","k":5}"#,
+            "scope",
+        ),
+        (
+            "mixed with no k",
+            r#"{"query":"probe","mode":"mixed"}"#,
+            "needs `k`",
+        ),
+        (
+            "keyword with k",
+            r#"{"query":"probe","k":5}"#,
+            "pages instead",
+        ),
+        (
+            "k twice",
+            r#"{"query":"probe","mode":{"k":5},"k":5}"#,
+            "give `k` once",
+        ),
+    ] {
+        let (status, body) = server.request("POST", "/search", Some(payload));
+        assert_eq!(status, 400, "{case}: {body}");
+        assert!(body.contains(needle), "{case}: {body}");
+    }
 }
 
 /// Every inventoried input vector retrieval cannot carry is REFUSED naming it,

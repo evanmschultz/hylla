@@ -44,7 +44,7 @@ pub mod terminals;
 pub use client::{
     AgentLaunchError, Client, ClientError, Created, Event, Gone, IngestAskError, Parts, Watch,
     agent_launch, dismiss, handover, identify, ingest, list, list_closed, rename, reset_modes,
-    set_owner, watch,
+    set_owner, terminal_start, watch,
 };
 #[cfg(unix)]
 pub use daemon::{Config, Daemon, DaemonError, leave_launcher_session};
@@ -56,7 +56,7 @@ pub use proto::{
     Handover, HandoverResult, INGEST_BEAT, INGEST_BUILD, INGEST_FRAME_BOUND, INGEST_IDLE_BOUND,
     Identity, IngestAnswer, IngestAnswered, IngestAsk, IngestAskMode, IngestProgress, InputStalled,
     LAUNCH_EDIT_KEYS, LAUNCH_EDIT_REFUSED_CODE, LAUNCH_EDIT_REFUSED_WORDS, Listed, NOT_HOSTED_CODE,
-    Open, Owner, PROTOCOL, Resize,
+    Open, Owner, PROTOCOL, Resize, TerminalStartAnswer, TerminalStartAsk,
 };
 #[cfg(unix)]
 pub use pty::{fork_lock, wait_exited};

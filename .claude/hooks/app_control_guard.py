@@ -268,7 +268,7 @@ def launch_refusal(event: dict) -> str | None:
         return None
     try:
         from launch_guard import helper_git_refusal, refusal
-        why = refusal(command, event.get("cwd") or os.getcwd())
+        why = refusal(command, event.get("cwd") or os.getcwd(), helper="agent_id" in event)
         # Every subagent's call (a helper's) carries `agent_id`: an Agent-tool subagent, a
         # workflow helper, a forked skill. The main session's never does.
         if why is None and event.get("agent_id"):
