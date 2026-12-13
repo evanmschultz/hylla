@@ -24,6 +24,7 @@ import {
 const PART_CMD = "rpc_part";
 const BOARD_CMD = "hylla_kanban_board_since";
 const BOARD_PAGE_WAIT_MS = 10_000;
+class BoardPageTimeout extends Error {}
 
 /** A stalled page must not hold the board reader or stop other link traffic. */
 async function boardPage<T>(answer: Promise<T>): Promise<T> {
@@ -33,7 +34,10 @@ async function boardPage<T>(answer: Promise<T>): Promise<T> {
       answer,
       new Promise<never>((_, reject) => {
         timer = setTimeout(
-          () => reject(new Error("The board page took too long to answer.")),
+          () =>
+            reject(
+              new BoardPageTimeout("The board page took too long to answer."),
+            ),
           BOARD_PAGE_WAIT_MS,
         );
       }),
@@ -261,15 +265,26 @@ export function createRpcClient(
     const body = new Uint8Array(split.total_bytes);
     let at = 0;
     while (at < split.total_bytes) {
-      const page = invoke<ArrayBuffer>(
-        PART_CMD,
-        { token: split.token, offset: at },
-        send,
-      );
+      const ask = () =>
+        invoke<ArrayBuffer>(PART_CMD, { token: split.token, offset: at }, send);
+      const page = ask();
       let part: Uint8Array;
       try {
         part = new Uint8Array(
-          await (cmd === BOARD_CMD ? boardPage(page) : page),
+          await (cmd === BOARD_CMD
+            ? boardPage(page).catch((error: unknown) => {
+                if (!(error instanceof BoardPageTimeout) || ended) throw error;
+                // The final part frees the token. Its late original can still win
+                // when the retry finds the desktop has already released it.
+                const retry = ask();
+                return boardPage(
+                  Promise.race([
+                    page.catch(() => retry),
+                    retry.catch(() => page),
+                  ]),
+                );
+              })
+            : page),
         );
       } catch (error) {
         if (cmd === BOARD_CMD && !ended) {

@@ -519,6 +519,48 @@ describe("rpc client", () => {
     }
   });
 
+  it("retries a stalled last part at its offset and accepts the original reply after the desktop freed it", async () => {
+    vi.useFakeTimers();
+    const client = createRpcClient(socket, BOUND);
+    try {
+      const result = client.invoke("hylla_kanban_board_since");
+      const bytes = new TextEncoder().encode("1234");
+      socket.deliver({
+        kind: "OK_SPLIT",
+        id: socket.sent[0].id,
+        split: {
+          kind: "json",
+          token: 7,
+          total_bytes: 4,
+          part_bytes: 2,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+        },
+      });
+      socket.deliver({
+        kind: "OK_RAW",
+        id: socket.sent[1].id,
+        bytes: bytes.slice(0, 2),
+      });
+      await vi.advanceTimersByTimeAsync(10_001);
+      const original = socket.sent[2];
+      const retry = socket.sent[3];
+      expect(retry).toMatchObject({
+        cmd: "rpc_part",
+        args: { token: 7, offset: 2 },
+      });
+      socket.deliver({ kind: "ERR", id: retry.id, message: "held_reply_gone" });
+      socket.deliver({
+        kind: "OK_RAW",
+        id: original.id,
+        bytes: bytes.slice(2),
+      });
+      expect(await result).toBe(1234);
+    } finally {
+      client.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("an answer held on the desktop is read part by part, checked, and resolves as the call's own answer", async () => {
     const value = { cards: Array.from({ length: 300 }, (_, i) => `card ${i}`) };
     const text = new TextEncoder().encode(JSON.stringify(value));
