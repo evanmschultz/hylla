@@ -19,6 +19,7 @@ use crate::proto::{
     Mismatch, Moving, NoSession, Open, Own, Owner, PROTOCOL, ProtoError, Refused, Rename,
     ResetModes, Resize, Tag,
 };
+use crate::proto::{AGENT_ENDED_BOUND, AgentEndedAnswer, AgentEndedAsk};
 use crate::proto::{INGEST_IDLE_BOUND, IngestAnswered, IngestAsk, IngestProgress};
 
 #[derive(Debug, thiserror::Error)]
@@ -1360,6 +1361,52 @@ fn launch_request<T: serde::de::DeserializeOwned>(
         // A daemon of another protocol reads nothing past the `Hello`.
         Err(mismatch @ ClientError::ProtocolMismatch { .. }) => {
             Err(AgentLaunchError::NotSent(mismatch))
+        }
+        Err(e) => Err(sent(e)),
+    }
+}
+
+/// Why [`agent_ended`] brought back no answer.
+#[derive(Debug, thiserror::Error)]
+pub enum AgentEndedError {
+    /// The ask was not sent whole, or the daemon refused it unread.
+    #[error("the ended ask did not reach the session daemon: {0}")]
+    NotSent(ClientError),
+    /// The ask was sent whole and no answer came: whether the core took it is not known.
+    #[error("the ended ask was sent and no answer came: {0}")]
+    NoAnswer(ClientError),
+    /// The daemon is too old to read an ended ask.
+    #[error("the session daemon is too old to take an ended ask: {0}")]
+    TooOld(String),
+}
+
+/// Tells the daemon on `socket` that the agent of the record `ask` names has ended, so its core
+/// marks the agent's unfinished board duties. Each read of the answer waits at most
+/// [`AGENT_ENDED_BOUND`] with nothing arriving; `connect` bounds the connection and the sending.
+/// It never retries: the core runs its own tries of the step.
+pub fn agent_ended(
+    socket: &Path,
+    ask: &AgentEndedAsk,
+    connect: Duration,
+) -> Result<AgentEndedAnswer, AgentEndedError> {
+    let unsent = |e: ClientError| match too_old(e, Tag::AgentEnded) {
+        ClientError::NotSupported(why) => AgentEndedError::TooOld(why),
+        other => AgentEndedError::NotSent(other),
+    };
+    let mut conn = Conn::connect(socket, connect).map_err(AgentEndedError::NotSent)?;
+    conn.write_json(Tag::AgentEnded, ask).map_err(unsent)?;
+    let sent = AgentEndedError::NoAnswer;
+    proto::unless_peer_closed(conn.stream.set_read_timeout(Some(AGENT_ENDED_BOUND)))
+        .map_err(|e| sent(ClientError::Proto(e.into())))?;
+    conn.timeout = AGENT_ENDED_BOUND;
+    match conn.frame() {
+        Ok((Tag::AgentEndAnswer, body)) => {
+            proto::parse(Tag::AgentEndAnswer, &body).map_err(|e| sent(ClientError::Proto(e)))
+        }
+        Ok((Tag::Refused, body)) => Err(unsent(refused(&body))),
+        Ok((got, _)) => Err(sent(unexpected(Tag::AgentEndAnswer, got))),
+        Err(mismatch @ ClientError::ProtocolMismatch { .. }) => {
+            Err(AgentEndedError::NotSent(mismatch))
         }
         Err(e) => Err(sent(e)),
     }

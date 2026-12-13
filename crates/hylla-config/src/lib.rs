@@ -72,10 +72,10 @@ pub use batch_budget::{
     EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens, validate_batch_definition,
 };
 pub use board_channel::{
-    BOARD_CHANNEL_POLL_INTERVAL_MS_KEY, BOARD_CHANNEL_ROW, BOARD_PERSON,
-    RETIRED_BOARD_CHANNEL_KEYS, RecipientRefusal, is_board_name, is_board_name_char,
-    recipient_refusal, refuse_retired_board_channel_keys, resolve_board_channel_interval,
-    validate_board_channel_author,
+    BOARD_CHANNEL_POLL_INTERVAL_MS_KEY, BOARD_CHANNEL_ROW, BOARD_PERSON, BOARD_SYSTEM,
+    RETIRED_BOARD_CHANNEL_KEYS, RecipientRefusal, board_name_refusal, is_board_name,
+    is_board_name_char, recipient_refusal, refuse_retired_board_channel_keys,
+    resolve_board_channel_interval, validate_board_channel_author,
 };
 pub use cascade::Cascade;
 pub use components::{
