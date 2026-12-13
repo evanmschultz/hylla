@@ -40,7 +40,7 @@ clap = { workspace = true }
 futures = { workspace = true }
 # The fixture repo is authored in-process with pure-Rust git: no `git` binary,
 # no user gitconfig deciding the default branch.
-gix = { workspace = true, features = ["sha1", "tree-editor", "index"] }
+gix = { workspace = true, features = ["sha1", "index"] }
 # Vector rows are read straight off the corpus file: `SqliteStorage` keeps its
 # connection private and the facet/content questions are about raw rows.
 rusqlite = { workspace = true }

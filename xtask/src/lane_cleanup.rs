@@ -182,6 +182,7 @@ pub(super) fn guarded_policy(
 mod tests {
     use super::*;
 
+    // One process per test: a sibling thread's child can inherit the locked descriptor.
     #[test]
     fn cleanup_request_accepts_only_the_exact_scope_once() {
         let tmp = tempfile::tempdir().unwrap();
@@ -211,6 +212,48 @@ mod tests {
         ));
         drop(held);
         assert!(consume(&lock, "fresh", main, &args, || Ok(11)).is_err());
+    }
+
+    // One process per test: a sibling thread's child can inherit the locked descriptor.
+    #[test]
+    fn a_cleanup_request_is_busy_only_while_a_child_holds_its_lock() {
+        use std::process::{Command, Stdio};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path();
+        let lock = main.join("lane.lock");
+        let args = ["lane", "base", "build-trim", "base", "--delete"].map(str::to_owned);
+        let record = serde_json::to_string(&("fresh", 10, main, &args)).unwrap();
+        for inherit in [false, true] {
+            std::fs::write(&lock, format!("free\n{record}")).unwrap();
+            let held = std::fs::File::open(&lock).unwrap();
+            held.try_lock().unwrap();
+            let stdout = if inherit {
+                Stdio::from(held.try_clone().unwrap())
+            } else {
+                Stdio::null()
+            };
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", "read -r line || :"])
+                .stdin(Stdio::piped())
+                .stdout(stdout)
+                .spawn()
+                .unwrap();
+            drop(held);
+            let result = consume(&lock, "fresh", main, &args, || Ok(11));
+            // wait closes the child's stdin before reaping it.
+            let status = child.wait().unwrap();
+            assert!(status.success());
+            if inherit {
+                assert!(matches!(
+                    result.unwrap_err().downcast_ref::<std::fs::TryLockError>(),
+                    Some(std::fs::TryLockError::WouldBlock)
+                ));
+                consume(&lock, "fresh", main, &args, || Ok(11)).unwrap();
+            } else {
+                result.unwrap();
+            }
+        }
     }
 
     #[test]

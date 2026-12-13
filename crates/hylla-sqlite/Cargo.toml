@@ -22,7 +22,7 @@ tokio = { workspace = true }
 
 # The free space on a volume and the user a process acts as, for the checked copy.
 [target.'cfg(unix)'.dependencies]
-libc = "=0.2.186"
+libc = "=0.2.191"
 
 [dev-dependencies]
 tempfile = { workspace = true }

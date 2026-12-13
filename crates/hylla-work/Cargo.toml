@@ -39,7 +39,7 @@ tokio = { workspace = true }
 # WHY: opening a named pipe blocks until a writer appears; `O_NONBLOCK` lets an
 # attachment read refuse one instead of hanging. Same exact pin as hylla-harness.
 [target.'cfg(unix)'.dependencies]
-libc = "=0.2.186"
+libc = "=0.2.191"
 
 [dev-dependencies]
 tempfile = { workspace = true }

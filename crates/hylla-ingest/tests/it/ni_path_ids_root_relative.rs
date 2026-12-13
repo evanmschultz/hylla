@@ -115,7 +115,7 @@ fn checkout(root: &Utf8Path) {
     }
     repo.index_from_tree(&tree)
         .expect("index from tree")
-        .write(gix::index::write::Options::default())
+        .write(gix::index::write::Options::default(), Default::default())
         .expect("write index");
 }
 

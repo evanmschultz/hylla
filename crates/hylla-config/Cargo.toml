@@ -19,7 +19,7 @@ dirs = { workspace = true }
 url = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-libc = "=0.2.186"
+libc = "=0.2.191"
 
 [features]
 # The reader of the variable that makes the core's start panic, for hylla-core's `start-fault`
