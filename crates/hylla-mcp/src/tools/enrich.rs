@@ -783,7 +783,7 @@ impl HyllaServer {
 impl HyllaServer {
     /// An undeclared-kind refusal, disclosing the kind only to a binding that
     /// may see it.
-    fn undeclared(&self, err: hylla_enrich::EligibilityError) -> EnrichToolError {
+    pub(crate) fn undeclared(&self, err: hylla_enrich::EligibilityError) -> EnrichToolError {
         match err.node_kind() {
             Some(kind) if !super::search::visible(self.scope(), kind, None) => {
                 EnrichToolError::UndeclaredHidden
