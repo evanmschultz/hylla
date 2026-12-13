@@ -47,7 +47,7 @@
 #   actions/checkout v7.0.1 · dtolnay/rust-toolchain master (2026-09-12) ·
 #   taiki-e/install-action v2.87.18 · actions/setup-python v7.0.0 · actions/setup-node v7.0.0 ·
 #   pnpm/action-setup v6.1.0 · actions/cache v6.1.0 · actions/upload-artifact v7.0.2 ·
-#   actions/download-artifact v8.0.2 · cargo-nextest 0.9.146 · Python 3.14.10
+#   actions/download-artifact v8.0.2 · cargo-nextest 0.9.146 · Python 3.14.11
 #   (`PYTHON_PIN` in xtask/src/ci_job.rs) · Node 26.8.2 · TypeScript 7.0.2 · pyright 1.1.414 ·
 #   gopls 0.24.0 on Go 1.27.4 · pdfium chromium/7934.
 #
@@ -147,7 +147,7 @@ jobs:
             - name: Install Python
               uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
               with:
-                  python-version: 3.14.10
+                  python-version: 3.14.11
 
             - name: Hook suites
               run: cargo xtask ci-job hook-suites
@@ -328,6 +328,11 @@ jobs:
 
             - name: Disk space
               run: df -h /
+
+            - name: Install Python
+              uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+              with:
+                  python-version: 3.14.11
 
             # Tests that commit need an identity. The runner is thrown away after the job.
             - name: Git identity
