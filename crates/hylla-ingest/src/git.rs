@@ -1778,17 +1778,18 @@ mod tests {
             .objects
             .write_buf(gix::objs::Kind::Commit, raw.as_bytes())
             .expect("write raw commit");
-        let got = corrected_commit_date(&root, &huge.to_string());
+        let huge = huge.to_string();
+        let got = corrected_commit_date(&root, &huge);
         assert!(
-            matches!(got, Err(GitError::CommitTime { ref commit, .. }) if *commit == huge.to_string()),
+            matches!(got, Err(GitError::CommitTime { ref commit, .. }) if *commit == huge),
             "a time past i64 is refused: {got:?}"
         );
 
         let newest = commit_at(&repo, i64::MAX, &[]);
-        let child = commit_at(&repo, 1, &[newest]);
-        let got = corrected_commit_date(&root, &child.to_string());
+        let child = commit_at(&repo, 1, &[newest]).to_string();
+        let got = corrected_commit_date(&root, &child);
         assert!(
-            matches!(got, Err(GitError::CommitTime { ref commit, .. }) if *commit == child.to_string()),
+            matches!(got, Err(GitError::CommitTime { ref commit, .. }) if *commit == child),
             "one past i64::MAX is refused: {got:?}"
         );
     }
