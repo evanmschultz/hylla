@@ -244,7 +244,9 @@ pub(crate) fn opens_of(repo_root: &Utf8Path) -> u64 {
 
 /// [`open_worktree`] without the count, for an opener that counted itself.
 fn open_hardened(repo_root: &Utf8Path) -> Result<gix::Repository, GitError> {
-    let options = gix::open::Options::isolated().filter_config_section(deny_repo_local_config);
+    let options = gix::open::Options::isolated()
+        .filter_config_section(deny_repo_local_config)
+        .config_overrides(["core.useReplaceRefs=false"]);
     // Open cause is deliberately dropped: any failure to open a worktree repo at
     // `root` collapses to the single boolean "not a git repo" verdict the old
     // `rev-parse --is-inside-work-tree` probe produced (fail-loud, typed).
@@ -368,9 +370,8 @@ struct Pending {
 /// thread's stack.
 ///
 /// Parents are read from each commit object as written. The hardened open
-/// admits no repository-local config, so no `refs/replace/` replacement
-/// applies whether `core.useReplaceRefs` is absent or set; gix never reads
-/// `info/grafts`. Tests hold each.
+/// disables `refs/replace/` even when local config enables it. The walk does
+/// not read `info/grafts`.
 pub struct CommitDates {
     repo: gix::Repository,
     memo: std::collections::HashMap<gix::ObjectId, Dated>,
@@ -1812,16 +1813,12 @@ mod tests {
         std::fs::create_dir_all(info.as_std_path()).expect("info");
         std::fs::write(info.join("grafts").as_std_path(), format!("{c2} {newer}\n"))
             .expect("write grafts");
-        // gix applies replace refs only when it finds this key set.
-        append_git_config(&root, "[core]\n\tuseReplaceRefs = false\n");
+        append_git_config(&root, "[core]\n\tuseReplaceRefs = true\n");
 
         // Control: an open that does honour the replacement sees it, so the
         // fixture would change the date if the hardened open honoured it.
-        let honouring = gix::open_opts(
-            root.as_std_path(),
-            gix::open::Options::isolated().config_overrides(["core.useReplaceRefs=false"]),
-        )
-        .expect("open honouring replacements");
+        let honouring = gix::open_opts(root.as_std_path(), gix::open::Options::isolated())
+            .expect("open honouring replacements");
         let seen = honouring.find_commit(c1).expect("c1");
         assert_eq!(
             seen.decode()
