@@ -200,11 +200,9 @@ pub async fn board_name(
     let names = settings.board_names().await?;
     let current = names.current(name.as_str()).to_owned();
     let alias = (current != name.as_str()).then(|| name.as_str().to_owned());
-    if !hylla_config::is_board_name(&current) {
+    if let Some(reason) = hylla_config::board_name_refusal(&current) {
         return Err(hylla_settings::SettingsError::InvalidBoardNames {
-            reason: format!(
-                "{current:?} holds something other than lowercase ASCII letters, digits, '-', '_' and '.'"
-            ),
+            reason: format!("{current:?} {reason}"),
         });
     }
     let author =
@@ -3053,6 +3051,18 @@ mod tests {
             take(&mut watcher).await.is_empty(),
             "never twice in one session"
         );
+    }
+
+    #[tokio::test]
+    async fn reserved_system_name_cannot_be_a_board_channel() {
+        let settings = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+        for (name, allowed) in [("system", false), ("system-helper", true)] {
+            assert_eq!(
+                board_name(&settings, &author(name)).await.is_ok(),
+                allowed,
+                "{name}"
+            );
+        }
     }
 
     /// Old names are aliases of one identity: an item addressed to
