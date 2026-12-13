@@ -235,7 +235,7 @@ async fn a_work_open_refuses_every_other_stamp_above_the_corpus_version() {
 }
 
 /// At each Legacy stamp the corpus and board schemas differ only by the
-/// two nullable endpoint columns and the incoming endpoint index.
+/// two nullable endpoint columns and the edge and node endpoint indexes.
 #[tokio::test]
 async fn a_legacy_board_file_opens_exactly_as_the_corpus_path_opens_it() {
     for found in 0..=CORPUS_SCHEMA_VERSION {
@@ -269,9 +269,10 @@ async fn a_legacy_board_file_opens_exactly_as_the_corpus_path_opens_it() {
             .execute_batch(
                 "ALTER TABLE edges ADD COLUMN from_row TEXT;
              ALTER TABLE edges ADD COLUMN to_row TEXT;
-             CREATE INDEX idx_edges_to_row ON edges(to_row);",
+             CREATE INDEX idx_edges_to_row ON edges(to_row);
+             CREATE INDEX idx_nodes_endpoint ON nodes(node_id, snapshot_start DESC);",
             )
-            .expect("endpoint columns and index must be absent from the legacy board");
+            .expect("endpoint columns and indexes must be absent from the legacy board");
         let corpus_path = dir.path().join(format!("{:?}.db", StoreRole::Corpus));
         assert_eq!(master(&corpus_path), master(&board_path), "stamp {found}");
     }

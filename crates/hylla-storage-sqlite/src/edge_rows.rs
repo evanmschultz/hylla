@@ -44,23 +44,11 @@ pub(crate) const FRESH_EDGE_ROWS: usize = 500;
 /// Bound columns per incoming edge. Endpoint UUIDs are derived, never bound.
 pub(crate) const EDGE_COLUMNS: usize = 16;
 
-/// Jump from one scope prefix of the node identity index to the next. A scope
-/// can exist before its artifact head, and neither endpoint need share the
-/// edge's scope. Reading one row per scope avoids walking all node history.
-const SCOPES: &str = "scopes(scope_kind, artifact_id, branch) AS MATERIALIZED (
-    SELECT scope_kind, artifact_id, branch FROM
-      (SELECT scope_kind, artifact_id, branch FROM nodes ORDER BY scope_kind, artifact_id, branch LIMIT 1)
-    UNION ALL
-    SELECT n.scope_kind, n.artifact_id, n.branch FROM scopes s CROSS JOIN nodes n
-     WHERE n.rowid = (SELECT rowid FROM nodes WHERE (scope_kind, artifact_id, branch) >
-                       (s.scope_kind, s.artifact_id, s.branch)
-                      ORDER BY scope_kind, artifact_id, branch LIMIT 1))";
-
+/// Either endpoint can belong to a different scope from the edge.
 fn endpoint_row(column: &str) -> String {
     format!(
-        "(SELECT n.uuid FROM scopes s CROSS JOIN nodes n
-          WHERE n.scope_kind = s.scope_kind AND n.artifact_id = s.artifact_id AND n.branch = s.branch
-            AND n.node_id = e.{column} AND n.snapshot_start <= e.snapshot_start
+        "(SELECT n.uuid FROM nodes n
+          WHERE n.node_id = e.{column} AND n.snapshot_start <= e.snapshot_start
             AND (n.snapshot_end IS NULL OR e.snapshot_start < n.snapshot_end)
           ORDER BY n.snapshot_start DESC LIMIT 1)"
     )
@@ -68,7 +56,7 @@ fn endpoint_row(column: &str) -> String {
 
 fn corpus_edge_insert(values: &str) -> String {
     format!(
-        "WITH RECURSIVE incoming({COLUMNS}) AS (VALUES {values}), {SCOPES}
+        "WITH incoming({COLUMNS}) AS (VALUES {values})
              INSERT INTO edges ({COLUMNS}, from_row, to_row)
              SELECT e.*, {}, {} FROM incoming e WHERE true",
         endpoint_row("from_id"),
