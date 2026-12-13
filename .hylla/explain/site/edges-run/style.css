@@ -125,4 +125,20 @@ svg .graph-node ellipse.lens{fill:none;stroke:var(--tone,var(--accent));width:au
   .frame .tables tbody tr{height:20px}.frame .tables td{padding-block:0}.frame .drawing{align-self:start;padding:0;height:148px;max-height:148px}.frame .reader{align-self:start;gap:0}.frame .reader button{padding-block:2px}
 }
 @media(max-width:620px){.top .brand{flex-direction:column;align-items:flex-start!important;justify-content:center}.frame .tables th{white-space:nowrap}.frame .machine:not(.at-whole){grid-template-rows:44px 200px 15dvh 66px}.player .p-track{grid-column:1;grid-row:2}.player .p-ctl{grid-column:1;grid-row:3}.player{gap:0;padding-block:2px}.player .pt{height:30px;min-height:30px}.stage-col:has(.player) .stage{padding-block-start:6px}.frame h1{font-size:24px}.frame .lever .phase{min-height:40px}}
+/* The stage scrolls as a unit. The diagram keeps one intrinsic scale per run. */
+.frame .machine:not(.at-whole){grid-template-rows:auto auto auto;align-items:start}
+.frame .drawing{align-self:start;height:auto;max-height:none;overflow:visible}
+.frame .drawing svg.wires{width:100%;min-width:0;max-height:none}
+.frame .drawing .tags{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:1.55rem;align-content:start;justify-items:center;gap:0;min-height:calc(var(--chip-rows)*1.55rem)}
+.frame .tag{align-self:center;white-space:nowrap}
+.frame .reader{align-self:center}
+@media(min-width:1151px){.frame .tables{grid-template-rows:auto minmax(3rem,auto)}}
+@media(max-width:1150px){
+  .frame .machine:not(.at-whole){grid-template-areas:'lever' 'tables' 'drawing' 'reader';grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto auto}
+  .frame .tables{grid-template-columns:repeat(2,minmax(0,1fr));min-height:0;align-self:stretch}
+  .frame .reader{min-height:76px}
+  .frame .tables{grid-template-rows:auto minmax(3.3rem,auto)}
+}
+@media(min-width:621px) and (max-width:1150px){.frame .machine:not(.at-whole){grid-template-areas:'lever reader' 'tables tables' 'drawing drawing';grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto auto auto}.frame .reader{min-height:80px;flex-direction:row;flex-wrap:wrap;justify-content:center;gap:2px 8px}.frame .reader .fx-v{width:auto}.frame .reader small{display:none}.frame .lever{align-self:center}}
+@media(max-width:620px){.frame .tables{grid-template-columns:minmax(0,1fr) auto;gap:4px}.frame .tables table :is(th,td){font-size:13px;padding-inline:3px}.frame .tables table td:nth-child(2){padding-right:7px}.frame .tag{font-size:14px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}.pdot:has(animateMotion){display:none}}

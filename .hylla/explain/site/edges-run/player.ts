@@ -38,7 +38,8 @@ function mount(data:Content){
  const root=data.nodes.find(n=>!n.parent)!,idea=(id:string)=>data.nodes.find(n=>n.id===id)!;
  const bounds=new Map(data.tours.map(t=>{
   const states=t.steps.flatMap(id=>{const s=idea(id).station!;return [data.states[s.before],data.states[s.after]];});
-  return [t,{height:Math.max(...states.map(s=>diagramModel(s).height)),nodes:Math.max(...states.map(s=>s.nodes.length)),edges:Math.max(...states.map(s=>s.edges.length))}];
+  const chips=Math.max(...t.steps.map(id=>{const s=idea(id).station!,prior=data.states[s.before],next=data.states[s.after];return next.nodes.filter(r=>rowEffect(r,prior)).length+next.edges.filter(e=>e.window?.[1]!=null&&prior.edges.some(o=>o.id===e.id&&o.window?.[1]===null)).length+Number(!!s.newEdge);}));
+  return [t,{chipRows:Math.ceil(chips/2),height:Math.max(...states.map(s=>diagramModel(s).height)),nodes:Math.max(...states.map(s=>s.nodes.length)),edges:Math.max(...states.map(s=>s.edges.length))}];
  }));
  const mainComparison=data.tours.find(t=>t.id==='code-today')!.current;
  const app=document.getElementById('app')!,portal=document.getElementById('peek-root')!;
@@ -96,7 +97,7 @@ function mount(data:Content){
   return h('section',{class:'drawing snapshot'},h('div',{class:'store-head station-head'},h('h3',null,phase),h('small',null,!state.edges.length?'No calls':state.edges.some(e=>e.window)?'Path endpoints':'Exact rows')),
    h('svg',{class:'wires',viewBox:`0 0 420 ${tour?bounds.get(tour)!.height:graph.height}`,width:'100%',role:'group','aria-label':`${phase}: stored node rows and calls`,style:{position:'relative',display:'block',height:'auto',pointerEvents:'auto'}},
    h('defs',null,...['live','past'].map(kind=>h('marker',{id:`arrow-${phase.replaceAll(' ','-')}-${kind}`,viewBox:'0 0 8 8',refX:8,refY:4,markerWidth:4,markerHeight:4,orient:'auto'},h('path',{d:'M0 0 L8 4 L0 8 Z',fill:kind==='past'?'var(--muted)':'var(--accent)'})))),
-   ...['A','B'].map((p,i)=>h('text',{x:i?360:60,y:20,'text-anchor':'middle',fill:'currentColor',class:'node-title'},`${p} · ${i?'callee':'caller'}`)),
+   ...['A','B'].map((p,i)=>h('text',{x:i?360:60,y:25,'text-anchor':'middle',fill:'currentColor',class:'node-title'},`${p} · ${i?'callee':'caller'}`)),
    ...graph.wires.map(w=>{
     const off=hot&&!lit(w);
     const span=w.window?` [${w.window[0]}, ${w.window[1]??'∞'})`:'';
@@ -115,7 +116,7 @@ function mount(data:Content){
      selected&&h('ellipse',{class:'lens',cx:x,cy:p.y,rx:39,ry:23,fill:'none',stroke:'var(--accent)',style:{opacity:1,fill:'none'}}),
      h('ellipse',{class:'row-body',cx:x,cy:p.y,rx:34,ry:18,fill:'var(--card)',stroke:history?'var(--muted)':'var(--accent)','stroke-width':2,'stroke-dasharray':history?'4 3':undefined}),
      h('text',{x,y:p.y+5,'text-anchor':'middle',fill:'currentColor'},p.id),h('text',{class:'node-state',x,y:p.y+32,'text-anchor':'middle','font-size':12,fill:'var(--muted)'},p.state==='main + branch'?[h('tspan',{x},'main +'),h('tspan',{x,dy:'1em'},'branch')]:p.state));})),
-   prior&&h('div',{class:'tags'},...state.nodes.map(r=>{const change=changes.get(r.id);return change&&h('span',{class:`tag t-${change.tone}`},`${r.id} · ${r.state}`);}),...closed.map(e=>h('span',{class:'tag t-closes wire-closed','data-wire':e.id},`${e.id} · closed at ${e.window![1]}`)),written&&h('span',{class:'tag t-writes wire-written','data-wire':written},`${written} · new call`)));
+   tour&&h('div',{class:'tags',style:{'--chip-rows':bounds.get(tour)!.chipRows}},...state.nodes.map(r=>{const change=changes.get(r.id);return change&&h('span',{class:`tag t-${change.tone}`},`${r.id} · ${r.state}`);}),...closed.map(e=>h('span',{class:'tag t-closes wire-closed','data-wire':e.id},`${e.id} · closed at ${e.window![1]}`)),written&&h('span',{class:'tag t-writes wire-written','data-wire':written},`${written} · new call`)));
  }
  function details(n:Idea){
   const isQuestion=(d:Idea['deep'][number])=>d.type==='question';
@@ -164,7 +165,7 @@ function mount(data:Content){
  document.addEventListener('keydown',e=>{
   const target=e.target instanceof Element?e.target:null;
   if(e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||target?.closest('input,textarea,select,[contenteditable]'))return;
-  if(e.key==='Escape'){if(side)closeSide();else if(tour)endRun();else hide();return;}
+  if(e.key==='Escape'){if(peek)hide();else if(side)closeSide();else if(tour)endRun();else hide();return;}
   if(!tour||side||target?.closest('dialog,[role=dialog]'))return;
   if(e.key==='ArrowRight'){e.preventDefault();move(true);}
   else if(e.key==='ArrowLeft'){e.preventDefault();move(false);}
