@@ -234,7 +234,8 @@ async fn edge_endpoints_name_the_rows_at_the_edge_start() {
     let source = make_node(&artifact, "source", band(1).value());
     let other = ArtifactRef::new("example/other", "main").unwrap();
     let other_scope = Scope::Artifact(other.clone());
-    let target = make_node(&other, "target", band(1).value());
+    // Each artifact numbers its own snapshots; this target has only one version.
+    let target = make_node(&other, "target", band(7).value());
     let missing = make_node(&artifact, "absent", band(1).value()).core.id;
     store
         .apply(make_changeset(other_scope.clone(), vec![target.clone()]))

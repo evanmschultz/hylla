@@ -191,6 +191,79 @@ async fn working_edge_open_records_present_endpoint_rows_and_keeps_missing_targe
     }
 }
 
+#[tokio::test]
+async fn promote_never_leaves_an_edge_pointing_at_a_deleted_node_row() {
+    let (store, a) = fresh().await;
+    let scope = Scope::Artifact(a.clone());
+    let working = Snapshot::working(2, 1).unwrap();
+    seed_committed_head(&store, &a, 2).await;
+    let target = id_of(&a, "target");
+    store
+        .advance_working_set(vec![WorkingSetOp::Open(hylla_storage::WorkingOpen {
+            node: located_node(&a, "target", working.value(), "temporary"),
+        })])
+        .await
+        .unwrap();
+    let edge = edge_at(&a, "anchor", "target", working.value());
+    store
+        .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            edge: edge.clone(),
+        })])
+        .await
+        .unwrap();
+    let before = store
+        .edge_windows(&scope, &edge.from, &target, "depends_on", Some("imports"))
+        .await
+        .unwrap();
+    let target_rows = store.node_windows(&scope, &target).await.unwrap();
+    assert_eq!(target_rows.len(), 1);
+    assert_eq!(before.len(), 1);
+    assert_eq!(
+        store
+            .edge_endpoint_rows(&before[0].uuid)
+            .await
+            .unwrap()
+            .unwrap()
+            .1
+            .as_deref(),
+        Some(target_rows[0].uuid.as_str())
+    );
+    store
+        .advance_working_set(vec![WorkingSetOp::Close(hylla_storage::WorkingClose {
+            scope: scope.clone(),
+            id: target.clone(),
+            expected_snapshot: working,
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        })])
+        .await
+        .unwrap();
+    store
+        .promote_working(PromoteWorking {
+            artifact: a,
+            band: 2,
+            version: None,
+            label: None,
+            git_hash: None,
+        })
+        .await
+        .unwrap();
+    assert!(
+        store
+            .node_windows(&scope, &target)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let remaining = store
+        .edge_windows(&scope, &edge.from, &target, "depends_on", Some("imports"))
+        .await
+        .unwrap();
+    assert!(
+        remaining.is_empty(),
+        "deleting the target row must delete its incident edge"
+    );
+}
+
 /// mint(EdgeOpen) → promote: an OPEN working edge re-stamps to committed(N+1)
 /// (present at HEAD, no working residue); a CLOSED working edge (open-then-close
 /// mid-session) is DELETED. Folded promote counts include the edge rows.
