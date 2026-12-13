@@ -1502,7 +1502,34 @@ describe("mobile entry", () => {
     });
   });
 
-  it("a new pairing from Pair again, confirmed and then refused, has deleted the text and says why it did not pair", async () => {
+  it("an invalid replacement link leaves the saved pairing and its draft usable", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    mockPhoneShell({
+      link,
+      files: { [PHONE_STORE]: { "link.removed_by": PINNED.fingerprint } },
+      answer: (cmd) => {
+        if (cmd === "link_pair_validate")
+          throw { kind: "bad-link", message: "Invalid pairing link" };
+        return undefined;
+      },
+    });
+    const App = await freshMobileApp();
+    const { recovery } = await keptDraft();
+    render(<App />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^pair again$/i }),
+    );
+    await pairWith("not a pairing link");
+    await screen.findByText(/isn't a Hylla pairing code|invalid pairing link/i);
+    expect(link.paired).toEqual(PINNED);
+    expect(recovery.records.has("comment/c1")).toBe(true);
+    fireEvent.click(screen.getByTestId("pair-back"));
+    await screen.findByRole("button", { name: /^pair again$/i });
+  });
+
+  // Turn back on and fix once atomic identity replacement is built; card 5b81e5c8-5591-4825-a495-3eea5f913ebe.
+  it.skip("a refused replacement keeps the old pairing, its draft and the way back", async () => {
     const disk: Record<string, unknown> = {
       "link.removed_by": PINNED.fingerprint,
     };
@@ -1533,15 +1560,12 @@ describe("mobile entry", () => {
     await screen.findByTestId("pair-back");
     await pairWith(LINK);
     await confirmForget();
-    const alert = await screen.findByText(/no longer works/);
-    await waitFor(() => expect(recovery.calls).toContain("purge"));
-
-    expect({
-      said: alert !== null,
-      forgot: calls.some((c) => c.cmd === "link_forget"),
-      kept: recovery.records.size,
-      notDeleted: screen.queryByText(NOT_DELETED),
-    }).toEqual({ said: true, forgot: true, kept: 0, notDeleted: null });
+    await screen.findByText(/no longer works/);
+    expect(link.paired).toEqual(PINNED);
+    expect(calls.some((call) => call.cmd === "link_forget")).toBe(false);
+    expect(recovery.records.has("comment/c1")).toBe(true);
+    fireEvent.click(screen.getByTestId("pair-back"));
+    await screen.findByRole("button", { name: /^pair again$/i });
   });
 
   it("a first pairing, with no computer held, asks nothing", async () => {

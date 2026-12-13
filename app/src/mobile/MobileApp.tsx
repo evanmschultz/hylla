@@ -504,23 +504,15 @@ export function MobileApp({
 
   async function pair(link: string, label: string): Promise<void> {
     clearCameraOffer?.();
+    const back = state.kind === "unpaired" ? state.back : undefined;
     if (isV1Link(link)) {
-      setState({ kind: "unpaired", error: V1_LINK_MESSAGE });
+      setState({ kind: "unpaired", error: V1_LINK_MESSAGE, back });
       return;
     }
-    // Opened with Pair again, the old pairing is let go only now, as the new
-    // one starts and he has said yes to its ask: until then Back reached it,
-    // its board and all. First, so a drop that fails leaves that pairing
-    // still marked removed: unmarked, it would dial a computer that already
-    // said no, and say "Connecting".
-    const back = state.kind === "unpaired" ? state.back : undefined;
     if (back !== undefined) {
       try {
         await dropPairing(back.desktop);
       } catch (e) {
-        // The old pairing is still pinned and readable, so this is no damaged
-        // link: the pair screen stays, Back still reaches it, and a retry
-        // drops it again.
         console.error("hylla: the old pairing could not be let go:", e);
         setState({
           kind: "unpaired",
@@ -600,8 +592,15 @@ export function MobileApp({
    * it the unsent text, so it asks as Forget computer does. A v1 link is
    * refused before anything is forgotten, so it asks nothing.
    */
-  function askBeforePair(link: string): Promise<boolean> {
-    if (isV1Link(link)) return Promise.resolve(true);
+  async function askBeforePair(link: string): Promise<boolean> {
+    if (isV1Link(link)) return true;
+    try {
+      await invoke("link_pair_validate", { link });
+    } catch (e) {
+      const error = pairFailure(e, await appName());
+      setState((was) => (was.kind === "unpaired" ? { ...was, error } : was));
+      return false;
+    }
     return new Promise((resolve) => {
       answerPairAsk.current = resolve;
       setAskingPair(true);
