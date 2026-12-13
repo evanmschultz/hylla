@@ -53,7 +53,7 @@ pub struct Unit {
     /// The entries in removal order: `.fingerprint`, then `build`, then `deps`.
     pub entries: Vec<PathBuf>,
     pub bytes: u64,
-    /// The latest time any file of the unit was read or written.
+    /// The latest write of any file or read of built output; fingerprint reads do not count.
     pub newest: SystemTime,
     /// The latest time any file of the unit was written. A file's read time on the build volume
     /// moves only once after a write, so this, not `newest`, ranks units by how recent they are.
@@ -181,7 +181,7 @@ pub fn plan(profile: &Path, max_age: Duration, now: SystemTime) -> Plan {
         };
         for child in children {
             match child {
-                Ok(c) => add_entry(&mut units, &mut out, c.path()),
+                Ok(c) => add_entry(&mut units, &mut out, c.path(), folder == ".fingerprint"),
                 Err(e) => out.errors.push(failed("read", &dir, e)),
             }
         }
@@ -192,7 +192,7 @@ pub fn plan(profile: &Path, max_age: Duration, now: SystemTime) -> Plan {
 
 /// Adds one folder entry to the unit its name's hash names. A symlink is skipped; a name with no
 /// hash is only counted.
-fn add_entry(units: &mut BTreeMap<String, Unit>, out: &mut Plan, path: PathBuf) {
+fn add_entry(units: &mut BTreeMap<String, Unit>, out: &mut Plan, path: PathBuf, fingerprint: bool) {
     let meta = match fs::symlink_metadata(&path) {
         Ok(m) => m,
         Err(e) => {
@@ -220,7 +220,13 @@ fn add_entry(units: &mut BTreeMap<String, Unit>, out: &mut Plan, path: PathBuf) 
     match scan_entry(&path, &meta) {
         Ok(scan) => {
             unit.bytes += scan.bytes;
-            unit.newest = unit.newest.max(scan.newest);
+            // A dry trim reads fingerprints without using the built output.
+            let used = if fingerprint {
+                scan.written
+            } else {
+                scan.newest
+            };
+            unit.newest = unit.newest.max(used);
             unit.written = unit.written.max(scan.written);
             out.skipped.extend(scan.links);
         }
