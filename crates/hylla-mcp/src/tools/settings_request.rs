@@ -43,6 +43,10 @@ pub const REQUEST_TOOL: &str = "hylla_settings_request";
 /// with why. Every other mutating Settings tool needs approval.
 pub const NOT_A_SETTING: &[(&str, &str)] = &[
     (
+        "hylla_terminal_start",
+        "starts a command in a terminal; it changes no setting",
+    ),
+    (
         "hylla_terminal_close",
         "ends a terminal's processes; it stores nothing",
     ),

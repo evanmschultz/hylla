@@ -28,7 +28,7 @@ use hylla_storage::{GraphHead, IngestCheckpointState, Storage, StorageError};
 use crate::dto::{
     ArtifactSummary, EnrichmentCoverage, FeError, FlowView, FlowViewQuery, GraphStep,
     GraphStepQuery, GraphView, GraphViewQuery, IngestRequest, IngestSummary, NodeDetail,
-    NodeSource, NodeSourceQuery, SearchRequest, VectorMode,
+    NodeSource, NodeSourceQuery, SearchAnswer, SearchRequest,
 };
 
 /// Fallback blend tuning: `hylla-config`'s shipped defaults layer, used only
@@ -87,12 +87,13 @@ pub trait FeApi: Send + Sync {
     ///
     /// Absent `mode`: `hylla_search::search_weighted` (imports facet +
     /// qualified-identifier ranking, then the weighted-graph blend), the leg
-    /// the MCP search tool's keyword mode also serves. Present `mode`:
-    /// `hylla_search::vector_search_weighted` over the host's declared
-    /// embedding route, ranked through the same blend, with the same fail-loud contract
-    /// `hylla_search` already promises — a vector request NEVER falls back to
-    /// keyword.
-    async fn search(&self, q: SearchRequest) -> Result<Page<SearchHit>, FeError>;
+    /// the MCP search tool's keyword mode also serves. Vector mode:
+    /// `hylla_search::meaning_search` over the host's declared embedding route;
+    /// mixed mode: `hylla_search::mixed_page`, each hit naming the half that
+    /// found it. Both rank through the same blend, as `hylla_search` promises:
+    /// a meaning search that cannot run answers with keyword hits, and the
+    /// answer's `limited` says so, with the kind of the cause.
+    async fn search(&self, q: SearchRequest) -> Result<SearchAnswer, FeError>;
 
     /// One node's full detail: itself plus every incoming/outgoing edge.
     async fn node_detail(&self, scope: Scope, id: NodeId) -> Result<NodeDetail, FeError>;
@@ -186,7 +187,7 @@ impl IntoResponse for FeError {
             // 500 that sends an operator to file a bug about their own input.
             FeError::VectorModeUnsupported { .. }
             | FeError::ZeroBound { .. }
-            | FeError::VectorModeUndeclaredEmbedding
+            | FeError::SearchModeInvalid { .. }
             | FeError::StructuralOnlyArtifact { .. }
             | FeError::StructuralOnlyInCorpus { .. }
             | FeError::Search(hylla_search::SearchError::InvalidStep(_)) => StatusCode::BAD_REQUEST,
@@ -1138,34 +1139,49 @@ impl LiveFeApi {
         Ok(hylla_search::search_weighted(self.storage.as_ref(), query, &self.weights, now).await?)
     }
 
-    /// Vector retrieval: nearest neighbours over persisted embeddings, and a
-    /// LOUD refusal wherever it cannot carry what the caller declared.
+    /// The host's declared embedding route as the core's query embedder, or why
+    /// this host has none.
+    fn query_embedder<'s>(
+        &'s self,
+    ) -> hylla_search::ModelRoute<
+        impl Fn(String) -> hylla_search::ModelCall<'s, hylla_llm::LlmError> + Sync + 's,
+    > {
+        hylla_search::ModelRoute::new(match &self.content_embedding {
+            ContentEmbedding::Resolved(runtime) => Ok(
+                move |text: String| -> hylla_search::ModelCall<'s, hylla_llm::LlmError> {
+                    let embedder = runtime.embedder();
+                    Box::pin(async move { embedder.embed(&[text.as_str()]).await })
+                },
+            ),
+            ContentEmbedding::NotDeclared => {
+                Err("this host has no content-embedding declaration".to_owned())
+            }
+            ContentEmbedding::Unresolvable(error) => Err(format!(
+                "this host's content-embedding declaration cannot be resolved: {}",
+                error.explain()
+            )),
+        })
+    }
+
+    /// The refusals a vector or mixed search owes before it embeds: an input
+    /// top-k cannot carry, and a structural-only artifact (or, with no scope,
+    /// any such artifact in the corpus).
     ///
-    /// It NEVER falls back to keyword — the promise `hylla_search`'s own tool
-    /// description already makes, kept here too, because a confident wrong
-    /// answer is worse than an error. The refusals come FIRST, ahead of the
-    /// query embed: that call costs the caller real work, and a refusal charged
-    /// for is a refund rather than a refusal.
-    async fn vector_leg(
-        &self,
-        q: SearchRequest,
-        mode: VectorMode,
-    ) -> Result<Page<SearchHit>, FeError> {
+    /// They come FIRST, ahead of the query embed: that call costs the caller
+    /// real work, and a refusal charged for is a refund rather than a refusal.
+    async fn refuse_before_the_embed(&self, q: &SearchRequest) -> Result<(), FeError> {
         if let Some(refusal) = q.refused_vector_input() {
             return Err(FeError::VectorModeUnsupported { refusal });
         }
-        let k = std::num::NonZeroU32::new(mode.k).ok_or(FeError::ZeroBound { field: "mode.k" })?;
         // An artifact with no metadata row has had no ingest that could have
         // labelled it, so it passes.
         match &q.scope {
             Some(Scope::Artifact(artifact)) => match self.storage.get_artifact(artifact).await {
-                Ok(meta) if meta.structural_only => {
-                    return Err(FeError::StructuralOnlyArtifact {
-                        artifact: artifact.to_string(),
-                    });
-                }
-                Ok(_) | Err(StorageError::ArtifactNotFound(_)) => {}
-                Err(other) => return Err(other.into()),
+                Ok(meta) if meta.structural_only => Err(FeError::StructuralOnlyArtifact {
+                    artifact: artifact.to_string(),
+                }),
+                Ok(_) | Err(StorageError::ArtifactNotFound(_)) => Ok(()),
+                Err(other) => Err(other.into()),
             },
             // The whole corpus: answering from the embedded artifacts alone
             // would leave every labelled one out with no sign of it.
@@ -1178,37 +1194,80 @@ impl LiveFeApi {
                     .filter(|(_, meta)| meta.structural_only)
                     .map(|(artifact, _)| artifact.to_string())
                     .collect();
-                if !artifacts.is_empty() {
-                    return Err(FeError::StructuralOnlyInCorpus { artifacts });
+                if artifacts.is_empty() {
+                    Ok(())
+                } else {
+                    Err(FeError::StructuralOnlyInCorpus { artifacts })
                 }
             }
         }
-        let runtime = match &self.content_embedding {
-            ContentEmbedding::Resolved(runtime) => runtime,
-            ContentEmbedding::NotDeclared => return Err(FeError::VectorModeUndeclaredEmbedding),
-            ContentEmbedding::Unresolvable(error) => {
-                return Err(FeError::UnresolvableContentEmbedding(Arc::clone(error)));
-            }
-        };
-        let embedding = runtime
-            .embedder()
-            .embed(&[q.query.as_str()])
-            .await?
-            .into_iter()
-            .next()
-            .ok_or(FeError::EmptyQueryEmbedding)?;
+    }
+
+    /// Vector retrieval: nearest neighbours over persisted embeddings, and a
+    /// LOUD refusal wherever it cannot carry what the caller declared.
+    ///
+    /// A meaning search that cannot run (the store holds no vectors, no
+    /// declared route, one that cannot be resolved, a model call that fails)
+    /// answers with the keyword hits for the same text, marked limited with the
+    /// kind and cause named, so no search comes back empty because a model is
+    /// down.
+    async fn vector_leg(
+        &self,
+        q: SearchRequest,
+        k: std::num::NonZeroU32,
+    ) -> Result<SearchAnswer, FeError> {
+        self.refuse_before_the_embed(&q).await?;
         // The index is HEAD-only, so recency decays from HEAD.
         let now = Snapshot::new(self.storage.graph_head(q.scope.clone()).await?.max_snapshot);
-        Ok(hylla_search::vector_search_weighted(
+        let answer = hylla_search::meaning_search(
             self.storage.as_ref(),
-            &embedding,
+            &self.query_embedder(),
+            q.into_keyword_query(),
             k,
-            q.scope.as_ref(),
             self.vector_search,
             &self.weights,
             now,
         )
-        .await?)
+        .await?;
+        Ok(SearchAnswer::of(answer.page, answer.limited))
+    }
+
+    /// Mixed retrieval: keyword and meaning side by side in one scope, fused
+    /// into one ranked page at HEAD; each hit names the half that found it. It
+    /// owes the vector refusals, and needs a scope.
+    async fn mixed_leg(
+        &self,
+        q: SearchRequest,
+        k: std::num::NonZeroU32,
+    ) -> Result<SearchAnswer, FeError> {
+        self.refuse_before_the_embed(&q).await?;
+        let scope = q.scope.clone().ok_or(FeError::SearchModeInvalid {
+            reason: "mode mixed needs a `scope`: one artifact, or the corpus",
+        })?;
+        let now = Snapshot::new(
+            self.storage
+                .graph_head(Some(scope.clone()))
+                .await?
+                .max_snapshot,
+        );
+        let answer = hylla_search::mixed_page(
+            self.storage.as_ref(),
+            &self.query_embedder(),
+            hylla_search::MixedRequest {
+                scope,
+                query: q.into_keyword_query(),
+                k,
+                mode: self.vector_search,
+                now,
+            },
+            &self.weights,
+            |_| true,
+        )
+        .await?;
+        Ok(SearchAnswer {
+            page: answer.page,
+            limited: answer.limited,
+        })
     }
 
     /// The whole refusal-producing body of [`FeApi::ingest_start`], split out so
@@ -1430,13 +1489,21 @@ impl FeApi for LiveFeApi {
             })
     }
 
-    async fn search(&self, q: SearchRequest) -> Result<Page<SearchHit>, FeError> {
+    async fn search(&self, q: SearchRequest) -> Result<SearchAnswer, FeError> {
         if let Some(scope) = &q.scope {
             checked_scope(scope)?;
         }
-        match q.mode {
-            Some(mode) => self.vector_leg(q, mode).await,
-            None => self.keyword_leg(q).await,
+        let plan = hylla_search::SearchPlan::of(q.mode.map(crate::dto::SearchMode::request), q.k)
+            .map_err(|error| match error {
+            hylla_search::PlanError::ZeroK { field } => FeError::ZeroBound { field },
+            hylla_search::PlanError::Unfit(reason) => FeError::SearchModeInvalid { reason },
+        })?;
+        match plan {
+            hylla_search::SearchPlan::Keyword => {
+                Ok(SearchAnswer::of(self.keyword_leg(q).await?, None))
+            }
+            hylla_search::SearchPlan::Meaning(k) => self.vector_leg(q, k).await,
+            hylla_search::SearchPlan::Mixed(k) => self.mixed_leg(q, k).await,
         }
     }
 
@@ -1592,6 +1659,27 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::dto::{SearchMode, SearchModeName, VectorMode};
+
+    /// A search answer's hits, without the reasons only mixed mode gives.
+    trait Hits {
+        fn hits(self) -> Page<SearchHit>;
+    }
+
+    impl Hits for SearchAnswer {
+        fn hits(self) -> Page<SearchHit> {
+            Page {
+                items: self
+                    .page
+                    .items
+                    .into_iter()
+                    .map(|ranked| ranked.hit)
+                    .collect(),
+                next_cursor: self.page.next_cursor,
+                truncated: self.page.truncated,
+            }
+        }
+    }
 
     /// HTTP and native IPC use the same structured missing-tool payload.
     #[test]
@@ -2953,7 +3041,8 @@ mod tests {
                 ..Default::default()
             })
             .await
-            .expect("search");
+            .expect("search")
+            .hits();
         assert!(page.items.iter().any(|hit| hit.id == target.core.id));
     }
 
@@ -2994,7 +3083,7 @@ mod tests {
             scope: Some(scope.clone()),
             ..Default::default()
         };
-        let fe = api.search(query()).await.expect("fe search");
+        let fe = api.search(query()).await.expect("fe search").hits();
 
         // The divergence the blend closes: unweighted, the retracted node keeps
         // the clean node's score and can be served ahead of it.
@@ -3120,7 +3209,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        let before = api.search(query()).await.expect("historical search");
+        let before = api.search(query()).await.expect("historical search").hits();
         assert_eq!(before.items.len(), 2);
 
         // Edge-only advance: HEAD moves without disturbing the FTS corpus
@@ -3152,7 +3241,7 @@ mod tests {
             .expect("graph_head");
         assert_eq!(head.max_snapshot, Snapshot::committed(9).unwrap().value());
 
-        let after = api.search(query()).await.expect("historical search");
+        let after = api.search(query()).await.expect("historical search").hits();
         assert_eq!(
             ranked(&before),
             ranked(&after),
@@ -3265,7 +3354,7 @@ mod tests {
                     .collect::<Vec<_>>()
             };
 
-            let fe = api.search(query()).await.expect("fe search");
+            let fe = api.search(query()).await.expect("fe search").hits();
             assert_eq!(fe.items.len(), 2, "{pred:?} must select both fixture rows");
 
             let at_bound = hylla_search::search_weighted(
@@ -3343,7 +3432,8 @@ mod tests {
                 ..Default::default()
             })
             .await
-            .expect("search");
+            .expect("search")
+            .hits();
         assert_eq!(page.items.len(), 1);
         assert_ne!(
             page.items[0].score, 0.0,
@@ -3390,7 +3480,8 @@ mod tests {
                 ..Default::default()
             })
             .await
-            .expect("search");
+            .expect("search")
+            .hits();
         assert_eq!(page.items.len(), 2);
         assert_eq!(page.items[0].id, live.core.id);
         assert_eq!(page.items[1].id, retracted.core.id);
@@ -3403,8 +3494,8 @@ mod tests {
     }
 
     /// The mark must reach the FE, not just the ranker. `/search` serialises
-    /// `Page<SearchHit>` with no DTO in between; a DTO introduced later that
-    /// omits the field drops the mark silently, which is how a surface loses it.
+    /// the [`SearchAnswer`] whole, its page flattened; a field the answer
+    /// omitted would drop the mark silently, which is how a surface loses it.
     #[tokio::test]
     async fn an_exploration_pick_reaches_the_api_and_its_json_carrying_the_mark() {
         let storage = store().await;
@@ -3442,7 +3533,7 @@ mod tests {
                 .expect("record_activation");
         }
 
-        let page = api
+        let answer = api
             .search(SearchRequest {
                 query: "feexploreterm".to_string(),
                 scope: Some(scope),
@@ -3450,20 +3541,22 @@ mod tests {
             })
             .await
             .expect("search");
-        let lifted: Vec<_> = page
+        let lifted: Vec<_> = answer
+            .page
             .items
             .iter()
+            .map(|ranked| &ranked.hit)
             .filter(|hit| hit.explored == Some(true))
             .collect();
         assert_eq!(
             lifted.len(),
             1,
             "control: exactly one pick: {:?}",
-            page.items
+            answer.page.items
         );
         assert_eq!(lifted[0].id, coldest);
 
-        let wire = serde_json::to_value(&page).expect("serialize the page the route returns");
+        let wire = serde_json::to_value(&answer).expect("serialize the answer the route returns");
         let marked: Vec<_> = wire["items"]
             .as_array()
             .expect("items")
@@ -6609,11 +6702,12 @@ mod tests {
             .search(SearchRequest {
                 query: "zzzznomatchinganykeyword".to_string(),
                 scope: Some(Scope::Artifact(artifact.clone())),
-                mode: Some(VectorMode { k: 4 }),
+                mode: Some(SearchMode::Vector(VectorMode { k: 4 })),
                 ..Default::default()
             })
             .await
-            .expect("a declared vector mode runs");
+            .expect("a declared vector mode runs")
+            .hits();
         assert!(
             !page.items.is_empty(),
             "vector retrieval scores every persisted embedding, matching term or not"
@@ -6632,11 +6726,79 @@ mod tests {
                 ..Default::default()
             })
             .await
-            .expect("keyword search runs");
+            .expect("keyword search runs")
+            .hits();
         assert!(
             keyword.items.is_empty(),
             "control: the keyword leg must find nothing for this term"
         );
+    }
+
+    /// Mixed mode serves one ranked page from both halves, each hit naming
+    /// the half that found it, from `"mode": "mixed"` with `k` on the wire.
+    #[tokio::test]
+    async fn a_mixed_search_serves_both_halves_and_names_the_half_of_each_hit() {
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone()).await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/fe-mixed-leg", "main").unwrap();
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            "fn alpha() -> i32 {\n    1\n}\n\nfn beta() -> i32 {\n    2\n}\n",
+        )
+        .expect("write fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        api.ingest_start(IngestRequest {
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
+            repo,
+            artifact: artifact.clone().into(),
+            version: "0.0.1".into(),
+        })
+        .await
+        .expect("eligible content with a declared runtime is published");
+
+        let request: SearchRequest = serde_json::from_value(serde_json::json!({
+            "query": "alpha",
+            "scope": Scope::Artifact(artifact),
+            "mode": "mixed",
+            "k": 8,
+        }))
+        .expect("the wire form of a mixed search");
+        let answer = api.search(request).await.expect("a mixed search runs");
+        assert!(answer.limited.is_none(), "the meaning half ran: {answer:?}");
+        assert_eq!(answer.page.next_cursor, None, "a top-k is unpaged");
+        let vias = |ranked: &hylla_search::RankedHit| -> Vec<hylla_search::MatchVia> {
+            ranked.reasons.iter().map(|reason| reason.via).collect()
+        };
+        assert!(
+            answer
+                .page
+                .items
+                .iter()
+                .all(|ranked| !ranked.reasons.is_empty()),
+            "every mixed hit says why: {answer:?}"
+        );
+        assert!(
+            answer
+                .page
+                .items
+                .iter()
+                .any(|ranked| vias(ranked).contains(&hylla_search::MatchVia::Vector)),
+            "the meaning half found nothing: {answer:?}"
+        );
+        assert!(
+            answer
+                .page
+                .items
+                .iter()
+                .any(|ranked| ranked.hit.name == "alpha"
+                    && vias(ranked).contains(&hylla_search::MatchVia::Keyword)),
+            "the keyword half did not find alpha: {answer:?}"
+        );
+        let wire = serde_json::to_value(&answer).expect("json");
+        assert!(wire["items"][0]["reasons"][0]["via"].is_string(), "{wire}");
     }
 
     /// The vector leg ranks through the same blend as the keyword leg: over
@@ -6700,11 +6862,12 @@ mod tests {
             .search(SearchRequest {
                 query: "anything".to_string(),
                 scope: Some(scope),
-                mode: Some(VectorMode { k: 8 }),
+                mode: Some(SearchMode::Vector(VectorMode { k: 8 })),
                 ..Default::default()
             })
             .await
-            .expect("vector search");
+            .expect("vector search")
+            .hits();
         assert_eq!(
             page.items.iter().map(|h| h.id.clone()).collect::<Vec<_>>(),
             vec![clean.core.id, refuted.core.id],
@@ -6750,10 +6913,14 @@ mod tests {
         let vector = || SearchRequest {
             query: "labelled".to_string(),
             scope: Some(scope.clone()),
-            mode: Some(VectorMode { k: 4 }),
+            mode: Some(SearchMode::Vector(VectorMode { k: 4 })),
             ..Default::default()
         };
-        let control = api.search(vector()).await.expect("unlabelled answers");
+        let control = api
+            .search(vector())
+            .await
+            .expect("unlabelled answers")
+            .hits();
         assert!(!control.items.is_empty(), "control: vectors answered");
 
         storage
@@ -6785,7 +6952,8 @@ mod tests {
                 ..Default::default()
             })
             .await
-            .expect("keyword search serves a structural-only artifact");
+            .expect("keyword search serves a structural-only artifact")
+            .hits();
         assert!(!keyword.items.is_empty(), "keyword found nothing");
     }
 
@@ -6846,13 +7014,14 @@ mod tests {
         let unscoped = |scope: Option<Scope>| SearchRequest {
             query: "labelled".to_string(),
             scope,
-            mode: Some(VectorMode { k: 4 }),
+            mode: Some(SearchMode::Vector(VectorMode { k: 4 })),
             ..Default::default()
         };
         let control = api
             .search(unscoped(None))
             .await
-            .expect("an unlabelled corpus answers");
+            .expect("an unlabelled corpus answers")
+            .hits();
         assert!(!control.items.is_empty(), "control: vectors answered");
 
         storage
@@ -6881,28 +7050,139 @@ mod tests {
         let scoped = api
             .search(unscoped(Some(embedded_scope)))
             .await
-            .expect("the embedded artifact still answers when scoped");
+            .expect("the embedded artifact still answers when scoped")
+            .hits();
         assert!(!scoped.items.is_empty(), "scoped search found nothing");
     }
 
-    /// Vector mode with NO declared embedding route refuses LOUDLY. The keyword
-    /// leg would happily answer the same request, which is exactly the silent
-    /// fallback this refusal exists to make impossible.
+    /// A meaning search that cannot run answers with the keyword hits for the
+    /// same text, marked limited with the kind of the cause, on the wire too:
+    /// a host that declares no embedding route over a store with vectors, and
+    /// a store that holds no vectors, found before the route is asked and
+    /// counted. Vector and mixed mode answer alike; keyword mode carries no
+    /// mark.
     #[tokio::test]
-    async fn vector_mode_refuses_when_the_host_declared_no_embedding_route() {
+    async fn a_meaning_search_that_cannot_run_answers_keyword_hits_marked_limited() {
+        let with_vectors = || async {
+            let storage = SqliteStorage::open_in_memory().await.expect("open");
+            storage
+                .configure_embedding_dim(hylla_ingest::testing::dimension())
+                .expect("configure width before schema");
+            Storage::ensure_schema(&storage).await.expect("schema");
+            storage.ensure_search_schema().await.expect("search schema");
+            Arc::new(storage) as Arc<dyn Storage>
+        };
+        type Case = (&'static str, Arc<dyn Storage>, &'static str, Option<u64>);
+        let cases: [Case; 2] = [
+            (
+                "no route, a store with vectors",
+                with_vectors().await,
+                "declaration-broken",
+                None,
+            ),
+            (
+                "a store with no vectors",
+                store().await,
+                "no-vectors",
+                Some(1),
+            ),
+        ];
+        for (case, storage, kind, count) in cases {
+            let api = LiveFeApi::new(storage.clone());
+            let artifact = artifact();
+            let scope = Scope::Artifact(artifact.clone());
+            storage
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![node(
+                        &artifact,
+                        "undeclared.rs",
+                        "code.Function",
+                        "feundeclaredprobe",
+                    )],
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("apply");
+            let request = |mode: Option<SearchMode>, k: Option<u32>| SearchRequest {
+                query: "feundeclaredprobe".to_string(),
+                scope: Some(scope.clone()),
+                mode,
+                k,
+                ..Default::default()
+            };
+            for (mode, k) in [
+                (SearchMode::Vector(VectorMode { k: 4 }), None),
+                (SearchMode::Named(SearchModeName::Mixed), Some(4)),
+            ] {
+                let case = format!("{case}, {mode:?}");
+                let answer = api
+                    .search(request(Some(mode), k))
+                    .await
+                    .unwrap_or_else(|err| panic!("{case}: never refused: {err}"));
+                let names: Vec<&str> = answer
+                    .page
+                    .items
+                    .iter()
+                    .map(|ranked| ranked.hit.name.as_str())
+                    .collect();
+                assert_eq!(names, vec!["feundeclaredprobe"], "{case}: the keyword hits");
+                assert_eq!(answer.page.next_cursor, None, "{case}");
+                let limited = answer
+                    .limited
+                    .clone()
+                    .expect("the answer is marked limited");
+                assert_eq!(
+                    limited.reason,
+                    hylla_search::LimitedReason::MeaningSearchFailed,
+                    "{case}"
+                );
+                assert_eq!(limited.kind.as_str(), kind, "{case}");
+                assert_eq!(limited.not_embedded_yet, count, "{case}");
+                assert!(
+                    limited.message.contains(&limited.cause),
+                    "{case}: {}",
+                    limited.message
+                );
+                let wire = serde_json::to_value(&answer).expect("json");
+                assert_eq!(wire["limited"]["kind"], kind, "{case}: {wire}");
+                assert!(
+                    wire["items"].is_array(),
+                    "{case}: the page stays flat: {wire}"
+                );
+            }
+
+            let keyword = api
+                .search(request(None, None))
+                .await
+                .expect("keyword search");
+            assert_eq!(keyword.limited, None, "{case}");
+            let wire = serde_json::to_value(&keyword).expect("json");
+            assert!(
+                wire.get("limited").is_none(),
+                "{case}: keyword mode is not limited: {wire}"
+            );
+        }
+    }
+
+    /// Mixed mode needs a scope to fuse in: an unscoped mixed search is
+    /// refused naming it, as a bad request.
+    #[tokio::test]
+    async fn an_unscoped_mixed_search_is_refused_naming_the_scope() {
         let api = LiveFeApi::new(store().await);
         let err = api
             .search(SearchRequest {
                 query: "probe".to_string(),
-                mode: Some(VectorMode { k: 4 }),
+                mode: Some(SearchMode::Named(SearchModeName::Mixed)),
+                k: Some(4),
                 ..Default::default()
             })
             .await
-            .expect_err("no declaration means no vector answer");
-        assert!(
-            matches!(err, FeError::VectorModeUndeclaredEmbedding),
-            "an undeclared route must refuse, never degrade to keyword: {err}"
-        );
+            .expect_err("no scope");
+        assert!(matches!(err, FeError::SearchModeInvalid { .. }), "{err}");
+        assert!(err.to_string().contains("scope"), "{err}");
+        assert_eq!(err.into_response().status(), StatusCode::BAD_REQUEST);
     }
 
     /// Zero-eligible EXEMPTION, read from rows: a zero-eligible ingest SUCCEEDS with a

@@ -207,6 +207,7 @@ done
             socket: self.socket(),
             session: SESSION.into(),
             space: SPACE.into(),
+            requested_space: Some(SPACE.into()),
             agent_type: AGENT_TYPE.into(),
             name: name.map(str::to_owned),
             start_folder: self.start.clone(),
@@ -826,6 +827,7 @@ fn a_session_name_in_use_gets_nothing_typed_and_the_launch_is_taken_back() {
         space: None,
         name: None,
         name_max_chars: None,
+        requested_space: None,
     };
     let mut first = Client::open(&socket, &open, CALL).expect("open the first");
     assert!(first.attached().created);

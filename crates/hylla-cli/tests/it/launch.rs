@@ -29,6 +29,80 @@ use crate::settings_rows;
 
 const ARTIFACT: &str = "github.com/hylla-io/launch-fixture";
 
+#[tokio::test]
+async fn terminal_start_preserves_words_and_reports_same_name_terminals() {
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    use hylla_sessions::proto::{self, Tag, TerminalStartAnswer, TerminalStartAsk};
+
+    let root = tempfile::tempdir().expect("private data root");
+    let folder = root.path().join("start here");
+    std::fs::create_dir(&folder).expect("start folder");
+    let db = Utf8PathBuf::from_path_buf(root.path().join("settings.db")).unwrap();
+    let settings = SettingsDb::open(db).await.expect("fixture settings");
+    settings.seed_default_terminal_sessions().await.unwrap();
+    let socket = root.path().join(hylla_config::TERMINAL_SESSIONS_SOCKET);
+    let listener = UnixListener::bind(&socket).expect("private terminal service");
+    let (stop, stopped) = std::sync::mpsc::channel();
+    let host = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        if stopped.try_recv().is_ok() {
+            return None;
+        }
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (hello, _) = proto::read_frame(&mut stream).unwrap()?;
+        assert_eq!(hello, Tag::Hello);
+        let (tag, body) = proto::read_frame(&mut stream)
+            .unwrap()
+            .expect("start request");
+        assert_eq!(tag, Tag::TerminalStart);
+        let ask: TerminalStartAsk = proto::parse(tag, &body).unwrap();
+        let reply = TerminalStartAnswer::Opened {
+            terminal: 57,
+            other_same_name: vec![12, 31],
+        };
+        proto::write_json(&mut stream, Tag::TerminalStarted, &reply).unwrap();
+        Some(ask)
+    });
+
+    let output = settings_rows::hylla(root.path())
+        .env(TEST_NO_REAL_DATA_DIR_VAR, "1")
+        .env(AGENT_NAME_VAR, "not-the-cli-asker")
+        .args(["--json", "terminal", "start"])
+        .args(["--name", "build log", "--folder"])
+        .arg(&folder)
+        .args(["--space", "work", "--"])
+        .args(["printf", "<%s>", "two words", "", "$HOME", "it's"])
+        .output()
+        .expect("run hylla");
+    // Release accept even when the CLI exits before it sends a request.
+    let _ = stop.send(());
+    let _ = UnixStream::connect(&socket);
+    let ask = host.join().expect("fixture host");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let ask = ask.expect("the CLI asked the private service");
+    assert_eq!(ask.name, "build log");
+    assert_eq!(ask.folder, folder.to_str().unwrap());
+    assert_eq!(ask.space.as_deref(), Some("work"));
+    assert_eq!(ask.asker, None);
+
+    assert_eq!(
+        serde_json::to_value(&ask.command).expect("command on the wire"),
+        serde_json::json!(["printf", "<%s>", "two words", "", "$HOME", "it's"]),
+        "only the core renders command words for the login shell"
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).expect("terminal report");
+    assert_eq!(report["terminal"], 57, "{report}");
+    assert_eq!(
+        report["other_same_name"],
+        serde_json::json!([12, 31]),
+        "{report}"
+    );
+}
+
 /// The prompt the first test sends: spaces, both quote signs and a line break.
 #[cfg(target_os = "macos")]
 const PROMPT: &str = "a b \"c\" 'd'\ne";
@@ -1307,6 +1381,28 @@ async fn preview_of_a_type_with_a_name_shows_the_name() {
     assert_eq!(report["name"], "ana", "{report}");
     assert_eq!(root.records().await.0, 0, "no short id was given");
     assert!(!root.has_run_folder(), "nothing was minted");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_type_profile_settings_select_the_default_preview() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    let set = root.run(&[
+        "settings",
+        "set",
+        "agent_types/builder",
+        r#"{"start_profile":"codex"}"#,
+    ]);
+    assert!(set.status.success(), "{}", stderr_of(&set));
+    let out = root.run(&["--json", "launch", "builder", "--name=ana", "--preview"]);
+    // The fixture provides claude, not codex. Selection still produces a preview.
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_of(&out));
+    let report: Value = serde_json::from_slice(&out.stdout).expect("preview JSON");
+    assert_eq!(report["outcome"], "preview");
+    assert_eq!(report["profile"], "codex");
+    assert_eq!(report["type_profile"], "codex");
+    assert_eq!(report["words"][0]["component"], "codex-program");
+    assert_eq!(root.records().await.0, 0);
 }
 
 /// A preview with `--profile` shows the words of the profile named, says which it used in place

@@ -154,6 +154,13 @@ fn check_shipped_profile(
     )))
 }
 
+pub(crate) fn shipped_type_profile(id: &str) -> Result<Option<String>, SettingsError> {
+    Ok(shipped_agent_types()?
+        .into_iter()
+        .find(|t| t.id == id)
+        .map(|t| t.declaration.profile))
+}
+
 /// The declared fields the conffile hash covers: everything but the id and the timestamps.
 /// An empty `model` is left out, so a body that names no model hashes the same with or
 /// without the key, and an unedited row that names none still moves to a newer shipped body.
@@ -233,6 +240,39 @@ fn name_held_by_another(tx: &Transaction, t: &ShippedAgentType) -> Result<bool, 
 }
 
 impl SettingsDb {
+    /// Reads the settings fields for a type by name. On a fresh root the caller requests
+    /// shipped fields; a missing stored type is never replaced by a shipped one.
+    ///
+    /// # Errors
+    /// An unreadable declaration or a type not found by name.
+    pub async fn agent_type_settings_fields(
+        &self,
+        name: &str,
+        fresh_root: bool,
+    ) -> Result<serde_json::Map<String, Json>, SettingsError> {
+        let declaration = if fresh_root {
+            shipped_agent_types()?
+                .into_iter()
+                .map(|t| t.declaration)
+                .find(|d| d.name == name)
+        } else {
+            self.agent_type_get_by_name(name)
+                .await?
+                .map(|row| row.declaration)
+        }
+        .ok_or_else(|| SettingsError::AgentTypeNotFound {
+            id: name.to_owned(),
+        })?;
+        let mut fields = declared_json(&declaration)
+            .as_object()
+            .cloned()
+            .expect("declared fields are an object");
+        fields.remove("profile");
+        fields.insert("start_profile".to_owned(), Json::from(declaration.profile));
+        fields.insert("model".to_owned(), Json::from(declaration.model));
+        Ok(fields)
+    }
+
     /// Seeds the shipped agent types under the dpkg conffile rule, in ONE transaction, taken
     /// only when a row or record is still to write.
     ///
