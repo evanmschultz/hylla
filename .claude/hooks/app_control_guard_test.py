@@ -816,8 +816,13 @@ def wiring_cases(d: Data, failures: list[str]) -> None:
                     failures.append(f"the wired chain for Bash should {want.upper()}: "
                                     f"{command} -> {got}")
             # A helper's git write is refused through the chain; the main session's passes.
-            for agent, want in [({"agent_id": HELPER}, "deny"), ({}, "allow")]:
-                event = {"tool_name": "Bash", "tool_input": {"command": "git checkout -- a"},
+            for agent, command, want in [
+                ({"agent_id": HELPER}, "git checkout -- a", "deny"),
+                ({"agent_id": None}, "git checkout -- a", "deny"),
+                ({"agent_id": None}, "printf '%s' 'git checkout -- a'", "allow"),
+                ({}, "git checkout -- a", "allow"),
+            ]:
+                event = {"tool_name": "Bash", "tool_input": {"command": command},
                          "cwd": str(REPO), **agent}
                 got = through_fail_closed(event, guards)
                 if got != want:
