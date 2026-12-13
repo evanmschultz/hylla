@@ -850,15 +850,19 @@ def cargo_terminal_cases(failures: list[str]) -> None:
         for action, tool in [('launch', 'hylla_agent_launch'),
                              ('terminal close', 'hylla_terminal_close'),
                              ('terminal start', 'hylla_terminal_start')]:
-            for selector in ('-p hylla-cli', '--package hylla-cli', '--bin hylla'):
-                command = f'cargo run {selector} -- {action}'
+            for invocation in ('run -p hylla-cli', 'run --package hylla-cli', 'run --bin hylla',
+                               '+stable --color always r -qphylla-cli --locked',
+                               '--quiet run --release --package=hylla-cli', 'r --bin=hylla -q',
+                               'run --manifest-path crates/hylla-cli/Cargo.toml',
+                               'run --manifest-path=crates/hylla-cli/Cargo.toml'):
+                command = f'cargo {invocation} -- {action}'
                 for role, cwd, text, want in [
                     ('builder', REPO, command, f"Refused (agent type 'builder'). Use the board tool {tool} instead."),
                     ('orch', REPO, command, ''), ('builder', other, command, ''),
                     ('builder', REPO, f'printf "%s" "{command}"', ''),
                     ('builder', REPO, f'cargo run --bin other -- {action}', ''),
                     ('builder', REPO, f'cargo run -p other -- {action}', ''),
-                    ('builder', REPO, f'cargo run {selector} -- terminal list', ''),
+                    ('builder', REPO, f'cargo {invocation} -- terminal list', ''),
                 ]:
                     event = {'tool_name': 'Bash', 'tool_input': {'command': text}, 'cwd': str(cwd)}
                     got = through_fail_closed(event, guards, role=role, with_reason=True)

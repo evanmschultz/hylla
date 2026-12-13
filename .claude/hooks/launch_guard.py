@@ -327,22 +327,66 @@ def _command(words: list[str]):
     return None, False
 
 
+_CARGO_VALUES = {'--config', '--color', '-Z', '-C', '--features', '-F', '--profile',
+                 '--jobs', '-j', '--target', '--target-dir', '--message-format',
+                 '--timings-format', '--example', '--manifest-path', '--package', '-p', '--bin'}
+
+
+def _cargo_run(words: list[str]):
+    """Read the Cargo side of the argument separator, never the program's arguments."""
+    opts = {}
+    operands = []
+    i = int(bool(words) and words[0].startswith('+'))
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if not word.startswith('-'):
+            operands.append(word)
+            continue
+        key, eq, value = word.partition('=')
+        if not word.startswith('--'):
+            for j, ch in enumerate(word[1:], 1):
+                if '-' + ch in _CARGO_VALUES:
+                    key = '-' + ch
+                    value = word[j + 1:].removeprefix('=')
+                    eq = word[j + 1:]
+                    break
+        if key in _CARGO_VALUES:
+            if not eq:
+                if i == len(words):
+                    return None
+                value = words[i]
+                i += 1
+            opts['--package' if key == '-p' else key] = value
+    return opts if operands == ['run'] or operands == ['r'] else None
+
+
 def _terminal_args(name: str, args: list[str], here: str) -> list[str]:
     if name == "hylla":
         return args
-    if (name != "cargo" or not here or args[:1] != ["run"] or args[3:4] != ["--"]
-            or tuple(args[1:3]) not in {("-p", "hylla-cli"), ("--package", "hylla-cli"),
-                                         ("--bin", "hylla")}):
+    if name != 'cargo' or '--' not in args or not here:
+        return []
+    end = args.index('--')
+    opts = _cargo_run(args[:end])
+    if opts is None or '--example' in opts:
+        return []
+    if opts.get('--package', 'hylla-cli') != 'hylla-cli' or opts.get('--bin', 'hylla') != 'hylla':
+        return []
+    here = _landed(opts.get('-C', '.'), here)
+    manifest = _landed(opts['--manifest-path'], here) if '--manifest-path' in opts else None
+    if manifest is not None and os.path.basename(manifest) != 'Cargo.toml':
         return []
     # A same-named package in another workspace is not this CLI.
-    directory = os.path.realpath(here)
+    directory = os.path.realpath(os.path.dirname(manifest) if manifest else here)
     while not os.path.exists(os.path.join(directory, "Cargo.toml")):
         parent = os.path.dirname(directory)
         if parent == directory:
             return []
         directory = parent
     root = os.path.realpath(os.path.join(os.path.dirname(__file__), "../.."))
-    return args[4:] if directory in (root, os.path.join(root, "crates/hylla-cli")) else []
+    cli = os.path.join(root, 'crates/hylla-cli')
+    selected = '--package' in opts or '--bin' in opts or directory == cli
+    return args[end + 1:] if selected and directory in (root, cli) else []
 
 
 def _judge_words(words: list[str], cwd: str, depth: int, heredocs: dict, here: str,
