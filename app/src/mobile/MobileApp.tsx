@@ -509,10 +509,12 @@ export function MobileApp({
       setState({ kind: "unpaired", error: V1_LINK_MESSAGE, back });
       return;
     }
+    // Back preserves the old computer until the replacement link has parsed and the person consents.
     if (back !== undefined) {
       try {
         await dropPairing(back.desktop);
       } catch (e) {
+        // A failed forget is not a broken link: keep Back and the old removal mark.
         console.error("hylla: the old pairing could not be let go:", e);
         setState({
           kind: "unpaired",

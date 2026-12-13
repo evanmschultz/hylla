@@ -88,12 +88,19 @@ export function QuestionLinks({
     const unlisten = listen(QUESTION_LINK_EVENT, () => {
       if (live) take();
     });
-    void unlisten.then(() => {
+    const takeCold = () => {
       if (live) take();
+    };
+    void unlisten.then(takeCold, () => {
+      console.warn("hylla: cannot subscribe to opened links");
+      takeCold();
     });
     return () => {
       live = false;
-      void unlisten.then((stop) => stop());
+      void unlisten.then(
+        (stop) => stop(),
+        () => {},
+      );
     };
   }, [onPair]);
 

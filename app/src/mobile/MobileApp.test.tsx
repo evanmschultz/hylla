@@ -1528,8 +1528,7 @@ describe("mobile entry", () => {
     await screen.findByRole("button", { name: /^pair again$/i });
   });
 
-  // Turn back on and fix once atomic identity replacement is built; card 5b81e5c8-5591-4825-a495-3eea5f913ebe.
-  it.skip("a refused replacement keeps the old pairing, its draft and the way back", async () => {
+  async function refusedReplacement() {
     const disk: Record<string, unknown> = {
       "link.removed_by": PINNED.fingerprint,
     };
@@ -1561,6 +1560,20 @@ describe("mobile entry", () => {
     await pairWith(LINK);
     await confirmForget();
     await screen.findByText(/no longer works/);
+    return { link, calls, recovery };
+  }
+
+  it("a confirmed replacement refused by the desktop reports the refusal after clearing the old text", async () => {
+    const { calls, recovery } = await refusedReplacement();
+    await waitFor(() => expect(recovery.calls).toContain("purge"));
+    expect(calls.some((call) => call.cmd === "link_forget")).toBe(true);
+    expect(recovery.records.size).toBe(0);
+    expect(screen.queryByText(NOT_DELETED)).toBeNull();
+  });
+
+  // Turn back on and fix once atomic identity replacement is built; card 5b81e5c8-5591-4825-a495-3eea5f913ebe.
+  it.skip("a refused replacement keeps the old pairing, its draft and the way back", async () => {
+    const { link, calls, recovery } = await refusedReplacement();
     expect(link.paired).toEqual(PINNED);
     expect(calls.some((call) => call.cmd === "link_forget")).toBe(false);
     expect(recovery.records.has("comment/c1")).toBe(true);
