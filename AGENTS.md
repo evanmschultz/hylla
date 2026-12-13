@@ -94,8 +94,9 @@ The crates are too coupled and the build is slow because of it.
 
 - You manage. A meaningful piece has several parts, high risk or real judgement. It runs as a
   Claude Code workflow: workers side by side, a stage that tries to refute, a synthesis. One
-  helper, or the session itself, does a small or mechanical piece. Orch runs landing and its own
-  git itself.
+  helper, or the session itself, does a small or mechanical piece. A builder's ticket that its
+  orch marks as built without a workflow follows "Managing orchs and builders". Orch runs landing
+  and its own git itself.
   (card q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29)
 - A managing orch runs no workflow that builds: "Managing orchs and builders" says what it runs.
 - Why: your context stays small, and the work gets its extra reviews before a verifier session
@@ -138,6 +139,11 @@ builders working on them. (card 6d2af882-3513-4b7d-a5fb-2c332a8bd5c9, question 3
   stored start profile, for one ticket or one small set the orch names. When the ticket is landed,
   the orch ends the builder through the board and starts a fresh one for the next ticket. The
   worktree and its warm build folder stay only as "Git and worktrees" says for its volume.
+- When the orch that owns a builder's queue row writes on the ticket that the ticket is built
+  without a workflow, the builder builds it itself with single helpers it starts, and names each
+  helper's model and findings in its ready call. It asks nobody for a workflow opt-in. The orch's
+  launch line may say the same; the ticket's words rule. (card
+  c09816be-5f02-4cfe-a364-f0d62e34608d)
 - When its group is done, a managing orch writes one hand-off card with the handoff skill, and a
   new session takes the next group.
 - Until Hylla's own workflows can be seen in the board's graph and flow view, managing orchs start
