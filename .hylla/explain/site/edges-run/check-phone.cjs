@@ -25,20 +25,28 @@ async function check(browser, width, height, origin) {
         if(await page.locator('.phase').nth(0).getAttribute('aria-pressed')==='true')before=frame;
         else if(Math.abs(before.height-frame.height)>1)failures.push(`run ${i+1}: toggle resized frame`);
         const issue = await page.evaluate(() => {
-          const drawing = document.querySelector('.drawing svg').getBoundingClientRect();
+          // The drawing viewport fits; dense diagrams can scroll inside it at readable scale.
+          const box=document.querySelector('.drawing'),drawing=box.getBoundingClientRect();
+          const reachable=box.scrollHeight>=box.querySelector('svg').getBoundingClientRect().height-1 && getComputedStyle(box).overflowY==='auto';
+          const heading=document.querySelector('h1').getBoundingClientRect(),lead=document.querySelector('.lead').getBoundingClientRect();
           const readout = document.querySelector('.fx-v').getBoundingClientRect();
           const stage = document.querySelector('.stage').getBoundingClientRect();
           const top = Math.max(0, stage.top, document.querySelector('.top').getBoundingClientRect().bottom);
           const bottom = Math.min(innerHeight, stage.bottom, document.querySelector('.player').getBoundingClientRect().top);
           const fits = box => box.top >= top - 1 && box.bottom <= bottom + 1 && box.left >= -1 && box.right <= innerWidth + 1;
           const lever=document.querySelector('.lever').getBoundingClientRect(), tables=document.querySelector('.tables').getBoundingClientRect(), why=document.querySelector('.why').getBoundingClientRect();
-          return [document.querySelector('.brand .sub').getBoundingClientRect().right>document.querySelector('.tools').getBoundingClientRect().left&&'brand under Appearance',lever.bottom>tables.top+1&&'switch covers tables',!fits(why)&&'Why control',!fits(drawing) && 'drawing', !fits(readout) && 'readout', document.documentElement.scrollWidth !== innerWidth && 'page width'].filter(Boolean).join(', ');
+          return [(!reachable||!fits(heading)||!fits(lead)||lead.bottom>lever.top+1)&&'title, lead or scrollable drawing',document.querySelector('.brand .sub').getBoundingClientRect().right>document.querySelector('.tools').getBoundingClientRect().left&&'brand under Appearance',lever.bottom>tables.top+1&&'switch covers tables',tables.bottom>drawing.top+1&&tables.right>drawing.left+1&&'tables cover drawing',!fits(why)&&'Why control',!fits(drawing) && 'drawing', !fits(readout) && 'readout', document.documentElement.scrollWidth !== innerWidth && 'page width'].filter(Boolean).join(', ');
         });
         if (issue) failures.push(`run ${i+1}, ${await page.locator('.p-count').innerText()}: ${issue}`);
         if(!await next.isEnabled())break;
         await next.click();
       }
       await page.getByRole('button',{name:'Play',exact:true}).click();
+      if(i===0){
+        const offset=await page.locator('.stage').evaluate(stage=>{stage.scrollTop=90;return stage.scrollTop;});
+        await page.waitForFunction(()=>document.querySelectorAll('.phase')[1].getAttribute('aria-pressed')==='true');
+        assert.ok(offset>0 && Math.abs(await page.locator('.stage').evaluate(stage=>stage.scrollTop)-offset)<1,'Playback moved the reader');
+      }
       await page.locator('.why').click();
       if(!await page.getByRole('button',{name:'Play',exact:true}).count())failures.push('Why left playback running');
       if(!await page.evaluate(()=>document.activeElement.matches('.model-comparison')&&[...document.querySelectorAll('.cell')].every(e=>e.getBoundingClientRect().height>0)&&document.querySelector('.stage').scrollTop>0))failures.push('Why did not reveal both claims');

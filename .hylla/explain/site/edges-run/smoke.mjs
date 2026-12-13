@@ -66,7 +66,8 @@ for(const [i,t] of data.tours.entries()){
   assert.equal(cls('model-comparison').length,1);
   for(const [k,state] of [before,after].entries()){
    click(cls('phase')[k]);const tables=nodes(cls('tables')[0]).filter(v=>v.type==='table');
-   const cells=(table,tag)=>nodes(table).filter(v=>v.type===tag).map(text);
+   const cells=(table,tag)=>nodes(table).filter(v=>v.type===tag).map(text).filter(Boolean);
+   for(const blank of cls('blank')){assert.equal(blank.props['aria-hidden'],'true');assert.equal(text(blank),'');}
    const span=w=>w?`[${w[0]}, ${w[1]??'∞'})`:'—';
    assert.deepEqual(tables.map(v=>cells(v,'caption')[0]),['Nodes','Edges']);
    assert.deepEqual(cells(tables[0],'td'),state.nodes.flatMap(r=>[r.id,r.state,span(state.nodeWindows?.[r.id])]));
@@ -91,7 +92,7 @@ for(const [i,t] of data.tours.entries()){
   };
   checkEffects();assert.equal(cls('done').length,j);
   const keys=cls('pdot').map(v=>v.key),rows=rowKeys();click(cls('theme')[0]);click(cls('phase')[1]);assert.deepEqual(cls('pdot').map(v=>v.key),keys);assert.deepEqual(rowKeys(),rows);
-  cls('graph-node')[0].props.onPointerEnter({pointerType:'mouse',currentTarget:first});tick();assert.deepEqual(rowKeys(),rows);assert.deepEqual(cls('pdot').map(v=>v.key),keys);listeners.keydown({key:'Escape'});
+  cls('graph-node')[0].props.onPointerEnter({pointerType:'mouse',currentTarget:first});tick();assert.deepEqual(rowKeys(),rows);assert.deepEqual(cls('pdot').map(v=>v.key),keys);listeners.pointerdown({target:second});
   click(cls('phase')[0]);assert.equal(cls('pdot').length+cls('wire-written').length+['writes','closes','feeds'].reduce((n,t)=>n+cls('row-'+t).length,0),0);reduce.matches=true;click(cls('phase')[1]);assert.equal(cls('pdot').length,0);checkEffects();for(const [id,key] of Object.entries(rowKeys()))assert.equal(key!==rows[id],changes.some(([r])=>r===id));reduce.matches=false;
   click(cls('nlink')[0]);assert.equal(cls('side')[0].props['aria-label'],n.title);assert.equal(cls('scrim').length,0);assert.ok(!cls('stage-col')[0].props.inert);
   assert.equal(cls('expanded').length+cls('evidence').length,0);click(cls('depth')[1]);assert.equal(cls('expanded').length,1);
@@ -102,9 +103,10 @@ for(const [i,t] of data.tours.entries()){
  click(cls('back')[0]);assert.equal(cls('run').length,data.tours.length);
 }
 const key=k=>listeners.keydown({key:k,preventDefault(){}});
-click(cls('run')[0]);key('ArrowRight');assert.equal(cls('phase')[1].props['aria-pressed'],true);
+const hoverNode=()=>{cls('graph-node')[0].props.onPointerEnter({pointerType:'mouse',currentTarget:first});tick();assert.ok(peek);};
+click(cls('run')[0]);hoverNode();key('ArrowRight');assert.ok(!peek);assert.equal(cls('phase')[1].props['aria-pressed'],true);
 key('ArrowRight');assert.equal(cls('pt')[1].props['aria-current'],'step');key('ArrowLeft');assert.equal(cls('pt')[0].props['aria-current'],'step');
-key(' ');assert.equal(cls('phase')[1].props['aria-pressed'],true,'Playing from After must not rewind');assert.equal(cls('primary')[0].props.children[0],'Pause');key(' ');assert.equal(cls('primary')[0].props.children[0],'Play');key('Escape');assert.equal(cls('player').length,0);
+key(' ');assert.equal(cls('phase')[1].props['aria-pressed'],true,'Playing from After must not rewind');assert.equal(cls('primary')[0].props.children[0],'Pause');key(' ');assert.equal(cls('primary')[0].props.children[0],'Play');hoverNode();key('Escape');assert.ok(!peek);assert.equal(cls('player').length,0);
 click(cls('link')[0]);click(cls('depth')[2]);
 const groups=nodes(cls('evidence')[0]).filter(v=>v.type==='section');
 const quotes=label=>nodes(groups.find(v=>v.props['aria-label']===label)).filter(v=>v.type==='blockquote').map(v=>v.props.children[0]);

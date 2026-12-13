@@ -6,6 +6,11 @@ const tours = ['a-changes', 'b-changes', 'deletion', 'branch-merge', 'code-today
 need(JSON.stringify(g.tours.map(t => t.id)) === JSON.stringify(tours), 'Expected the five edge tours');
 need(g.meta.ruling === "An edge is a connection to the EXACT nodes that call each other … there needs to be a NEW edge connecting to B from that new 'version' of A … edges don't hold versioning. they are just edges!", 'Missing public endpoint ruling');
 for (const tour of g.tours) {
+  const target=g.targets[tour.id], owner=g.nodes.find(n=>n.id===target?.node);
+  need(target && tour.steps.includes(target.decisive),`Missing decisive step: ${tour.id}`);
+  const quote=owner?.deep.filter(d=>d.type==='quote')[target.quote];
+  need(quote?.by==='Developer' && quote.text.trim(),`Missing target quote: ${tour.id}/${target.node}/${target.quote}`);
+  need(owner.refs.includes(target.source) && g.sources[target.source]?.title?.trim() && g.sources[target.source].card,`Missing named target source: ${tour.id}/${target.source}`);
   need(tour.steps.length >= 2, `Show the setup and changes: ${tour.id}`);
   need(tour.current?.text && (/^crates\/[^:]+:\d/.test(tour.current.ref) || tour.current.ref === 'Not proven'), `Source the comparison: ${tour.id}`);
   need(new Set(tour.steps).size >= 2, `Run needs two distinct events: ${tour.id}`);

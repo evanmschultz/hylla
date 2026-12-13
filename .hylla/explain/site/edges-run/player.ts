@@ -3,7 +3,7 @@ type Edge = {id:string; from:string; to:string; window?:[number,number|null]};
 type Snapshot = {nodes:Row[]; edges:Edge[]; nodeWindows?:Record<string,[number,number|null]>; reads?:string};
 type Idea = {id:string; parent:string|null; title:string; one_line:string; short:string; evidence:string; refs:string[]; deep:{type:string;text:string;by?:string}[]; station?:{before:string;after:string;focus:string;newEdge?:string}};
 type Tour = {id:string; title:string; one_line:string; current:{text:string;ref:string}; steps:string[]};
-type Content = {nodes:Idea[]; tours:Tour[]; states:Record<string,Snapshot>; edges:{from:string;to:string;label:string}[]; sources:Record<string,{title:string;card?:string;comment?:string}>;meta:{legend:string;ruling:string}};
+type Content = {targets:Record<string,{decisive:string;node:string;source:string;quote:number}>;nodes:Idea[]; tours:Tour[]; states:Record<string,Snapshot>; edges:{from:string;to:string;label:string}[]; sources:Record<string,{title:string;card?:string;comment?:string}>;meta:{legend:string;ruling:string}};
 type Port = {id:string; x:number; y:number; state:string; path:string};
 function rowEffect(row:Row,prior:Snapshot){
  const old=prior.nodes.find(r=>r.id===row.id);
@@ -36,6 +36,10 @@ const h=(tag:string,props:Record<string,unknown>|null,...children:unknown[])=>Pr
 const evidence:Record<string,string>={'his-words':'Developer ruling',research:'Inference',code:'Code · read, not run',test:'Test source · read, not run','not-proven':'Not proven'};
 function mount(data:Content){
  const root=data.nodes.find(n=>!n.parent)!,idea=(id:string)=>data.nodes.find(n=>n.id===id)!;
+ const bounds=new Map(data.tours.map(t=>{
+  const states=t.steps.flatMap(id=>{const s=idea(id).station!;return [data.states[s.before],data.states[s.after]];});
+  return [t,{height:Math.max(...states.map(s=>diagramModel(s).height)),nodes:Math.max(...states.map(s=>s.nodes.length)),edges:Math.max(...states.map(s=>s.edges.length))}];
+ }));
  const mainComparison=data.tours.find(t=>t.id==='code-today')!.current;
  const app=document.getElementById('app')!,portal=document.getElementById('peek-root')!;
  let tour:Tour|null=null,step=0,side:Idea|null=null,depth=0,sideTrail:{node:Idea;depth:number}[]=[];
@@ -65,7 +69,7 @@ function mount(data:Content){
  function endRun(){const index=tour?data.tours.indexOf(tour):0;stop();hide();side=null;sideTrail=[];tour=null;step=0;draw();focus(app.querySelectorAll('.run')[index]);}
  function back(){hide();if(side&&depth){depth--;draw();focus(app.querySelector('.depthbar button[aria-pressed=true]'));return;}if(side&&sideTrail.length){const prev=sideTrail.pop()!;side=prev.node;depth=prev.depth;draw();focus(app.querySelector('.side h2'));}else if(side)closeSide();else if(tour)endRun();}
  let phase:'Before'|'After'='After';
- function select(i:number,p:typeof phase){hide();const stage=app.querySelector('.stage');if(stage)stage.scrollTop=0;side=null;sideTrail=[];if(step!==i||phase!==p){event++;animated=p==='After'&&!reduce.matches;}step=i;phase=p;draw();}
+ function select(i:number,p:typeof phase){hide();side=null;sideTrail=[];if(step!==i||phase!==p){event++;animated=p==='After'&&!reduce.matches;}step=i;phase=p;draw();}
  function start(t:Tour){stop();tour=t;step=-1;select(0,'Before');const stage=app.querySelector('.stage');if(stage)stage.scrollTop=0;if(document.scrollingElement)document.scrollingElement.scrollTop=0;focus(app.querySelector('h1'));}
  function setStep(i:number){stop();select(i,'Before');}
  function move(forward:boolean){
@@ -90,7 +94,7 @@ function mount(data:Content){
   const changes=new Map(state.nodes.map(row=>[row.id,prior&&rowEffect(row,prior)]));
   function action(title:string,text:string,id:string){const attrs=interact(title,text,el=>inspect(n,el),phase,id);return {...attrs,tabindex:0,role:'button',onKeyDown:(e:KeyboardEvent)=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();inspect(n,e.currentTarget as Element);}}};}
   return h('section',{class:'drawing snapshot'},h('div',{class:'store-head station-head'},h('h3',null,phase),h('small',null,!state.edges.length?'No calls':state.edges.some(e=>e.window)?'Path endpoints':'Exact rows')),
-   h('svg',{class:'wires',viewBox:`0 0 420 ${graph.height}`,width:'100%',role:'group','aria-label':`${phase}: stored node rows and calls`,style:{position:'relative',display:'block',height:'auto',pointerEvents:'auto'}},
+   h('svg',{class:'wires',viewBox:`0 0 420 ${tour?bounds.get(tour)!.height:graph.height}`,width:'100%',role:'group','aria-label':`${phase}: stored node rows and calls`,style:{position:'relative',display:'block',height:'auto',pointerEvents:'auto'}},
    h('defs',null,...['live','past'].map(kind=>h('marker',{id:`arrow-${phase.replaceAll(' ','-')}-${kind}`,viewBox:'0 0 8 8',refX:8,refY:4,markerWidth:4,markerHeight:4,orient:'auto'},h('path',{d:'M0 0 L8 4 L0 8 Z',fill:kind==='past'?'var(--muted)':'var(--accent)'})))),
    ...['A','B'].map((p,i)=>h('text',{x:i?360:60,y:20,'text-anchor':'middle',fill:'currentColor',class:'node-title'},`${p} · ${i?'callee':'caller'}`)),
    ...graph.wires.map(w=>{
@@ -117,7 +121,7 @@ function mount(data:Content){
   const isQuestion=(d:Idea['deep'][number])=>d.type==='question';
   const renderDetail=(d:Idea['deep'][number])=>d.type==='quote'||isQuestion(d)?h('blockquote',null,d.text,h('cite',null,d.by)):h('p',null,d.text);
   const label=evidence[n.evidence];
-  return h('aside',{class:'side',role:wide.matches?'complementary':'dialog','aria-label':n.title,'aria-modal':wide.matches?undefined:true},h('div',{class:'insp'},!wide.matches&&button('‹ Back',back,'back'),button('×',closeSide,'x',{'aria-label':'Close details'}),h('small',{class:`ev ev-${n.evidence}`},n.deep.some(isQuestion)?'Developer ruling and question':label),h('h2',{tabIndex:-1},n.title),h('div',{class:'depthbar'},...['Why','Frame guide','Evidence & related'].map((label,i)=>button(label,()=>{depth=i;draw();},'depth',{'aria-pressed':depth===i}))),depth===0&&h('div',null,h('p',{class:'short'},n.short),h('cite',null,n.refs.map(r=>data.sources[r]?.title??r).join(' · '))),depth===1&&h('div',{class:'expanded'},h('p',null,data.meta.legend)),depth===2&&h('section',{class:'evidence'},n.deep.length>0&&h('section',{'aria-label':label},h('h3',null,label),...n.deep.filter(d=>!isQuestion(d)).map(renderDetail)),...n.deep.filter(isQuestion).map(d=>h('section',{'aria-label':'Question'},h('h3',null,'Question'),renderDetail(d))),h('h3',null,'Sources'),h('ul',null,...n.refs.map(ref=>{const src=data.sources[ref];return h('li',null,src?[src.title,src.card,src.comment].filter(Boolean).join(' · '):ref);})),h('h3',null,'Related'),...data.edges.filter(e=>e.from===n.id||e.to===n.id).map(e=>{const next=idea(e.from===n.id?e.to:e.from);return h('button',{class:'chip',...interact(next.title,outcome(next),el=>inspect(next,el))},`${e.label} · ${next.title}`);}))));}
+  return h('aside',{class:'side',role:wide.matches?'complementary':'dialog','aria-label':n.title,'aria-modal':wide.matches?undefined:true},h('div',{class:'insp'},!wide.matches&&button('‹ Back',back,'back'),button('×',closeSide,'x',{'aria-label':'Close details'}),h('small',{class:`ev ev-${n.evidence}`},n.station&&n.evidence==='his-words'?'Worked example of the ruling':n.deep.some(isQuestion)?'Developer ruling and question':label),h('h2',{tabIndex:-1},n.title),h('div',{class:'depthbar'},...['Why','Frame guide','Evidence & related'].map((label,i)=>button(label,()=>{depth=i;draw();},'depth',{'aria-pressed':depth===i}))),depth===0&&h('div',null,h('p',{class:'short'},n.short),h('cite',null,n.refs.map(r=>data.sources[r]?.title??r).join(' · '))),depth===1&&h('div',{class:'expanded'},h('p',null,data.meta.legend)),depth===2&&h('section',{class:'evidence'},n.deep.length>0&&h('section',{'aria-label':label},h('h3',null,label),...n.deep.filter(d=>!isQuestion(d)).map(renderDetail)),...n.deep.filter(isQuestion).map(d=>h('section',{'aria-label':'Question'},h('h3',null,'Question'),renderDetail(d))),h('h3',null,'Sources'),h('ul',null,...n.refs.map(ref=>{const src=data.sources[ref];return h('li',null,src?[src.title,src.card,src.comment].filter(Boolean).join(' · '):ref);})),h('h3',null,'Related'),...data.edges.filter(e=>e.from===n.id||e.to===n.id).map(e=>{const next=idea(e.from===n.id?e.to:e.from);return h('button',{class:'chip',...interact(next.title,outcome(next),el=>inspect(next,el))},`${e.label} · ${next.title}`);}))));}
  function controls(t:Tour){const last=t.steps.length-1;return h('section',{class:'player','aria-label':'Run controls'},h('div',{class:'p-top bar'},h('small',{class:'p-kind'},'Run'),h('strong',{class:'p-title'},t.title),h('span',{class:'p-count'},`${step+1} / ${last+1}`),button('×',endRun,'x',{'aria-label':'Close run'})),h('div',{class:'p-track track'},...t.steps.map((id,j)=>h('button',{class:`pt ${j===step?'on':j<step?'done':''}`,'aria-label':idea(id).title,'aria-current':j===step?'step':'false',onClick:()=>setStep(j)},h('span',null)))),h('div',{class:'p-ctl controls'},button('Previous',()=>move(false),'btn ghost',{disabled:step===0&&phase==='Before'}),button(clock?'Pause':'Play',play,'btn primary'),button('Next',()=>move(true),'btn ghost',{disabled:step===last&&phase==='After'})));}
  function effect(s:NonNullable<Idea['station']>){
   const before=data.states[s.before],after=data.states[s.after];
@@ -130,15 +134,20 @@ function mount(data:Content){
  function comparison(){return h('div',{class:'lever',role:'group','aria-label':'Compare before and after'},...(['Before','After'] as const).map(p=>button(p,()=>{stop();select(step,p);},'phase',{'aria-pressed':phase===p})));}
  function tables(state:Snapshot,prior?:Snapshot){
   const span=(w?:[number,number|null])=>w?`[${w[0]}, ${w[1]??'∞'})`:'—';
-  const table=(caption:string,heads:string[],rows:{cells:string[];tone:string}[])=>h('table',null,h('caption',null,caption),h('thead',null,h('tr',null,...heads.map(c=>h('th',{scope:'col'},c)))),h('tbody',null,...(rows.length?rows.map(r=>h('tr',{class:r.tone},...r.cells.map(c=>h('td',null,c)))):[h('tr',null,h('td',{colSpan:heads.length},'No calls'))])));
+  const table=(caption:string,heads:string[],rows:{cells:string[];tone:string}[])=>{
+   const size=bounds.get(tour!)![caption==='Nodes'?'nodes':'edges'];
+   const body=rows.length?rows.map(r=>h('tr',{class:r.tone},...r.cells.map(c=>h('td',null,c)))):[h('tr',null,h('td',{colSpan:heads.length},'No calls'))];
+   while(body.length<size)body.push(h('tr',{'aria-hidden':'true',class:'blank'},h('td',{colSpan:heads.length})));
+   return h('table',null,h('caption',null,caption),h('thead',null,h('tr',null,...heads.map(c=>h('th',{scope:'col'},c)))),h('tbody',null,...body));
+  };
   const paths=tour?.id==='code-today';
-  return h('div',{class:'tables'},table('Nodes',['Row',current().station?.after==='old-read'?'Read view':'State','Window'],state.nodes.map(r=>({cells:[r.id,r.state,span(state.nodeWindows?.[r.id])],tone:prior&&prior.nodes.some(p=>p.id===r.id&&p.state!==r.state)?'changed':r.state==='history'?'past':prior&&!prior.nodes.some(p=>p.id===r.id)?'fresh':''}))),table('Edges',['Row','From','To',...(paths?['Window']:[])],state.edges.map(e=>({cells:[e.id,e.from,e.to,...(paths?[span(e.window)]:[])],tone:(e.window?e.window[1]!==null:state.nodes.some(r=>r.state==='history'&&[e.from,e.to].includes(r.id)))?'past':prior&&!prior.edges.some(p=>p.id===e.id)?'fresh':''}))),state.reads&&h('p',{class:'reads'},state.reads));
+  return h('div',{class:'tables'},table('Nodes',['Row',current().station?.after==='old-read'?'Read view':'State','Window'],state.nodes.map(r=>({cells:[r.id,r.state,span(state.nodeWindows?.[r.id])],tone:r.state==='history'?'past':prior&&prior.nodes.some(p=>p.id===r.id&&p.state!==r.state)?'changed':prior&&!prior.nodes.some(p=>p.id===r.id)?'fresh':''}))),table('Edges',['Row','From','To',...(paths?['Window']:[])],state.edges.map(e=>({cells:[e.id,e.from,e.to,...(paths?[span(e.window)]:[])],tone:(e.window?e.window[1]!==null:state.nodes.some(r=>r.state==='history'&&[e.from,e.to].includes(r.id)))?'past':prior&&!prior.edges.some(p=>p.id===e.id)?'fresh':''}))),state.reads&&h('p',{class:'reads'},state.reads));
  }
  function target(n:Idea){
-  const quoteSource=n.id==='corpus-a-edit'||n.id==='corpus-row-a'?n:root;
-  const quote=quoteSource.deep.filter(d=>d.type==='quote')[tour?.id==='code-today'&&quoteSource===root?1:0];
+  const spec=data.targets[tour!.id],decisive=n.id===spec.decisive;
+  const quote=idea(spec.node).deep.filter(d=>d.type==='quote')[spec.quote];
   const interpretation=tour?.id==='code-today'?'A path can keep its name even when its stored row changes. The target distinguishes those rows.':n.short;
-  return h('div',{class:'cell'},h('h2',null,'Target · exact rows'),h('small',null,'Developer ruling'),h('q',null,quote.text),h('cite',null,data.sources[quoteSource.refs[0]].title),h('p',null,h('b',null,'Interpretation · '),interpretation));
+  return h('div',{class:'cell'},h('h2',null,'Target · exact rows'),h('small',null,decisive?'Developer ruling':'Rule · see '+idea(spec.decisive).title),decisive&&h('q',null,quote.text),h('cite',null,data.sources[spec.source].title),h('p',null,h('b',null,'Interpretation · '),interpretation));
  }
  const starts:Record<string,string>={'caller-only':'Only the caller row A1 is present.','no-call':'A1 and B1 are live. No call joins them yet.',pair:'E1 joins A1 to B1. Both rows are live.','row-a':'A2 is live, but E1 still starts at A1.','row-b':'B2 is live, but E1 still ends at B1.',shared:'Main and branch both follow E1 from A1 to B1.',fork:'Main follows E1. The branch follows Ef.',conflict:'Reset: main changed A to Am; the branch changed A to Af.','path-start':'P1 joins paths A and B. Its window is open.',deleted:'The stored E1 still joins A1 to B1. Which read can see both?'};
  function outcome(n:Idea){return `${n.evidence==='test'?evidence.test+' · ':''}${n.one_line}`;}
@@ -147,16 +156,16 @@ function mount(data:Content){
    h('main',{class:'body'},h('div',{class:'stage-col',inert:side&&!wide.matches?true:undefined},h('section',{class:'stage'},h('article',{class:tour?'frame':'home',style:tour?undefined:{padding:'clamp(14px,3vw,32px)'}},h('small',{class:'eyebrow'},tour?`Edge machine / ${tour.title}`:'Corpus / Edge machine'),h('h1',{tabIndex:-1},n.title),h('p',{class:'lead'},result),
    s?h('div',{class:'machine'},comparison(),tables(data.states[phase==='After'?s.after:s.before],phase==='After'?data.states[s.before]:undefined),snapshot(phase==='After'?s.after:s.before,phase,n,phase==='After'?data.states[s.before]:undefined),h('section',{class:`reader station ${phase==='After'?'t-'+effect(s).tone:''}`},h('small',null,'Change readout'),h('strong',{class:'fx-v'},phase==='After'?effect(s).label:'Before the change'),button('Why?',()=>{stop();draw();const claims=app.querySelector('.model-comparison');claims?.scrollIntoView({block:'start'});focus(claims);},'why'),h('button',{class:'nlink',...interact(n.title,n.short,el=>inspect(n,el))},'Inspect this change'))):h('div',{class:'machine at-whole'},snapshot('pair','One call',n)),
    s&&h('p',{class:'legend'},s.after==='old-read'?'Read example: switch from snapshot 2 to snapshot 1. Only visibility changes; storage does not.':'Illustration frames, not intermediate readable snapshots or ingest order.'),
-   s&&tour&&h('section',{class:'pair model-comparison',tabIndex:-1,'aria-label':'Target and main code'},target(n),h('div',{class:'cell'},h('h2',null,'Main · code today'),h('p',null,tour.id==='code-today'?result+' '+mainComparison.text:tour.current.text),h('cite',{style:{overflowWrap:'anywhere'}},...(tour.id==='code-today'?[...new Set([...n.refs,mainComparison.ref])]:[tour.current.ref]).map(ref=>h('span',{style:{display:'block'}},ref))))),
+   s&&tour&&h('section',{class:'pair model-comparison',tabIndex:-1,'aria-label':'Target and main code'},target(n),h('div',{class:'cell'},h('h2',null,'Main · code today'),h('p',null,tour.id==='code-today'?(n.evidence==='test'?evidence.test+' · '+n.short:mainComparison.text):tour.current.text),h('cite',{style:{overflowWrap:'anywhere'}},...(tour.id==='code-today'?[...new Set([...n.refs,mainComparison.ref])]:[tour.current.ref]).map(ref=>h('span',{style:{display:'block'}},ref))))),
    !s&&h('section',{class:'pair','aria-label':'Ruling and main code'},h('div',null,h('h2',null,'Target · developer ruling'),h('blockquote',{class:'endpoint-ruling'},data.meta.ruling,h('cite',null,`${data.sources.original.title} · ${data.sources.ruling.title}`))),h('div',null,h('h2',null,'Main · code today'),h('p',null,mainComparison.text),h('cite',{style:{overflowWrap:'anywhere'}},mainComparison.ref))),
    !s&&h('section',{class:'run-bank'},h('h2',null,'Choose a run'),h('div',{class:'runs'},...data.tours.map(t=>h('button',{class:'run',...interact(t.title,t.one_line,()=>start(t))},h('span',{class:'play','aria-hidden':true}),t.title))),h('button',{class:'link',...interact(root.title,root.short,el=>inspect(root,el))},'Read the ruling')))),tour&&controls(tour)),side&&!wide.matches&&h('div',{class:'sheet-scrim scrim',style:{position:'fixed',inset:0,zIndex:31,background:'rgb(10 16 24 / .28)'},onClick:closeSide}),side&&details(side))),app);
  }
  document.addEventListener('pointerdown',e=>{const target=e.target as Element;if(peek&&!portal.contains(target)&&!peek.owner.contains(target))hide();});
  document.addEventListener('keydown',e=>{
-  if(e.key==='Escape'){if(peek)hide();else if(side)closeSide();else if(tour)endRun();return;}
-  if(!tour||side||peek||e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
   const target=e.target instanceof Element?e.target:null;
-  if(target?.closest('input,textarea,select,[contenteditable],dialog,[role=dialog]'))return;
+  if(e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||target?.closest('input,textarea,select,[contenteditable]'))return;
+  if(e.key==='Escape'){if(side)closeSide();else if(tour)endRun();else hide();return;}
+  if(!tour||side||target?.closest('dialog,[role=dialog]'))return;
   if(e.key==='ArrowRight'){e.preventDefault();move(true);}
   else if(e.key==='ArrowLeft'){e.preventDefault();move(false);}
   else if(e.key===' '&&!target?.closest('button,a,[role=button]')){e.preventDefault();if(!e.repeat)play();}

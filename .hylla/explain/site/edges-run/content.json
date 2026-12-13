@@ -1,5 +1,12 @@
 {
   "meta":{"ruling":"An edge is a connection to the EXACT nodes that call each other … there needs to be a NEW edge connecting to B from that new 'version' of A … edges don't hold versioning. they are just edges!","title":"Which call survives a change?","legend":"A calls B. A1 and A2 name different stored rows for A, not releases. These frames tell the story one change at a time. They do not show ingest write order or promise an intermediate snapshot can be read. A node window [1, 2) includes snapshot 1 but not 2; ∞ means open. A ruled edge has no window. ‘history’ means not live in this view. On a branch, ‘main’ and ‘branch’ name the views that see a row."},
+  "targets":{
+    "a-changes":{"decisive":"corpus-a-edit","node":"corpus-a-edit","source":"original","quote":0},
+    "b-changes":{"decisive":"corpus-b-edit","node":"all-hylla","source":"ruling","quote":0},
+    "deletion":{"decisive":"corpus-deleted","node":"all-hylla","source":"ruling","quote":0},
+    "branch-merge":{"decisive":"corpus-conflict","node":"all-hylla","source":"ruling","quote":0},
+    "code-today":{"decisive":"corpus-kept","node":"all-hylla","source":"ruling","quote":1}
+  },
   "sources":{"ruling":{"title":"Open edges on closed node versions after ingest","card":"64263a5f-afae-48de-a0b2-459997a56f58","comment":"7d945860-7941-4abe-a1c5-d96b43cfc2a4"},"original":{"title":"Six decisions that the fixes to the model wait for","card":"b2f83ee5-c0c5-4476-b361-e7369da22b04"}},
   "states":{
     "caller-only":{"nodes":[{"id":"A1","path":"A","state":"live"}],"edges":[]},
