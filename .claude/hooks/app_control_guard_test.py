@@ -844,6 +844,12 @@ def cargo_terminal_cases(failures: list[str]) -> None:
     if not guards or 'app_control_guard.py' not in guards:
         failures.append('Cargo cases require the wired Bash guard')
         return
+    for text in ('rustup run --install stable cargo build', 'rustup run stable cargo test terminal',
+                 'rustup show', 'rustup toolchain list'):
+        event = {'tool_name': 'Bash', 'tool_input': {'command': text}, 'cwd': str(REPO)}
+        got = through_fail_closed(event, guards, role='builder', with_reason=True)
+        if got:
+            failures.append(f'{text}: expected allow, got {got!r}')
     for action, unknown in [('terminal start', True), ('terminal list', False)]:
         text = f'cd "$folder" && cargo run -p hylla-cli -- {action}'
         event = {'tool_name': 'Bash', 'tool_input': {'command': text}, 'cwd': str(REPO)}
@@ -866,7 +872,10 @@ def cargo_terminal_cases(failures: list[str]) -> None:
                     got = through_fail_closed(event, guards, role='builder', with_reason=True)
                     if got != want:
                         failures.append(f'{cwd} {text}: expected {want!r}, got {got!r}')
-            for prefix, separator in [('rustup run stable cargo', ' -- '), ('cargo', ' ')]:
+            for prefix, separator in [('rustup run stable cargo', ' -- '), ('cargo', ' '),
+                                      ('rustup run --install stable cargo', ' '),
+                                      ('rustup run stable -- /some/bin/cargo', ' -- '),
+                                      ('rustup +stable run stable cargo', ' -- ')]:
                 for role, package, tail, want in [('builder', 'hylla-cli', action, denial),
                                                   ('builder', 'other', action, ''),
                                                   ('builder', 'hylla-cli', 'status', ''),

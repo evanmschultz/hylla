@@ -294,7 +294,7 @@ def _past_options(words: list[str], i: int, values, whole: bool) -> int:
     return i
 
 
-def _command(words: list[str]):
+def _command(words: list[str], *, terminal: bool = False):
     """(index of the command word, whether `xargs` feeds it more words), past assignments,
     redirections, keywords and launchers; (None, False) when no program runs."""
     i, fed = 0, False
@@ -312,9 +312,20 @@ def _command(words: list[str]):
             i = span
             continue
         name = _program(w)
-        if name == 'rustup' and words[i + 1:i + 2] == ['run'] and i + 3 < len(words):
-            i += 3  # rustup run <toolchain> <program> ...
-            continue
+        if name == 'rustup':
+            run = i + 1
+            while run < len(words) and words[run].startswith(('+', '-')):
+                run += 1
+            if words[run:run + 1] == ['run']:
+                # A conservative guard rule, not a claim of observed rustup dispatch.
+                target = next((j for j in range(run + 1, len(words))
+                               if _program(words[j]) in ('cargo', 'hylla')), None)
+                if terminal and target is not None:
+                    return target, fed
+                # Preserve other launch rules for an ordinary wrapped command.
+                if run == i + 1 and run + 2 < len(words):
+                    i = run + 2
+                    continue
         values = LAUNCHERS.get(name)
         if values is None:
             return i, fed
@@ -447,7 +458,9 @@ def _judge_words(words: list[str], cwd: str, depth: int, heredocs: dict, here: s
                 if why:
                     return why
     if restriction:
-        commands = [arg for arg in _terminal_args(name, args, here) if arg != "--json"]
+        target, _ = _command(words, terminal=True)
+        commands = [arg for arg in _terminal_args(_program(words[target]), words[target + 1:], here)
+                    if arg != '--json'] if target is not None else []
         for path, tool in TERMINAL_TOOLS.items():
             if tuple(commands[:len(path)]) == path:
                 return f"Refused ({restriction}). Use the board tool {tool} instead."
