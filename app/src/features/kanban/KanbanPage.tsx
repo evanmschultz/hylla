@@ -379,6 +379,7 @@ export default function KanbanPage({
     stale,
     savedAt,
     keepProblem,
+    retryStopped,
   } = useKanbanBoard(client);
   const loading = board === null && boardError === null;
   // The flow layout reads the whole board's graph once the board is read, and
@@ -1343,8 +1344,10 @@ export default function KanbanPage({
         {/* With a card shown it is said inside the card's own scrolling part
           instead: above the card it takes the room the thread and the reply
           box need, and on a small phone pushes the box off the screen. */}
-        {!cardShown && (
+        {(!cardShown || retryStopped) && (
           <LoadError
+            stopped={retryStopped}
+            onRetry={retryStopped ? () => void refresh() : undefined}
             testId="kanban-error"
             title={BOARD_DOWN}
             error={boardDown}
