@@ -519,6 +519,32 @@ describe("rpc client", () => {
     }
   });
 
+  it("takes a board reply built after ten seconds within the desktop's declared wait", async () => {
+    vi.useFakeTimers();
+    const client = createRpcClient(socket, { ...BOUND, acceptSplits: true });
+    try {
+      socket.deliver({
+        kind: "OK_JSON",
+        id: socket.sent[0].id,
+        value: { board_start_wait_ms: 45_000 },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const read = client
+        .invoke("hylla_kanban_board_since")
+        .catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(20_000);
+      socket.deliver({
+        kind: "OK_JSON",
+        id: socket.sent[1].id,
+        value: { at: 75 },
+      });
+      expect(await read).toEqual({ at: 75 });
+    } finally {
+      client.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("retries a stalled last part at its offset and accepts the original reply after the desktop freed it", async () => {
     vi.useFakeTimers();
     const client = createRpcClient(socket, BOUND);

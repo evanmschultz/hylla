@@ -195,6 +195,7 @@ export function createRpcClient(
   }
   const pending = new Map<number, Pending>();
   let explicitRelease = false;
+  let boardStartWaitMs = BOARD_PAGE_WAIT_MS;
   /** Live channel to the index its next message takes, so a link that drops can end it in order. */
   const channels = new Map<number, number>();
   const closeListeners: ((reason: RemoteError) => void)[] = [];
@@ -508,7 +509,7 @@ export function createRpcClient(
             if (boardStart?.id !== id) return;
             boardStart.expired = true;
             reject(new Error("The board took too long to answer."));
-          }, BOARD_PAGE_WAIT_MS),
+          }, boardStartWaitMs),
         };
       }
       pending.set(id, {
@@ -543,9 +544,15 @@ export function createRpcClient(
     // First on the link, so the desktop takes it before any later call: an
     // answer to a call sent right after may already come split. A desktop
     // built before splits refuses it by name and answers whole, as before.
-    invoke<{ explicit_release?: boolean }>(SPLIT_ACCEPT_CMD, {})
+    invoke<{ explicit_release?: boolean; board_start_wait_ms?: number }>(
+      SPLIT_ACCEPT_CMD,
+      {},
+    )
       .then((reply) => {
         explicitRelease = reply?.explicit_release === true;
+        const wait = reply?.board_start_wait_ms;
+        if (typeof wait === "number" && Number.isSafeInteger(wait) && wait > 0)
+          boardStartWaitMs = Math.min(wait, 2_147_483_647);
       })
       .catch((e: unknown) => {
         if (e instanceof RemoteError && e.kind === "disconnected") return;

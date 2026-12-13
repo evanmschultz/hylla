@@ -463,6 +463,7 @@ fn register_parts(table: &mut Table) {
             "part_bytes": out.held.limits.part_bytes,
             "max_frame": out.max_frame,
             "explicit_release": true,
+            "board_start_wait_ms": out.held.limits.idle.as_millis(),
         })))
     });
 }
