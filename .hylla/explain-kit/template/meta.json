@@ -3,5 +3,7 @@
   "card": "<card key>",
   "card_title": "<card title>",
   "date": "2026-12-04",
+  "summary": "Follow an explainer from its source to the page a reader opens.",
+  "form": null,
   "slug": "template"
 }
