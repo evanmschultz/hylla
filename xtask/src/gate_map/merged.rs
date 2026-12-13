@@ -661,7 +661,7 @@ impl Merge for GitHub<'_> {
             &p,
             &hosted_mac_paths(&changed),
         );
-        Ok(github_output(self.root, self.pkgs, &p, &rule))
+        github_output(self.root, self.pkgs, &p, &rule)
     }
 }
 #[cfg(test)]
