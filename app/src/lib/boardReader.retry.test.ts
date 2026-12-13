@@ -2,9 +2,10 @@
 import { desktop } from "@/features/kanban/desktop.test-support";
 import { BoardRequestPending } from "@/lib/remote/boardTransfer";
 import { setRemoteInvoker } from "@/mobile/ipc/routes";
+import { loadNoticeBoard } from "@/modules/notices/open";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { expect, it, vi } from "vitest";
-import { BoardReader } from "./boardReader";
+import { BoardReader, sharedBoardReader } from "./boardReader";
 
 it("does not exhaust retries when the previous board request is still pending", async () => {
   vi.useFakeTimers();
@@ -26,6 +27,41 @@ it("does not exhaust retries when the previous board request is still pending", 
     busy = false;
     await vi.advanceTimersByTimeAsync(1000);
     expect(reader.current.reads).toBe(1);
+  } finally {
+    stop();
+    setRemoteInvoker(null);
+    clearMocks();
+    vi.useRealTimers();
+  }
+});
+
+it("opening a notice leaves a stopped reader stopped", async () => {
+  vi.useFakeTimers();
+  let down = true;
+  const d = desktop({
+    hylla_kanban_board: () => {
+      if (down) throw "The desktop could not read the board.";
+      return { columns: [], runs: [], cards: [], free_cards: [] };
+    },
+  });
+  setRemoteInvoker(async () => {
+    throw new Error("unused");
+  });
+  const reader = sharedBoardReader();
+  const stop = reader.watch(() => {}, 1000);
+  try {
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reader.current.retryStopped).toBe(true);
+    expect(d.calls("hylla_kanban_board_since")).toHaveLength(3);
+    down = false;
+    await expect(loadNoticeBoard()).rejects.toThrow(
+      "The desktop could not read the board.",
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reader.current.retryStopped).toBe(true);
+    expect(d.calls("hylla_kanban_board_since")).toHaveLength(3);
+    expect(await reader.retry()).toBe(true);
+    expect(reader.current.retryStopped).toBe(false);
   } finally {
     stop();
     setRemoteInvoker(null);

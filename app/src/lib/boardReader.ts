@@ -298,9 +298,12 @@ export class BoardReader {
    * The board as it stands: the one held when the mark has not moved, else a
    * fresh read. A failed read throws what failed.
    */
-  async read(): Promise<KanbanBoard> {
+  async read(
+    mode: "deliberate" | "notice" = "deliberate",
+  ): Promise<KanbanBoard> {
     const outcome = await this.tick(
-      this.state.retryStopped === true || Date.now() < this.retryAfter,
+      mode === "deliberate" &&
+        (this.state.retryStopped === true || Date.now() < this.retryAfter),
     );
     if (!outcome.ok)
       throw outcome.err instanceof Error
