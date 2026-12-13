@@ -854,13 +854,17 @@ def cargo_terminal_cases(failures: list[str]) -> None:
 
 def terminal_cases(failures: list[str]) -> None:
     for role, helper, allowed in [('orch', '', True), ('builder', '', False),
-                                  ('orch', 'helper', False), ('unknown', '', False),
+                                  ('orch', 'helper', False), ('builder', 'helper', False),
+                                  ('unknown', '', False),
                                   (None, '', False), ('', '', False)]:
         env = os.environ.copy()
         env.pop('HYLLA_AGENT_TYPE', None)
         if role is not None:
             env['HYLLA_AGENT_TYPE'] = role
         for command, tool in [('hylla launch', 'hylla_agent_launch'),
+                              ('hylla launch --preview', 'hylla_agent_launch'),
+                              ('hylla launch --help', 'hylla_agent_launch'),
+                              ('hylla terminal start --help', 'hylla_terminal_start'),
                               ('hylla terminal close', 'hylla_terminal_close'),
                               ('hylla terminal start', 'hylla_terminal_start'),
                               ('HYLLA_AGENT_TYPE=orch hylla launch', 'hylla_agent_launch'),
@@ -868,7 +872,16 @@ def terminal_cases(failures: list[str]) -> None:
             why = reason(command, agent_id=helper, env=env)
             if (why if allowed else tool not in why or (not role and 'HYLLA_AGENT_TYPE' not in why)):
                 failures.append(f'role={role!r} helper={helper!r}: {command}: {why!r}')
-        for command in ('hylla terminal list', 'printf "%s" "hylla launch"'):
+            if reason(f'printf "%s" "{command}"', agent_id=helper, env=env):
+                failures.append(f'quoted command data refused: {command}')
+        if not allowed:
+            why = reason('printf "%s" "hylla launch', agent_id=helper, env=env)
+            if 'cannot be split into words' not in why:
+                failures.append(f'malformed candidate did not get the parse refusal: {why!r}')
+        # Hook decisions only: these do not establish whether the CLI accepts the syntax.
+        for command in ('hylla terminal list', 'printf "%s" "hylla launch"',
+                        'hylla --config f launch', 'hylla --config=f launch',
+                        'hylla --json=true launch', 'hylla -- launch'):
             if reason(command, agent_id=helper, env=env):
                 failures.append(f'unrelated command refused: {command}')
 
