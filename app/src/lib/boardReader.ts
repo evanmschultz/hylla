@@ -633,19 +633,25 @@ export class BoardReader {
     }
     const now = Date.now();
     const link = liveLinkGeneration();
+    if (link !== this.attemptedLink && linkStatus() === "live") {
+      this.consecutiveFailures = 0;
+      this.retryAfter = 0;
+      if (this.state.retryStopped)
+        this.publish({ ...this.state, retryStopped: false });
+    }
     if (this.state.retryStopped) {
-      const reconnected =
-        link !== this.attemptedLink && linkStatus() === "live";
-      if (!force && !(notice && (reconnected || now >= this.retryAfter)))
+      if (!force && !(notice && now >= this.retryAfter))
         return Promise.resolve({ ok: false, err: this.state.error });
       // Even a pending request or a lost link spends this probe. Only a
       // matched board restarts polling; another notice waits its turn.
       this.retryAfter = now + this.backoffMs();
-    } else if (!force && now < this.retryAfter) {
+    } else if (!force && !notice && now < this.retryAfter) {
       return Promise.resolve({ ok: false, err: this.state.error });
     }
     this.attemptedLink = link;
-    const running = this.pass(force).finally(() => {
+    const forceNotice =
+      notice && !this.state.retryStopped && now < this.retryAfter;
+    const running = this.pass(force || forceNotice).finally(() => {
       this.running = null;
       if (this.forceAgain) {
         this.forceAgain = false;

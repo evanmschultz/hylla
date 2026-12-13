@@ -74,18 +74,82 @@ it.each([
     expect(marks()).toBe(4);
     await expect(loadNoticeBoard()).rejects.toThrow(failure);
     expect(marks()).toBe(5);
-    expect(reader.current.retryStopped).toBe(true);
+    expect(reader.current.retryStopped).toBe(recovery === "backoff");
     down = false;
-    await vi.advanceTimersByTimeAsync(7999);
-    await expect(loadNoticeBoard()).rejects.toThrow(failure);
-    expect(marks()).toBe(5);
-    await vi.advanceTimersByTimeAsync(1);
+    if (recovery === "backoff") {
+      await vi.advanceTimersByTimeAsync(7999);
+      await expect(loadNoticeBoard()).rejects.toThrow(failure);
+      expect(marks()).toBe(5);
+      await vi.advanceTimersByTimeAsync(1);
+    }
     await Promise.all([loadNoticeBoard(), loadNoticeBoard()]);
     expect(marks()).toBe(6);
     expect(reader.current.retryStopped).toBe(false);
     expect(reader.current.stale).toBe(false);
   } finally {
     endPairing();
+    setLinkStatus(previous);
+    setRemoteInvoker(null);
+    clearMocks();
+    vi.useRealTimers();
+  }
+});
+
+it("a notice requests the board inside the first failure's backoff", async () => {
+  vi.useFakeTimers();
+  let down = true;
+  const d = desktop({
+    hylla_kanban_board: () => {
+      if (down) throw "Read failed";
+      return { columns: [], runs: [], cards: [], free_cards: [] };
+    },
+  });
+  setRemoteInvoker(async () => {
+    throw new Error("unused");
+  });
+  try {
+    const reader = sharedBoardReader();
+    expect(await reader.refresh()).toBe(false);
+    down = false;
+    await loadNoticeBoard();
+    expect(d.calls("hylla_kanban_board_since")).toHaveLength(2);
+  } finally {
+    endPairing();
+    setRemoteInvoker(null);
+    clearMocks();
+    vi.useRealTimers();
+  }
+});
+
+it("polling continues after a stopped reader's first reconnected read fails", async () => {
+  vi.useFakeTimers();
+  const previous = linkStatus();
+  setLinkStatus("live");
+  let down = true;
+  const d = desktop({
+    hylla_kanban_board: () => {
+      if (down) throw "Read failed";
+      return { columns: [], runs: [], cards: [], free_cards: [] };
+    },
+  });
+  setRemoteInvoker(async () => {
+    throw new Error("unused");
+  });
+  const reader = new BoardReader(d.client);
+  const stop = reader.watch(() => {}, 1000);
+  try {
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(reader.current.retryStopped).toBe(true);
+    setLinkStatus("lost");
+    setLinkStatus("live");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(d.calls("hylla_kanban_board_since")).toHaveLength(4);
+    down = false;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(reader.current.reads).toBe(1);
+    expect(reader.current.retryStopped).toBe(false);
+  } finally {
+    stop();
     setLinkStatus(previous);
     setRemoteInvoker(null);
     clearMocks();
