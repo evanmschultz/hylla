@@ -3,7 +3,7 @@
 # Deps kept slim: Q4 sidecar-friendly.
 [package]
 name = "hylla-settings"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
