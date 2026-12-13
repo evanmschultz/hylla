@@ -312,6 +312,9 @@ def _command(words: list[str]):
             i = span
             continue
         name = _program(w)
+        if name == 'rustup' and words[i + 1:i + 2] == ['run'] and i + 3 < len(words):
+            i += 3  # rustup run <toolchain> <program> ...
+            continue
         values = LAUNCHERS.get(name)
         if values is None:
             return i, fed

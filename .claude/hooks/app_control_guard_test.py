@@ -866,6 +866,16 @@ def cargo_terminal_cases(failures: list[str]) -> None:
                     got = through_fail_closed(event, guards, role='builder', with_reason=True)
                     if got != want:
                         failures.append(f'{cwd} {text}: expected {want!r}, got {got!r}')
+            for prefix, separator in [('rustup run stable cargo', ' -- ')]:
+                for role, package, tail, want in [('builder', 'hylla-cli', action, denial),
+                                                  ('builder', 'other', action, ''),
+                                                  ('builder', 'hylla-cli', 'status', ''),
+                                                  ('orch', 'hylla-cli', action, '')]:
+                    text = f'{prefix} run -p {package}{separator}{tail}'
+                    event = {'tool_name': 'Bash', 'tool_input': {'command': text}, 'cwd': str(REPO)}
+                    got = through_fail_closed(event, guards, role=role, with_reason=True)
+                    if got != want:
+                        failures.append(f'{role} {text}: expected {want!r}, got {got!r}')
             for invocation in ('run -p hylla-cli', 'run --package hylla-cli', 'run --bin hylla',
                                '+stable --color always r -qphylla-cli --locked',
                                '--quiet run --release --package=hylla-cli', 'r --bin=hylla -q',
