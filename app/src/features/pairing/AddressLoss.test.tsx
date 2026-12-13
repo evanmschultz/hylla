@@ -19,6 +19,33 @@ afterEach(async () => {
   clearMocks();
 });
 
+it("announces address loss without taking focus from an editor", async () => {
+  mockIPC(
+    () => ({ addressLoss: { address: "192.168.1.20:4960", tailscale: true } }),
+    { shouldMockEvents: true },
+  );
+  render(
+    <>
+      <textarea aria-label="Draft" />
+      <AddressLoss />
+    </>,
+  );
+  const editor = screen.getByRole("textbox");
+  editor.focus();
+  const details = await screen.findByRole("button", {
+    name: "Review address change",
+  });
+  expect(document.activeElement).toBe(editor);
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  fireEvent.click(details);
+  fireEvent.click(
+    within(await screen.findByRole("alertdialog")).getByRole("button", {
+      name: "Dismiss",
+    }),
+  );
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+});
+
 it("shows address loss on launch and again after recovery, without claiming an absent tailnet", async () => {
   let addressLoss: { address: string; tailscale: boolean } | null = {
     address: "192.168.1.20:4960",

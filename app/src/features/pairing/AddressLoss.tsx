@@ -20,6 +20,7 @@ export function AddressLoss({
   const [loss, setLoss] = React.useState<Loss | null>(null);
   const [dismissed, setDismissed] = React.useState<string | null>(null);
   const [problem, setProblem] = React.useState(false);
+  const [deferred, setDeferred] = React.useState(false);
   const button = React.useRef<HTMLButtonElement>(null);
   React.useEffect(() => {
     let live = true;
@@ -30,6 +31,15 @@ export function AddressLoss({
         "remote_link_settings_show",
       );
       if (!live || mine !== revision) return;
+      if (view.addressLoss) {
+        const editing = document.activeElement?.closest(
+          "input, textarea, [contenteditable=true], .xterm",
+        );
+        const dialog = document.querySelector(
+          '[role="dialog"], [role="alertdialog"]',
+        );
+        if (editing || dialog) setDeferred(true);
+      } else setDeferred(false);
       setLoss(view.addressLoss ?? null);
       if (!view.addressLoss) {
         setDismissed(null);
@@ -59,6 +69,15 @@ export function AddressLoss({
     };
   }, []);
   if (!loss || dismissed === loss.address) return null;
+  if (deferred)
+    return (
+      <aside className="fixed bottom-4 right-4 z-40 rounded-lg border bg-background p-3">
+        <p role="status">This computer’s phone link address changed.</p>
+        <Button onClick={() => setDeferred(false)}>
+          Review address change
+        </Button>
+      </aside>
+    );
   return (
     <AlertDialog
       open
@@ -93,6 +112,9 @@ export function AddressLoss({
           }}
         >
           Change address
+        </Button>
+        <Button variant="outline" onClick={() => setDismissed(loss.address)}>
+          Dismiss
         </Button>
       </AlertDialogContent>
     </AlertDialog>
