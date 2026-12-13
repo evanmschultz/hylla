@@ -1330,7 +1330,7 @@ fn seventy_sessions_all_move() {
 fn a_closed_shell_still_running_is_forgotten_when_it_ends_in_the_new_daemon() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
-    let mut old = Daemon::start(&socket, None);
+    let mut old = Daemon::start(&socket, Some("trace-handover"));
     let release = dir.path().join("release");
     fifo(&release);
     // The shell reads EOF when this handle drops, including on unwind.

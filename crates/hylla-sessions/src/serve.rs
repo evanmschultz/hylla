@@ -617,7 +617,12 @@ pub fn main_from_with(
 /// How to start this same executable as a daemon again: an app runs it
 /// behind [`APP_ARG`], this crate's own binary directly.
 fn relaunch(args: &[OsString]) -> Option<Vec<OsString>> {
-    let exe = std::env::current_exe().ok()?;
+    #[cfg(debug_assertions)]
+    crate::fixture::mark("before current_exe");
+    let exe = std::env::current_exe();
+    #[cfg(debug_assertions)]
+    crate::fixture::mark("after current_exe");
+    let exe = exe.ok()?;
     let mut prefix = vec![exe.into_os_string()];
     if args.first().is_some_and(|a| a == APP_ARG) {
         prefix.push(APP_ARG.into());
@@ -691,8 +696,14 @@ fn run(
                 return Err(become_own_program(args));
             }
             #[cfg(debug_assertions)]
-            crate::fixture::adopt()?;
+            {
+                crate::fixture::mark("before fixture adoption");
+                crate::fixture::adopt()?;
+                crate::fixture::mark("after fixture adoption");
+            }
             become_daemon()?;
+            #[cfg(debug_assertions)]
+            crate::fixture::mark("after daemon setup");
             // SAFETY: the old daemon placed the channel on this descriptor
             // for this process alone, and nothing else here opened it.
             let channel = unsafe { OwnedFd::from_raw_fd(channel_fd) };

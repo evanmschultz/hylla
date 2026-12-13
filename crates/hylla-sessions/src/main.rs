@@ -2,6 +2,12 @@
 // that ships it must unwind on panic, as the app's does.
 #[cfg(unix)]
 fn main() -> std::process::ExitCode {
+    #[cfg(debug_assertions)]
+    if hylla_config::sessions_env::sessions_test_fault("trace-handover") {
+        use std::io::Write;
+        let _ = std::io::stderr()
+            .write_all(format!("[handover-trace] pid={} entry\n", std::process::id()).as_bytes());
+    }
     let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // The app's own entry first, so this crate's suites run a daemon the way
     // an older app ran it: from its executable, behind the app's argument.
