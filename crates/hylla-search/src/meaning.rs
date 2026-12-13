@@ -6,7 +6,7 @@
 //! The mark names the kind of the cause ([`LimitedKind`]), the cause in words,
 //! and, where the store counts it cheaply, how many nodes have no vector yet.
 //!
-//! A store with no vectors is checked before the query is embedded, so that
+//! A store without a vector index is checked before the query is embedded, so that
 //! answer does not depend on whether the model is up. An artifact ingested
 //! structural-only and a storage failure stay errors: those are not a model
 //! that is down.
@@ -212,54 +212,47 @@ impl Limited {
     }
 }
 
-/// Counts missing embeddings only when no vector can answer in the requested scope.
-async fn no_vectors(
-    storage: &dyn Storage,
-    scope: Option<&Scope>,
-) -> Result<Option<(EmbedFailure, Option<u64>)>, SearchError> {
-    let (missing, cause) = if let Some(index) = storage.vector() {
-        let Some(count) = index.vectorless_node_count(scope).await? else {
-            return Ok(None);
-        };
-        (count, "the search scope has no vectors")
-    } else {
-        let counts = storage
-            .node_counts(NodeQuery {
-                scope: scope.cloned(),
-                ..Default::default()
-            })
-            .await?;
-        (
-            counts.iter().map(|count| count.nodes).sum(),
-            "this store serves no vectors",
-        )
-    };
-    Ok(Some((
+fn no_vectors(cause: &str, missing: u64) -> (EmbedFailure, Option<u64>) {
+    (
         EmbedFailure {
             kind: LimitedKind::NoVectors,
             cause: cause.to_owned(),
         },
         Some(missing),
-    )))
+    )
 }
 
-/// Embeds `text`, unless the store holds no vectors: that is checked first, so
-/// the answer does not depend on whether the model is up.
+/// A store without an index cannot embed for search. With an index, report a
+/// model failure first, or a vectorless scope when the model answers.
 async fn embed_unless_vectorless<E: QueryEmbedder + Sync + ?Sized>(
     storage: &dyn Storage,
     embedder: &E,
     scope: Option<&Scope>,
     text: &str,
 ) -> Result<Result<Vec<f32>, (EmbedFailure, Option<u64>)>, SearchError> {
-    if let Some(vectorless) = no_vectors(storage, scope).await? {
-        return Ok(Err(vectorless));
+    let Some(index) = storage.vector() else {
+        let counts = storage
+            .node_counts(NodeQuery {
+                scope: scope.cloned(),
+                ..Default::default()
+            })
+            .await?;
+        return Ok(Err(no_vectors(
+            "this store serves no vectors",
+            counts.iter().map(|c| c.nodes).sum(),
+        )));
+    };
+    // A configured index reports route failures even when its scope is empty.
+    let embedding = match embedder.embed_query(text).await {
+        Ok(vector) => vector,
+        Err(failure) => return Ok(Err((failure, None))),
+    };
+    if let Some(missing) = index.vectorless_node_count(scope).await? {
+        return Ok(Err(no_vectors("the search scope has no vectors", missing)));
     }
     // A model response of the wrong width remains a loud storage error in either
     // search mode, not a limited page (card 0f26d5ab-136e-4dc8-b7f5-9787e07c87b2).
-    Ok(embedder
-        .embed_query(text)
-        .await
-        .map_err(|failure| (failure, None)))
+    Ok(Ok(embedding))
 }
 
 /// A meaning search's answer.
