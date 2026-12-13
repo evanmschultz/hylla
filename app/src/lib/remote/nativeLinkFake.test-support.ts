@@ -303,6 +303,8 @@ export class FakeNativeLink {
         }
         return null;
       }
+      case "link_pair_validate":
+        return null;
       case "link_status":
         if (this.refuseStatus !== null) throw this.refuseStatus;
         return this.paired;
