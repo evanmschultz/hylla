@@ -424,12 +424,7 @@ struct Older {
 const CORPUS: &Shape = &CURRENT_SHAPES[1];
 const COMPACT: &Shape = &CURRENT_SHAPES[5];
 
-const OLDER_SHAPES: [Older; 20] = [
-    Older {
-        from: CORPUS,
-        sql: "ALTER TABLE nodes RENAME COLUMN snapshot_end TO version_end",
-        due: "snapshot column names",
-    },
+const OLDER_SHAPES: [Older; 18] = [
     Older {
         from: CORPUS,
         sql: "DROP TABLE summary_replacements_due",
@@ -507,11 +502,6 @@ const OLDER_SHAPES: [Older; 20] = [
         due: "snapshot triggers",
     },
     Older {
-        from: CORPUS,
-        sql: "PRAGMA user_version = 3",
-        due: "schema stamp",
-    },
-    Older {
         from: &CURRENT_SHAPES[3],
         sql: "DROP TRIGGER nodes_snapshot_ai",
         due: "snapshot triggers",
@@ -572,7 +562,7 @@ async fn the_probe_of_a_due_file_takes_no_write_lock() {
     let path = dir.path().join("store.db");
     let store = open(&path, CORPUS).await;
     let rival = rival_holding_the_write_lock(&path);
-    assert_eq!(probe(&store).await, Probe::Due("core tables"));
+    assert_eq!(probe(&store).await, Probe::Due("schema stamp"));
     drop(rival);
 }
 
@@ -603,15 +593,12 @@ async fn a_current_file_of_another_width_is_refused() {
 /// Each line of `schema_steps`, and the look the probe holds for it. A step added to `schema_steps` fails this test until
 /// its look is in `schema_looks` and listed here: without the look a file
 /// owing only that step would be called current and never get it.
-const STEP_LOOKS: [(&str, Option<&str>); 30] = [
+const STEP_LOOKS: [(&str, Option<&str>); 27] = [
     ("let format = read_board_format(conn, self.role)?;", None),
     ("let layout = layout_of(format);", None),
     // Refuses a Lean file and writes nothing, so it holds no look.
     ("refuse_lean(format, \"the Legacy schema steps\")?;", None),
-    (
-        "ensure_snapshot_column_names(conn)?;",
-        Some("snapshot column names"),
-    ),
+    ("stamp_fresh_file(conn, self.role)?;", Some("schema stamp")),
     (
         "conn.execute_batch(SCHEMA_SQL.get(layout))?;",
         Some("core tables"),
@@ -683,12 +670,6 @@ const STEP_LOOKS: [(&str, Option<&str>); 30] = [
     (
         "conn.execute_batch(&snapshot_trigger_sql(layout, table))?;",
         Some("snapshot triggers"),
-    ),
-    ("}", None),
-    ("if format == BoardFormat::Legacy {", None),
-    (
-        "stamp_schema_version(conn, layout, self.role)?;",
-        Some("schema stamp"),
     ),
     ("}", None),
     ("Ok(format)", None),
@@ -1062,7 +1043,7 @@ struct VectorCase {
     owes: bool,
 }
 
-const VECTOR_CASES: [VectorCase; 6] = [
+const VECTOR_CASES: [VectorCase; 5] = [
     VectorCase {
         name: "a current corpus file with vectors",
         made: &CURRENT_SHAPES[1],
@@ -1096,13 +1077,6 @@ const VECTOR_CASES: [VectorCase; 6] = [
         made: &CURRENT_SHAPES[1],
         older: Some("DROP TRIGGER node_embeddings_snapshot_ai"),
         dim: Some(4),
-        owes: true,
-    },
-    VectorCase {
-        name: "a corpus file with an old snapshot column name",
-        made: &CURRENT_SHAPES[0],
-        older: Some("ALTER TABLE nodes RENAME COLUMN snapshot_start TO version_start"),
-        dim: None,
         owes: true,
     },
 ];
