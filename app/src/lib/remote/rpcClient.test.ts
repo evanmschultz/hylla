@@ -1,9 +1,14 @@
 // @vitest-environment jsdom
 
 import { createHash } from "node:crypto";
+import { desktop } from "@/features/kanban/desktop.test-support";
+import { BoardReader } from "@/lib/boardReader";
+import { tauriInvoke } from "@/lib/hylla/transport";
+import { installRpcLink } from "@/mobile/ipc/link";
 import { Channel, transformCallback } from "@tauri-apps/api/core";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { boardTransfer } from "./boardTransfer";
 import type { SendOptions, SocketEventMap, WebSocketLike } from "./connection";
 import { SHIPPED_MAX_FRAME } from "./frameBound.test-support";
 import { CLOSE } from "./frames";
@@ -470,6 +475,243 @@ describe("rpc client", () => {
     }
     return { result: await result, parts };
   }
+
+  it.each([
+    0, 72,
+  ])("completes a slow board read from write %i across multiple deadlines", async (since) => {
+    vi.useFakeTimers();
+    const client = createRpcClient(socket, BOUND);
+    installRpcLink(client);
+    const cmd = "hylla_kanban_board_since";
+    mockIPC((name, args) => client.invoke(name, args));
+    try {
+      const result = tauriInvoke(cmd, { request: { since } });
+      const value = { since, at: 90 };
+      const body = new TextEncoder().encode(JSON.stringify(value));
+      const width = Math.ceil(body.byteLength / 3);
+      await vi.advanceTimersByTimeAsync(0);
+      socket.deliver({
+        kind: "OK_SPLIT",
+        id: socket.sent[0].id,
+        split: {
+          token: 5,
+          kind: "json",
+          total_bytes: body.length,
+          part_bytes: width,
+          sha256: createHash("sha256").update(body).digest("hex"),
+        },
+      });
+      for (let offset = 0; offset < body.length; offset += width) {
+        await vi.advanceTimersByTimeAsync(6000);
+        expect(boardTransfer.snapshot()).toEqual({
+          received: offset,
+          total: body.length,
+        });
+        const ask = socket.sent[socket.sent.length - 1];
+        expect(ask).toMatchObject({
+          cmd: "rpc_part",
+          args: { token: 5, offset },
+        });
+        socket.deliver({
+          kind: "OK_RAW",
+          id: ask.id,
+          bytes: body.slice(offset, offset + width),
+        });
+      }
+      expect(await result).toEqual(value);
+      expect(boardTransfer.snapshot()).toBeNull();
+      expect(socket.sent.filter((f) => f.cmd === cmd)).toHaveLength(1);
+    } finally {
+      client.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops after a missing first reply and manual retry sends a fresh request", async () => {
+    vi.useFakeTimers();
+    const rpc = createRpcClient(socket, BOUND);
+    installRpcLink(rpc);
+    const cmd = "hylla_kanban_board_since";
+    const d = desktop({
+      hylla_kanban_board_since: (args) => rpc.invoke(cmd, args),
+    });
+    const reader = new BoardReader(d.client);
+    const stop = reader.watch(() => {}, 1000);
+    try {
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(reader.current.retryStopped).toBe(true);
+      const count = socket.sent.length;
+      const next = reader.refresh();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(socket.sent).toHaveLength(count + 1);
+      socket.deliver({
+        kind: "ERR",
+        id: socket.sent[count].id,
+        message: "Test stopped the new read",
+      });
+      await next;
+    } finally {
+      stop();
+      rpc.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes a board reply built after ten seconds within the desktop's declared wait", async () => {
+    vi.useFakeTimers();
+    const client = createRpcClient(socket, { ...BOUND, acceptSplits: true });
+    try {
+      socket.deliver({
+        kind: "OK_JSON",
+        id: socket.sent[0].id,
+        value: { board_start_wait_ms: 45_000 },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const read = client
+        .invoke("hylla_kanban_board_since")
+        .catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(20_000);
+      socket.deliver({
+        kind: "OK_JSON",
+        id: socket.sent[1].id,
+        value: { at: 75 },
+      });
+      expect(await read).toEqual({ at: 75 });
+    } finally {
+      client.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the failed board read visible when cancellation is unavailable on an old desktop", async () => {
+    const client = createRpcClient(socket, BOUND);
+    try {
+      installRpcLink(client);
+      mockIPC((cmd, args) => client.invoke(cmd, args));
+      const result = tauriInvoke("hylla_kanban_board_since").catch(String);
+      await vi.waitFor(() => expect(socket.sent).toHaveLength(1));
+      socket.deliver({
+        kind: "OK_SPLIT",
+        id: socket.sent[0].id,
+        split: {
+          kind: "json",
+          token: 5,
+          total_bytes: 4,
+          part_bytes: 2,
+          sha256: "0".repeat(64),
+        },
+      });
+      socket.deliver({
+        kind: "ERR",
+        id: socket.sent[1].id,
+        message: "The board part is no longer available.",
+      });
+      await vi.waitFor(() =>
+        expect(socket.sent[2]?.cmd).toBe("rpc_parts_cancel"),
+      );
+      socket.deliver({
+        kind: "ERR",
+        id: socket.sent[2].id,
+        message: "rpc_parts_cancel is not declared in this desktop",
+      });
+      expect(await result).toMatch(
+        /board part is no longer available.*update the desktop app/i,
+      );
+    } finally {
+      client.close();
+    }
+  });
+
+  it.each([
+    true,
+    false,
+  ])("negotiated release is best effort; valid payload: %s", async (valid) => {
+    const client = createRpcClient(socket, { ...BOUND, acceptSplits: true });
+    try {
+      socket.deliver({
+        kind: "OK_JSON",
+        id: socket.sent[0].id,
+        value: { explicit_release: true },
+      });
+      await Promise.resolve();
+      const result = client.invoke("hylla_kanban_board_since").catch(String);
+      const bytes = new TextEncoder().encode("1");
+      socket.deliver({
+        kind: "OK_SPLIT",
+        id: socket.sent[1].id,
+        split: {
+          kind: "json",
+          token: 7,
+          total_bytes: 1,
+          part_bytes: 1,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+        },
+      });
+      expect(socket.sent[2]).toMatchObject({
+        cmd: "rpc_part",
+        args: { keep_until_release: true },
+      });
+      if (valid)
+        socket.deliver({ kind: "OK_RAW", id: socket.sent[2].id, bytes });
+      else
+        socket.deliver({
+          kind: "ERR",
+          id: socket.sent[2].id,
+          message: "Original part error",
+        });
+      await vi.waitFor(() =>
+        expect(socket.sent[3]).toMatchObject({
+          cmd: "rpc_parts_cancel",
+          args: { token: 7 },
+        }),
+      );
+      socket.deliver({
+        kind: "ERR",
+        id: socket.sent[3].id,
+        message: "Release failed",
+      });
+      expect(await result).toEqual(valid ? 1 : "Original part error");
+    } finally {
+      client.close();
+    }
+  });
+
+  it("waits for the original final part without queuing a duplicate", async () => {
+    vi.useFakeTimers();
+    const client = createRpcClient(socket, BOUND);
+    try {
+      const result = client.invoke("hylla_kanban_board_since");
+      const bytes = new TextEncoder().encode("1234");
+      socket.deliver({
+        kind: "OK_SPLIT",
+        id: socket.sent[0].id,
+        split: {
+          kind: "json",
+          token: 7,
+          total_bytes: 4,
+          part_bytes: 2,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+        },
+      });
+      socket.deliver({
+        kind: "OK_RAW",
+        id: socket.sent[1].id,
+        bytes: bytes.slice(0, 2),
+      });
+      await vi.advanceTimersByTimeAsync(10_001);
+      const original = socket.sent[2];
+      expect(socket.sent).toHaveLength(3);
+      socket.deliver({
+        kind: "OK_RAW",
+        id: original.id,
+        bytes: bytes.slice(2),
+      });
+      expect(await result).toBe(1234);
+    } finally {
+      client.close();
+      vi.useRealTimers();
+    }
+  });
 
   it("an answer held on the desktop is read part by part, checked, and resolves as the call's own answer", async () => {
     const value = { cards: Array.from({ length: 300 }, (_, i) => `card ${i}`) };
