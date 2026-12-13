@@ -225,6 +225,80 @@ impl Board {
     }
 }
 
+#[tokio::test]
+async fn takeover_without_scope_keeps_the_existing_text() {
+    let board = Board::new().await;
+    board.card("takeover", "ready").await;
+    let serve = board.serve().await;
+    let mut args = json!({
+        "card_key": "takeover", "author": "b-maker", "owner": "b-maker", "assignee": "b-maker",
+        "state": "queued"
+    });
+    let refused = serve
+        .run_assignment_set(set_params(args.clone()))
+        .await
+        .expect_err("creating without scope must fail");
+    assert_eq!(code(refused), "assignment-invalid");
+    let blocker = board.card("visible-prerequisite", "ready").await;
+    args["blocked_by"] = json!(["visible-prerequisite"]);
+    args["scope"] = json!("Keep both lines.\n  Keep the spaces.");
+    let first = serve
+        .run_assignment_set(set_params(args.clone()))
+        .await
+        .expect("create");
+    let first = serde_json::to_value(first).unwrap();
+    assert_eq!(first["blocked_by"], json!([blocker.id.as_str()]));
+    args.as_object_mut().unwrap().remove("blocked_by");
+    args.as_object_mut().unwrap().remove("scope");
+    args["owner"] = json!("b-next");
+    args["version"] = first["version"].clone();
+    let mut missing = args.clone();
+    missing["duty"] = json!("never-created");
+    let refused = serve
+        .run_assignment_set(set_params(missing))
+        .await
+        .expect_err("a versioned update cannot create a missing duty");
+    assert_eq!(code(refused), "drift");
+    let changed = serve
+        .run_assignment_set(set_params(args.clone()))
+        .await
+        .expect("take over without rewriting scope");
+    let row = serde_json::to_value(changed).unwrap();
+    assert_eq!(row["owner"], "b-next");
+    assert!(
+        row.get("blocked_by").is_none(),
+        "no visible blocker remains"
+    );
+    assert_eq!(row["scope"], "Keep both lines.\n  Keep the spaces.");
+    board
+        .settings()
+        .await
+        .board_identity_bind("b-other", "u-b-other")
+        .await
+        .expect("bound assignee");
+    let mut reassign = args.clone();
+    reassign["version"] = row["version"].clone();
+    reassign["assignee"] = json!("b-other");
+    let reassigned = serve
+        .run_assignment_set(set_params(reassign))
+        .await
+        .expect("reassign without scope");
+    let reassigned = serde_json::to_value(reassigned).unwrap();
+    assert_eq!(reassigned["assignee"], "b-other");
+    assert_eq!(reassigned["scope"], "Keep both lines.\n  Keep the spaces.");
+    for omit_version in [false, true] {
+        let mut stale = args.clone();
+        if omit_version {
+            stale.as_object_mut().unwrap().remove("version");
+        }
+        let refused = serve
+            .run_assignment_set(set_params(stale))
+            .await
+            .expect_err("an update needs the current version");
+        assert_eq!(code(refused), "drift");
+    }
+}
+
 /// Queue DTOs expose assignment text, not thread text. A hidden duty must leave
 /// all four replies, while visible work must still reach each real handler.
 #[tokio::test]
@@ -255,7 +329,11 @@ async fn queue_tools_hide_private_assignments_beside_visible_controls() {
                 rank: row.record.rank,
                 state: row.record.state.clone(),
                 blocked_by: row.record.blocked_by.clone(),
-                scope: row.scope.clone(),
+                scope: if row.id == hidden_row.id {
+                    "PRIVATE-scope".to_owned()
+                } else {
+                    row.scope.clone()
+                },
                 author: Author::new("orch").expect("author"),
             },
             Some(row.version),
@@ -302,16 +380,26 @@ async fn queue_tools_hide_private_assignments_beside_visible_controls() {
         assert!(!text.contains("PRIVATE-"), "{route}: {text}");
     }
 
-    let queue = serve
-        .run_board_queue(BoardQueueParams::default())
-        .await
-        .expect("queue");
-    assert_eq!(queue.rows.len(), 1, "{queue:?}");
-    assert_eq!(queue.rows[0].assignment_id, visible_row.id.to_string());
-    assert_eq!(queue.rows[0].duty.as_deref(), Some("visible-duty"));
-    assert!(!queue.truncated, "the private row is not a remaining page");
-    let text = serde_json::to_string(&queue).expect("json");
-    assert!(!text.contains("PRIVATE-"), "hylla_board_queue: {text}");
+    for (args, scope) in [
+        (json!({}), None),
+        (json!({"include_scope": false}), None),
+        (json!({"include_scope": true}), Some(json!("SECRET-scope"))),
+    ] {
+        let queue = serve
+            .run_board_queue(serde_json::from_value(args).expect("queue arguments"))
+            .await
+            .expect("queue");
+        assert_eq!(queue.rows.len(), 1, "{queue:?}");
+        assert_eq!(queue.rows[0].assignment_id, visible_row.id.to_string());
+        assert_eq!(queue.rows[0].duty.as_deref(), Some("visible-duty"));
+        assert!(!queue.truncated, "the private row is not a remaining page");
+        let reply = serde_json::to_value(&queue).expect("json");
+        assert!(
+            !reply.to_string().contains("PRIVATE-"),
+            "hylla_board_queue: {reply}"
+        );
+        assert_eq!(reply["rows"][0].get("scope"), scope.as_ref());
+    }
 
     let holes = serve.run_board_holes().await.expect("holes");
     let unowned: Vec<_> = holes
@@ -358,6 +446,7 @@ async fn a_column_made_private_during_a_queue_read_hides_its_row() {
         "hylla_board_next",
         "hylla_board_available",
         "hylla_board_queue",
+        "hylla_board_queue_with_scope",
         "hylla_board_holes",
     ] {
         for hide in [false, true] {
@@ -400,7 +489,13 @@ async fn a_column_made_private_during_a_queue_read_hides_its_row() {
                 ),
                 _ => serde_json::to_string(
                     &serve
-                        .board_queue_after_sight(BoardQueueParams::default(), between)
+                        .board_queue_after_sight(
+                            BoardQueueParams {
+                                include_scope: route == "hylla_board_queue_with_scope",
+                                ..Default::default()
+                            },
+                            between,
+                        )
                         .await
                         .expect("queue"),
                 ),
@@ -415,8 +510,10 @@ async fn a_column_made_private_during_a_queue_read_hides_its_row() {
                 }
             } else {
                 assert!(text.contains(control), "{route}, the control: {text}");
-                // The row's scope is in these two replies, so its absence above is a real check.
-                if matches!(route, "hylla_board_next" | "hylla_board_available") {
+                if matches!(
+                    route,
+                    "hylla_board_next" | "hylla_board_available" | "hylla_board_queue_with_scope"
+                ) {
                     assert!(
                         text.contains("SECRET-scope"),
                         "{route}, the control: {text}"
