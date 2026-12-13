@@ -876,6 +876,9 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
         share::device_back(key, out.connection);
     }
     let mut calls = JoinSet::new();
+    // Only the running board task owns the strong reference. A held reply
+    // does not reserve a handler slot after its task finishes.
+    let mut board_task = std::sync::Weak::<()>::new();
     let mut writes = WriteOrder::default();
     let last = loop {
         let admit = calls.len() < rpc.limits.concurrent_calls;
@@ -936,6 +939,20 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
         if matches!(&call, PhoneFrame::Call { cmd, .. } if cmd == SPLIT_ACCEPT_CMD) {
             out.held.accept();
         }
+        let board_slot = match &call {
+            PhoneFrame::Call { id, cmd, .. } | PhoneFrame::CallRaw { id, cmd, .. }
+                if cmd == "hylla_kanban_board_since" =>
+            {
+                if board_task.upgrade().is_some() {
+                    answer(&out, *id, Err("The board is busy.".to_owned()));
+                    continue;
+                }
+                let slot = Arc::new(());
+                board_task = Arc::downgrade(&slot);
+                Some(slot)
+            }
+            _ => None,
+        };
         let (before, over) = writes.place(&call).unzip();
         let (rpc, out) = (rpc.clone(), out.clone());
         calls.spawn(async move {
@@ -945,6 +962,7 @@ async fn serve(mut socket: SealedSocket, rpc: Arc<Dispatcher>, mut revocation: R
                 let _ = before.await;
             }
             run_call(rpc, call, out).await;
+            drop(board_slot);
             drop(over);
         });
     };
@@ -1593,6 +1611,33 @@ mod tests {
                 true,
             )
         );
+    }
+
+    #[tokio::test]
+    async fn duplicate_board_read_leaves_room_for_another_command() {
+        const BOARD: &str = "hylla_kanban_board_since";
+        let _fresh = testing::fresh();
+        let (mut rpc, gates) = gated(CallLimits {
+            outbound_frames: 4,
+            concurrent_calls: 2,
+        });
+        let wait = rpc.arms.remove("wait").expect("the gated handler");
+        rpc.arms.insert(BOARD, wait);
+        rpc.allow.exact.insert(BOARD.to_owned());
+        let bare = serve_bare(rpc).await;
+        let mut ws = bare.phone().await;
+
+        send(&mut ws, plain(1, BOARD)).await;
+        let duplicate = call(&mut ws, plain(2, BOARD)).await;
+        assert!(
+            err_naming(&duplicate, 2, &["board", "busy"]),
+            "{duplicate:?}"
+        );
+        send(&mut ws, plain(3, "release")).await;
+        let replies = [next(&mut ws).await, next(&mut ws).await];
+        assert!(replies.contains(&ok(3, "released")) && replies.contains(&ok(1, "waited")));
+        gates.gate.notify_one();
+        assert_eq!(call(&mut ws, plain(4, BOARD)).await, ok(4, "waited"));
     }
 
     #[tokio::test]
