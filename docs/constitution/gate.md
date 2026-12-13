@@ -120,6 +120,7 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants \
   --output <scratch root>/hylla-mutants-<job>
 ```
 
+- For xtask only, replace `-p <crate>` above with `-p xtask --test-tool nextest`: xtask's lock fixtures assume one process per test.
 - **The Tauri crate is its own workspace,** and its config pins its baseline (`.hylla/cargo-tauri.toml`
   sets `build.target-dir`). `CARGO_TARGET_DIR` outranks the pinned config in cargo's own order, so the
   build goes to the mutants target. Its path deps point above its folder, which cargo-mutants' copy
