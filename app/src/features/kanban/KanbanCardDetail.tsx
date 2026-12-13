@@ -3568,6 +3568,7 @@ export function KanbanCardDetail({
   boardError = null,
   savedStatus,
   loadFailed = null,
+  retryBoard,
   feedFailed = null,
   threadFailed = null,
   threadWaiting = false,
@@ -3630,6 +3631,7 @@ export function KanbanCardDetail({
   boardError?: string | null;
   savedStatus?: ReactNode;
   loadFailed?: string | null;
+  retryBoard?: () => void;
   feedFailed?: string | null;
   /** Why the card's thread could not be read; null while it can. */
   threadFailed?: string | null;
@@ -4887,6 +4889,8 @@ export function KanbanCardDetail({
               testId="kanban-card-load-error"
               title={BOARD_DOWN}
               error={loadFailed}
+              stopped={retryBoard !== undefined}
+              onRetry={retryBoard}
             />
             <LoadError
               testId="kanban-card-feed-error"
