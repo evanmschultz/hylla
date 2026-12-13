@@ -6711,6 +6711,39 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn workflow_python_versions_match_the_pin() {
+        let mut declarations = 0;
+        for entry in std::fs::read_dir(root().join(".github/workflows")).unwrap() {
+            let path = entry.unwrap().path();
+            if !matches!(
+                path.extension().and_then(|s| s.to_str()),
+                Some("yml" | "yaml")
+            ) {
+                continue;
+            }
+            for (i, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+                let Some(value) = line.trim_start().strip_prefix("python-version:") else {
+                    continue;
+                };
+                let scalar = value.split_once(" #").map_or(value, |(s, _)| s).trim();
+                let version = ['\'', '"']
+                    .into_iter()
+                    .find_map(|q| scalar.strip_prefix(q)?.strip_suffix(q))
+                    .unwrap_or(scalar);
+                assert_eq!(
+                    version,
+                    PYTHON_PIN,
+                    "{}:{}: python-version",
+                    path.display(),
+                    i + 1
+                );
+                declarations += 1;
+            }
+        }
+        assert!(declarations > 0, "no workflow declares python-version");
+    }
+
     /// The code that decides the skip, and holds the Python pin, is itself an input: a change to
     /// the judge runs the judged.
     #[test]
