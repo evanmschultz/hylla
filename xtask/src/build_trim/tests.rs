@@ -260,7 +260,9 @@ fn scoped_policies_trim_then_empty_only_the_selected_build() {
         if !empty {
             assert!(all_exist(&old));
         }
-        let code = run(true).unwrap();
+        let code = run(true)
+            .map_err(|e| crate::lane_cleanup::explain_lock_error(&root, e))
+            .unwrap();
         assert_eq!(code, 0);
         assert!(none_exist(&old));
         if empty {
