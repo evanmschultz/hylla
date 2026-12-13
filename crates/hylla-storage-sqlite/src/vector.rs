@@ -2195,6 +2195,43 @@ impl VectorIndex for SqliteStorage {
         }
     }
 
+    async fn vectorless_node_count(
+        &self,
+        scope: Option<&Scope>,
+    ) -> Result<Option<u64>, StorageError> {
+        // CASE avoids reading any nodes once the existence probe finds a vector.
+        macro_rules! count_if_vectorless {
+            ($filter:literal) => {
+                per_layout!(|w| concat!(
+                    "SELECT CASE WHEN EXISTS (SELECT 1 FROM node_embeddings WHERE ",
+                    $filter,
+                    w::open!(),
+                    ") THEN NULL ELSE (SELECT count(*) FROM nodes WHERE ",
+                    $filter,
+                    w::open!(),
+                    ") END"
+                ))
+            };
+        }
+        const SCOPED: PerLayout =
+            count_if_vectorless!("scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND ");
+        const ALL: PerLayout = count_if_vectorless!("");
+        let layout = self.layout();
+        let scope = scope.cloned();
+        self.conn
+            .with_read(move |conn| {
+                let count: Option<i64> = match scope.as_ref() {
+                    Some(scope) => {
+                        conn.query_row(SCOPED.get(layout), scope_columns(scope), |row| row.get(0))?
+                    }
+                    None => conn.query_row(ALL.get(layout), [], |row| row.get(0))?,
+                };
+                count.map(crate::reads::row_count).transpose()
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
     /// One primary-key lookup per id; see [`VECTOR_OPEN_AT_SQL`].
     ///
     /// # Errors
@@ -3663,6 +3700,34 @@ mod tests {
             "scores must be strictly monotone-decreasing with distance: {:?}",
             hits.iter().map(|h| h.score).collect::<Vec<_>>()
         );
+    }
+
+    #[tokio::test]
+    async fn vectorless_node_count_tracks_scoped_and_unscoped_reads() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("fixture", "main").unwrap();
+        let other = ArtifactRef::new("fixture", "pending").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let pending = Scope::Artifact(other.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("item").build();
+        let other_id = NodeIdBuilder::new(&other).segment("item").build();
+        seed_node(&storage, &scope, &id).await;
+        seed_node(&storage, &pending, &other_id).await;
+        assert_eq!(storage.vectorless_node_count(None).await.unwrap(), Some(2));
+        storage
+            .upsert_node_embedding(&scope, &id, s1(), &[1.0; TEST_DIM])
+            .await
+            .unwrap();
+        for (filter, expected) in [
+            (None, None),
+            (Some(&scope), None),
+            (Some(&pending), Some(1)),
+        ] {
+            assert_eq!(
+                storage.vectorless_node_count(filter).await.unwrap(),
+                expected
+            );
+        }
     }
 
     #[tokio::test]

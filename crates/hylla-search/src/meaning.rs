@@ -212,27 +212,32 @@ impl Limited {
     }
 }
 
-/// The store-side check made before any query is embedded: a store that backs
-/// no vector index holds no vectors, and then every node in `scope` lacks one.
-/// `None` when the store backs vectors.
+/// Counts missing embeddings only when no vector can answer in the requested scope.
 async fn no_vectors(
     storage: &dyn Storage,
     scope: Option<&Scope>,
 ) -> Result<Option<(EmbedFailure, Option<u64>)>, SearchError> {
-    if storage.vector().is_some() {
-        return Ok(None);
-    }
-    let counts = storage
-        .node_counts(NodeQuery {
-            scope: scope.cloned(),
-            ..Default::default()
-        })
-        .await?;
-    let missing = counts.iter().map(|count| count.nodes).sum();
+    let (missing, cause) = if let Some(index) = storage.vector() {
+        let Some(count) = index.vectorless_node_count(scope).await? else {
+            return Ok(None);
+        };
+        (count, "the search scope has no vectors")
+    } else {
+        let counts = storage
+            .node_counts(NodeQuery {
+                scope: scope.cloned(),
+                ..Default::default()
+            })
+            .await?;
+        (
+            counts.iter().map(|count| count.nodes).sum(),
+            "this store serves no vectors",
+        )
+    };
     Ok(Some((
         EmbedFailure {
             kind: LimitedKind::NoVectors,
-            cause: "this store serves no vectors".to_owned(),
+            cause: cause.to_owned(),
         },
         Some(missing),
     )))
@@ -249,6 +254,8 @@ async fn embed_unless_vectorless<E: QueryEmbedder + Sync + ?Sized>(
     if let Some(vectorless) = no_vectors(storage, scope).await? {
         return Ok(Err(vectorless));
     }
+    // A model response of the wrong width remains a loud storage error in either
+    // search mode, not a limited page (card 0f26d5ab-136e-4dc8-b7f5-9787e07c87b2).
     Ok(embedder
         .embed_query(text)
         .await
@@ -398,7 +405,7 @@ pub enum MatchVia {
 pub struct MatchReason {
     /// Keyword or vector.
     pub via: MatchVia,
-    /// That half's score for the hit, on the shared fused range.
+    /// That half's score for the hit, before fusion.
     pub score: f32,
 }
 
@@ -1007,6 +1014,64 @@ mod tests {
             answers[0], answers[1],
             "the model's state changed the answer"
         );
+    }
+
+    #[tokio::test]
+    async fn vectors_in_another_scope_do_not_hide_missing_embeddings() {
+        let storage = fixture().await;
+        let branch = ArtifactRef::new("github.com/hylla-io/meaning-fixture", "pending").unwrap();
+        let pending = Scope::Artifact(branch.clone());
+        let mut nodes = two_nodes();
+        for node in &mut nodes {
+            node.core.id = NodeIdBuilder::new(&branch)
+                .segment(node.core.name.as_str())
+                .build();
+            node.core.scope = pending.clone();
+        }
+        storage
+            .apply(ChangeSet {
+                scope: pending.clone(),
+                evict_file_paths: Vec::new(),
+                nodes,
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed branch without embeddings");
+        let query = SearchQuery {
+            scope: Some(pending.clone()),
+            ..keyword_query()
+        };
+        let blend = shipped_default_weights();
+        let model = works();
+        let k = NonZeroU32::new(4).unwrap();
+        let mode = VectorSearchMode::Exact;
+        let meaning = meaning_search(&storage, &model, query.clone(), k, mode, &blend, now())
+            .await
+            .expect("meaning search");
+        let mixed = mixed_page(
+            &storage,
+            &model,
+            MixedRequest {
+                scope: pending,
+                query,
+                k,
+                mode,
+                now: now(),
+            },
+            &blend,
+            |_| true,
+        )
+        .await
+        .expect("mixed search");
+        for mark in [meaning.limited, mixed.limited] {
+            let mark = mark.expect("branch without embeddings needs a limited mark");
+            assert_eq!(mark.kind, LimitedKind::NoVectors);
+            assert_eq!(mark.not_embedded_yet, Some(2));
+        }
+        assert_eq!(meaning.page.items.len(), 1);
+        assert_eq!(meaning.page.items[0].name.as_str(), "tokenizer");
+        assert_eq!(mixed.page.items.len(), 1);
+        assert_eq!(mixed.page.items[0].hit.name.as_str(), "tokenizer");
     }
 
     /// The one adapter names the kind of each failure: no route is a broken

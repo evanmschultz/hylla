@@ -12,6 +12,65 @@ use serde_json::Value;
 use crate::settings_rows;
 
 #[tokio::test]
+async fn mixed_search_refuses_a_structural_only_artifact() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let data = dir.path().join("data");
+    let db = dir.path().join("corpus.db");
+    settings_rows::declare_corpus(&data, db.to_str().expect("utf8 corpus path"));
+    settings_rows::declare_embedding(&data);
+    let id = "github.com/hylla-io/structural-search";
+    let artifact = ArtifactRef::new(id, "main").expect("artifact");
+    let storage = SqliteStorage::open_local(&db).await.expect("open corpus");
+    Storage::ensure_schema(&storage).await.expect("schema");
+    let node = hylla_test_support::fixtures::make_node(&artifact, "needle", 1);
+    storage
+        .apply(hylla_test_support::fixtures::make_changeset(
+            Scope::Artifact(artifact.clone()),
+            vec![node],
+        ))
+        .await
+        .expect("seed searchable node");
+    storage
+        .upsert_artifact(
+            &artifact,
+            &hylla_storage::ArtifactMeta {
+                display_name: "fixture".into(),
+                latest_version: Snapshot::new(1),
+                split_label: None,
+                structural_only: true,
+            },
+        )
+        .await
+        .expect("label artifact");
+    drop(storage);
+
+    let output = settings_rows::hylla(&data)
+        .args([
+            "search",
+            "needle",
+            "--mode",
+            "mixed",
+            "--limit",
+            "10",
+            "--artifact-id",
+            id,
+            "--branch",
+            "main",
+        ])
+        .output()
+        .expect("run mixed search");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "mixed search must refuse: {output:?}"
+    );
+    assert!(
+        stderr.contains("structural-only") && stderr.contains(id),
+        "{stderr}"
+    );
+}
+
+#[tokio::test]
 async fn default_search_drains_every_identity_and_explicit_limit_reports_the_cut() {
     let dir = tempfile::tempdir().expect("fixture root");
     let data = dir.path().join("data");

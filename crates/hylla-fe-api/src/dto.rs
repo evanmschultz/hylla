@@ -664,6 +664,8 @@ pub struct SearchAnswer {
     /// The hits.
     #[serde(flatten)]
     pub page: hylla_model::Page<hylla_search::RankedHit>,
+    /// True when the approximate vector index answered, even if it found no hits.
+    pub approximate: bool,
     /// Set when vector or mixed mode could not run its meaning search: the
     /// hits are then keyword hits, and this says why. Omitted otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -676,8 +678,10 @@ impl SearchAnswer {
     pub fn of(
         page: hylla_model::Page<hylla_model::SearchHit>,
         limited: Option<hylla_search::Limited>,
+        approximate: bool,
     ) -> Self {
         Self {
+            approximate,
             page: hylla_model::Page {
                 items: page.items.into_iter().map(Into::into).collect(),
                 next_cursor: page.next_cursor,

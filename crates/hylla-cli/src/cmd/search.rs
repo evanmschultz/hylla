@@ -197,8 +197,15 @@ async fn execute_mixed<E: hylla_search::QueryEmbedder + Sync + ?Sized>(
             "--mode mixed needs --artifact-id and --branch: it ranks within one artifact"
         );
     };
-    let scope =
-        Scope::Artifact(ArtifactRef::new(artifact_id, branch).context("--artifact-id/--branch")?);
+    let artifact = ArtifactRef::new(artifact_id, branch).context("--artifact-id/--branch")?;
+    match storage.get_artifact(&artifact).await {
+        Ok(meta) if meta.structural_only => {
+            anyhow::bail!("{artifact} was ingested structural-only; use --mode keyword")
+        }
+        Ok(_) | Err(hylla_storage::StorageError::ArtifactNotFound(_)) => {}
+        Err(error) => return Err(error).context("read artifact metadata for mixed search"),
+    }
+    let scope = Scope::Artifact(artifact);
     let now = Snapshot::new(
         storage
             .graph_head(Some(scope.clone()))
