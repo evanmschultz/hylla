@@ -1,10 +1,10 @@
 # hylla-chat-client — ONE `[providers.<key>]` declaration → an OpenAI-compatible client.
 #
-# Its own crate because neither host may hold it: hylla-mcp may not reach hylla-runtime (DL-186
+# Its own crate because neither host may hold it: hylla-mcp may not reach hylla-runtime (the
 # mint guard), and hylla-llm takes no hylla-config edge. Sits below both, like hylla-agent-skill.
 [package]
 name = "hylla-chat-client"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
