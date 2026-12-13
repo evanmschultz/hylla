@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { desktop } from "@/features/kanban/desktop.test-support";
 import { BoardRequestPending } from "@/lib/remote/boardTransfer";
+import { endPairing, linkStatus, setLinkStatus } from "@/lib/remote/linkStatus";
 import { setRemoteInvoker } from "@/mobile/ipc/routes";
 import { loadNoticeBoard } from "@/modules/notices/open";
 import { clearMocks } from "@tauri-apps/api/mocks";
@@ -35,12 +36,18 @@ it("does not exhaust retries when the previous board request is still pending", 
   }
 });
 
-it("opening a notice leaves a stopped reader stopped", async () => {
+it.each([
+  "reconnect",
+  "backoff",
+])("a notice probes a stopped reader without a watcher after %s", async (recovery) => {
   vi.useFakeTimers();
-  let down = true;
+  const previous = linkStatus();
+  setLinkStatus("live");
+  const failure = "The desktop could not read the board.";
+  let down = false;
   const d = desktop({
     hylla_kanban_board: () => {
-      if (down) throw "The desktop could not read the board.";
+      if (down) throw failure;
       return { columns: [], runs: [], cards: [], free_cards: [] };
     },
   });
@@ -48,22 +55,38 @@ it("opening a notice leaves a stopped reader stopped", async () => {
     throw new Error("unused");
   });
   const reader = sharedBoardReader();
-  const stop = reader.watch(() => {}, 1000);
+  const marks = () => d.calls("hylla_kanban_board_mark").length;
   try {
-    await vi.advanceTimersByTimeAsync(60_000);
+    await loadNoticeBoard();
+    down = true;
+    for (let i = 0; i < 3; i++) expect(await reader.refresh()).toBe(false);
+    expect(reader.current.stale).toBe(true);
     expect(reader.current.retryStopped).toBe(true);
-    expect(d.calls("hylla_kanban_board_since")).toHaveLength(3);
+    setLinkStatus("live");
+    await expect(loadNoticeBoard()).rejects.toThrow(failure);
+    expect(marks()).toBe(4);
+    if (recovery === "reconnect") {
+      setLinkStatus("lost");
+      setLinkStatus("live");
+    } else {
+      await vi.advanceTimersByTimeAsync(8000);
+    }
+    expect(marks()).toBe(4);
+    await expect(loadNoticeBoard()).rejects.toThrow(failure);
+    expect(marks()).toBe(5);
+    expect(reader.current.retryStopped).toBe(true);
     down = false;
-    await expect(loadNoticeBoard()).rejects.toThrow(
-      "The desktop could not read the board.",
-    );
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(reader.current.retryStopped).toBe(true);
-    expect(d.calls("hylla_kanban_board_since")).toHaveLength(3);
-    expect(await reader.retry()).toBe(true);
+    await vi.advanceTimersByTimeAsync(7999);
+    await expect(loadNoticeBoard()).rejects.toThrow(failure);
+    expect(marks()).toBe(5);
+    await vi.advanceTimersByTimeAsync(1);
+    await Promise.all([loadNoticeBoard(), loadNoticeBoard()]);
+    expect(marks()).toBe(6);
     expect(reader.current.retryStopped).toBe(false);
+    expect(reader.current.stale).toBe(false);
   } finally {
-    stop();
+    endPairing();
+    setLinkStatus(previous);
     setRemoteInvoker(null);
     clearMocks();
     vi.useRealTimers();

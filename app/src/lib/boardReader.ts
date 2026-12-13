@@ -49,7 +49,12 @@ import type { HyllaClient, KanbanBoard, KanbanCardRead } from "@/lib/hylla";
 import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import { keptMap, keptSet } from "@/lib/keptEntries";
 import { BoardRequestPending } from "@/lib/remote/boardTransfer";
-import { onLinkStatus, onPairingEnd } from "@/lib/remote/linkStatus";
+import {
+  linkStatus,
+  liveLinkGeneration,
+  onLinkStatus,
+  onPairingEnd,
+} from "@/lib/remote/linkStatus";
 import { boardUsesPhoneLink, isLinkFailure } from "@/mobile/ipc/routes";
 
 export interface BoardReadState {
@@ -182,6 +187,7 @@ export class BoardReader {
   private forceAgain = false;
   private consecutiveFailures = 0;
   private retryAfter = 0;
+  private attemptedLink = 0;
   private readonly watchers = new Map<symbol, Watcher>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private timerMs: number | null = null;
@@ -304,6 +310,7 @@ export class BoardReader {
     const outcome = await this.tick(
       mode === "deliberate" &&
         (this.state.retryStopped === true || Date.now() < this.retryAfter),
+      mode === "notice",
     );
     if (!outcome.ok)
       throw outcome.err instanceof Error
@@ -618,14 +625,26 @@ export class BoardReader {
    * asked for mid-read runs once that one ends, since the running one may
    * predate the change the caller made.
    */
-  private tick(force: boolean): Promise<Outcome> {
+  private tick(force: boolean, notice = false): Promise<Outcome> {
     if (this.ended) return Promise.resolve(this.endedOutcome());
     if (this.running !== null) {
       if (force) this.forceAgain = true;
       return this.running;
     }
-    if (!force && (this.state.retryStopped || Date.now() < this.retryAfter))
+    const now = Date.now();
+    const link = liveLinkGeneration();
+    if (this.state.retryStopped) {
+      const reconnected =
+        link !== this.attemptedLink && linkStatus() === "live";
+      if (!force && !(notice && (reconnected || now >= this.retryAfter)))
+        return Promise.resolve({ ok: false, err: this.state.error });
+      // Even a pending request or a lost link spends this probe. Only a
+      // matched board restarts polling; another notice waits its turn.
+      this.retryAfter = now + this.backoffMs();
+    } else if (!force && now < this.retryAfter) {
       return Promise.resolve({ ok: false, err: this.state.error });
+    }
+    this.attemptedLink = link;
     const running = this.pass(force).finally(() => {
       this.running = null;
       if (this.forceAgain) {
@@ -736,6 +755,12 @@ export class BoardReader {
     return whole;
   }
 
+  private backoffMs(): number {
+    return (
+      (this.declaredMs ?? 1000) * 2 ** Math.min(this.consecutiveFailures, 3)
+    );
+  }
+
   private async pass(force: boolean): Promise<Outcome> {
     await this.loadSaved();
     await this.declared();
@@ -826,10 +851,7 @@ export class BoardReader {
         return { ok: false, err };
       if (boardUsesPhoneLink() && !failedOnLink(err)) {
         this.consecutiveFailures++;
-        this.retryAfter =
-          Date.now() +
-          (this.declaredMs ?? 1000) *
-            2 ** Math.min(this.consecutiveFailures, 3);
+        this.retryAfter = Date.now() + this.backoffMs();
       }
       const retryStopped = this.consecutiveFailures >= 3;
       const error = boardReadFailure(err);
