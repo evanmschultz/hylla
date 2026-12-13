@@ -86,6 +86,7 @@ fn shell(session: &str) -> Open {
         space: None,
         name: None,
         name_max_chars: None,
+        requested_space: None,
     }
 }
 

@@ -30,7 +30,7 @@ const CLIENT_NAME: &str = "orchestrator-policy-test";
 
 /// Every tool [`CEILING`] keeps: the shipped orchestrator's board tools and [`ADDED`]. The corpus
 /// reads carry the full authority triple; the board tools and skill list touch no corpus.
-const KEPT: [&str; 50] = [
+const KEPT: [&str; 51] = [
     "hylla_agent_launch",
     "hylla_assignment_report",
     "hylla_assignment_set",
@@ -81,8 +81,9 @@ const KEPT: [&str; 50] = [
     "hylla_skill_run",
     "hylla_terminal_close",
     "hylla_terminal_list",
+    "hylla_terminal_start",
 ];
-const UNPINNED: [&str; 40] = [
+const UNPINNED: [&str; 41] = [
     "hylla_agent_launch",
     "hylla_assignment_report",
     "hylla_assignment_set",
@@ -123,9 +124,10 @@ const UNPINNED: [&str; 40] = [
     "hylla_skill_list",
     "hylla_terminal_close",
     "hylla_terminal_list",
+    "hylla_terminal_start",
 ];
 /// The kept tools only an unbound serve answers.
-const ORCHESTRATOR_ONLY: [&str; 28] = [
+const ORCHESTRATOR_ONLY: [&str; 29] = [
     "hylla_agent_launch",
     "hylla_assignment_set",
     "hylla_board_agents",
@@ -154,6 +156,7 @@ const ORCHESTRATOR_ONLY: [&str; 28] = [
     "hylla_question_ask",
     "hylla_terminal_close",
     "hylla_terminal_list",
+    "hylla_terminal_start",
 ];
 /// The reads [`CEILING`] adds to the shipped orchestrator ceiling. The shipped one keeps no corpus
 /// read, so a launched orch's board connection binds no corpus; a mint here pins them.

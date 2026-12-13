@@ -126,7 +126,7 @@ fn a_daemon_with_no_handler_refuses_as_not_hosted() {
 /// after the header. The large body keeps the send in progress for the early refusal.
 #[test]
 fn a_daemon_that_does_not_know_the_ended_tag_is_too_old() {
-    const OLD_REFUSAL: &str = "the session daemon cannot read a frame on this connection: unknown frame tag 53; any session keeps running";
+    const OLD_REFUSAL: &str = "the session daemon cannot read a frame on this connection: unknown frame tag 55; any session keeps running";
     for (read_body, short_id) in [
         (true, "abc234".to_owned()),
         (false, "a".repeat(1024 * 1024)),
@@ -145,7 +145,7 @@ fn a_daemon_that_does_not_know_the_ended_tag_is_too_old() {
             ));
             let mut header = [0; 5];
             stream.read_exact(&mut header).expect("the ended header");
-            assert_eq!(header[0], 53, "the ended tag on the wire");
+            assert_eq!(header[0], 55, "the ended tag on the wire");
             if read_body {
                 let mut body = [0; br#"{"short_id":"abc234"}"#.len()];
                 let len = u32::try_from(body.len()).expect("small ask");

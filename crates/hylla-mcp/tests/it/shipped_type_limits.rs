@@ -169,16 +169,16 @@ fn the_researcher_and_orch_limits_hold_board_tools_only() {
     }
 }
 
-/// The tools that launch agents and list or close the desktop's terminals. The agent type's
-/// limit alone decides who calls them.
-const TERMINAL_TOOLS: [&str; 3] = [
+/// The tools that launch agents and start, list or close the desktop's terminals.
+const TERMINAL_TOOLS: [&str; 4] = [
     "hylla_agent_launch",
     "hylla_terminal_close",
     "hylla_terminal_list",
+    "hylla_terminal_start",
 ];
 
-/// Only the shipped orchestrator limit, which the shipped orch type names, keeps the tools that
-/// launch agents and list or close terminals; every other shipped limit drops them.
+/// Only the shipped orchestrator limit, which the shipped orch type names, keeps
+/// [`TERMINAL_TOOLS`]; every other shipped limit drops them.
 ///
 /// Red: in `seed/lagom_policies.json`, drop `"hylla_terminal_close": { "presence": "keep" }`
 /// from the `orchestrator` limit.

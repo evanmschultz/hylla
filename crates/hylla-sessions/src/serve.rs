@@ -17,7 +17,10 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 
 use crate::ingest::IngestSlot;
-use crate::proto::{AgentEndedAnswer, AgentEndedAsk, AgentLaunchAnswer, AgentLaunchAsk, Exited};
+use crate::proto::{
+    AgentEndedAnswer, AgentEndedAsk, AgentLaunchAnswer, AgentLaunchAsk, Exited, TerminalStartAnswer,
+    TerminalStartAsk,
+};
 
 /// The first argument that turns an app's executable into the daemon; what
 /// follows it is this crate's own command line.
@@ -67,6 +70,7 @@ pub struct HookContext<'a> {
     socket: &'a Path,
     start: Start,
     launches: LaunchSlot,
+    terminal_starts: TerminalStartSlot,
     ingests: IngestSlot,
     exits: ExitSlot,
     endeds: EndedSlot,
@@ -100,6 +104,11 @@ impl HookContext<'_> {
     /// This daemon's slot for the launch handler; see [`LaunchSlot`].
     pub fn launch_slot(&self) -> LaunchSlot {
         self.launches.clone()
+    }
+
+    /// This daemon's host for named terminal starts.
+    pub fn terminal_start_slot(&self) -> TerminalStartSlot {
+        self.terminal_starts.clone()
     }
 
     /// This daemon's slot for the ingest handler; see [`IngestSlot`].
@@ -165,6 +174,34 @@ impl EndedSlot {
     /// The handler, once one is set.
     pub(crate) fn get(&self) -> Option<&EndedHandler> {
         self.0.get()
+    }
+}
+
+/// The core that answers terminal starts on the asking connection's thread.
+pub trait TerminalStartHost: Send + Sync {
+    fn terminal_start(&self, ask: TerminalStartAsk) -> TerminalStartAnswer;
+}
+
+/// A daemon with no terminal host refuses the ask before doing any work.
+#[derive(Clone, Default)]
+pub struct TerminalStartSlot(Arc<OnceLock<Box<dyn TerminalStartHost>>>);
+
+impl TerminalStartSlot {
+    pub fn answer_with(
+        &self,
+        host: Box<dyn TerminalStartHost>,
+    ) -> Result<(), Box<dyn TerminalStartHost>> {
+        self.0.set(host)
+    }
+
+    pub(crate) fn answer(&self, ask: TerminalStartAsk) -> TerminalStartAnswer {
+        match self.0.get() {
+            Some(host) => host.terminal_start(ask),
+            None => TerminalStartAnswer::Refused {
+                code: crate::proto::NOT_HOSTED_CODE.to_owned(),
+                words: "this terminal service hosts no core; nothing was started".to_owned(),
+            },
+        }
     }
 }
 
@@ -385,7 +422,13 @@ fn run_hook(
     socket: &Path,
     start: Start,
     wait: HookWait,
-    (launches, ingests, exits, endeds): (LaunchSlot, IngestSlot, ExitSlot, EndedSlot),
+    (launches, terminal_starts, ingests, exits, endeds): (
+        LaunchSlot,
+        TerminalStartSlot,
+        IngestSlot,
+        ExitSlot,
+        EndedSlot,
+    ),
 ) -> Option<Kept> {
     let log = wait.log;
     // No room in the channel: once the wait has given up, the hook's send
@@ -400,6 +443,7 @@ fn run_hook(
                     socket: &socket,
                     start,
                     launches,
+                    terminal_starts,
                     ingests,
                     exits,
                     endeds,
@@ -529,6 +573,7 @@ fn serve_waiting(
             wait,
             (
                 daemon.launch_slot(),
+                daemon.terminal_start_slot(),
                 daemon.ingest_slot(),
                 daemon.exit_slot(),
                 daemon.ended_slot(),

@@ -23,10 +23,10 @@ use hylla_fe_api::{
     resolve_content_embedding_runtime, ArtifactSummary, AuditDb, Author, CardAnswerOutcome,
     CardAnswerRequest, EnrichmentCoverage, FeApi, FeError, FlowView, FlowViewQuery, GraphStep,
     GraphStepQuery, GraphView, GraphViewQuery, IngestChoices, IngestRequest, IngestSummary,
-    IngestTypeDefaultRequest, LiveFeApi, NodeDetail, NodeSource, NodeSourceQuery, SearchRequest,
-    WorkGraph, WorkflowStartOutcome, WorkflowStartRequest, EMBED_CONTENT_ALGO,
+    IngestTypeDefaultRequest, LiveFeApi, NodeDetail, NodeSource, NodeSourceQuery, SearchAnswer,
+    SearchRequest, WorkGraph, WorkflowStartOutcome, WorkflowStartRequest, EMBED_CONTENT_ALGO,
 };
-use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit};
+use hylla_model::{ArtifactRef, NodeId, Scope};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{HarnessProfile, SettingsDb, SettingsError};
 use hylla_storage::{GraphHead, Storage};
@@ -290,7 +290,7 @@ pub async fn hylla_graph_step(
     graph_step_impl(&state, query).await
 }
 
-async fn search_impl(state: &HyllaState, query: SearchRequest) -> Result<Page<SearchHit>, String> {
+async fn search_impl(state: &HyllaState, query: SearchRequest) -> Result<SearchAnswer, String> {
     state.api.search(query).await.map_err(to_wire_err)
 }
 
@@ -304,7 +304,7 @@ async fn search_impl(state: &HyllaState, query: SearchRequest) -> Result<Page<Se
 pub async fn hylla_search(
     state: State<'_, HyllaState>,
     query: SearchRequest,
-) -> Result<Page<SearchHit>, String> {
+) -> Result<SearchAnswer, String> {
     search_impl(&state, query).await
 }
 

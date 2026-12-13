@@ -235,6 +235,8 @@ pub struct LaunchRequest {
     /// opened in a space from every other client until its opener lets go, so no client takes
     /// the tab over before the line is typed.
     pub space: String,
+    /// The desktop destination, only when the caller chose one.
+    pub requested_space: Option<String>,
     /// The id of the agent's type.
     pub agent_type: String,
     /// The agent's declared name, or `None` when the save is to draw one.
@@ -556,6 +558,7 @@ pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launc
         socket,
         session,
         space,
+        requested_space,
         agent_type,
         name,
         start_folder,
@@ -658,6 +661,7 @@ pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launc
         rows: terminal.rows,
         ring_bytes: terminal.ring_bytes,
         space: Some(space),
+        requested_space,
         name: Some(receipt.name.clone()),
         name_max_chars: Some(terminal.name_max_chars),
     };
