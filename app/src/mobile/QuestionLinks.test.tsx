@@ -107,6 +107,17 @@ describe("useOpenBoardOnLinkedQuestion", () => {
 });
 
 describe("QuestionLinks", () => {
+  it("delivers Camera pairing links on cold and warm starts without displaying them", async () => {
+    const offer = vi.fn();
+    native.queue.push({ kind: "pair", link: "cold-secret" });
+    const view = render(<QuestionLinks onPair={offer} />);
+    await act(async () => {});
+    expect(offer).toHaveBeenCalledWith("cold-secret");
+    await arrive({ kind: "pair", link: "warm-secret" });
+    expect(offer).toHaveBeenCalledWith("warm-secret");
+    expect(view.container.textContent).toBe("");
+  });
+
   it("a cold start's link is taken on mount and opens the board once", async () => {
     native.queue.push({ kind: "question", id: Q });
     const onOpen = vi.fn();

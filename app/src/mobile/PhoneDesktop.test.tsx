@@ -1193,13 +1193,20 @@ describe("the phone reconnects by itself", () => {
 
   it("a desktop that keeps refusing is redialled only the declared number of times, then says it refused", async () => {
     desktop.link.refusing = REFUSED;
-    boot();
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        loadApp={async () => Stub}
+        onPairAgain={() => {}}
+      />,
+    );
 
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "The computer refused this device",
+        "The computer refused this device; it may no longer be paired",
       ),
     );
+    expect(screen.getByRole("button", { name: "Pair again" })).toBeTruthy();
     expect(desktop.dials).toBe(1 + POLICY.attempts);
     await sleep(POLICY.maxMs * 4);
     expect(desktop.dials).toBe(1 + POLICY.attempts);
@@ -3273,6 +3280,23 @@ describe("a held link says what is true, and what to do about it", () => {
       expect(forget).toHaveBeenCalled();
     } finally {
       release();
+    }
+  });
+
+  it("does not blame an admitted computer while its app is loading", async () => {
+    vi.useFakeTimers();
+    const view = render(
+      <PhoneDesktop desktop={PINNED} loadApp={() => new Promise(() => {})} />,
+    );
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(desktop.link.live).toBe(true);
+      expect(screen.queryByText(/may have removed this device/i)).toBeNull();
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
     }
   });
 
