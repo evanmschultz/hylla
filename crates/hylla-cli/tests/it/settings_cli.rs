@@ -218,6 +218,10 @@ async fn agent_type_profile_settings_round_trip() {
     assert!(!reset.status.success());
     let error = String::from_utf8_lossy(&reset.stderr);
     assert!(
+        error.contains("refused to reset `agent_types/custom`; nothing was written"),
+        "{error}"
+    );
+    assert!(
         error.contains("no shipped start profile") && error.contains("set agent_types/custom"),
         "{error}"
     );

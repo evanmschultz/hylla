@@ -1927,12 +1927,17 @@ impl SettingsDb {
         let name = name.to_owned();
         self.conn().with_conn(move |conn| {
             let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
-            let mut row = agent_type_on(&tx, AgentTypeKey::Name(&name))?.ok_or_else(|| SettingsError::AgentTypeNotFound { id: name.clone() })?;
+            let mut row = agent_type_on(&tx, AgentTypeKey::Name(&name))?
+                .ok_or_else(|| SettingsError::AgentTypeNotFound { id: name.clone() })?;
             let profile = match requested {
                 Some(profile) => profile,
                 None => {
-                    let shipped = crate::agent_types::shipped_type_profile(&row.id)?.ok_or_else(|| StartRowsError::Declaration {
-                        row: "profile", reason: format!("this type has no shipped start profile; use hylla settings set agent_types/{name} '{{\"start_profile\":\"…\"}}' instead"),
+                    let shipped = crate::agent_types::shipped_type_profile(&row.id)?.ok_or_else(|| {
+                        StartRowsError::Declaration {
+                            row: "profile",
+                            reason: format!("this type has no shipped start profile; use hylla \
+                                settings set agent_types/{name} '{{\"start_profile\":\"…\"}}' instead"),
+                        }
                     })?;
                     declaration::row_name(declaration::Row::Profile, &shipped)?
                 }
@@ -1949,7 +1954,10 @@ impl SettingsDb {
                     })
                 })
             {
-                return Err(StartRowsError::Declaration { row: "profile", reason: "the start line needs a model, and neither the profile nor the agent type names one".to_owned() });
+                return Err(StartRowsError::Declaration {
+                    row: "profile",
+                    reason: "the start line needs a model, and neither the profile nor the agent type names one".to_owned(),
+                });
             }
             row.declaration.profile = profile.as_str().to_owned();
             crate::agent_types::write_declaration(&tx, Some(&row.id), &row.declaration, util::now_rfc3339()?)?;
