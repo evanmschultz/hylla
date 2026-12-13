@@ -66,16 +66,22 @@ impl Daemon {
     /// With its log, and the log of any daemon it starts, written to `log`.
     fn start_logged(socket: &Path, fault: Option<&str>, log: &Path) -> Self {
         let log = std::fs::File::create(log).expect("the log file");
-        Self::spawn(socket, fault, "2000", Stdio::from(log))
+        Self::spawn(BIN, socket, fault, "2000", Stdio::from(log))
     }
 
     /// With `open_timeout_ms` as the bound on a connection's request.
     fn start_with(socket: &Path, fault: Option<&str>, open_timeout_ms: &str) -> Self {
-        Self::spawn(socket, fault, open_timeout_ms, Stdio::inherit())
+        Self::spawn(BIN, socket, fault, open_timeout_ms, Stdio::inherit())
     }
 
-    fn spawn(socket: &Path, fault: Option<&str>, open_timeout_ms: &str, stderr: Stdio) -> Self {
-        let mut cmd = Command::new(BIN);
+    fn spawn(
+        exe: &str,
+        socket: &Path,
+        fault: Option<&str>,
+        open_timeout_ms: &str,
+        stderr: Stdio,
+    ) -> Self {
+        let mut cmd = Command::new(exe);
         cmd.args(["serve", "--socket"])
             .arg(socket)
             .args([
@@ -414,6 +420,14 @@ fn proc_exit(pid: u32, flags: u16) -> libc::kevent {
     }
 }
 
+/// Keep both daemon launches off removable storage even if TMPDIR points there.
+fn local_daemon() -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir_in("/private/tmp").expect("local daemon directory");
+    let exe = dir.path().join("hylla-sessions");
+    std::fs::copy(BIN, &exe).expect("copy the daemon with its execute permission");
+    (dir, exe.to_str().expect("local daemon path").to_owned())
+}
+
 fn socket_dir() -> tempfile::TempDir {
     // Short: a unix socket path is capped near 104 bytes on macOS.
     tempfile::Builder::new()
@@ -449,9 +463,16 @@ fn request(timeout_ms: u64) -> Handover {
 }
 
 fn hand_over(socket: &Path, timeout_ms: u64) -> Result<u32, ClientError> {
+    hand_over_to(BIN, socket, timeout_ms)
+}
+
+fn hand_over_to(exe: &str, socket: &Path, timeout_ms: u64) -> Result<u32, ClientError> {
     hylla_sessions::handover(
         socket,
-        &request(timeout_ms),
+        &Handover {
+            exe: exe.into(),
+            ..request(timeout_ms)
+        },
         Duration::from_millis(timeout_ms) * 2 + TIMEOUT,
     )
 }
@@ -1331,7 +1352,8 @@ fn seventy_sessions_all_move() {
 fn a_closed_shell_still_running_is_forgotten_when_it_ends_in_the_new_daemon() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
-    let mut old = Daemon::start(&socket, None);
+    let (_program_dir, exe) = local_daemon();
+    let mut old = Daemon::spawn(&exe, &socket, None, "2000", Stdio::inherit());
     let release = dir.path().join("release");
     fifo(&release);
     // The shell reads EOF when this handle drops, including on unwind.
@@ -1354,7 +1376,7 @@ fn a_closed_shell_still_running_is_forgotten_when_it_ends_in_the_new_daemon() {
     });
     assert!(alive(pid), "the shell was meant to ignore its hang-up");
     drop(stubborn);
-    let new_pid = hand_over(&socket, 10_000).expect("the handover");
+    let new_pid = hand_over_to(&exe, &socket, 10_000).expect("the handover");
     let _new = Adopted::new(new_pid);
     old.handed_over();
     assert!(alive(pid), "the handover ended a closed shell early");
@@ -1553,6 +1575,7 @@ fn a_client_that_connects_after_the_old_daemon_died_mid_handover_is_served() {
     // receive and is lost, while its session is kept. Only macOS gives the
     // mark to read, so only there must the log say the socket was bound anew;
     // elsewhere the version 1 case proves only that a new client is served.
+    let (_program_dir, exe) = local_daemon();
     let cases = [
         ("old-dies-after-fds,gc-before-fds-recv", true),
         (
@@ -1568,9 +1591,10 @@ fn a_client_that_connects_after_the_old_daemon_died_mid_handover_is_served() {
         let dir = socket_dir();
         let socket = dir.path().join("s.sock");
         let log = dir.path().join("daemons.log");
-        let mut old = Daemon::start_logged(&socket, Some(fault), &log);
+        let stderr = File::create(&log).expect("the log file");
+        let mut old = Daemon::spawn(&exe, &socket, Some(fault), "2000", Stdio::from(stderr));
         let (mut closing, pid) = prompt(&socket, "closing");
-        let asked = hand_over(&socket, 10_000);
+        let asked = hand_over_to(&exe, &socket, 10_000);
         assert!(
             asked.is_err(),
             "{case}: the old daemon died before answering: {asked:?}"
