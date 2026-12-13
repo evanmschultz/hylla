@@ -86,6 +86,7 @@ import { ArchivedLane } from "./ArchivedLane";
 import { BoardColumns } from "./BoardColumns";
 import { BoardFinder } from "./BoardFinder";
 import { BoardLayoutChoice } from "./BoardLayoutChoice";
+import { BoardTransferStatus } from "./BoardTransferStatus";
 import {
   columnLabel,
   isBoardCard,
@@ -129,7 +130,6 @@ import {
   openOn,
   useSeenQuestions,
 } from "./seen";
-import { BoardTransferStatus } from "./BoardTransferStatus";
 import { useBoardFlowDirection } from "./useBoardFlowDirection";
 import { useBoardLayout } from "./useBoardLayout";
 import { useBoardSearch } from "./useBoardSearch";
