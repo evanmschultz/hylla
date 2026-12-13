@@ -296,7 +296,7 @@ impl GitRepo {
         let tree = self.tree(&repo, files);
         repo.index_from_tree(&tree)
             .expect("setup: index from tree")
-            .write(gix::index::write::Options::default())
+            .write(gix::index::write::Options::default(), Default::default())
             .expect("setup: write index");
     }
 
