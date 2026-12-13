@@ -120,10 +120,10 @@ pub use dto::{
     KanbanSettingWords, KanbanSettingsDecision, KanbanSettingsRequest, KanbanTag,
     KanbanWaitsOnFocus, LinkLines, LinkProbeRequest, LinkRequest, LinkRequestTarget, MarkupCopy,
     MarkupOriginal, MissingEnd, NoSourceReason, NodeDetail, NodeSource, NodeSourceQuery,
-    PromptSetChoice, SearchRequest, ServerWithoutReadySignal, StepDirection, StepItem,
-    StepRelation, StepRequest, SubCardsRequest, UnservedLanguage, VectorMode, VectorRefusal,
-    WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest, parse_node_id,
-    passes_decl_level_filter,
+    PromptSetChoice, SearchAnswer, SearchMode, SearchModeName, SearchRequest,
+    ServerWithoutReadySignal, StepDirection, StepItem, StepRelation, StepRequest, SubCardsRequest,
+    UnservedLanguage, VectorMode, VectorRefusal, WorkflowEvent, WorkflowEventPage,
+    WorkflowStartOutcome, WorkflowStartRequest, parse_node_id, passes_decl_level_filter,
 };
 /// The ONE path by which `app/src-tauri` reaches the shared content-embedding
 /// resolver.

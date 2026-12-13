@@ -199,8 +199,8 @@ impl BoardEmbeddingPublication {
     ///
     /// # Errors
     /// [`BoardEmbeddingPublicationError::Storage`](crate::BoardEmbeddingPublicationError::Storage)
-    /// holding [`SqliteError::SchemaTooNew`] for a work file stamp this build does
-    /// not know, read again under the write lock; nothing is written.
+    /// holding [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an
+    /// unsupported work file stamp, read again under the write lock; nothing is written.
     pub async fn publish(
         self,
         participant: crate::BoardEmbeddingSettings,
@@ -267,7 +267,7 @@ impl SqliteStorage {
     /// This does not establish freshness against a separate settings database.
     ///
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn publish_work_embedding_accepted_attempt(
         &self,
@@ -435,7 +435,7 @@ impl SqliteStorage {
     }
 
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn checkpoint_work_embedding_result(
         &self,
@@ -488,7 +488,7 @@ impl SqliteStorage {
     }
 
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn work_embedding_result(
         &self,
@@ -515,7 +515,7 @@ impl SqliteStorage {
     /// Drains recoverable attempts without requiring the worker to remember their identities.
     ///
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn accepted_work_embedding_results(
         &self,
@@ -555,7 +555,7 @@ impl SqliteStorage {
     /// A published receipt covers only the admitted declaration and the current node anchor.
     ///
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn work_embedding_coverage(
         &self,
@@ -634,7 +634,7 @@ impl SqliteStorage {
     /// Relinquishes only this live ownership token without losing recovery data or epoch history.
     ///
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn release_work_embedding_job(
         &self,
@@ -681,7 +681,7 @@ impl SqliteStorage {
     }
 
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn claim_work_embedding_job(
         &self,
@@ -717,7 +717,7 @@ impl SqliteStorage {
     }
 
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn renew_work_embedding_job(
         &self,
@@ -754,7 +754,7 @@ impl SqliteStorage {
     }
 
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn validate_work_embedding_job_fence(
         &self,
@@ -778,7 +778,7 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// Refuses uninitialized Work stores, malformed scopes and database failures.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn admit_work_embedding_job(
         &self,
