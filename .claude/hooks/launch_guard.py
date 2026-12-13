@@ -327,6 +327,24 @@ def _command(words: list[str]):
     return None, False
 
 
+def _terminal_args(name: str, args: list[str], here: str) -> list[str]:
+    if name == "hylla":
+        return args
+    if (name != "cargo" or not here or args[:1] != ["run"] or args[3:4] != ["--"]
+            or tuple(args[1:3]) not in {("-p", "hylla-cli"), ("--package", "hylla-cli"),
+                                         ("--bin", "hylla")}):
+        return []
+    # A same-named package in another workspace is not this CLI.
+    directory = os.path.realpath(here)
+    while not os.path.exists(os.path.join(directory, "Cargo.toml")):
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            return []
+        directory = parent
+    root = os.path.realpath(os.path.join(os.path.dirname(__file__), "../.."))
+    return args[4:] if directory in (root, os.path.join(root, "crates/hylla-cli")) else []
+
+
 def _judge_words(words: list[str], cwd: str, depth: int, heredocs: dict, here: str,
                  restriction: str | None, piped: bool = False) -> str | None:
     """Why one command's words break a rule, the text it hands to a shell included, or None.
@@ -350,8 +368,8 @@ def _judge_words(words: list[str], cwd: str, depth: int, heredocs: dict, here: s
                 why = _judge_words(sub[:end], cwd, depth + 1, heredocs, here, restriction)
                 if why:
                     return why
-    if restriction and name == "hylla":
-        commands = [arg for arg in args if arg != "--json"]
+    if restriction:
+        commands = [arg for arg in _terminal_args(name, args, here) if arg != "--json"]
         for path, tool in TERMINAL_TOOLS.items():
             if tuple(commands[:len(path)]) == path:
                 return f"Refused ({restriction}). Use the board tool {tool} instead."

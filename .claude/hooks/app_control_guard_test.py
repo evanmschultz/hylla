@@ -830,6 +830,28 @@ def wiring_cases(d: Data, failures: list[str]) -> None:
                                     f"git checkout {agent}: -> {got}")
 
 
+def cargo_terminal_cases(failures: list[str]) -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        other = Path(temp)
+        (other / 'Cargo.toml').write_text('[package]\nname="hylla"\nversion="0.1.0"\n')
+        for action, tool in [('launch', 'hylla_agent_launch'),
+                             ('terminal close', 'hylla_terminal_close'),
+                             ('terminal start', 'hylla_terminal_start')]:
+            for selector in ('-p hylla-cli', '--package hylla-cli', '--bin hylla'):
+                command = f'cargo run {selector} -- {action}'
+                for role, cwd, text, want in [
+                    ('builder', REPO, command, f"Refused (agent type 'builder'). Use the board tool {tool} instead."),
+                    ('orch', REPO, command, ''), ('builder', other, command, ''),
+                    ('builder', REPO, f'printf "%s" "{command}"', ''),
+                    ('builder', REPO, f'cargo run --bin other -- {action}', ''),
+                    ('builder', REPO, f'cargo run -p other -- {action}', ''),
+                    ('builder', REPO, f'cargo run {selector} -- terminal list', ''),
+                ]:
+                    got = reason(text, cwd=cwd, env={**os.environ, 'HYLLA_AGENT_TYPE': role})
+                    if got != want:
+                        failures.append(f'{role} {cwd} {text}: expected {want!r}, got {got!r}')
+
+
 def terminal_cases(failures: list[str]) -> None:
     for role, helper, allowed in [('orch', '', True), ('builder', '', False),
                                   ('orch', 'helper', False), ('unknown', '', False),
@@ -854,6 +876,7 @@ def terminal_cases(failures: list[str]) -> None:
 def main() -> int:
     failures: list[str] = []
     terminal_cases(failures)
+    cargo_terminal_cases(failures)
     for command in DENIED_BY_NAME:
         if bash(command) != "deny":
             failures.append(f"should DENY: {command}")
