@@ -1384,6 +1384,28 @@ async fn preview_of_a_type_with_a_name_shows_the_name() {
     assert!(!root.has_run_folder(), "nothing was minted");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_type_profile_settings_select_the_default_preview() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    let set = root.run(&[
+        "settings",
+        "set",
+        "agent_types/builder",
+        r#"{"start_profile":"codex"}"#,
+    ]);
+    assert!(set.status.success(), "{}", stderr_of(&set));
+    let out = root.run(&["--json", "launch", "builder", "--name=ana", "--preview"]);
+    // The fixture provides claude, not codex. Selection still produces a preview.
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_of(&out));
+    let report: Value = serde_json::from_slice(&out.stdout).expect("preview JSON");
+    assert_eq!(report["outcome"], "preview");
+    assert_eq!(report["profile"], "codex");
+    assert_eq!(report["type_profile"], "codex");
+    assert_eq!(report["words"][0]["component"], "codex-program");
+    assert_eq!(root.records().await.0, 0);
+}
+
 /// A preview with `--profile` shows the words of the profile named, says which it used in place
 /// of the type's own, in the text and in the JSON, and saves nothing. The stand-in is only
 /// `claude`, so the codex line finds no program and exits 1. A profile no row has stops the
