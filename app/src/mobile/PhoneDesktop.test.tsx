@@ -3250,6 +3250,53 @@ describe("a held link says what is true, and what to do about it", () => {
   const UNLOCK = "Unlock this device to connect.";
   const DIALLING = "Connecting to the computer…";
 
+  it("offers both exits while waiting for a saved computer to answer", async () => {
+    const release = holdDials();
+    const pair = vi.fn();
+    const forget = vi.fn();
+    try {
+      render(
+        <PhoneDesktop
+          desktop={PINNED}
+          onPairAgain={pair}
+          onForget={forget}
+          loadApp={async () => Stub}
+        />,
+      );
+      await screen.findByText(DIALLING);
+      fireEvent.click(screen.getByRole("button", { name: "Pair again" }));
+      expect(pair).toHaveBeenCalled();
+      expect(forget).not.toHaveBeenCalled();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Forget this computer" }),
+      );
+      expect(forget).toHaveBeenCalled();
+    } finally {
+      release();
+    }
+  });
+
+  it("explains a slow reply without claiming the saved pairing is invalid", async () => {
+    vi.useFakeTimers();
+    const release = holdDials();
+    const view = render(phone(false));
+    const hint = /may not be listening, or it may have removed this device/i;
+    try {
+      expect(screen.queryByText(hint)).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(screen.getByText(hint)).toBeTruthy();
+    } finally {
+      view.unmount();
+      await act(async () => {
+        release();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      vi.useRealTimers();
+    }
+  });
+
   it("a phone held by its lock says it is locked, not that it is connecting", async () => {
     render(phone(true));
 
