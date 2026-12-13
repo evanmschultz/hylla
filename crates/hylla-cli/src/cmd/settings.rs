@@ -998,6 +998,7 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                 let source = if fresh {
                     "shipped".to_owned()
                 } else {
+                    hylla_runtime::settings_ready(&db).await?;
                     format!("settings:{key}")
                 };
                 let fields = db

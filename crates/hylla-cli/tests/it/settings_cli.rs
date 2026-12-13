@@ -88,6 +88,21 @@ async fn phone_link_reset_removes_only_the_whole_row() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn get_reads_a_shipped_agent_type_from_an_existing_unseeded_store() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = SettingsDb::open(&settings_db(dir.path()))
+        .await
+        .expect("open");
+    drop(db);
+    let row = json_out(dir.path(), &["get", "agent_types/builder"]);
+    assert_eq!(field(&row, "agent_types/builder.name")["value"], "builder");
+    assert_eq!(
+        field(&row, "agent_types/builder.start_profile")["value"],
+        "claude-code"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn agent_type_profile_settings_round_trip() {
     let dir = tempfile::tempdir().expect("tempdir");
     let key = "agent_types/builder";
