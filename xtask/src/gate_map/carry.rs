@@ -726,7 +726,7 @@ impl Edges for GitHub<'_> {
             &p,
             &hosted_mac_paths(&changed),
         );
-        Ok(github_output(self.root, self.pkgs, &p, &rule))
+        github_output(self.root, self.pkgs, &p, &rule)
     }
 
     fn today(&self) -> Result<i64> {
@@ -815,10 +815,10 @@ mod tests {
         .map(|k| format!("{k}={}", b(k)))
         .collect();
         let tested = if b("test") { "hylla-core xtask" } else { "" };
-        lines.push(format!(
-            "test_parts={}",
-            super::super::hosted_test_parts(tested)
-        ));
+        let selection = super::super::hosted_tests(tested, b("test")).unwrap();
+        lines.push(format!("test_parts={}", selection.parts));
+        lines.push(format!("archive_packages={}", selection.archive));
+        lines.push(format!("test_filter={}", selection.filter));
         lines.push(format!("test_packages={tested}"));
         lines.push(format!("mac_crates={}", b("mac_crates")));
         let mac = if b("mac_crates") || b("mac_in_nightly") {
@@ -840,7 +840,7 @@ mod tests {
         let root = crate::workspace_root().expect("the test binary runs inside the workspace");
         let p = plan(pkgs, &paths);
         let rule = mac_rule(&root, pkgs, None, &p, &paths);
-        github_output(&root, pkgs, &p, &rule)
+        github_output(&root, pkgs, &p, &rule).unwrap()
     }
 
     /// Every job of a run with `conclusion`, but the named ones with theirs. A job split into
@@ -1448,7 +1448,14 @@ mod tests {
                 );
             }
             let main = parse(&case.main);
-            for k in ["test_parts", "test_packages", "mac_packages", "e2e"] {
+            for k in [
+                "test_parts",
+                "test_packages",
+                "archive_packages",
+                "test_filter",
+                "mac_packages",
+                "e2e",
+            ] {
                 assert_eq!(lines[k], main[k], "{}: {k} is the main plan's", case.name);
             }
             assert_eq!(
@@ -1687,7 +1694,6 @@ mod tests {
         }
         // The package scope the carry leaves to the change since (the module's doc).
         let scope = [
-            "PACKAGES: ${{ needs.changes.outputs.test_packages }}",
             "PACKAGES: ${{ needs.changes.outputs.mac_packages }}",
             // Only the expression of the hand-over's left-out tests: `HANDOVER`, judged below,
             // decides whether the step applies it.
@@ -1726,8 +1732,21 @@ mod tests {
                         "if: ${{ !cancelled() && needs.changes.outputs.frontend_unit == 'true' }}"
                             | "XTASK_CI_FRONTEND_SELECTION: ${{ needs.changes.outputs.frontend_selection }}"
                     );
+                let linux_scope = match (*job, step) {
+                    ("rust-build", "Build the test archive") => {
+                        matches!(
+                            trimmed,
+                            "PACKAGES: ${{ needs.changes.outputs.archive_packages }}"
+                                | "TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}"
+                        )
+                    }
+                    ("rust-tests", name) if name.starts_with("Tests, partition ") => {
+                        trimmed == "FILTER: ${{ needs.changes.outputs.test_filter }}"
+                    }
+                    _ => false,
+                };
                 assert!(
-                    job_if || step_if || since || unit || scope.contains(&trimmed),
+                    job_if || step_if || since || unit || linux_scope || scope.contains(&trimmed),
                     "{job}: step {step:?} reads the plan where the carry does not judge it: {trimmed}"
                 );
             }
