@@ -1,14 +1,8 @@
 //! Store-backed `hylla_concept_extract_ready` + `hylla_concept_extract_mark_done`
 //! — the per-artifact gate + close-the-loop marker for the concept EXTRACT
-//! phase, which fires per artifact once ALL that artifact's summaries are
-//! done.
-//!
-//! An artifact is READY for the extract phase when BOTH:
-//!   1. its summary FRONTIER is EMPTY — every eligible node is summarized, using
-//!      the SAME containment/eligibility predicate `hylla-enrich` gates
-//!      enrichment on ([`hylla_enrich::enrichment_ready`]); LEVEL is never
-//!      consulted (per that crate's own frontier contract), and
-//!   2. no extract-done MARKER has been written yet.
+//! phase. An unmarked artifact is ready once every summary enrichment can
+//! produce at the pin is current. Unfinished work blocked by a dangling edge
+//! cannot run at this pin and does not hold extraction.
 //!
 //! [`mark_extract_done`] writes that durable marker through a plain `apply()`
 //! [`ChangeSet`] (no SQLite schema change — the marker is an ordinary graph
@@ -30,7 +24,7 @@ use futures::TryStreamExt;
 use futures::stream::BoxStream;
 use hylla_enrich::{
     Eligibility, EligibilityError, EligibilityPolicy, EnrichmentStore, HandlerError,
-    enrichment_ready,
+    handlers::ready::enrichment_ready_snapshot,
 };
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Edge, EdgeQuery, EnrichmentStatus, HashHex, Node,
@@ -292,8 +286,8 @@ pub async fn extract_containers(
 
 /// [`extract_containers`] over the containers whose kind `visible` admits. A
 /// container it refuses is neither offered nor counted, and neither are the
-/// pairs its extract cut. Every visible node still owed a summary holds the
-/// feed back, even if its dependencies keep it off the ready list.
+/// pairs its extract cut. Visible unfinished work holds the feed back even
+/// before it is ready, unless quarantine prevents dispatch at this pin.
 async fn visible_containers(
     store: &dyn Storage,
     policy: &dyn EligibilityPolicy,
@@ -303,9 +297,7 @@ async fn visible_containers(
 ) -> Result<ContainerFrontier, ExtractReadyError> {
     let scope = Scope::Artifact(artifact.clone());
     let adapter = EnrichAdapter(store);
-    let owed =
-        hylla_enrich::handlers::ready::enrichment_ready_snapshot(&adapter, policy, &scope, at)
-            .await?;
+    let owed = enrichment_ready_snapshot(&adapter, policy, &scope, at).await?;
     let remaining = owed
         .unsatisfied
         .iter()
@@ -523,9 +515,7 @@ pub struct ExtractReadyStatus {
     /// `true` iff the artifact is ready to run the concept extract phase NOW:
     /// its summary frontier is empty AND it is not already marked done.
     pub ready: bool,
-    /// How many dep-leveled ready units the summary frontier still holds
-    /// (`0` = every eligible node summarized). Reported (never a silent bool)
-    /// so a caller sees WHY an artifact is not ready.
+    /// Number of unfinished nodes that still hold the extract phase at this pin.
     pub summary_frontier_remaining: u64,
     /// `true` iff an extract-done marker already exists for the artifact — the
     /// durable "extraction complete" record a restart re-reads.
@@ -598,8 +588,8 @@ async fn marker_exists(
 }
 
 /// Reports whether `artifact` is ready for the concept extract phase AS OF `at`:
-/// its summary frontier ([`hylla_enrich::enrichment_ready`] over the artifact
-/// scope, at the pin) is empty AND it carries no extract-done marker.
+/// no unfinished node can still receive a summary at the pin, and the artifact
+/// carries no extract-done marker.
 ///
 /// An artifact with zero eligible nodes has a vacuously-empty frontier — it
 /// reports ready (an extract pass over it simply finds no concepts, then marks
@@ -622,8 +612,8 @@ pub async fn extract_ready(
 
     let adapter = EnrichAdapter(store);
     let scope = Scope::Artifact(artifact.clone());
-    let batch = enrichment_ready(&adapter, policy, &scope, at).await?;
-    let summary_frontier_remaining = batch.units.len() as u64;
+    let snapshot = enrichment_ready_snapshot(&adapter, policy, &scope, at).await?;
+    let summary_frontier_remaining = snapshot.unsatisfied.len() as u64;
 
     Ok(ExtractReadyStatus {
         ready: summary_frontier_remaining == 0 && !already_marked,
@@ -1064,6 +1054,55 @@ mod tests {
             assert_eq!(frontier.containers, offered.len() as u64, "{case}");
             assert_eq!(frontier.ready, offered, "{case}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_dangling_dependency_does_not_hold_extracts_forever() {
+        let artifact = ArtifactRef::new("github.com/me/feed", "main").expect("artifact");
+        let store = file_with_child(&artifact, FileSummary::Missing, false, false).await;
+        let id = |name: &str| NodeIdBuilder::new(&artifact).segment(name).build();
+        let edge = Edge {
+            from: id("f.rs/f"),
+            to: id("missing"),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "structural-ingest@v1".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
+        };
+        store
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: vec![edge],
+            })
+            .await
+            .expect("seed dangling dependency");
+        let host = FakeHost::new(Some(serde_json::json!({
+            "thresholds": {EMBED_MODEL: {"embed": 0.5, "judge": 0.5}},
+            "budget": 4,
+        })));
+        let frontier = extract_feed(&host, &store, &eligibility(), &artifact, pin(), &|_| true)
+            .await
+            .expect("feed");
+        assert_eq!(frontier.summary_frontier_remaining, 0);
+        assert_eq!(frontier.ready, vec![id("f.rs")]);
+    }
+
+    #[tokio::test]
+    async fn artifact_status_counts_owed_nodes_not_ready_units() {
+        let artifact = ArtifactRef::new("github.com/me/feed", "main").expect("artifact");
+        let store = file_with_child(&artifact, FileSummary::Missing, false, false).await;
+        let status = extract_ready(&store, &eligibility(), &artifact, pin())
+            .await
+            .expect("artifact status");
+        assert_eq!(status.summary_frontier_remaining, 2);
+        assert!(!status.ready);
     }
 
     #[tokio::test]

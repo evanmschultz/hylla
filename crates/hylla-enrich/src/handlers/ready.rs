@@ -48,7 +48,8 @@ pub struct AuthorizationReadySnapshot {
     pub summarizable: BTreeSet<NodeId>,
     /// The members of [`Self::summarizable`] already carrying a summary.
     pub summarized: BTreeSet<NodeId>,
-    /// Nodes still owed a summary, including blocked nodes and carried summaries due for review.
+    /// Unfinished nodes enrichment can eventually dispatch at this pin. Includes
+    /// carried summaries due for review, but not work blocked by quarantine.
     pub unsatisfied: BTreeSet<NodeId>,
 }
 
@@ -173,6 +174,34 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
     }
 
     let plan = EnrichmentPlan::from_graph(&cores, &deps, &never_summarized)?;
+    if !quarantined_ids.is_empty() {
+        // A whole cycle is quarantined together. Its unfinished members also
+        // block other units, but a member already satisfied is no obstacle.
+        let mut dependants = BTreeMap::<&NodeId, Vec<usize>>::new();
+        for (index, unit) in plan.units.iter().enumerate() {
+            for dependency in &unit.dep_nodes {
+                if unsatisfied.contains(dependency) {
+                    dependants.entry(dependency).or_default().push(index);
+                }
+            }
+        }
+        let mut blocked: Vec<_> = quarantined_ids
+            .iter()
+            .map(|id| plan.node_unit[id])
+            .collect();
+        let mut seen = HashSet::new();
+        while let Some(index) = blocked.pop() {
+            if seen.insert(index) {
+                for member in &plan.units[index].members {
+                    if unsatisfied.remove(member)
+                        && let Some(next) = dependants.get(member)
+                    {
+                        blocked.extend(next.iter().copied());
+                    }
+                }
+            }
+        }
+    }
     let batch = plan.ready(&state);
     // A satisfied node — ineligible, or already summarized — counts as a
     // dependency (never deadlocks a dependent) yet is never a work item. A
