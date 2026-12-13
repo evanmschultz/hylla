@@ -118,7 +118,7 @@ impl SqliteStorage {
     /// pass every ordinary apply/vector validation before the first mutation.
     ///
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn apply_ingest_candidate(
         &self,
@@ -280,7 +280,7 @@ impl SqliteStorage {
     /// recovered by replaying the matching retained `Finalized` row.
     ///
     /// # Errors
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn finalize_ingest_candidate(
         &self,
@@ -552,7 +552,7 @@ impl SqliteStorage {
     ///
     /// Every refusal above precedes the first mutation statement: a refused
     /// abandon writes nothing and does not advance the epoch.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn abandon_ingest_candidate(
         &self,

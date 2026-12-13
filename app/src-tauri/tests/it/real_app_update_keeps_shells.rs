@@ -897,6 +897,7 @@ async fn real_app_a_daemon_an_older_build_ran_as_the_app_moves_to_its_own_progra
         space: None,
         name: None,
         name_max_chars: None,
+        requested_space: None,
     };
     let shell = hylla_sessions::Client::open(&socket, &open, ASK)
         .expect("a shell in the old daemon")
