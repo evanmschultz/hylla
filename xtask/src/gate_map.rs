@@ -500,16 +500,6 @@ pub const RULES: &[Rule] = &[
         why: "`cargo xtask board-db-report`, a report a person runs",
     },
     Rule {
-        pat: Pat::File("xtask/src/explain_serve.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask explain-serve`, the explainer pages' server a person runs",
-    },
-    Rule {
-        pat: Pat::Under("xtask/src/explain_serve/"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask explain-serve`, the explainer pages' server a person runs",
-    },
-    Rule {
         pat: Pat::File("xtask/src/coverage.rs"),
         effects: &[PackageAt("xtask/"), LocalTool],
         why: "the coverage floor's judge, which only `cargo xtask coverage` runs",
@@ -538,11 +528,6 @@ pub const RULES: &[Rule] = &[
         pat: Pat::File("xtask/src/scratch.rs"),
         effects: &[PackageAt("xtask/"), LocalTool],
         why: "the local scratch root's check, which no hosted job runs",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/size.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask size`, the release-time size report",
     },
     Rule {
         pat: Pat::File("xtask/src/version_set.rs"),
@@ -2128,13 +2113,55 @@ pub const HOSTED_TEST_PARTS: u32 = 6;
 /// minutes and the whole workspace about twelve, too near nextest's 20-minute run ceiling.
 pub const ONE_PART_MAX_PACKAGES: usize = 4;
 
-/// The hosted `rust-tests` matrix for `packages` (as [`test_packages`] names them): `[1]` for a
-/// selection of one to [`ONE_PART_MAX_PACKAGES`] packages, every part up to [`HOSTED_TEST_PARTS`]
-/// for a wider one, `--workspace` or a blank list (the workflow's Tests step runs the whole
-/// workspace for a blank list).
-pub fn hosted_test_parts(packages: &str) -> String {
-    let count = packages.split_whitespace().count();
-    let parts = if count == 0 || packages.trim() == "--workspace" || count > ONE_PART_MAX_PACKAGES {
+/// Archive scope, shard filter and matrix all describe the same selected tests. The extra
+/// stand-ins in a narrow archive supply programs to tests without adding tests to their scope.
+struct HostedTests {
+    archive: String,
+    filter: String,
+    parts: String,
+}
+
+fn hosted_tests(packages: &str, selected: bool) -> Result<HostedTests> {
+    let full = packages == "--workspace";
+    let mut names = Vec::new();
+    if !full && (!packages.is_empty() || selected) {
+        for name in packages.split(' ') {
+            if name.is_empty()
+                || name.starts_with('-')
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                || names.contains(&name)
+            {
+                bail!("invalid hosted test package selection: {packages:?}");
+            }
+            names.push(name);
+        }
+    }
+    let filter = if packages.is_empty() {
+        String::new()
+    } else {
+        gate_filterset(&names)
+    };
+    let parts = hosted_test_parts(names.len());
+    let archive = if names.is_empty() {
+        packages.to_owned()
+    } else {
+        if !names.contains(&"hylla-stand-ins") {
+            names.push("hylla-stand-ins");
+        }
+        names.join(" ")
+    };
+    Ok(HostedTests {
+        archive,
+        filter,
+        parts,
+    })
+}
+
+/// A narrow selection uses one runner. The disabled job keeps a valid, unused matrix.
+fn hosted_test_parts(count: usize) -> String {
+    let parts = if count == 0 || count > ONE_PART_MAX_PACKAGES {
         HOSTED_TEST_PARTS
     } else {
         1
@@ -2692,20 +2719,28 @@ fn commit_of(root: &Path, rev: &str) -> Result<Option<String>> {
 }
 
 /// `gate-plan --github-output`: `<job>=true|false` per mapped job, with hyphens replaced by
-/// underscores, then `test_parts` (the `rust-tests` matrix, [`hosted_test_parts`]), `test_packages`,
+/// underscores, then the test matrix, archive packages, shard filter and selected test packages,
 /// `frontend_selection`, `mac_crates`, `mac_packages` and `mac_in_nightly`
 /// for the `mac-crates` job, then that job's hand-over scope in checkout `root`
 /// ([`mac_scope::github_output`]). `mac_in_nightly` is true when `rule` leaves reached macOS
 /// packages to the nightly.
 /// `.github/workflows/hosted-gate.yml` selects its jobs by these lines, and nightly.yml takes
 /// `mac_packages` from them.
-pub fn github_output(root: &Path, pkgs: &Packages, p: &Plan, rule: &MacRule) -> Vec<String> {
+pub fn github_output(
+    root: &Path,
+    pkgs: &Packages,
+    p: &Plan,
+    rule: &MacRule,
+) -> Result<Vec<String>> {
     let mut out: Vec<String> = job_selection(p)
         .into_iter()
         .map(|(job, r)| format!("{}={}", job.replace('-', "_"), r.is_ok()))
         .collect();
     let tests = test_packages(pkgs, p);
-    out.push(format!("test_parts={}", hosted_test_parts(&tests)));
+    let selection = hosted_tests(&tests, out.iter().any(|line| line == "test=true"))?;
+    out.push(format!("test_parts={}", selection.parts));
+    out.push(format!("archive_packages={}", selection.archive));
+    out.push(format!("test_filter={}", selection.filter));
     out.push(format!("test_packages={tests}"));
     out.push(format!(
         "frontend_selection={}",
@@ -2720,7 +2755,7 @@ pub fn github_output(root: &Path, pkgs: &Packages, p: &Plan, rule: &MacRule) -> 
     out.push(format!("mac_packages={mac}"));
     out.push(format!("mac_in_nightly={}", reached && !specific));
     out.extend(mac_scope::github_output(root, p, rule));
-    out
+    Ok(out)
 }
 
 /// What only a comparison with the base can say. Each root half, `Cargo.lock` and `Cargo.toml`,
@@ -3946,7 +3981,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                 "gate-plan: {path}: a local tool; it keeps only the hosted checks that still read it"
             );
         }
-        let mut lines = github_output(root, &pkgs, &p, &rule);
+        let mut lines = github_output(root, &pkgs, &p, &rule)?;
         if let Some(head) = carry_head {
             lines = carried(root, &pkgs, head, &lines);
         }
@@ -7286,6 +7321,7 @@ GATE_FLAKES=/owned/flakes
 
     fn outputs_by(pkgs: &Packages, p: &Plan, rule: &MacRule) -> BTreeMap<String, String> {
         github_output(&root(), pkgs, p, rule)
+            .unwrap()
             .into_iter()
             .map(|l| {
                 let (k, v) = l.split_once('=').unwrap();
@@ -7340,6 +7376,28 @@ GATE_FLAKES=/owned/flakes
             MAC_PACKAGES.join(" "),
             "{unknown:?}"
         );
+        for (path, tests, archive) in [
+            (
+                "xtask/src/heavy_queue/request.rs",
+                "xtask",
+                "xtask hylla-stand-ins",
+            ),
+            ("xtask/src/gate_map.rs", "--workspace", "--workspace"),
+            (
+                ".github/workflows/hosted-gate.yml",
+                "--workspace",
+                "--workspace",
+            ),
+            (
+                "crates/hylla-chat-client/src/lib.rs",
+                "hylla-chat-client hylla-cli hylla-foundation hylla-mcp xtask",
+                "hylla-chat-client hylla-cli hylla-foundation hylla-mcp xtask hylla-stand-ins",
+            ),
+        ] {
+            let selected = outputs(&pkgs, &of(&pkgs, &[path]));
+            assert_eq!(selected["test_packages"], tests, "{path}");
+            assert_eq!(selected["archive_packages"], archive, "{path}");
+        }
         let tool = outputs(&pkgs, &of(&pkgs, &[".config/wt.toml"]));
         assert_eq!(tool["test"], "true");
         assert_eq!(tool["tauri_suites"], "false", "{tool:?}");
@@ -7358,37 +7416,113 @@ GATE_FLAKES=/owned/flakes
         assert_eq!(unknown["test_parts"], all_parts(), "{unknown:?}");
     }
 
+    #[test]
+    fn hosted_archive_build_scope_for_main_and_pull_requests() {
+        let workflow = include_str!("../../.github/workflows/hosted-gate.yml");
+        let (_, build) = workflow
+            .split_once("- name: Build the test archive\n")
+            .unwrap();
+        let (_, body) = build.split_once("run: |\n").unwrap();
+        let (script, _) = body.split_once("\n\n").unwrap();
+        for (save, packages, tested, expected, whole) in [
+            ("false", "hylla-stand-ins", "xtask", "", false),
+            (
+                "true",
+                "xtask hylla-stand-ins",
+                "xtask",
+                "--workspace",
+                true,
+            ),
+            (
+                "false",
+                "xtask hylla-stand-ins",
+                "xtask",
+                "-p xtask -p hylla-stand-ins",
+                false,
+            ),
+            ("false", "--workspace", "--workspace", "--workspace", true),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let output = temp.path().join("output");
+            let run = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(format!("cargo() {{ printf '%s\\n' \"$*\"; }}\n{script}"))
+                .env("PACKAGES", packages)
+                .env("TEST_PACKAGES", tested)
+                .env("SAVE_CACHE", save)
+                .env("GITHUB_OUTPUT", &output)
+                .env("RUNNER_TEMP", temp.path())
+                .output()
+                .unwrap();
+            if expected.is_empty() {
+                assert!(
+                    !run.status.success(),
+                    "archive omitted selected package {tested}"
+                );
+                assert!(String::from_utf8_lossy(&run.stderr).contains(tested));
+                assert!(run.stdout.is_empty(), "must fail before building");
+                continue;
+            }
+            assert!(
+                run.status.success(),
+                "{}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            let stdout = String::from_utf8(run.stdout).unwrap();
+            assert_eq!(
+                stdout.lines().next().unwrap(),
+                format!(
+                    "nextest archive --locked --all-features {expected} --archive-file {}/nextest-archive.tar.zst",
+                    temp.path().display()
+                ),
+                "SAVE_CACHE={save}, packages={packages}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(output).unwrap_or_default().trim() == "workspace=true",
+                whole
+            );
+        }
+    }
+
     /// The matrix list of every hosted test part, `[1,...,HOSTED_TEST_PARTS]`.
     fn all_parts() -> String {
         let list: Vec<String> = (1..=HOSTED_TEST_PARTS).map(|k| k.to_string()).collect();
         format!("[{}]", list.join(","))
     }
 
-    /// A narrow selection runs its hosted tests as one part; a wide one, every package or a blank
-    /// list as `HOSTED_TEST_PARTS`.
     #[test]
-    fn the_hosted_test_parts_follow_the_selection_size() {
-        let six = all_parts();
-        let six = six.as_str();
-        let cases: &[(&str, &str, &str)] = &[
-            ("nothing selected", "", six),
-            ("xtask alone", "xtask", "[1]"),
-            ("two packages", "mapeq xtask", "[1]"),
-            (
-                "the most for one part",
-                "hylla-cli hylla-core hylla-mcp xtask",
-                "[1]",
-            ),
-            (
-                "one more than one part holds",
-                "hylla-cli hylla-core hylla-ingest hylla-mcp xtask",
-                six,
-            ),
-            ("every package", "--workspace", six),
-        ];
-        for (name, packages, want) in cases {
-            assert_eq!(hosted_test_parts(packages), *want, "{name}");
+    fn hosted_archives_match_the_shards_and_include_their_helpers() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/hosted-archive.json")).unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let result = hosted_tests(case["packages"].as_str().unwrap(), true);
+            if case.get("archive").is_none() {
+                assert!(result.is_err(), "{case}");
+                continue;
+            }
+            let selection = result.unwrap();
+            assert_eq!(
+                selection.archive,
+                case["archive"].as_str().unwrap(),
+                "{case}"
+            );
+            assert_eq!(selection.filter, case["filter"].as_str().unwrap(), "{case}");
+            assert_eq!(selection.parts, case["parts"].as_str().unwrap(), "{case}");
         }
+        let helpers: BTreeSet<_> = std::fs::read_dir(root().join("crates/hylla-stand-ins/src/bin"))
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                path.file_stem().unwrap().to_str().unwrap().to_owned()
+            })
+            .collect();
+        let required = fixture["helpers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| name.as_str().unwrap().to_owned())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(helpers, required);
     }
 
     /// The macOS job runs exactly the reached packages that hold a macOS gate, and nothing when

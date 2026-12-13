@@ -206,7 +206,7 @@ export function nextActiveInSpace(
  * The terminal a phone lands on when the terminal tab `closingId` goes: the
  * nearest other terminal in its space, the one before it first, as
  * {@link nextActiveInSpace} picks. Null when no other terminal is open there,
- * the one case the phone lands on the board (DL-686 item 2): a board or graph
+ * the one case the phone lands on the board: a board or graph
  * tab beside the closed one is no terminal to land on.
  */
 export function terminalAfterClose(
@@ -300,7 +300,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
   // Home first so a fresh desktop profile lands on a surface that says what this
   // is and offers the next action; `useSpacesBoot` replaces the whole list once a
   // saved workspace exists, so a returning user is never sent back here. The
-  // phone never owns a terminal (DL-645 item 1): it opens on the board, and
+  // phone never owns a terminal: it opens on the board, and
   // starts a terminal on the computer only when the person asks.
   const [tabs, setTabs] = useState<Tab[]>(() => {
     if (!startsHome) {
@@ -756,8 +756,8 @@ export function useTabs(initial?: Partial<TerminalTab>) {
 
   /**
    * Makes the phone tab holding `leafId` the mirror of the terminal its shell
-   * started on the computer, in its place: the phone never owns a terminal
-   * (DL-645 item 1). A tab of several panes, or a terminal another tab
+   * started on the computer, in its place: the phone never owns a terminal.
+   * A tab of several panes, or a terminal another tab
    * already mirrors, gets the mirror tab its own way instead. A tab on that
    * terminal already takes a fresh view of it in place: its old one never
    * attached, as for a kept tab whose shell is listed running again.
@@ -801,39 +801,41 @@ export function useTabs(initial?: Partial<TerminalTab>) {
   );
 
   /**
-   * A tab for terminal `pty`, which no window here asked for, as one a phone
-   * starts: added to the space on screen without taking the screen, and bound
-   * when first shown, as a terminal found at launch is. A terminal some tab
-   * already holds is left where it is.
+   * Give a terminal opened elsewhere a tab without changing the selection.
+   * Use its requested space, or the space on screen if it has none. A terminal
+   * already held by a tab stays where it is.
    */
-  const adoptShellTab = useCallback((pty: number): number | null => {
-    const curr = tabsRef.current;
-    const held = curr.some(
-      (t) =>
-        t.kind === "terminal" &&
-        !t.remote &&
-        [...leafPtys(t.paneTree).values()].includes(pty),
-    );
-    if (held || leafIdForPty(pty) !== null) return null;
-    const tabId = nextIdRef.current++;
-    const leafId = nextIdRef.current++;
-    claimRestoredPty(leafId, pty);
-    const nextTabs: Tab[] = [
-      ...curr,
-      {
-        id: tabId,
-        kind: "terminal",
-        spaceId: activeSpaceIdRef.current,
-        cold: true,
-        title: sessionName(pty),
-        paneTree: { kind: "leaf", id: leafId, pty },
-        activeLeafId: leafId,
-      } satisfies TerminalTab,
-    ];
-    tabsRef.current = nextTabs;
-    setTabs(nextTabs);
-    return tabId;
-  }, []);
+  const adoptShellTab = useCallback(
+    (pty: number, space?: string): number | null => {
+      const curr = tabsRef.current;
+      const held = curr.some(
+        (t) =>
+          t.kind === "terminal" &&
+          !t.remote &&
+          [...leafPtys(t.paneTree).values()].includes(pty),
+      );
+      if (held || leafIdForPty(pty) !== null) return null;
+      const tabId = nextIdRef.current++;
+      const leafId = nextIdRef.current++;
+      claimRestoredPty(leafId, pty);
+      const nextTabs: Tab[] = [
+        ...curr,
+        {
+          id: tabId,
+          kind: "terminal",
+          spaceId: space ?? activeSpaceIdRef.current,
+          cold: true,
+          title: sessionName(pty),
+          paneTree: { kind: "leaf", id: leafId, pty },
+          activeLeafId: leafId,
+        } satisfies TerminalTab,
+      ];
+      tabsRef.current = nextTabs;
+      setTabs(nextTabs);
+      return tabId;
+    },
+    [],
+  );
 
   const setOverrideLanguage = useCallback((id: number, lang: string | null) => {
     setTabs((curr) =>
@@ -1152,7 +1154,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     });
   }, []);
 
-  /** Keeps the sizes the person dragged a terminal split to (DL-606). */
+  /** Keeps the sizes the person dragged a terminal split to. */
   const setSplitSizes = useCallback(
     (tabId: number, splitId: number, sizes: number[]) => {
       setTabs((curr) => {

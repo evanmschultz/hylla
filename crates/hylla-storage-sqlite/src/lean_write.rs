@@ -352,7 +352,7 @@ impl SqliteStorage {
     /// [`SqliteError::LeanWriteInvalid`] for a write that breaks its own
     /// rules; [`SqliteError::LeanWriteDrift`] for an item other than the
     /// writer read, [`SqliteError::LeanLinkDrift`] for a link; [`SqliteError::CorruptRow`] for a file with no clock row;
-    /// [`SqliteError::SchemaTooNew`] for a stamp this build does not know;
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp;
     /// [`SqliteError::Backend`] on a SQLite failure.
     pub async fn lean_board_write(
         &self,

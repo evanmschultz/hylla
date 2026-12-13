@@ -42,6 +42,8 @@ start-fault = ["hylla-config/start-fault"]
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# A board with duties on it, for the tests of a terminal end that marks its agent's duties.
+hylla-runtime = { path = "../hylla-runtime", features = ["test-support"] }
 # The stand-in language server the ingest host's tests start: no real server is needed to prove
 # what the host keeps, closes and ends.
 hylla-test-support = { path = "../hylla-test-support" }

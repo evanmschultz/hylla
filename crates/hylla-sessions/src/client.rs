@@ -19,6 +19,7 @@ use crate::proto::{
     Mismatch, Moving, NoSession, Open, Own, Owner, PROTOCOL, ProtoError, Refused, Rename,
     ResetModes, Resize, Tag,
 };
+use crate::proto::{AGENT_ENDED_BOUND, AgentEndedAnswer, AgentEndedAsk};
 use crate::proto::{INGEST_IDLE_BOUND, IngestAnswered, IngestAsk, IngestProgress};
 
 #[derive(Debug, thiserror::Error)]
@@ -1269,18 +1270,17 @@ impl Watch {
     }
 }
 
-/// Why [`agent_launch`] brought back no answer. What splits the first two is whether the ask
-/// reached the daemon whole: only then may an agent have started.
+/// Why an agent launch or terminal start brought back no answer. Only a whole ask can start work.
 #[derive(Debug, thiserror::Error)]
 pub enum AgentLaunchError {
     /// The ask was not sent whole, or the daemon refused it unread. Nothing was started.
     #[error("the launch ask did not reach the session daemon; nothing was started: {0}")]
     NotSent(ClientError),
-    /// The ask was sent whole and no answer came. The agent may have started.
-    #[error("the launch ask was sent and no answer came; the agent may have started: {0}")]
+    /// The ask was sent whole and no answer came. It may have started.
+    #[error("the launch ask was sent and no answer came; it may have started: {0}")]
     MayHaveStarted(ClientError),
-    /// The daemon is too old to read a launch ask, and started nothing.
-    #[error("the session daemon is too old to launch an agent: {0}")]
+    /// The daemon is too old to read this ask, and started nothing.
+    #[error("the session daemon is too old to read this launch ask: {0}")]
     TooOld(String),
 }
 
@@ -1306,9 +1306,43 @@ fn agent_launch_after(
     connect: Duration,
     after_sent: impl FnOnce(),
 ) -> Result<AgentLaunchAnswer, AgentLaunchError> {
+    launch_request(
+        socket,
+        ask,
+        connect,
+        Tag::AgentLaunch,
+        Tag::AgentLaunched,
+        after_sent,
+    )
+}
+
+/// Ask once. A missing answer after sending is ambiguous; never retry automatically.
+pub fn terminal_start(
+    socket: &Path,
+    ask: &proto::TerminalStartAsk,
+    connect: Duration,
+) -> Result<proto::TerminalStartAnswer, AgentLaunchError> {
+    launch_request(
+        socket,
+        ask,
+        connect,
+        Tag::TerminalStart,
+        Tag::TerminalStarted,
+        || {},
+    )
+}
+
+fn launch_request<T: serde::de::DeserializeOwned>(
+    socket: &Path,
+    ask: &impl serde::Serialize,
+    connect: Duration,
+    request: Tag,
+    reply: Tag,
+    after_sent: impl FnOnce(),
+) -> Result<T, AgentLaunchError> {
     let mut conn = Conn::connect(socket, connect).map_err(AgentLaunchError::NotSent)?;
-    conn.write_json(Tag::AgentLaunch, ask)
-        .map_err(|e| unsent_launch(too_old(e, Tag::AgentLaunch)))?;
+    conn.write_json(request, ask)
+        .map_err(|e| unsent_launch(too_old(e, request)))?;
     // From here on the daemon may have acted on the ask.
     let sent = AgentLaunchError::MayHaveStarted;
     after_sent();
@@ -1318,15 +1352,61 @@ fn agent_launch_after(
         .map_err(|e| sent(ClientError::Proto(e.into())))?;
     conn.timeout = AGENT_LAUNCH_BOUND;
     match conn.frame() {
-        Ok((Tag::AgentLaunched, body)) => {
-            proto::parse(Tag::AgentLaunched, &body).map_err(|e| sent(ClientError::Proto(e)))
+        Ok((got, body)) if got == reply => {
+            proto::parse(reply, &body).map_err(|e| sent(ClientError::Proto(e)))
         }
         // A daemon refuses only a connection it did not act on.
-        Ok((Tag::Refused, body)) => Err(unsent_launch(too_old(refused(&body), Tag::AgentLaunch))),
-        Ok((got, _)) => Err(sent(unexpected(Tag::AgentLaunched, got))),
+        Ok((Tag::Refused, body)) => Err(unsent_launch(too_old(refused(&body), request))),
+        Ok((got, _)) => Err(sent(unexpected(reply, got))),
         // A daemon of another protocol reads nothing past the `Hello`.
         Err(mismatch @ ClientError::ProtocolMismatch { .. }) => {
             Err(AgentLaunchError::NotSent(mismatch))
+        }
+        Err(e) => Err(sent(e)),
+    }
+}
+
+/// Why [`agent_ended`] brought back no answer.
+#[derive(Debug, thiserror::Error)]
+pub enum AgentEndedError {
+    /// The ask was not sent whole, or the daemon refused it unread.
+    #[error("the ended ask did not reach the session daemon: {0}")]
+    NotSent(ClientError),
+    /// The ask was sent whole and no answer came: whether the core took it is not known.
+    #[error("the ended ask was sent and no answer came: {0}")]
+    NoAnswer(ClientError),
+    /// The daemon is too old to read an ended ask.
+    #[error("the session daemon is too old to take an ended ask: {0}")]
+    TooOld(String),
+}
+
+/// Tells the daemon on `socket` that the agent of the record `ask` names has ended, so its core
+/// marks the agent's unfinished board duties. Each read of the answer waits at most
+/// [`AGENT_ENDED_BOUND`] with nothing arriving; `connect` bounds the connection and the sending.
+/// It never retries: the core runs its own tries of the step.
+pub fn agent_ended(
+    socket: &Path,
+    ask: &AgentEndedAsk,
+    connect: Duration,
+) -> Result<AgentEndedAnswer, AgentEndedError> {
+    let unsent = |e: ClientError| match too_old(e, Tag::AgentEnded) {
+        ClientError::NotSupported(why) => AgentEndedError::TooOld(why),
+        other => AgentEndedError::NotSent(other),
+    };
+    let mut conn = Conn::connect(socket, connect).map_err(AgentEndedError::NotSent)?;
+    conn.write_json(Tag::AgentEnded, ask).map_err(unsent)?;
+    let sent = AgentEndedError::NoAnswer;
+    proto::unless_peer_closed(conn.stream.set_read_timeout(Some(AGENT_ENDED_BOUND)))
+        .map_err(|e| sent(ClientError::Proto(e.into())))?;
+    conn.timeout = AGENT_ENDED_BOUND;
+    match conn.frame() {
+        Ok((Tag::AgentEndAnswer, body)) => {
+            proto::parse(Tag::AgentEndAnswer, &body).map_err(|e| sent(ClientError::Proto(e)))
+        }
+        Ok((Tag::Refused, body)) => Err(unsent(refused(&body))),
+        Ok((got, _)) => Err(sent(unexpected(Tag::AgentEndAnswer, got))),
+        Err(mismatch @ ClientError::ProtocolMismatch { .. }) => {
+            Err(AgentEndedError::NotSent(mismatch))
         }
         Err(e) => Err(sent(e)),
     }
@@ -1548,6 +1628,7 @@ mod tests {
             space: None,
             name: None,
             name_max_chars: None,
+            requested_space: None,
         }
     }
 

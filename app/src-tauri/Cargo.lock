@@ -4228,6 +4228,7 @@ dependencies = [
  "hylla-harness",
  "hylla-ingest",
  "hylla-model",
+ "hylla-sessions",
  "hylla-settings",
  "hylla-storage",
  "hylla-work",
