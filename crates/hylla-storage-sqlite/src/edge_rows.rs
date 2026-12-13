@@ -44,11 +44,14 @@ pub(crate) const FRESH_EDGE_ROWS: usize = 500;
 /// Bound columns per incoming edge. Endpoint UUIDs are derived, never bound.
 pub(crate) const EDGE_COLUMNS: usize = 16;
 
-/// Either endpoint can belong to a different scope from the edge.
+/// Only the edge's own scope shares its snapshot clock. A NULL row reference
+/// means unresolved: a foreign or absent endpoint, or an edge stored before
+/// the row-reference columns existed.
 fn endpoint_row(column: &str) -> String {
     format!(
         "(SELECT n.uuid FROM nodes n
-          WHERE n.node_id = e.{column} AND n.snapshot_start <= e.snapshot_start
+          WHERE n.scope_kind = e.scope_kind AND n.artifact_id = e.artifact_id AND n.branch = e.branch
+            AND n.node_id = e.{column} AND n.snapshot_start <= e.snapshot_start
             AND (n.snapshot_end IS NULL OR e.snapshot_start < n.snapshot_end)
           ORDER BY n.snapshot_start DESC LIMIT 1)"
     )

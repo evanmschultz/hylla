@@ -232,17 +232,30 @@ async fn edge_endpoints_name_the_rows_at_the_edge_start() {
     let scope = Scope::Artifact(artifact.clone());
     let band = |n| Snapshot::committed(n).unwrap();
     let source = make_node(&artifact, "source", band(1).value());
+    let local = make_node(&artifact, "local", band(1).value());
     let other = ArtifactRef::new("example/other", "main").unwrap();
     let other_scope = Scope::Artifact(other.clone());
-    // Each artifact numbers its own snapshots; this target has only one version.
-    let target = make_node(&other, "target", band(7).value());
+    let target = make_node(&other, "target", band(1).value());
+    let historical = make_node(&other, "historical", band(1).value());
+    let mut later = historical.clone();
+    later.version = hylla_model::SnapshotWindow::open(band(7));
     let missing = make_node(&artifact, "absent", band(1).value()).core.id;
     store
-        .apply(make_changeset(other_scope.clone(), vec![target.clone()]))
+        .apply(make_changeset(
+            other_scope.clone(),
+            vec![target.clone(), historical.clone()],
+        ))
         .await
         .unwrap();
     store
-        .apply(make_changeset(scope.clone(), vec![source.clone()]))
+        .apply(make_changeset(other_scope.clone(), vec![later]))
+        .await
+        .unwrap();
+    store
+        .apply(make_changeset(
+            scope.clone(),
+            vec![source.clone(), local.clone()],
+        ))
         .await
         .unwrap();
     let mut newer = source.clone();
@@ -252,7 +265,12 @@ async fn edge_endpoints_name_the_rows_at_the_edge_start() {
         .await
         .unwrap();
     let mut batch = make_changeset(scope.clone(), vec![]);
-    for to in [target.core.id.clone(), missing.clone()] {
+    for to in [
+        target.core.id.clone(),
+        historical.core.id.clone(),
+        missing.clone(),
+        local.core.id.clone(),
+    ] {
         batch.edges.push(Edge {
             from: source.core.id.clone(),
             to,
@@ -275,7 +293,22 @@ async fn edge_endpoints_name_the_rows_at_the_edge_start() {
         .unwrap();
     assert_eq!(sources.len(), 2);
     assert_eq!(targets.len(), 1);
-    for id in [&target.core.id, &missing] {
+    assert_eq!(
+        store
+            .node_windows(&other_scope, &historical.core.id)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let locals = store.node_windows(&scope, &local.core.id).await.unwrap();
+    assert_eq!(locals.len(), 1);
+    for id in [
+        &target.core.id,
+        &historical.core.id,
+        &missing,
+        &local.core.id,
+    ] {
         let edges = store
             .edge_windows(&scope, &source.core.id, id, "contains", None)
             .await
@@ -289,7 +322,7 @@ async fn edge_endpoints_name_the_rows_at_the_edge_start() {
         assert_eq!(from_row.as_deref(), Some(sources[0].uuid.as_str()));
         assert_eq!(
             to_row.as_deref(),
-            (id != &missing).then_some(targets[0].uuid.as_str())
+            (id == &local.core.id).then_some(locals[0].uuid.as_str())
         );
     }
 }
