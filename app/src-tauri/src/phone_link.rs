@@ -984,25 +984,22 @@ pub fn route_of(kind: AddressKind) -> Option<Route> {
 /// Every address the link may listen on, at `listen`'s port, with the route each is: `listen`
 /// first, then this machine's other addresses on a route. The LAN is the network the default
 /// route leaves by and the tailnet only the owner's own devices; shared space Tailscale does not
-/// claim is no route. A `listen` that is not one of the choices — loopback, or an address this
-/// machine does not hold now — stands alone, on no route.
+/// claim is no route. When the stored address is gone, only a confirmed tailnet address
+/// can replace it: a different Wi-Fi network is not the one the person chose. Loopback stays local.
 #[must_use]
 pub fn candidates(
     listen: std::net::SocketAddr,
     choices: &[AddressChoice],
 ) -> Vec<(std::net::SocketAddr, Option<Route>)> {
-    let Some(own) = choices
+    let own = choices
         .iter()
-        .find(|c| std::net::IpAddr::V4(c.ip) == listen.ip())
-    else {
-        return vec![(listen, None)];
-    };
-    std::iter::once((listen, route_of(own.kind)))
+        .find(|c| std::net::IpAddr::V4(c.ip) == listen.ip());
+    std::iter::once((listen, own.and_then(|c| route_of(c.kind))))
         .chain(choices.iter().filter_map(|c| {
+            let route = route_of(c.kind)?;
             let addr = std::net::SocketAddr::from((c.ip, listen.port()));
-            (addr != listen)
-                .then(|| route_of(c.kind).map(|route| (addr, Some(route))))
-                .flatten()
+            let allowed = own.is_some() || (!listen.ip().is_loopback() && route == Route::Tailscale);
+            (addr != listen && allowed).then_some((addr, Some(route)))
         }))
         .collect()
 }
@@ -2243,8 +2240,8 @@ mod tests {
     }
 
     /// Every address on a route is a candidate at the listen's port, the listen first; shared
-    /// space Tailscale does not claim is on no route, and a listen this machine does not hold —
-    /// loopback, or one gone — stands alone on none.
+    /// space Tailscale does not claim is on no route. A lost home address keeps only
+    /// the tailnet as an alternative; loopback does not opt in to another network.
     #[test]
     fn the_candidates_are_the_listen_then_every_address_on_a_route() {
         let (tailnet, lan, shared) = (ip("100.72.3.4"), ip("192.168.1.20"), ip("100.99.0.1"));
@@ -2273,7 +2270,10 @@ mod tests {
                     (at(tailnet), Some(Route::Tailscale)),
                     (at(lan), Some(Route::Lan))
                 ],
-                vec![(at(ip("192.168.9.9")), None)],
+                vec![
+                    (at(ip("192.168.9.9")), None),
+                    (at(tailnet), Some(Route::Tailscale)),
+                ],
                 vec![(at(ip("127.0.0.1")), None)],
             ]
         );
