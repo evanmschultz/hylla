@@ -276,12 +276,7 @@ fn open_hardened(repo_root: &Utf8Path) -> Result<gix::Repository, GitError> {
 /// [`GitError::NotAGitRepo`] / [`GitError::ShallowClone`] on a bad root;
 /// [`GitError::Command`] for an unknown/unpeelable `rev` or a rev-walk failure.
 pub fn first_parent_ordinal(repo_root: &Utf8Path, rev: &str) -> Result<i64, GitError> {
-    let repo = open_worktree(repo_root)?;
-    if repo.is_shallow() {
-        return Err(GitError::ShallowClone {
-            root: repo_root.to_owned(),
-        });
-    }
+    let repo = open_full_history(repo_root)?;
 
     let tip = repo
         .rev_parse_single(rev)
@@ -551,7 +546,10 @@ impl CommitDates {
 /// a cut history gives a wrong date.
 fn open_full_history(repo_root: &Utf8Path) -> Result<gix::Repository, GitError> {
     let repo = open_worktree(repo_root)?;
-    if repo.is_shallow() {
+    if repo
+        .is_shallow()
+        .map_err(|e| op_failed("read shallow history", e))?
+    {
         return Err(GitError::ShallowClone {
             root: repo_root.to_owned(),
         });
@@ -757,8 +755,8 @@ pub fn branch_base<K: Ord + Copy>(
     let head = resolve_commit(&repo, branch_head)?;
     let main_tip = resolve_commit(&repo, main)?;
     let merge_base = match repo.merge_base(head, main_tip) {
-        Ok(id) => id.detach().to_string(),
-        Err(gix::repository::merge_base::Error::NotFound { .. }) => return Ok(None),
+        Ok(Some(id)) => id.detach().to_string(),
+        Ok(None) => return Ok(None),
         Err(e) => return Err(op_failed(format!("merge-base {branch_head} {main}"), e)),
     };
     let snapshot = newest_held_snapshot(&RepoHistory { repo }, &merge_base, snapshots)?;
@@ -810,14 +808,14 @@ impl std::fmt::Display for CheckedOut {
 pub fn checked_out_branch(repo_root: &Utf8Path) -> Result<CheckedOut, GitError> {
     let repo = open_worktree(repo_root)?;
     let head = repo.head().map_err(|e| op_failed("read HEAD", e))?;
-    Ok(checked_out_of(head.kind))
+    Ok(checked_out_of(head.detach_repo()))
 }
 
-fn checked_out_of(kind: gix::head::Kind) -> CheckedOut {
+fn checked_out_of(kind: gix::HeadOwned) -> CheckedOut {
     let name = match kind {
-        gix::head::Kind::Symbolic(reference) => reference.name,
-        gix::head::Kind::Unborn(name) => name,
-        gix::head::Kind::Detached { target, .. } => {
+        gix::HeadOwned::Symbolic(reference) => reference.name,
+        gix::HeadOwned::Unborn(name) => name,
+        gix::HeadOwned::Detached { target, .. } => {
             return CheckedOut::Detached {
                 commit: target.to_string(),
             };
@@ -1138,7 +1136,10 @@ pub fn blob_at(
         .try_find_object(oid)
         .map_err(|e| unreadable("find the commit", &e))?;
     let Some(object) = object else {
-        return Err(if repo.is_shallow() {
+        let shallow = repo
+            .is_shallow()
+            .map_err(|e| unreadable("read shallow history", &e))?;
+        return Err(if shallow {
             PinnedGitError::Shallow {
                 root: repo_root.to_owned(),
                 commit: commit.to_owned(),
@@ -1292,7 +1293,7 @@ pub fn head_state(repo_root: &Utf8Path) -> Result<HeadState, PinnedGitError> {
     let commit = head.id().map(|id| id.detach().to_string());
     Ok(HeadState {
         commit,
-        checked_out: checked_out_of(head.kind),
+        checked_out: checked_out_of(head.detach_repo()),
     })
 }
 
@@ -1449,7 +1450,7 @@ mod tests {
         let mut idx = repo
             .index_from_tree(tree.as_ref())
             .expect("index from tree");
-        idx.write(gix::index::write::Options::default())
+        idx.write(gix::index::write::Options::default(), Default::default())
             .expect("write index");
     }
 
