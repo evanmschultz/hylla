@@ -4,7 +4,6 @@
 
 use crate::common::{self, HANG, READ, hang_bounds};
 
-use std::io::{BufRead, BufReader};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -259,63 +258,62 @@ fn a_daemon_that_is_still_starting_is_never_replaced_by_a_second() {
     );
 }
 
-/// Kills a daemon the test did not spawn directly, so it cannot outlive a
-/// failed assertion.
-struct KillOnDrop(libc::pid_t);
+struct GroupLeader(Child);
 
-impl Drop for KillOnDrop {
+impl Drop for GroupLeader {
     fn drop(&mut self) {
-        // SAFETY: kill(2) on a pid this test started through its launcher.
-        unsafe { libc::kill(self.0, libc::SIGKILL) };
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
     }
 }
 
-/// Quitting the app or closing its terminal signals the app's whole process
-/// group; the daemon and the shells it holds must not be in it.
+/// A daemon started in the launcher's group detaches and serves its shell after that group ends.
 #[test]
 fn a_signal_to_the_launchers_process_group_reaches_neither_the_daemon_nor_its_shells() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
-    // The launcher leads its own group, and the daemon starts as an ordinary
-    // member of it, as a child of the app would.
-    let copy = Program::new(Path::new(BIN));
-    let mut launcher = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(r#""$0" serve --socket "$1" --client-write-timeout-ms "$2" --open-timeout-ms "$2" --input-timeout-ms "$2" & echo $!; wait"#)
-        .arg(copy.path())
+    let (copy, mut command) = daemon_command();
+    let mut launcher = GroupLeader(
+        Command::new("/bin/cat")
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("spawn the launcher group leader"),
+    );
+    let group = libc::pid_t::try_from(launcher.0.id()).expect("launcher group");
+    let child = command
+        .args(["serve", "--socket"])
         .arg(&socket)
-        .arg(HANG.as_millis().to_string())
-        .process_group(0)
+        .args(hang_bounds())
+        .process_group(group)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
         .spawn()
-        .expect("spawn the launcher");
-    let mut line = String::new();
-    BufReader::new(launcher.stdout.take().expect("launcher stdout"))
-        .read_line(&mut line)
-        .expect("read the daemon pid");
-    let daemon_pid: libc::pid_t = line.trim().parse().expect("daemon pid");
-    let _reap = KillOnDrop(daemon_pid);
+        .expect("start daemon in launcher's group");
+    let _daemon = Daemon {
+        _copy: copy,
+        child,
+        socket: socket.clone(),
+    };
     let deadline = Instant::now() + HANG;
     while UnixStream::connect(&socket).is_err() {
         assert!(Instant::now() < deadline, "daemon never listened");
         thread::sleep(Duration::from_millis(10));
     }
     let mut client = Client::open(&socket, &shell("main"), READ).expect("open");
-    let shell_pid = client.attached().pid;
-
-    // SAFETY: killpg(2) on the group this test just created.
-    let rc = unsafe { libc::killpg(launcher.id() as libc::pid_t, libc::SIGTERM) };
+    // SAFETY: this test holds the unreaped leader of the group it just created.
+    let rc = unsafe { libc::killpg(group, libc::SIGTERM) };
     assert_eq!(rc, 0, "killpg: {}", std::io::Error::last_os_error());
-    launcher.wait().expect("reap the launcher");
-    thread::sleep(Duration::from_millis(300));
-
-    assert!(
-        alive(daemon_pid as u32) && alive(shell_pid),
-        "daemon alive={}, shell alive={}",
-        alive(daemon_pid as u32),
-        alive(shell_pid)
-    );
+    let deadline = Instant::now() + HANG;
+    while launcher.0.try_wait().expect("reap launcher").is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "launcher survived its group signal"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
     client.send(b"echo kept-$((5+5))\n").expect("send");
     read_until(&mut client, "kept-10");
 }
