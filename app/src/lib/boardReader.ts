@@ -286,6 +286,14 @@ export class BoardReader {
     );
   }
 
+  /** Restart automatic retries only when the person asks to try again. */
+  retry(): Promise<boolean> {
+    this.consecutiveFailures = 0;
+    this.retryAfter = 0;
+    this.publish({ ...this.state, retryStopped: false });
+    return this.refresh();
+  }
+
   /**
    * The board as it stands: the one held when the mark has not moved, else a
    * fresh read. A failed read throws what failed.
@@ -615,10 +623,6 @@ export class BoardReader {
     }
     if (!force && (this.state.retryStopped || Date.now() < this.retryAfter))
       return Promise.resolve({ ok: false, err: this.state.error });
-    if (force && this.consecutiveFailures > 0) {
-      this.consecutiveFailures = 0;
-      this.publish({ ...this.state, retryStopped: false });
-    }
     const running = this.pass(force).finally(() => {
       this.running = null;
       if (this.forceAgain) {
@@ -791,6 +795,7 @@ export class BoardReader {
         board: this.shown(next),
         error: this.declError,
         reads: this.state.reads + 1,
+        retryStopped: false,
         stale: false,
         savedAt,
       });

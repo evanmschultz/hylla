@@ -375,6 +375,7 @@ export default function KanbanPage({
     offBoard,
     misses,
     refresh,
+    retry,
     hold,
     readThread,
     stale,
@@ -1349,7 +1350,7 @@ export default function KanbanPage({
         {!cardShown && (
           <LoadError
             stopped={retryStopped}
-            onRetry={retryStopped ? () => void refresh() : undefined}
+            onRetry={retryStopped ? () => void retry() : undefined}
             testId="kanban-error"
             title={BOARD_DOWN}
             error={boardDown}
@@ -1652,7 +1653,7 @@ export default function KanbanPage({
           boardError={boardError}
           savedStatus={savedStatus}
           loadFailed={boardDown}
-          retryBoard={retryStopped ? () => void refresh() : undefined}
+          retryBoard={retryStopped ? () => void retry() : undefined}
           feedFailed={feedDown}
           writesOff={writesOff}
         />
