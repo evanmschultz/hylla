@@ -1326,6 +1326,9 @@ impl HyllaServer {
                 prefilter_run_id,
                 concepts,
             },
+            // A node the caller may not see is refused as a missing one, so
+            // the reply never says it exists and nothing is written on it.
+            &|kind| super::search::visible(self.scope(), kind, None),
         )
         .await?;
 
