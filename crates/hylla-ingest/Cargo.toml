@@ -1,7 +1,7 @@
 [package]
 name = "hylla-ingest"
 description = "bage-driven structural ingest: walker, router, code/doc builders, slug registry, surfaces, pipeline"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -33,7 +33,7 @@ sha2 = { workspace = true }
 gix = { workspace = true, features = ["revision", "status", "sha1"] }
 csv = "=1.4.0"
 reqwest = { workspace = true }
-hylla-llm = { version = "=0.0.22", path = "../hylla-llm" }
+hylla-llm = { version = "=0.0.0", path = "../hylla-llm" }
 # Test fixtures ingest under the shipped unit declaration a fresh settings.db
 # holds; production ingest reads no settings and takes it from its host.
 hylla-settings = { path = "../hylla-settings", optional = true }

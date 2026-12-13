@@ -3,7 +3,7 @@
 [package]
 name = "hylla-work"
 description = "Work graph (kanban cards, runs, comments) stored beside the corpus through the hylla-storage port"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
