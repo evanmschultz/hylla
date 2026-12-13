@@ -50,8 +50,8 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::agent_end::{
-    AgentEndError, AgentEnded, BoardStepError, EndPolicy, agent_has_ended, ended_board_step,
-    record_has_ended,
+    AgentEndError, AgentEnded, BoardStepError, CORE_WRITER, EndPolicy, agent_has_ended,
+    ended_board_step, record_has_ended,
 };
 
 /// How the agent's end is recorded once its process is gone. Each part is the caller's choice.
@@ -68,6 +68,12 @@ pub(crate) struct EndTerms<L, C> {
 /// belong to a session that held the name before this agent, or between its runs, and the
 /// board's ended-holder step finds duties by name alone. A caller that cannot show the name's
 /// duties are this agent's chooses [`EndMode::RecordOnly`].
+///
+/// A later agent may draw the name as soon as this record is ended. The marks of
+/// [`EndMode::MarkBoard`] carry the record's short id as their token, so a step run again marks
+/// no duty twice; the core's own tries of the step stop once a record of the same name, under
+/// any spelling, started after this one started, so a late try never marks a newer holder's
+/// duties.
 pub(crate) enum EndMode<L> {
     /// End the record, then mark the unfinished duties assigned to its name and tell each card
     /// holding one, through [`agent_has_ended`].
@@ -242,9 +248,13 @@ pub enum AgentStartError {
         #[source]
         source: Box<SettingsError>,
     },
-    /// The given name is not a board name. It was checked before any read of what is taken, so
-    /// nothing was saved.
-    #[error("{name:?} is not a board name: only a-z, 0-9, '-', '_' and '.'. Nothing was saved")]
+    /// The given name is not a board name, or is the name Hylla's own notes are signed with. It
+    /// was checked before any read of what is taken, so nothing was saved.
+    #[error(
+        "{name:?} is not a name an agent may be given: a board name of only a-z, 0-9, '-', '_' \
+         and '.', and not {:?}, which Hylla's own notes are signed with. Nothing was saved",
+        CORE_WRITER
+    )]
     GivenNameInvalid {
         /// The name the caller gave.
         name: String,
@@ -345,15 +355,16 @@ fn taken_words(name: &str, by: &TakenBy) -> String {
     }
 }
 
-/// Checks that `name` is a name that may be given to a new agent: a board name that does not
-/// start with a hyphen. This is the one check of a given name, so the draw, the launch and the
-/// launch's preview judge it alike.
+/// Checks that `name` is a name that may be given to a new agent: a board name, not the name
+/// Hylla's own notes are signed with ([`CORE_WRITER`]), that does not start with a hyphen. This
+/// is the one check of a given name, so the draw, the launch and the launch's preview judge it
+/// alike.
 ///
 /// # Errors
-/// [`AgentStartError::GivenNameInvalid`] when `name` is not a board name;
-/// [`AgentStartError::GivenNameHyphen`] when it starts with a hyphen.
+/// [`AgentStartError::GivenNameInvalid`] when `name` is not a board name or is
+/// [`CORE_WRITER`]; [`AgentStartError::GivenNameHyphen`] when it starts with a hyphen.
 pub fn given_name_valid(name: &str) -> Result<(), AgentStartError> {
-    if !hylla_config::is_board_name(name) {
+    if !hylla_config::is_board_name(name) || name == CORE_WRITER {
         return Err(AgentStartError::GivenNameInvalid {
             name: name.to_owned(),
         });
@@ -5191,6 +5202,28 @@ mod tests {
         );
         assert_eq!(store.reads(), 0);
         assert!(store.saves().is_empty());
+    }
+
+    /// The name Hylla's own notes are signed with is refused as a given name before any read, and
+    /// nothing is saved: an agent of that name would read as Hylla itself on the board.
+    ///
+    /// Red: in `given_name_valid`, remove the check of `CORE_WRITER`.
+    #[tokio::test]
+    async fn the_name_hyllas_own_notes_are_signed_with_is_refused() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        for given in ["system", crate::agent_end::CORE_WRITER] {
+            let refused = draw_given(&store, given, admit_all)
+                .await
+                .expect_err("the core's name");
+            assert!(
+                matches!(&refused, AgentStartError::GivenNameInvalid { name } if name == given),
+                "{refused:?}"
+            );
+            assert!(refused.to_string().contains("signed"), "{refused}");
+        }
+        assert_eq!(store.reads(), 0);
+        assert!(store.saves().is_empty());
+        assert!(given_name_valid("system-2").is_ok(), "control");
     }
 
     /// A given name that starts with a hyphen is refused before any read, and nothing is saved.

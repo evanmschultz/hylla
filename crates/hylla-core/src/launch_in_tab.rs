@@ -186,7 +186,8 @@ pub enum StartRefused {
 pub enum SaveRefused {
     /// Another agent holds the name. Nothing was saved.
     NameTaken,
-    /// The declared name is not a board name. Nothing was saved.
+    /// The declared name is not a board name, or is the name Hylla's own notes are signed with.
+    /// Nothing was saved.
     GivenNameInvalid,
     /// The declared name starts with a hyphen. Nothing was saved.
     GivenNameHyphen,
@@ -396,8 +397,13 @@ pub enum Refusal {
     /// The prompt file could not be made or written.
     #[error("the prompt file could not be written ({0})")]
     PromptFileNotWritten(io::ErrorKind),
-    /// The save found that the declared name is not a board name.
-    #[error("the agent's name is not a board name: only a-z, 0-9, '-', '_' and '.'")]
+    /// The save found that the declared name is not a board name, or is the name Hylla's own
+    /// notes are signed with.
+    #[error(
+        "the agent's name is not a name an agent may be given: a board name of only a-z, 0-9, \
+         '-', '_' and '.', and not {:?}, which Hylla's own notes are signed with",
+        hylla_runtime::agent_end::CORE_WRITER
+    )]
     GivenNameInvalid,
     /// The save found that the declared name starts with a hyphen, which a program would read
     /// as an option.
