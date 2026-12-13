@@ -130,7 +130,7 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// A file with no queue; storage failure.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn board_embed_retry_failed_keys(
         &self,
@@ -177,7 +177,7 @@ impl SqliteStorage {
     ///
     /// # Errors
     /// A file with no queue; storage failure.
-    /// [`SqliteError::SchemaTooNew`] for a file stamp this build does not know,
+    /// [`SqliteError::SchemaTooOld`] or [`SqliteError::SchemaTooNew`] for an unsupported stamp,
     /// read again under the write lock; nothing is written.
     pub async fn board_embed_retry_stale(
         &self,
