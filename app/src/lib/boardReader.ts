@@ -48,11 +48,13 @@ import {
 import type { HyllaClient, KanbanBoard, KanbanCardRead } from "@/lib/hylla";
 import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import { keptMap, keptSet } from "@/lib/keptEntries";
+import { BoardRequestPending } from "@/lib/remote/boardTransfer";
 import { onLinkStatus, onPairingEnd } from "@/lib/remote/linkStatus";
-import { isLinkFailure } from "@/mobile/ipc/routes";
+import { boardUsesPhoneLink, isLinkFailure } from "@/mobile/ipc/routes";
 
 export interface BoardReadState {
   board: KanbanBoard | null;
+  retryStopped?: boolean;
   error: string | null;
   /**
    * Board reads that landed: what a caller waiting on "the next read" counts.
@@ -178,6 +180,8 @@ export class BoardReader {
   private running: Promise<Outcome> | null = null;
   /** A read was asked for while one ran, which may predate the change. */
   private forceAgain = false;
+  private consecutiveFailures = 0;
+  private retryAfter = 0;
   private readonly watchers = new Map<symbol, Watcher>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private timerMs: number | null = null;
@@ -287,8 +291,13 @@ export class BoardReader {
    * fresh read. A failed read throws what failed.
    */
   async read(): Promise<KanbanBoard> {
-    const outcome = await this.tick(false);
-    if (!outcome.ok) throw outcome.err;
+    const outcome = await this.tick(
+      this.state.retryStopped === true || Date.now() < this.retryAfter,
+    );
+    if (!outcome.ok)
+      throw outcome.err instanceof Error
+        ? outcome.err
+        : new Error(message(outcome.err));
     const board = this.state.board;
     if (board === null) throw new Error("The board has not been read yet.");
     return board;
@@ -604,6 +613,12 @@ export class BoardReader {
       if (force) this.forceAgain = true;
       return this.running;
     }
+    if (!force && (this.state.retryStopped || Date.now() < this.retryAfter))
+      return Promise.resolve({ ok: false, err: this.state.error });
+    if (force && this.consecutiveFailures > 0) {
+      this.consecutiveFailures = 0;
+      this.publish({ ...this.state, retryStopped: false });
+    }
     const running = this.pass(force).finally(() => {
       this.running = null;
       if (this.forceAgain) {
@@ -738,6 +753,8 @@ export class BoardReader {
       if (this.ended) return this.endedOutcome();
       this.copy = next;
       this.mark = mark;
+      this.consecutiveFailures = 0;
+      this.retryAfter = 0;
       // A kept thread goes with its card, and all go with another store.
       if (before !== null && before.storeId !== next.storeId) this.kept.clear();
       for (const id of this.kept.keys())
@@ -793,6 +810,20 @@ export class BoardReader {
         this.logged = message(err);
         console.warn(`board: the board could not be read: ${this.logged}`);
       }
+      if (
+        err instanceof BoardRequestPending ||
+        (err instanceof HyllaClientError &&
+          err.cause instanceof BoardRequestPending)
+      )
+        return { ok: false, err };
+      if (boardUsesPhoneLink() && !failedOnLink(err)) {
+        this.consecutiveFailures++;
+        this.retryAfter =
+          Date.now() +
+          (this.declaredMs ?? 1000) *
+            2 ** Math.min(this.consecutiveFailures, 3);
+      }
+      const retryStopped = this.consecutiveFailures >= 3;
       const error = boardReadFailure(err);
       const misses = this.state.misses + (failedOnLink(err) ? 0 : 1);
       // A board that cannot be read may change unseen, as with the link
@@ -803,7 +834,7 @@ export class BoardReader {
         misses !== this.state.misses ||
         stale !== this.state.stale
       )
-        this.publish({ ...this.state, error, misses, stale });
+        this.publish({ ...this.state, error, misses, stale, retryStopped });
       return { ok: false, err };
     }
   }
