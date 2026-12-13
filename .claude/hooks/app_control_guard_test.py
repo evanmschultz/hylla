@@ -53,7 +53,8 @@ def bash(command: str, cwd: Path = REPO, env: dict | None = None) -> str:
     return decide("Bash", {"command": command}, cwd, env)
 
 
-def reason(command: str, guard: Path = GUARD, cwd: Path = REPO, agent_id: str = "") -> str:
+def reason(command: str, guard: Path = GUARD, cwd: Path = REPO, agent_id: str = "",
+           env: dict | None = None) -> str:
     """The deny reason for a Bash command, or "" when it is allowed. `agent_id` makes it a
     subagent's (a helper's) call."""
     event = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
@@ -61,7 +62,7 @@ def reason(command: str, guard: Path = GUARD, cwd: Path = REPO, agent_id: str = 
         event["agent_id"] = agent_id
     payload = json.dumps(event)
     out = subprocess.run([sys.executable, "-B", str(guard)], input=payload, capture_output=True,
-                         text=True, check=True, cwd=HERE).stdout
+                         text=True, check=True, cwd=HERE, env=env).stdout
     if not out.strip():
         return ""
     return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
@@ -824,8 +825,30 @@ def wiring_cases(d: Data, failures: list[str]) -> None:
                                     f"git checkout {agent}: -> {got}")
 
 
+def terminal_cases(failures: list[str]) -> None:
+    for role, helper, allowed in [('orch', '', True), ('builder', '', False),
+                                  ('orch', 'helper', False), ('unknown', '', False),
+                                  (None, '', False), ('', '', False)]:
+        env = os.environ.copy()
+        env.pop('HYLLA_AGENT_TYPE', None)
+        if role is not None:
+            env['HYLLA_AGENT_TYPE'] = role
+        for command, tool in [('hylla launch', 'hylla_agent_launch'),
+                              ('hylla terminal close', 'hylla_terminal_close'),
+                              ('hylla terminal start', 'hylla_terminal_start'),
+                              ('HYLLA_AGENT_TYPE=orch hylla launch', 'hylla_agent_launch'),
+                              ('hylla --json terminal start', 'hylla_terminal_start')]:
+            why = reason(command, agent_id=helper, env=env)
+            if (why if allowed else tool not in why or (not role and 'HYLLA_AGENT_TYPE' not in why)):
+                failures.append(f'role={role!r} helper={helper!r}: {command}: {why!r}')
+        for command in ('hylla terminal list', 'printf "%s" "hylla launch"'):
+            if reason(command, agent_id=helper, env=env):
+                failures.append(f'unrelated command refused: {command}')
+
+
 def main() -> int:
     failures: list[str] = []
+    terminal_cases(failures)
     for command in DENIED_BY_NAME:
         if bash(command) != "deny":
             failures.append(f"should DENY: {command}")
