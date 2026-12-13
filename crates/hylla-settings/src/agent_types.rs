@@ -27,7 +27,7 @@ use crate::{LagomAsset, NamingRule, SealDriverError, SettingsDb, SettingsError};
 #[path = "agent_types_shipped.rs"]
 mod shipped;
 
-pub(crate) use shipped::AGENT_TYPE_SEED_SET;
+pub(crate) use shipped::{AGENT_TYPE_SEED_SET, shipped_type_profile};
 
 /// The table, named once for the refusal that cites it.
 const TABLE: &str = "agent_types";
@@ -362,28 +362,7 @@ impl SettingsDb {
                         name: declaration.name.clone(),
                     });
                 }
-                let mut params = declared_params(&declaration)?;
-                params.push(Value::Text(now));
-                let sql = match &id {
-                    Some(id) => {
-                        params.push(Value::Text(id.clone()));
-                        UPDATE_SQL
-                    }
-                    None => INSERT_SQL,
-                };
-                // The row comes back from the write itself, inside its
-                // transaction: a read after the commit could miss a row that
-                // another writer deleted in between.
-                let mut rows = tx
-                    .query(&format!("{sql} RETURNING {COLUMNS}"), params)
-                    .seal()?;
-                let Some(row) = rows.next() else {
-                    // Only an update returns no row: an insert always writes one.
-                    return Err(SettingsError::AgentTypeNotFound {
-                        id: id.unwrap_or_default(),
-                    });
-                };
-                let written = row_to_agent_type(&row)?;
+                let written = write_declaration(&tx, id.as_deref(), &declaration, now)?;
                 commit_with_lock_retry(tx)?;
                 Ok(written)
             })
@@ -462,6 +441,32 @@ impl SettingsDb {
             .seal()?;
         rows.next().map(|row| row_to_agent_type(&row)).transpose()
     }
+}
+
+/// Stores a checked declaration and returns the row before another writer can change it.
+pub(crate) fn write_declaration(
+    tx: &Transaction,
+    id: Option<&str>,
+    declaration: &AgentTypeDeclaration,
+    now: String,
+) -> Result<AgentTypeRow, SettingsError> {
+    let mut params = declared_params(declaration)?;
+    params.push(Value::Text(now));
+    let sql = if let Some(id) = id {
+        params.push(Value::Text(id.to_owned()));
+        UPDATE_SQL
+    } else {
+        INSERT_SQL
+    };
+    let mut rows = tx
+        .query(&format!("{sql} RETURNING {COLUMNS}"), params)
+        .seal()?;
+    let row = rows
+        .next()
+        .ok_or_else(|| SettingsError::AgentTypeNotFound {
+            id: id.unwrap_or_default().to_owned(),
+        })?;
+    row_to_agent_type(&row)
 }
 
 /// The type `key` finds, read in the caller's transaction; a miss is `None`.

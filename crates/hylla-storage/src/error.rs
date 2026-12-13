@@ -889,6 +889,24 @@ pub enum StorageError {
         supported: i64,
     },
 
+    /// The store's schema version is older than this build reads, or the
+    /// store holds tables and no version: an older build wrote it, and this
+    /// build keeps no step that brings it up. Nothing was read or written.
+    #[error(
+        "the {kind} database is at schema version {found}, older than this build reads (the \
+         oldest it reads is {supported}), and this build keeps no step that brings it up; \
+         nothing was read or written"
+    )]
+    SchemaTooOld {
+        /// The file's role: board or corpus.
+        kind: &'static str,
+        /// The version stamped on the store; 0 for a store that holds tables
+        /// and no version.
+        found: i64,
+        /// The oldest version this build reads.
+        supported: i64,
+    },
+
     /// `feature` has no Compact-format storage yet, and the board file is
     /// Compact ([`crate::BoardFormat::Compact`]). Nothing was read or written.
     /// Compact files are made only by tests until the cutover, which removes

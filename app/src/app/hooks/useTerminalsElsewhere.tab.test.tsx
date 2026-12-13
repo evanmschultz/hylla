@@ -15,18 +15,29 @@ const { emit } = await import("@tauri-apps/api/event");
 const { hearOpenedElsewhere, OPENED_EVENT } = await import(
   "@/modules/terminal/lib/openedElsewhere"
 );
+const { useSpaces } = await import("@/modules/spaces/lib/useSpaces");
 const { useTabs } = await import("@/modules/tabs/lib/useTabs");
 const { useTerminalsOpenedElsewhere } = await import("./useTerminalsElsewhere");
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useSpaces.setState(useSpaces.getInitialState());
+});
 
-/**
- * A terminal the terminal service opens that no window asked for, as a board
- * launch opens one, is a tab in the window at once: in the space on screen,
- * with the screen and its focus left where the person had them.
- */
 describe("a terminal the service opened for someone else", () => {
-  it("gets a tab in the space on screen and takes no focus", async () => {
+  it("uses a requested space if it still exists, without changing the selected space or tab", async () => {
+    const spaces = useSpaces.getState();
+    spaces.hydrate(
+      ["work", "default"].map((id) => ({
+        id,
+        name: id,
+        root: null,
+        env: { kind: "local" as const },
+        createdAt: 0,
+        updatedAt: 0,
+      })),
+      "work",
+    );
     await hearOpenedElsewhere();
     const { result } = renderHook(() => {
       const tabs = useTabs();
@@ -43,21 +54,38 @@ describe("a terminal the service opened for someone else", () => {
       count: result.current.tabs.length,
     };
 
-    await emit(OPENED_EVENT, { id: 23, shellPid: 2300 });
-
-    await waitFor(() =>
-      expect(result.current.tabs.length).toBe(before.count + 1),
-    );
-    const made = result.current.tabs.find(
-      (t) =>
-        t.kind === "terminal" &&
-        t.paneTree.kind === "leaf" &&
-        t.paneTree.pty === 23,
-    );
-    expect({
-      space: made?.spaceId,
-      active: result.current.activeId,
-      shown: made?.id === result.current.activeId,
-    }).toEqual({ space: "work", active: before.active, shown: false });
+    const cases = [
+      { space: undefined, expected: "work" },
+      { space: "default", expected: "default" },
+      { space: "default", expected: "work", removeDefault: true },
+      { space: "unknown", expected: "work" },
+    ];
+    for (const [index, { space, expected, removeDefault }] of cases.entries()) {
+      if (removeDefault) {
+        act(() => {
+          spaces.remove("default");
+        });
+      }
+      const id = 23 + index;
+      await emit(OPENED_EVENT, { id, shellPid: 2300 + index, space });
+      await waitFor(() =>
+        expect(result.current.tabs.length).toBe(before.count + index + 1),
+      );
+      const made = result.current.tabs.find(
+        (t) =>
+          t.kind === "terminal" &&
+          t.paneTree.kind === "leaf" &&
+          t.paneTree.pty === id,
+      );
+      expect({
+        space: made?.spaceId,
+        active: result.current.activeId,
+        selectedSpace: useSpaces.getState().activeId,
+      }).toEqual({
+        space: expected,
+        active: before.active,
+        selectedSpace: "work",
+      });
+    }
   });
 });
