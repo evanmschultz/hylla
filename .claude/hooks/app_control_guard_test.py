@@ -309,12 +309,14 @@ def executable_selection_cases(failures: list[str]) -> None:
     from launch_guard import _command
     from shell_words import segment_view
 
+    def selected_words(words, terminal=False):
+        i, fed = _command(words, terminal=terminal)
+        return None if i is None else words[i], fed
+
     def selected(text, terminal=False):
         view = segment_view(text)
         assert view is not None
-        words = view.words
-        i, fed = _command(words, terminal=terminal)
-        return None if i is None else words[i], fed
+        return selected_words(view.words, terminal)
 
     for text in ('command env -v git status', 'command -p env -v git status',
                  'rustup 2>/dev/null run --install stable git status',
@@ -323,9 +325,15 @@ def executable_selection_cases(failures: list[str]) -> None:
                  'rustup run stable 2>/dev/null -- git status'):
         if selected(text) != ('git', False):
             failures.append(f'{text}: expected git')
+        # The live selector still receives redirections, unlike the candidate word view.
+        if text.startswith('rustup') and selected_words(text.split()) != ('git', False):
+            failures.append(f'{text}: expected git from raw words')
 
     for prefix in ('rustup', 'rustup +stable'):
-        if selected(f'{prefix} 2>/dev/null run stable cargo --version', terminal=True) != ('cargo', False):
+        text = f'{prefix} 2>/dev/null run stable cargo --version'
+        if selected_words(text.split(), terminal=True) != ('cargo', False):
+            failures.append(f'{text}: expected cargo from raw words')
+        if selected(text, terminal=True) != ('cargo', False):
             failures.append(f'{prefix}: expected terminal parser to select cargo across redirection')
 
     for lookup in ('-v', '-V', '-p -v'):
