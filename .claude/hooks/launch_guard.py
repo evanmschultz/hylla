@@ -294,6 +294,21 @@ def _past_options(words: list[str], i: int, values, whole: bool) -> int:
     return i
 
 
+def _rustup_operand(words: list[str], i: int, *, global_options: bool = False) -> int:
+    """Redirections belong to the shell, not to rustup's options or operands."""
+    options = True
+    while i < len(words):
+        span = _redirection_span(words, i)
+        if span is not None:
+            i = span
+        elif options and words[i].startswith(('-', '+') if global_options else '-'):
+            options = words[i] != '--'
+            i += 1
+        else:
+            break
+    return i
+
+
 def _command(words: list[str], *, terminal: bool = False):
     """(index of the command word, whether `xargs` feeds it more words), past assignments,
     redirections, keywords and launchers; (None, False) when no program runs."""
@@ -312,7 +327,13 @@ def _command(words: list[str], *, terminal: bool = False):
             i = span
             continue
         name = _program(w)
-        if name == 'rustup':
+        if name == 'rustup' and not terminal:
+            run = _rustup_operand(words, i + 1, global_options=True)
+            if words[run:run + 1] == ['run']:
+                toolchain = _rustup_operand(words, run + 1)
+                i = _rustup_operand(words, toolchain + 1)
+                continue
+        if name == 'rustup' and terminal:
             run = i + 1
             while run < len(words) and words[run].startswith(('+', '-')):
                 run += 1
@@ -320,12 +341,8 @@ def _command(words: list[str], *, terminal: bool = False):
                 # A conservative guard rule, not a claim of observed rustup dispatch.
                 target = next((j for j in range(run + 1, len(words))
                                if _program(words[j]) in ('cargo', 'hylla')), None)
-                if terminal and target is not None:
+                if target is not None:
                     return target, fed
-                if not terminal:
-                    toolchain = _past_options(words, run + 1, (), True)
-                    i = _past_options(words, toolchain + 1, (), True)
-                    continue
                 if run == i + 1 and run + 2 < len(words):
                     i = run + 2
                     continue

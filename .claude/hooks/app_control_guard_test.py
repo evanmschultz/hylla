@@ -307,6 +307,14 @@ LAUNCH_ALLOWED = [
 def executable_selection_cases(failures: list[str]) -> None:
     from launch_guard import _command
 
+    for text in ('rustup 2>/dev/null run --install stable git status',
+                 'rustup run 2> /dev/null --install stable git status',
+                 'rustup run --install 2>/dev/null stable git status',
+                 'rustup run stable 2>/dev/null -- git status'):
+        words: list[str] = text.split()
+        if _command(words) != (words.index('git'), False):
+            failures.append(f'{text}: expected git')
+
     # Parser inputs only. The delimiter exercises launchers with no named value options.
     for launcher, option, operand in [
         ('env', '-u EXAMPLE', ''), ('command', '-p', ''), ('builtin', '--', ''),
@@ -845,7 +853,7 @@ def wiring_cases(d: Data, failures: list[str]) -> None:
                     failures.append(f"the wired chain for Bash should {want.upper()}: "
                                     f"{command} -> {got}")
             for prefix in ('rustup run stable', 'rustup run --install stable',
-                           'rustup +stable run stable --'):
+                           'rustup +stable run stable --', 'rustup run --install 2>/dev/null stable'):
                 for args, denied in [('git worktree add ../x', True), ('git worktree list', False),
                                      ('cargo build', False)]:
                     command = f'{prefix} {args}'
