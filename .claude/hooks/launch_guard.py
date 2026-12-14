@@ -349,13 +349,14 @@ def _command(words: list[str], *, terminal: bool = False):
         values = LAUNCHERS.get(name)
         if values is None:
             return i, fed
+        operand = _past_options(words, i + 1, values, name in WHOLE_WORD_OPTIONS)
         if name == "command" and any(
-                a.startswith("-") and not a.startswith("--") and ("v" in a or "V" in a)
-                for a in words[i + 1:i + 3]):
+                not a.startswith("--") and ("v" in a or "V" in a)
+                for a in words[i + 1:operand]):
             # `command -v` only describes the words after it.
             return None, False
         fed |= name == "xargs"
-        i = _past_options(words, i + 1, values, name in WHOLE_WORD_OPTIONS)
+        i = operand
         if name == "timeout" and i < len(words):
             i += 1
     return None, False
