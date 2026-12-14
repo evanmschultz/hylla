@@ -2670,19 +2670,14 @@ test('mcp-tee reads back a card and a comment from a real hylla serve on a dispo
     for (const c of [a, b]) if (c) { c.p.stdin.end(); await Promise.race([c.closed, sleep(8000)]); if (c.p.exitCode === null && c.p.signalCode === null) c.p.kill('SIGKILL'); }
     clearInterval(watcher);
     await new Promise((r) => evServer.close(r));
-    // Nothing this test started may outlive it: not a child, not a daemon a serve
-    // started under them, and nothing holding a file in its folders.
+    // Descendant observations are diagnostic only, never authority to send a signal.
     const all = new Map([...started, ...seen]);
     const end = Date.now() + 5000;
     while (stillRunning(all).length && Date.now() < end) await sleep(100);
-    // A process holding a file under the test's own new folder was started by the test.
-    let holders = [];
-    try { holders = execFileSync('/usr/sbin/lsof', ['-t', '+D', root], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).map(Number); } catch { holders = []; }
-    const left = [...new Set([...stillRunning(all), ...holders])].filter((p) => p !== process.pid);
-    for (const p of left) { try { process.kill(p, 'SIGKILL'); } catch {} }
+    const left = stillRunning(all);
+    t.diagnostic('observed fixture processes: ' + all.size + '; still running: ' + left.length);
+    assert.deepEqual(left, [], 'fixture processes still running after stdin closed; folder retained: ' + root);
     removeRoot(root);
-    t.diagnostic('processes started under the test: ' + (started.size + seen.size) + '; left after it: ' + left.length);
-    assert.deepEqual(left, [], 'processes the test started are still running');
   }
 });
 
