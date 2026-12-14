@@ -64,6 +64,33 @@ def redirection_views():
 
 redirection_views()
 
+
+def selection_cases():
+    from shell_words import segment_view, launcher_walk
+
+    for prefix, options, operand in [
+        ('env', '-i -u EXAMPLE', ''), ('command', '-p', ''), ('builtin', '--', ''),
+        ('exec', '-a example', ''), ('nohup', '--', ''), ('noglob', '--', ''),
+        ('nocorrect', '--', ''), ('time', '-p', ''), ('nice', '-n 1', ''),
+        ('stdbuf', '-o L', ''), ('setsid', '--', ''), ('caffeinate', '-t 1', ''),
+        ('sudo', '-u example', ''), ('doas', '-u example', ''), ('timeout', '-s TERM', '1'),
+        ('xargs', '-n 1', ''), ('arch', '-arch arm64', ''), ('rustup run', '--install', 'stable'),
+        ('ionice', '-c 2', ''), ('gtimeout', '-s TERM', '1'), ('unbuffer', '--', ''),
+        ('eval', '', ''), ('watch', '-n 1', ''), ('ssh', '-p 22', 'host'),
+    ]:
+        for flags in ([], options.split()):
+            parts = [*prefix.split(), *flags, *operand.split()]
+            for at in range(len(parts) + 1):
+                text = ' '.join(parts[:at] + ['2>example'] + parts[at:] + ['git', 'status'])
+                view = segment_view(text)
+                assert view is not None
+                words = view.words
+                steps = list(launcher_walk(words))
+                check(text, words[steps[-1].position] if steps and steps[-1].operand is None else None, 'git')
+
+
+selection_cases()
+
 # --- split_segments: separators a shell acts on, quoting as data ---
 
 SEGMENTS = [

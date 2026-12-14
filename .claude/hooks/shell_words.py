@@ -419,6 +419,76 @@ def segment_view(segment: str) -> SegmentView | None:
     return SegmentView(tokens)
 
 
+# Options whose operand can occupy the following word. Callers decide what a
+# launcher does with its input; the position of its command is common to all.
+LAUNCHER_VALUES = {
+    'env': '-u -C -P -S --unset --chdir --split-string', 'command': '', 'builtin': '',
+    'exec': '-a', 'nohup': '', 'noglob': '', 'nocorrect': '', 'time': '',
+    'nice': '-n --adjustment', 'stdbuf': '-i -o -e', 'setsid': '', 'caffeinate': '-t -w',
+    'sudo': '-u -g -C -D -h -p -r -t -U -R -T', 'doas': '-u -C',
+    'timeout': '-s -k --signal --kill-after', 'gtimeout': '-s -k --signal --kill-after',
+    'xargs': '-E -I -J -L -n -P -R -S -s -a -d --max-args --max-procs --arg-file --delimiter --replace --eof --max-chars --max-lines',
+    'arch': '-arch -e -d', 'ionice': '-c -n -p', 'watch': '-n -d --interval',
+    'unbuffer': '', 'eval': '', 'ssh': '-p -i -l -o -F -J -L -R -D -b -c -E -e -m -O -Q -S -W -w -B -I',
+}
+_LAUNCH_OPTIONS = {name: frozenset(values.split()) for name, values in LAUNCHER_VALUES.items()}
+_LAUNCH_ASSIGN = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
+
+
+class LaunchStep(NamedTuple):
+    position: int
+    operand: int | None  # None marks the executable, rather than a launcher.
+
+
+def launcher_walk(words, start=0, *, keywords=(), program=os.path.basename, function=False):
+    """Walk command words only. Positions always refer to the caller's word list."""
+    i = start
+    while i < len(words):
+        word = words[i]
+        if word in keywords or _LAUNCH_ASSIGN.match(word):
+            i += 1
+            continue
+        if function and word == 'function':
+            i += 2
+            continue
+        name = program(word)
+        pos = i
+        i += 1
+        if name == 'rustup':
+            while i < len(words) and words[i].startswith(('+', '-')):
+                i += 1
+            if words[i:i+1] != ['run']:
+                yield LaunchStep(pos, None)
+                return
+            i += 1
+            while i < len(words) and words[i].startswith('-'):
+                i += 1
+            i += 1  # toolchain
+            if words[i:i+1] == ['--']:
+                i += 1
+        elif name in _LAUNCH_OPTIONS:
+            values = _LAUNCH_OPTIONS[name]
+            while i < len(words) and words[i].startswith('-') and words[i] != '-':
+                opt = words[i]
+                i += 1
+                if opt == '--':
+                    break
+                if name == 'command' and not opt.startswith('--') and set(opt) & {'v', 'V'}:
+                    return
+                if opt.startswith('--') or name == 'arch':
+                    i += int(opt in values)
+                else:
+                    for j, ch in enumerate(opt[1:], 1):
+                        if '-' + ch in values:
+                            i += int(j == len(opt) - 1)
+                            break
+            i += int(name in ('timeout', 'gtimeout', 'ssh'))
+        else:
+            yield LaunchStep(pos, None)
+            return
+        yield LaunchStep(pos, i)
+
+
 def shell_script(args: list[str]) -> str | None:
     """The text a shell runs from `-c`: its first operand once a `-c` was given, whatever options
     stand between them and whether or not `--` ends them; None without `-c`."""
