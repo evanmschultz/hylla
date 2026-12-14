@@ -48,6 +48,22 @@ def check(label: str, got, want) -> None:
         FAILURES.append(f"{label}\n  got:  {got!r}\n  want: {want!r}")
 
 
+def redirection_views():
+    from shell_words import segment_view
+
+    for text, args, redirects in [
+        ("printf %s '>example'", ['printf', '%s', '>example'], []),
+        (r'printf %s \>example', ['printf', '%s', '>example'], []),
+        ('printf %s >example', ['printf', '%s'], [('>', 'example')]),
+        ('printf %s word2>example', ['printf', '%s', 'word2'], [('>', 'example')]),
+        ('printf 2>> "two words" %s', ['printf', '%s'], [('2>>', 'two words')]),
+    ]:
+        view = segment_view(text)
+        check(text, None if view is None else (view.words, view.redirects), (args, redirects))
+
+
+redirection_views()
+
 # --- split_segments: separators a shell acts on, quoting as data ---
 
 SEGMENTS = [

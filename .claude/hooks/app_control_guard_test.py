@@ -665,6 +665,9 @@ def path_cases(d: Data) -> tuple[list[tuple[str, Path, str]], list[tuple[str, di
         (f"nc -U '{D}'/*.sock", REPO, "deny"),
         (f"socat - UNIX-CONNECT:'{D}'/*.sock", REPO, "deny"),
         (f'cat "$HOME/../../{D}/"*.token', REPO, "deny"),
+        # Shell redirection targets remain visible to app-control path inspection.
+        (f"printf %s > '{d.link}'", REPO, "deny"),
+        (f"printf %s > '{R}/ordinary.txt'", REPO, "allow"),
         # A link that resolves to the token.
         (f"cat {d.link}", REPO, "deny"),
         (f"cat innocent.txt", R, "deny"),

@@ -358,6 +358,67 @@ def split_tokens(segment: str):
         return None
 
 
+class Redirect(str):
+    """An operator recognized before shell quoting is removed, including its fd."""
+
+
+class SegmentView(NamedTuple):
+    tokens: list[str]
+
+    @property
+    def words(self):
+        return [word for _, word in self.parts() if _ is None]
+
+    @property
+    def redirects(self):
+        return [(op, word) for op, word in self.parts() if op is not None]
+
+    def parts(self):
+        tokens = iter(self.tokens)
+        for token in tokens:
+            if isinstance(token, Redirect):
+                yield token, next(tokens, '')
+            else:
+                yield None, token
+
+
+_REDIR_SYNTAX = re.compile(r'&>>?|<<<|<<-|<<|<&|<>|>>|>&|>\||[<>]')
+
+
+def segment_view(segment: str) -> SegmentView | None:
+    """Keep operators separate from their targets; quoted metacharacters are data."""
+    tokens = []
+    begin = i = 0
+    quote = ''
+    while i < len(segment):
+        c = segment[i]
+        if c == '\\' and quote != "'":
+            i += 2
+            continue
+        if quote:
+            if c == quote:
+                quote = ''
+        elif c in "\"'":
+            quote = c
+        elif (match := _REDIR_SYNTAX.match(segment, i)) or c in ' \t\r\n':
+            raw = segment[begin:i]
+            fd = ''
+            if c not in ' \t\r\n' and c != '&' and re.fullmatch(r'[0-9]+', raw):
+                fd = raw
+            elif raw:
+                tokens.extend(shlex.split(raw))
+            if match:
+                tokens.append(Redirect(fd + match[0]))
+                i = match.end() - 1
+            begin = i + 1
+        i += 1
+    if quote or i > len(segment):
+        return None
+    if begin < i:
+        tokens.extend(shlex.split(segment[begin:]))
+    return SegmentView(tokens)
+
+
 def shell_script(args: list[str]) -> str | None:
     """The text a shell runs from `-c`: its first operand once a `-c` was given, whatever options
     stand between them and whether or not `--` ends them; None without `-c`."""
