@@ -526,12 +526,28 @@ const STOPGAP_CARD: &str = "82aac4a9-1203-46f7-8272-88dd3d0837ad";
 /// process's environment wins on every read.
 pub struct KeyReader {
     /// The terminal asked for a key this process lacks; unset, nothing is asked.
-    terminal: OnceLock<(EnvThenLoginShell, &'static Mutex<()>)>,
+    terminal: OnceLock<Arc<dyn Terminal>>,
+    process_key: fn(&EnvVarName) -> Option<String>,
     /// One cell per variable name. Held only to find or add a cell, never
     /// across a terminal read.
     cells: Mutex<HashMap<String, Arc<KeyCell>>>,
     now: Arc<dyn Fn() -> std::time::Instant + Send + Sync>,
     launch: Box<dyn Fn(KeyJob) -> std::io::Result<()> + Send + Sync>,
+}
+
+trait Terminal: Send + Sync {
+    fn no_terminal(&self) -> Option<&'static str>;
+    fn ask(&self, name: &EnvVarName) -> TerminalAnswer;
+}
+
+impl Terminal for (EnvThenLoginShell, &'static Mutex<()>) {
+    fn no_terminal(&self) -> Option<&'static str> {
+        self.0.no_terminal()
+    }
+
+    fn ask(&self, name: &EnvVarName) -> TerminalAnswer {
+        self.0.ask_terminal(name, self.1)
+    }
 }
 
 type KeyJob = Box<dyn FnOnce() + Send>;
@@ -645,6 +661,7 @@ impl KeyReader {
     pub fn new() -> Self {
         Self {
             terminal: OnceLock::new(),
+            process_key: |name| resolve_secret_from_env(name).ok(),
             cells: Mutex::new(HashMap::new()),
             now: Arc::new(std::time::Instant::now),
             launch: Box::new(|job| {
@@ -660,7 +677,7 @@ impl KeyReader {
     /// wins; a later one changes nothing. It starts no shell itself.
     pub fn read_from_terminal(&self, terminal: EnvThenLoginShell, fork_lock: &'static Mutex<()>) {
         // WHY: a second call keeps the first terminal, so one process asks one.
-        let _ = self.terminal.set((terminal, fork_lock));
+        let _ = self.terminal.set(Arc::new((terminal, fork_lock)));
     }
 
     fn cell(&self, name: &EnvVarName) -> Arc<KeyCell> {
@@ -680,7 +697,7 @@ impl KeyReader {
     }
 
     fn for_child(&self, name: &EnvVarName) -> Option<Lookup> {
-        if let Ok(value) = resolve_secret_from_env(name) {
+        if let Some(value) = (self.process_key)(name) {
             return Some(Lookup::Answer(Ok(value)));
         }
         let cells = self.cells.lock().unwrap_or_else(PoisonError::into_inner);
@@ -697,10 +714,10 @@ impl KeyReader {
     }
 
     fn lookup(&self, name: &EnvVarName, retry: bool) -> Lookup {
-        if let Ok(value) = resolve_secret_from_env(name) {
+        if let Some(value) = (self.process_key)(name) {
             return Lookup::Answer(Ok(value));
         }
-        let Some((terminal, fork_lock)) = self.terminal.get() else {
+        let Some(terminal) = self.terminal.get() else {
             return Lookup::Answer(Err(LOOKED_IN_THIS_PROCESS));
         };
         let cell = self.cell(name);
@@ -743,12 +760,11 @@ impl KeyReader {
             reading: reading.clone(),
             now: Arc::clone(&self.now),
         };
-        let terminal = terminal.clone();
-        let fork_lock = *fork_lock;
+        let terminal = Arc::clone(terminal);
         let name = name.clone();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let job = Box::new(move || {
-            let answer = match terminal.ask_terminal(&name, fork_lock) {
+            let answer = match terminal.ask(&name) {
                 TerminalAnswer::Value(value) => {
                     tracing::dispatcher::with_default(&dispatch, || {
                         tracing::warn!(
@@ -1550,7 +1566,55 @@ mod tests {
         ))
     }
 
-    #[cfg(unix)]
+    struct FakeTerminal {
+        unavailable: Option<&'static str>,
+        answers: Mutex<std::collections::VecDeque<TerminalAnswer>>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Terminal for FakeTerminal {
+        fn no_terminal(&self) -> Option<&'static str> {
+            self.unavailable
+        }
+
+        fn ask(&self, _: &EnvVarName) -> TerminalAnswer {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.answers
+                .lock()
+                .expect("answers")
+                .pop_front()
+                .expect("unexpected terminal read")
+        }
+    }
+
+    fn state_reader() -> KeyReader {
+        let now = std::time::Instant::now();
+        KeyReader {
+            now: Arc::new(move || now),
+            process_key: |_| None,
+            launch: Box::new(|job| {
+                job();
+                Ok(())
+            }),
+            ..KeyReader::new()
+        }
+    }
+
+    fn fake_terminal(
+        keys: &KeyReader,
+        unavailable: Option<&'static str>,
+        answers: impl IntoIterator<Item = TerminalAnswer>,
+    ) -> Arc<FakeTerminal> {
+        let terminal = Arc::new(FakeTerminal {
+            unavailable,
+            answers: Mutex::new(answers.into_iter().collect()),
+            calls: Default::default(),
+        });
+        assert!(keys.terminal.set(terminal.clone()).is_ok());
+        terminal
+    }
+
     fn key_name(name: &str) -> EnvVarName {
         EnvVarName::parse("test", name.to_owned()).expect("a variable name")
     }
@@ -2032,61 +2096,37 @@ connect_timeout_ms = 5000
         assert!(!shown.contains("terminal"), "{shown}");
     }
 
-    /// No program reads a terminal unless its host turned that on: the shared
-    /// reader, with `SHELL` naming a stand-in, starts no shell and refuses by
-    /// this process's environment alone.
-    #[cfg(unix)]
+    /// Without host opt-in, the reader refuses by this process's environment alone.
     #[test]
     fn a_reader_no_host_turned_on_starts_no_shell() {
         const ABSENT: &str = "CONTENT_RUNTIME_TEST_NO_HOST_KEY";
-        assert!(std::env::var_os(ABSENT).is_none(), "{ABSENT} must be unset");
-        let dir = tempfile::tempdir().expect("tempdir");
-        let _ = stand_in_shell(dir.path(), "", &[(ABSENT, "sk-fake-not-asked")]);
-        let path = dir.path().join("stand-in-login-shell");
-        let prior = std::env::var_os("SHELL");
-        // SAFETY: nextest runs each test in a process of its own, so no other
-        // thread reads the environment while this one writes it.
-        unsafe { std::env::set_var("SHELL", &path) };
-        let got = resolve_declared_embedder(&keyed_route(ABSENT, "http://127.0.0.1:1/v1"), BOARD);
-        // SAFETY: as above.
-        unsafe {
-            match prior {
-                Some(prior) => std::env::set_var("SHELL", prior),
-                None => std::env::remove_var("SHELL"),
-            }
-        }
-        assert!(
-            matches!(&got, Err(ContentRuntimeError::ApiKeyEnvVarUnset { looked_in, .. })
-                if *looked_in == LOOKED_IN_THIS_PROCESS),
-            "{:?}",
-            got.err()
-        );
-        assert_eq!(shells_started(dir.path()), 0);
-    }
-
-    /// A host that knows no terminal (no shell given, `SHELL` unset) refuses a
-    /// key it lacks at once, saying so, and starts nothing.
-    #[cfg(unix)]
-    #[test]
-    fn a_host_that_knows_no_terminal_refuses_at_once() {
-        const ABSENT: &str = "CONTENT_RUNTIME_TEST_NO_SHELL_KEY";
-        assert!(std::env::var_os(ABSENT).is_none(), "{ABSENT} must be unset");
-        let keys = Arc::new(KeyReader::new());
-        fixture_terminal(&keys, EnvThenLoginShell::login_shell());
-        let prior = std::env::var_os("SHELL");
-        // SAFETY: nextest runs each test in a process of its own, so no other
-        // thread reads the environment while this one writes it.
-        unsafe { std::env::remove_var("SHELL") };
+        let keys = Arc::new(state_reader());
         let got = resolve_declared_embedder_observing(
             &keyed_route(ABSENT, "http://127.0.0.1:1/v1"),
             BOARD,
             None,
             &keys,
         );
-        if let Some(prior) = prior {
-            // SAFETY: as above.
-            unsafe { std::env::set_var("SHELL", prior) };
-        }
+        assert!(
+            matches!(&got, Err(ContentRuntimeError::ApiKeyEnvVarUnset { looked_in, .. })
+                if *looked_in == LOOKED_IN_THIS_PROCESS),
+            "{:?}",
+            got.err()
+        );
+    }
+
+    /// A host that knows no terminal refuses at once and starts nothing.
+    #[test]
+    fn a_host_that_knows_no_terminal_refuses_at_once() {
+        const ABSENT: &str = "CONTENT_RUNTIME_TEST_NO_SHELL_KEY";
+        let keys = Arc::new(state_reader());
+        fake_terminal(&keys, Some("no login shell is known"), []);
+        let got = resolve_declared_embedder_observing(
+            &keyed_route(ABSENT, "http://127.0.0.1:1/v1"),
+            BOARD,
+            None,
+            &keys,
+        );
         assert!(
             matches!(&got, Err(ContentRuntimeError::ApiKeyEnvVarUnset { looked_in, .. })
                 if looked_in.contains("no login shell is known")),
@@ -2196,17 +2236,15 @@ connect_timeout_ms = 5000
     /// A key this process's environment holds is read as it is, spaces and
     /// all, and no terminal is asked: a server a host starts with the key in
     /// its environment starts no shell.
-    #[cfg(unix)]
     #[test]
     fn a_key_the_environment_holds_asks_no_terminal_and_keeps_its_value() {
         const KEY: &str = "CONTENT_RUNTIME_TEST_SPACED_KEY";
         const HELD: &str = "  sk-fake-spaced-0123456789  ";
-        assert!(std::env::var_os(KEY).is_none(), "{KEY} must be unset");
-        let dir = tempfile::tempdir().expect("tempdir");
-        let keys = terminal_exporting(dir.path(), &[(KEY, "sk-fake-terminal")]);
-        // SAFETY: nextest runs each test in a process of its own, so no other
-        // thread reads the environment while this one writes it.
-        unsafe { std::env::set_var(KEY, HELD) };
+        let keys = Arc::new(KeyReader {
+            process_key: |name| (name.as_str() == KEY).then(|| HELD.to_owned()),
+            ..state_reader()
+        });
+        let terminal = fake_terminal(&keys, None, []);
         let name = key_name(KEY);
         let read = (keys.ask(&name), keys.known(&name));
         let resolved = resolve_declared_embedder_observing(
@@ -2216,20 +2254,22 @@ connect_timeout_ms = 5000
             &keys,
         )
         .is_ok();
-        // SAFETY: as above.
-        unsafe { std::env::remove_var(KEY) };
-        assert_eq!(read, (Ok(HELD.to_owned()), Some(HELD.to_owned())));
+        assert!(read == (Ok(HELD.to_owned()), Some(HELD.to_owned())));
         assert!(resolved);
-        assert_eq!(shells_started(dir.path()), 0);
+        assert_eq!(terminal.calls.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
 
-    #[cfg(unix)]
     #[test]
     fn an_unread_terminal_refuses_the_next_embedder_resolve() {
         const KEY: &str = "CONTENT_RUNTIME_TEST_UNREAD_RESOLVE_KEY";
-        let dir = tempfile::tempdir().expect("tempdir");
-        let keys = Arc::new(KeyReader::new());
-        fixture_terminal(&keys, stand_in_shell(dir.path(), "exit 0", &[]));
+        let keys = Arc::new(state_reader());
+        fake_terminal(
+            &keys,
+            None,
+            [TerminalAnswer::Unread {
+                looked_in: "unread",
+            }],
+        );
         let reason = keys.ask(&key_name(KEY)).expect_err("unread terminal");
         let declared = keyed_route(KEY, "http://127.0.0.1:1/v1");
         for _ in 0..2 {
@@ -2238,17 +2278,27 @@ connect_timeout_ms = 5000
                 matches!(got, Err(ContentRuntimeError::ApiKeyEnvVarUnset { looked_in, .. }) if looked_in == reason)
             );
         }
-        assert_eq!(shells_started(dir.path()), 1);
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn key_round_regression_recovers_without_waiting_for_retry() {
         use futures::FutureExt;
         use std::sync::atomic::{AtomicU64, Ordering};
         const KEY: &str = "CONTENT_RUNTIME_TEST_ROUNDS";
-        for first in [":", "exit 0"] {
-            let dir = tempfile::tempdir().expect("tempdir");
+        for (first, expected) in [
+            (
+                TerminalAnswer::Absent {
+                    looked_in: "missing",
+                },
+                "missing",
+            ),
+            (
+                TerminalAnswer::Unread {
+                    looked_in: "unread",
+                },
+                "unread",
+            ),
+        ] {
             let seconds = Arc::new(AtomicU64::new(0));
             let base = std::time::Instant::now();
             let clock = Arc::clone(&seconds);
@@ -2259,26 +2309,31 @@ connect_timeout_ms = 5000
                     send.send(job).expect("job queue");
                     Ok(())
                 }),
-                ..KeyReader::new()
+                ..state_reader()
             });
-            let gate = dir.path().join("export");
-            let script = format!(
-                "if [ -f '{}' ]; then export {KEY}=fixture; else {first}; fi",
-                gate.display()
+            fake_terminal(
+                &keys,
+                None,
+                [first, TerminalAnswer::Value("fixture".into())],
             );
-            fixture_terminal(&keys, stand_in_shell(dir.path(), &script, &[]));
             let declared = keyed_route(KEY, "http://127.0.0.1:1/v1");
             let route = resolve_declared_embedder_observing(&declared, BOARD, None, &keys)
                 .expect("startup does not wait");
             let later = route.pending_key.expect("key read");
             let job = jobs.try_recv().expect("first read dispatched");
+            let child = keys
+                .for_child(&key_name(KEY))
+                .expect("child joins first read");
+            let mut child = Box::pin(child.wait(&keys));
+            assert!(child.as_mut().now_or_never().is_none());
             assert!(later.value().now_or_never().is_none());
             assert!(later.value().now_or_never().is_none());
             assert!(jobs.try_recv().is_err());
             seconds.store(13, Ordering::SeqCst);
             job();
+            assert!(child.await == Err(expected));
             let reason = later.value().await.expect_err("first refusal").explain();
-            std::fs::write(gate, []).expect("enable fixture export");
+            assert!(reason.ends_with(expected));
             seconds.store(42, Ordering::SeqCst);
             assert_eq!(later.value().await.unwrap_err().explain(), reason);
             assert!(jobs.try_recv().is_err());
@@ -2314,10 +2369,8 @@ connect_timeout_ms = 5000
         }
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn key_round_regression_late_first_worker_cannot_replace_retry() {
-        let dir = tempfile::tempdir().expect("tempdir");
         let clock = Arc::new(Mutex::new(std::time::Instant::now()));
         let now = Arc::clone(&clock);
         let (send, jobs) = std::sync::mpsc::channel::<KeyJob>();
@@ -2327,10 +2380,10 @@ connect_timeout_ms = 5000
                 send.send(job).expect("job queue");
                 Ok(())
             }),
-            ..KeyReader::new()
+            ..state_reader()
         };
         let name = key_name("CONTENT_RUNTIME_TEST_STALE_ROUND");
-        fixture_terminal(&keys, stand_in_shell(dir.path(), "", &[]));
+        fake_terminal(&keys, None, [TerminalAnswer::Value("late".into())]);
         let first = keys.lookup(&name, true);
         let late = jobs.try_recv().expect("first read dispatched");
         *clock.lock().expect("clock") += FIRST_WAIT;
@@ -2343,11 +2396,9 @@ connect_timeout_ms = 5000
         assert_eq!(keys.ask(&name), Err(LOOKED_IN_WORKER_FAILED));
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn key_round_regression_lost_worker_refuses() {
         for mode in ["spawn", "drop", "panic"] {
-            let dir = tempfile::tempdir().expect("tempdir");
             let keys = Arc::new(KeyReader {
                 launch: Box::new(move |job| match mode {
                     "spawn" => Err(std::io::Error::other("fixture")),
@@ -2357,9 +2408,9 @@ connect_timeout_ms = 5000
                     }
                     _ => panic!("fixture launch panic"),
                 }),
-                ..KeyReader::new()
+                ..state_reader()
             });
-            fixture_terminal(&keys, stand_in_shell(dir.path(), "", &[]));
+            let terminal = fake_terminal(&keys, None, []);
             let route = resolve_declared_embedder_observing(
                 &keyed_route("CONTENT_RUNTIME_TEST_WORKER", "http://127.0.0.1:1/v1"),
                 BOARD,
@@ -2375,54 +2426,51 @@ connect_timeout_ms = 5000
                 .expect_err("worker failed");
             assert_eq!(err.kind(), "api-key-env-var-unset");
             assert!(err.explain().contains("worker"), "{mode}: {err}");
-            assert_eq!(shells_started(dir.path()), 0);
+            assert_eq!(terminal.calls.load(std::sync::atomic::Ordering::Relaxed), 0);
         }
     }
 
     /// Repeated reads before the retry interval use the same answer.
-    #[cfg(unix)]
     #[test]
     fn repeated_reads_keep_the_terminal_answer_before_expiry() {
         const KEY: &str = "CONTENT_RUNTIME_TEST_KEPT_KEY";
-        assert!(std::env::var_os(KEY).is_none(), "{KEY} must be unset");
-        let cases = [
+        for (case, answer, expected) in [
             (
-                "the terminal exports it",
-                "",
-                &[(KEY, "sk-fake-kept")][..],
-                1,
-                None,
+                "present",
+                TerminalAnswer::Value("fixture".into()),
+                Ok("fixture"),
             ),
             (
-                "the terminal lacks it",
-                "",
-                &[],
-                1,
-                Some("a new terminal's"),
+                "absent",
+                TerminalAnswer::Absent {
+                    looked_in: "missing",
+                },
+                Err("missing"),
             ),
             (
-                "the terminal prints nothing readable",
-                "exit 0",
-                &[],
-                1,
-                Some("could not be read"),
+                "unread",
+                TerminalAnswer::Unread {
+                    looked_in: "unread",
+                },
+                Err("unread"),
             ),
-        ];
-        for (case, first, exports, started, refusal) in cases {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let keys = Arc::new(KeyReader::new());
-            fixture_terminal(&keys, stand_in_shell(dir.path(), first, exports));
+        ] {
+            let keys = state_reader();
+            let terminal = fake_terminal(&keys, None, [answer]);
             for read in 1..=3 {
-                let got = keys.ask(&key_name(KEY));
-                match refusal {
-                    None => assert_eq!(got, Ok("sk-fake-kept".to_owned()), "{case}, read {read}"),
-                    Some(said) => assert!(
-                        got.is_err_and(|looked_in| looked_in.contains(said)),
-                        "{case}, read {read}"
-                    ),
-                }
+                assert!(
+                    keys.ask(&key_name(KEY))
+                        .as_deref()
+                        .map_err(|reason| *reason)
+                        == expected,
+                    "{case}, read {read}"
+                );
             }
-            assert_eq!(shells_started(dir.path()), started, "{case}");
+            assert_eq!(
+                terminal.calls.load(std::sync::atomic::Ordering::Relaxed),
+                1,
+                "{case}"
+            );
         }
     }
 
@@ -2464,21 +2512,17 @@ connect_timeout_ms = 5000
     /// A key a terminal gave is known at once to a server the host starts,
     /// with no second shell; before the terminal answered, nothing is known and
     /// nothing is started.
-    #[cfg(unix)]
     #[test]
     fn a_key_the_terminal_gave_is_known_without_a_second_shell() {
         const KEY: &str = "CONTENT_RUNTIME_TEST_CHILD_KEY";
         const SECRET: &str = "sk-fake-for-a-child";
-        assert!(std::env::var_os(KEY).is_none(), "{KEY} must be unset");
-        let dir = tempfile::tempdir().expect("tempdir");
-        let keys = terminal_exporting(dir.path(), &[(KEY, SECRET)]);
+        let keys = state_reader();
+        fake_terminal(&keys, None, [TerminalAnswer::Value(SECRET.into())]);
         let name = key_name(KEY);
 
-        assert_eq!(keys.known(&name), None);
-        assert_eq!(shells_started(dir.path()), 0);
+        assert!(keys.known(&name).is_none());
         keys.ask(&name).expect("the terminal exports it");
-        assert_eq!(keys.known(&name), Some(SECRET.to_owned()));
-        assert_eq!(shells_started(dir.path()), 1);
+        assert!(keys.known(&name).as_deref() == Some(SECRET));
     }
 
     /// The stopgap shows: a key read from a terminal is logged once, by its
