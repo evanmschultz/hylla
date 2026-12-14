@@ -751,7 +751,7 @@ jobs:
                   set -euo pipefail
                   # One word per package, on purpose.
                   # shellcheck disable=SC2086
-                  bash .github/cargo-fingerprints.sh docs cargo xtask ci-job rustdoc-packages $PACKAGES
+                  bash .github/cargo-fingerprints.sh docs cargo xtask ci-job rustdoc-packages --timings $PACKAGES
 
     rust-build:
         name: rust build

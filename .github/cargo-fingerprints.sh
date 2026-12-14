@@ -7,6 +7,12 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
     BEGIN { $active = $ENV{PHASE} eq "archive"; $units = $dirty = $new = 0; $| = 1 }
     # Ignore fingerprints from building xtask itself before its cargo doc step.
     if (/▶ (?:RUSTDOCFLAGS="[^"]*" )?cargo doc\b/) { $active = 1 }
+    if ($ENV{PHASE} eq "docs" && /report saved to/) {
+        my $line = $_ =~ s/\e\[[0-9;]*m//gr;
+        if ($line =~ m{^\s*Timing report saved to .*/(cargo-timing-[0-9TZ]+-[0-9a-f]+\.html)\s*$}) {
+            $timing_file = ($ENV{CARGO_TARGET_DIR} // "target") . "/cargo-timings/$1";
+        }
+    }
     unless (/cargo::(?:core::)?compiler::fingerprint/) { print; next }
     next unless $active;
     if (/fingerprint at: /) { ++$units }
@@ -28,6 +34,22 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
         open(my $s, ">>", $ENV{GITHUB_STEP_SUMMARY}) or die $!;
         print $s $report;
         close($s) or die $!;
+        if (defined $timing_file) {
+            # The pinned Cargo ranks the units by duration in its HTML table.
+            open(my $html, "<", $timing_file) or die "Cannot read Cargo timings: $!";
+            local $/ = "</tr>";
+            my $shown = 0;
+            print "\n### Slowest Cargo units\n";
+            while (my $row = <$html>) {
+                if ($row =~ m{<td>Max concurrency:</td><td>([0-9]+) }) {
+                    print "Peak concurrent units: $1\n";
+                }
+                next unless $row =~ m{<td>[0-9]+\.</td>\s*<td>([^<>\n]+)</td>\s*<td>([0-9.]+s)</td>};
+                print "- $2: $1\n";
+                last if ++$shown == 20;
+            }
+            print "No timed units reported.\n" unless $shown;
+        }
     }'
 status=("${PIPESTATUS[@]}")
 if (( status[1] != 0 )); then printf '::warning::Cargo fingerprint report unavailable\n' >&2; fi

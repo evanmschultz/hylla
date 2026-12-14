@@ -1489,12 +1489,14 @@ pub(crate) fn packages_doc(names: &[String]) -> Vec<String> {
     args
 }
 
-/// The steps of [`RUSTDOC_PACKAGES`] over `packages`, its arguments. A flag other than a lone
-/// `--workspace` is refused, so no argument reaches cargo as an option.
+/// Accept a leading `--timings` for the hosted report. The selection is either `--workspace`
+/// or package names, never arbitrary Cargo flags.
 fn rustdoc_packages_steps(root: &Path, packages: &[String]) -> Result<Vec<Step>> {
-    match packages {
-        [] => Ok(Vec::new()),
-        [all] if all == "--workspace" => Ok(vec![workspace_doc_step(root)]),
+    let timed = packages.first().is_some_and(|p| p == "--timings");
+    let names = if timed { &packages[1..] } else { packages };
+    let mut args = match names {
+        [] => return Ok(Vec::new()),
+        [all] if all == "--workspace" => workspace_doc().into_iter().map(str::to_owned).collect(),
         names => {
             if let Some(flag) = names.iter().find(|n| n.starts_with('-')) {
                 bail!(
@@ -1502,15 +1504,18 @@ fn rustdoc_packages_steps(root: &Path, packages: &[String]) -> Result<Vec<Step>>
                      `--workspace` stands alone"
                 );
             }
-            let args = packages_doc(names);
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            Ok(vec![with_env(
-                cmd(root, "cargo", &args),
-                "RUSTDOCFLAGS",
-                RUSTDOC_FLAGS,
-            )])
+            packages_doc(names)
         }
+    };
+    if timed {
+        args.push("--timings".to_owned());
     }
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    Ok(vec![with_env(
+        cmd(root, "cargo", &args),
+        "RUSTDOCFLAGS",
+        RUSTDOC_FLAGS,
+    )])
 }
 
 /// Runs [`RUSTDOC_PACKAGES`] over `packages`. With no package it says so and passes.
@@ -6766,6 +6771,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn docs_print_the_twenty_slowest_timed_units_after_the_fingerprint_report() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("cargo-timings");
+        std::fs::create_dir(&folder).unwrap();
+        let report = folder.join("cargo-timing-20261214T064648453Z-8b07035c11beda4f.html");
+        let mut table = String::from(
+            "<table><tr><td>Max concurrency:</td><td>8 (jobs=6 ncpu=12)</td></tr></table>\n<table><tbody>\n",
+        );
+        for rank in 1..=21 {
+            table.push_str(&format!(
+                "<tr>\n<td>{rank}.</td>\n<td>unit-{rank} (doc)</td>\n<td>{}.0s</td>\n<td></td>\n</tr>\n",
+                22 - rank
+            ));
+        }
+        table.push_str("</tbody></table>");
+        std::fs::write(&report, table).unwrap();
+        let output = Command::new("bash")
+            .current_dir(root())
+            .args([".github/cargo-fingerprints.sh", "docs", "sh", "-c"])
+            .arg("printf 'Timing report saved to %s\\n' \"$1\"; exit 37")
+            .arg("sh")
+            .arg(report)
+            .env("CARGO_TARGET_DIR", temp.path())
+            .env("GITHUB_STEP_SUMMARY", temp.path().join("summary"))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(37));
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let (before, timings) = stdout.split_once("### Slowest Cargo units").unwrap();
+        assert!(before.contains("### Why cargo rebuilds"));
+        assert!(timings.contains("Peak concurrent units: 8"));
+        let units: Vec<_> = timings.lines().filter(|l| l.starts_with("- ")).collect();
+        assert_eq!(units.len(), 20);
+        assert_eq!(units[0], "- 21.0s: unit-1 (doc)");
+        assert_eq!(units[19], "- 2.0s: unit-20 (doc)");
+    }
+
+    #[test]
     fn workflow_python_versions_match_the_pin() {
         let mut declarations = 0;
         for entry in std::fs::read_dir(root().join(".github/workflows")).unwrap() {
@@ -8873,6 +8916,32 @@ pub(crate) mod tests {
         type Case<'a> = (&'a str, &'a [&'a str], Option<&'a [&'a str]>);
         let cases: &[Case] = &[
             ("no package", &[], None),
+            ("timings without packages", &["--timings"], None),
+            (
+                "timed single package",
+                &["--timings", "xtask"],
+                Some(&[
+                    "doc",
+                    "--locked",
+                    "-p",
+                    "xtask",
+                    "--all-features",
+                    "--no-deps",
+                    "--timings",
+                ]),
+            ),
+            (
+                "timed workspace",
+                &["--timings", "--workspace"],
+                Some(&[
+                    "doc",
+                    "--locked",
+                    "--workspace",
+                    "--all-features",
+                    "--no-deps",
+                    "--timings",
+                ]),
+            ),
             (
                 "every package",
                 &["--workspace"],
