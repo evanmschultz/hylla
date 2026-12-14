@@ -2636,7 +2636,7 @@ fn ensure_enrichment_columns(conn: &mut Connection) -> Result<(), SqliteError> {
     }
     if !added.is_empty() {
         // A malformed value has no projection. Leave its source untouched so
-        // it cannot prevent other rows from being upgraded.
+        // other rows can be upgraded. Reading that row still reports a JSON error.
         let set_clause = added
             .iter()
             .map(|(name, path)| format!("{name} = json_extract(enrichment_json, '{path}')"))
@@ -3972,6 +3972,18 @@ END;"
         assert_eq!(row.get::<String>(0).expect("status"), "enriched");
         assert_eq!(row.get::<i64>(1).expect("review_due"), 1);
         assert_eq!(row.get::<i64>(2).expect("review_pass"), 7);
+
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT enrichment_status IS NULL AND review_due IS NULL AND review_pass IS NULL
+                 FROM nodes WHERE node_id = 'n2'",
+                (),
+            )
+            .await
+            .expect("query malformed row");
+        let row = rows.next().await.expect("fetch").expect("n2 still exists");
+        assert_eq!(row.get::<i64>(0).expect("all three are NULL"), 1);
     }
 
     /// A fill that fails after its columns were added leaves no column
