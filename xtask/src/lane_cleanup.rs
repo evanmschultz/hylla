@@ -90,11 +90,25 @@ pub(super) enum Policy<'a> {
     Prune(&'a Path),
 }
 
-/// A candidate path only. The installed verifier checks the mount identity and owner,
-/// again under the volume lock, before the worker can act.
-fn policy_volume(root: &Path, policy: Policy) -> bool {
-    build_empty::ROOTS.iter().any(|p| Path::new(p) == root)
-        || (matches!(policy, Policy::Prune(_)) && root == Path::new("/Volumes/Theseus"))
+/// The build tool checks the fresh mount's identity. Only its exact reported path qualifies.
+fn fresh_volume(
+    root: &Path,
+    run: impl Fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
+) -> Result<bool> {
+    let out = run(std::process::Command::new("hylla-build").arg("fresh-root"))?;
+    anyhow::ensure!(
+        out.status.success(),
+        "fresh-root failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    let name = std::str::from_utf8(&out.stdout)?
+        .strip_suffix('\n')
+        .ok_or_else(|| anyhow::anyhow!("missing fresh-root path"))?;
+    anyhow::ensure!(
+        Path::new(name).is_absolute() && !name.contains('\n'),
+        "invalid fresh-root path"
+    );
+    Ok(root.as_os_str() == Path::new(name).as_os_str())
 }
 
 #[derive(Debug)]
@@ -156,9 +170,11 @@ fn run_checked(
     use std::io::Read as _;
     let base = Path::new(base);
     let root = base.parent().ok_or_else(|| anyhow::anyhow!("no volume"))?;
+    let fresh = volume.is_none() && !build_empty::ROOTS.iter().any(|p| Path::new(p) == root);
     let approved = match volume {
         Some(value) => Path::new(&value).is_absolute() && std::fs::canonicalize(value)? == root,
-        None => policy_volume(root, policy),
+        None if fresh => fresh_volume(root, &verify)?,
+        None => true,
     };
     anyhow::ensure!(approved, Refused("not an approved volume".into()));
     let checked_lock = || -> Result<PathBuf> {
@@ -207,6 +223,9 @@ fn run_checked(
     guarded_policy(main, root, &targets, policy, || {
         use std::os::unix::fs::MetadataExt as _;
         let current = std::fs::symlink_metadata(checked_lock()?)?;
+        if fresh && !matches!(policy, Policy::Prune(_)) {
+            check_fresh_targets(root, base, Path::new(lane), &targets)?;
+        }
         let held = held_lane.metadata()?;
         anyhow::ensure!(
             (current.dev(), current.ino()) == (held.dev(), held.ino()),
@@ -239,6 +258,15 @@ pub(super) fn guarded_policy(
         }
     }
     Ok(0)
+}
+
+/// Fresh-volume cleanup is limited to the marked base; an unmarked sibling is never a fallback.
+fn check_fresh_targets(root: &Path, base: &Path, lane: &Path, targets: &[PathBuf]) -> Result<()> {
+    anyhow::ensure!(
+        matches!(targets, [target] if target.as_os_str() == base.as_os_str()),
+        Refused("fresh-volume cleanup requires the marked base target".into())
+    );
+    check_prune_base(root, base, lane)
 }
 
 /// Only the lane's marked base folder qualifies; its unmarked mobile and Tauri siblings do not.
@@ -425,7 +453,14 @@ mod tests {
         let args = ["/wt-example", base, "object-prune", base].map(str::to_owned);
         for status in [77, 1] {
             let called = std::cell::Cell::new(false);
-            let result = scoped_run(Path::new("/fixture"), &args, None, |_| {
+            let result = scoped_run(Path::new("/fixture"), &args, None, |cmd| {
+                if cmd.get_program() == "hylla-build" {
+                    return Ok(std::process::Output {
+                        status: std::process::ExitStatus::from_raw(0),
+                        stdout: b"/Volumes/Theseus\n".to_vec(),
+                        stderr: vec![],
+                    });
+                }
                 called.set(true);
                 Ok(std::process::Output {
                     status: std::process::ExitStatus::from_raw(status << 8),
@@ -443,23 +478,67 @@ mod tests {
     }
 
     #[test]
-    fn only_prune_considers_the_fresh_volume_for_verification() {
-        for (root, expected) in [
-            ("/Volumes/HyllaBuild", [true; 3]),
-            ("/Volumes/Theseus", [false, false, true]),
-            ("/Volumes/other", [false; 3]),
-        ] {
-            assert_eq!(
-                [
-                    Policy::Trim,
-                    Policy::Empty,
-                    Policy::Prune(Path::new("/wt-test"))
-                ]
-                .map(|p| policy_volume(Path::new(root), p)),
-                expected,
-                "{root}"
-            );
+    fn all_scoped_policies_consider_the_verified_fresh_volume() {
+        use std::os::unix::process::ExitStatusExt as _;
+        for root in ["/Volumes/Theseus", "/Volumes/other"] {
+            let base = format!("{root}/hylla-build-wt-test");
+            for tail in [
+                vec!["build-trim", &base, "--delete"],
+                vec!["build-empty", &base, "--delete", "--skip-busy"],
+                vec!["object-prune", &base],
+            ] {
+                let args = ["/wt-test", &base]
+                    .into_iter()
+                    .chain(tail)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+                let verdict = scoped_run(Path::new("/fixture"), &args, None, |cmd| {
+                    if cmd.get_program() == "hylla-build" {
+                        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["fresh-root"]);
+                        Ok(std::process::Output {
+                            status: std::process::ExitStatus::from_raw(0),
+                            stdout: b"/Volumes/Theseus\n".to_vec(),
+                            stderr: vec![],
+                        })
+                    } else {
+                        Err(std::io::Error::other("reached installed verifier"))
+                    }
+                });
+                if root == "/Volumes/Theseus" {
+                    assert_eq!(
+                        verdict.unwrap_err().to_string(),
+                        "reached installed verifier"
+                    );
+                } else {
+                    assert_eq!(verdict.unwrap(), 77);
+                }
+            }
         }
+    }
+
+    #[test]
+    fn fresh_volume_requires_the_lane_owner_before_cleanup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let base = root.join("hylla-build-wt-test");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::write(base.join(build_trim::BUILD_FOLDER_MARK), "{}").unwrap();
+        let check = || {
+            check_fresh_targets(
+                &root,
+                &base,
+                Path::new("/wt-test"),
+                std::slice::from_ref(&base),
+            )
+        };
+        assert_eq!(exit_verdict(check().map(|_| 0)).unwrap(), 77);
+        assert!(base.join(build_trim::BUILD_FOLDER_MARK).is_file());
+        std::fs::write(
+            base.join(build_empty::OWNER_MARKER),
+            r#"{"worktree":"/wt-test"}"#,
+        )
+        .unwrap();
+        check().unwrap();
     }
 
     #[test]
