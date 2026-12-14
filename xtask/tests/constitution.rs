@@ -1508,9 +1508,13 @@ fn assert_failure_audience(role: Option<&str>, ctx: &str) {
         ctx.contains("Do no role duty until the constitution loads."),
         "{ctx}"
     );
+    if matches!(role, Some("builder" | "verifier" | "orch")) {
+        assert!(ctx.contains("Read the card first. If you already reported this failure there, do not report it again."), "{ctx}");
+    }
     match role {
         Some("orch") => {
             for s in [
+                "reuse your open Q card for this failure",
                 "other orchs on the board",
                 "new Q card",
                 "one line that ends your turn",
