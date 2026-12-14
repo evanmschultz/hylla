@@ -82,10 +82,15 @@ fn require_internal(path: &Path) {
             "cannot inspect daemon staging volume {device}"
         );
         let xml = std::str::from_utf8(&info.stdout).expect("volume property list");
+        let internal = xml.split_once("<key>Internal</key>").map(|(_, rest)| rest.trim_start());
         assert!(
-            xml.split_once("<key>Internal</key>")
-                .is_some_and(|(_, rest)| rest.trim_start().starts_with("<true/>")),
-            "daemon staging volume {device} is not known to be internal"
+            internal.is_some_and(|value| value.starts_with("<true/>")),
+            "daemon staging volume {device} behind /private/tmp is not known to be internal: diskutil Internal={}",
+            match internal {
+                None => "missing",
+                Some(value) if value.starts_with("<false/>") => "false",
+                Some(value) => value.lines().next().unwrap_or("<empty>"),
+            }
         );
         std::fs::metadata("/private/tmp")
             .expect("stat verified staging root")
