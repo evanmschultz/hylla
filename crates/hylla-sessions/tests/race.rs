@@ -9,10 +9,12 @@
 mod common;
 
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use common::{HANG, hang_bounds, left};
+use hylla_test_support::daemon_fixture::Program;
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 
@@ -28,6 +30,7 @@ fn socket_dir() -> tempfile::TempDir {
 #[test]
 fn two_daemons_racing_for_a_stale_socket_leave_exactly_one_serving() {
     let dir = socket_dir();
+    let program = Program::new(Path::new(BIN));
     for round in 0..20 {
         let socket = dir.path().join(format!("r{round}.sock"));
         drop(UnixListener::bind(&socket).expect("leave a stale socket"));
@@ -39,7 +42,7 @@ fn two_daemons_racing_for_a_stale_socket_leave_exactly_one_serving() {
         );
         drop(probe);
         let spawn = || {
-            Command::new(BIN)
+            Command::new(program.path())
                 .args(["serve", "--socket"])
                 .arg(&socket)
                 .args(hang_bounds())
