@@ -120,3 +120,14 @@ pub fn stage(source: &Path, dir: &Path, name: &OsStr) -> PathBuf {
     }
     path
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "not on the verified internal volume")]
+    fn rejects_a_staging_location_on_another_device() {
+        require_internal(Path::new("/dev"));
+    }
+}
