@@ -6711,6 +6711,67 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn docs_fingerprints_count_only_the_child_build() {
+        let root = root();
+        let label = workspace_doc_step(&root).label;
+        let unit = "DEBUG cargo::compiler::fingerprint: fingerprint at: example";
+        for (child, expected) in [
+            (format!("{unit}\n{unit}"), "Unit observations: 2; fresh: 2;"),
+            (String::new(), "Unit observations: 0; fresh: unknown;"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let summary = temp.path().join("summary");
+            let output = Command::new("bash")
+                .current_dir(&root)
+                .args([".github/cargo-fingerprints.sh", "docs", "printf", "%s\\n"])
+                .arg(format!("{unit}\n\x1b[1m▶ {label}\x1b[0m\n{child}"))
+                .env("GITHUB_STEP_SUMMARY", &summary)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let report = std::fs::read_to_string(summary).unwrap();
+            assert!(report.contains(expected), "expected {expected} in {report}");
+        }
+    }
+
+    #[test]
+    fn workflow_python_versions_match_the_pin() {
+        let mut declarations = 0;
+        for entry in std::fs::read_dir(root().join(".github/workflows")).unwrap() {
+            let path = entry.unwrap().path();
+            if !matches!(
+                path.extension().and_then(|s| s.to_str()),
+                Some("yml" | "yaml")
+            ) {
+                continue;
+            }
+            for (i, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+                let Some(value) = line.trim_start().strip_prefix("python-version:") else {
+                    continue;
+                };
+                let scalar = value.split_once(" #").map_or(value, |(s, _)| s).trim();
+                let version = ['\'', '"']
+                    .into_iter()
+                    .find_map(|q| scalar.strip_prefix(q)?.strip_suffix(q))
+                    .unwrap_or(scalar);
+                assert_eq!(
+                    version,
+                    PYTHON_PIN,
+                    "{}:{}: python-version",
+                    path.display(),
+                    i + 1
+                );
+                declarations += 1;
+            }
+        }
+        assert!(declarations > 0, "no workflow declares python-version");
+    }
+
     /// The code that decides the skip, and holds the Python pin, is itself an input: a change to
     /// the judge runs the judged.
     #[test]
