@@ -304,6 +304,44 @@ LAUNCH_ALLOWED = [
 ]
 
 
+def executable_selection_cases(failures: list[str]) -> None:
+    from launch_guard import _command
+
+    for text in ('command env -v git status', 'command -p env -v git status',
+                 'rustup 2>/dev/null run --install stable git status',
+                 'rustup run 2> /dev/null --install stable git status',
+                 'rustup run --install 2>/dev/null stable git status',
+                 'rustup run stable 2>/dev/null -- git status'):
+        words: list[str] = list(text.split())
+        if _command(words) != (words.index('git'), False):
+            failures.append(f'{text}: expected git')
+
+    for prefix in ('rustup', 'rustup +stable'):
+        words = list(f'{prefix} 2>/dev/null run stable cargo --version'.split())
+        if _command(words, terminal=True) != (words.index('cargo'), False):
+            failures.append(f'{prefix}: expected terminal parser to select cargo across redirection')
+
+    for lookup in ('-v', '-V', '-p -v'):
+        if _command(list(f'command {lookup} git'.split())) != (None, False):
+            failures.append(f'command {lookup} git: expected lookup only')
+
+    # Parser inputs only. The delimiter exercises launchers with no named value options.
+    for launcher, option, operand in [
+        ('env', '-u EXAMPLE', ''), ('command', '-p', ''), ('builtin', '--', ''),
+        ('exec', '-a example', ''), ('nohup', '--', ''), ('noglob', '--', ''),
+        ('nocorrect', '--', ''), ('time', '-p', ''), ('nice', '-n 1', ''),
+        ('stdbuf', '-o L', ''), ('setsid', '--', ''), ('caffeinate', '-t 1', ''),
+        ('sudo', '-u example', ''), ('doas', '-u example', ''),
+        ('timeout', '-s TERM', '1'), ('xargs', '-n 1', ''), ('arch', '-arch arm64', ''),
+        ('rustup run', '--install', 'stable'), ('rustup +stable run', '--install', 'stable'),
+    ]:
+        for flags in ('', option):
+            words = f'{launcher} {flags} {operand} git status'.split()
+            i, fed = _command(words)
+            if i != words.index('git') or fed != (launcher == 'xargs'):
+                failures.append(f'{words}: expected git, selected {words[i] if i is not None else None}, fed={fed}')
+
+
 def launch_cases(failures: list[str]) -> None:
     for command, rule in LAUNCH_DENIED:
         why = reason(command)
@@ -824,6 +862,15 @@ def wiring_cases(d: Data, failures: list[str]) -> None:
                 if got != want:
                     failures.append(f"the wired chain for Bash should {want.upper()}: "
                                     f"{command} -> {got}")
+            for prefix in ('rustup run stable', 'rustup run --install stable',
+                           'rustup +stable run stable --', 'rustup run --install 2>/dev/null stable'):
+                for args, denied in [('git worktree add ../x', True), ('git worktree list', False),
+                                     ('cargo build', False)]:
+                    command = f'{prefix} {args}'
+                    event = {'tool_name': 'Bash', 'tool_input': {'command': command}, 'cwd': str(REPO)}
+                    reason = through_fail_closed(event, guards, role='builder', with_reason=True)
+                    if (LANE_RULE not in reason) if denied else bool(reason):
+                        failures.append(f'{command}: unexpected decision {reason!r}')
             # A helper's git write is refused through the chain; the main session's passes.
             for agent, command, want in [
                 ({"agent_id": HELPER}, "git checkout -- a", "deny"),
@@ -875,7 +922,9 @@ def cargo_terminal_cases(failures: list[str]) -> None:
             for prefix, separator in [('rustup run stable cargo', ' -- '), ('cargo', ' '),
                                       ('rustup run --install stable cargo', ' '),
                                       ('rustup run stable -- /some/bin/cargo', ' -- '),
-                                      ('rustup +stable run stable cargo', ' -- ')]:
+                                      ('rustup +stable run stable cargo', ' -- '),
+                                      ('rustup 2>/dev/null run stable cargo', ' -- '),
+                                      ('rustup +stable 2>/dev/null run stable cargo', ' -- ')]:
                 for role, package, tail, want in [('builder', 'hylla-cli', action, denial),
                                                   ('builder', 'other', action, ''),
                                                   ('builder', 'hylla-cli', 'status', ''),
@@ -949,6 +998,7 @@ def main() -> int:
     for command in ALLOWED_BY_NAME:
         if bash(command) != "allow":
             failures.append(f"should ALLOW: {command}")
+    executable_selection_cases(failures)
     launch_cases(failures)
     helper_cases(failures)
     pnpm_cases(failures)
