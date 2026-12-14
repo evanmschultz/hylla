@@ -474,7 +474,7 @@ def launcher_walk(words, start=0, *, keywords=(), program=os.path.basename, func
                 i += 1
         elif name in _LAUNCH_OPTIONS:
             values = _LAUNCH_OPTIONS[name]
-            while i < len(words) and words[i].startswith('-') and words[i] != '-':
+            while i < len(words) and words[i].startswith('-') and (words[i] != '-' or name == 'env'):
                 opt = words[i]
                 i += 1
                 if opt == '--':

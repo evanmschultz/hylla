@@ -156,6 +156,11 @@ selection_cases()
 def option_operand_cases():
     from shell_words import launcher_walk
 
+    for argv, want in [(['env', '-', 'printf'], 'printf'),
+                       (['env', '--', '-', 'printf'], '-'), (['nohup', '-', 'printf'], '-')]:
+        step = list(launcher_walk(argv))[-1]
+        check(str(argv), (argv[step.position], step.operand), (want, None))
+
     for program, options in [
         ('sudo', '--user --group --close-from --chdir --host --prompt --role --type --other-user --chroot --command-timeout'),
         ('stdbuf', '--input --output --error'), ('ionice', '--class --classdata --pid'),
