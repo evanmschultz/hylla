@@ -223,13 +223,14 @@ async function wrapEntry(evSocket) {
   const teeArgs = [join(HERE, 'mcp-tee.mjs'), '--relay', evSocket, ...[o.name, ...o.aliases].flatMap((n) => ['--recipient', n]), ...filters, '--report', p.teeReport, '--', ...serve];
   const cfg = ['-c', 'mcp_servers.' + SERVER + '.command=' + JSON.stringify(process.execPath), '-c', 'mcp_servers.' + SERVER + '.args=' + JSON.stringify(teeArgs)];
   const had = tr?.env_vars ?? [];
-  const add = o.envNames.filter((k) => !had.some((v) => envVarName(v) === k));
+  const add = [...new Set(o.envNames)].filter((k) => !had.some((v) => envVarName(v) === k));
   let envVars = had;
   if (add.length) {
-    if (!had.every((v) => typeof v === 'string')) return { usage: 'your [mcp_servers.' + SERVER + '] env_vars holds tables; add ' + add.join(', ') + ' to it yourself instead of --mcp-env' };
     envVars = [...had, ...add];
-    // Names only: the app-server passes these variables from its own environment.
-    cfg.push('-c', 'mcp_servers.' + SERVER + '.env_vars=' + JSON.stringify(envVars));
+    // -c takes TOML: a table keeps the source Codex selected for that name.
+    const toml = envVars.map((v) => typeof v === 'string' ? JSON.stringify(v) :
+      '{' + Object.entries(v).map(([k, value]) => JSON.stringify(k) + '=' + JSON.stringify(value)).join(',') + '}');
+    cfg.push('-c', 'mcp_servers.' + SERVER + '.env_vars=[' + toml.join(',') + ']');
   }
   const after = await mcpGet(cfg);
   if (after.fail) return after;

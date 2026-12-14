@@ -216,8 +216,7 @@ function main() {
   const child = spawn(args.cmd[0], args.cmd.slice(1), { stdio: ['pipe', 'pipe', 'inherit'] });
   const relay = relayLink(args.relay, args.maxKept);
   const canCall = toolFilter(args.enabled, args.disabled);
-  // Codex's ack calls on their way, by request id: the items they ack and a
-  // timer that forgets a call with no reply.
+  // Client calls belong to Codex; only the tee's private reads have a deadline here.
   const ackCalls = new Map();
   let lastReport = null, lastWarned = '', ended = false;
   // The report, written whole each time. A signal or the end of the link
@@ -302,13 +301,7 @@ function main() {
     if (!childGone) child.stdin.write(bytes);
     if (msg?.method === 'tools/call' && msg.id != null) {
       const acked = ackItems(msg.params?.name, msg.params?.arguments);
-      if (acked.length) {
-        const key = JSON.stringify(msg.id);
-        clearTimeout(ackCalls.get(key)?.timer);
-        const timer = setTimeout(() => ackCalls.delete(key), args.readTimeoutMs);
-        timer.unref();
-        ackCalls.set(key, { name: msg.params?.name, acked, timer });
-      }
+      if (acked.length) ackCalls.set(JSON.stringify(msg.id), { name: msg.params?.name, acked });
     }
     if (msg?.method === 'notifications/initialized' && !ready) { ready = true; for (const r of waiting.splice(0)) r(); }
   });
@@ -332,7 +325,6 @@ function main() {
       const key = JSON.stringify(msg.id), call = ackCalls.get(key);
       if (call) {
         ackCalls.delete(key);
-        clearTimeout(call.timer);
         if (!msg.error && !msg.result?.isError) for (const a of landed(call.name, call.acked, msg.result)) relay.send({ type: 'board_acked', itemId: a.itemId, cardId: a.cardId, receipt: a.receipt }, true);
       }
     }
@@ -354,6 +346,7 @@ function main() {
     for (const [id, cb] of pending) { pending.delete(id); cb({ error: { message: 'the serve exited' } }); }
     // No reply comes from a serve that has exited.
     timedOut.clear();
+    ackCalls.clear();
     process.exitCode = code ?? (signal ? 1 : 0);
     // Let the reads failed just above tell the relay, then flush every pipe before exiting.
     const settled = Promise.race([chain, new Promise((r) => setTimeout(r, 1000))]);

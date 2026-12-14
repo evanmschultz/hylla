@@ -170,7 +170,7 @@ async function startModel({ recipient = false, busyTurn } = {}) {
       const parsed = JSON.parse(body);
       const input = parsed.input;
       const last = input.at(-1);
-      const rec = { last, inputs: input, raw: body, started: Date.now() };
+      const rec = { requestId: requests.length + 1, last, inputs: input, raw: body, started: Date.now() };
       requests.push(rec);
       const said = userText(last) ?? '';
       const item = said.startsWith(LINE) ? /item (\S+)\. /.exec(said)?.[1] : null;
@@ -180,6 +180,8 @@ async function startModel({ recipient = false, busyTurn } = {}) {
       if (busyTurn && said === 'SLOW typed by hand') await busyTurn;
       else await sleep(said.includes('SLOW') ? 3000 : 300);
       const id = 'resp_' + (++n);
+      rec.replyId = id;
+      rec.replyItem = item;
       const out = step?.call
         ? { id: 'fc_' + n, type: 'function_call', status: 'completed', call_id: 'call_' + n, name: step.call.name, ...(step.call.namespace ? { namespace: step.call.namespace } : {}), arguments: JSON.stringify(step.call.args) }
         : { id: 'msg_' + n, type: 'message', status: 'completed', role: 'assistant', content: [{ type: 'output_text', text: reply, annotations: [] }] };
@@ -625,9 +627,9 @@ function ptyTui(args, opts) {
 
 for (const codex of TUI_CODEXES) {
   const version = versionOf(codex);
-  test('the real codex --remote TUI wakes on a queued line, idle and after a running turn, and shows both lines of a pair in order: ' + version, { timeout: 120000, skip: !hasPython && 'no ' + PYTHON }, async () => {
-    const busy = Promise.withResolvers();
-    const t = await setup({ codex, busyTurn: busy.promise });
+  for (const timing of ['original timing', 'controlled overlap']) test('the real codex --remote TUI wakes on a queued line, idle and after a running turn, and shows both lines of a pair in order: ' + timing + ', ' + version, { timeout: 120000, skip: !hasPython && 'no ' + PYTHON }, async () => {
+    const busy = timing === 'controlled overlap' ? Promise.withResolvers() : null;
+    const t = await setup({ codex, busyTurn: busy?.promise });
     let p;
     try {
       p = ptyTui(offline([codex, '--remote', 'unix://' + t.paths.tui, ...flags(modelConfig(t.model.port)), '-c', 'projects.' + JSON.stringify(t.paths.root) + '.trust_level="trusted"']), { cwd: t.paths.root, env: { ...t.env, TERM: 'xterm-256color' } });
@@ -651,10 +653,12 @@ for (const codex of TUI_CODEXES) {
       await control(t.paths.ctl, { emit: note('comment', 'card-item-T2', 'item-T2', RECIPIENT) });
       await control(t.paths.ctl, { emit: note('comment', 'card-item-T3', 'item-T3', RECIPIENT) });
       await waitFor(() => t.relay.stats.queued === 3, 10000, 'both queued; ' + t.logs.join(' | '));
-      const typed = t.model.requests.find((r) => userText(r.last) === 'SLOW typed by hand');
-      assert.ok(typed && !typed.ended, 'both notices were queued before the typed turn finished');
-      busy.resolve();
-      await waitFor(() => p.flat().includes('QUEUEDitem-T3'), 30000, () => 'the TUI to show both replies; fixture requests: ' + JSON.stringify(t.model.requests.map((r) => ({ item: userText(r.last)?.match(/item (item-T\d*)\./)?.[1] ?? 'other', ended: !!r.ended }))) + '; screen: ' + p.flat().slice(-2000));
+      if (busy) {
+        const typed = t.model.requests.find((r) => userText(r.last) === 'SLOW typed by hand');
+        assert.ok(typed && !typed.ended, 'both notices were queued before the typed turn finished');
+        busy.resolve();
+      }
+      await waitFor(() => p.flat().includes('QUEUEDitem-T3'), 30000, () => 'the TUI to show both replies; fixture requests: ' + JSON.stringify(t.model.requests.map((r) => ({ request: r.requestId, item: userText(r.last)?.match(/item (item-T\d*)\./)?.[1] ?? 'other', reply: r.replyId ?? null, replyItem: r.replyItem ?? null, ended: !!r.ended }))) + '; screen: ' + p.flat().slice(-2000));
       assert.ok(p.flat().includes('QUEUEDitem-T2'));
       assert.deepEqual(queuedLines(t.model), ['item-T', 'item-T2', 'item-T3'].map((id) => lineFor('card-' + id, id)), 'each line ran once, in order');
       const at = (s) => t.model.requests.findIndex((r) => (userText(r.last) ?? '').includes(s));
@@ -671,7 +675,7 @@ for (const codex of TUI_CODEXES) {
       assert.deepEqual(besidesTuiTip(t.outbound), [], 'no outward connection from the app-server or the TUI but the refused tip: ' + JSON.stringify(t.outbound));
       assert.deepEqual(pluginLeftovers(t.paths.home), [], 'no plugin sync');
     } finally {
-      busy.resolve();
+      busy?.resolve();
       await p?.stop();
       await t.cleanup();
     }
@@ -2240,14 +2244,13 @@ test('mcp-tee: honours tool filters, only logs items for others, keeps items unt
       { receiptId: 'r-0', cardId: 'c-k1', itemId: 'k-1', recipient: 'fake' }, { receiptId: 'r-0', cardId: 'c-u1', itemId: 'u-1', recipient: 'fake' }, { receiptId: 'r-1', cardId: 'c-k2', itemId: 'k-2', recipient: 'fake' },
     ]);
     await waitFor(() => /"id":7/.test(out.stdout), 2000, 'the ack reply reaches Codex');
-    // An ack call with no reply within the read timeout is forgotten: its late reply counts nothing.
+    // A client ack stays pending across the tee's private read deadline.
     await control(ctl, { hold: ['k-late'] });
     toTee({ id: 10, method: 'tools/call', params: { name: 'hylla_card_ack', arguments: { card_key: 'c-late', item_id: 'k-late' } } });
     await sleep(2300);
     await control(ctl, { release: ['k-late'] });
     await waitFor(() => /"id":10/.test(out.stdout), 2000, 'the late ack reply reaches Codex');
-    await sleep(200);
-    assert.ok(!all().some((m) => m.type === 'board_acked' && m.itemId === 'k-late'), 'a forgotten ack call is not counted');
+    await waitFor(() => all().some((m) => m.type === 'board_acked' && m.itemId === 'k-late'), 2000, 'the relay sees the late ack');
 
     // 5. A Codex request whose id looks like the tee's own gets its reply.
     toTee({ id: 'hylla-tee-1', method: 'tools/call', params: { name: 'hylla_card_get', arguments: { card_id: 'c-k1' } } });
@@ -3514,4 +3517,45 @@ test('not-for-us notices only the tee saw disclose how many it did not name', ()
   const stats = { queued: 0, acked: 0, cards: {}, failed: 0, lost: [], unknown: 0, unknownIds: [], unreadCount: 0, unread: [], removed: [], removedCount: 0, mayRun: [], mayRunCount: 0, startedLeft: [], startedLeftCount: 0, ackable: [], ackableOver: 0, notAckedTrimmed: 0, ackOther: 0, ackOtherIds: [], ackUnreadable: 0, ackUnreadableIds: [], rejectedLines: 0, notForUs: 0, notForUsItems: [] };
   const line = boardEvent.finalLine(stats, { reports: { othersUnconfirmed: [{ count: 5, ids: ['z-1'] }] } });
   assert.match(line, /; not for this session: z-1, 4 more not named \(past the list's cap\); add --alias if one is ours/, line);
+});
+
+test('launcher preserves table env_vars when adding inherited and explicit names', () => {
+  const root = tempRoot('cxb-env-');
+  try {
+    writeFileSync(join(root, 'config.toml'), [
+      '[mcp_servers.hylla_board]', 'command = "fixture"', 'args = ["serve", "--board-channel", "fixture"]',
+      'env_vars = [{ name = "EXISTING", source = "local" }]', 'enabled_tools = ["hylla_card_get"]', 'disabled_tools = ["hylla_board_entry_get"]',
+    ].join('\n'));
+    const env = { HOME: root, CODEX_HOME: root, TMPDIR: root, PATH: '/usr/bin:/bin', HYLLA_DATA_DIR: root, EXISTING: 'set', EXTRA: 'set' };
+    for (const extra of [[], ['--mcp-env', 'EXISTING', '--mcp-env', 'EXTRA']]) {
+      const [cmd, ...args] = offline([process.execPath, join(HERE, 'launch.mjs'), '--print-entry', '--codex', CODEX, ...extra]);
+      const got = JSON.parse(execFileSync(cmd, args, { env, cwd: root, encoding: 'utf8' }));
+      assert.deepEqual(got.transport.env_vars, [{ name: 'EXISTING', source: 'local' }, ...(extra.length ? ['EXTRA'] : []), 'HYLLA_DATA_DIR']);
+      for (const [key, flag, tools] of [['enabled_tools', '--enabled-tools', ['hylla_card_get']], ['disabled_tools', '--disabled-tools', ['hylla_board_entry_get']]]) {
+        assert.deepEqual(got[key], tools);
+        assert.equal(got.transport.args[got.transport.args.indexOf(flag) + 1], JSON.stringify(tools));
+      }
+      assert.deepEqual(got.transport.args.slice(got.transport.args.indexOf('--') + 1), ['fixture', 'serve', '--board-channel', 'fixture']);
+    }
+  } finally { removeRoot(root); }
+});
+
+test('tee counts a client ack after the private read timeout', async () => {
+  const t = await teeRelayRig({ teeArgs: ['--read-timeout-ms', '30'] });
+  try {
+    for (const id of ['slow', 'next']) t.s.relay.offer(ev(id, [RECIPIENT], { cardId: 'card' }));
+    await waitFor(() => t.s.relay.stats.queued === 2, 3000, 'both items queued');
+    const ack = (id) => t.toTee({ id, method: 'tools/call', params: { name: 'hylla_card_ack', arguments: { card_key: 'card', item_id: id } } });
+    await control(t.ctl, { hold: ['slow', 'read'] });
+    ack('slow');
+    t.toTee({ id: 'barrier', method: 'ping' });
+    await t.replied('barrier');
+    await control(t.ctl, { emit: note('comment', 'card', 'read', RECIPIENT) });
+    await waitFor(() => t.out.stderr.includes('got no reply in 30 ms'), 3000, 'the private read timed out');
+    await control(t.ctl, { release: ['slow'] });
+    await t.replied('slow');
+    ack('next');
+    await waitFor(() => t.s.relay.stats.ackedIds.includes('next'), 3000, 'the later receipt reached the relay');
+    assert.deepEqual(t.s.relay.stats.ackedIds, ['slow', 'next']);
+  } finally { await t.cleanup(); }
 });
