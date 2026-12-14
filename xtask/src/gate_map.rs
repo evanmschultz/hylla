@@ -7455,7 +7455,11 @@ GATE_FLAKES=/owned/flakes
             let output = temp.path().join("output");
             let run = std::process::Command::new("bash")
                 .arg("-c")
-                .arg(format!("cargo() {{ printf '%s\\n' \"$*\"; }}\n{script}"))
+                .arg(format!(
+                    "cargo() {{ printf '%s\\n' \"$*\"; }}\nexport -f cargo\n{script}"
+                ))
+                .current_dir(root())
+                .env("GITHUB_STEP_SUMMARY", temp.path().join("summary"))
                 .env("PACKAGES", packages)
                 .env("TEST_PACKAGES", tested)
                 .env("SAVE_CACHE", save)
