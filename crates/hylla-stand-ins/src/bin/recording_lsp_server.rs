@@ -4,8 +4,8 @@
 //! `initialize` request's params to `<dump>`, one JSON value per line, answers it with empty
 //! capabilities, answers `shutdown`, and leaves on `exit` or when its input ends. It also exits
 //! with an error if it tries to reply after its output closes. Every other message gets no answer.
-//! A test that asks whether a declaration reaches the wire reads the dump; a real server would answer that no better while making the test depend on one being
-//! installed.
+//! Tests read the dump to check which declarations reached the wire. They do not need an
+//! installed language server.
 
 use std::io::{BufRead, BufReader, Write};
 
