@@ -304,6 +304,26 @@ LAUNCH_ALLOWED = [
 ]
 
 
+def executable_selection_cases(failures: list[str]) -> None:
+    from launch_guard import _command
+
+    # Parser inputs only. The delimiter exercises launchers with no named value options.
+    for launcher, option, operand in [
+        ('env', '-u EXAMPLE', ''), ('command', '-p', ''), ('builtin', '--', ''),
+        ('exec', '-a example', ''), ('nohup', '--', ''), ('noglob', '--', ''),
+        ('nocorrect', '--', ''), ('time', '-p', ''), ('nice', '-n 1', ''),
+        ('stdbuf', '-o L', ''), ('setsid', '--', ''), ('caffeinate', '-t 1', ''),
+        ('sudo', '-u example', ''), ('doas', '-u example', ''),
+        ('timeout', '-s TERM', '1'), ('xargs', '-n 1', ''), ('arch', '-arch arm64', ''),
+        ('rustup run', '--install', 'stable'), ('rustup +stable run', '--install', 'stable'),
+    ]:
+        for flags in ('', option):
+            words = f'{launcher} {flags} {operand} git status'.split()
+            i, fed = _command(words)
+            if i != words.index('git') or fed != (launcher == 'xargs'):
+                failures.append(f'{words}: expected git, selected {words[i] if i is not None else None}, fed={fed}')
+
+
 def launch_cases(failures: list[str]) -> None:
     for command, rule in LAUNCH_DENIED:
         why = reason(command)
@@ -824,6 +844,15 @@ def wiring_cases(d: Data, failures: list[str]) -> None:
                 if got != want:
                     failures.append(f"the wired chain for Bash should {want.upper()}: "
                                     f"{command} -> {got}")
+            for prefix in ('rustup run stable', 'rustup run --install stable',
+                           'rustup +stable run stable --'):
+                for args, denied in [('git worktree add ../x', True), ('git worktree list', False),
+                                     ('cargo build', False)]:
+                    command = f'{prefix} {args}'
+                    event = {'tool_name': 'Bash', 'tool_input': {'command': command}, 'cwd': str(REPO)}
+                    reason = through_fail_closed(event, guards, role='builder', with_reason=True)
+                    if (LANE_RULE not in reason) if denied else bool(reason):
+                        failures.append(f'{command}: unexpected decision {reason!r}')
             # A helper's git write is refused through the chain; the main session's passes.
             for agent, command, want in [
                 ({"agent_id": HELPER}, "git checkout -- a", "deny"),
@@ -949,6 +978,7 @@ def main() -> int:
     for command in ALLOWED_BY_NAME:
         if bash(command) != "allow":
             failures.append(f"should ALLOW: {command}")
+    executable_selection_cases(failures)
     launch_cases(failures)
     helper_cases(failures)
     pnpm_cases(failures)

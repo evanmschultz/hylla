@@ -322,7 +322,10 @@ def _command(words: list[str], *, terminal: bool = False):
                                if _program(words[j]) in ('cargo', 'hylla')), None)
                 if terminal and target is not None:
                     return target, fed
-                # Preserve other launch rules for an ordinary wrapped command.
+                if not terminal:
+                    toolchain = _past_options(words, run + 1, (), True)
+                    i = _past_options(words, toolchain + 1, (), True)
+                    continue
                 if run == i + 1 and run + 2 < len(words):
                     i = run + 2
                     continue
