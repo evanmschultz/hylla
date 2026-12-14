@@ -30,6 +30,7 @@ use hylla_sessions::serve::{
 use hylla_sessions::{Config, Daemon, identify};
 #[cfg(target_os = "macos")]
 use hylla_sessions::{Handover, handover};
+use hylla_test_support::daemon_fixture::Program;
 
 use crate::common::{HANG, hang_bounds};
 
@@ -217,20 +218,15 @@ fn reporting() -> ServeHook {
 struct Started {
     child: Child,
     lines: mpsc::Receiver<String>,
+    #[cfg(target_os = "macos")]
+    program: Program,
 }
 
 impl Started {
     fn new(entry: &str, socket: &Path) -> Self {
-        Self::from_program(
-            &std::env::current_exe().expect("this binary's path"),
-            entry,
-            socket,
-        )
-    }
-
-    /// As [`Started::new`], with `program` a copy of this binary.
-    fn from_program(program: &Path, entry: &str, socket: &Path) -> Self {
-        let mut child = Command::new(program)
+        // The test harness handles the fixture's `--help` before running any test.
+        let program = Program::new(&std::env::current_exe().expect("this binary's path"));
+        let mut child = Command::new(program.path())
             .args(harness_args(entry))
             .arg(socket)
             .stdin(Stdio::null())
@@ -249,7 +245,12 @@ impl Started {
                 }
             }
         });
-        Self { child, lines }
+        Self {
+            child,
+            lines,
+            #[cfg(target_os = "macos")]
+            program,
+        }
     }
 
     /// The log up to and with the first line holding `wanted`.
@@ -302,26 +303,6 @@ impl Drop for Started {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-}
-
-/// A copy of this binary in a folder of its own, with that folder; dropping the folder removes
-/// both. macOS checks the program of a disclaimed start before it runs, and for a program in the
-/// build folder's `deps`, with its many files, that check alone can outlast a handover's bound;
-/// for the same program in a small folder it is short. A take-over starts its new daemon
-/// disclaimed, so both daemons of a take-over run from this copy.
-#[cfg(target_os = "macos")]
-fn this_binary_alone() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::Builder::new()
-        .prefix("hb")
-        .tempdir()
-        .expect("a folder for this binary's copy");
-    let exe = std::env::current_exe().expect("this binary's path");
-    let copy = dir
-        .path()
-        .join(exe.file_name().expect("this binary's file name"));
-    // A copy keeps the source's permissions, so it stays executable.
-    std::fs::copy(&exe, &copy).expect("copy this binary into its own folder");
-    (dir, copy)
 }
 
 fn socket_at(dir: &tempfile::TempDir) -> PathBuf {
@@ -391,7 +372,8 @@ fn a_hook_that_panics_is_logged_once_and_the_daemon_still_serves() {
 
 /// A daemon an older app ran from its own executable first re-executes the
 /// daemon's own program to take over, and that step runs no hook: the hook
-/// belongs to the process that serves.
+/// belongs to the process that serves. The staged test binary has no sibling
+/// daemon, so on macOS the re-exec attempt fails before a hook could run.
 #[test]
 fn the_re_exec_of_an_app_run_import_runs_no_hook() {
     let dir = socket_dir();
@@ -557,14 +539,14 @@ impl Drop for Successor {
     }
 }
 
-/// Asks the daemon `old` runs on `socket` to hand over to `exe`, the copy
-/// of this binary it runs from, and returns the new daemon's pid with its
-/// guard. The guard is taken from the old daemon's line that names the new daemon, before the
-/// handover's result is checked, so a new daemon is ended on every path.
+/// Asks `old` to hand over to the copy of this binary it runs from, and
+/// returns the new daemon's pid with its guard. The guard uses the pid from
+/// the old daemon's log before the handover's result is checked, so a new
+/// daemon is ended on every path.
 #[cfg(target_os = "macos")]
-fn take_over(old: &Started, exe: &Path, socket: &Path, log: &mut Vec<String>) -> (u32, Successor) {
+fn take_over(old: &Started, socket: &Path, log: &mut Vec<String>) -> (u32, Successor) {
     let request = Handover {
-        exe: exe.display().to_string(),
+        exe: old.program.path().display().to_string(),
         timeout_ms: 5000,
         client_write_timeout_ms: None,
         open_timeout_ms: None,
@@ -594,13 +576,12 @@ fn take_over(old: &Started, exe: &Path, socket: &Path, log: &mut Vec<String>) ->
 #[cfg(target_os = "macos")]
 #[test]
 fn the_new_daemon_of_a_take_over_runs_the_hook_once_after_the_take() {
-    let (_bin, exe) = this_binary_alone();
     let dir = socket_dir();
     let socket = socket_at(&dir);
-    let old = Started::from_program(&exe, OLD, &socket);
+    let old = Started::new(OLD, &socket);
     let mut log = old.log_until(OLD_LINE);
     let mut old_exit = Watch::new(old.child.id());
-    let (pid, successor) = take_over(&old, &exe, &socket, &mut log);
+    let (pid, successor) = take_over(&old, &socket, &mut log);
     log.extend(old.log_until(HOOK_LINE));
     let identity = identify(&socket, HANG).expect("served after the take-over");
     assert_eq!(identity.pid, pid);
@@ -649,14 +630,13 @@ fn the_new_daemon_of_a_take_over_runs_the_hook_once_after_the_take() {
 #[cfg(target_os = "macos")]
 #[test]
 fn an_old_daemon_drops_its_kept_value_before_it_hands_over_and_exits_within_the_bound() {
-    let (_bin, exe) = this_binary_alone();
     for entry in [OLD_KEPT, OLD_STUCK] {
         let dir = socket_dir();
         let socket = socket_at(&dir);
-        let old = Started::from_program(&exe, entry, &socket);
+        let old = Started::new(entry, &socket);
         let mut log = old.log_until(OLD_LINE);
         let mut old_exit = Watch::new(old.child.id());
-        let (pid, successor) = take_over(&old, &exe, &socket, &mut log);
+        let (pid, successor) = take_over(&old, &socket, &mut log);
         let status = old_exit
             .exited_within(hylla_sessions::serve::KEPT_DROP_BOUND + EXIT_MARGIN)
             .unwrap_or_else(|| panic!("{entry}: the old daemon still ran after handing over"));
