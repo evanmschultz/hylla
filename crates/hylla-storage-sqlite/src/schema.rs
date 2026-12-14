@@ -75,6 +75,31 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Sqli
         .any(|name| name == column))
 }
 
+const ENDPOINT_SCHEMA_SQL: &str = "CREATE INDEX IF NOT EXISTS idx_edges_to_row ON edges(to_row);
+CREATE INDEX IF NOT EXISTS idx_edges_from_row ON edges(from_row);
+CREATE TRIGGER IF NOT EXISTS nodes_delete_incident_edges AFTER DELETE ON nodes BEGIN
+    DELETE FROM edges WHERE from_row = OLD.uuid OR to_row = OLD.uuid;
+END;";
+
+fn endpoint_rows_current(conn: &Connection) -> Result<bool, SqliteError> {
+    Ok(columns_present(conn, "edges", ["from_row", "to_row"])?
+        && objects_current(conn, ENDPOINT_SCHEMA_SQL)?)
+}
+
+fn ensure_endpoint_rows(conn: &mut Connection) -> Result<(), SqliteError> {
+    if endpoint_rows_current(conn)? {
+        return Ok(());
+    }
+    let (tx, _) = begin_checked_write(conn, StoreRole::Corpus)?;
+    for column in ["from_row", "to_row"] {
+        if !has_column(&tx, "edges", column)? {
+            tx.execute(&format!("ALTER TABLE edges ADD COLUMN {column} TEXT"), ())?;
+        }
+    }
+    tx.execute_batch(ENDPOINT_SCHEMA_SQL)?;
+    Ok(tx.commit()?)
+}
+
 /// One look of [`SqliteStorage::schema_looks`]: `true` when its step would
 /// write nothing on this file.
 pub(crate) type SchemaLook<'a> = Box<dyn Fn(&Connection) -> Result<bool, SqliteError> + 'a>;
@@ -550,7 +575,8 @@ const EDGE_REBUILD_TABLE: &str = "edges_span_rebuild";
 
 /// The full schema DDL, run as one `execute_batch` call inside the one
 /// operation that owns the store's connection, so no reader of this store sees
-/// it half created.
+/// it half created. Corpus and legacy board files share this CREATE text; the
+/// corpus-only endpoint columns belong to the separate role-checked schema step.
 pub(crate) const SCHEMA_SQL: PerLayout = per_layout!(|w| concat!(
     r#"
 CREATE TABLE IF NOT EXISTS artifacts "#,
@@ -877,6 +903,9 @@ impl SqliteStorage {
         for table in ["nodes", "edges"] {
             conn.execute_batch(&snapshot_trigger_sql(layout, table))?;
         }
+        if self.role == StoreRole::Corpus {
+            ensure_endpoint_rows(conn)?;
+        }
         Ok(format)
     }
 
@@ -1010,6 +1039,10 @@ impl SqliteStorage {
                             && objects_current(conn, &snapshot_trigger_sql(layout, "edges"))?,
                     )
                 }),
+            ),
+            (
+                "corpus edge endpoints",
+                look(move |conn| Ok(role != StoreRole::Corpus || endpoint_rows_current(conn)?)),
             ),
         ]
     }
@@ -2611,12 +2644,19 @@ fn ensure_structural_only_columns(conn: &Connection) -> Result<(), SqliteError> 
 /// that already existed carries live upsert-written values that must not be
 /// clobbered.
 ///
+/// The added columns and their fill commit together, in one savepoint: the
+/// step's look sees only whether the columns exist, so columns that outlived
+/// a failed fill would stay empty for good.
+///
 /// # Errors
 /// Returns [`SqliteError::Backend`] if the `pragma_table_info` query, any
-/// `ALTER TABLE`, or the backfill `UPDATE` fails.
-fn ensure_enrichment_columns(conn: &Connection) -> Result<(), SqliteError> {
+/// `ALTER TABLE`, or the backfill `UPDATE` fails; then no column is added.
+fn ensure_enrichment_columns(conn: &mut Connection) -> Result<(), SqliteError> {
+    // Two opens can inspect the same old shape before either writes;
+    // contention recovery is tracked on card 7b06a178-3bbc-45ff-bb46-f43e1c75b437.
+    let conn = conn.savepoint()?;
     let existing: std::collections::HashSet<String> =
-        table_columns(conn, "nodes")?.into_iter().collect();
+        table_columns(&conn, "nodes")?.into_iter().collect();
     let mut added: Vec<(&str, &str)> = Vec::new();
     for (name, sql_type, json_path) in ENRICHMENT_COLUMNS {
         if !existing.contains(*name) {
@@ -2628,19 +2668,19 @@ fn ensure_enrichment_columns(conn: &Connection) -> Result<(), SqliteError> {
         }
     }
     if !added.is_empty() {
-        // Backfill the newly-added columns from the blob source of truth
-        // for every row that carries an `enrichment_json` — one UPDATE,
-        // scoped to the columns this call actually added.
+        // A malformed value has no projection. Leave its source untouched so
+        // other rows can be upgraded. Reading that row still reports a JSON error.
         let set_clause = added
             .iter()
             .map(|(name, path)| format!("{name} = json_extract(enrichment_json, '{path}')"))
             .collect::<Vec<_>>()
             .join(", ");
         conn.execute(
-            &format!("UPDATE nodes SET {set_clause} WHERE enrichment_json IS NOT NULL"),
+            &format!("UPDATE nodes SET {set_clause} WHERE json_valid(enrichment_json)"),
             (),
         )?;
     }
+    conn.commit()?;
     Ok(())
 }
 
@@ -3930,6 +3970,16 @@ END;"
             .await
             .expect("insert blob-enriched row");
 
+        storage
+            .conn
+            .execute_batch(
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
+                     snapshot_start, enrichment_json)
+                 VALUES ('CORPUS', 'a', 'main', 'n2', 'code.Function', 'g', 1, '{')",
+            )
+            .await
+            .expect("seed malformed enrichment beside the valid row");
+
         // The upgrade: adds the columns AND backfills them.
         storage
             .ensure_schema()
@@ -3952,6 +4002,128 @@ END;"
             .await
             .expect("row fetch")
             .expect("backfilled row must be visible to enrichment_status filter");
+        assert_eq!(row.get::<String>(0).expect("status"), "enriched");
+        assert_eq!(row.get::<i64>(1).expect("review_due"), 1);
+        assert_eq!(row.get::<i64>(2).expect("review_pass"), 7);
+
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT enrichment_status IS NULL AND review_due IS NULL AND review_pass IS NULL
+                 FROM nodes WHERE node_id = 'n2'",
+                (),
+            )
+            .await
+            .expect("query malformed row");
+        let row = rows.next().await.expect("fetch").expect("n2 still exists");
+        assert_eq!(row.get::<i64>(0).expect("all three are NULL"), 1);
+    }
+
+    /// A fill that fails after its columns were added leaves no column
+    /// behind: the next open adds the columns again and fills them. The
+    /// look sees only whether the columns exist, so columns that outlived
+    /// their fill would stay empty for good.
+    #[tokio::test]
+    async fn a_failed_fill_leaves_no_enrichment_column_behind() {
+        use hylla_model::{Enrichment, EnrichmentStatus};
+
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage
+            .conn
+            .execute_batch(
+                r#"
+                CREATE TABLE nodes (
+                    scope_kind TEXT NOT NULL,
+                    artifact_id TEXT NOT NULL,
+                    branch TEXT NOT NULL,
+                    node_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    file_path TEXT,
+                    locator_json TEXT,
+                    snapshot_start INTEGER NOT NULL,
+                    snapshot_end INTEGER,
+                    enrichment_json TEXT,
+                    content TEXT,
+                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, snapshot_start)
+                );
+                "#,
+            )
+            .await
+            .expect("seed pre-upgrade nodes table");
+        let enrichment = Enrichment {
+            algo_provenance: "llm-summary@v1".into(),
+            algo_version: "v1".into(),
+            review_due: true,
+            last_reviewed_at: None,
+            review_pass: 7,
+            status: EnrichmentStatus::Enriched,
+            summary: "grounded".into(),
+        };
+        let blob = serde_json::to_string(&enrichment).expect("serialize enrichment");
+        storage
+            .conn
+            .execute(
+                "INSERT INTO nodes
+                    (scope_kind, artifact_id, branch, node_id, kind, name,
+                     snapshot_start, enrichment_json)
+                 VALUES ('CORPUS', 'a', 'main', 'n1', 'code.Function', 'f',
+                     1, ?1)",
+                [blob],
+            )
+            .await
+            .expect("insert blob-enriched row");
+
+        stamp_seeded_shape_current(&storage).await;
+
+        // The fill fails between the added columns and their values, as a
+        // crash there would stop it.
+        storage
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER fail_the_fill BEFORE UPDATE ON nodes
+                 BEGIN SELECT RAISE(ABORT, 'the fill stops'); END;",
+            )
+            .await
+            .expect("seed the failing fill");
+        let err = storage.ensure_schema().await.expect_err("the fill fails");
+        assert!(
+            matches!(&err, SqliteError::Backend(source) if source.to_string().contains("the fill stops")),
+            "expected the injected fill failure, got {err}"
+        );
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT count(*) FROM pragma_table_info('nodes')
+                 WHERE name IN ('enrichment_status', 'review_due', 'review_pass')",
+                (),
+            )
+            .await
+            .expect("column query");
+        let left = rows.next().await.expect("row fetch").expect("count row");
+        assert_eq!(
+            left.get::<i64>(0).expect("count"),
+            0,
+            "a failed fill must take its added columns back"
+        );
+        drop(rows);
+
+        storage
+            .conn
+            .execute_batch("DROP TRIGGER fail_the_fill;")
+            .await
+            .expect("drop the failing fill");
+        storage.ensure_schema().await.expect("the next open");
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT enrichment_status, review_due, review_pass FROM nodes
+                 WHERE node_id = 'n1'",
+                (),
+            )
+            .await
+            .expect("filled query");
+        let row = rows.next().await.expect("row fetch").expect("the row");
         assert_eq!(row.get::<String>(0).expect("status"), "enriched");
         assert_eq!(row.get::<i64>(1).expect("review_due"), 1);
         assert_eq!(row.get::<i64>(2).expect("review_pass"), 7);
@@ -4536,12 +4708,14 @@ END;"
             edge_index_names(&storage).await,
             [
                 "idx_edges_closed",
+                "idx_edges_from_row",
                 "idx_edges_high_water",
                 "idx_edges_into",
                 "idx_edges_open_by_to",
-                "idx_edges_opened"
+                "idx_edges_opened",
+                "idx_edges_to_row"
             ],
-            "the legacy index survives and temporal read indexes are added after rebuild"
+            "the rebuild preserves the legacy index and installs the temporal and endpoint indexes"
         );
         let edges = hydrated_edges(&storage, &edge).await;
         assert_eq!(edges.len(), 1, "legacy edge survives the rebuild");

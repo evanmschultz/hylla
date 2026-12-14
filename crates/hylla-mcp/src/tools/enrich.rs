@@ -1196,6 +1196,7 @@ impl HyllaServer {
             node_cores,
             summarizable,
             summarized,
+            ..
         } = snapshot;
         let visible = |id: &NodeId| {
             node_cores

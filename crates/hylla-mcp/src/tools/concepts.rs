@@ -1134,8 +1134,7 @@ pub struct ConceptExtractReadyOutput {
     /// `true` iff the artifact is ready to run the concept extract phase NOW
     /// (summary frontier empty AND not already marked done).
     pub ready: bool,
-    /// How many dep-leveled ready units the summary frontier still holds
-    /// (`0` = every eligible node summarized) — reported, never a silent bool.
+    /// Number of unfinished nodes that still hold the extract phase at this pin.
     pub summary_frontier_remaining: u64,
     /// `true` iff an extract-done marker already exists for the artifact.
     pub already_marked: bool,
