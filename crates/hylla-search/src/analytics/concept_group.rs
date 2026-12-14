@@ -52,9 +52,12 @@ pub struct ConceptGroup {
     /// `hylla-concept`'s submission handler).
     pub slug: String,
     /// The concept's grounded summary: the sense node's `content`, which `hylla-concept`'s mint
-    /// writes and refuses to leave blank. Never the slug, never empty: a sense node without one
-    /// fails the read with [`SearchError::ConceptWithoutSummary`].
+    /// writes and refuses to leave blank. Never the slug. Empty only when `summary_missing` is set.
     pub summary: String,
+    /// `true` when the sense node holds no grounded summary (absent, empty or only whitespace).
+    /// The group is still listed with its members, so one unfinished concept never fails the
+    /// read; a reader shows the summary as not finished.
+    pub summary_missing: bool,
     /// Every node with an `expresses` edge pointing at this concept.
     pub members: Vec<NodeId>,
 }
@@ -105,8 +108,8 @@ pub async fn get_concept_group(storage: &dyn Storage) -> Result<Vec<ConceptGroup
 /// concept with a thousand members is never silently cut short.
 ///
 /// # Errors
-/// Propagates any [`hylla_storage::StorageError`] from any stream, and refuses the whole read
-/// with [`SearchError::ConceptWithoutSummary`] at the first sense node with no grounded summary.
+/// Propagates any [`hylla_storage::StorageError`] from any stream. A sense node with no grounded
+/// summary is listed with [`ConceptGroup::summary_missing`] set, never refused.
 pub async fn get_concept_group_bounded(
     storage: &dyn Storage,
     member_scope: Option<Scope>,
@@ -125,16 +128,13 @@ pub async fn get_concept_group_bounded(
         let concept = concept?;
         let slug = concept.core.name.to_string();
         // Only sense nodes are read here: an alias's `content` is its canonical target's id.
-        let Some(summary) = concept
+        let summary = concept
             .core
             .content
             .clone()
-            .filter(|content| !content.trim().is_empty())
-        else {
-            return Err(SearchError::ConceptWithoutSummary {
-                concept_id: concept.core.id,
-            });
-        };
+            .filter(|content| !content.trim().is_empty());
+        let summary_missing = summary.is_none();
+        let summary = summary.unwrap_or_default();
 
         let mut members = Vec::new();
         let mut member_edges = storage.edges(EdgeQuery {
@@ -156,6 +156,7 @@ pub async fn get_concept_group_bounded(
             concept_id: concept.core.id,
             slug,
             summary,
+            summary_missing,
             members,
         });
     }
@@ -328,33 +329,75 @@ mod tests {
         assert_ne!(groups[0].summary, groups[0].slug);
     }
 
-    /// Mint never writes a blank summary, so a sense node without one is bad data: the read
-    /// refuses it by its id rather than showing the slug, an empty string or nothing.
+    /// A group on the wire without `summary_missing` is refused, never read as a whole summary.
+    #[test]
+    fn a_group_without_summary_missing_is_refused() {
+        let group = serde_json::json!({
+            "concept_id": "__corpus__@concepts/binary-search",
+            "slug": "binary-search",
+            "summary": "",
+            "members": [],
+        });
+        let read = serde_json::from_value::<ConceptGroup>(group);
+        assert!(
+            read.is_err(),
+            "a group without summary_missing must not deserialize: {read:?}"
+        );
+    }
+
+    /// A sense node with no grounded summary is one unfinished concept, never a reason to fail
+    /// the read: it is listed with its members and marked `summary_missing`, with an empty
+    /// summary rather than the slug, and the grounded concept beside it reads as before.
     #[tokio::test]
-    async fn a_concept_with_no_grounded_summary_is_refused_naming_it() {
-        for content in [None, Some(String::new()), Some(" \n\t ".to_owned())] {
+    async fn a_concept_with_no_grounded_summary_is_listed_as_missing_its_summary() {
+        for (case, content) in [
+            ("absent", None),
+            ("empty", Some(String::new())),
+            ("whitespace", Some(" \n\t ".to_owned())),
+        ] {
             let storage = store().await;
-            let mut concept = concept_node("ungrounded");
-            concept.core.content = content.clone();
+            let artifact = artifact();
+            let scope = Scope::Artifact(artifact.clone());
+            let grounded_concept = concept_node("binary-search");
+            let mut ungrounded = concept_node("ungrounded");
+            ungrounded.core.content = content;
+            let member = member_node(&artifact, "a.rs");
             storage
                 .apply(ChangeSet {
                     scope: Scope::Corpus,
                     evict_file_paths: Vec::new(),
-                    nodes: vec![concept.clone()],
+                    nodes: vec![grounded_concept.clone(), ungrounded.clone()],
                     edges: Vec::new(),
                 })
                 .await
-                .expect("apply");
-
-            let err = get_concept_group(&storage)
+                .expect("concept apply");
+            storage
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![member.clone()],
+                    edges: vec![expresses_edge(scope.clone(), &member, &ungrounded)],
+                })
                 .await
-                .expect_err("a concept with no grounded summary must be refused");
-            match err {
-                SearchError::ConceptWithoutSummary { concept_id } => {
-                    assert_eq!(concept_id, concept.core.id, "content {content:?}");
-                }
-                other => panic!("content {content:?}: wrong refusal {other:?}"),
-            }
+                .expect("member apply");
+
+            let groups = get_concept_group(&storage)
+                .await
+                .unwrap_or_else(|e| panic!("{case}: the read must succeed, got {e:?}"));
+            let by_slug = |slug: &str| {
+                groups
+                    .iter()
+                    .find(|g| g.slug == slug)
+                    .unwrap_or_else(|| panic!("{case}: {slug} is listed"))
+            };
+            let missing = by_slug("ungrounded");
+            assert_eq!(missing.concept_id, ungrounded.core.id, "{case}");
+            assert!(missing.summary_missing, "{case}: marked as missing");
+            assert_eq!(missing.summary, "", "{case}: never the slug or the blank");
+            assert_eq!(missing.members, vec![member.core.id.clone()], "{case}");
+            let whole = by_slug("binary-search");
+            assert!(!whole.summary_missing, "{case}");
+            assert_eq!(whole.summary, grounded("binary-search"), "{case}");
         }
     }
 
