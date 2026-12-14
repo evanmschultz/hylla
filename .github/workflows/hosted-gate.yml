@@ -13,8 +13,8 @@
 #               jobs the merged pull request's run passed (THE MERGED PULL REQUEST below). A run by hand
 #               runs every job (`--event` other than `pull_request` and `push`). A change to
 #               local tools alone (the map's `LocalTool` rules) selects only the checks that
-#               still read them: lint, xtask's tests, the phone suite's team-id search and, on a
-#               pull request, xtask's rustdoc check (docs).
+#               still read them: lint, xtask's tests, the phone suite's team-id search and docs
+#               (xtask on a pull request, the workspace when a main push selects lint).
 #   quick      The format checks and the locked reads that `ci-job lint` runs first
 #               (`first_steps` in xtask/src/ci_job.rs, named `format-and-locks`; it has no entry
 #               point of its own), and `ci-job deps-security` when the map selects it.
@@ -672,7 +672,8 @@ jobs:
         # Main's lint selection owns the whole-workspace check; PRs check reached packages.
         if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && ((github.event_name == 'pull_request' && needs.changes.outputs.test_packages != '') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.lint == 'true')) }}
         runs-on: ubuntu-24.04
-        timeout-minutes: 60
+        # Keep the check's 60-minute budget; only main also prepares (50m) and saves (10m).
+        timeout-minutes: ${{ github.event_name == 'push' && 125 || 60 }}
         permissions:
             contents: read
         steps:
@@ -708,8 +709,8 @@ jobs:
                   restore-keys: |
                       rust-v1-docs-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
                       rust-v1-docs-${{ runner.os }}-${{ runner.arch }}-1.99.0-
-                      rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-                      rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+                      ${{ github.event_name == 'pull_request' && format('rust-v1-lint-{0}-{1}-1.99.0-{2}-', runner.os, runner.arch, hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml')) || '' }}
+                      ${{ github.event_name == 'pull_request' && format('rust-v1-lint-{0}-{1}-1.99.0-', runner.os, runner.arch) || '' }}
 
             # See "Source times" in the header.
             - name: Source times
@@ -755,6 +756,9 @@ jobs:
             # Check changed inputs before normalizing their times. Save only a complete
             # workspace build whose source times match the next reader's unchanged files.
             - name: Prepare docs cache at normalized times
+              id: prepare_docs
+              timeout-minutes: 50
+              continue-on-error: true
               if: ${{ steps.rustdoc.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               env:
                   CARGO_BUILD_JOBS: '2'
@@ -762,11 +766,14 @@ jobs:
                   set -euo pipefail
                   git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
                   cargo xtask build-trim target --delete
-                  cargo xtask ci-job rustdoc-packages --timings --workspace
+                  cargo xtask ci-job rustdoc-packages --workspace
+                  rm -rf -- target/cargo-timings
                   git rev-parse HEAD > target/.ci-cache-marker
 
             - name: Save the docs build cache
-              if: ${{ steps.rustdoc.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              timeout-minutes: 10
+              continue-on-error: true
+              if: ${{ steps.prepare_docs.outcome == 'success' && env.SAVE_CACHE == 'true' }}
               uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: |

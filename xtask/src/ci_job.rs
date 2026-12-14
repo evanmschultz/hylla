@@ -1452,9 +1452,9 @@ fn workspace_doc() -> Vec<&'static str> {
 /// instead, in its `clippy` and `doctests` tiers.
 pub const LINT_NO_CLIPPY: &str = "lint-no-clippy";
 
-/// `ci-job lint-no-doc`: every `lint` step but [`workspace_doc`]. A pull request's hosted lint
-/// runs it, and the hosted `docs` job builds the docs of the packages the change reaches instead
-/// ([`RUSTDOC_PACKAGES`]).
+/// `ci-job lint-no-doc`: every `lint` step but [`workspace_doc`]. On pull requests and main
+/// pushes, the hosted `docs` job runs [`RUSTDOC_PACKAGES`] for reached packages or the whole
+/// workspace, respectively.
 pub const LINT_NO_DOC: &str = "lint-no-doc";
 
 /// Whether `s` runs `cargo` with exactly `args`.

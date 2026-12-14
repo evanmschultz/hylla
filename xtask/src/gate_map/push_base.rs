@@ -857,6 +857,11 @@ mod tests {
                     } else {
                         ""
                     };
+                    let id = if *job == "docs" && has(step, "uses: actions/cache/save@") {
+                        "prepare_docs"
+                    } else {
+                        id
+                    };
                     let guard = format!(
                         "if: ${{{{ {status}steps.{id}.outcome == 'success' && {unfailed}{scope}env.SAVE_CACHE == 'true' }}}}"
                     );
