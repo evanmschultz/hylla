@@ -305,24 +305,31 @@ LAUNCH_ALLOWED = [
 
 
 def executable_selection_cases(failures: list[str]) -> None:
+    """The selected word and feed flag matter, not an index among shell redirections."""
     from launch_guard import _command
+    from shell_words import segment_view
+
+    def selected(text, terminal=False):
+        view = segment_view(text)
+        assert view is not None
+        words = view.words
+        i, fed = _command(words, terminal=terminal)
+        return None if i is None else words[i], fed
 
     for text in ('command env -v git status', 'command -p env -v git status',
                  'rustup 2>/dev/null run --install stable git status',
                  'rustup run 2> /dev/null --install stable git status',
                  'rustup run --install 2>/dev/null stable git status',
                  'rustup run stable 2>/dev/null -- git status'):
-        words: list[str] = list(text.split())
-        if _command(words) != (words.index('git'), False):
+        if selected(text) != ('git', False):
             failures.append(f'{text}: expected git')
 
     for prefix in ('rustup', 'rustup +stable'):
-        words = list(f'{prefix} 2>/dev/null run stable cargo --version'.split())
-        if _command(words, terminal=True) != (words.index('cargo'), False):
+        if selected(f'{prefix} 2>/dev/null run stable cargo --version', terminal=True) != ('cargo', False):
             failures.append(f'{prefix}: expected terminal parser to select cargo across redirection')
 
     for lookup in ('-v', '-V', '-p -v'):
-        if _command(list(f'command {lookup} git'.split())) != (None, False):
+        if selected(f'command {lookup} git') != (None, False):
             failures.append(f'command {lookup} git: expected lookup only')
 
     # Parser inputs only. The delimiter exercises launchers with no named value options.
@@ -336,10 +343,10 @@ def executable_selection_cases(failures: list[str]) -> None:
         ('rustup run', '--install', 'stable'), ('rustup +stable run', '--install', 'stable'),
     ]:
         for flags in ('', option):
-            words = f'{launcher} {flags} {operand} git status'.split()
-            i, fed = _command(words)
-            if i != words.index('git') or fed != (launcher == 'xargs'):
-                failures.append(f'{words}: expected git, selected {words[i] if i is not None else None}, fed={fed}')
+            text = f'{launcher} {flags} {operand} git status'
+            got = selected(text)
+            if got != ('git', launcher == 'xargs'):
+                failures.append(f'{text}: expected git, selected {got}')
 
 
 def launch_cases(failures: list[str]) -> None:
