@@ -223,6 +223,280 @@ fn output_only(keep: usize) -> Limits {
 }
 
 #[cfg(target_os = "macos")]
+fn marked_prune_base(root: &Path) -> PathBuf {
+    let folder = root.join("hylla-build-wt-prune");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join(BUILD_FOLDER_MARK), "{}").unwrap();
+    fs::write(
+        folder.join(crate::build_empty::OWNER_MARKER),
+        r#"{"worktree":"/wt-prune"}"#,
+    )
+    .unwrap();
+    folder
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn scoped_prune_refuses_unsafe_bases_before_it_takes_a_cargo_lock() {
+    for case in [
+        "base link",
+        "foreign marker",
+        "/wt-prune/.",
+        "//wt-prune",
+        "/wt-prune/",
+        "/other/../wt-prune",
+        "non-file cargo mark",
+        "main",
+        "volume root",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let base = marked_prune_base(&root);
+        let target = match case {
+            "base link" => {
+                let other = root.join("other");
+                fs::rename(&base, &other).unwrap();
+                std::os::unix::fs::symlink(other, &base).unwrap();
+                base
+            }
+            "foreign marker" => {
+                fs::write(
+                    base.join(crate::build_empty::OWNER_MARKER),
+                    r#"{"worktree":"/wt-other"}"#,
+                )
+                .unwrap();
+                base
+            }
+            lane if lane.starts_with('/') => base,
+            "non-file cargo mark" => {
+                fs::remove_file(base.join(BUILD_FOLDER_MARK)).unwrap();
+                fs::create_dir(base.join(BUILD_FOLDER_MARK)).unwrap();
+                base
+            }
+            "main" => {
+                let main = root.join("hylla-build-main");
+                fs::rename(base, &main).unwrap();
+                main
+            }
+            _ => root.clone(),
+        };
+        let old = Spec::lib("old", 1).write(&target.join("debug"), SystemTime::now(), 30 * HOUR);
+        let result = crate::lane_cleanup::guarded_policy(
+            &root,
+            &root,
+            std::slice::from_ref(&target),
+            crate::lane_cleanup::Policy::Prune(Path::new(if case.starts_with('/') {
+                case
+            } else {
+                "/wt-prune"
+            })),
+            || Ok(()),
+        );
+        if case.starts_with('/') {
+            assert!(
+                result
+                    .as_ref()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("lane path is not canonical"),
+                "{case}: {result:?}"
+            );
+        }
+        assert_eq!(
+            crate::lane_cleanup::exit_verdict(result).unwrap(),
+            77,
+            "{case}"
+        );
+        assert!(all_exist(&old), "{case}");
+        assert!(!target.join("debug/.cargo-lock").exists(), "{case}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn scoped_prune_skips_an_absent_or_owned_unbuilt_base() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let folder = root.join("hylla-build-wt-prune");
+    let check = || {
+        crate::lane_cleanup::exit_verdict(crate::lane_cleanup::guarded_policy(
+            &root,
+            &root,
+            std::slice::from_ref(&folder),
+            crate::lane_cleanup::Policy::Prune(Path::new("/wt-prune")),
+            || Ok(()),
+        ))
+        .unwrap()
+    };
+    assert_eq!(check(), 0, "absent base");
+    assert!(!folder.exists());
+    marked_prune_base(&root);
+    fs::remove_file(folder.join(BUILD_FOLDER_MARK)).unwrap();
+    assert_eq!(check(), 0, "owned base without cargo output");
+    fs::remove_file(folder.join(crate::build_empty::OWNER_MARKER)).unwrap();
+    assert_eq!(check(), 77, "existing base without owner");
+    assert!(!folder.join("debug").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn scoped_prune_skips_a_missing_debug_profile_but_refuses_a_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let folder = marked_prune_base(&root);
+    let prune = || {
+        crate::lane_cleanup::guarded_policy(
+            &root,
+            &root,
+            std::slice::from_ref(&folder),
+            crate::lane_cleanup::Policy::Prune(Path::new("/wt-prune")),
+            || Ok(()),
+        )
+    };
+    assert_eq!(prune().unwrap(), 0);
+    assert!(!folder.join("debug").exists());
+    std::os::unix::fs::symlink(&root, folder.join("debug")).unwrap();
+    assert!(prune().is_err());
+    assert!(!root.join(".cargo-lock").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn scoped_prune_refuses_an_incomplete_scan_before_deleting_any_unit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let folder = marked_prune_base(&root);
+    let debug = folder.join("debug");
+    let old = Spec::lib("old", 1).write(&debug, SystemTime::now(), 25 * HOUR);
+    fs::write(debug.join("build"), b"not a directory").unwrap();
+    let result = crate::lane_cleanup::guarded_policy(
+        &root,
+        &root,
+        std::slice::from_ref(&folder),
+        crate::lane_cleanup::Policy::Prune(Path::new("/wt-prune")),
+        || Ok(()),
+    );
+    assert!(result.is_err(), "an incomplete scan must fail: {result:?}");
+    assert!(all_exist(&old));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn scoped_prune_reports_unreadable_units_and_partial_removal() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for partial in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let folder = marked_prune_base(&root);
+        let debug = folder.join("debug");
+        let unit = Spec::lib("old", 1);
+        let paths = unit.write(&debug, SystemTime::now(), 30 * HOUR);
+        let protected = if partial {
+            debug.join("deps")
+        } else {
+            unit.fingerprint(&debug)
+        };
+        let original = fs::metadata(&protected).unwrap().permissions();
+        fs::set_permissions(
+            &protected,
+            fs::Permissions::from_mode(if partial { 0o555 } else { 0o000 }),
+        )
+        .unwrap();
+        let result = crate::lane_cleanup::guarded_policy(
+            &root,
+            &root,
+            std::slice::from_ref(&folder),
+            crate::lane_cleanup::Policy::Prune(Path::new("/wt-prune")),
+            || Ok(()),
+        );
+        fs::set_permissions(&protected, original).unwrap();
+        let error = result.unwrap_err().to_string();
+        if partial {
+            assert!(
+                error.contains("prune incomplete") && !unit.fingerprint(&debug).exists(),
+                "{error}"
+            );
+            assert!(paths.last().unwrap().exists());
+        } else {
+            assert!(all_exist(&paths), "{error}");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn recent_cross_build_protects_old_host_units() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let folder = marked_prune_base(&root);
+    let now = SystemTime::now();
+    let old = Spec::lib("host", 1).write(&folder.join("debug"), now, 30 * HOUR);
+    let cross = Spec::lib("cross", 2).write(&folder.join("aarch64-apple-ios/debug"), now, HOUR);
+    let result = crate::lane_cleanup::guarded_policy(
+        &root,
+        &root,
+        std::slice::from_ref(&folder),
+        crate::lane_cleanup::Policy::Prune(Path::new("/wt-prune")),
+        || Ok(()),
+    );
+    assert_eq!(result.unwrap(), 0);
+    assert!(all_exist(&old), "cross build used the host profile");
+    assert!(all_exist(&cross));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn scoped_prune_keeps_a_held_build_and_removes_only_unused_day_old_units() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let folder = marked_prune_base(&root);
+    let debug = folder.join("debug");
+    let now = SystemTime::now();
+    let old = Spec::lib("old", 1).write(&debug, now, 25 * HOUR);
+    let fresh = Spec::lib("fresh", 2).write(&debug, now, 23 * HOUR);
+    let lock = fs::File::create(debug.join(".cargo-lock")).unwrap();
+    lock.try_lock().unwrap();
+    let prune = || {
+        crate::lane_cleanup::guarded_policy(
+            &root,
+            &root,
+            std::slice::from_ref(&folder),
+            crate::lane_cleanup::Policy::Prune(Path::new("/wt-prune")),
+            || Ok(()),
+        )
+    };
+    assert_eq!(prune().unwrap(), 0, "a held lane is skipped successfully");
+    assert!(all_exist(&old) && all_exist(&fresh));
+    drop(lock);
+    assert_eq!(prune().unwrap(), 0);
+    assert!(
+        all_exist(&old) && all_exist(&fresh),
+        "a fresh write protects the whole lane"
+    );
+    Spec::lib("fresh", 2).write_at(&debug, now, 25 * HOUR, HOUR);
+    let open = fs::File::open(&old[0]).unwrap();
+    assert_eq!(prune().unwrap(), 0);
+    assert!(all_exist(&old), "open output protects the whole lane");
+    drop(open);
+    let stamp = debug.join("unrelated-output");
+    let set_stamp = |time| {
+        fs::File::create(&stamp)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(time).set_accessed(time))
+            .unwrap();
+    };
+    set_stamp(now + HOUR);
+    assert_eq!(prune().unwrap(), 0);
+    assert!(
+        all_exist(&old),
+        "a future write anywhere in debug protects it"
+    );
+    set_stamp(SystemTime::UNIX_EPOCH);
+    assert_eq!(prune().unwrap(), 0);
+    assert!(none_exist(&old) && all_exist(&fresh));
+}
+
+#[cfg(target_os = "macos")]
 // One process per test: a sibling thread's child can inherit the locked descriptor.
 #[test]
 fn scoped_policies_trim_then_empty_only_the_selected_build() {
@@ -245,7 +519,11 @@ fn scoped_policies_trim_then_empty_only_the_selected_build() {
                 &root,
                 &root,
                 std::slice::from_ref(&folder),
-                empty,
+                if empty {
+                    crate::lane_cleanup::Policy::Empty
+                } else {
+                    crate::lane_cleanup::Policy::Trim
+                },
                 || {
                     assert!(matches!(
                         fs::File::open(&root)?.try_lock(),
