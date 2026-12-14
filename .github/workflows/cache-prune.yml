@@ -65,6 +65,7 @@ jobs:
                   bash scripts/prune-actions-cache.sh
                   rust-v1-tests-
                   rust-v1-lint-
+                  rust-v1-docs-
                   rust-v1-xtask-
                   rust-v1-mac-crates-
                   rust-v1-mac-tauri-

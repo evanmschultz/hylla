@@ -768,6 +768,7 @@ mod tests {
                 &[
                     ("changes", "plan", None),
                     ("lint", "lint", None),
+                    ("docs", "rustdoc", None),
                     ("rust-build", "build", None),
                     ("mac-tauri", "suites", None),
                 ],

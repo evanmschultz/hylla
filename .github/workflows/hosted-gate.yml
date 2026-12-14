@@ -18,10 +18,9 @@
 #   quick      The format checks and the locked reads that `ci-job lint` runs first
 #               (`first_steps` in xtask/src/ci_job.rs, named `format-and-locks`; it has no entry
 #               point of its own), and `ci-job deps-security` when the map selects it.
-#   lint        `cargo xtask ci-job lint`. On a pull request `ci-job lint-no-doc`: lint less its
-#               whole-workspace rustdoc check, which the docs job narrows to the reached packages.
+#   lint        `ci-job lint-no-doc` on PRs and main pushes; full `ci-job lint` on demand.
 #   docs        The hosted gate's own docs job, not `ci-job docs` (the nightly's, which also
-#               documents the Tauri crates). On a pull request only, when the change reaches a
+#               documents the Tauri crates). On a pull request, when the change reaches a
 #               package: `cargo xtask ci-job
 #               rustdoc-packages` over the plan's `test_packages`, the rustdoc check of the
 #               packages the change reaches, under lint's flags. Main's push run and the nightly
@@ -138,7 +137,7 @@
 # done, and a half-built target/ recorded as built on its commit would test stale code, since
 # "Source times" then gives an old time to the sources of a crate that run never rebuilt. For the
 # same reason a job saves only a complete build: changes (xtask), lint (the whole workspace,
-# its docs included: only a pull request's lint leaves them out), rust-build (only a
+# without docs), docs (the whole workspace on main), rust-build (only a
 # whole-workspace archive) and mac-tauri
 # (both Tauri crates whole). mac-crates tests only the
 # packages a change reaches, so it never saves: a commit recorded over a build of some packages
@@ -146,8 +145,8 @@
 # that cache: mac-cache.yml after each push to main that changes a file the build reads, and
 # nightly.yml's mac-crates job once a night. mac-cache.yml is a workflow of its own, so its long
 # build never holds back this workflow's push runs, which wait for each other, and its result never
-# decides which push run is green (THE PUSH). docs builds only the reached packages' docs, so it
-# restores lint's cache, which holds every package's docs from main, and never saves.
+# decides which push run is green (THE PUSH). PR docs prefers main's docs cache, then lint's
+# cache, and never saves. Only the main docs job saves its complete workspace build.
 # The test parts (rust-tests) build nothing, so they restore no build cache. Each restores only
 # ~/.cargo's downloads (`cargo-home-v1-`, keyed by the system and Cargo.lock, falling back to the
 # newest entry of any lock). A successful rust-build on a push to main saves those downloads
@@ -631,33 +630,19 @@ jobs:
                       echo "no usable cached build: every file marked changed"
                   fi
 
-            # A pull request leaves the whole-workspace rustdoc check to the docs job, which builds
-            # only the packages the change reaches. Every other run keeps it, so a push to main
-            # builds the same set each time and its saved cache stays whole (THE BUILD CACHE).
+            # The docs job checks reached packages on PRs and the whole workspace on main.
+            # A manual run keeps lint's own workspace docs check.
             - name: Lint
               id: lint
               env:
                   EVENT: ${{ github.event_name }}
               run: |
                   set -euo pipefail
-                  if [ "$EVENT" = pull_request ]; then
+                  if [ "$EVENT" = pull_request ] || [ "$SAVE_CACHE" = true ]; then
                       cargo xtask ci-job lint-no-doc
                   else
                       cargo xtask ci-job lint
                   fi
-
-            # Cargo judges a crate's rustdoc by one value, its newest source file's time and path,
-            # not file by file as it judges a build. "Source times" gives the files this run
-            # changed the current time, so their crates' docs would be saved with it, and the next
-            # run, which gives those unchanged files the old time, would document them again. Here
-            # every tracked file gets the old time back and the changed crates are documented once
-            # more, so the cache holds docs that a later run finds fresh.
-            - name: Rustdoc at the old times
-              if: ${{ steps.lint.outcome == 'success' && env.SAVE_CACHE == 'true' }}
-              run: |
-                  set -euo pipefail
-                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
-                  cargo xtask ci-job rustdoc-packages --workspace
 
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
             - name: Trim before the save
@@ -684,9 +669,8 @@ jobs:
     docs:
         name: docs
         needs: changes
-        # Off while the repository is private: then every runner minute is billed. Only a pull
-        # request runs it; every other run's lint builds every package's docs.
-        if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && github.event_name == 'pull_request' && needs.changes.outputs.test_packages != '' }}
+        # Main's lint selection owns the whole-workspace check; PRs check reached packages.
+        if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && ((github.event_name == 'pull_request' && needs.changes.outputs.test_packages != '') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.lint == 'true')) }}
         runs-on: ubuntu-24.04
         timeout-minutes: 60
         permissions:
@@ -709,10 +693,9 @@ jobs:
               with:
                   toolchain: 1.99.0
 
-            # Lint's cache, read only: main's lint builds every package's docs, so most of what this
-            # job needs is built. The paths are lint's own: the cache's version covers the path
-            # list, so another list finds no entry.
-            - name: Restore the build cache
+            # Keep the path list compatible with lint's fallback; cache versions include paths.
+            - name: Restore the docs build cache
+              id: docs_cache
               uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: |
@@ -721,8 +704,10 @@ jobs:
                       ~/.cargo/git/db/
                       target/
                       ~/.cargo/bin/cargo-shear
-                  key: rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  key: rust-v1-docs-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
                   restore-keys: |
+                      rust-v1-docs-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-docs-${{ runner.os }}-${{ runner.arch }}-1.99.0-
                       rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
                       rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.99.0-
 
@@ -751,7 +736,7 @@ jobs:
               id: rustdoc
               timeout-minutes: 50
               env:
-                  PACKAGES: ${{ needs.changes.outputs.test_packages }}
+                  PACKAGES: ${{ github.event_name == 'push' && '--workspace' || needs.changes.outputs.test_packages }}
                   CARGO_BUILD_JOBS: '2'
                   DOC_REPORT_DIR: ${{ runner.temp }}/docs-report
               run: |
@@ -766,6 +751,31 @@ jobs:
               env:
                   DOC_REPORT_DIR: ${{ runner.temp }}/docs-report
               run: bash .github/docs-checkpoint.sh
+
+            # Check changed inputs before normalizing their times. Save only a complete
+            # workspace build whose source times match the next reader's unchanged files.
+            - name: Prepare docs cache at normalized times
+              if: ${{ steps.rustdoc.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              env:
+                  CARGO_BUILD_JOBS: '2'
+              run: |
+                  set -euo pipefail
+                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
+                  cargo xtask build-trim target --delete
+                  cargo xtask ci-job rustdoc-packages --timings --workspace
+                  git rev-parse HEAD > target/.ci-cache-marker
+
+            - name: Save the docs build cache
+              if: ${{ steps.rustdoc.outcome == 'success' && env.SAVE_CACHE == 'true' }}
+              uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index/
+                      ~/.cargo/registry/cache/
+                      ~/.cargo/git/db/
+                      target/
+                      ~/.cargo/bin/cargo-shear
+                  key: ${{ steps.docs_cache.outputs.cache-primary-key }}
 
     rust-build:
         name: rust build
@@ -1865,12 +1875,13 @@ jobs:
                   if [ "$(selected "$FRONTEND_STATIC")" = true ] || [ "$(selected "$FRONTEND_UNIT")" = true ]; then
                       frontend=true
                   fi
-                  # The docs job runs only on a pull request, for the packages the change reaches. A
-                  # `test` selection that is missing means `changes` gave no outputs: then it counts as
-                  # selected, as every other selection does.
+                  # PR docs check reached packages; a main push checks the workspace alongside lint.
+                  # Missing selection outputs fail closed.
                   docs=false
                   if [ "$EVENT" = pull_request ] && { [ -n "${TEST_PACKAGES:-}" ] || [ -z "${TEST:-}" ]; }; then
                       docs=true
+                  elif [ "$SAVE_CACHE" = true ]; then
+                      docs=$(selected "$LINT")
                   fi
                   failed=0
                   check() {
