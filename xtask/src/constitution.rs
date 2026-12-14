@@ -1333,6 +1333,18 @@ fn hook_answer() -> serde_json::Value {
         Some(value) => ("agent type (HYLLA_AGENT_TYPE)", Some(value)),
         None => (LEGACY_ROLE_ENV, std::env::var_os(LEGACY_ROLE_ENV)),
     };
+    let report = match value.as_deref().and_then(std::ffi::OsStr::to_str) {
+        _ if std::env::var_os(PROJECT_ENV).is_none_or(|p| p.is_empty()) => {
+            "Tell the person in this terminal only."
+        }
+        Some("orch") => {
+            "Tell the other orchs on the board. If only the developer can fix the failure, ask on a new Q card of your own. Report the failure in your terminal in one line that ends your turn."
+        }
+        Some("builder" | "verifier" | "researcher" | "planner" | "valv") => {
+            "You may still look up your ticket and send this one report. Write one comment to your managing orch now, on your ticket’s card: ‘Constitution not loaded in <checkout>: <reason>.’ Call hylla_board_next. Use the assignment’s card_id for the card and owner for the recipient. If there is no assignment, use the card and orch named in your launch message. If you cannot find either, report the failure in your terminal."
+        }
+        _ => "Tell the person in this terminal only.",
+    };
     let (context, warning) = match hook_context(selector, value) {
         Ok(text) => (
             text,
@@ -1342,11 +1354,7 @@ fn hook_answer() -> serde_json::Value {
         ),
         Err(why) => (
             format!(
-                "{NOT_LOADED}: {why:#}. Do no role duty until the constitution loads. \
-                 You may still look up your ticket and send this one report. Write one comment to your managing orch now, \
-                 on your ticket’s card: ‘Constitution not loaded in <checkout>: <reason>.’ Call hylla_board_next. \
-                 Use the assignment’s card_id for the card and owner for the recipient. If there is no assignment, \
-                 use the card and orch named in your launch message. If you cannot find either, report the failure in your terminal."
+                "{NOT_LOADED}: {why:#}. Do no role duty until the constitution loads. {report}"
             ),
             Some(format!("{NOT_LOADED}: {why:#}")),
         ),

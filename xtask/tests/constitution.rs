@@ -443,7 +443,8 @@ fn the_tracked_hook_command_warns_in_a_checkout_with_no_install() {
             "{v}"
         );
     }
-    assert_report_instructions(
+    assert_failure_audience(
+        Some("orch"),
         v["hookSpecificOutput"]["additionalContext"]
             .as_str()
             .unwrap(),
@@ -1502,8 +1503,61 @@ fn assert_report_instructions(ctx: &str) {
     }
 }
 
+fn assert_failure_audience(role: Option<&str>, ctx: &str) {
+    assert!(
+        ctx.contains("Do no role duty until the constitution loads."),
+        "{ctx}"
+    );
+    match role {
+        Some("orch") => {
+            for s in [
+                "other orchs on the board",
+                "new Q card",
+                "one line that ends your turn",
+            ] {
+                assert!(ctx.contains(s), "{ctx}");
+            }
+            assert!(
+                !ctx.contains("managing orch") && !ctx.contains("hylla_board_next"),
+                "{ctx}"
+            );
+        }
+        Some("builder" | "verifier") => assert_report_instructions(ctx),
+        _ => {
+            assert!(ctx.contains("terminal only"), "{ctx}");
+            for s in ["board", "orch", "Q card"] {
+                assert!(
+                    !ctx.rsplit("Do no role duty").next().unwrap().contains(s),
+                    "{ctx}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn both_hook_failures_report_only_to_the_roles_audience() {
+    let (_d, root) = checkout();
+    for installed_but_stale in [false, true] {
+        if installed_but_stale {
+            installed(&root);
+            fs::write(
+                root.join("AGENTS.md"),
+                agents_text("\n\nedited by hand\n\n"),
+            )
+            .unwrap();
+        }
+        for role in [Some("builder"), Some("verifier"), Some("orch"), None] {
+            let v = run_tracked_command(&root, role);
+            let ctx = v["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .unwrap();
+            assert_failure_audience(role, ctx);
+        }
+    }
+}
+
 fn warned(v: &Value, ctx: &str, needle: &str) {
-    assert_report_instructions(ctx);
     assert!(ctx.contains(needle), "{ctx}");
     let msg = v["systemMessage"].as_str().unwrap_or_default();
     assert!(
@@ -1655,4 +1709,5 @@ fn the_hook_warns_without_a_project_dir() {
         .as_str()
         .unwrap_or_default();
     warned(&v, ctx, "CLAUDE_PROJECT_DIR");
+    assert_failure_audience(None, ctx);
 }
