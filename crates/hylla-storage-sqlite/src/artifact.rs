@@ -908,41 +908,9 @@ mod tests {
         }
     }
 
-    /// The window end of every edge row `scope` holds from `from` to `to`;
-    /// `None` is open.
-    async fn edge_ends(
-        storage: &SqliteStorage,
-        scope: (&'static str, String, String),
-        from: String,
-        to: String,
-    ) -> Vec<Option<i64>> {
-        storage
-            .conn
-            .with_read(move |conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT snapshot_end FROM edges
-                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                       AND from_id = ?4 AND to_id = ?5",
-                )?;
-                let mut rows = stmt.query((scope.0, &scope.1, &scope.2, &from, &to))?;
-                let mut ends = Vec::new();
-                while let Some(row) = rows.next()? {
-                    ends.push(end_from_stored(row.get(0)?));
-                }
-                Ok(ends)
-            })
-            .await
-            .expect("edge ends")
-    }
-
-    /// An open edge another scope holds from or to a node of the deleted
-    /// artifact closes too, in both directions, at the committed snapshot
-    /// after its own scope's newest: a cross-artifact edge after the other
-    /// artifact's head, a corpus concept edge after the corpus rows. An edge
-    /// there that touches no node of the deleted artifact stays open, and a
-    /// read before the close still finds each closed edge.
+    /// Deleting an artifact must not write to another scope's snapshot history.
     #[tokio::test]
-    async fn delete_artifact_closes_edges_other_scopes_hold_at_its_nodes() {
+    async fn delete_artifact_leaves_edges_owned_by_other_scopes_open() {
         let storage = store().await;
         let opened = Snapshot::committed(1).unwrap();
         let head = Snapshot::committed(2).unwrap();
@@ -971,62 +939,19 @@ mod tests {
             )
         };
         let corpus = || ("corpus", String::new(), String::new());
-        // (case, the edge's scope, from, to, the end it must have after the delete)
-        let cases = [
-            (
-                "into it from another artifact",
-                other_scope(),
-                id(&other, "thing"),
-                id(&deleted, "thing"),
-                Some(3),
-            ),
-            (
-                "out of it, held by another artifact",
-                other_scope(),
-                id(&deleted, "dep"),
-                id(&other, "dep"),
-                Some(3),
-            ),
-            (
-                "the other artifact's own edge",
-                other_scope(),
-                id(&other, "thing"),
-                id(&other, "dep"),
-                None,
-            ),
-            (
-                "into it from a concept",
-                corpus(),
-                concept.clone(),
-                id(&deleted, "thing"),
-                Some(2),
-            ),
-            (
-                "out of it to a concept",
-                corpus(),
-                id(&deleted, "dep"),
-                concept.clone(),
-                Some(2),
-            ),
-            (
-                "a concept edge to another artifact",
-                corpus(),
-                concept.clone(),
-                id(&other, "thing"),
-                None,
-            ),
+        let seeded = [
+            (other_scope(), id(&other, "thing"), id(&deleted, "thing")),
+            (other_scope(), id(&deleted, "dep"), id(&other, "dep")),
+            (corpus(), concept.clone(), id(&deleted, "thing")),
+            (corpus(), id(&deleted, "dep"), concept.clone()),
+            (corpus(), concept.clone(), id(&other, "thing")),
         ];
-        let seeded = cases.clone();
-        let made = (id(&other, "thing"), id(&other, "dep"));
         storage
             .conn
             .with_conn(move |conn| {
                 NodeRow::new(ScopeKey::corpus(), &concept, Window::open(opened.value()))
                     .insert(conn)?;
-                for (_, scope, from, to, _) in &seeded {
-                    if scope.0 == "artifact" && (from, to) == (&made.0, &made.1) {
-                        continue; // seed_content made it
-                    }
+                for (scope, from, to) in &seeded {
                     let key = if scope.0 == "corpus" {
                         ScopeKey::corpus()
                     } else {
@@ -1049,14 +974,6 @@ mod tests {
 
         storage.delete_artifact(&deleted).await.expect("delete");
 
-        for (case, scope, from, to, end) in cases {
-            let end = end.map(|band| Snapshot::committed(band).unwrap().value());
-            assert_eq!(
-                edge_ends(&storage, scope, from, to).await,
-                vec![end],
-                "{case}"
-            );
-        }
         let edges_at = |scope: Scope, at: Snapshot| {
             let storage = &storage;
             async move {
@@ -1080,13 +997,13 @@ mod tests {
                 3,
             ),
             (
-                "other artifact after the close",
+                "other artifact at its next band",
                 Scope::Artifact(other.clone()),
                 Snapshot::committed(3).unwrap(),
-                1,
+                3,
             ),
-            ("corpus before the close", Scope::Corpus, opened, 3),
-            ("corpus at the close", Scope::Corpus, head, 1),
+            ("corpus at the first band", Scope::Corpus, opened, 3),
+            ("corpus at the next band", Scope::Corpus, head, 3),
         ] {
             assert_eq!(edges_at(scope, at).await, seen, "{case}");
         }
