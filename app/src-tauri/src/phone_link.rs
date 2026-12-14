@@ -1317,6 +1317,7 @@ pub fn cascade(link: &PhoneLink, data_root: &Utf8Path) -> Result<Cascade, Vec<In
         ("REPLY_PART_BYTES", t.reply_part_bytes),
         ("HELD_REPLY_BYTES", t.held_reply_bytes),
         ("HELD_REPLY_IDLE_MS", t.held_reply_idle_ms),
+        ("BOARD_START_WAIT_MS", t.board_start_wait_ms),
         ("PENDING_HANDSHAKES", t.pending_handshakes),
         ("HANDSHAKES_PER_SOURCE", t.handshakes_per_source),
         ("HANDSHAKE_WINDOW_SECS", t.handshake_window_secs),
