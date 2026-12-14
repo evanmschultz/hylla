@@ -258,6 +258,8 @@ impl SettingsDb {
                     return Ok((row.declaration, false));
                 }
                 let missing = || SettingsError::AgentTypeNotFound { id: name.clone() };
+                // Reads do not apply upgrades: a shipped name or body can differ from what
+                // launch uses after preparation (card b5c559cf-ea61-4b51-8feb-ccd433de87fc).
                 let candidate = shipped_agent_types()?
                     .into_iter()
                     .find(|t| t.declaration.name == name)
