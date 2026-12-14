@@ -5214,7 +5214,7 @@ mod tests {
         let staged = repo.write_object(&staged).expect("tree").detach();
         repo.index_from_tree(staged.as_ref())
             .expect("index from tree")
-            .write(gix::index::write::Options::default())
+            .write(gix::index::write::Options::default(), Default::default())
             .expect("write index");
         std::fs::rename(
             root.join("lib.rs").as_std_path(),
@@ -5533,7 +5533,7 @@ mod tests {
             .detach();
         repo.index_from_tree(tree.as_ref())
             .expect("index from tree")
-            .write(gix::index::write::Options::default())
+            .write(gix::index::write::Options::default(), Default::default())
             .expect("write index");
     }
 

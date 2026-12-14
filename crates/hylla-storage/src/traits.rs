@@ -3996,6 +3996,13 @@ pub trait VectorIndex: Send + Sync {
         mode: VectorSearchMode,
     ) -> Result<Vec<SearchHit>, StorageError>;
 
+    /// Returns the open node count only if no open vector exists in the selected
+    /// scope (or anywhere for `None`). A scope with a vector needs no node count.
+    async fn vectorless_node_count(
+        &self,
+        scope: Option<&Scope>,
+    ) -> Result<Option<u64>, StorageError>;
+
     /// Which of `ids` held an open vector of any facet in `scope` at snapshot
     /// `at`, in no set order.
     ///

@@ -222,7 +222,7 @@ impl GitRepo {
         let tree = Self::tree(&repo, files);
         let mut index = repo.index_from_tree(&tree).expect("index from tree");
         index
-            .write(gix::index::write::Options::default())
+            .write(gix::index::write::Options::default(), Default::default())
             .expect("write index");
     }
 

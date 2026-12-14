@@ -1322,8 +1322,7 @@ async fn preview_shows_every_word_with_its_component_and_saves_nothing() {
          started.",
         "start profile claude-code, the type's own",
         rows.as_str(),
-        "before: \"CLAUDE_CONFIG_DIR=$HOME/.claude-hylla CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 \
-         CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000\"",
+        "before: \"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000\"",
         "claude-program: \"claude\"",
         "claude-board-connection: \"--mcp-config\"",
         "claude-board-connection: \"{board_config}\"",
@@ -1406,6 +1405,51 @@ async fn agent_type_profile_settings_select_the_default_preview() {
     assert_eq!(root.records().await.0, 0);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_get_shows_the_type_profile_while_preview_uses_the_project_choice() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    let set = root.run(&[
+        "settings",
+        "set",
+        "agent_types/builder",
+        r#"{"start_profile":"codex"}"#,
+    ]);
+    assert!(set.status.success(), "{}", stderr_of(&set));
+    let builder = root
+        .settings()
+        .agent_type_get_by_name("builder")
+        .await
+        .unwrap()
+        .unwrap();
+    // No CLI command sets the project's choice of profile for a type.
+    rusqlite::Connection::open(root.data_dir().join("settings.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO project_type_profiles (project, agent_type, profile, updated_at)
+             VALUES (?1, ?2, 'claude-code', '2026-01-01T00:00:00Z')",
+            [project_of(&root), builder.id],
+        )
+        .unwrap();
+    let get = root.run(&["--json", "settings", "get", "agent_types/builder"]);
+    assert!(get.status.success(), "{}", stderr_of(&get));
+    let got: Value = serde_json::from_slice(&get.stdout).unwrap();
+    let profile = got["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["key"] == "agent_types/builder.start_profile")
+        .unwrap();
+    assert_eq!(profile["value"], "codex");
+    let out = root.run(&["--json", "launch", "builder", "--name=ana", "--preview"]);
+    assert!(out.status.success(), "{}", stderr_of(&out));
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["outcome"], "preview");
+    assert_eq!(report["profile"], "claude-code");
+    assert_eq!(report["type_profile"], "claude-code");
+    assert_eq!(root.records().await.0, 0);
+}
+
 /// A preview with `--profile` shows the words of the profile named, says which it used in place
 /// of the type's own, in the text and in the JSON, and saves nothing. The stand-in is only
 /// `claude`, so the codex line finds no program and exits 1. A profile no row has stops the
@@ -1485,8 +1529,7 @@ async fn preview_with_changes_tags_each_changed_word_and_a_misfit_is_refused() {
     let shown = String::from_utf8(previewed.stdout).expect("utf8");
     assert_eq!(previewed.status.code(), Some(0), "{shown}");
     for line in [
-        "\nbefore (changed for this launch): \"CLAUDE_CONFIG_DIR=$HOME/.claude-hylla \
-         CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1\"\n",
+        "\nbefore (changed for this launch): \"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1\"\n",
         "\nclaude-model (changed for this launch): \"claude-made-up-1\"\n",
         "\nclaude-permission-mode (changed for this launch): \"plan\"\n",
         "\nclaude-permission-mode: \"--permission-mode\"\n",

@@ -1,0 +1,8 @@
+{
+  "title": "Which call survives a change?",
+  "card": "0a6bcf3a-226c-4a55-9522-e616080bc2c0",
+  "card_title": "Which call survives a change?",
+  "date": "2026-12-06",
+  "slug": "edges-run",
+  "summary": "See which call links survive when the code changes."
+}

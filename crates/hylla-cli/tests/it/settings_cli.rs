@@ -88,6 +88,93 @@ async fn phone_link_reset_removes_only_the_whole_row() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn get_reads_a_shipped_agent_type_from_an_existing_unseeded_store() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = SettingsDb::open(&settings_db(dir.path()))
+        .await
+        .expect("open");
+    assert!(
+        db.agent_type_get_by_name("builder")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let row = json_out(dir.path(), &["get", "agent_types/builder"]);
+    assert_eq!(field(&row, "agent_types/builder.name")["value"], "builder");
+    assert_eq!(
+        field(&row, "agent_types/builder.start_profile")["value"],
+        "claude-code"
+    );
+    assert!(
+        db.agent_type_get_by_name("builder")
+            .await
+            .unwrap()
+            .is_none(),
+        "get stored the shipped builder declaration"
+    );
+    assert_eq!(field(&row, "agent_types/builder.name")["source"], "shipped");
+
+    db.seed_default_agent_types().await.unwrap();
+    let builder = db.agent_type_get_by_name("builder").await.unwrap().unwrap();
+    assert!(db.agent_type_delete(&builder.id).await.unwrap());
+    let error = failed_output(dir.path(), &["get", "agent_types/builder"]);
+    assert!(error.contains("no agent type"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_accepts_a_model_less_type_when_only_an_optional_component_uses_model() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    seeded(data, true).await;
+    let db = SettingsDb::open(&settings_db(data)).await.unwrap();
+    let builder = db.agent_type_get_by_name("builder").await.unwrap().unwrap();
+    let mut edited = builder.declaration.stated();
+    edited.model = Some(String::new());
+    db.agent_type_upsert(Some(&builder.id), &edited)
+        .await
+        .unwrap();
+    let profile = json!({"before_text":"", "components":[
+        {"component":"claude-program", "optional":false},
+        {"component":"claude-model", "optional":true}
+    ]});
+    settings_set(data, "start_profiles/optional-model", &profile.to_string());
+    settings_set(
+        data,
+        "agent_types/builder",
+        r#"{"start_profile":"optional-model"}"#,
+    );
+    let got = json_out(data, &["get", "agent_types/builder"]);
+    assert_eq!(
+        field(&got, "agent_types/builder.start_profile")["value"],
+        "optional-model"
+    );
+}
+
+#[test]
+fn settings_refuses_a_missing_type_and_non_json_profile_input() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    let key = "agent_types/builder";
+    settings_set(data, key, r#"{"start_profile":"codex"}"#);
+    for (target, patch, reason) in [
+        (
+            "agent_types/no-such-type",
+            r#"{"start_profile":"claude-code"}"#,
+            "no agent type",
+        ),
+        (key, "not JSON", "give only start_profile as a string"),
+    ] {
+        let error = refused(data, target, patch);
+        assert!(error.contains(reason), "{error}");
+        let got = json_out(data, &["get", key]);
+        assert_eq!(
+            field(&got, "agent_types/builder.start_profile")["value"],
+            "codex"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn agent_type_profile_settings_round_trip() {
     let dir = tempfile::tempdir().expect("tempdir");
     let key = "agent_types/builder";
@@ -173,6 +260,10 @@ async fn agent_type_profile_settings_round_trip() {
         .unwrap();
     assert!(!reset.status.success());
     let error = String::from_utf8_lossy(&reset.stderr);
+    assert!(
+        error.contains("refused to reset `agent_types/custom`; nothing was written"),
+        "{error}"
+    );
     assert!(
         error.contains("no shipped start profile") && error.contains("set agent_types/custom"),
         "{error}"

@@ -93,7 +93,8 @@ pub enum SettingsAction {
     /// Shows each field's resolved value and where it came from;
     /// `concepts.analogy_policy` shows its whole row, as --expected takes it,
     /// `start_components/<name>` its stored words and `start_profiles/<name>`
-    /// its stored before text and places, each as `set` takes them.
+    /// its stored before text and places, each as `set` takes them. For agent
+    /// types, `get` and `set` take the type name, not its ID.
     Get {
         /// The row key.
         key: String,
@@ -110,7 +111,8 @@ pub enum SettingsAction {
     /// Deletes a row, or one field of it. A lagom policy or deny set returns to
     /// its shipped definition, and so does a `<set>/<key>` row `review` lists.
     /// `agent_types/<type name>` restores only the shipped start profile. A type
-    /// you created has no shipped profile to restore.
+    /// you created has no shipped profile to restore. `agent_types/<shipped ID>`
+    /// restores the whole shipped type, not just its profile.
     Reset {
         /// The row key.
         key: String,
@@ -993,16 +995,14 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
         }
         SettingsAction::Get { key } => {
             if let Some(name) = key.strip_prefix("agent_types/") {
-                let fresh = !common::settings_db_exists(env)?;
                 let db = common::settings_for_read(env).await?;
-                let source = if fresh {
+                let (fields, shipped) = db.agent_type_settings_fields(name).await?;
+                let source = if shipped {
                     "shipped".to_owned()
                 } else {
                     format!("settings:{key}")
                 };
-                let fields = db
-                    .agent_type_settings_fields(name, fresh)
-                    .await?
+                let fields = fields
                     .into_iter()
                     .map(|(field, value)| FieldEntry {
                         key: format!("{key}.{field}"),
@@ -1170,7 +1170,10 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                 let db = common::open_settings_db(env).await?;
                 if let Some(name) = key.strip_prefix("agent_types/") {
                     hylla_runtime::settings_ready(&db).await?;
-                    db.agent_type_settings_reset(name).await?;
+                    db.agent_type_settings_reset(name).await.with_context(|| {
+                        format!("refused to reset `{key}`; nothing was written")
+                    })?;
+                    tracing::info!(row = %key, "reset to the shipped default");
                     return Ok(SettingsReport::ResetToShipped { id: key });
                 }
                 hylla_workflow::reset_to_shipped(&db, &key)
