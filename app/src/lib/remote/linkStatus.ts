@@ -16,9 +16,17 @@ export function linkStatus(): LinkStatus {
   return current;
 }
 
+let generation = 0;
+
+/** Identifies a new live link even when no view was watching the transition. */
+export function liveLinkGeneration(): number {
+  return generation;
+}
+
 export function setLinkStatus(next: LinkStatus): void {
   if (next === current) return;
   current = next;
+  if (next === "live") generation++;
   // The computer went away, a quit or a relaunch: a line about a terminal it
   // closed names one no fresh screen has, so it goes with the computer.
   if (next !== "live") takeDownCloseLines();
@@ -33,7 +41,7 @@ export function onLinkStatus(fn: (status: LinkStatus) => void): () => void {
 }
 
 /**
- * The phone's link as its sidebar shows it (DL-578 item 2): nothing is shown
+ * The phone's link as its sidebar shows it: nothing is shown
  * over the screen while the link is up, so its state, its key and what can be
  * done with it, Pause and Forget, are in the sidebar. Said by the phone's boot,
  * which owns the link, and read by the sidebar inside the desktop's App.
@@ -221,7 +229,7 @@ export function onLinkInfos(fn: () => void): () => void {
 }
 
 /*
- * Notices and infos about ONE terminal (DL-685 item 5, DL-686 item 2). Each
+ * Notices and infos about one terminal. Each
  * names its terminal and shows only over that terminal: a line about a tab
  * that is not on screen is never shown, and a line goes when the person moves
  * to another tab. `over` is the screen a line sits over: the tab on screen
@@ -260,7 +268,7 @@ function takeDownCloseLines(): void {
 
 /**
  * The person did something: a tap or a keystroke. A close line goes when they
- * next move (DL-686 item 2), and this is a move as much as another tab is.
+ * next move, and this is a move as much as another tab is.
  */
 export function personMoved(): void {
   takeDownCloseLines();

@@ -61,6 +61,7 @@ function view(): GraphView {
         slug: "money-in-minor-units",
         // The grounded summary the seeded corpus mints.
         summary: "money handled as whole minor units",
+        summary_missing: false,
         members: [
           member("src/pricing.rs/line_cents"),
           member("src/report.rs/format_cents"),
@@ -125,6 +126,52 @@ describe("ConceptPane", () => {
     expect(screen.queryByTestId("concept-summary")).toBeNull();
     expect(screen.getByTestId("concept-pane").textContent).not.toContain(
       "undefined",
+    );
+  });
+
+  it("says a group's summary is not finished, in words, when the wire marks it missing", () => {
+    const base = view();
+    useGraphStore.setState({
+      view: {
+        ...base,
+        concept_groups: [
+          { ...base.concept_groups[0], summary: "", summary_missing: true },
+        ],
+      },
+      selection: null,
+      status: "ready",
+    });
+    render(<ConceptPane focusNode={() => true} />);
+    // The row and its members still show; only the summary is not there yet.
+    expect(screen.getByTestId("concept-row").textContent).toContain(
+      "Money in minor units",
+    );
+    fireEvent.click(screen.getByTestId("concept-row"));
+    expect(screen.queryByTestId("concept-summary")).toBeNull();
+    expect(screen.getByTestId("concept-summary-missing").textContent).toBe(
+      "No summary yet.",
+    );
+    expect(screen.getAllByTestId("concept-member")).toHaveLength(2);
+  });
+
+  it("shows only the missing note when the wire marks a summary missing beside a non-blank one", () => {
+    const base = view();
+    useGraphStore.setState({
+      view: {
+        ...base,
+        concept_groups: [{ ...base.concept_groups[0], summary_missing: true }],
+      },
+      selection: null,
+      status: "ready",
+    });
+    render(<ConceptPane focusNode={() => true} />);
+    fireEvent.click(screen.getByTestId("concept-row"));
+    expect(screen.getByTestId("concept-summary-missing").textContent).toBe(
+      "No summary yet.",
+    );
+    expect(screen.queryByTestId("concept-summary")).toBeNull();
+    expect(screen.getByTestId("concept-pane").textContent).not.toContain(
+      "money handled as whole minor units",
     );
   });
 

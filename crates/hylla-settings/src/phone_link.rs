@@ -140,6 +140,8 @@ pub struct PhoneLinkTuning {
     pub held_reply_bytes: u64,
     /// How long a held answer nobody reads is kept, in milliseconds.
     pub held_reply_idle_ms: u64,
+    /// How long the device waits for the first board answer, in milliseconds.
+    pub board_start_wait_ms: u64,
     pub pending_handshakes: u64,
     pub handshakes_per_source: u64,
     pub handshake_window_secs: u64,
@@ -923,6 +925,22 @@ mod tests {
                 })
             )
         );
+    }
+
+    #[tokio::test]
+    async fn old_link_gains_preparation_wait_and_keeps_its_idle_limit() {
+        let mut saved = on("100.64.0.1:4960");
+        saved.tuning.held_reply_idle_ms = 2000;
+        let mut old = serde_json::to_value(saved).expect("json");
+        old["tuning"]
+            .as_object_mut()
+            .unwrap()
+            .remove("board_start_wait_ms");
+        let (_dir, path) = before_step(&old, crate::migrate::BOARD_START_WAIT_STEP).await;
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        let read = serde_json::to_value(db.phone_link().await.unwrap().unwrap()).unwrap();
+        assert_eq!(read["tuning"]["held_reply_idle_ms"], 2000);
+        assert_eq!(read["tuning"]["board_start_wait_ms"], 60_000);
     }
 
     /// A row saved before the answer-part bounds existed, opened by this

@@ -187,9 +187,12 @@ pub struct ConceptGroupDto {
     pub concept_id: String,
     /// The concept's stable slug.
     pub slug: String,
-    /// The concept's grounded summary, as its mint wrote it. Never the slug and never empty: a
-    /// concept without one refuses the whole call as `concept-summary-missing`.
+    /// The concept's grounded summary, as its mint wrote it. Never the slug. Empty only when
+    /// `summary_missing` is set.
     pub summary: String,
+    /// `true` when the concept holds no grounded summary yet. The group is still listed with its
+    /// members; one unfinished concept never fails the call.
+    pub summary_missing: bool,
     /// Every node expressing this concept, scope-filtered.
     pub members: Vec<String>,
 }
@@ -438,6 +441,7 @@ impl HyllaServer {
             concept_id: c.concept_id.to_string(),
             slug: c.slug,
             summary: c.summary,
+            summary_missing: c.summary_missing,
             members: c.members.into_iter().map(|id| id.to_string()).collect(),
         })
         .collect();
@@ -1232,32 +1236,28 @@ mod tests {
         assert_eq!(out.concept_groups.len(), 1);
         assert_eq!(out.concept_groups[0].slug, "binary-search");
         assert_eq!(out.concept_groups[0].summary, BINARY_SEARCH_SUMMARY);
+        assert!(!out.concept_groups[0].summary_missing);
         assert_eq!(
             out.concept_groups[0].members,
             vec![member.core.id.to_string()]
         );
     }
 
-    /// A concept with no grounded summary fails the whole read, tagged so a client branches on
-    /// the data rather than the sentence, and naming the concept to repair.
+    /// A concept with no grounded summary is listed with its members and marked
+    /// `summary_missing`; it never fails the call.
     #[tokio::test]
-    async fn hylla_concept_group_refuses_a_concept_with_no_grounded_summary() {
-        let (server, concept, _) = one_concept_server(None).await;
-        let err = server
+    async fn hylla_concept_group_lists_a_concept_with_no_grounded_summary_as_missing_it() {
+        let (server, concept, member) = one_concept_server(None).await;
+        let out = server
             .run_concept_group(concept_group_params(&artifact(), PIN_BAND_1))
             .await
-            .expect_err("a concept with no grounded summary must be refused");
-        let data = rmcp::ErrorData::from(err)
-            .data
-            .expect("the refusal carries data");
-        assert_eq!(
-            data["hylla_error"],
-            serde_json::json!("concept-summary-missing")
-        );
-        assert_eq!(
-            data["concept_id"],
-            serde_json::json!(concept.core.id.to_string())
-        );
+            .expect("an unfinished concept never fails the call");
+        assert_eq!(out.concept_groups.len(), 1);
+        let group = &out.concept_groups[0];
+        assert_eq!(group.concept_id, concept.core.id.to_string());
+        assert!(group.summary_missing);
+        assert_eq!(group.summary, "");
+        assert_eq!(group.members, vec![member.core.id.to_string()]);
     }
 
     // --- AC4 concept-group authority matrix ---------------------------------
