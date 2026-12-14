@@ -1147,6 +1147,22 @@ const LSOF: &str = "/usr/sbin/lsof";
 /// `lsof +D`. Twin of `lsof_open_files` in `tools/build-clean/src/sweep.rs`.
 pub struct Lsof;
 
+impl Lsof {
+    /// During prune the worker itself holds the Cargo locks. Keep every other PID
+    /// in the directory search; warnings still mean the search was incomplete.
+    pub(super) fn other_processes(&self, folder: &Path) -> Open {
+        let exclude = format!("^{}", std::process::id());
+        match Command::new(LSOF)
+            .args(["-t", "-a", "-p", &exclude, "+D"])
+            .arg(folder)
+            .output()
+        {
+            Ok(out) => read_lsof(out.status, &out.stdout, &out.stderr),
+            Err(e) => Open::Unknown(format!("could not run {LSOF}: {e}")),
+        }
+    }
+}
+
 impl OpenCheck for Lsof {
     fn check(&self, folder: &Path) -> Open {
         match Command::new(LSOF).args(["-t", "+D"]).arg(folder).output() {

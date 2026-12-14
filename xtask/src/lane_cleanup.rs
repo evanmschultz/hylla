@@ -357,6 +357,16 @@ fn newest_profile_write(profile: &Path) -> std::io::Result<Option<std::time::Sys
 /// entire compiled set can qualify; its next build uses the compile cache and rebuilds misses.
 /// An incomplete scan or removal must not be reported as success.
 fn prune_verified_base(base: &Path) -> Result<()> {
+    prune_with_open_check(base, |folder, locked| {
+        if locked {
+            Lsof.other_processes(folder)
+        } else {
+            Lsof.check(folder)
+        }
+    })
+}
+
+fn prune_with_open_check(base: &Path, mut check: impl FnMut(&Path, bool) -> Open) -> Result<()> {
     use crate::object_prune::{delete, hold_cargo_locks, plan, prune_lines};
     use std::time::{Duration, SystemTime};
 
@@ -369,13 +379,18 @@ fn prune_verified_base(base: &Path) -> Result<()> {
         Err(e) => return Err(e.into()),
         Ok(meta) => anyhow::ensure!(meta.is_dir(), "debug profile is not a directory"),
     }
-    match Lsof.check(base) {
-        Open::Clear => (),
-        Open::Some(who) => {
-            println!("object files: skipped: files open ({who})");
-            return Ok(());
+    let mut clear = |locked| -> Result<bool> {
+        match check(base, locked) {
+            Open::Clear => Ok(true),
+            Open::Some(who) => {
+                println!("object files: skipped: files open ({who})");
+                Ok(false)
+            }
+            Open::Unknown(why) => bail!("lsof could not tell: {why}"),
         }
-        Open::Unknown(why) => bail!("lsof could not tell: {why}"),
+    };
+    if !clear(false)? {
+        return Ok(());
     }
     let _locks = match hold_cargo_locks(&profile, true) {
         Ok(locks) => locks,
@@ -407,6 +422,11 @@ fn prune_verified_base(base: &Path) -> Result<()> {
             return Ok(());
         }
     }
+    // A runner may open an artifact during planning without holding a Cargo lock.
+    // This narrows that window; it cannot exclude an opener after the check.
+    if !clear(true)? {
+        return Ok(());
+    }
     let removed = delete(&plan);
     if let Some(error) = removed.errors.first() {
         bail!(
@@ -424,6 +444,32 @@ fn prune_verified_base(base: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_opened_after_planning_protects_the_stale_unit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let deps = tmp.path().join("debug/deps");
+        std::fs::create_dir_all(&deps).unwrap();
+        let lib = deps.join("libexample-0123456789abcdef.rlib");
+        let file = std::fs::File::create(&lib).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 3600);
+        file.set_times(
+            std::fs::FileTimes::new()
+                .set_modified(old)
+                .set_accessed(old),
+        )
+        .unwrap();
+        drop(file);
+        prune_with_open_check(tmp.path(), |base, _| {
+            if base.join("debug/.cargo-lock").exists() {
+                Open::Some("test runner".into())
+            } else {
+                Open::Clear
+            }
+        })
+        .unwrap();
+        assert!(lib.exists(), "late-open library was deleted");
+    }
 
     // One process per test: a sibling thread's child can inherit the locked descriptor.
     #[test]
