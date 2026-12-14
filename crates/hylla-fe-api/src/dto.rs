@@ -664,20 +664,43 @@ pub struct SearchAnswer {
     /// The hits.
     #[serde(flatten)]
     pub page: hylla_model::Page<hylla_search::RankedHit>,
+    /// True when the approximate vector index answered, even if it found no hits.
+    pub approximate: bool,
     /// Set when vector or mixed mode could not run its meaning search: the
     /// hits are then keyword hits, and this says why. Omitted otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limited: Option<hylla_search::Limited>,
 }
 
+impl From<hylla_search::MixedPage> for SearchAnswer {
+    fn from(answer: hylla_search::MixedPage) -> Self {
+        Self {
+            page: answer.page,
+            approximate: answer.approximate,
+            limited: answer.limited,
+        }
+    }
+}
+
 impl SearchAnswer {
+    /// A successful vector read retains its index mode even on an empty page.
+    pub(crate) fn from_meaning(
+        answer: hylla_search::MeaningAnswer,
+        mode: hylla_model::VectorSearchMode,
+    ) -> Self {
+        let approximate = answer.limited.is_none() && mode.is_approximate();
+        Self::of(answer.page, answer.limited, approximate)
+    }
+
     /// An answer of single-mode hits.
     #[must_use]
     pub fn of(
         page: hylla_model::Page<hylla_model::SearchHit>,
         limited: Option<hylla_search::Limited>,
+        approximate: bool,
     ) -> Self {
         Self {
+            approximate,
             page: hylla_model::Page {
                 items: page.items.into_iter().map(Into::into).collect(),
                 next_cursor: page.next_cursor,
@@ -2641,6 +2664,40 @@ pub struct WorkflowEventPage {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn empty_search_pages_report_the_answering_index_mode() {
+        use hylla_model::{Page, VectorSearchMode};
+        let approximate = VectorSearchMode::Approximate {
+            candidates: std::num::NonZeroU32::MIN,
+        };
+        for (mode, expected) in [(VectorSearchMode::Exact, false), (approximate, true)] {
+            let vector = super::SearchAnswer::from_meaning(
+                hylla_search::MeaningAnswer {
+                    page: Page {
+                        items: vec![],
+                        next_cursor: None,
+                        truncated: false,
+                    },
+                    limited: None,
+                },
+                mode,
+            );
+            let mixed = super::SearchAnswer::from(hylla_search::MixedPage {
+                page: Page {
+                    items: vec![],
+                    next_cursor: None,
+                    truncated: false,
+                },
+                approximate: expected,
+                limited: None,
+            });
+            for answer in [vector, mixed] {
+                let wire = serde_json::to_value(answer).expect("search response");
+                assert_eq!(wire["approximate"], expected, "{mode:?}: {wire}");
+            }
+        }
+    }
+
     use pretty_assertions::assert_eq;
 
     use super::*;

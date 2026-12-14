@@ -611,7 +611,7 @@ impl SqliteStorage {
 
 /// A `COUNT` column as the `u64` the count types carry. SQLite never counts
 /// below zero, so a negative value is a fault, never a count.
-fn row_count(stored: i64) -> Result<u64, SqliteError> {
+pub(crate) fn row_count(stored: i64) -> Result<u64, SqliteError> {
     u64::try_from(stored).map_err(|_| SqliteError::CorruptRow(format!("a row count read {stored}")))
 }
 
