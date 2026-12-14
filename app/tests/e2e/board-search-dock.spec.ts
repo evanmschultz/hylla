@@ -193,6 +193,7 @@ async function startBackend(model: Model): Promise<Backend> {
       env: {
         ...process.env,
         ...embeddingDeclaration,
+        SHELL: undefined,
         HYLLA_PROVIDERS__FIXTURE__BASE_URL: model.base,
         // Short, so a model that is down is said at once.
         HYLLA_PROVIDERS__FIXTURE__TIMEOUT_MS: "3000",
