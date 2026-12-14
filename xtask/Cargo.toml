@@ -57,7 +57,8 @@ rusqlite.workspace = true
 # syscalls (`proc_listchildpids` is our own libSystem declaration), and so are
 # heavy-run's process table reads; the same exact pin as hylla-work,
 # hylla-harness and hylla-sessions.
-[target.'cfg(target_os = "macos")'.dependencies]
+# On Unix, build-trim opens fingerprint records with O_NOFOLLOW.
+[target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"
 
 [dev-dependencies]
