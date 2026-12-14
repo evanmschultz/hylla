@@ -281,6 +281,10 @@ itself refuses an ack for an item not addressed to the session. An ack counts
 only when the serve's receipt names an item the relay was handed, its card, and
 one of the session's names as the session that acked.
 
+## Known limits
+
+If two board notices arrive while Codex is answering you, the terminal may not show both replies within 30 seconds; this happened once on Codex 0.177.4, and the cause is unknown (Hylla board card `c40a847c-1a55-4517-b27f-fe5bc2e93b3b`).
+
 ## Test
 
 ```sh
