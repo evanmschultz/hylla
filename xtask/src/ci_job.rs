@@ -6841,7 +6841,7 @@ const UNIT_DATA = [
             b"rustdoc\0--crate-name\0example\0private-argument\0",
         )
         .unwrap();
-        let output = Command::new("bash")
+        let output = Command::new("/bin/bash")
             .current_dir(root())
             .arg(".github/sample-docs.sh")
             .arg(proc.path())
