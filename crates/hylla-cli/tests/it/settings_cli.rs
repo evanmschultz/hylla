@@ -93,13 +93,32 @@ async fn get_reads_a_shipped_agent_type_from_an_existing_unseeded_store() {
     let db = SettingsDb::open(&settings_db(dir.path()))
         .await
         .expect("open");
-    drop(db);
+    assert!(
+        db.agent_type_get_by_name("builder")
+            .await
+            .unwrap()
+            .is_none()
+    );
     let row = json_out(dir.path(), &["get", "agent_types/builder"]);
     assert_eq!(field(&row, "agent_types/builder.name")["value"], "builder");
     assert_eq!(
         field(&row, "agent_types/builder.start_profile")["value"],
         "claude-code"
     );
+    assert!(
+        db.agent_type_get_by_name("builder")
+            .await
+            .unwrap()
+            .is_none(),
+        "get stored the shipped builder declaration"
+    );
+    assert_eq!(field(&row, "agent_types/builder.name")["source"], "shipped");
+
+    db.seed_default_agent_types().await.unwrap();
+    let builder = db.agent_type_get_by_name("builder").await.unwrap().unwrap();
+    assert!(db.agent_type_delete(&builder.id).await.unwrap());
+    let error = failed_output(dir.path(), &["get", "agent_types/builder"]);
+    assert!(error.contains("no agent type"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
