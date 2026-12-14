@@ -140,7 +140,9 @@ impl RunServe {
     }
 
     /// Joins the parent's bounded initial key read at child launch. A value rides only the
-    /// process environment. Without a value, the child keeps its own lookup and retry path.
+    /// process environment. A parent refusal or timeout omits the variable so children can
+    /// recover independently. Each child may make one bounded initial read; after a refusal,
+    /// its next read requires a request after its own 30-second retry interval.
     pub async fn server_secrets(&self) -> BTreeMap<String, String> {
         let mut secrets = BTreeMap::new();
         if let Some(name) = self.embedding_key()
