@@ -1416,7 +1416,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // corpus-admin.
     ToolSpec {
         wire_name: "hylla_concept_extract_feed",
-        summary: "Lists the containers (modules, packages, files and up) of an artifact that are owed a concept-extract agent: none until every summary the caller may see is in, and a container once only. It refuses and lists nothing when no concept analogy policy is set, or the policy has no thresholds for the embedding model in use. claim bounds the count; items are not leased.",
+        summary: "Lists the containers (modules, packages, files and up) of an artifact that are owed a concept-extract agent: none while a visible node still needs a summary that enrichment can produce at the pin. Work blocked by a dangling dependency does not hold the feed. A completed container is omitted until its grounding changes. It refuses and lists nothing when no concept analogy policy is set, or the policy has no thresholds for the embedding model in use. claim bounds the count; items are not leased.",
         category: ToolCategory::Concept,
         mutating: false,
         authority: AuthorityClass::R,

@@ -131,7 +131,8 @@
 //! [`CONDITIONAL_EVALUATING_STEP`] seeds the `conditional_evaluating` event name, then
 //! [`AGENT_RECORD_EXIT_STEP`] `agent_records.exit_code` and `.exit_signal`, how an agent's
 //! program ended, then [`COMMAND_TABLES_DROP_STEP`] drops the three command tables nothing
-//! reads or writes. Each future change
+//! reads or writes. [`BOARD_START_WAIT_STEP`] adds the separate first-answer wait to saved
+//! device link settings. Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
 //! are new steps, never edits to an old block.
@@ -149,7 +150,10 @@ use hylla_sqlite::upgrade::{self, Probe, UpgradeLeave};
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = COMMAND_TABLES_DROP_STEP;
+pub const SCHEMA_VERSION: i64 = BOARD_START_WAIT_STEP;
+
+/// Adds the first-answer wait to saved device link settings.
+pub(crate) const BOARD_START_WAIT_STEP: i64 = COMMAND_TABLES_DROP_STEP + 1;
 
 /// The version the step dropping the three command tables stamps.
 pub(crate) const COMMAND_TABLES_DROP_STEP: i64 = AGENT_RECORD_EXIT_STEP + 1;
@@ -3703,6 +3707,23 @@ fn apply_step_on(
             // A fresh file makes the tables at the command step and drops them
             // here, so no `fresh` guard; `IF EXISTS` makes a replay a no-op.
             tx.execute_batch(DDL_DROP_COMMAND_TABLES).seal()?;
+        }
+        from if from == BOARD_START_WAIT_STEP - 1 => {
+            if table_exists(tx, "settings")? {
+                let wait = crate::shipped_phone_link()?.tuning.board_start_wait_ms;
+                let value = i64::try_from(wait).map_err(|e| {
+                    SettingsError::CorruptRow(format!("shipped board_start_wait_ms {wait}: {e}"))
+                })?;
+                tx.execute(
+                    DDL_PHONE_LINK_PARTS_FIELD,
+                    [
+                        Value::Text("$.tuning.board_start_wait_ms".into()),
+                        Value::Integer(value),
+                        Value::Text(util::now_rfc3339()?),
+                    ],
+                )
+                .seal()?;
+            }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
@@ -8837,11 +8858,12 @@ mod tests {
                 CONDITIONAL_EVALUATING_STEP,
                 AGENT_RECORD_EXIT_STEP,
                 COMMAND_TABLES_DROP_STEP,
+                BOARD_START_WAIT_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
                 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
-                77, 78, 79, 80, 81, 82
+                77, 78, 79, 80, 81, 82, 83
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -9085,7 +9107,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, COMMAND_TABLES_DROP_STEP);
+        assert_eq!(SCHEMA_VERSION, BOARD_START_WAIT_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await

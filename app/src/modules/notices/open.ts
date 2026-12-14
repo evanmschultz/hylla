@@ -24,7 +24,7 @@ export const STAYED = "You are still where you were.";
  * costs only its mark.
  */
 export const loadNoticeBoard = (): Promise<KanbanBoard> =>
-  sharedBoardReader().read();
+  sharedBoardReader().read("notice");
 
 /** Whether the terminal a notice names is still open. */
 export function terminalOpen(tabs: Tab[], tabId: number, leafId: number) {
