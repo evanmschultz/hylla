@@ -18,6 +18,7 @@ pub mod apns_server;
 pub mod apns_tls;
 pub mod board_format;
 pub mod contract;
+pub mod daemon_fixture;
 pub mod data_compare;
 pub mod dev_route;
 pub mod file_modes;
