@@ -6,7 +6,7 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
 "$@" 2>&1 | PHASE="$phase" perl -ne '
     BEGIN { $active = $ENV{PHASE} eq "archive"; $units = $dirty = $new = 0; $| = 1 }
     # Ignore fingerprints from building xtask itself before its cargo doc step.
-    if (/▶ cargo doc\b/) { $active = 1 }
+    if (/▶ (?:RUSTDOCFLAGS="[^"]*" )?cargo doc\b/) { $active = 1 }
     unless (/cargo::(?:core::)?compiler::fingerprint/) { print; next }
     next unless $active;
     if (/fingerprint at: /) { ++$units }
