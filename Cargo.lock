@@ -3270,6 +3270,7 @@ dependencies = [
  "anyhow",
  "clap",
  "hylla-config",
+ "hylla-test-support",
  "libc",
  "log",
  "serde",
