@@ -32,7 +32,22 @@ fn daemon_program_is_staged_on_the_user_temp_volume_before_spawn() {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
 
-    let (_copy, selected) = daemon_command();
+    let (copy, selected) = daemon_command();
+    let executable = Path::new(selected.get_program())
+        .canonicalize()
+        .expect("selected executable");
+    let staging = copy
+        .path()
+        .parent()
+        .expect("staging directory")
+        .canonicalize()
+        .expect("staging directory exists");
+    assert_eq!(staging.parent(), Some(Path::new("/private/tmp")));
+    assert_eq!(executable.parent(), Some(staging.as_path()));
+    assert_ne!(
+        executable,
+        Path::new(BIN).canonicalize().expect("build executable")
+    );
     let temp = Command::new("/usr/bin/getconf")
         .arg("DARWIN_USER_TEMP_DIR")
         .output()
@@ -316,6 +331,71 @@ fn a_signal_to_the_launchers_process_group_reaches_neither_the_daemon_nor_its_sh
     }
     client.send(b"echo kept-$((5+5))\n").expect("send");
     read_until(&mut client, "kept-10");
+}
+
+/// Unlike a sibling in the same group, this daemon also loses its actual parent.
+#[cfg(debug_assertions)]
+#[test]
+fn an_orphaned_daemon_serves_until_its_fixture_closes() {
+    use std::io::Read;
+    use std::net::Shutdown;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::process::ExitStatusExt;
+
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let program = Program::new(Path::new(BIN));
+    let (mut lifetime, theirs) = UnixStream::pair().expect("lifetime channel");
+    lifetime
+        .set_read_timeout(Some(HANG))
+        .expect("bound lifetime waits");
+    let mut launcher = GroupLeader(
+        Command::new("/bin/sh")
+            .args([
+                "-c",
+                "exec 4<&0; exec </dev/null; \"$@\" & wait",
+                "launcher",
+            ])
+            .arg(program.path())
+            .args(["serve", "--socket"])
+            .arg(&socket)
+            .args(hang_bounds())
+            .env("HYLLA_SESSIONS_TEST_IMPORT_FAULT", "fixture-lifetime")
+            .stdin(Stdio::from(OwnedFd::from(theirs)))
+            .process_group(0)
+            .spawn()
+            .expect("spawn parent"),
+    );
+    let mut ack = [0];
+    lifetime
+        .read_exact(&mut ack)
+        .expect("daemon adopted lifetime channel");
+    assert_eq!(ack, [1]);
+    let deadline = Instant::now() + HANG;
+    while UnixStream::connect(&socket).is_err() {
+        assert!(Instant::now() < deadline, "daemon never listened");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let mut client = Client::open(&socket, &shell("main"), READ).expect("open");
+    let group = libc::pid_t::try_from(launcher.0.id()).expect("launcher group");
+    // SAFETY: the unreaped launcher is the leader of this fixture's own group.
+    assert_eq!(unsafe { libc::killpg(group, libc::SIGTERM) }, 0);
+    let deadline = Instant::now() + HANG;
+    loop {
+        if let Some(status) = launcher.0.try_wait().expect("reap parent") {
+            assert_eq!(status.signal(), Some(libc::SIGTERM));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "launcher survived its group signal"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    client.send(b"echo orphan-$((5+5))\n").expect("send");
+    read_until(&mut client, "orphan-10");
+    lifetime.shutdown(Shutdown::Write).expect("end fixture");
+    assert_eq!(lifetime.read(&mut ack).expect("daemon closed its end"), 0);
 }
 
 /// A full-screen program's start-up switches, then far more output than the
