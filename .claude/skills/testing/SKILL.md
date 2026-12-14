@@ -23,4 +23,4 @@ The limits: AGENTS.md "Apps and pages".
 1. Launch every test app with `open -g`, in the background, and do not wait for an answer.
 2. Ask the developer on your own Q card to restart AeroSpace.
 3. After he says it is restarted, run one control launch.
-4. Orch parks again in every lane.
+4. Orch then parks again in every lane (its rule "pool lanes and queue heavy work").

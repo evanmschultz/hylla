@@ -74,8 +74,8 @@ needs. "He", "him" and "his" mean the developer.
   makes ingest depend on the CLI. Leave a module you touch cleaner than you found it, inside its
   own crate, with no behaviour change, in its own commit. Do not split, merge or move a crate, or
   move code between crates, as a side effect of other work. A move is its own small piece: agreed
-  with orch first (orch knows which open branches touch that crate), read by a verifier, no
-  behaviour change, the unchanged tests prove it. A move and an improvement are never in one
+  with orch first (orch knows which open branches touch that crate), the verifier reads the move before it
+  lands, no behaviour change, the unchanged tests prove it. A move and an improvement are never in one
   commit. An improvement brings its own test or its own measured time.
 - We leave no trash, whoever made it. Whatever you start, you clean up: a test removes what it
   made, a script its scratch files, a session its helpers' output, a tool its old state. No
@@ -126,7 +126,8 @@ afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   `notify: false` and no `to`. Never pass both.
 - Address the developer in two ways only. What he must answer is a question, never a comment, on
   your own top-level Q card in Discussions. A new matter gets a new Q card ("ask me questions on
-  new cards!", the developer, 13 December, on aurelius's Q card). The one exception to "top-level"
+  new cards!", the developer, 13 December, on aurelius's Q card; card
+  4f457555-c5b6-4a7f-ae98-d5f5bfa8383e). The one exception to "top-level"
   and "in Discussions" is a grilling: it asks on its group sub-cards, as skill `grilling` says. A
   reply to words of his, an answer he asked for too, is a comment on the card he wrote them on; it never changes a
   question. Nothing else names him in `to` or notifies him. A helper never addresses him: its
@@ -215,7 +216,7 @@ afa0052d-574f-4846-8de2-5a9eafd3f7ca)
   `git -C` command.
 - The merge gate is the hosted gate on GitHub. No gate round runs on this Mac. Orch lands a branch
   when `gate` is green on its pull request's exact head commit; a docs or rules change, the install
-  script and a tooling change land with no `gate` check (skill `orch-landing`).
+  script and a tooling change land with no `gate` check (skill `orch-landing`). The install script's own tests run first, and a verifier reads it.
 - A lane on /Volumes/HyllaBuild or /Volumes/HyllaGate finishes the branch it holds and is then
   released with its build folder. Every new branch is cut into a new lane, whose build folder is on
   /Volumes/Theseus. A lane on Theseus is a standing slot: the next branch may start in it, so
@@ -252,8 +253,9 @@ where new lanes build. (card a62797e3-da9f-46eb-b543-914352be7c02)
   folders, test apps, saved compile state, old run logs. Before a removal, it checks that the path
   is inside one of the two volumes and that no run is live in it (`lsof +D <folder>`). Never the
   folders under "Never touch" while in use, never the run service's own files, never a path
-  outside the two volumes but as the next bullet says. Any other
-  agent asks the developer on its own Q card before such a removal. Freeing your own build folder,
+  outside the two volumes but as the next bullet says. Every other removal on a build volume by an agent other than orch asks the developer first, on
+  its own Q card; the owner emptying its own build folder, as above, is the one removal it may do
+  unasked. Freeing your own build folder,
   in order: skill `free-space`.
 - On `/Volumes/Theseus`, the orch that owns the standing tooling duty row may empty
   `hylla-build-tools` when `lsof +D /Volumes/Theseus/hylla-build-tools` shows nothing. The tools'
@@ -306,7 +308,7 @@ where new lanes build. (card a62797e3-da9f-46eb-b543-914352be7c02)
 ### Apps and pages
 
 - Apps: always `open -g`, never an app binary from a shell. The window manager is AeroSpace. If it
-  stops parking new windows, ask the developer on your own Q card to restart it (steps: skill
+  stops parking new windows (moving a new test-app window off the screen in use), ask the developer on your own Q card to restart it (steps: skill
   `testing`); never restart or change it yourself.
 - An agent checks a local explainer page with the repository's own Playwright, headless: pages
   under `.hylla/explain/site/` or `.hylla/explain/source/` only, screenshots into its

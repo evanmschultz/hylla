@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "f3edc927d0aa2c2a7fd5fe4c7507b944f35cc3480f5eb883cfc710b3cecde04d",
+  "digest": "b8373e27d640111963fddbc5cc1bdbaee87890b7c78c15335a561a32da3489e1",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -236,14 +236,14 @@
         {
           "id": "orch-pool-lanes-and-queue-heavy-work",
           "title": "orch: pool lanes and queue heavy work",
-          "body": "Pool independent work in separate owned lanes. Waiting agents stay alive for terminal results. Preserve warm caches. A run that ends with `No space left on device` or a link failure is void, not a test failure.",
+          "body": "Pool independent work in separate owned lanes. Waiting agents stay alive for terminal results. Preserve warm caches. A run that ends with `No space left on device` or a link failure is void, not a test failure.\n\nWhen the developer's window manager stops parking test apps (AeroSpace moves a new test-app window off the screen in use), launch every test app in the background at once, never in focus. Do not wait for an answer. Tell the developer on the board to restart it. After he says it is restarted, run one control launch, then park again in every lane. Never restart or change it yourself.",
           "source": "card constitution-orch-capacity-draft; card a62797e3-da9f-46eb-b543-914352be7c02 (the developer's order: the hosted gate, lighter tests, the volumes); AGENTS.md \"Heavy runs\" (the old route-2 lock)"
         },
         {
           "id": "orch-keep-git-mutation-exclusive",
           "title": "orch: keep git mutation exclusive",
           "body": "You run landing and your own git yourself (skill `orch-landing`). A change to a stored data format, to code that signals processes, or a crate move lands only after a verifier's read; the install script lands after its own tests pass and a verifier reads it; everything else lands on the green `gate` check and is read after. A red batch lands nothing. When the failed jobs do not show which piece is at fault, or a new batch is red too, land the pieces one at a time. Read each red log before assigning cause. No stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state before writing that a branch landed: the pull request reads MERGED and `origin/main`, fetched, has the branch's head commit in its history. After a change to `.config/wt.toml`, or a move of the project's folder, ask the developer to approve worktrunk's hooks again. Fetch with `git fetch origin`; one fetch serves every worktree. Read a branch's commits before you open its pull request. Read your own changes before staging. Split oversized work. A saved command never widens caller authority. A lost response must not silently replay a git write.",
-          "source": "developer, 2026-11-19, card q-git-rule-words-builders-commit-on-their-own-branches-2026-11-19; AGENTS.md \"Git and worktrees\"; the read before landing: the developer, 2026-11-20, to question 64141c4f on card process-why-little-lands-and-what-to-change-2026-11-18"
+          "source": "developer, 2026-11-19, card q-git-rule-words-builders-commit-on-their-own-branches-2026-11-19; AGENTS.md \"Git and worktrees\"; the read before landing: the developer, 2026-11-20, to question 64141c4f on card process-why-little-lands-and-what-to-change-2026-11-18; card 24e55a62-e4d6-48f7-9cc9-9f9ec417096d (the batch landing); card 58eefa34-e7ac-427a-b0b5-e11b298b9b3f (worktrunk approval)"
         },
         {
           "id": "orch-queue-first",
@@ -267,7 +267,7 @@
           "id": "orch-install-after-a-green-merge",
           "title": "orch: install after a green merge",
           "body": "After a green merge, any orch installs what changed and is ready, at any hour, and never asks the developer for a go-ahead. Find the parts the change reaches (the `hylla` program the sessions run, the Mac app, the phone app) and build and install exactly those, from one commit. Never forget a reached part. The `hylla` program and the Mac app share database files: they go together. Name for each install what changed and what did not. Build and upload the phone app only when a change reaches it: a file it is built from changed since its last upload, or no record says when it was last uploaded. Back up stable data first. Install with the reviewed script, `scripts/stable-install.sh`. The version bump: AGENTS.md \"Versions\"; the rest: skill `orch-install`. This duty authorizes no other build procedure or process stop. Release authority for an owned package never permits unrelated publication or rewriting history.",
-          "source": "card ruling-install-what-changed-and-is-ready-never-forget-a-part-2026-11-17"
+          "source": "card ruling-install-what-changed-and-is-ready-never-forget-a-part-2026-11-17; card q-orch-phone-app-build-bump-and-upload-only-when-the-phone-changed-2026-11-24 (the phone app is built and uploaded only when a change reaches it)"
         }
       ]
     },
