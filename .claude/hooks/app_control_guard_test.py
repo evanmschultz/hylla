@@ -775,12 +775,21 @@ def wired_guards(matcher_has: str) -> list[str] | None:
     return None
 
 
-def through_fail_closed(event: dict, guards: list[str]) -> str:
+def through_fail_closed(event: dict, guards: list[str], *, role: str | None = None,
+                        with_reason: bool = False) -> str:
     # Without these the runner would send a real attention alert to the terminal running the suite.
     env = {k: v for k, v in os.environ.items() if k not in ("HYLLA_TERMINAL", "TMUX", "TMUX_PANE")}
+    if role is not None:
+        env['HYLLA_AGENT_TYPE'] = role
     run = subprocess.run([sys.executable, "-B", str(FAIL_CLOSED), *guards],
                          input=json.dumps(event), capture_output=True, text=True, timeout=60,
                          env=env)
+    if with_reason and run.returncode == 0:
+        if not run.stdout.strip():
+            return ''
+        decision = json.loads(run.stdout)['hookSpecificOutput']
+        if decision['permissionDecision'] == 'deny':
+            return decision['permissionDecisionReason']
     if run.returncode == 2 or (run.returncode == 0 and '"deny"' in run.stdout):
         return "deny"
     if run.returncode == 0 and not run.stdout.strip():
@@ -816,8 +825,13 @@ def wiring_cases(d: Data, failures: list[str]) -> None:
                     failures.append(f"the wired chain for Bash should {want.upper()}: "
                                     f"{command} -> {got}")
             # A helper's git write is refused through the chain; the main session's passes.
-            for agent, want in [({"agent_id": HELPER}, "deny"), ({}, "allow")]:
-                event = {"tool_name": "Bash", "tool_input": {"command": "git checkout -- a"},
+            for agent, command, want in [
+                ({"agent_id": HELPER}, "git checkout -- a", "deny"),
+                ({"agent_id": None}, "git checkout -- a", "deny"),
+                ({"agent_id": None}, "printf '%s' 'git checkout -- a'", "allow"),
+                ({}, "git checkout -- a", "allow"),
+            ]:
+                event = {"tool_name": "Bash", "tool_input": {"command": command},
                          "cwd": str(REPO), **agent}
                 got = through_fail_closed(event, guards)
                 if got != want:
@@ -825,15 +839,85 @@ def wiring_cases(d: Data, failures: list[str]) -> None:
                                     f"git checkout {agent}: -> {got}")
 
 
+def cargo_terminal_cases(failures: list[str]) -> None:
+    guards = wired_guards('Bash')
+    if not guards or 'app_control_guard.py' not in guards:
+        failures.append('Cargo cases require the wired Bash guard')
+        return
+    for text in ('rustup run --install stable cargo build', 'rustup run stable cargo test terminal',
+                 'rustup show', 'rustup toolchain list'):
+        event = {'tool_name': 'Bash', 'tool_input': {'command': text}, 'cwd': str(REPO)}
+        got = through_fail_closed(event, guards, role='builder', with_reason=True)
+        if got:
+            failures.append(f'{text}: expected allow, got {got!r}')
+    for action, unknown in [('terminal start', True), ('terminal list', False)]:
+        text = f'cd "$folder" && cargo run -p hylla-cli -- {action}'
+        event = {'tool_name': 'Bash', 'tool_input': {'command': text}, 'cwd': str(REPO)}
+        got = through_fail_closed(event, guards, role='builder', with_reason=True)
+        if ('cannot determine the Cargo workspace directory' not in got) if unknown else bool(got):
+            failures.append(f'{text}: unexpected decision {got!r}')
+    with tempfile.TemporaryDirectory() as temp:
+        other = Path(temp)
+        (other / 'Cargo.toml').write_text('[package]\nname="hylla"\nversion="0.1.0"\n')
+        for action, tool in [('launch', 'hylla_agent_launch'),
+                             ('terminal close', 'hylla_terminal_close'),
+                             ('terminal start', 'hylla_terminal_start')]:
+            denial = f"Refused (agent type 'builder'). Use the board tool {tool} instead."
+            for cwd, prefix, expected in [(REPO / 'crates/hylla-core', 'run -p hylla-cli', denial),
+                                          (REPO / 'crates/hylla-cli', 'run', denial),
+                                          (other, 'run --bin hylla', '')]:
+                for tail, want in [(action, expected), ('terminal list', '')]:
+                    text = f'cargo {prefix} -- {tail}'
+                    event = {'tool_name': 'Bash', 'tool_input': {'command': text}, 'cwd': str(cwd)}
+                    got = through_fail_closed(event, guards, role='builder', with_reason=True)
+                    if got != want:
+                        failures.append(f'{cwd} {text}: expected {want!r}, got {got!r}')
+            for prefix, separator in [('rustup run stable cargo', ' -- '), ('cargo', ' '),
+                                      ('rustup run --install stable cargo', ' '),
+                                      ('rustup run stable -- /some/bin/cargo', ' -- '),
+                                      ('rustup +stable run stable cargo', ' -- ')]:
+                for role, package, tail, want in [('builder', 'hylla-cli', action, denial),
+                                                  ('builder', 'other', action, ''),
+                                                  ('builder', 'hylla-cli', 'status', ''),
+                                                  ('orch', 'hylla-cli', action, '')]:
+                    text = f'{prefix} run -p {package}{separator}{tail}'
+                    event = {'tool_name': 'Bash', 'tool_input': {'command': text}, 'cwd': str(REPO)}
+                    got = through_fail_closed(event, guards, role=role, with_reason=True)
+                    if got != want:
+                        failures.append(f'{role} {text}: expected {want!r}, got {got!r}')
+            for invocation in ('run -p hylla-cli', 'run --package hylla-cli', 'run --bin hylla',
+                               '+stable --color always r -qphylla-cli --locked',
+                               '--quiet run --release --package=hylla-cli', 'r --bin=hylla -q',
+                               'run --manifest-path crates/hylla-cli/Cargo.toml',
+                               'run --manifest-path=crates/hylla-cli/Cargo.toml'):
+                command = f'cargo {invocation} -- {action}'
+                for role, cwd, text, want in [
+                    ('builder', REPO, command, f"Refused (agent type 'builder'). Use the board tool {tool} instead."),
+                    ('orch', REPO, command, ''), ('builder', other, command, ''),
+                    ('builder', REPO, f'printf "%s" "{command}"', ''),
+                    ('builder', REPO, f'cargo run --bin other -- {action}', ''),
+                    ('builder', REPO, f'cargo run -p other -- {action}', ''),
+                    ('builder', REPO, f'cargo {invocation} -- terminal list', ''),
+                ]:
+                    event = {'tool_name': 'Bash', 'tool_input': {'command': text}, 'cwd': str(cwd)}
+                    got = through_fail_closed(event, guards, role=role, with_reason=True)
+                    if got != want:
+                        failures.append(f'{role} {cwd} {text}: expected {want!r}, got {got!r}')
+
+
 def terminal_cases(failures: list[str]) -> None:
     for role, helper, allowed in [('orch', '', True), ('builder', '', False),
-                                  ('orch', 'helper', False), ('unknown', '', False),
+                                  ('orch', 'helper', False), ('builder', 'helper', False),
+                                  ('unknown', '', False),
                                   (None, '', False), ('', '', False)]:
         env = os.environ.copy()
         env.pop('HYLLA_AGENT_TYPE', None)
         if role is not None:
             env['HYLLA_AGENT_TYPE'] = role
         for command, tool in [('hylla launch', 'hylla_agent_launch'),
+                              ('hylla launch --preview', 'hylla_agent_launch'),
+                              ('hylla launch --help', 'hylla_agent_launch'),
+                              ('hylla terminal start --help', 'hylla_terminal_start'),
                               ('hylla terminal close', 'hylla_terminal_close'),
                               ('hylla terminal start', 'hylla_terminal_start'),
                               ('HYLLA_AGENT_TYPE=orch hylla launch', 'hylla_agent_launch'),
@@ -841,7 +925,16 @@ def terminal_cases(failures: list[str]) -> None:
             why = reason(command, agent_id=helper, env=env)
             if (why if allowed else tool not in why or (not role and 'HYLLA_AGENT_TYPE' not in why)):
                 failures.append(f'role={role!r} helper={helper!r}: {command}: {why!r}')
-        for command in ('hylla terminal list', 'printf "%s" "hylla launch"'):
+            if reason(f'printf "%s" "{command}"', agent_id=helper, env=env):
+                failures.append(f'quoted command data refused: {command}')
+        if not allowed:
+            why = reason('printf "%s" "hylla launch', agent_id=helper, env=env)
+            if 'cannot be split into words' not in why:
+                failures.append(f'malformed candidate did not get the parse refusal: {why!r}')
+        # Hook decisions only: these do not establish whether the CLI accepts the syntax.
+        for command in ('hylla terminal list', 'printf "%s" "hylla launch"',
+                        'hylla --config f launch', 'hylla --config=f launch',
+                        'hylla --json=true launch', 'hylla -- launch'):
             if reason(command, agent_id=helper, env=env):
                 failures.append(f'unrelated command refused: {command}')
 
@@ -849,6 +942,7 @@ def terminal_cases(failures: list[str]) -> None:
 def main() -> int:
     failures: list[str] = []
     terminal_cases(failures)
+    cargo_terminal_cases(failures)
     for command in DENIED_BY_NAME:
         if bash(command) != "deny":
             failures.append(f"should DENY: {command}")
