@@ -382,7 +382,7 @@ class SegmentView(NamedTuple):
                 yield None, token
 
 
-_REDIR_SYNTAX = re.compile(r'&>>?|<<<|<<-|<<|<&|<>|>>|>&|>\||[<>]')
+_REDIR_SYNTAX = re.compile(r'&?>>?!|&>>?|<<<|<<-|<<|<&|<>|>>|>&|>\||[<>]')
 
 
 def segment_view(segment: str) -> SegmentView | None:

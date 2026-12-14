@@ -65,6 +65,20 @@ def redirection_views():
 redirection_views()
 
 
+def clobber_redirects():
+    from shell_words import segment_view
+
+    for op in ('>!', '>>!', '&>!', '&>>!'):
+        for space in ('', ' '):
+            text = f'{op}{space}example printf'
+            view = segment_view(text)
+            check(text, None if view is None else (view.words, view.redirects),
+                  (['printf'], [(op, 'example')]))
+
+
+clobber_redirects()
+
+
 def selection_cases():
     """Of 576 comparisons before migration, 164 differ on launcher recognition,
     57 on redirections among operands, and 4 on time's option. No input runs."""
