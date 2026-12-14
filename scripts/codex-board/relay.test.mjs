@@ -157,7 +157,7 @@ function recipientStep(parsed, last, said, calls) {
 // the read returns and, only when the item's `to` holds the name the line
 // says the session goes by, calls the ack tool the line names. It then says
 // ACKED or NOT FOR ME and the item id. Each step is one request.
-async function startModel({ recipient = false } = {}) {
+async function startModel({ recipient = false, busyTurn } = {}) {
   const requests = [];
   // The scripted recipient's calls on their way, by call id.
   const calls = new Map();
@@ -177,7 +177,8 @@ async function startModel({ recipient = false } = {}) {
       const step = recipient ? recipientStep(parsed, last, said, calls) : null;
       rec.step = step;
       const reply = step?.text ?? (item ? 'QUEUED ' + item : 'OK');
-      await sleep(said.includes('SLOW') ? 3000 : 300);
+      if (busyTurn && said === 'SLOW typed by hand') await busyTurn;
+      else await sleep(said.includes('SLOW') ? 3000 : 300);
       const id = 'resp_' + (++n);
       const out = step?.call
         ? { id: 'fc_' + n, type: 'function_call', status: 'completed', call_id: 'call_' + n, name: step.call.name, ...(step.call.namespace ? { namespace: step.call.namespace } : {}), arguments: JSON.stringify(step.call.args) }
@@ -217,12 +218,12 @@ const flags = (cfg) => Object.entries(cfg).flatMap(([k, v]) => ['-c', k + '=' + 
 // The lines the model was given as queued user messages, in order.
 const queuedLines = (model) => model.requests.map((r) => userText(r.last)).filter((t) => t?.startsWith(LINE));
 
-async function setup({ codex = CODEX, canCall, cfg: extra = {}, recipientModel = false } = {}) {
+async function setup({ codex = CODEX, canCall, cfg: extra = {}, recipientModel = false, busyTurn } = {}) {
   const root = tempRoot('cxb-t-');
   const home = join(root, 'home');
   mkdirSync(home);
   const paths = { root, home, as: join(root, 'as.sock'), tui: join(root, 'tui.sock'), ev: join(root, 'ev.sock'), ctl: join(root, 'ctl.sock') };
-  const model = await startModel({ recipient: recipientModel });
+  const model = await startModel({ recipient: recipientModel, busyTurn });
   const logs = [];
   const relay = await startRelay({ tuiSocket: paths.tui, upstreamSocket: paths.as, eventSocket: paths.ev, recipient: RECIPIENT, log: (s) => logs.push(s), canCall });
   const outbound = await outboundWatch();
@@ -625,7 +626,8 @@ function ptyTui(args, opts) {
 for (const codex of TUI_CODEXES) {
   const version = versionOf(codex);
   test('the real codex --remote TUI wakes on a queued line, idle and after a running turn, and shows both lines of a pair in order: ' + version, { timeout: 120000, skip: !hasPython && 'no ' + PYTHON }, async () => {
-    const t = await setup({ codex });
+    const busy = Promise.withResolvers();
+    const t = await setup({ codex, busyTurn: busy.promise });
     let p;
     try {
       p = ptyTui(offline([codex, '--remote', 'unix://' + t.paths.tui, ...flags(modelConfig(t.model.port)), '-c', 'projects.' + JSON.stringify(t.paths.root) + '.trust_level="trusted"']), { cwd: t.paths.root, env: { ...t.env, TERM: 'xterm-256color' } });
@@ -649,7 +651,10 @@ for (const codex of TUI_CODEXES) {
       await control(t.paths.ctl, { emit: note('comment', 'card-item-T2', 'item-T2', RECIPIENT) });
       await control(t.paths.ctl, { emit: note('comment', 'card-item-T3', 'item-T3', RECIPIENT) });
       await waitFor(() => t.relay.stats.queued === 3, 10000, 'both queued; ' + t.logs.join(' | '));
-      await waitFor(() => p.flat().includes('QUEUEDitem-T3'), 30000, 'the TUI to show both replies; screen: ' + p.flat().slice(-2000));
+      const typed = t.model.requests.find((r) => userText(r.last) === 'SLOW typed by hand');
+      assert.ok(typed && !typed.ended, 'both notices were queued before the typed turn finished');
+      busy.resolve();
+      await waitFor(() => p.flat().includes('QUEUEDitem-T3'), 30000, () => 'the TUI to show both replies; fixture requests: ' + JSON.stringify(t.model.requests.map((r) => ({ item: userText(r.last)?.match(/item (item-T\d*)\./)?.[1] ?? 'other', ended: !!r.ended }))) + '; screen: ' + p.flat().slice(-2000));
       assert.ok(p.flat().includes('QUEUEDitem-T2'));
       assert.deepEqual(queuedLines(t.model), ['item-T', 'item-T2', 'item-T3'].map((id) => lineFor('card-' + id, id)), 'each line ran once, in order');
       const at = (s) => t.model.requests.findIndex((r) => (userText(r.last) ?? '').includes(s));
@@ -666,6 +671,7 @@ for (const codex of TUI_CODEXES) {
       assert.deepEqual(besidesTuiTip(t.outbound), [], 'no outward connection from the app-server or the TUI but the refused tip: ' + JSON.stringify(t.outbound));
       assert.deepEqual(pluginLeftovers(t.paths.home), [], 'no plugin sync');
     } finally {
+      busy.resolve();
       await p?.stop();
       await t.cleanup();
     }
