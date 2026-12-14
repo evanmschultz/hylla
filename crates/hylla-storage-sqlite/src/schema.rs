@@ -2619,6 +2619,8 @@ fn ensure_structural_only_columns(conn: &Connection) -> Result<(), SqliteError> 
 /// Returns [`SqliteError::Backend`] if the `pragma_table_info` query, any
 /// `ALTER TABLE`, or the backfill `UPDATE` fails; then no column is added.
 fn ensure_enrichment_columns(conn: &mut Connection) -> Result<(), SqliteError> {
+    // Two opens can inspect the same old shape before either writes;
+    // contention recovery is tracked on card 7b06a178-3bbc-45ff-bb46-f43e1c75b437.
     let conn = conn.savepoint()?;
     let existing: std::collections::HashSet<String> =
         table_columns(&conn, "nodes")?.into_iter().collect();
@@ -2633,16 +2635,15 @@ fn ensure_enrichment_columns(conn: &mut Connection) -> Result<(), SqliteError> {
         }
     }
     if !added.is_empty() {
-        // Backfill the newly-added columns from the blob source of truth
-        // for every row that carries an `enrichment_json` — one UPDATE,
-        // scoped to the columns this call actually added.
+        // A malformed value has no projection. Leave its source untouched so
+        // it cannot prevent other rows from being upgraded.
         let set_clause = added
             .iter()
             .map(|(name, path)| format!("{name} = json_extract(enrichment_json, '{path}')"))
             .collect::<Vec<_>>()
             .join(", ");
         conn.execute(
-            &format!("UPDATE nodes SET {set_clause} WHERE enrichment_json IS NOT NULL"),
+            &format!("UPDATE nodes SET {set_clause} WHERE json_valid(enrichment_json)"),
             (),
         )?;
     }
@@ -3936,6 +3937,16 @@ END;"
             .await
             .expect("insert blob-enriched row");
 
+        storage
+            .conn
+            .execute_batch(
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
+                     snapshot_start, enrichment_json)
+                 VALUES ('CORPUS', 'a', 'main', 'n2', 'code.Function', 'g', 1, '{')",
+            )
+            .await
+            .expect("seed malformed enrichment beside the valid row");
+
         // The upgrade: adds the columns AND backfills them.
         storage
             .ensure_schema()
@@ -4018,6 +4029,8 @@ END;"
             .await
             .expect("insert blob-enriched row");
 
+        stamp_seeded_shape_current(&storage).await;
+
         // The fill fails between the added columns and their values, as a
         // crash there would stop it.
         storage
@@ -4028,10 +4041,11 @@ END;"
             )
             .await
             .expect("seed the failing fill");
-        storage
-            .ensure_schema()
-            .await
-            .expect_err("the open whose fill fails fails");
+        let err = storage.ensure_schema().await.expect_err("the fill fails");
+        assert!(
+            matches!(&err, SqliteError::Backend(source) if source.to_string().contains("the fill stops")),
+            "expected the injected fill failure, got {err}"
+        );
         let mut rows = storage
             .conn
             .query(
