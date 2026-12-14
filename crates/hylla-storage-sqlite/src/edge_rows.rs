@@ -21,13 +21,10 @@ pub(crate) const INSERT_WORKING_SQL: &str = "INSERT INTO edges
                      span_ordinal, span_start, span_end)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, ?13, ?14, ?15)";
 
-/// The edge row write, as [`crate::node_rows::NODE_UPSERT_SQL`] is the node's.
-pub(crate) const EDGE_UPSERT_SQL: &str = "INSERT INTO edges
-            (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
+const COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
              algo_provenance, confidence, confidence_tier, veracity, snapshot_start, snapshot_end,
-             span_ordinal, span_start, span_end)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-         ON CONFLICT (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, snapshot_start)
+             span_ordinal, span_start, span_end";
+const CONFLICT: &str = "ON CONFLICT (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, snapshot_start)
          DO UPDATE SET
             algo_provenance = excluded.algo_provenance,
             confidence = excluded.confidence,
@@ -44,25 +41,133 @@ pub(crate) const EDGE_UPSERT_SQL: &str = "INSERT INTO edges
 /// [`crate::node_rows::FRESH_NODE_ROWS`] does.
 pub(crate) const FRESH_EDGE_ROWS: usize = 500;
 
-/// The columns of one edge row, as [`EDGE_UPSERT_SQL`] binds them.
+/// Bound columns per incoming edge. Endpoint UUIDs are derived, never bound.
 pub(crate) const EDGE_COLUMNS: usize = 16;
 
-/// The edge row write for `rows` rows in one statement: the same columns and
-/// the same conflict rule as [`EDGE_UPSERT_SQL`], whose text it is built from.
-pub(crate) fn edge_upsert_rows_sql(rows: usize) -> String {
-    let (head, rest) = EDGE_UPSERT_SQL
-        .split_once("VALUES (")
-        .expect("the edge write names its values");
-    let (_, conflict) = rest
-        .split_once(')')
-        .expect("the edge write closes its values");
-    let row = format!("({})", vec!["?"; EDGE_COLUMNS].join(", "));
-    format!("{head}VALUES {}{conflict}", vec![row; rows].join(", "))
+/// Only the edge's own scope shares its snapshot clock. A NULL row reference
+/// means unresolved: a foreign or absent endpoint, or an edge stored before
+/// the row-reference columns existed.
+fn endpoint_row(column: &str) -> String {
+    format!(
+        "(SELECT CASE WHEN n.snapshot_end IS NULL OR n.snapshot_end > e.snapshot_start
+                    OR (n.snapshot_end >= {scale} AND n.snapshot_end % {scale} <> 0
+                        AND (e.snapshot_start % {scale} = 0 OR n.snapshot_end / {scale} <> e.snapshot_start / {scale}))
+                   THEN n.uuid END
+          FROM nodes n
+          WHERE n.scope_kind = e.scope_kind AND n.artifact_id = e.artifact_id AND n.branch = e.branch
+            AND n.node_id = e.{column} AND n.snapshot_start <= e.snapshot_start
+            AND (n.snapshot_start < {scale} OR n.snapshot_start % {scale} = 0
+                 OR (e.snapshot_start % {scale} <> 0 AND n.snapshot_start / {scale} = e.snapshot_start / {scale}))
+          ORDER BY n.snapshot_start DESC LIMIT 1)",
+        scale = hylla_model::Snapshot::SCALE,
+    )
 }
 
-/// [`edge_upsert_rows_sql`] for a full chunk, built once.
-pub(crate) static FULL_FRESH_EDGE_SQL: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| edge_upsert_rows_sql(FRESH_EDGE_ROWS));
+fn corpus_edge_insert(values: &str) -> String {
+    format!(
+        "WITH incoming({COLUMNS}) AS (VALUES {values})
+             INSERT INTO edges ({COLUMNS}, from_row, to_row)
+             SELECT e.*, {}, {} FROM incoming e WHERE true",
+        endpoint_row("from_id"),
+        endpoint_row("to_id")
+    )
+}
+
+/// The old UUID must name unpublished residue, not retained committed history.
+macro_rules! relink_promoted_endpoint {
+    ($row:literal, $id:literal) => {
+        per_layout!(|w| concat!(
+            "UPDATE edges SET ",
+            $row,
+            " = live.uuid FROM nodes AS live
+             WHERE edges.scope_kind = ?1 AND edges.artifact_id = ?2 AND edges.branch = ?3
+               AND edges.snapshot_start > ?4 AND edges.snapshot_start < ?5
+               AND ",
+            w::open!("edges."),
+            "
+               AND live.scope_kind = ?1 AND live.artifact_id = ?2 AND live.branch = ?3
+               AND live.node_id = edges.",
+            $id,
+            " AND live.snapshot_start = ?5
+               AND ",
+            w::open!("live."),
+            " AND EXISTS (
+                   SELECT 1 FROM nodes old WHERE old.uuid = edges.",
+            $row,
+            "
+                   AND old.scope_kind = live.scope_kind AND old.artifact_id = live.artifact_id
+                   AND old.branch = live.branch AND old.node_id = live.node_id
+                   AND old.snapshot_start > ?4 AND old.snapshot_start < ?5
+                   AND ",
+            w::closed!("old."),
+            " AND ",
+            w::not_open_end!("old."),
+            ")"
+        ))
+    };
+}
+
+pub(crate) const RELINK_PROMOTED_ENDPOINTS: [PerLayout; 2] = [
+    relink_promoted_endpoint!("from_row", "from_id"),
+    relink_promoted_endpoint!("to_row", "to_id"),
+];
+
+/// Count each remaining incident edge once, even if both endpoints will be deleted.
+pub(crate) const COUNT_RESIDUE_INCIDENT_EDGES: PerLayout = per_layout!(|w| concat!(
+    "SELECT COUNT(DISTINCT e.uuid) FROM nodes n JOIN edges e
+        ON e.from_row = n.uuid OR e.to_row = n.uuid
+      WHERE n.scope_kind = ?1 AND n.artifact_id = ?2 AND n.branch = ?3
+        AND n.snapshot_start > ?4 AND n.snapshot_start < ?5 AND ",
+    w::closed!("n."),
+    " AND +",
+    w::not_open_end!("n.")
+));
+
+/// Plain working-edge insert: duplicate opens must fail rather than upsert.
+pub(crate) fn working_edge_insert_sql(role: crate::StoreRole) -> &'static str {
+    static CORPUS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        corpus_edge_insert(
+            "(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, ?13, ?14, ?15)",
+        )
+    });
+    match role {
+        crate::StoreRole::Corpus => &CORPUS,
+        crate::StoreRole::Work => INSERT_WORKING_SQL,
+    }
+}
+
+/// Batch upsert for the requested row count; only corpus edges carry row references.
+pub(crate) fn edge_upsert_rows_sql(role: crate::StoreRole, rows: usize) -> String {
+    let row = format!("({})", vec!["?"; EDGE_COLUMNS].join(", "));
+    let values = vec![row; rows].join(", ");
+    match role {
+        crate::StoreRole::Work => {
+            format!("INSERT INTO edges ({COLUMNS}) VALUES {values} {CONFLICT}")
+        }
+        crate::StoreRole::Corpus => format!(
+            "{} {CONFLICT}, from_row = excluded.from_row, to_row = excluded.to_row",
+            corpus_edge_insert(&values)
+        ),
+    }
+}
+
+/// Reuse statement text for the two recurring batch sizes: one row or a full chunk.
+pub(crate) fn cached_edge_sql(role: crate::StoreRole, full: bool) -> &'static str {
+    use crate::StoreRole::{Corpus, Work};
+    use std::sync::LazyLock;
+    static CORPUS_ONE: LazyLock<String> = LazyLock::new(|| edge_upsert_rows_sql(Corpus, 1));
+    static CORPUS_FULL: LazyLock<String> =
+        LazyLock::new(|| edge_upsert_rows_sql(Corpus, FRESH_EDGE_ROWS));
+    static WORK_ONE: LazyLock<String> = LazyLock::new(|| edge_upsert_rows_sql(Work, 1));
+    static WORK_FULL: LazyLock<String> =
+        LazyLock::new(|| edge_upsert_rows_sql(Work, FRESH_EDGE_ROWS));
+    match (role, full) {
+        (Corpus, false) => &CORPUS_ONE,
+        (Corpus, true) => &CORPUS_FULL,
+        (Work, false) => &WORK_ONE,
+        (Work, true) => &WORK_FULL,
+    }
+}
 
 /// Closes every open edge row of artifact `?2` on branch `?3` at `?1`.
 /// `artifact`'s `delete_artifact` runs it uncached; the count is unused.

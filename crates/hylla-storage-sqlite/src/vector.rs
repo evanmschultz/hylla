@@ -2195,6 +2195,24 @@ impl VectorIndex for SqliteStorage {
         }
     }
 
+    async fn vectorless_node_count(
+        &self,
+        scope: Option<&Scope>,
+    ) -> Result<Option<u64>, StorageError> {
+        let sql = vectorless_count_sql(scope.is_some(), self.layout());
+        let scope = scope.cloned();
+        self.conn
+            .with_read(move |conn| {
+                let count: Option<i64> = match scope.as_ref() {
+                    Some(scope) => conn.query_row(sql, scope_columns(scope), |row| row.get(0))?,
+                    None => conn.query_row(sql, [], |row| row.get(0))?,
+                };
+                count.map(crate::reads::row_count).transpose()
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
     /// One primary-key lookup per id; see [`VECTOR_OPEN_AT_SQL`].
     ///
     /// # Errors
@@ -2263,6 +2281,31 @@ impl VectorIndex for SqliteStorage {
         self.apply_embedding_outcomes_admitting(scope, writes, Some(deadline))
             .await
             .map_err(StorageError::from)
+    }
+}
+
+/// CASE skips the node count as soon as the existence probe finds an open vector.
+fn vectorless_count_sql(scoped: bool, layout: Layout) -> &'static str {
+    macro_rules! count_if_vectorless {
+        ($filter:literal) => {
+            per_layout!(|w| concat!(
+                "SELECT CASE WHEN EXISTS (SELECT 1 FROM node_embeddings WHERE ",
+                $filter,
+                w::open!(),
+                ") THEN NULL ELSE (SELECT count(*) FROM nodes WHERE ",
+                $filter,
+                w::open!(),
+                ") END"
+            ))
+        };
+    }
+    const SCOPED: PerLayout =
+        count_if_vectorless!("scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND ");
+    const ALL: PerLayout = count_if_vectorless!("");
+    if scoped {
+        SCOPED.get(layout)
+    } else {
+        ALL.get(layout)
     }
 }
 
@@ -3663,6 +3706,61 @@ mod tests {
             "scores must be strictly monotone-decreasing with distance: {:?}",
             hits.iter().map(|h| h.score).collect::<Vec<_>>()
         );
+    }
+
+    #[tokio::test]
+    async fn vectorless_node_count_tracks_scoped_and_unscoped_reads() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("fixture", "main").unwrap();
+        let other = ArtifactRef::new("fixture", "pending").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let pending = Scope::Artifact(other.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("item").build();
+        let other_id = NodeIdBuilder::new(&other).segment("item").build();
+        seed_node(&storage, &scope, &id).await;
+        seed_node(&storage, &pending, &other_id).await;
+        assert_eq!(storage.vectorless_node_count(None).await.unwrap(), Some(2));
+        storage
+            .upsert_node_embedding(&scope, &id, s1(), &[1.0; TEST_DIM])
+            .await
+            .unwrap();
+        for (filter, expected) in [
+            (None, None),
+            (Some(&scope), None),
+            (Some(&pending), Some(1)),
+        ] {
+            assert_eq!(
+                storage.vectorless_node_count(filter).await.unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn vectorless_count_uses_scoped_indexes() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("fixture", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let sql = vectorless_count_sql(true, storage.layout());
+        let plan_scope = scope.clone();
+        let plan = storage
+            .conn
+            .with_read(move |conn| {
+                let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                let details = stmt
+                    .query_map(scope_columns(&plan_scope), |r| r.get::<_, String>(3))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(details)
+            })
+            .await
+            .unwrap();
+        for index in ["sqlite_autoindex_node_embeddings_2", "idx_nodes_review_due"] {
+            assert!(
+                plan.iter().any(|step| step.contains(index)
+                    && step.contains("scope_kind=? AND artifact_id=? AND branch=?")),
+                "missing scoped lookup on {index}: {plan:?}"
+            );
+        }
     }
 
     #[tokio::test]
