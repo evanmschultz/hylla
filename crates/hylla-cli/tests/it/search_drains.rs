@@ -30,44 +30,47 @@ async fn mixed_search_refuses_a_structural_only_artifact() {
         ))
         .await
         .expect("seed searchable node");
-    storage
-        .upsert_artifact(
-            &artifact,
-            &hylla_storage::ArtifactMeta {
-                display_name: "fixture".into(),
-                latest_version: Snapshot::new(1),
-                split_label: None,
-                structural_only: true,
-            },
-        )
-        .await
-        .expect("label artifact");
-    drop(storage);
-
-    let output = settings_rows::hylla(&data)
-        .args([
-            "search",
-            "needle",
-            "--mode",
-            "mixed",
-            "--limit",
-            "10",
-            "--artifact-id",
-            id,
-            "--branch",
-            "main",
-        ])
-        .output()
-        .expect("run mixed search");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !output.status.success(),
-        "mixed search must refuse: {output:?}"
-    );
-    assert!(
-        stderr.contains("structural-only") && stderr.contains(id),
-        "{stderr}"
-    );
+    for structural_only in [false, true] {
+        storage
+            .upsert_artifact(
+                &artifact,
+                &hylla_storage::ArtifactMeta {
+                    display_name: "fixture".into(),
+                    latest_version: Snapshot::new(1),
+                    split_label: None,
+                    structural_only,
+                },
+            )
+            .await
+            .expect("label artifact");
+        let output = settings_rows::hylla(&data)
+            .args([
+                "search",
+                "needle",
+                "--mode",
+                "mixed",
+                "--limit",
+                "10",
+                "--artifact-id",
+                id,
+                "--branch",
+                "main",
+            ])
+            .output()
+            .expect("run mixed search");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.success(),
+            !structural_only,
+            "structural_only={structural_only}: {output:?}"
+        );
+        if structural_only {
+            assert!(
+                stderr.contains("structural-only") && stderr.contains(id),
+                "{stderr}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

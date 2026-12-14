@@ -977,6 +977,19 @@ mod tests {
     #[tokio::test]
     async fn a_store_with_no_vectors_is_limited_before_the_model_is_asked() {
         let storage = store(two_nodes(), None).await;
+        let other = ArtifactRef::new("github.com/hylla-io/meaning-fixture", "other").unwrap();
+        let mut outside = node("outside", "outside", "not in the search scope");
+        outside.core.id = NodeIdBuilder::new(&other).segment("outside").build();
+        outside.core.scope = Scope::Artifact(other);
+        storage
+            .apply(ChangeSet {
+                scope: outside.core.scope.clone(),
+                nodes: vec![outside],
+                edges: vec![],
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("seed one node outside the counted scope");
         let mut answers = Vec::new();
         for (case, embedder) in [("model works", works()), ("model down", down())] {
             let meaning = meaning(&storage, &embedder, 4).await;
