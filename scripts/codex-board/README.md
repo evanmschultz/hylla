@@ -104,8 +104,10 @@ starts) ^C, the launcher stops what it started and removes its private folder
 (`$TMPDIR/cxb-*`, mode 0700). On SIGTERM or SIGHUP it passes SIGTERM to the TUI
 and kills the TUI 3 s later if it still runs. After the app-server stops, it
 waits up to 8 s for the board server under it (the tee and its `hylla serve`)
-to stop, so the board name is free when it ends. A tee still there then gets
-SIGTERM through the app-server's process group, and 2 s more. Each tee writes
+to stop. If a tee stays connected, the launcher reports the timeout and exits
+with an error. It never signals the app-server's process group. If the app-server
+ignores SIGTERM for 5 s, the launcher sends SIGKILL through its live child handle
+and reports whether the server closed within another 5 s. Each tee writes
 its report to its own file in the launcher's folder. A signal, and the end of
 its link to the relay, write it as provisional (last line `tee <pid>
 provisional`); its exit writes the final one over it (last line `tee <pid>

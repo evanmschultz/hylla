@@ -46,6 +46,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import net from 'node:net';
 import { startRelay } from './relay.mjs';
+import { alive, stopServer } from './server-stop.mjs';
 import { pickCodex, describePick, defaultCodexHome } from './codex-pick.mjs';
 import { finalLine, printable, safeId, toolFilter } from './board-event.mjs';
 
@@ -245,9 +246,6 @@ async function wrapEntry(evSocket) {
 }
 
 const canConnect = (path) => new Promise((r) => { const s = net.connect(path); s.on('connect', () => { s.destroy(); r(true); }); s.on('error', () => r(false)); });
-const alive = (c) => c && c.exitCode === null && c.signalCode === null;
-// Signals what is left of the app-server's process group; false when none is.
-const signalGroup = (sig) => { if (!server?.pid) return false; try { process.kill(-server.pid, sig); return true; } catch { return false; } };
 
 let o;
 try { o = parseArgs(process.argv.slice(2)); }
@@ -273,19 +271,14 @@ const cleanup = async (code) => {
   // Lines the relay queued that have not started come out of Codex's queue
   // while the app-server still runs, so none runs on a thread nobody watches.
   if (relay) await relay.stop('the TUI exited');
-  if (alive(server)) {
-    server.kill('SIGTERM');
-    const t = setTimeout(() => { if (alive(server)) server.kill('SIGKILL'); }, 5000);
-    await serverClosed; clearTimeout(t);
-  }
-  // The tee leaves the event socket only after the serve under it has closed,
-  // so the board name is free once it is gone. A tee still there is asked to
-  // stop through the app-server's own process group.
+  const stopError = await stopServer(server, serverClosed);
+  if (stopError) { process.stderr.write('codex-board: ' + stopError + '\n'); code ||= 1; }
+  // The tee leaves the event socket only after the serve under it has closed.
   let teeStuck = false;
   if (relay) {
     const waitTee = async (ms) => { const until = Date.now() + ms; while (relay.eventClients() > 0 && Date.now() < until) await sleep(50); return relay.eventClients() > 0; };
     teeStuck = await waitTee(TEE_STOP_MS);
-    if (teeStuck && signalGroup('SIGTERM')) teeStuck = await waitTee(2000);
+    if (teeStuck) code ||= 1;
   }
   // Each tee writes its report to <teeReport>.<pid>, and its final one, at its
   // exit, ends with `tee <pid> ended`. A tee with no live link at its end
@@ -356,7 +349,6 @@ process.on('unhandledRejection', (e) => { process.stderr.write('codex-board: ' +
 // The last resort, synchronous: whatever is still running is killed, the folder goes.
 process.on('exit', () => {
   for (const c of [tui, server, preflight]) if (alive(c)) { try { c.kill('SIGKILL'); } catch {} }
-  signalGroup('SIGKILL');
   if (dir) { try { rmSync(dir, { recursive: true, force: true }); } catch {} }
 });
 
