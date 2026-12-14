@@ -9155,7 +9155,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn historical_membership_reads_the_foreign_concept_at_head_and_prevents_retirement() {
+    async fn unbound_membership_target_does_not_hide_the_edge_or_allow_retirement() {
         use futures::TryStreamExt;
         use hylla_model::{EdgeQuery, SnapshotPredicate};
 
@@ -9196,7 +9196,11 @@ mod tests {
             .await
             .unwrap();
         let read = || storage.edges(query.clone()).try_collect::<Vec<_>>();
-        assert!(read().await.unwrap().is_empty(), "no concept row yet");
+        assert_eq!(
+            read().await.unwrap().len(),
+            1,
+            "a NULL target imposes no point-read condition"
+        );
         let corpus = |node| ChangeSet {
             scope: Scope::Corpus,
             nodes: vec![node],

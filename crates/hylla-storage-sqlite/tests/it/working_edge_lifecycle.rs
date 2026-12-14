@@ -194,6 +194,57 @@ async fn edge_is_live_only_while_both_endpoint_rows_are_live() {
 }
 
 #[tokio::test]
+async fn only_recorded_endpoints_constrain_a_corpus_edge_window() {
+    for (name, source, target, at_four) in [
+        ("both live", Some(false), Some(false), 1),
+        ("closed source", Some(true), Some(false), 0),
+        ("closed target", Some(false), Some(true), 0),
+        ("missing source", None, Some(false), 1),
+        ("missing target", Some(false), None, 1),
+        ("missing source and closed target", None, Some(true), 0),
+        ("closed source and missing target", Some(true), None, 0),
+        ("both missing", None, None, 1),
+    ] {
+        let (store, a) = fresh().await;
+        let nodes = [("src", source), ("dst", target)]
+            .into_iter()
+            .filter_map(|(id, end)| {
+                let closed = end?;
+                let mut node = located_node(&a, id, 1, id);
+                if closed {
+                    node.version = node.version.close(Snapshot::new(4)).unwrap();
+                }
+                Some(node)
+            })
+            .collect();
+        let mut edge = edge_at(&a, "src", "dst", 2);
+        edge.version = edge.version.close(Snapshot::new(6)).unwrap();
+        store
+            .apply(ChangeSet {
+                scope: Scope::Artifact(a.clone()),
+                nodes,
+                edges: vec![edge],
+                evict_file_paths: vec![],
+            })
+            .await
+            .unwrap();
+        for (pin, expected) in [(1, 0), (2, 1), (4, at_four), (6, 0)] {
+            assert_eq!(
+                edges_at(&store, &a, SnapshotPredicate::At(Snapshot::new(pin)))
+                    .await
+                    .len(),
+                expected,
+                "{name} at {pin}"
+            );
+        }
+        assert!(
+            head_edges(&store, &a).await.is_empty(),
+            "closed edge at HEAD: {name}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn working_edge_open_records_present_endpoint_rows_and_keeps_missing_targets() {
     let (store, a) = fresh().await;
     let scope = Scope::Artifact(a.clone());

@@ -2858,7 +2858,7 @@ fn edge_keyset_read(read: impl Into<EdgeRead>, q: &EdgeQuery) -> KeysetRead {
     } else {
         keys.extend(["from_id", "to_id", "edge_family", "relation_kind"]);
     }
-    let table = if one_target && q.snapshot.is_none() && read.role == StoreRole::Work {
+    let table = if one_target && q.snapshot.is_none() {
         // Each open edge into the target, sought by the target alone; the sort
         // that follows holds that target's open edges and nothing else. Left
         // to choose, the planner walks the whole scope in primary-key order to
@@ -12289,16 +12289,18 @@ mod tests {
                 };
                 reads.push((
                     format!("{label} nodes {window}"),
+                    "SEARCH nodes ",
                     node_keyset_read(Layout::NullOpen, &node_q, NODE_COLUMNS),
                 ));
                 reads.push((
                     format!("{label} edges {window}"),
+                    "SEARCH edges ",
                     edge_keyset_read(Layout::NullOpen, &edge_q),
                 ));
             }
         }
         assert_eq!(reads.len(), 8);
-        for (name, read) in reads {
+        for (name, outer_search, read) in reads {
             let after: Vec<Value> = read
                 .keys
                 .iter()
@@ -12328,8 +12330,8 @@ mod tests {
                 "{name}: the chunk sorts instead of walking an index: {plan:?}"
             );
             assert!(
-                plan.iter().any(|step| step.starts_with("SEARCH")),
-                "{name}: the chunk scans instead of seeking: {plan:?}"
+                plan.iter().any(|step| step.starts_with(outer_search)),
+                "{name}: the chunk does not seek the outer table: {plan:?}"
             );
         }
     }
@@ -12383,6 +12385,7 @@ mod tests {
     /// Nodes and edges written straight into the tables, cloned from one real
     /// row each so every clone decodes: `count` of each, alternating between
     /// the `main` and `mirror` branches so an unscoped read spans two scopes.
+    /// Each node has one edge to the next node in its own branch.
     async fn corpus_of(storage: &SqliteStorage, count: i64) {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
@@ -12404,15 +12407,12 @@ mod tests {
                  CREATE TEMP TABLE seed_edge AS SELECT * FROM edges;
                  DELETE FROM nodes; DELETE FROM edges;
                  UPDATE seed_node SET node_id = replace(node_id, '/fn_0', '/g_');
-                 UPDATE seed_edge SET from_id = replace(from_id, '/fn_0', '/g_'),
-                                      to_id = replace(to_id, '/fn_1', '/h_');",
+                 UPDATE seed_edge SET from_id = replace(from_id, '/fn_0', '/g_');",
                 last = count - 1
             ))
             .await
             .expect("scratch tables");
-        // Every clone is a version row of its own and takes a fresh uuid.
-        let mut node_columns = column_list(storage, "nodes").await;
-        node_columns.retain(|c| c != "uuid");
+        let node_columns = column_list(storage, "nodes").await;
         let mut edge_columns = column_list(storage, "edges").await;
         edge_columns.retain(|c| c != "uuid");
         let pick = |columns: &[String], renamed: &[(&str, &str)]| {
@@ -12428,21 +12428,37 @@ mod tests {
                 .join(", ")
         };
         let branch = "CASE WHEN n.i % 2 = 0 THEN 'main' ELSE 'mirror' END";
-        let node_id = "node_id || printf('%06d', n.i)";
-        let from_id = "from_id || printf('%06d', n.i)";
-        let to_id = "to_id || printf('%06d', n.i)";
+        let clone_id = |column: &str, i: &str| {
+            format!(
+                "(CASE WHEN n.i % 2 = 0 THEN {column} \
+                  ELSE replace({column}, '@main/', '@mirror/') END) || printf('%06d', {i})"
+            )
+        };
+        let node_id = clone_id("node_id", "n.i");
+        let from_row = fixture_node_uuid("n.i");
         storage
             .conn
             .execute(
                 &format!(
                     "INSERT INTO nodes ({}) SELECT {} FROM temp.seed_node, temp.n",
                     node_columns.join(", "),
-                    pick(&node_columns, &[("branch", branch), ("node_id", node_id)])
+                    pick(
+                        &node_columns,
+                        &[
+                            ("branch", branch),
+                            ("node_id", &node_id),
+                            ("uuid", &from_row)
+                        ]
+                    )
                 ),
                 (),
             )
             .await
             .expect("clone nodes");
+        let target = format!("CASE WHEN n.i + 2 < {count} THEN n.i + 2 ELSE n.i % 2 END");
+        let from_id = clone_id("from_id", "n.i");
+        let to_id = clone_id("from_id", &target);
+        let to_row = fixture_node_uuid(&target);
         storage
             .conn
             .execute(
@@ -12451,7 +12467,13 @@ mod tests {
                     edge_columns.join(", "),
                     pick(
                         &edge_columns,
-                        &[("branch", branch), ("from_id", from_id), ("to_id", to_id)]
+                        &[
+                            ("branch", branch),
+                            ("from_id", &from_id),
+                            ("to_id", &to_id),
+                            ("from_row", &from_row),
+                            ("to_row", &to_row)
+                        ]
                     )
                 ),
                 (),
@@ -12463,6 +12485,11 @@ mod tests {
             .execute_batch("ANALYZE")
             .await
             .expect("analyze");
+    }
+
+    /// A stable fixture UUID for node `i`, shared by the node and its incident edges.
+    fn fixture_node_uuid(i: &str) -> String {
+        format!("printf('00000000-0000-4000-8000-%012x', {i})")
     }
 
     async fn column_list(storage: &SqliteStorage, table: &str) -> Vec<String> {
@@ -12684,8 +12711,7 @@ mod tests {
             ))
             .await
             .expect("scratch tables");
-        let mut node_columns = column_list(storage, "nodes").await;
-        node_columns.retain(|c| c != "uuid");
+        let node_columns = column_list(storage, "nodes").await;
         let mut edge_columns = column_list(storage, "edges").await;
         edge_columns.retain(|c| c != "uuid");
         let pick = |columns: &[String], renamed: &[(&str, &str)]| {
@@ -12703,6 +12729,7 @@ mod tests {
         let node_id = "node_id || printf('%06d', n.i)";
         let content = "printf('fn g_%06d() { %s }', n.i, hex(randomblob(500)))";
         let enrichment = "CASE WHEN n.i % 2 = 0 THEN enrichment_json END";
+        let from_row = fixture_node_uuid("n.i");
         storage
             .conn
             .execute(
@@ -12714,7 +12741,8 @@ mod tests {
                         &[
                             ("node_id", node_id),
                             ("content", content),
-                            ("enrichment_json", enrichment)
+                            ("enrichment_json", enrichment),
+                            ("uuid", &from_row)
                         ]
                     )
                 ),
@@ -12723,7 +12751,9 @@ mod tests {
             .await
             .expect("clone nodes");
         let from_id = "from_id || printf('%06d', n.i)";
-        let to_id = format!("to_id || printf('%06d', (n.i + k.j) % {nodes})");
+        let target = format!("(n.i + k.j) % {nodes}");
+        let to_id = format!("to_id || printf('%06d', {target})");
+        let to_row = fixture_node_uuid(&target);
         storage
             .conn
             .execute(
@@ -12732,7 +12762,12 @@ mod tests {
                     edge_columns.join(", "),
                     pick(
                         &edge_columns,
-                        &[("from_id", from_id), ("to_id", to_id.as_str())]
+                        &[
+                            ("from_id", from_id),
+                            ("to_id", &to_id),
+                            ("from_row", &from_row),
+                            ("to_row", &to_row)
+                        ]
                     )
                 ),
                 (),
