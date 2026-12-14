@@ -184,10 +184,14 @@ export interface ConceptGroup {
   slug: string;
   /**
    * The concept's grounded summary: the sentence its mint wrote, read from the
-   * concept node. Never the slug, and never empty: a concept without one fails
-   * the whole read.
+   * concept node. Never the slug. Empty only when `summary_missing` is set.
    */
   summary: string;
+  /**
+   * True when the concept has no grounded summary yet. The group is still
+   * listed with its members; one unfinished concept never fails the read.
+   */
+  summary_missing: boolean;
   members: NodeId[];
 }
 
