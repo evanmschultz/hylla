@@ -14,8 +14,9 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use futures::FutureExt;
-use hylla_config::login_shell::{LOOKED_IN_THIS_PROCESS, TerminalAnswer};
+use hylla_config::login_shell::{
+    LOOKED_IN_THIS_PROCESS, LOOKED_IN_WORKER_FAILED, LOOKED_IN_WORKER_TIMED_OUT, TerminalAnswer,
+};
 use hylla_config::{
     Cascade, ConfigError, EnvThenLoginShell, EnvVarName, ModelEntry, Provenance, Resolved,
     ResolvedProviderModel, resolve_max_batch_tokens, resolve_provider_model,
@@ -520,38 +521,41 @@ const STOPGAP_CARD: &str = "82aac4a9-1203-46f7-8272-88dd3d0837ad";
 ///
 /// WHY: a stopgap until Valv holds the model key, ruled on card
 /// 82aac4a9-1203-46f7-8272-88dd3d0837ad. A terminal's answer is kept in memory
-/// only, written nowhere. Only a terminal that was read is kept, the key or its
-/// absence; one that could not be read is asked again at the next read. A key
-/// this process's environment holds wins on every read, as it holds it.
+/// only, written nowhere. A value is kept; a refusal can be retried by a request
+/// 30 seconds after completion. Requests never wait for that retry. This
+/// process's environment wins on every read.
 pub struct KeyReader {
     /// The terminal asked for a key this process lacks; unset, nothing is asked.
     terminal: OnceLock<(EnvThenLoginShell, &'static Mutex<()>)>,
     /// One cell per variable name. Held only to find or add a cell, never
     /// across a terminal read.
     cells: Mutex<HashMap<String, Arc<KeyCell>>>,
+    now: Arc<dyn Fn() -> std::time::Instant + Send + Sync>,
+    launch: Box<dyn Fn(KeyJob) -> std::io::Result<()> + Send + Sync>,
 }
+
+type KeyJob = Box<dyn FnOnce() + Send>;
 
 /// What one variable's terminal read stands at.
 #[derive(Default)]
 struct KeyCell {
     state: Mutex<CellState>,
     changed: Condvar,
-    startup: OnceLock<KeyRead>,
 }
 
-type KeyRead =
-    futures::future::Shared<futures::channel::oneshot::Receiver<Result<String, &'static str>>>;
+type KeyAnswer = Result<String, &'static str>;
+const TERMINAL_KEY_RETRY_AFTER: Duration = Duration::from_secs(30);
+const FIRST_WAIT: Duration = hylla_config::login_shell::CAPTURE_TIMEOUT;
+
+struct Round {
+    answer: tokio::sync::watch::Sender<Option<KeyAnswer>>,
+    deadline: std::time::Instant,
+}
 
 #[derive(Default)]
 struct CellState {
-    /// The terminal's answer once it was read: the value, or where it looked.
-    read: Option<Result<String, &'static str>>,
-    /// A thread is reading the terminal now.
-    asking: bool,
-    /// How many reads have ended, so a waiter knows the one it waited on ended.
-    ended: u64,
-    /// Why the last read that ended found no readable terminal.
-    unread: Option<&'static str>,
+    completed: Option<(KeyAnswer, std::time::Instant)>,
+    active: Option<Arc<Round>>,
 }
 
 impl KeyCell {
@@ -560,30 +564,72 @@ impl KeyCell {
     }
 }
 
-/// Ends a read of the terminal even when it panics, so no waiter waits on it
-/// for ever.
-struct Asking<'a>(&'a KeyCell);
+#[derive(Clone)]
+struct Reading {
+    cell: Arc<KeyCell>,
+    round: Arc<Round>,
+}
 
-impl Drop for Asking<'_> {
-    fn drop(&mut self) {
-        let mut state = self.0.lock();
-        if state.asking {
-            state.asking = false;
-            state.ended += 1;
+impl Reading {
+    fn finish(&self, answer: KeyAnswer, now: std::time::Instant) {
+        let mut state = self.cell.lock();
+        if state
+            .active
+            .as_ref()
+            .is_some_and(|r| Arc::ptr_eq(r, &self.round))
+        {
+            state.active = None;
+            state.completed = Some((answer.clone(), now));
+            self.round.answer.send_replace(Some(answer));
+            self.cell.changed.notify_all();
         }
-        drop(state);
-        self.0.changed.notify_all();
+    }
+
+    fn remaining(&self, keys: &KeyReader) -> Duration {
+        self.round.deadline.saturating_duration_since((keys.now)())
+    }
+
+    fn timeout(&self, keys: &KeyReader) -> KeyAnswer {
+        self.finish(Err(LOOKED_IN_WORKER_TIMED_OUT), (keys.now)());
+        self.round.answer.borrow().clone().expect("round completed")
+    }
+
+    async fn wait(&self, keys: &KeyReader) -> KeyAnswer {
+        let mut rx = self.round.answer.subscribe();
+        if let Some(answer) = rx.borrow().clone() {
+            return answer;
+        }
+        match tokio::time::timeout(self.remaining(keys), rx.wait_for(Option::is_some)).await {
+            Ok(Ok(answer)) => answer.clone().expect("round completed"),
+            _ => self.timeout(keys),
+        }
     }
 }
 
-/// What a reader holds for one key variable now.
-#[derive(Debug, PartialEq, Eq)]
-enum KeyNow {
-    Value(String),
-    /// No value, and where it looked.
-    Missing(&'static str),
-    /// The terminal is to be read and has not answered yet.
-    Pending,
+struct Worker {
+    reading: Reading,
+    now: Arc<dyn Fn() -> std::time::Instant + Send + Sync>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.reading
+            .finish(Err(LOOKED_IN_WORKER_FAILED), (self.now)());
+    }
+}
+
+enum Lookup {
+    Answer(KeyAnswer),
+    First(Reading),
+}
+
+impl Lookup {
+    async fn wait(self, keys: &KeyReader) -> KeyAnswer {
+        match self {
+            Self::Answer(answer) => answer,
+            Self::First(reading) => reading.wait(keys).await,
+        }
+    }
 }
 
 impl Default for KeyReader {
@@ -600,6 +646,13 @@ impl KeyReader {
         Self {
             terminal: OnceLock::new(),
             cells: Mutex::new(HashMap::new()),
+            now: Arc::new(std::time::Instant::now),
+            launch: Box::new(|job| {
+                std::thread::Builder::new()
+                    .name("hylla-key-read".into())
+                    .spawn(job)
+                    .map(drop)
+            }),
         }
     }
 
@@ -620,124 +673,113 @@ impl KeyReader {
     /// so a host can hand it to a server it starts.
     #[must_use]
     pub fn known(&self, name: &EnvVarName) -> Option<String> {
-        match self.held(name) {
-            KeyNow::Value(value) => Some(value),
-            KeyNow::Missing(_) | KeyNow::Pending => None,
-        }
+        resolve_secret_from_env(name).ok().or_else(|| {
+            let cells = self.cells.lock().unwrap_or_else(PoisonError::into_inner);
+            let cell = cells.get(name.as_str())?;
+            cell.lock().completed.as_ref()?.0.as_ref().ok().cloned()
+        })
     }
 
-    /// What this reader holds for `name`, starting nothing.
-    fn held(&self, name: &EnvVarName) -> KeyNow {
-        // The environment's value as it is: only a blank one counts as unset.
+    fn lookup(&self, name: &EnvVarName, retry: bool) -> Lookup {
         if let Ok(value) = resolve_secret_from_env(name) {
-            return KeyNow::Value(value);
-        }
-        let Some((terminal, _)) = self.terminal.get() else {
-            return KeyNow::Missing(LOOKED_IN_THIS_PROCESS);
-        };
-        if let Some(looked_in) = terminal.no_terminal() {
-            return KeyNow::Missing(looked_in);
-        }
-        let cell = self.cell(name);
-        let state = cell.lock();
-        match &state.read {
-            Some(Ok(value)) => KeyNow::Value(value.clone()),
-            Some(Err(looked_in)) => KeyNow::Missing(looked_in),
-            None => state.unread.map_or(KeyNow::Pending, KeyNow::Missing),
-        }
-    }
-
-    /// Join the route's startup read, starting it once without blocking callers.
-    fn startup_read(self: &Arc<Self>, name: &EnvVarName) -> KeyRead {
-        self.cell(name)
-            .startup
-            .get_or_init(|| {
-                let reader = Arc::clone(self);
-                let name = name.clone();
-                let (send, read) = futures::channel::oneshot::channel();
-                // A failed spawn or panic drops the sender and wakes every waiter.
-                let _ = std::thread::Builder::new()
-                    .name("hylla-key-read".into())
-                    .spawn(move || {
-                        let _ = send.send(reader.read(&name, false));
-                    });
-                read.shared()
-            })
-            .clone()
-    }
-
-    /// The value of `name`: this process's own, else the terminal's. It may
-    /// block on the terminal for up to its capture timeout, or while another
-    /// thread reads it for the same name; a read of another name never waits
-    /// on it.
-    ///
-    /// # Errors
-    /// Where it looked, as a refusal names it, when no value was found.
-    pub fn ask(&self, name: &EnvVarName) -> Result<String, &'static str> {
-        self.read(name, true)
-    }
-
-    fn read(&self, name: &EnvVarName, retry_unread: bool) -> Result<String, &'static str> {
-        if let Ok(value) = resolve_secret_from_env(name) {
-            return Ok(value);
+            return Lookup::Answer(Ok(value));
         }
         let Some((terminal, fork_lock)) = self.terminal.get() else {
-            return Err(LOOKED_IN_THIS_PROCESS);
+            return Lookup::Answer(Err(LOOKED_IN_THIS_PROCESS));
         };
-        if let Some(looked_in) = terminal.no_terminal() {
-            return Err(looked_in);
-        }
         let cell = self.cell(name);
         let mut state = cell.lock();
-        let mut waited_on = None;
-        loop {
-            if let Some(read) = &state.read {
-                return read.clone();
-            }
-            if !retry_unread && let Some(reason) = state.unread {
-                return Err(reason);
-            }
-            if !state.asking {
-                if let (Some(round), Some(unread)) = (waited_on, state.unread)
-                    && state.ended > round
+        let prior = match &state.completed {
+            Some((Ok(value), _)) => return Lookup::Answer(Ok(value.clone())),
+            Some((Err(reason), ended)) => {
+                if !retry
+                    || state.active.is_some()
+                    || (self.now)().duration_since(*ended) < TERMINAL_KEY_RETRY_AFTER
                 {
-                    return Err(unread);
+                    return Lookup::Answer(Err(reason));
                 }
-                break;
+                Some(*reason)
             }
-            waited_on.get_or_insert(state.ended);
-            state = cell
-                .changed
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-        state.asking = true;
-        drop(state);
-        let asking = Asking(&cell);
-        let answer = terminal.ask_terminal(name, fork_lock);
-        let mut state = cell.lock();
-        let read = match answer {
-            TerminalAnswer::Value(value) => {
-                tracing::warn!(
-                    variable = name.as_str(),
-                    card = STOPGAP_CARD,
-                    "embedding key read from a new terminal's environment, a stopgap until Valv holds it"
-                );
-                state.read = Some(Ok(value.clone()));
-                Ok(value)
-            }
-            TerminalAnswer::Absent { looked_in } => {
-                state.read = Some(Err(looked_in));
-                Err(looked_in)
-            }
-            TerminalAnswer::Unread { looked_in } => {
-                state.unread = Some(looked_in);
-                Err(looked_in)
-            }
+            None => None,
         };
+        if let Some(round) = &state.active {
+            return Lookup::First(Reading {
+                cell: cell.clone(),
+                round: round.clone(),
+            });
+        }
+        if prior.is_none()
+            && let Some(reason) = terminal.no_terminal()
+        {
+            state.completed = Some((Err(reason), (self.now)()));
+            return Lookup::Answer(Err(reason));
+        }
+        let reading = Reading {
+            cell: Arc::clone(&cell),
+            round: Arc::new(Round {
+                answer: tokio::sync::watch::Sender::new(None),
+                deadline: (self.now)() + FIRST_WAIT,
+            }),
+        };
+        state.active = Some(Arc::clone(&reading.round));
         drop(state);
-        drop(asking);
-        read
+        let worker = Worker {
+            reading: reading.clone(),
+            now: Arc::clone(&self.now),
+        };
+        let terminal = terminal.clone();
+        let fork_lock = *fork_lock;
+        let name = name.clone();
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        let job = Box::new(move || {
+            let answer = match terminal.ask_terminal(&name, fork_lock) {
+                TerminalAnswer::Value(value) => {
+                    tracing::dispatcher::with_default(&dispatch, || {
+                        tracing::warn!(
+                            variable = name.as_str(),
+                            card = STOPGAP_CARD,
+                            "embedding key read from a new terminal's environment, a stopgap until Valv holds it"
+                        )
+                    });
+                    Ok(value)
+                }
+                TerminalAnswer::Absent { looked_in } | TerminalAnswer::Unread { looked_in } => {
+                    Err(looked_in)
+                }
+            };
+            worker.reading.finish(answer, (worker.now)());
+            drop(worker);
+        });
+        if !matches!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.launch)(job))),
+            Ok(Ok(()))
+        ) {
+            reading.finish(Err(LOOKED_IN_WORKER_FAILED), (self.now)());
+        }
+        prior.map_or(Lookup::First(reading), |reason| Lookup::Answer(Err(reason)))
+    }
+
+    /// Reads the environment first. Only the initial terminal read can block,
+    /// for at most the remaining first-read wait. A retry returns the prior refusal.
+    ///
+    /// # Errors
+    /// Names the places checked and why a read failed, never a value.
+    pub fn ask(&self, name: &EnvVarName) -> Result<String, &'static str> {
+        match self.lookup(name, true) {
+            Lookup::Answer(answer) => answer,
+            Lookup::First(reading) => {
+                let (state, _) = reading
+                    .cell
+                    .changed
+                    .wait_timeout_while(reading.cell.lock(), reading.remaining(self), |_| {
+                        reading.round.answer.borrow().is_none()
+                    })
+                    .unwrap_or_else(PoisonError::into_inner);
+                drop(state);
+                let answer = reading.round.answer.borrow().clone();
+                answer.unwrap_or_else(|| reading.timeout(self))
+            }
+        }
     }
 }
 
@@ -775,43 +817,62 @@ async fn ask_off_runtime(keys: Arc<KeyReader>, cascade: &Cascade, algo: &str) {
     let Ok(Some(name)) = declared_key_variable(cascade, algo) else {
         return;
     };
-    if keys.held(&name) != KeyNow::Pending {
-        return;
-    }
-    let _ = keys.startup_read(&name).await;
+    // The resolver owns any retry and must return the prior refusal to its caller.
+    let _ = keys.lookup(&name, false).wait(&keys).await;
 }
 
-/// The outcome of the route's already-started read. Waiting never starts a shell.
+/// The startup round is observed separately from live requests, which may retry.
 struct KeyFromTerminal {
-    read: KeyRead,
+    first: Option<Reading>,
+    keys: Arc<KeyReader>,
     name: EnvVarName,
     algo: String,
 }
 
 impl KeyFromTerminal {
     async fn value(&self) -> Result<String, ContentRuntimeError> {
-        self.read
-            .clone()
+        self.keys
+            .lookup(&self.name, true)
+            .wait(&self.keys)
             .await
-            .unwrap_or(Err(
-                "this process's environment; the terminal read did not finish",
-            ))
-            .map_err(|looked_in| ContentRuntimeError::ApiKeyEnvVarUnset {
-                algo: self.algo.clone(),
-                var: self.name.as_str().to_owned(),
-                looked_in,
-            })
+            .map_err(|reason| self.error(reason))
+    }
+
+    fn error(&self, looked_in: &'static str) -> ContentRuntimeError {
+        ContentRuntimeError::ApiKeyEnvVarUnset {
+            algo: self.algo.clone(),
+            var: self.name.as_str().to_owned(),
+            looked_in,
+        }
     }
 }
 
-/// A route's outstanding key read, exposing only its availability.
+/// A route's shared key reader, exposing only availability.
+#[derive(Clone)]
 pub struct PendingContentKey(Arc<KeyFromTerminal>);
 
 impl PendingContentKey {
+    /// Checks the current answer. An expired refusal starts one background retry.
+    ///
     /// # Errors
     /// Names the missing variable and where the read looked.
-    pub async fn ready(self) -> Result<(), ContentRuntimeError> {
+    pub async fn ready(&self) -> Result<(), ContentRuntimeError> {
         self.0.value().await.map(drop)
+    }
+
+    /// Observes only the startup read, without starting a retry.
+    ///
+    /// # Errors
+    /// Names the variable and the reason the startup read did not supply it.
+    pub async fn observe_first(&self) -> Result<(), ContentRuntimeError> {
+        let Some(first) = &self.0.first else {
+            return Ok(());
+        };
+        first
+            .wait(&self.0.keys)
+            .await
+            .map(drop)
+            .map_err(|reason| self.0.error(reason))
     }
 }
 
@@ -836,9 +897,8 @@ impl ApiKeyLater for KeyFromTerminal {
 /// `key_env_var` at THIS call, through `hylla-config` (the sole env reader):
 /// this process's environment, else, when the host turned it on
 /// ([`read_keys_from_terminal`]), a new terminal's ([`KeyReader`]). This call
-/// never waits for that terminal: while it has not answered, the client reads
-/// the key at its first request, off the runtime's workers. The value reaches
-/// the client only; an unset variable errors with the NAME alone.
+/// never waits for that terminal. Each request consults the current key; only
+/// the initial read can make it wait. A refusal names the variable, not its value.
 ///
 /// WIRE MODEL, NOT PREFIXED ID: the client is built with `route.wire_model`,
 /// which is what `Embedder::model_id()` echoes back.
@@ -880,32 +940,33 @@ fn resolve_declared_embedder_observing(
         .clone();
     // WHY: a stopgap until Valv holds the model key (card
     // 82aac4a9-1203-46f7-8272-88dd3d0837ad); see [`KeyReader`].
-    let (api_key, key_later) = match &resolved.provider.key_env_var {
-        None => (None, None),
-        Some(name) => match keys.held(&name.value) {
-            KeyNow::Value(value) => (Some(value), None),
-            KeyNow::Missing(looked_in) => {
-                return Err(ContentRuntimeError::ApiKeyEnvVarUnset {
-                    algo: algo.to_owned(),
-                    var: name.value.as_str().to_owned(),
-                    looked_in,
-                });
-            }
-            KeyNow::Pending => {
-                let later = Arc::new(KeyFromTerminal {
-                    read: keys.startup_read(&name.value),
-                    name: name.value.clone(),
-                    algo: algo.to_owned(),
-                });
-                (None, Some(later))
-            }
-        },
+    let key_later = match &resolved.provider.key_env_var {
+        None => None,
+        Some(name) => {
+            let first = match keys.lookup(&name.value, true) {
+                Lookup::Answer(Ok(_)) => None,
+                Lookup::First(first) => Some(first),
+                Lookup::Answer(Err(looked_in)) => {
+                    return Err(ContentRuntimeError::ApiKeyEnvVarUnset {
+                        algo: algo.to_owned(),
+                        var: name.value.as_str().to_owned(),
+                        looked_in,
+                    });
+                }
+            };
+            Some(Arc::new(KeyFromTerminal {
+                first,
+                keys: Arc::clone(keys),
+                name: name.value.clone(),
+                algo: algo.to_owned(),
+            }))
+        }
     };
     let wire_model = resolved.route.wire_model.as_str().to_owned();
     let embedder = OpenAiCompat::new(
         resolved.provider.base_url.value.as_str(),
         &wire_model,
-        api_key,
+        None,
         Duration::from_millis(resolved.provider.timeout_ms.value.get()),
         Duration::from_millis(resolved.provider.connect_timeout_ms.value.get()),
     )
@@ -962,8 +1023,8 @@ pub fn resolve_content_embedding_runtime(
     content_runtime_with_key_read(cascade, corpus_dim).map(|(runtime, _)| runtime)
 }
 
-/// Resolves the content runtime and returns any outstanding key read for a host
-/// that reports availability before a model request.
+/// Resolves the content runtime and returns its key reader, if authentication
+/// is declared, so a host can check availability before a model request.
 ///
 /// # Errors
 /// The same declaration errors as [`resolve_content_embedding_runtime`].
@@ -2160,12 +2221,141 @@ connect_timeout_ms = 5000
         assert_eq!(shells_started(dir.path()), 1);
     }
 
-    /// Only a terminal that was read is kept, the key or its absence; a
-    /// terminal that could not be read is asked again, and the refusal says it
-    /// could not be read.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn key_round_regression_recovers_without_waiting_for_retry() {
+        use futures::FutureExt;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        const KEY: &str = "CONTENT_RUNTIME_TEST_ROUNDS";
+        for first in [":", "exit 0"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let seconds = Arc::new(AtomicU64::new(0));
+            let base = std::time::Instant::now();
+            let clock = Arc::clone(&seconds);
+            let (send, jobs) = std::sync::mpsc::channel::<KeyJob>();
+            let keys = Arc::new(KeyReader {
+                now: Arc::new(move || base + Duration::from_secs(clock.load(Ordering::SeqCst))),
+                launch: Box::new(move |job| {
+                    send.send(job).expect("job queue");
+                    Ok(())
+                }),
+                ..KeyReader::new()
+            });
+            let gate = dir.path().join("export");
+            let script = format!(
+                "if [ -f '{}' ]; then export {KEY}=fixture; else {first}; fi",
+                gate.display()
+            );
+            fixture_terminal(&keys, stand_in_shell(dir.path(), &script, &[]));
+            let declared = keyed_route(KEY, "http://127.0.0.1:1/v1");
+            let route = resolve_declared_embedder_observing(&declared, BOARD, None, &keys)
+                .expect("startup does not wait");
+            let later = route.pending_key.expect("key read");
+            let job = jobs.try_recv().expect("first read dispatched");
+            assert!(later.value().now_or_never().is_none());
+            assert!(later.value().now_or_never().is_none());
+            assert!(jobs.try_recv().is_err());
+            seconds.store(13, Ordering::SeqCst);
+            job();
+            let reason = later.value().await.expect_err("first refusal").explain();
+            std::fs::write(gate, []).expect("enable fixture export");
+            seconds.store(42, Ordering::SeqCst);
+            assert_eq!(later.value().await.unwrap_err().explain(), reason);
+            assert!(jobs.try_recv().is_err());
+            seconds.store(43, Ordering::SeqCst);
+            let pending = PendingContentKey(Arc::clone(&later));
+            assert_eq!(pending.observe_first().await.unwrap_err().explain(), reason);
+            assert!(keys.known(&key_name(KEY)).is_none());
+            assert!(jobs.try_recv().is_err());
+            for _ in 0..2 {
+                assert_eq!(
+                    later
+                        .value()
+                        .now_or_never()
+                        .expect("retry never waits")
+                        .unwrap_err()
+                        .explain(),
+                    reason
+                );
+            }
+            jobs.try_recv().expect("retry dispatched")();
+            assert!(jobs.try_recv().is_err());
+            assert_eq!(later.value().await.expect("recovered"), "fixture");
+            pending
+                .clone()
+                .ready()
+                .await
+                .expect("current key available");
+            assert_eq!(pending.observe_first().await.unwrap_err().explain(), reason);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn key_round_regression_late_first_worker_cannot_replace_retry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let clock = Arc::new(Mutex::new(std::time::Instant::now()));
+        let now = Arc::clone(&clock);
+        let (send, jobs) = std::sync::mpsc::channel::<KeyJob>();
+        let keys = KeyReader {
+            now: Arc::new(move || *now.lock().expect("clock")),
+            launch: Box::new(move |job| {
+                send.send(job).expect("job queue");
+                Ok(())
+            }),
+            ..KeyReader::new()
+        };
+        let name = key_name("CONTENT_RUNTIME_TEST_STALE_ROUND");
+        fixture_terminal(&keys, stand_in_shell(dir.path(), "", &[]));
+        let first = keys.lookup(&name, true);
+        let late = jobs.try_recv().expect("first read dispatched");
+        *clock.lock().expect("clock") += FIRST_WAIT;
+        assert_eq!(first.wait(&keys).await, Err(LOOKED_IN_WORKER_TIMED_OUT));
+        *clock.lock().expect("clock") += TERMINAL_KEY_RETRY_AFTER;
+        assert_eq!(keys.ask(&name), Err(LOOKED_IN_WORKER_TIMED_OUT));
+        let retry = jobs.try_recv().expect("retry dispatched");
+        drop(retry);
+        late();
+        assert_eq!(keys.ask(&name), Err(LOOKED_IN_WORKER_FAILED));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn key_round_regression_lost_worker_refuses() {
+        for mode in ["spawn", "drop", "panic"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let keys = Arc::new(KeyReader {
+                launch: Box::new(move |job| match mode {
+                    "spawn" => Err(std::io::Error::other("fixture")),
+                    "drop" => Ok(drop(job)),
+                    _ => panic!("fixture launch panic"),
+                }),
+                ..KeyReader::new()
+            });
+            fixture_terminal(&keys, stand_in_shell(dir.path(), "", &[]));
+            let route = resolve_declared_embedder_observing(
+                &keyed_route("CONTENT_RUNTIME_TEST_WORKER", "http://127.0.0.1:1/v1"),
+                BOARD,
+                None,
+                &keys,
+            )
+            .expect("startup route");
+            let err = route
+                .pending_key
+                .expect("key read")
+                .value()
+                .await
+                .expect_err("worker failed");
+            assert_eq!(err.kind(), "api-key-env-var-unset");
+            assert!(err.explain().contains("worker"), "{mode}: {err}");
+            assert_eq!(shells_started(dir.path()), 0);
+        }
+    }
+
+    /// Repeated reads before the retry interval use the same answer.
     #[cfg(unix)]
     #[test]
-    fn only_a_terminal_that_was_read_is_kept() {
+    fn repeated_reads_keep_the_terminal_answer_before_expiry() {
         const KEY: &str = "CONTENT_RUNTIME_TEST_KEPT_KEY";
         assert!(std::env::var_os(KEY).is_none(), "{KEY} must be unset");
         let cases = [
@@ -2187,7 +2377,7 @@ connect_timeout_ms = 5000
                 "the terminal prints nothing readable",
                 "exit 0",
                 &[],
-                3,
+                1,
                 Some("could not be read"),
             ),
         ];
@@ -2338,6 +2528,7 @@ connect_timeout_ms = 5000
         let dir = tempfile::tempdir().expect("tempdir");
         let keys = terminal_exporting(dir.path(), &[(KEY, SECRET)]);
         let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
             .build()
             .expect("a runtime");
         runtime.block_on(async {

@@ -804,12 +804,12 @@ async fn build_parts(
         HyllaServer::claiming_gdd_wal(scope, Arc::new(storage), &wal_root, content_embedding)
             .with_context(|| format!("claim this serve's GDD write-ahead log under {wal_root}"))?;
     let server = match pending_key {
-        Some(key) => server.with_content_key_read(async move {
-            key.ready().await.inspect_err(|cause| {
-                for line in embedding_notice(&BTreeMap::new(), Some(cause), None) {
+        Some(key) => server.with_content_key_read(key.clone(), async move {
+            if let Err(cause) = key.observe_first().await {
+                for line in embedding_notice(&BTreeMap::new(), Some(&cause), None) {
                     eprintln!("{line}");
                 }
-            })
+            }
         }),
         None => server,
     };

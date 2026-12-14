@@ -23,7 +23,6 @@ pub const PRINT_ENV: &str = "/usr/bin/env -0";
 
 /// How long a shell may take to answer. Startup files that wait on something must not hang
 /// whoever asked. A caller that bounds a longer wait adds it in.
-#[cfg(unix)]
 pub const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The places looked, as a refusal names them.
@@ -44,6 +43,12 @@ const LOOKED_IN_NO_SHELL: &str =
     "this process's environment, and no login shell is known here (`SHELL` is unset)";
 #[cfg(not(unix))]
 const LOOKED_IN_BOTH: &str = "this process's environment";
+/// The terminal worker did not deliver an answer.
+pub const LOOKED_IN_WORKER_FAILED: &str =
+    "this process's environment, and the terminal read worker did not finish";
+/// The first terminal read exceeded the caller's wait bound.
+pub const LOOKED_IN_WORKER_TIMED_OUT: &str =
+    "this process's environment, and the terminal read worker did not answer in time";
 /// The place looked when no terminal may be asked.
 pub const LOOKED_IN_THIS_PROCESS: &str = "this process's environment";
 

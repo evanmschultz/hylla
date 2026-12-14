@@ -379,8 +379,11 @@ impl TrustGate {
 )]
 pub struct EmbeddingUnavailable(pub std::sync::Arc<hylla_ingest::ContentRuntimeError>);
 
-type ContentKeyReady =
-    futures::future::Shared<futures::future::BoxFuture<'static, Result<(), EmbeddingUnavailable>>>;
+#[derive(Clone)]
+struct ContentKeyReady {
+    key: hylla_ingest::content_runtime::PendingContentKey,
+    notice: futures::future::Shared<futures::future::BoxFuture<'static, ()>>,
+}
 
 impl EmbeddingUnavailable {
     /// The JSON-RPC refusal: caller-readable, tagged so a client branches on
@@ -1281,17 +1284,13 @@ impl HyllaServer {
     #[must_use]
     pub fn with_content_key_read(
         mut self,
-        read: impl Future<Output = Result<(), hylla_ingest::ContentRuntimeError>> + Send + 'static,
+        key: hylla_ingest::content_runtime::PendingContentKey,
+        notice: impl Future<Output = ()> + Send + 'static,
     ) -> Self {
         use futures::FutureExt;
-        let ready = async move {
-            read.await
-                .map_err(|cause| EmbeddingUnavailable(cause.into()))
-        }
-        .boxed()
-        .shared();
-        tokio::spawn(ready.clone());
-        self.key_ready = Some(ready);
+        let notice = notice.boxed().shared();
+        tokio::spawn(notice.clone());
+        self.key_ready = Some(ContentKeyReady { key, notice });
         self
     }
 
@@ -1307,7 +1306,12 @@ impl HyllaServer {
         &self,
     ) -> Result<&hylla_ingest::embedding::ContentEmbeddingRuntime, EmbeddingUnavailable> {
         if let Some(ready) = &self.key_ready {
-            ready.clone().await?;
+            ready.notice.clone().await;
+            ready
+                .key
+                .ready()
+                .await
+                .map_err(|cause| EmbeddingUnavailable(cause.into()))?;
         }
         self.content_embedding
             .as_ref()
@@ -1318,18 +1322,7 @@ impl HyllaServer {
     /// reports at startup, before any tool is called.
     #[must_use]
     pub fn embedding_unavailable(&self) -> Option<&hylla_ingest::ContentRuntimeError> {
-        self.content_embedding
-            .as_ref()
-            .err()
-            .map(AsRef::as_ref)
-            .or_else(|| {
-                self.key_ready
-                    .as_ref()?
-                    .peek()?
-                    .as_ref()
-                    .err()
-                    .map(|cause| cause.0.as_ref())
-            })
+        self.content_embedding.as_ref().err().map(AsRef::as_ref)
     }
 
     /// An owned, `'static` clone of the storage handle — what
