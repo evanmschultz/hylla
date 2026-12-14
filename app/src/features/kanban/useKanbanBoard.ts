@@ -24,6 +24,7 @@ export interface KanbanBoardState extends Omit<BoardReadState, "misses"> {
   misses: MissCount;
   /** Settles once a read begun after the call landed; `true` if it read. */
   refresh: () => Promise<boolean>;
+  retry: () => Promise<boolean>;
   /** Reads card `id`'s whole thread, and keeps it read; returns the release. */
   hold: (id: string) => () => void;
   /** Reads held card `id`'s whole thread again now, as a person asked. */
@@ -61,5 +62,6 @@ export function useKanbanBoard(
     (id: string) => reader.readThread(id),
     [reader],
   );
-  return { ...state, misses, refresh, hold, readThread };
+  const retry = useCallback(() => reader.retry(), [reader]);
+  return { ...state, misses, refresh, retry, hold, readThread };
 }

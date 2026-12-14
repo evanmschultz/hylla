@@ -118,6 +118,7 @@ pub(super) struct PartLimits {
     part_bytes: usize,
     held_bytes: usize,
     idle: std::time::Duration,
+    board_start_wait_ms: usize,
 }
 
 impl PartLimits {
@@ -136,6 +137,7 @@ impl PartLimits {
             part_bytes,
             held_bytes: positive(cascade, HELD_REPLY_BYTES_KEY)?,
             idle: std::time::Duration::from_millis(u64::try_from(idle_ms).unwrap_or(u64::MAX)),
+            board_start_wait_ms: positive(cascade, "remote_terminal.board_start_wait_ms")?,
         })
     }
 }
@@ -463,7 +465,7 @@ fn register_parts(table: &mut Table) {
             "part_bytes": out.held.limits.part_bytes,
             "max_frame": out.max_frame,
             "explicit_release": true,
-            "board_start_wait_ms": out.held.limits.idle.as_millis(),
+            "board_start_wait_ms": out.held.limits.board_start_wait_ms,
         })))
     });
 }
@@ -1118,6 +1120,7 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__REPLY_PART_BYTES", PART_BYTES),
                 ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_BYTES", HELD_BYTES),
                 ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_IDLE_MS", "60000"),
+                ("HYLLA_REMOTE_TERMINAL__BOARD_START_WAIT_MS", "60000"),
             ]
             .into_iter()
             .chain(bounds.iter().copied())
@@ -1811,6 +1814,52 @@ mod tests {
             "{accepted:?}"
         );
         (bare, phone)
+    }
+
+    #[tokio::test]
+    async fn preparation_wait_does_not_extend_held_reply_lifetime() {
+        let _fresh = testing::fresh();
+        let mut config = declaration(None);
+        config.push(Layer::from_pairs(
+            [
+                ("HYLLA_REMOTE_TERMINAL__BOARD_START_WAIT_MS", "45000"),
+                ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_IDLE_MS", "2000"),
+            ]
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value.to_owned())),
+        ));
+        let limits = super::PartLimits::declared(&config, max_frame()).expect("valid tuning");
+        let (_bare, mut device) = puller_before_splits(sized(64, limits)).await;
+        let accepted = device
+            .ask("rpc_split_accept", serde_json::json!({}))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&accepted, DesktopFrame::OkJson { value, .. } if value["board_start_wait_ms"] == 45_000),
+            "{accepted:?}"
+        );
+        let split = device
+            .ask(
+                "sized",
+                serde_json::json!({"bytes": limits.part_bytes + 1, "raw": true}),
+            )
+            .await
+            .unwrap();
+        let DesktopFrame::OkSplit { split, .. } = split else {
+            panic!("expected a held reply")
+        };
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let expired = device
+            .ask(
+                "rpc_part",
+                serde_json::json!({"token": split.token, "offset": 0}),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(&expired, DesktopFrame::Error { message, .. } if message.contains("held_reply_gone")),
+            "{expired:?}"
+        );
     }
 
     /// A phone built before splits: it never says it reads them.
