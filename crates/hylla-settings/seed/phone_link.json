@@ -24,6 +24,7 @@
     "reply_part_bytes": 262144,
     "held_reply_bytes": 67108864,
     "held_reply_idle_ms": 60000,
+    "board_start_wait_ms": 60000,
     "pending_handshakes": 8,
     "handshakes_per_source": 30,
     "handshake_window_secs": 60,
