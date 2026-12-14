@@ -857,7 +857,19 @@ impl AuditDb {
     /// driver failures, which roll back the failing batch and leave the batches
     /// before it, each with its journal row.
     pub async fn gc(&self, retention: Retention, now_ms: i64) -> Result<GcReport, AuditError> {
-        self.gc_in_batches(retention, now_ms, GC_BATCH).await
+        self.gc_in_batches(retention, now_ms, GC_BATCH, false).await
+    }
+
+    /// Runs scheduled retention without treating an idle, open run as abandoned.
+    ///
+    /// # Errors
+    /// Returns the same timestamp and database errors as [`Self::gc`].
+    pub async fn gc_scheduled(
+        &self,
+        retention: Retention,
+        now_ms: i64,
+    ) -> Result<GcReport, AuditError> {
+        self.gc_in_batches(retention, now_ms, GC_BATCH, true).await
     }
 
     /// [`Self::gc`] in batches of at most `batch` runs and `batch` reports.
@@ -866,6 +878,7 @@ impl AuditDb {
         retention: Retention,
         now_ms: i64,
         batch: usize,
+        closed_only: bool,
     ) -> Result<GcReport, AuditError> {
         let now_at = stored_at(now_ms)?;
         let (label, cutoff) = match &retention {
@@ -878,6 +891,22 @@ impl AuditDb {
             }
             Retention::Forever => ("forever".to_owned(), None),
         };
+        let mut scheduled_ids = if let (true, Some(cutoff)) = (closed_only, cutoff.clone()) {
+            Some(
+                self.with_conn(move |conn| {
+                    query_all(
+                        conn,
+                        "SELECT run_id FROM runs WHERE ended_at < ?1 ORDER BY run_id",
+                        [&cutoff],
+                        |row| row.get::<_, String>(0),
+                    )
+                })
+                .await?
+                .into_iter(),
+            )
+        } else {
+            None
+        };
         let limit = i64::try_from(batch).unwrap_or(i64::MAX);
         let mut total = GcReport {
             pruned_runs: 0,
@@ -885,6 +914,10 @@ impl AuditDb {
             pruned_workflow_audits: 0,
         };
         loop {
+            let candidates = scheduled_ids
+                .as_mut()
+                .map(|ids| ids.by_ref().take(batch).collect::<Vec<_>>());
+            let more_candidates = scheduled_ids.as_ref().is_some_and(|ids| ids.len() > 0);
             let (now_at, label, cutoff) = (now_at.clone(), label.clone(), cutoff.clone());
             let report = self
                 .write(move |tx| {
@@ -894,7 +927,7 @@ impl AuditDb {
                             pruned_calls: 0,
                             pruned_workflow_audits: 0,
                         },
-                        Some(cutoff) => gc_batch(tx, cutoff, limit)?,
+                        Some(cutoff) => gc_batch(tx, cutoff, limit, candidates.as_deref())?,
                     };
                     tx.execute(
                         "INSERT INTO gc_log \
@@ -916,7 +949,12 @@ impl AuditDb {
             total.pruned_calls += report.pruned_calls;
             total.pruned_workflow_audits += report.pruned_workflow_audits;
             let full = |n: u64| usize::try_from(n).is_ok_and(|n| n >= batch);
-            if !full(report.pruned_runs) && !full(report.pruned_workflow_audits) {
+            let more_runs = if scheduled_ids.is_some() {
+                more_candidates
+            } else {
+                full(report.pruned_runs)
+            };
+            if !more_runs && !full(report.pruned_workflow_audits) {
                 return Ok(total);
             }
         }
@@ -2382,24 +2420,51 @@ pub const GC_BATCH: usize = 500;
 /// its tool calls and contributions, and at most `limit` reports written before
 /// it. The runs are chosen before any is deleted, so a run's age is read from
 /// calls that are all still there.
-fn gc_batch(tx: &Transaction<'_>, cutoff: &str, limit: i64) -> Result<GcReport, AuditError> {
-    let expired: Vec<String> = query_all(
-        tx,
-        "SELECT run_id FROM runs WHERE COALESCE(ended_at, \
+fn gc_batch(
+    tx: &Transaction<'_>,
+    cutoff: &str,
+    limit: i64,
+    scheduled: Option<&[String]>,
+) -> Result<GcReport, AuditError> {
+    let manual;
+    let expired = if let Some(ids) = scheduled {
+        ids
+    } else {
+        manual = query_all(
+            tx,
+            "SELECT run_id FROM runs WHERE COALESCE(ended_at, \
          (SELECT MAX(at) FROM tool_calls WHERE tool_calls.run_id = runs.run_id), started_at) < ?1 \
          ORDER BY run_id LIMIT ?2",
-        params![cutoff, limit],
-        |row| row.get(0),
-    )?;
+            params![cutoff, limit],
+            |row| row.get::<_, String>(0),
+        )?;
+        &manual
+    };
     let mut pruned_calls = 0;
-    for run_id in &expired {
-        pruned_calls += tx
-            .execute("DELETE FROM tool_calls WHERE run_id = ?1", [run_id])
-            .seal()? as u64;
-        tx.execute("DELETE FROM contributions WHERE run_id = ?1", [run_id])
-            .seal()?;
-        tx.execute("DELETE FROM runs WHERE run_id = ?1", [run_id])
-            .seal()?;
+    let mut pruned_runs = 0;
+    let mut still_expired = tx
+        .prepare("SELECT EXISTS(SELECT 1 FROM runs WHERE run_id = ?1 AND ended_at < ?2)")
+        .seal()?;
+    let mut delete_calls = tx
+        .prepare("DELETE FROM tool_calls WHERE run_id = ?1")
+        .seal()?;
+    let mut delete_contributions = tx
+        .prepare("DELETE FROM contributions WHERE run_id = ?1")
+        .seal()?;
+    let mut delete_run = tx.prepare("DELETE FROM runs WHERE run_id = ?1").seal()?;
+    for run_id in expired {
+        // A competing pass may have removed the original row and a live run
+        // may now hold its id. Check before deleting any child rows.
+        if scheduled.is_some()
+            && !still_expired
+                .query_row(params![run_id, cutoff], |row| row.get::<_, bool>(0))
+                .seal()?
+        {
+            continue;
+        }
+        pruned_calls += delete_calls.execute([run_id]).seal()? as u64;
+        delete_contributions.execute([run_id]).seal()?;
+        pruned_runs += delete_run.execute([run_id]).seal()? as u64;
     }
     // A report ages from when it was written: the runs it was computed from are
     // older still, so they are already past the window with it.
@@ -2411,7 +2476,7 @@ fn gc_batch(tx: &Transaction<'_>, cutoff: &str, limit: i64) -> Result<GcReport, 
         )
         .seal()? as u64;
     Ok(GcReport {
-        pruned_runs: expired.len() as u64,
+        pruned_runs,
         pruned_calls,
         pruned_workflow_audits,
     })
@@ -4003,7 +4068,12 @@ mod tests {
             .expect("young");
 
         let report = db
-            .gc_in_batches(Retention::Window(Duration::from_millis(2_000)), 10_000, 2)
+            .gc_in_batches(
+                Retention::Window(Duration::from_millis(2_000)),
+                10_000,
+                2,
+                false,
+            )
             .await
             .expect("gc");
 
@@ -4031,6 +4101,26 @@ mod tests {
             .collect();
         assert_eq!(batches, [(2, 2, 2), (2, 2, 1), (1, 1, 0)]);
         assert!(db.run("young").await.expect("read").is_some());
+    }
+
+    #[tokio::test]
+    async fn scheduled_retention_drains_a_mixed_backlog() {
+        let db = AuditDb::open_in_memory().await.expect("open");
+        for (prefix, count, start) in [("a-young", 4000, 9000), ("z-old", 2001, 1000)] {
+            for i in 0..count {
+                db.promote(&run(&format!("{prefix}-{i}"), None, "a", start), &[], &[])
+                    .await
+                    .expect("seed run");
+            }
+        }
+        let started = std::time::Instant::now();
+        let report = db
+            .gc_scheduled(Retention::Window(Duration::from_secs(2)), 10_000)
+            .await
+            .expect("scheduled pass");
+        eprintln!("scheduled mixed backlog: {:?}", started.elapsed());
+        assert_eq!(report.pruned_runs, 2001);
+        assert!(db.run("a-young-0").await.expect("read").is_some());
     }
 
     fn model_start(call_id: &str, started_ms: i64) -> ModelCallStart {

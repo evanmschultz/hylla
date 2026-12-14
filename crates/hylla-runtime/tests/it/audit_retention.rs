@@ -222,6 +222,41 @@ async fn a_tick_within_the_day_runs_no_pass_and_one_a_day_later_does() {
     assert!(kept(&db, "young").await);
 }
 
+#[tokio::test]
+async fn an_idle_mcp_serve_can_start_its_next_call_after_retention() {
+    let root = Root::new();
+    let age = DAY * 13 / 2;
+    let db = root.audit_with(&[run("finished", age)]).await;
+    db.start_live_run(&hylla_audit::LiveRunStart {
+        run_id: "open".into(),
+        workflow_id: None,
+        agent_id: "agent".into(),
+        run_kind: "mcp-serve".into(),
+        step_key: None,
+        harness: "mcp".into(),
+        model: String::new(),
+        started_ms: ms(now() - age),
+    })
+    .await
+    .expect("open MCP run");
+
+    let mut host = root.host();
+    host.start(now()).await;
+    let next = now() + DAY;
+    assert_eq!(wake(&host.tick(next).await), Some(next + DAY));
+    assert!(!kept(&db, "finished").await);
+    db.start_live_tool_call(
+        "open",
+        &hylla_audit::LiveToolCallStart {
+            ts_ms: ms(next),
+            tool_name: "lookup".into(),
+            args_json: "{}".into(),
+        },
+    )
+    .await
+    .expect("idle MCP run must accept its next call");
+}
+
 /// The window is the store's declaration, read at each pass: a store with no `audit` row, his
 /// as it is now, reads the shipped seven; a row of its own sets another.
 #[tokio::test]

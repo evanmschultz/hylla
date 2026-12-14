@@ -252,12 +252,12 @@ impl AuditRetention {
         let Resolved { value, provenance } = retention_days;
         match value {
             AuditRetentionDays::Forever => {
-                db.gc(Retention::Forever, now_ms).await?;
+                db.gc_scheduled(Retention::Forever, now_ms).await?;
                 Ok(RetentionPass::KeptForever { provenance })
             }
             AuditRetentionDays::Days(days) => {
                 let window = Duration::from_secs(days.get().saturating_mul(DAY.as_secs()));
-                let report = db.gc(Retention::Window(window), now_ms).await?;
+                let report = db.gc_scheduled(Retention::Window(window), now_ms).await?;
                 let model_calls = db
                     .gc_model_calls(model_call_retention(days), now_ms)
                     .await?;
