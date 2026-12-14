@@ -44,7 +44,7 @@ pub(crate) const LOCK_FILES: [&str; 3] =
 pub const USAGE: &str = "usage: cargo xtask object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]\n\
     The default is a dry run. --delete removes stale units from .fingerprint, build and deps.\n\
     Every eligible unit older than the age limit is removed, even if the next build needs it. That build uses the compile cache and recompiles misses.\n\
-    Standalone --delete does not require an idle lane: a no-op build that only reads fingerprints does not protect an old unit.";
+    Standalone --delete does not require an idle lane; a recent fingerprint read protects its unit.";
 
 /// Every entry of one unit hash across the three folders.
 #[derive(Debug, PartialEq, Eq)]
@@ -55,7 +55,7 @@ pub struct Unit {
     /// The entries in removal order: `.fingerprint`, then `build`, then `deps`.
     pub entries: Vec<PathBuf>,
     pub bytes: u64,
-    /// The latest write of any file or read of built output; fingerprint reads do not count.
+    /// Latest use under the selected policy; only scoped idle pruning ignores fingerprint reads.
     pub newest: SystemTime,
     /// The latest time any file of the unit was written. A file's read time on the build volume
     /// moves only once after a write, so this, not `newest`, ranks units by how recent they are.
@@ -142,6 +142,15 @@ pub fn unit_of(name: &str) -> Option<(&str, &str)> {
 /// Scans `profile`'s `.fingerprint/`, `build/` and `deps/` and groups their entries by unit
 /// hash. `max_age` and `now` decide which units [`Plan::stale`] names. Nothing is changed.
 pub fn plan(profile: &Path, max_age: Duration, now: SystemTime) -> Plan {
+    plan_with_fingerprint_reads(profile, max_age, now, true)
+}
+
+pub(super) fn plan_with_fingerprint_reads(
+    profile: &Path,
+    max_age: Duration,
+    now: SystemTime,
+    count_reads: bool,
+) -> Plan {
     let mut out = Plan {
         max_age,
         now,
@@ -183,7 +192,12 @@ pub fn plan(profile: &Path, max_age: Duration, now: SystemTime) -> Plan {
         };
         for child in children {
             match child {
-                Ok(c) => add_entry(&mut units, &mut out, c.path(), folder == ".fingerprint"),
+                Ok(c) => add_entry(
+                    &mut units,
+                    &mut out,
+                    c.path(),
+                    !count_reads && folder == ".fingerprint",
+                ),
                 Err(e) => out.errors.push(failed("read", &dir, e)),
             }
         }

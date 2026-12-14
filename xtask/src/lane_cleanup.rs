@@ -367,7 +367,7 @@ fn prune_verified_base(base: &Path) -> Result<()> {
 }
 
 fn prune_with_open_check(base: &Path, mut check: impl FnMut(&Path, bool) -> Open) -> Result<()> {
-    use crate::object_prune::{delete, hold_cargo_locks, plan, prune_lines};
+    use crate::object_prune::{delete, hold_cargo_locks, plan_with_fingerprint_reads, prune_lines};
     use std::time::{Duration, SystemTime};
 
     let profile = base.join("debug");
@@ -402,7 +402,7 @@ fn prune_with_open_check(base: &Path, mut check: impl FnMut(&Path, bool) -> Open
     };
     let now = SystemTime::now();
     let limit = Duration::from_secs(24 * 3600);
-    let plan = plan(&profile, limit, now);
+    let plan = plan_with_fingerprint_reads(&profile, limit, now, false);
     for skipped in &plan.skipped {
         println!("object files: skipped symlink {}", skipped.display());
     }

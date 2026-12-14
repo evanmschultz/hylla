@@ -112,13 +112,32 @@ fn dry_trim_keeps_old_built_output_stale_for_prune() {
     }
     let stale = || report(&plan(t.path(), 24 * HOUR, SystemTime::now())).stale_groups;
     assert_eq!(stale(), 1);
+    let times = || {
+        ["lib-foo.json", "lib-foo"].map(|name| {
+            let m = fs::metadata(dir.join(name)).unwrap();
+            (m.accessed().unwrap(), m.modified().unwrap())
+        })
+    };
+    let before = times();
     let _trim = crate::build_trim::plan_output(t.path(), 3, None);
-    // Not every filesystem updates access times on a read. Set the observed post-trim time explicitly.
-    fs::File::open(dir.join("lib-foo.json"))
-        .unwrap()
-        .set_times(FileTimes::new().set_accessed(SystemTime::now()))
-        .unwrap();
+    assert_eq!(times(), before, "trim changed fingerprint file times");
     assert_eq!(stale(), 1, "a dry trim is not use of the built output");
+    assert!(t.path().join(format!("deps/libfoo-{A}.rlib")).exists());
+}
+
+#[test]
+fn standalone_prune_keeps_a_recently_read_fingerprint() {
+    let t = tempfile::tempdir().unwrap();
+    let now = SystemTime::now();
+    unit(t.path(), A, now, 100 * HOUR);
+    let record = t.path().join(format!(".fingerprint/foo-{A}/lib-foo"));
+    fs::File::open(record)
+        .unwrap()
+        .set_times(FileTimes::new().set_accessed(now - HOUR))
+        .unwrap();
+    let p = plan(t.path(), 24 * HOUR, now);
+    assert_eq!(p.stale().count(), 0);
+    assert_eq!(delete(&p), Pruned::default());
     assert!(t.path().join(format!("deps/libfoo-{A}.rlib")).exists());
 }
 
