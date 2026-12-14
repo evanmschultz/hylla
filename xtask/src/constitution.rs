@@ -1342,9 +1342,11 @@ fn hook_answer() -> serde_json::Value {
         ),
         Err(why) => (
             format!(
-                "{NOT_LOADED} for this session: {why:#}. This session holds neither its role's rules \
-                 nor proof that the shared rules are current. Tell the developer, and do no role duty \
-                 until it is fixed."
+                "{NOT_LOADED}: {why:#}. Do no role duty until the constitution loads. \
+                 You may still look up your ticket and send this one report. Write one comment to your managing orch now, \
+                 on your ticket’s card: ‘Constitution not loaded in <checkout>: <reason>.’ Call hylla_board_next. \
+                 Use the assignment’s card_id for the card and owner for the recipient. If there is no assignment, \
+                 use the card and orch named in your launch message. If you cannot find either, report the failure in your terminal."
             ),
             Some(format!("{NOT_LOADED}: {why:#}")),
         ),

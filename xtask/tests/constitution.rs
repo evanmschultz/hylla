@@ -443,6 +443,11 @@ fn the_tracked_hook_command_warns_in_a_checkout_with_no_install() {
             "{v}"
         );
     }
+    assert_report_instructions(
+        v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap(),
+    );
     installed(&root);
     let v = run_tracked_command(&root, Some("orch"));
     let ctx = v["hookSpecificOutput"]["additionalContext"]
@@ -1482,7 +1487,24 @@ fn the_hook_gives_a_role_its_own_rules_and_no_other_roles() {
     assert!(v.get("systemMessage").is_none(), "{v}");
 }
 
+fn assert_report_instructions(ctx: &str) {
+    for instruction in [
+        "Do no role duty until the constitution loads.",
+        "look up your ticket",
+        "one comment to your managing orch",
+        "hylla_board_next",
+        "card_id",
+        "owner",
+        "launch message",
+        "terminal",
+    ] {
+        assert!(ctx.contains(instruction), "missing {instruction:?}: {ctx}");
+    }
+}
+
 fn warned(v: &Value, ctx: &str, needle: &str) {
+    assert_report_instructions(ctx);
+    assert!(ctx.contains(needle), "{ctx}");
     let msg = v["systemMessage"].as_str().unwrap_or_default();
     assert!(
         msg.contains("CONSTITUTION NOT LOADED") && msg.contains(needle),
