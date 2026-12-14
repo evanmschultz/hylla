@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use hylla_sessions::proto::Tag;
 use hylla_sessions::{Client, ClientError, Event, Open};
+use hylla_test_support::daemon_fixture::Program;
 
 use crate::common::{HANG, READ, left};
 
@@ -23,11 +24,13 @@ const INPUT_TIMEOUT: Duration = Duration::from_millis(1000);
 struct Daemon {
     child: Child,
     socket: PathBuf,
+    _program: Program,
 }
 
 impl Daemon {
     fn start(socket: &Path, max_files: Option<libc::rlim_t>) -> Self {
-        let mut cmd = Command::new(BIN);
+        let program = Program::new(Path::new(BIN));
+        let mut cmd = Command::new(program.path());
         cmd.args(["serve", "--socket"])
             .arg(socket)
             .arg("--client-write-timeout-ms")
@@ -53,6 +56,11 @@ impl Daemon {
             }
         }
         let child = cmd.spawn().expect("spawn hylla-sessions");
+        let daemon = Self {
+            child,
+            socket: socket.to_owned(),
+            _program: program,
+        };
         let deadline = Instant::now() + HANG;
         while UnixStream::connect(socket).is_err() {
             assert!(
@@ -61,10 +69,7 @@ impl Daemon {
             );
             thread::sleep(Duration::from_millis(10));
         }
-        Self {
-            child,
-            socket: socket.to_owned(),
-        }
+        daemon
     }
 }
 
