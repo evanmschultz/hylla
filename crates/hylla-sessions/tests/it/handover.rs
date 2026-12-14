@@ -29,6 +29,8 @@ use hylla_sessions::{
     Client, ClientError, Event, Handover, Listed, Open, PROTOCOL, dismiss, identify, list,
 };
 
+use hylla_test_support::daemon_fixture::{directory as socket_dir, stage};
+
 use crate::common::{REAPED_AFTER_EXIT, alive, left, reaped_within};
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
@@ -66,12 +68,24 @@ impl Daemon {
     /// With its log, and the log of any daemon it starts, written to `log`.
     fn start_logged(socket: &Path, fault: Option<&str>, log: &Path) -> Self {
         let log = std::fs::File::create(log).expect("the log file");
-        Self::spawn(BIN, socket, fault, "2000", Stdio::from(log))
+        Self::spawn(
+            &socket_daemon(socket),
+            socket,
+            fault,
+            "2000",
+            Stdio::from(log),
+        )
     }
 
     /// With `open_timeout_ms` as the bound on a connection's request.
     fn start_with(socket: &Path, fault: Option<&str>, open_timeout_ms: &str) -> Self {
-        Self::spawn(BIN, socket, fault, open_timeout_ms, Stdio::inherit())
+        Self::spawn(
+            &socket_daemon(socket),
+            socket,
+            fault,
+            open_timeout_ms,
+            Stdio::inherit(),
+        )
     }
 
     fn spawn(
@@ -422,18 +436,27 @@ fn proc_exit(pid: u32, flags: u16) -> libc::kevent {
 
 /// Keep both daemon launches off removable storage even if TMPDIR points there.
 fn local_daemon() -> (tempfile::TempDir, String) {
-    let dir = tempfile::tempdir_in("/private/tmp").expect("local daemon directory");
-    let exe = dir.path().join("hylla-sessions");
-    std::fs::copy(BIN, &exe).expect("copy the daemon with its execute permission");
-    (dir, exe.to_str().expect("local daemon path").to_owned())
+    let dir = socket_dir();
+    let exe = stage_daemon(dir.path());
+    (dir, exe)
 }
 
-fn socket_dir() -> tempfile::TempDir {
-    // Short: a unix socket path is capped near 104 bytes on macOS.
-    tempfile::Builder::new()
-        .prefix("hh")
-        .tempdir()
-        .expect("tempdir")
+const DAEMON_NAME: &str = "hylla-sessions";
+
+fn stage_daemon(dir: &Path) -> String {
+    // A warm-up that spawns must not inherit another fixture's lifetime channel.
+    let _spawning = spawning();
+    let exe = dir.join(DAEMON_NAME);
+    let exe = if exe.exists() {
+        exe // A second server on this socket uses the same executable.
+    } else {
+        stage(Path::new(BIN), dir, DAEMON_NAME.as_ref())
+    };
+    exe.to_str().expect("local daemon path").to_owned()
+}
+
+fn socket_daemon(socket: &Path) -> String {
+    stage_daemon(socket.parent().expect("the socket directory"))
 }
 
 fn shell(session: &str) -> Open {
@@ -452,9 +475,9 @@ fn shell(session: &str) -> Open {
     }
 }
 
-fn request(timeout_ms: u64) -> Handover {
+fn request(exe: &str, timeout_ms: u64) -> Handover {
     Handover {
-        exe: BIN.into(),
+        exe: exe.into(),
         timeout_ms,
         client_write_timeout_ms: None,
         open_timeout_ms: None,
@@ -463,16 +486,13 @@ fn request(timeout_ms: u64) -> Handover {
 }
 
 fn hand_over(socket: &Path, timeout_ms: u64) -> Result<u32, ClientError> {
-    hand_over_to(BIN, socket, timeout_ms)
+    hand_over_to(&socket_daemon(socket), socket, timeout_ms)
 }
 
 fn hand_over_to(exe: &str, socket: &Path, timeout_ms: u64) -> Result<u32, ClientError> {
     hylla_sessions::handover(
         socket,
-        &Handover {
-            exe: exe.into(),
-            ..request(timeout_ms)
-        },
+        &request(exe, timeout_ms),
         Duration::from_millis(timeout_ms) * 2 + TIMEOUT,
     )
 }
@@ -1282,7 +1302,7 @@ fn a_daemon_started_during_a_handover_refuses_to_serve() {
         assert!(Instant::now() < deadline, "the new daemon never started");
         thread::sleep(Duration::from_millis(5));
     }
-    let mut cmd = Command::new(BIN);
+    let mut cmd = Command::new(socket_daemon(&socket));
     cmd.args(["serve", "--socket"])
         .arg(&socket)
         .args([
@@ -1446,7 +1466,8 @@ fn the_old_daemon_exits_even_when_the_asker_left_before_the_answer() {
     // The asker asks and closes its end without reading: it has left before
     // any answer, whatever the daemon's speed.
     let mut asker = UnixStream::connect(&socket).expect("connect");
-    proto::write_json(&mut asker, Tag::Handover, &request(10_000)).expect("ask");
+    let handover = request(&socket_daemon(&socket), 10_000);
+    proto::write_json(&mut asker, Tag::Handover, &handover).expect("ask");
     drop(asker);
     let new_pid = served_by_other_than(&socket, old.pid());
     let _new = Adopted::new(new_pid);
@@ -1784,8 +1805,7 @@ fn a_failed_handover_leaves_the_daemon_free_to_hand_over_next_time() {
     let socket = dir.path().join("s.sock");
     let mut old = Daemon::start(&socket, None);
     let (_shell, pid) = prompt(&socket, "kept");
-    let mut elsewhere = request(5000);
-    elsewhere.exe = "/bin/sh".into();
+    let elsewhere = request("/bin/sh", 5000);
     assert!(matches!(
         hylla_sessions::handover(&socket, &elsewhere, TIMEOUT),
         Err(ClientError::HandoverFailed(_))
@@ -2068,7 +2088,8 @@ fn a_stopped_shell_does_not_stall_a_handover() {
     assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) }, 0);
     // Room for the old daemon to hear of the stop.
     thread::sleep(Duration::from_millis(200));
-    let asked = hylla_sessions::handover(&socket, &request(3000), Duration::from_secs(12));
+    let handover = request(&socket_daemon(&socket), 3000);
+    let asked = hylla_sessions::handover(&socket, &handover, Duration::from_secs(12));
     // SAFETY: as above.
     assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGCONT) }, 0);
     let new_pid = asked.expect("a handover while a shell is stopped");
@@ -2565,12 +2586,11 @@ impl Job {
 /// with a grace: the new daemon ends the job, and its log says it killed it.
 fn a_job_ends_when_its_terminal_closes_after(moves: usize) {
     let dir = socket_dir();
-    let work = tempfile::tempdir().expect("a folder for the job's FIFOs");
     let socket = dir.path().join("s.sock");
     let log = dir.path().join("daemons.log");
     let mut first = Daemon::start_logged(&socket, None, &log);
     let mut client = Client::open(&socket, &shell("job"), TIMEOUT).expect("open");
-    let mut job = Job::start(&mut client, work.path());
+    let mut job = Job::start(&mut client, dir.path());
     drop(client);
 
     let mut serving = Adopted::new(hand_over(&socket, 10_000).expect("the first handover"));
@@ -2870,7 +2890,7 @@ const QUIET: Duration = Duration::from_millis(500);
 fn a_daemon_started_without_the_lifetime_fault_leaves_descriptor_4_alone() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
-    let mut cmd = Command::new(BIN);
+    let mut cmd = Command::new(socket_daemon(&socket));
     cmd.args(["serve", "--socket"])
         .arg(&socket)
         .args([
