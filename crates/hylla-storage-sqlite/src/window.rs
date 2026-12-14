@@ -418,9 +418,7 @@ pub(crate) fn push_snapshot_predicate(
     }
 }
 
-/// Point visibility of a corpus edge. A published binding follows the two
-/// exact node rows; a provisional binding also needs its own working window.
-/// Other readers keep the edge's ordinary row predicate.
+/// Corpus point reads require both exact endpoint rows as well as the edge.
 pub(crate) fn push_edge_visibility(
     layout: Layout,
     role: crate::StoreRole,
@@ -428,18 +426,10 @@ pub(crate) fn push_edge_visibility(
     params: &mut Vec<Value>,
     pred: Option<SnapshotPredicate>,
 ) {
+    // Edges 7a removes the corpus edge window after writers stop closing edges independently.
+    push_snapshot_predicate(layout, clauses, params, pred, EDGE_IDENTITY);
     if role == crate::StoreRole::Work || !matches!(pred, None | Some(SnapshotPredicate::At(_))) {
-        push_snapshot_predicate(layout, clauses, params, pred, EDGE_IDENTITY);
         return;
-    }
-
-    let published = exclude_working_band(params, "edges.");
-    if matches!(pred, Some(SnapshotPredicate::At(v)) if !is_gdd_working_band(v)) {
-        clauses.push(published);
-    } else {
-        let mut working = Vec::new();
-        push_snapshot_predicate(layout, &mut working, params, pred, EDGE_IDENTITY);
-        clauses.push(format!("({published} OR ({}))", working.join(" AND ")));
     }
 
     let endpoint = |column: &str, params: &mut Vec<Value>| {

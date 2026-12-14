@@ -618,20 +618,15 @@ async fn promote_restamps_open_working_edge_and_deletes_closed_residue() {
         "re-stamped to committed(N+1)"
     );
 
-    let rows = store
-        .edge_windows(
-            &Scope::Artifact(a.clone()),
-            &keep.from,
-            &keep.to,
-            "depends_on",
-            Some("imports"),
+    assert!(
+        edges_at(
+            &store,
+            &a,
+            SnapshotPredicate::At(Snapshot::working(2, 1).unwrap())
         )
         .await
-        .unwrap();
-    assert_eq!(
-        rows.len(),
-        1,
-        "no working-band row remains beside the promoted edge"
+        .is_empty(),
+        "no working-band edge row remains after promote"
     );
 }
 
