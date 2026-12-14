@@ -443,6 +443,12 @@ fn the_tracked_hook_command_warns_in_a_checkout_with_no_install() {
             "{v}"
         );
     }
+    assert_failure_audience(
+        Some("orch"),
+        v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap(),
+    );
     installed(&root);
     let v = run_tracked_command(&root, Some("orch"));
     let ctx = v["hookSpecificOutput"]["additionalContext"]
@@ -1482,7 +1488,90 @@ fn the_hook_gives_a_role_its_own_rules_and_no_other_roles() {
     assert!(v.get("systemMessage").is_none(), "{v}");
 }
 
+fn assert_report_instructions(ctx: &str) {
+    for instruction in [
+        "Do no role duty until the constitution loads.",
+        "look up your ticket",
+        "one comment to your managing orch",
+        "hylla_board_next",
+        "card_id",
+        "owner",
+        "launch message",
+        "terminal",
+    ] {
+        assert!(ctx.contains(instruction), "missing {instruction:?}: {ctx}");
+    }
+}
+
+fn assert_failure_audience(role: Option<&str>, ctx: &str) {
+    assert!(
+        ctx.contains("Do no role duty until the constitution loads."),
+        "{ctx}"
+    );
+    if role.is_some_and(|name| !name.is_empty()) {
+        assert!(ctx.contains("Read the card first. If you already reported this failure there, do not report it again."), "{ctx}");
+    }
+    match role {
+        Some("orch") => {
+            for s in [
+                "reuse your open Q card for this failure",
+                "Call hylla_board_next. Use the card of your own standing duty row.",
+                "If you have no standing duty row, use the newest card you wrote on.",
+                "other orchs on the board",
+                "new Q card",
+                "one line that ends your turn",
+            ] {
+                assert!(ctx.contains(s), "{ctx}");
+            }
+            assert!(
+                !ctx.contains("managing orch") && !ctx.contains("owner for the recipient"),
+                "{ctx}"
+            );
+        }
+        Some(role) if !role.is_empty() => assert_report_instructions(ctx),
+        _ => {
+            assert!(ctx.contains("terminal only"), "{ctx}");
+            for s in ["board", "orch", "Q card"] {
+                assert!(
+                    !ctx.rsplit("Do no role duty").next().unwrap().contains(s),
+                    "{ctx}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn both_hook_failures_report_only_to_the_roles_audience() {
+    let (_d, root) = checkout();
+    for installed_but_stale in [false, true] {
+        if installed_but_stale {
+            installed(&root);
+            fs::write(
+                root.join("AGENTS.md"),
+                agents_text("\n\nedited by hand\n\n"),
+            )
+            .unwrap();
+        }
+        for role in [
+            Some("builder"),
+            Some("verifier"),
+            Some("orch"),
+            Some("new-role"),
+            Some(""),
+            None,
+        ] {
+            let v = run_tracked_command(&root, role);
+            let ctx = v["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .unwrap();
+            assert_failure_audience(role, ctx);
+        }
+    }
+}
+
 fn warned(v: &Value, ctx: &str, needle: &str) {
+    assert!(ctx.contains(needle), "{ctx}");
     let msg = v["systemMessage"].as_str().unwrap_or_default();
     assert!(
         msg.contains("CONSTITUTION NOT LOADED") && msg.contains(needle),
@@ -1633,4 +1722,5 @@ fn the_hook_warns_without_a_project_dir() {
         .as_str()
         .unwrap_or_default();
     warned(&v, ctx, "CLAUDE_PROJECT_DIR");
+    assert_failure_audience(None, ctx);
 }
