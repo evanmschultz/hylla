@@ -2327,7 +2327,10 @@ connect_timeout_ms = 5000
             let keys = Arc::new(KeyReader {
                 launch: Box::new(move |job| match mode {
                     "spawn" => Err(std::io::Error::other("fixture")),
-                    "drop" => Ok(drop(job)),
+                    "drop" => {
+                        drop(job);
+                        Ok(())
+                    }
                     _ => panic!("fixture launch panic"),
                 }),
                 ..KeyReader::new()
