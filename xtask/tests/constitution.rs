@@ -1515,6 +1515,8 @@ fn assert_failure_audience(role: Option<&str>, ctx: &str) {
         Some("orch") => {
             for s in [
                 "reuse your open Q card for this failure",
+                "Call hylla_board_next. Use the card of your own standing duty row.",
+                "If you have no standing duty row, use the newest card you wrote on.",
                 "other orchs on the board",
                 "new Q card",
                 "one line that ends your turn",
@@ -1522,7 +1524,7 @@ fn assert_failure_audience(role: Option<&str>, ctx: &str) {
                 assert!(ctx.contains(s), "{ctx}");
             }
             assert!(
-                !ctx.contains("managing orch") && !ctx.contains("hylla_board_next"),
+                !ctx.contains("managing orch") && !ctx.contains("owner for the recipient"),
                 "{ctx}"
             );
         }
