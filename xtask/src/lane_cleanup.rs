@@ -97,7 +97,45 @@ fn policy_volume(root: &Path, policy: Policy) -> bool {
         || (matches!(policy, Policy::Prune(_)) && root == Path::new("/Volumes/Theseus"))
 }
 
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 pub(crate) fn run(main: &Path, args: &[String]) -> Result<i32> {
+    scoped_run(main, args, std::env::var_os("LANE_BUILD_VOLUME"), |cmd| {
+        cmd.stdin(std::process::Stdio::null()).output()
+    })
+}
+
+fn scoped_run(
+    main: &Path,
+    args: &[String],
+    volume: Option<std::ffi::OsString>,
+    verify: impl Fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
+) -> Result<i32> {
+    let result = run_checked(main, args, volume, verify);
+    match result {
+        Err(e) if e.is::<Refused>() => {
+            eprintln!("lane-cleanup: {e}");
+            Ok(build_empty::EXIT_REFUSED)
+        }
+        other => other,
+    }
+}
+
+fn run_checked(
+    main: &Path,
+    args: &[String],
+    volume: Option<std::ffi::OsString>,
+    verify: impl Fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
+) -> Result<i32> {
     let [lane, base, command, rest @ ..] = args else {
         bail!("missing cleanup scope");
     };
@@ -115,18 +153,19 @@ pub(crate) fn run(main: &Path, args: &[String]) -> Result<i32> {
     use std::io::Read as _;
     let base = Path::new(base);
     let root = base.parent().ok_or_else(|| anyhow::anyhow!("no volume"))?;
-    let approved = match std::env::var_os("LANE_BUILD_VOLUME") {
+    let approved = match volume {
         Some(value) => Path::new(&value).is_absolute() && std::fs::canonicalize(value)? == root,
         None => policy_volume(root, policy),
     };
-    anyhow::ensure!(approved, "not an approved volume");
+    anyhow::ensure!(approved, Refused("not an approved volume".into()));
     let checked_lock = || -> Result<PathBuf> {
-        let verdict = verifier(main, lane, base, command, &targets)
-            .stdin(std::process::Stdio::null())
-            .output()?;
+        let verdict = verify(&mut verifier(main, lane, base, command, &targets))?;
+        if verdict.status.code() == Some(build_empty::EXIT_REFUSED) {
+            return Err(Refused(String::from_utf8_lossy(&verdict.stderr).trim().into()).into());
+        }
         anyhow::ensure!(
             verdict.status.success(),
-            "cleanup scope refused: {}",
+            "cleanup scope check failed: {}",
             String::from_utf8_lossy(&verdict.stderr).trim()
         );
         Ok(PathBuf::from(
@@ -210,16 +249,37 @@ fn check_prune_base(root: &Path, base: &Path, lane: &Path) -> Result<()> {
     let name = lane
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or_else(|| anyhow::anyhow!("no lane name"))?;
+        .ok_or_else(|| Refused("no lane name".into()))?;
     anyhow::ensure!(
         lane.is_absolute()
             && name.starts_with("wt-")
             && base == root.join(format!("hylla-build-{}", name.to_ascii_lowercase())),
-        "not the lane's base build folder"
+        Refused("not the lane's base build folder".into())
     );
-    if let Some(why) = build_trim::not_a_build_folder(base) {
-        bail!("{why}");
-    }
+    let metadata = |path: &Path| match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(anyhow::Error::new(Refused(
+            format!("missing {}", path.display()),
+        ))),
+        result => result.map_err(anyhow::Error::from),
+    };
+    anyhow::ensure!(
+        metadata(base)?.is_dir(),
+        Refused("not a base directory".into())
+    );
+    anyhow::ensure!(
+        metadata(&base.join(build_trim::BUILD_FOLDER_MARK))?.is_file(),
+        Refused("not a marked cargo build folder".into())
+    );
+    let real = std::fs::canonicalize(base)?;
+    anyhow::ensure!(
+        real.as_os_str() == base.as_os_str() && real.parent() != Some(Path::new("/Volumes")),
+        Refused("not a canonical base build folder".into())
+    );
+    let owner_path = base.join(build_empty::OWNER_MARKER);
+    anyhow::ensure!(
+        metadata(&owner_path)?.is_file(),
+        Refused("not an owner marker file".into())
+    );
     let marker = std::fs::File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -227,8 +287,9 @@ fn check_prune_base(root: &Path, base: &Path, lane: &Path) -> Result<()> {
     anyhow::ensure!(marker.metadata()?.is_file(), "not an owner marker file");
     let owner: Owner = serde_json::from_reader(marker)?;
     anyhow::ensure!(
-        owner.worktree == lane,
-        "build folder belongs to another lane"
+        owner.worktree.as_os_str() == lane.as_os_str()
+            && lane.components().collect::<PathBuf>().as_os_str() == lane.as_os_str(),
+        Refused("build folder belongs to another lane or lane path is not canonical".into())
     );
     Ok(())
 }
@@ -260,7 +321,9 @@ fn newest_profile_write(profile: &Path) -> std::io::Result<Option<std::time::Sys
     Ok(newest)
 }
 
-/// The worker must not report a successful cleanup after an incomplete scan or removal.
+/// Removes stale units from an idle lane's `debug/{.fingerprint,build,deps}`. Even the lane's
+/// entire compiled set can qualify; its next build uses the compile cache and rebuilds misses.
+/// An incomplete scan or removal must not be reported as success.
 fn prune_verified_base(base: &Path) -> Result<()> {
     use crate::object_prune::{delete, hold_cargo_locks, plan, prune_lines};
     use std::time::{Duration, SystemTime};
@@ -349,6 +412,30 @@ mod tests {
             result.is_err(),
             "an unmarked folder must be refused: {result:?}"
         );
+    }
+
+    #[test]
+    fn theseus_prune_reaches_scope_check_and_preserves_its_verdict() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let base = "/Volumes/Theseus/hylla-build-wt-example";
+        let args = ["/wt-example", base, "object-prune", base].map(str::to_owned);
+        for status in [77, 1] {
+            let called = std::cell::Cell::new(false);
+            let result = scoped_run(Path::new("/fixture"), &args, None, |_| {
+                called.set(true);
+                Ok(std::process::Output {
+                    status: std::process::ExitStatus::from_raw(status << 8),
+                    stdout: vec![],
+                    stderr: b"scope check".to_vec(),
+                })
+            });
+            assert!(called.get());
+            if status == 77 {
+                assert_eq!(result.unwrap(), 77);
+            } else {
+                assert!(result.is_err());
+            }
+        }
     }
 
     #[test]

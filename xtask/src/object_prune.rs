@@ -41,8 +41,10 @@ pub const FOLDERS: [&str; 3] = [".fingerprint", "build", "deps"];
 pub(crate) const LOCK_FILES: [&str; 3] =
     [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
 
-pub const USAGE: &str =
-    "usage: cargo xtask object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]";
+pub const USAGE: &str = "usage: cargo xtask object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]\n\
+    The default is a dry run. --delete removes stale units from .fingerprint, build and deps.\n\
+    An idle lane can lose its entire compiled set; the next build restores what it needs from the compile cache and recompiles cache misses.\n\
+    Standalone --delete does not require an idle lane: a no-op build that only reads fingerprints does not protect an old unit.";
 
 /// Every entry of one unit hash across the three folders.
 #[derive(Debug, PartialEq, Eq)]
@@ -550,6 +552,10 @@ pub(crate) fn is_real_dir(path: &Path) -> bool {
 /// `cargo xtask object-prune`: prints the plan for `<target-dir>/<profile>`, and removes its
 /// stale units only with `--delete`.
 pub fn run(args: &[String]) -> Result<()> {
+    if matches!(args, [flag] if flag == "--help" || flag == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
     let args = parse_args(args)?;
     if !is_real_dir(&args.target) {
         bail!(
