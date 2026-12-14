@@ -48,6 +48,132 @@ def check(label: str, got, want) -> None:
         FAILURES.append(f"{label}\n  got:  {got!r}\n  want: {want!r}")
 
 
+def redirection_views():
+    from shell_words import segment_view
+
+    for text, args, redirects in [
+        ("printf %s '>example'", ['printf', '%s', '>example'], []),
+        (r'printf %s \>example', ['printf', '%s', '>example'], []),
+        ('printf %s >example', ['printf', '%s'], [('>', 'example')]),
+        ('printf %s word2>example', ['printf', '%s', 'word2'], [('>', 'example')]),
+        ('printf 2>> "two words" %s', ['printf', '%s'], [('2>>', 'two words')]),
+    ]:
+        view = segment_view(text)
+        check(text, None if view is None else (view.words, view.redirects), (args, redirects))
+
+
+redirection_views()
+
+
+def clobber_redirects():
+    from shell_words import segment_view
+
+    for op in ('>!', '>>!', '&>!', '&>>!'):
+        for space in ('', ' '):
+            text = f'{op}{space}example printf'
+            view = segment_view(text)
+            check(text, None if view is None else (view.words, view.redirects),
+                  (['printf'], [(op, 'example')]))
+
+
+clobber_redirects()
+
+
+def selection_cases():
+    """Of 576 comparisons before migration, 164 differ on launcher recognition,
+    57 on redirections among operands, and 4 on time's option. No input runs."""
+    from shell_words import segment_view, launcher_walk, split_tokens
+    from launch_guard import _command as launch_select
+    from signal_guard import _command as signal_select
+    from secret_guard import split_argv
+
+    compared = differences = 0
+    counts = dict(missing=0, redirection=0, time_keyword=0)
+    for prefix, options, operand in [
+        ('env', '-i -u EXAMPLE', ''), ('command', '-p', ''), ('builtin', '--', ''),
+        ('exec', '-a example', ''), ('nohup', '--', ''), ('noglob', '--', ''),
+        ('nocorrect', '--', ''), ('time', '-p', ''), ('nice', '-n 1', ''),
+        ('stdbuf', '-o L', ''), ('setsid', '--', ''), ('caffeinate', '-t 1', ''),
+        ('sudo', '-u example', ''), ('doas', '-u example', ''), ('timeout', '-s TERM', '1'),
+        ('xargs', '-n 1', ''), ('arch', '-arch arm64', ''), ('rustup run', '--install', 'stable'),
+        ('ionice', '-c 2', ''), ('gtimeout', '-s TERM', '1'), ('unbuffer', '--', ''),
+        ('eval', '', ''), ('watch', '-n 1', ''), ('ssh', '-p 22', 'host'),
+    ]:
+        for flags in ([], options.split()):
+            parts = [*prefix.split(), *flags, *operand.split()]
+            for at in range(-1, len(parts) + 1):
+                before = parts if at < 0 else parts[:at] + ['2>example'] + parts[at:]
+                text = ' '.join(before + ['git', 'status'])
+                view = segment_view(text)
+                assert view is not None
+                words = view.words
+                steps = list(launcher_walk(words))
+                selected = words[steps[-1].position] if steps and steps[-1].operand is None else None
+                fed = any(words[s.position] == 'xargs' for s in steps if s.operand is not None)
+                check(text, (selected, fed), ('git', prefix == 'xargs'))
+                raw = split_tokens(text)
+                assert raw is not None
+                for guard, (index, feed), argv in [
+                    ('launch', launch_select(raw), raw),
+                    ('signal', signal_select(raw, 0), raw),
+                    # The secret guard removes redirects before its argv parser. In
+                    # stdin-reader mode it selects xargs itself rather than the child.
+                    ('secret', (split_argv(words)[0], split_argv(words, True)[1][:1] == ['xargs']), words),
+                ]:
+                    old = argv[index] if index is not None else None, feed
+                    compared += 1
+                    if old != (selected, fed):
+                        differences += 1
+                        # Missing launchers were returned as the executable itself.
+                        missing = {
+                            'launch': {'ionice', 'gtimeout', 'unbuffer', 'eval', 'watch', 'ssh'},
+                            'signal': {'arch', 'nocorrect', 'rustup', 'ionice', 'gtimeout', 'unbuffer', 'eval', 'watch', 'ssh'},
+                            'secret': {'arch', 'nocorrect', 'rustup', 'noglob', 'setsid'},
+                        }
+                        head = parts[0]
+                        if head in missing[guard] and old == (head, False):
+                            counts['missing'] += 1
+                            continue
+                        # The old secret selector skips time as a keyword before reading
+                        # it as a launcher, so its option -p lands in command position.
+                        if (guard, parts, old) == ('secret', ['time', '-p'], ('-p', False)) and at in (-1, 0, 1, 2):
+                            counts['time_keyword'] += 1
+                            continue
+                        # A redirect interrupted option or duration parsing: an option,
+                        # its value or the duration was selected instead of the child.
+                        if guard in ('launch', 'signal') and 0 < at < len(parts):
+                            expected = parts[at] if head != 'timeout' or at == 1 else '1'
+                            if old == (expected, head == 'xargs'):
+                                counts['redirection'] += 1
+                                continue
+                        FAILURES.append(f'unlisted selection difference: {guard} {text}: {old!r} -> {(selected, fed)!r}')
+    print(f'launcher comparison: {compared} compared, {differences} differing: {counts}')
+
+
+selection_cases()
+
+
+def option_operand_cases():
+    from shell_words import launcher_walk
+
+    for argv, want in [(['env', '-', 'printf'], 'printf'),
+                       (['env', '--', '-', 'printf'], '-'), (['nohup', '-', 'printf'], '-')]:
+        step = list(launcher_walk(argv))[-1]
+        check(str(argv), (argv[step.position], step.operand), (want, None))
+
+    for program, options in [
+        ('sudo', '--user --group --close-from --chdir --host --prompt --role --type --other-user --chroot --command-timeout'),
+        ('stdbuf', '--input --output --error'), ('ionice', '--class --classdata --pid'),
+    ]:
+        for option in options.split():
+            for flags in ([option, 'example'], [option + '=example']):
+                argv = [program, *flags, 'printf']
+                step = list(launcher_walk(argv))[-1]
+                check(str(argv), (argv[step.position], step.operand), ('printf', None))
+
+
+option_operand_cases()
+
 # --- split_segments: separators a shell acts on, quoting as data ---
 
 SEGMENTS = [
