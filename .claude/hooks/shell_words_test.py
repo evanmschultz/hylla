@@ -66,8 +66,15 @@ redirection_views()
 
 
 def selection_cases():
-    from shell_words import segment_view, launcher_walk
+    """Of 576 comparisons before migration, 164 differ on launcher recognition,
+    57 on redirections among operands, and 4 on time's option. No input runs."""
+    from shell_words import segment_view, launcher_walk, split_tokens
+    from launch_guard import _command as launch_select
+    from signal_guard import _command as signal_select
+    from secret_guard import split_argv
 
+    compared = differences = 0
+    counts = dict(missing=0, redirection=0, time_keyword=0)
     for prefix, options, operand in [
         ('env', '-i -u EXAMPLE', ''), ('command', '-p', ''), ('builtin', '--', ''),
         ('exec', '-a example', ''), ('nohup', '--', ''), ('noglob', '--', ''),
@@ -80,13 +87,53 @@ def selection_cases():
     ]:
         for flags in ([], options.split()):
             parts = [*prefix.split(), *flags, *operand.split()]
-            for at in range(len(parts) + 1):
-                text = ' '.join(parts[:at] + ['2>example'] + parts[at:] + ['git', 'status'])
+            for at in range(-1, len(parts) + 1):
+                before = parts if at < 0 else parts[:at] + ['2>example'] + parts[at:]
+                text = ' '.join(before + ['git', 'status'])
                 view = segment_view(text)
                 assert view is not None
                 words = view.words
                 steps = list(launcher_walk(words))
-                check(text, words[steps[-1].position] if steps and steps[-1].operand is None else None, 'git')
+                selected = words[steps[-1].position] if steps and steps[-1].operand is None else None
+                fed = any(words[s.position] == 'xargs' for s in steps if s.operand is not None)
+                check(text, (selected, fed), ('git', prefix == 'xargs'))
+                raw = split_tokens(text)
+                assert raw is not None
+                for guard, (index, feed), argv in [
+                    ('launch', launch_select(raw), raw),
+                    ('signal', signal_select(raw, 0), raw),
+                    # The secret guard removes redirects before its argv parser. In
+                    # stdin-reader mode it selects xargs itself rather than the child.
+                    ('secret', (split_argv(words)[0], split_argv(words, True)[1][:1] == ['xargs']), words),
+                ]:
+                    old = argv[index] if index is not None else None, feed
+                    compared += 1
+                    if old != (selected, fed):
+                        differences += 1
+                        # Missing launchers were returned as the executable itself.
+                        missing = {
+                            'launch': {'ionice', 'gtimeout', 'unbuffer', 'eval', 'watch', 'ssh'},
+                            'signal': {'arch', 'nocorrect', 'rustup', 'ionice', 'gtimeout', 'unbuffer', 'eval', 'watch', 'ssh'},
+                            'secret': {'arch', 'nocorrect', 'rustup', 'noglob', 'setsid'},
+                        }
+                        head = parts[0]
+                        if head in missing[guard] and old == (head, False):
+                            counts['missing'] += 1
+                            continue
+                        # The old secret selector skips time as a keyword before reading
+                        # it as a launcher, so its option -p lands in command position.
+                        if (guard, parts, old) == ('secret', ['time', '-p'], ('-p', False)) and at in (-1, 0, 1, 2):
+                            counts['time_keyword'] += 1
+                            continue
+                        # A redirect interrupted option or duration parsing: an option,
+                        # its value or the duration was selected instead of the child.
+                        if guard in ('launch', 'signal') and 0 < at < len(parts):
+                            expected = parts[at] if head != 'timeout' or at == 1 else '1'
+                            if old == (expected, head == 'xargs'):
+                                counts['redirection'] += 1
+                                continue
+                        FAILURES.append(f'unlisted selection difference: {guard} {text}: {old!r} -> {(selected, fed)!r}')
+    print(f'launcher comparison: {compared} compared, {differences} differing: {counts}')
 
 
 selection_cases()
