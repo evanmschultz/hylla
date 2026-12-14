@@ -1508,7 +1508,7 @@ fn assert_failure_audience(role: Option<&str>, ctx: &str) {
         ctx.contains("Do no role duty until the constitution loads."),
         "{ctx}"
     );
-    if matches!(role, Some("builder" | "verifier" | "orch")) {
+    if role.is_some_and(|name| !name.is_empty()) {
         assert!(ctx.contains("Read the card first. If you already reported this failure there, do not report it again."), "{ctx}");
     }
     match role {
@@ -1528,7 +1528,7 @@ fn assert_failure_audience(role: Option<&str>, ctx: &str) {
                 "{ctx}"
             );
         }
-        Some("builder" | "verifier") => assert_report_instructions(ctx),
+        Some(role) if !role.is_empty() => assert_report_instructions(ctx),
         _ => {
             assert!(ctx.contains("terminal only"), "{ctx}");
             for s in ["board", "orch", "Q card"] {
@@ -1553,7 +1553,14 @@ fn both_hook_failures_report_only_to_the_roles_audience() {
             )
             .unwrap();
         }
-        for role in [Some("builder"), Some("verifier"), Some("orch"), None] {
+        for role in [
+            Some("builder"),
+            Some("verifier"),
+            Some("orch"),
+            Some("new-role"),
+            Some(""),
+            None,
+        ] {
             let v = run_tracked_command(&root, role);
             let ctx = v["hookSpecificOutput"]["additionalContext"]
                 .as_str()
