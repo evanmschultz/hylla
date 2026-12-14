@@ -41,7 +41,7 @@ guessing at an answer you have not heard. Open every askable group at once; he c
 A question that depends on another open question waits in a later group.
 
 **grilling: write each question in full.**
-Each question follows the shared rule "ask once with a clear decision", with a short title. End
+Each question follows skill `asking-the-developer`, with a short title. End
 with the reply form: "Reply yes to take the recommendation, or name
 another choice." Write it so yes accepts your recommendation.
 

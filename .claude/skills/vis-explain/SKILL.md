@@ -56,6 +56,8 @@ back, play a tour. The tester reads the
 screenshots and says where the page falls short of the five. A page that falls short is not
 shown to him.
 
+**vis-explain: the page check.** An agent checks a local explainer page with the repository's own Playwright, headless: pages under `.hylla/explain/site/` or `.hylla/explain/source/` only, screenshots into its scratchpad. This is by design: one page check with one browser is light. Never an outside site, a window on his screen, the `mcp__playwright` tools, his browsers, a login or a download. (card b9a79b21-0fbd-4ff8-9fe8-5e30f15fa781)
+
 **vis-explain: serve and link.**
 The developer starts the server from the main checkout: `bun tools/explain/serve.ts` for this
 Mac only, or `bun tools/explain/serve.ts --lan --tailscale` for other devices too. See

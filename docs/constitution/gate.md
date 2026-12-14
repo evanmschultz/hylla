@@ -595,7 +595,7 @@ and runs only what it selects.
 `cargo xtask ci-job changed` runs the local jobs the same map selects.
 
 **Before a ready call, a builder runs `cargo xtask check-mine`**, plainly in its own checkout, as
-AGENTS.md "Heavy runs: which route" says: it runs what this map says the change reaches and sends
+AGENTS.md "Heavy runs" says: it runs what this map says the change reaches and sends
 its own heavy parts through the run service. The hosted gate runs
 the whole-workspace clippy, the rustdoc check of the reached packages (every package after the
 merge, on main's push run), and the whole front-end suite (card a62797e3-da9f-46eb-b543-914352be7c02).

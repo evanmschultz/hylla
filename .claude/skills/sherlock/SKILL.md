@@ -11,4 +11,4 @@ Use `/research` to check source code and official docs online. Use a workflow to
 
 Pick the tool that fits: `/code-review` for a missed assumption, `/codebase-design` for a boundary, `/improve-codebase-architecture` when the developer or orch asks for an architecture scan, `/prototype` or `/diagnosing-bugs` for a test that tells two explanations apart.
 
-Follow the evidence and repeat. Check the solution against the original symptom.
+Explore other explanations, in this layer or another. Follow the evidence and repeat until you can show what solves the problem. Check the solution against the original symptom.

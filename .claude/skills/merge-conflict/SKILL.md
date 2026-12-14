@@ -1,0 +1,15 @@
+---
+name: merge-conflict
+description: Use when merging main into a lane stops on a conflict.
+---
+
+# merge-conflict
+
+Type: skill. This file is its only home: edit it here. It grants no authority; the shared
+constitution and your role's limits still apply.
+
+How a merge conflict is resolved.
+
+## merge-conflict: resolve by hand
+
+No tool resolves a merge conflict. Orch runs `lane sync --keep-conflict <lane>`: the merge stays open and the tool names the conflicting files. The builder, or an Opus helper it briefs, resolves them by hand. The tests of the touched crates pass. A second helper reads the hand-made lines. Then orch stages each resolved file with `git add` and closes the merge with `lane commit --conclude-merge`. A big conflict stops until the owners of both sides agree. (card 98e40122-9318-4f15-a063-87ea69b6c85b)

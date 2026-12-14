@@ -1299,7 +1299,7 @@ dogfooding; all are real and must not be lost.
    latency; the cause is unknown and may be ours (the fork's changes, the renderer pool, or an
    agent-detection filter on the PTY read path) or the host. **Owed: a research pass comparing our
    terminal input and render path against current upstream terax, plus a measured keystroke-to-paint
-   latency on both**, before anyone changes code. Per the rule "build: fix owned dependencies at their source", check upstream first.
+   latency on both**, before anyone changes code. Per skill `dependency-changes` ("fix owned dependencies at their source"), check upstream first.
 6. **The process macOS runs is named `terax`** (`Hylla.app/Contents/MacOS/terax`), so Activity
    Monitor, crash reports and any process inspection show their name, not ours. Belongs to the
    rename sweep.
