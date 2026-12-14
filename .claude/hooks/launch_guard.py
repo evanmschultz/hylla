@@ -327,17 +327,13 @@ def _command(words: list[str], *, terminal: bool = False):
             i = span
             continue
         name = _program(w)
-        if name == 'rustup' and not terminal:
+        if name == 'rustup':
             run = _rustup_operand(words, i + 1, global_options=True)
             if words[run:run + 1] == ['run']:
-                toolchain = _rustup_operand(words, run + 1)
-                i = _rustup_operand(words, toolchain + 1)
-                continue
-        if name == 'rustup' and terminal:
-            run = i + 1
-            while run < len(words) and words[run].startswith(('+', '-')):
-                run += 1
-            if words[run:run + 1] == ['run']:
+                if not terminal:
+                    toolchain = _rustup_operand(words, run + 1)
+                    i = _rustup_operand(words, toolchain + 1)
+                    continue
                 # A conservative guard rule, not a claim of observed rustup dispatch.
                 target = next((j for j in range(run + 1, len(words))
                                if _program(words[j]) in ('cargo', 'hylla')), None)
