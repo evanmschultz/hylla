@@ -25,7 +25,7 @@ use hylla_storage::{
     BoardFormat, CasExpectation, CasIntent, ConceptRefineWrite, EmbeddingFacet, EmbeddingOutcome,
     EmbeddingWrite, VeracityAnchor,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::{
     SqliteError, SqliteStorage, StoreRole,
@@ -62,6 +62,7 @@ pub(crate) struct LayoutScope<'a> {
 /// only committed ordinary/candidate callers may execute.
 #[derive(Debug, Default)]
 struct BatchWriteOutcome {
+    copied_edges: u64,
     windows_closed: u64,
     retired_embedding_windows: Vec<RetiredNodeEmbeddingWindow>,
     /// The identity of every node window this batch ACTUALLY closed in the
@@ -552,7 +553,7 @@ impl SqliteStorage {
             };
             let outcome = write_batch(&tx, role, &corpus_scope, &attempt, batch_version, true)?;
             report.nodes_written += attempt.nodes.len() as u64;
-            report.edges_written += attempt.edges.len() as u64;
+            report.edges_written += attempt.edges.len() as u64 + outcome.copied_edges;
             report.windows_closed += outcome.windows_closed;
             corpus_closes = outcome.committed_node_closes;
         }
@@ -1196,6 +1197,7 @@ impl SqliteStorage {
         )?;
 
         let mut report = ApplyReport::for_changeset(&cs_attempt);
+        report.edges_written += write_outcome.copied_edges;
         report.windows_closed = write_outcome.windows_closed;
 
         if let Some(artifact) = artifact {
@@ -2363,6 +2365,7 @@ pub(crate) fn write_prevalidated_batch(
         &outcome.committed_node_closes,
     )?;
     let mut report = ApplyReport::for_changeset(cs);
+    report.edges_written += outcome.copied_edges;
     report.windows_closed = outcome.windows_closed;
     Ok(report)
 }
@@ -2471,7 +2474,15 @@ fn write_batch_with(
             .map(|node| apply_node(tx, scope, node, enforce_non_overlap, probes.nodes))
             .collect::<Result<Vec<u64>, SqliteError>>()?
     };
+    let mut successors = Vec::new();
     for (node, closed) in probed_nodes.iter().zip(node_closes) {
+        if role == StoreRole::Corpus
+            && probes.edges
+            && closed > 0
+            && node.version.snapshot_end.is_none()
+        {
+            successors.push((node.core.id.as_str(), node.version.snapshot_start.value()));
+        }
         outcome.windows_closed += closed;
         // A close belongs to the NODE that caused it, never to the batch: the
         // endpoint is this row's own `snapshot_end` when it states one, else the
@@ -2516,7 +2527,57 @@ fn write_batch_with(
         }
     }
 
+    if !successors.is_empty() {
+        outcome.copied_edges = copy_incident_edges(tx, scope, &successors)?;
+        outcome.windows_closed += outcome.copied_edges;
+    }
     Ok(outcome)
+}
+
+/// Only still-open edges are carried: a fresh close or restatement in this
+/// batch has already retired its previous generation.
+fn copy_incident_edges(
+    tx: &Connection,
+    scope: &LayoutScope<'_>,
+    successors: &[(&str, i64)],
+) -> Result<u64, SqliteError> {
+    let params = (
+        serde_json::to_string(successors)?,
+        scope.scope_kind,
+        scope.artifact_id,
+        scope.branch,
+    );
+    tx.execute_batch(edge_rows::CREATE_COPY_PLAN)?;
+    tx.prepare_cached(edge_rows::PLAN_COPIES)?.execute(params)?;
+    let mut check = tx.prepare_cached(
+        "SELECT e.from_id, e.snapshot_start, p.start FROM incident_copy_plan p
+         CROSS JOIN edges e WHERE e.rowid=p.edge AND (e.snapshot_start >= p.start OR
+         (e.snapshot_start >= ?1 AND e.snapshot_start % ?1 <> 0)) LIMIT 1",
+    )?;
+    if let Some((id, prior, next)) = check
+        .query_row([Snapshot::SCALE], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })
+        .optional()?
+    {
+        reject_working_clobber(
+            &id,
+            prior,
+            WindowBound::Start,
+            "carry incident edge",
+            ClobberRemedy::Ingest,
+        )?;
+        SnapshotWindow::open(Snapshot::new(prior)).close(Snapshot::new(next))?;
+    }
+    let copied = tx.prepare_cached(edge_rows::INSERT_COPIES)?.execute(())?;
+    tx.prepare_cached(edge_rows::CLOSE_COPY_SOURCES)?
+        .execute(())?;
+    tx.execute("DELETE FROM incident_copy_plan", ())?;
+    Ok(copied as u64)
 }
 
 /// How [`write_batch_with`] writes the rows of a scope that already holds
@@ -2583,7 +2644,7 @@ impl ProbePlan {
 /// per-identity reads (`crate::vector`). The cache is sized to hold every one
 /// at once, so a large batch never re-prepares a statement the cache evicted
 /// between rows.
-pub(crate) const APPLY_STATEMENTS: usize = 35;
+pub(crate) const APPLY_STATEMENTS: usize = 39;
 
 /// Closes the version windows an eviction retires (AF7(a)/(b)/(e), WG1): the
 /// still-open NODE windows under each evicted `file_path` AND the incident EDGE
@@ -2793,6 +2854,7 @@ fn evict_paths(
         )?;
     }
     Ok(BatchWriteOutcome {
+        copied_edges: 0,
         windows_closed,
         retired_embedding_windows: retired_embedding_windows
             .into_iter()
