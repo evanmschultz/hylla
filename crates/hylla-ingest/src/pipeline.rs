@@ -2559,6 +2559,7 @@ where
         let mut implements_gaps = Vec::new();
         let mut declared_body_gaps = Vec::new();
         let mut call_hierarchy_gaps = Vec::new();
+        let mut unnamed_units = Vec::new();
         let mut re_export_gaps = Vec::new();
         let mut unresolved_imports = Vec::new();
         if let Some(lease) = lease.as_mut() {
@@ -2657,6 +2658,7 @@ where
                      their server places a call item at, were not queried"
                 );
             }
+            unnamed_units = calls.unnamed_units;
             // Warn, not info: each is a unit with no `calls` edge that may well
             // call something.
             if !calls.unplaced.is_empty() {
@@ -2785,17 +2787,20 @@ where
             cs.edges.extend(bodies.edges);
         }
         // Before the carry-over keeps unchanged rows out of `cs.nodes`, so each
-        // gap's declaration is still there to place. With no server nothing
-        // was asked, so no record is kept and the next ingest asks every file.
-        let gap_files = lease.as_ref().and_then(|_| {
+        // gap's declaration is still there to place. An absent server, or one
+        // that may still be loading, cannot establish which files are complete.
+        let gap_files = if lease.is_some() && servers_without_ready_signal.is_empty() {
             checkpoint_receipt::gap_files(
                 &cs.nodes,
                 &unresolved_imports,
                 &re_export_gaps,
                 &call_hierarchy_gaps,
                 &declared_body_gaps,
+                &unnamed_units,
             )
-        });
+        } else {
+            None
+        };
 
         if let Some(mut finished) = lease.take() {
             finished.sessions().set_trace(trace.sink("lsp.close"));
@@ -8947,6 +8952,30 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unnamed_call_unit_stores_its_file_in_the_receipt() {
+        let artifact = ArtifactRef::new("fixture/unnamed-gap", "main").unwrap();
+        let candidate = quiescent_signal(loading_server_candidate(&["0".into(), String::new()]));
+        let servers = LanguageServers::new([("typescript".into(), vec![candidate])])
+            .with_language_requirements(shipped_requirements());
+        let (storage, outcome) = ingest_files_with_server(
+            &[("bound.ts", "let l1 = () => 2;\n")],
+            servers,
+            session_bounds(std::time::Duration::from_secs(30)),
+            &artifact,
+        )
+        .await;
+        let report = outcome.expect("ingest");
+        assert!(report.call_hierarchy_gaps.is_empty(), "{report:?}");
+        assert!(report.unresolved_imports.is_empty(), "{report:?}");
+        assert!(report.declared_body_gaps.is_empty(), "{report:?}");
+        assert!(report.re_export_gaps.is_empty(), "{report:?}");
+        assert_eq!(
+            stored_gap_files(&storage, &artifact).await,
+            Some(BTreeSet::from([Utf8PathBuf::from("bound.ts")]))
+        );
+    }
+
     /// An ingest no language server served asked nothing, so it stores no
     /// record of gap files and the next ingest asks every file.
     #[tokio::test]
@@ -9222,6 +9251,7 @@ mod tests {
             [],
             "this server answers empty while loading: the gap the report names"
         );
+        assert_eq!(stored_gap_files(&storage, &artifact).await, None);
     }
 
     /// Ingests [`LOADING_LIB`] with `servers` under `bounds`; the storage is

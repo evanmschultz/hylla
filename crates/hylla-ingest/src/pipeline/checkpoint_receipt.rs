@@ -112,6 +112,7 @@ pub(crate) fn gap_files(
     re_export_gaps: &[ReExportGap],
     call_hierarchy_gaps: &[CallHierarchyGap],
     declared_body_gaps: &[DeclaredBodyGap],
+    unnamed_units: &[hylla_model::NodeId],
 ) -> Option<BTreeSet<Utf8PathBuf>> {
     let mut files: BTreeSet<Utf8PathBuf> = unresolved_imports
         .iter()
@@ -126,6 +127,7 @@ pub(crate) fn gap_files(
         .iter()
         .map(|gap| gap.node_id.as_str())
         .chain(declared_body_gaps.iter().map(|gap| gap.node_id.as_str()))
+        .chain(unnamed_units.iter().map(|id| id.as_str()))
         .collect();
     let mut placed: HashSet<&str> = HashSet::new();
     for node in nodes {
@@ -750,14 +752,14 @@ mod tests {
         ];
         for (case, imports, re_exports, calls, bodies, expected) in cases {
             assert_eq!(
-                gap_files(&nodes, &imports, &re_exports, &calls, &bodies),
+                gap_files(&nodes, &imports, &re_exports, &calls, &bodies, &[]),
                 expected,
                 "{case}"
             );
         }
         let absent = located("absent", "src/absent.rs");
         assert_eq!(
-            gap_files(&nodes, &[], &[], &[], &[declared(&absent)]),
+            gap_files(&nodes, &[], &[], &[], &[declared(&absent)], &[]),
             None,
             "a declaration not among the nodes"
         );
