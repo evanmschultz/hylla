@@ -2789,7 +2789,12 @@ where
         // Before the carry-over keeps unchanged rows out of `cs.nodes`, so each
         // gap's declaration is still there to place. An absent server, or one
         // that may still be loading, cannot establish which files are complete.
-        let gap_files = if lease.is_some() && servers_without_ready_signal.is_empty() {
+        let gap_files = if can_record_gap_files(
+            lease.is_some(),
+            servers_without_ready_signal.is_empty(),
+            unserved_languages.is_empty(),
+            source.is_committed_tree(),
+        ) {
             checkpoint_receipt::gap_files(
                 &cs.nodes,
                 &unresolved_imports,
@@ -4129,6 +4134,16 @@ fn vanished_packages(
         .collect();
     gone.sort();
     gone
+}
+
+/// Whether this ingest can identify gaps for the whole artifact.
+fn can_record_gap_files(
+    has_lease: bool,
+    servers_have_signals: bool,
+    all_languages_served: bool,
+    whole_tree: bool,
+) -> bool {
+    has_lease && servers_have_signals && all_languages_served && whole_tree
 }
 
 /// Walked languages that lost cross-file edges to a missing server, with their
@@ -8936,11 +8951,12 @@ mod tests {
     async fn a_call_hierarchy_gap_stores_its_declarations_file_as_a_gap_file() {
         let artifact = ArtifactRef::new("github.com/me/gap-file-call", "main").unwrap();
         let lib = format!("{LOADING_LIB}\npub fn hidden () -> i32 {{\n    2\n}}\n");
-        let (storage, outcome) = ingest_lib_with_server(
-            &lib,
+        let (storage, outcome) = ingest_fixture_with_server(
+            &[("lib.rs", &lib)],
             loading_server(std::time::Duration::ZERO, ""),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
+            true,
         )
         .await;
         let report = outcome.expect("ingest");
@@ -8958,11 +8974,12 @@ mod tests {
         let candidate = quiescent_signal(loading_server_candidate(&["0".into(), String::new()]));
         let servers = LanguageServers::new([("typescript".into(), vec![candidate])])
             .with_language_requirements(shipped_requirements());
-        let (storage, outcome) = ingest_files_with_server(
+        let (storage, outcome) = ingest_fixture_with_server(
             &[("bound.ts", "let l1 = () => 2;\n")],
             servers,
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
+            true,
         )
         .await;
         let report = outcome.expect("ingest");
@@ -8974,6 +8991,39 @@ mod tests {
             stored_gap_files(&storage, &artifact).await,
             Some(BTreeSet::from([Utf8PathBuf::from("bound.ts")]))
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_directory_ingest_leaves_artifact_gap_files_unknown() {
+        let artifact = ArtifactRef::new("fixture/directory-gaps", "main").unwrap();
+        let (storage, outcome) = ingest_lib_with_server(
+            LOADING_LIB,
+            loading_server(std::time::Duration::ZERO, ""),
+            session_bounds(std::time::Duration::from_secs(30)),
+            &artifact,
+        )
+        .await;
+        let report = outcome.expect("ingest directory");
+        assert!(report.unserved_languages.is_empty(), "{report:?}");
+        assert!(report.servers_without_ready_signal.is_empty(), "{report:?}");
+        assert_eq!(stored_gap_files(&storage, &artifact).await, None);
+    }
+
+    #[test]
+    fn recording_gap_files_requires_complete_coverage() {
+        for (case, lease, signals, served, tree, expected) in [
+            ("complete", true, true, true, true, true),
+            ("no server lease", false, true, true, true, false),
+            ("no ready signal", true, false, true, true, false),
+            ("unserved language", true, true, false, true, false),
+            ("directory", true, true, true, false, false),
+        ] {
+            assert_eq!(
+                can_record_gap_files(lease, signals, served, tree),
+                expected,
+                "{case}"
+            );
+        }
     }
 
     /// An ingest no language server served asked nothing, so it stores no
@@ -9291,10 +9341,33 @@ mod tests {
         SqliteStorage,
         Result<IngestReport, IngestError<<PdfiumDocLoader as DocLoader>::Error>>,
     ) {
+        ingest_fixture_with_server(files, servers, bounds, artifact, false).await
+    }
+
+    async fn ingest_fixture_with_server(
+        files: &[(&str, &str)],
+        servers: LanguageServers,
+        bounds: crate::SessionBounds,
+        artifact: &ArtifactRef,
+        committed: bool,
+    ) -> (
+        SqliteStorage,
+        Result<IngestReport, IngestError<<PdfiumDocLoader as DocLoader>::Error>>,
+    ) {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
-        for (path, text) in files {
-            std::fs::write(root.join(path), text).expect("write fixture");
+        if committed {
+            commit_files(&root, files);
+            let repo = gix::open(&root).expect("open fixture");
+            let tree = repo.head_commit().expect("head").tree_id().expect("tree");
+            repo.index_from_tree(tree.as_ref())
+                .expect("index from tree")
+                .write(gix::index::write::Options::default(), Default::default())
+                .expect("write fixture index");
+        } else {
+            for (path, text) in files {
+                std::fs::write(root.join(path), text).expect("write fixture");
+            }
         }
         let (_ws, workspace) = workspace_base();
         let storage = vector_store(crate::testing::dimension()).await;
@@ -9634,11 +9707,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn an_unresolved_import_stores_its_file_as_a_gap_file() {
         let artifact = ArtifactRef::new("github.com/me/gap-file-import", "main").unwrap();
-        let (storage, outcome) = ingest_lib_with_server(
-            PACKAGE_ONLY_LIB,
-            loading_server_declared(std::time::Duration::ZERO, "", |candidate| candidate),
+        let (storage, outcome) = ingest_fixture_with_server(
+            &[("lib.rs", PACKAGE_ONLY_LIB)],
+            loading_server(std::time::Duration::ZERO, ""),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
+            true,
         )
         .await;
         let report = outcome.expect("package-only imports are never a refusal");

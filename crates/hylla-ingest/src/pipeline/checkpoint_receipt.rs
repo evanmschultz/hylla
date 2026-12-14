@@ -91,19 +91,18 @@ pub(crate) struct ReceiptSeed {
     /// `None` when the base's was unknown and nothing was kept.
     #[serde(default)]
     pub(crate) kept_against: Option<Declaration>,
-    /// Every file that holds a language-server gap: an unresolved import, a
-    /// re-export gap, or a call-hierarchy or declared-body gap of a
-    /// declaration in it. The next ingest asks such a file again, since its
-    /// gap may now resolve. `None` is no record, so every file is asked:
-    /// defaulted, because a seed written before this field existed names no
-    /// gap file it can trust.
+    /// Files to ask again for unresolved imports, re-exports, call-hierarchy
+    /// gaps (including unnamed call units), or declared-body gaps. `None`
+    /// means ask every file: the input was a directory, a server was absent
+    /// or lacked a ready signal, a language was unserved, or a declaration
+    /// could not be placed. Older seeds have no record either.
     #[serde(default)]
     pub(crate) gap_files: Option<BTreeSet<Utf8PathBuf>>,
 }
 
 /// The files holding the gaps one ingest's language-server passes left.
-/// Imports and re-exports name their file; a call-hierarchy or declared-body
-/// gap names its declaration, whose file is read from `nodes`. `None` when a
+/// Imports and re-exports name their file; unnamed call units, call-hierarchy
+/// gaps and declared-body gaps are placed by their node ID. `None` when a
 /// declaration is not among `nodes` or has no locator: a set missing one
 /// file would keep that gap's file from being asked again.
 pub(crate) fn gap_files(
