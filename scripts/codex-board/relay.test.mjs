@@ -2295,7 +2295,7 @@ function writeFakeCodex(file, root, version = '0.0.1') {
     '  process.exit(0);',
     '}',
     // The TUI's handlers go in before its pid file, so a signal sent once the file shows is ignored.
-    "if (mode === 'tui') { process.on('SIGTERM', () => {}); process.on('SIGINT', () => {}); }",
+    "if (mode === 'tui') { process.on('SIGTERM', () => {}); process.on('SIGINT', () => fs.writeFileSync(path.join(root, 'tui.interrupted'), '')); }",
     "fs.writeFileSync(path.join(root, mode + '.pid'), String(process.pid));",
     "if (mode === 'app-server' && process.env.FAKE_LISTEN) net.createServer(() => {}).listen(a[a.indexOf('--listen') + 1].slice('unix://'.length));",
     // With FAKE_RUN_TEE the app-server starts the board server its -c keys name,
@@ -2315,6 +2315,9 @@ function writeFakeCodex(file, root, version = '0.0.1') {
     "    proxy.listen(proxyPath);",
     "  }",
     "  const tee = require('child_process').spawn(cv('command'), args, { stdio: ['pipe', 'ignore', fs.openSync(path.join(root, 'tee.err'), 'a')] });",
+    "  if (process.env.FAKE_CRASH_TEE) net.createServer({ allowHalfOpen: true }, (sock) => {",
+    "    sock.once('data', () => { tee.once('exit', (_code, signal) => sock.end(JSON.stringify({signal}) + '\\n')); tee.kill('SIGKILL'); });",
+    "  }).listen(path.join(root, 'crash.sock'));",
     "  fs.writeFileSync(path.join(root, 'tee.pid'), String(tee.pid));",
     "  tee.stdin.on('error', () => {});",
     "  tee.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }) + '\\n');",
@@ -2558,8 +2561,8 @@ test('launch.mjs runs the picked codex for all three, passes config options to e
   const pgid = (pid) => Number(execFileSync('/bin/ps', ['-o', 'pgid=', '-p', String(pid)], { encoding: 'utf8' }).trim());
   try {
     const cfg = ['-c', 'model="fixture"', '--config=features.x=true', '--enable=feat1', '--disable', 'feat2'];
-    p = spawn(process.execPath, [join(HERE, 'launch.mjs'), '--board-name=m', '--alias=n', '--serve-json', '["hylla","serve","--board-channel=n"]', '--', ...cfg, '-m', 'some-model', 'first prompt'],
-      { cwd: root, env: { PATH: pathDir + ':/usr/bin:/bin', TMPDIR: root + '/', CODEX_HOME: home, HOME: root, FAKE_LISTEN: '1' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    p = spawn('python3', ['-I', join(HERE, 'fixtures/terminal-launch.py'), process.execPath, join(HERE, 'launch.mjs'), '--board-name=m', '--alias=n', '--serve-json', '["hylla","serve","--board-channel=n"]', '--', ...cfg, '-m', 'some-model', 'first prompt'],
+      { cwd: root, env: { PATH: pathDir + ':/usr/bin:/bin', TMPDIR: root + '/', CODEX_HOME: home, HOME: root, FAKE_LISTEN: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
     let err = '';
     p.stderr.on('data', (c) => { err += c; });
     const closed = new Promise((r) => p.on('close', (code, signal) => r({ code, signal })));
@@ -2577,25 +2580,43 @@ test('launch.mjs runs the picked codex for all three, passes config options to e
     assert.deepEqual(tui.a.slice(2), [...cfg, '-m', 'some-model', 'first prompt'], 'the TUI gets every codex argument as written');
     serverPid = Number(readFileSync(join(root, 'app-server.pid'), 'utf8'));
     const tuiPid = Number(readFileSync(join(root, 'tui.pid'), 'utf8'));
-    assert.notEqual(pgid(serverPid), pgid(p.pid), 'the app-server has its own process group');
-    assert.equal(pgid(tuiPid), pgid(p.pid), 'the TUI stays in the terminal\'s group');
-    // ^C in the terminal: SIGINT to the launcher's whole group.
-    process.kill(-p.pid, 'SIGINT');
-    await sleep(1000);
+    const launcherPid = Number(readFileSync(join(root, 'launcher.pid'), 'utf8'));
+    assert.notEqual(pgid(serverPid), pgid(launcherPid), 'the app-server has its own process group');
+    assert.equal(pgid(tuiPid), pgid(launcherPid), 'the TUI stays in the terminal\'s group');
+    p.stdin.write('interrupt\n');
+    await waitFor(() => existsSync(join(root, 'tui.interrupted')), 5000, 'the terminal to deliver Ctrl-C');
     assert.ok(!gone(serverPid), 'the app-server stand-in still runs after the ^C');
-    assert.ok(!gone(tuiPid) && !gone(p.pid), 'the TUI and the launcher still run');
-    // Quit: the launcher stops the app-server's group and removes its folder.
-    p.kill('SIGTERM');
+    assert.ok(!gone(tuiPid) && !gone(launcherPid), 'the TUI and the launcher still run');
+    p.stdin.end();
     const end = await Promise.race([closed, sleep(15000).then(() => 'timeout')]);
-    assert.notEqual(end, 'timeout', err);
+    assert.deepEqual(end, { code: 0, signal: null }, err);
     await waitFor(() => gone(serverPid), 8000, 'the app-server stand-in to stop');
     assert.deepEqual(readdirSync(root).filter((x) => x.startsWith('cxb-')), [], 'the private folder is removed');
   } finally {
-    if (p && p.exitCode === null && p.signalCode === null) { try { process.kill(-p.pid, 'SIGKILL'); } catch {} }
-    if (serverPid && !gone(serverPid)) { try { process.kill(serverPid, 'SIGKILL'); } catch {} }
+    if (p && !p.stdin.writableEnded) p.stdin.end();
+    await checkFixtureExit(root, { 'terminal fixture': p?.pid });
     removeRoot(root);
   }
 });
+
+// Pid files are evidence only. Keep the private folder if a fixture is still running.
+async function checkFixtureExit(root, observed) {
+  const survivors = () => {
+    const named = { ...observed };
+    for (const role of ['launcher', 'app-server', 'tui', 'tee']) {
+      const file = join(root, role + '.pid');
+      if (existsSync(file)) named[role] = Number(readFileSync(file, 'utf8'));
+    }
+    return Object.entries(named).filter(([, pid]) => {
+      if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+      try { process.kill(pid, 0); return true; } catch (e) { if (e.code === 'ESRCH') return false; throw e; }
+    });
+  };
+  const end = Date.now() + 15000;
+  let left;
+  while ((left = survivors()).length && Date.now() < end) await sleep(100);
+  assert.deepEqual(left, [], 'fixture survivors (role, pid); folder retained: ' + root);
+}
 
 // The tee against a real `hylla serve --board-channel`, on a data folder and
 // HOME made for this test: never the real board. The program is HYLLA_BIN when
@@ -2712,14 +2733,14 @@ test('mcp-tee: a full keep drops an item and the report names it; a signal write
     const lost = '1 item(s) handed to the relay without its receipt: d-1 on card c-d-1\n1 item(s) dropped while the relay was away: d-2 on card c-d-2\n';
     assert.equal(teeReport(reportFile, p.pid), lost + 'tee ' + p.pid + ' provisional\n');
     assert.equal(p.exitCode, null, 'the tee still waits for its serve');
-    process.kill(servePid, 'SIGKILL');
+    await control(ctl, { exit: true });
     await Promise.race([closed, sleep(5000)]);
     assert.equal(teeReport(reportFile, p.pid), lost + 'tee ' + p.pid + ' ended\n', 'the exit writes the final report over the provisional one');
   } finally {
     if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL');
-    if (servePid) { try { process.kill(servePid, 'SIGKILL'); } catch {} }
     for (const s of socks) s.destroy();
     await new Promise((r) => evServer.close(r));
+    await checkFixtureExit(root, { tee: p.pid, serve: servePid });
     removeRoot(root);
   }
 });
@@ -2757,9 +2778,8 @@ test('launch.mjs names the items the board server handed over without a receipt,
     await waitFor(() => gone(teePid) && gone(servePid), 8000, 'the tee and its serve to stop');
     assert.deepEqual(readdirSync(root).filter((n) => n.startsWith('cxb-')), [], 'the private folder is removed');
   } finally {
-    if (p && p.exitCode === null && p.signalCode === null) p.kill('SIGKILL');
-    for (const pid of [teePid, servePid]) if (pid && !gone(pid)) { try { process.kill(pid, 'SIGKILL'); } catch {} }
-    try { const sp = Number(readFileSync(join(root, 'app-server.pid'), 'utf8')); if (!gone(sp)) process.kill(sp, 'SIGKILL'); } catch {}
+    if (p && p.exitCode === null && p.signalCode === null) p.kill('SIGTERM');
+    await checkFixtureExit(root, { launcher: p?.pid, tee: teePid, serve: servePid });
     removeRoot(root);
   }
 });
@@ -2797,9 +2817,9 @@ async function teeRig({ teeArgs = [], serveArgs = [], confirm = () => true, pref
     cleanup: async () => {
       if (p.exitCode === null && p.signalCode === null) { p.kill('SIGTERM'); await Promise.race([closed, sleep(3000)]); }
       if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL');
-      try { process.kill(servePid, 'SIGKILL'); } catch {}
       for (const c of conns) c.sock.destroy();
       await new Promise((r) => evServer.close(r));
+      await checkFixtureExit(root, { tee: p.pid, serve: servePid });
       removeRoot(root);
     },
   };
@@ -2883,7 +2903,7 @@ test('mcp-tee: the report a signal writes is provisional, and the exit writes th
     // The serve ignores SIGTERM and goes on: an item after the signal.
     await control(t.ctl, { emit: note('comment', 'c-p-2', 'p-2', 'b-new') });
     await waitFor(() => t.all().some((m) => m.event?.itemId === 'p-2'), 5000, 'p-2 handed over');
-    process.kill(t.servePid, 'SIGKILL');
+    await control(t.ctl, { exit: true });
     await Promise.race([t.closed, sleep(5000)]);
     assert.equal(teeReport(t.report, t.p.pid), '2 item(s) handed to the relay without its receipt: p-1 on card c-p-1, p-2 on card c-p-2\ntee ' + t.p.pid + ' ended\n', 'the final report has the item that came after the signal');
     assert.equal(early, '1 item(s) handed to the relay without its receipt: p-1 on card c-p-1\ntee ' + t.p.pid + ' provisional\n', 'the signal report says it is provisional');
@@ -2915,11 +2935,10 @@ test('launch.mjs says a board server that left no report may have lost items, ne
   const fakeCodex = join(root, 'fake-codex'), ctl = join(root, 'ctl.sock');
   writeFakeCodex(fakeCodex, root);
   let p, teePid, servePid;
-  const gone = (pid) => { try { process.kill(pid, 0); return false; } catch { return true; } };
   try {
     const serve = [process.execPath, join(HERE, 'fixtures/fake-hylla-serve.mjs'), '--control', ctl, '--board-channel', 'm'];
     p = spawn(process.execPath, [join(HERE, 'launch.mjs'), '--board-name', 'm', '--serve-json', JSON.stringify(serve), '--codex', fakeCodex],
-      { cwd: root, env: { PATH: '/usr/bin:/bin', TMPDIR: root + '/', CODEX_HOME: join(root, 'no-codex-home'), FAKE_LISTEN: '1', FAKE_RUN_TEE: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+      { cwd: root, env: { PATH: '/usr/bin:/bin', TMPDIR: root + '/', CODEX_HOME: join(root, 'no-codex-home'), FAKE_LISTEN: '1', FAKE_RUN_TEE: '1', FAKE_CRASH_TEE: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let err = '';
     p.stderr.on('data', (c) => { err += c; });
     const closed = new Promise((r) => p.on('close', (code, signal) => r({ code, signal })));
@@ -2928,16 +2947,15 @@ test('launch.mjs says a board server that left no report may have lost items, ne
     servePid = (await control(ctl, { pid: true })).pid;
     await sleep(300);
     // The tee dies with no chance to write its report.
-    process.kill(teePid, 'SIGKILL');
+    assert.deepEqual(await control(join(root, 'crash.sock'), { crash: true }), { signal: 'SIGKILL' });
     p.kill('SIGTERM');
     const end = await Promise.race([closed, sleep(25000).then(() => 'timeout')]);
     assert.notEqual(end, 'timeout', err);
     const line = err.split('\n').find((l) => l.startsWith('codex-board: 0 board item(s) queued')) ?? '';
     assert.match(line, new RegExp('; no report from board server ' + teePid + ': losses unknown'), 'stderr: ' + err);
   } finally {
-    if (p && p.exitCode === null && p.signalCode === null) p.kill('SIGKILL');
-    for (const pid of [teePid, servePid]) if (pid && !gone(pid)) { try { process.kill(pid, 'SIGKILL'); } catch {} }
-    try { const sp = Number(readFileSync(join(root, 'app-server.pid'), 'utf8')); if (!gone(sp)) process.kill(sp, 'SIGKILL'); } catch {}
+    if (p && p.exitCode === null && p.signalCode === null) p.kill('SIGTERM');
+    await checkFixtureExit(root, { launcher: p?.pid, tee: teePid, serve: servePid });
     removeRoot(root);
   }
 });
@@ -2989,7 +3007,7 @@ async function teeRelayRig({ teeArgs = [], canCall, handle = (msg, api) => basic
     cleanup: async () => {
       if (p.exitCode === null && p.signalCode === null) { p.kill('SIGTERM'); await Promise.race([closed, sleep(3000)]); }
       if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL');
-      try { process.kill(servePid, 'SIGKILL'); } catch {}
+      await checkFixtureExit(s.root, { tee: p.pid, serve: servePid });
       await s.cleanup();
     },
   };

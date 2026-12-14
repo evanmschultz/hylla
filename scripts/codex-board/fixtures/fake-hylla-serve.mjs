@@ -99,6 +99,7 @@ const server = net.createServer((sock) => {
       return;
     }
     if (c.calls) { sock.write(JSON.stringify(calls) + '\n'); return; }
+    if (c.exit) { sock.end('{"ok":true}\n', () => process.exit(0)); return; }
     if (c.pid) { sock.write(JSON.stringify({ pid: process.pid }) + '\n'); return; }
     if (c.env) { sock.write(JSON.stringify({ value: process.env[c.env] ?? null }) + '\n'); return; }
     if (c.cwd) { sock.write(JSON.stringify({ cwd: process.cwd() }) + '\n'); return; }
