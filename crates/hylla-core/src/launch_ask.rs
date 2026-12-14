@@ -456,11 +456,20 @@ impl Asks {
             name: Some(ask.name),
             name_max_chars: Some(bounds.name_max_chars.get()),
         };
+        // Subscribe before creation: the daemon may announce the new tab before typing returns.
+        let watch = hylla_sessions::watch(&self.socket, WAIT)
+            .map_err(|e| command_refused("watch-unavailable", e.to_string()))?;
+        let session = open.session.clone();
+        let deadline = std::time::Instant::now() + OPEN_WITHIN;
         let outcome = open_and_type(&self.socket, open, &line, OPEN_WITHIN);
         Ok(match outcome {
-            Outcome::Typed => TerminalStartAnswer::Opened {
-                terminal,
-                other_same_name,
+            Outcome::Typed => match watch.wait_for_session(&session, deadline) {
+                Ok(()) => TerminalStartAnswer::Opened { terminal, other_same_name },
+                Err(_) => TerminalStartAnswer::Unknown {
+                    terminal,
+                    other_same_name,
+                    words: "the command was typed, but the daemon did not confirm that the terminal is listed".into(),
+                },
             },
             Outcome::Unknown(_) => TerminalStartAnswer::Unknown {
                 terminal,

@@ -1251,7 +1251,43 @@ pub fn watch(socket: &Path, timeout: Duration) -> Result<Watch, ClientError> {
     }
 }
 
+/// A partial frame must not restart the wait for a terminal to become visible.
+struct Until<'a> {
+    stream: &'a mut UnixStream,
+    deadline: Instant,
+}
+
+impl io::Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        io::Read::read(self.stream, buf)
+    }
+}
+
 impl Watch {
+    /// Waits for the named session's complete announcement before `deadline`.
+    /// Consumes the watch: a timeout can leave it in the middle of a frame.
+    pub fn wait_for_session(mut self, session: &str, deadline: Instant) -> Result<(), ClientError> {
+        let budget = deadline.saturating_duration_since(Instant::now());
+        let mut reader = Until {
+            stream: &mut self.stream,
+            deadline,
+        };
+        loop {
+            let tab = announced(frame_of(proto::read_frame(&mut reader), budget)?)?;
+            if Instant::now() >= deadline {
+                return Err(ClientError::NoReply { waited: budget });
+            }
+            if tab.session == session {
+                return Ok(());
+            }
+        }
+    }
+
     /// The next session announced, waiting at most `within` for it to begin;
     /// `None` when none came in that time. The connection's end, as at a
     /// handover, is [`ClientError::DaemonGone`].
@@ -1259,14 +1295,15 @@ impl Watch {
         if !readable(&self.stream, within).map_err(|e| ClientError::Proto(e.into()))? {
             return Ok(None);
         }
-        match read_frame(&mut self.stream, self.timeout)? {
-            (Tag::Opened, body) => {
-                let listed = proto::parse(Tag::Opened, &body).map_err(ClientError::Proto)?;
-                Ok(Some(listed))
-            }
-            (Tag::Refused, body) => Err(refused(&body)),
-            (got, _) => Err(unexpected(Tag::Opened, got)),
-        }
+        announced(read_frame(&mut self.stream, self.timeout)?).map(Some)
+    }
+}
+
+fn announced(frame: (Tag, Vec<u8>)) -> Result<Listed, ClientError> {
+    match frame {
+        (Tag::Opened, body) => proto::parse(Tag::Opened, &body).map_err(ClientError::Proto),
+        (Tag::Refused, body) => Err(refused(&body)),
+        (got, _) => Err(unexpected(Tag::Opened, got)),
     }
 }
 
@@ -2267,6 +2304,32 @@ mod tests {
             Err(e) => panic!("{e:?}"),
         }
         daemon.join().unwrap();
+    }
+
+    #[test]
+    fn a_partial_announcement_cannot_outlive_the_session_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let daemon = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            for expected in [Tag::Hello, Tag::Watch] {
+                assert_eq!(proto::read_frame(&mut stream).unwrap().unwrap().0, expected);
+            }
+            proto::write_frame(&mut stream, Tag::Watching, &[]).unwrap();
+            io::Write::write_all(&mut stream, &[0]).unwrap();
+            let _ = held.recv_timeout(Duration::from_secs(2));
+        });
+        let watch = watch(&socket, Duration::from_secs(5)).unwrap();
+        let answer =
+            watch.wait_for_session("desktop-2", Instant::now() + Duration::from_millis(100));
+        drop(release);
+        daemon.join().unwrap();
+        assert!(
+            matches!(answer, Err(ClientError::NoReply { .. })),
+            "{answer:?}"
+        );
     }
 
     /// A daemon that answers the greeting and closes before the request is
