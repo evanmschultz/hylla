@@ -20,11 +20,24 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
         if ($1 eq "dirty") { ++$dirty; $first_dirty //= $2 }
         else { ++$new; $first_new //= $2 }
     }
-    elsif (/:\s+dirty: ([A-Za-z]+)/) { ++$why{$1} }
-    END {
+    elsif (/:\s+dirty: ([A-Za-z]+)/) { ++$why{$1}; next }
+    else { next }
+    sub counts {
         my $fresh = $units && $units >= $dirty + $new ? $units - $dirty - $new : "unknown";
+        return "Unit observations: $units; fresh: $fresh; dirty events: $dirty; new events: $new.";
+    }
+    sub checkpoint {
+        my ($name, $line) = @_;
+        return unless $ENV{PHASE} eq "docs" && $ENV{DOC_REPORT_DIR};
+        my $path = "$ENV{DOC_REPORT_DIR}/$name";
+        my $out;
+        open($out, ">", "$path.tmp") && print($out "$line\n") && close($out) && rename("$path.tmp", $path)
+            or warn "Cannot checkpoint $name: $!\n";
+    }
+    checkpoint("counts", counts());
+    END {
         my $report = "### Why cargo rebuilds ($ENV{PHASE})\n\n";
-        $report .= "Unit observations: $units; fresh: $fresh; dirty events: $dirty; new events: $new.\n\n";
+        $report .= counts() . "\n\n";
         $report .= "First dirty: " . ($first_dirty // "none observed") . "; first new: " . ($first_new // "none observed") . ".\n\n";
         my $i = 0;
         for (sort { $why{$b} <=> $why{$a} || $a cmp $b } keys %why) {
@@ -59,7 +72,9 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
                     ["$_->{name} v$_->{version}", $_->{target}, $_->{mode}, $_->{start},
                      0 + sprintf("%.2f", $_->{start} + $_->{duration})]
                 } @$units;
-                print "DOC_TIMELINE=", JSON::PP::encode_json(\@timeline), "\n";
+                my $line = "DOC_TIMELINE=" . JSON::PP::encode_json(\@timeline);
+                checkpoint("timeline", $line);
+                print "$line\n";
             } else {
                 warn "::warning::Cargo unit timeline unavailable\n";
             }

@@ -23,7 +23,11 @@ def sample(proc, previous):
     wait = f'{100 * (current[1] - previous[1]) / delta:.1f}' if delta > 0 and current[1] >= previous[1] else 'n/a'
     mem = dict(re.findall(r'^(MemFree|MemAvailable|SwapTotal|SwapFree):\s+(\d+) kB$', (proc / 'meminfo').read_text(), re.M))
     load = [float(v) for v in (proc / 'loadavg').read_text().split()[:3]]
-    print(f'DOC_SAMPLE unix_s={time.time():.3f} load={load} mem_free_kib={mem["MemFree"]} available_kib={mem["MemAvailable"]} swap_total_kib={mem["SwapTotal"]} swap_free_kib={mem["SwapFree"]} iowait_pct={wait}')
+    stamp = f'{time.time():.3f}'
+    if folder := os.environ.get('DOC_REPORT_DIR'):
+        with (Path(folder) / 'sample-times').open('a') as times:
+            print(stamp, file=times)
+    print(f'DOC_SAMPLE unix_s={stamp} load={load} mem_free_kib={mem["MemFree"]} available_kib={mem["MemAvailable"]} swap_total_kib={mem["SwapTotal"]} swap_free_kib={mem["SwapFree"]} iowait_pct={wait}')
     for pid in proc.glob('[0-9]*'):
         if not pid.name.isdecimal():
             continue
