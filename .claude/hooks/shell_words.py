@@ -424,11 +424,13 @@ def segment_view(segment: str) -> SegmentView | None:
 LAUNCHER_VALUES = {
     'env': '-u -C -P -S --unset --chdir --split-string', 'command': '', 'builtin': '',
     'exec': '-a', 'nohup': '', 'noglob': '', 'nocorrect': '', 'time': '',
-    'nice': '-n --adjustment', 'stdbuf': '-i -o -e', 'setsid': '', 'caffeinate': '-t -w',
-    'sudo': '-u -g -C -D -h -p -r -t -U -R -T', 'doas': '-u -C',
+    'nice': '-n --adjustment', 'stdbuf': '-i -o -e --input --output --error',
+    'setsid': '', 'caffeinate': '-t -w', 'doas': '-u -C',
+    'sudo': ('-u -g -C -D -h -p -r -t -U -R -T --user --group --close-from --chdir '
+             '--host --prompt --role --type --other-user --chroot --command-timeout'),
     'timeout': '-s -k --signal --kill-after', 'gtimeout': '-s -k --signal --kill-after',
     'xargs': '-E -I -J -L -n -P -R -S -s -a -d --max-args --max-procs --arg-file --delimiter --replace --eof --max-chars --max-lines',
-    'arch': '-arch -e -d', 'ionice': '-c -n -p', 'watch': '-n -d --interval',
+    'arch': '-arch -e -d', 'ionice': '-c -n -p --class --classdata --pid', 'watch': '-n -d --interval',
     'unbuffer': '', 'eval': '', 'ssh': '-p -i -l -o -F -J -L -R -D -b -c -E -e -m -O -Q -S -W -w -B -I',
 }
 _LAUNCH_OPTIONS = {name: frozenset(values.split()) for name, values in LAUNCHER_VALUES.items()}
@@ -441,7 +443,11 @@ class LaunchStep(NamedTuple):
 
 
 def launcher_walk(words, start=0, *, keywords=(), program=os.path.basename, function=False):
-    """Walk command words only. Positions always refer to the caller's word list."""
+    """Walk command words only. Positions always refer to the caller's word list.
+
+    This does not split command text passed as an env -S option value.
+    It does not reparse the joined command text of eval, watch or ssh.
+    """
     i = start
     while i < len(words):
         word = words[i]

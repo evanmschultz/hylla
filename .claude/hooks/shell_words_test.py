@@ -138,6 +138,23 @@ def selection_cases():
 
 selection_cases()
 
+
+def option_operand_cases():
+    from shell_words import launcher_walk
+
+    for program, options in [
+        ('sudo', '--user --group --close-from --chdir --host --prompt --role --type --other-user --chroot --command-timeout'),
+        ('stdbuf', '--input --output --error'), ('ionice', '--class --classdata --pid'),
+    ]:
+        for option in options.split():
+            for flags in ([option, 'example'], [option + '=example']):
+                argv = [program, *flags, 'printf']
+                step = list(launcher_walk(argv))[-1]
+                check(str(argv), (argv[step.position], step.operand), ('printf', None))
+
+
+option_operand_cases()
+
 # --- split_segments: separators a shell acts on, quoting as data ---
 
 SEGMENTS = [
