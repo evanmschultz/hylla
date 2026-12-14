@@ -152,6 +152,36 @@ pub fn stored_hash(text: &str) -> Option<u64> {
         .map(u64::swap_bytes)
 }
 
+/// A trim inspection is not a Cargo use. Restore only atime on the descriptor read,
+/// including after a decoding error; never set timestamps by reopening the path.
+fn read_fingerprint(path: &Path) -> std::io::Result<String> {
+    use std::io::{self, Read as _};
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.custom_flags(0x00200000).access_mode(0x80000100); // OPEN_REPARSE_POINT; GENERIC_READ | FILE_WRITE_ATTRIBUTES
+    }
+    let mut file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::other("not a fingerprint file"));
+    }
+    let before = meta.accessed()?;
+    let mut text = String::new();
+    let read = file.read_to_string(&mut text);
+    if file.metadata()?.accessed()? != before {
+        file.set_times(fs::FileTimes::new().set_accessed(before))?;
+    }
+    read.map(|_| text)
+}
+
 /// Reads the records in the fingerprint folder `fingerprint`, or says why they cannot be read. A
 /// stored hash that is empty or missing gives the unit no hash of its own: cargo empties it before
 /// it rebuilds the unit and reads a missing one as dirty, so no unit was built on that hash. A
@@ -187,7 +217,7 @@ pub fn identity(fingerprint: &Path) -> Result<Identity, String> {
     };
     for stem in &records {
         let path = fingerprint.join(format!("{stem}.json"));
-        let text = fs::read_to_string(&path)
+        let text = read_fingerprint(&path)
             .map_err(|e| format!("could not read {}: {e}", path.display()))?;
         let mut value: Value = serde_json::from_str(&text)
             .map_err(|e| format!("{} is no record this knows: {e}", path.display()))?;
@@ -208,7 +238,7 @@ pub fn identity(fingerprint: &Path) -> Result<Identity, String> {
         id.group.push_str(&value.to_string());
         id.group.push('\n');
         let stored = fingerprint.join(stem);
-        let text = match fs::read_to_string(&stored) {
+        let text = match read_fingerprint(&stored) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(format!("could not read {}: {e}", stored.display())),
