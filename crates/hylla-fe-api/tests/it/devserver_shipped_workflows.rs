@@ -5,7 +5,7 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use hylla_settings::SettingsDb;
@@ -61,7 +61,7 @@ fn start_devserver(data_dir: &Path) -> (ServerGuard, SocketAddr) {
     let port = free_port();
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().expect("literal addr");
     let settings = data_dir.join("settings.db");
-    let child = Command::new(env!("CARGO_BIN_EXE_devserver"))
+    let child = crate::devserver_command()
         .args(["--settings-db", settings.to_str().expect("utf8 tempdir")])
         .env("HYLLA_DATA_DIR", data_dir)
         .env("HYLLA_FE_API_ADDR", addr.to_string())

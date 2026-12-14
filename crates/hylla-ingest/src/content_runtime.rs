@@ -839,12 +839,10 @@ pub async fn key_for_child(name: &EnvVarName) -> Option<String> {
     KEYS.for_child(name)?.wait(&KEYS).await.ok()
 }
 
-/// Reads the key variable `models.<algo>`'s provider names, on a blocking
-/// thread, when this process lacks it and the terminal has not answered yet.
-/// An async caller awaits this before [`resolve_declared_embedder`] or
-/// [`resolve_declared_embedder_with_observer`] when it needs to know whether
-/// there is a key, so the login shell never holds a runtime worker. A route
-/// that does not resolve is left for that call to refuse.
+/// Checks the provider's declared key before [`resolve_declared_embedder`] or
+/// [`resolve_declared_embedder_with_observer`]. If an initial terminal read is
+/// needed, the caller awaits its bounded result without blocking a runtime worker.
+/// This check neither starts nor waits for a retry; the resolver handles refusals.
 pub async fn ask_key_off_runtime(cascade: &Cascade, algo: &str) {
     ask_off_runtime(Arc::clone(&KEYS), cascade, algo).await;
 }
